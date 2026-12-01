@@ -1,0 +1,407 @@
+use weavon_ast::{Attr, Citation, CitationMode, Inline, Text};
+use weavon_core::{Error, Result};
+
+use super::Converter;
+use super::formatting::{normalize_inline_list, tokenize_text_preserving_edges};
+use super::runs::{RawInline, strip_hyperlink_underline};
+
+impl<'a, 'b> Converter<'a, 'b> {
+    pub(super) fn resolve_fields(
+        &mut self,
+        items: Vec<RawInline>,
+    ) -> Result<(Vec<RawInline>, SeqInfo)> {
+        let mut seq = SeqInfo::default();
+        let resolved = self.resolve_fields_inner(items, &mut seq, 0)?;
+        Ok((resolved, seq))
+    }
+
+    fn resolve_fields_inner(
+        &mut self,
+        items: Vec<RawInline>,
+        seq: &mut SeqInfo,
+        field_depth: usize,
+    ) -> Result<Vec<RawInline>> {
+        let max_depth = self.context.limits.max_nesting_depth;
+        if field_depth > max_depth {
+            return Err(Error::Parse(format!(
+                "DOCX field nesting exceeded limit of {max_depth} levels"
+            )));
+        }
+        let mut out: Vec<RawInline> = Vec::new();
+        let mut stack: Vec<ActiveFieldSlot> = Vec::new();
+
+        for item in items {
+            match item {
+                RawInline::FldBegin => {
+                    if stack.len() >= max_depth {
+                        return Err(Error::Parse(format!(
+                            "DOCX field nesting exceeded limit of {max_depth} levels"
+                        )));
+                    }
+                    stack.push(ActiveFieldSlot {
+                        instr: String::new(),
+                        in_result: false,
+                        result: Vec::new(),
+                    });
+                }
+                RawInline::FldSeparate => {
+                    if let Some(top) = stack.last_mut() {
+                        top.in_result = true;
+                    }
+                }
+                RawInline::FldInstr(text) => {
+                    if let Some(top) = stack.last_mut()
+                        && !top.in_result
+                    {
+                        top.instr.push_str(&text);
+                    }
+                }
+                RawInline::FldEnd => {
+                    if let Some(field) = stack.pop() {
+                        let produced = self.finish_field(field.instr, field.result, seq);
+                        if let Some(parent) = stack.last_mut() {
+                            if parent.in_result {
+                                parent.result.extend(produced);
+                            }
+                        } else {
+                            out.extend(produced);
+                        }
+                    } else {
+                        // Closing a field that started in an earlier paragraph (e.g. ZOTERO_BIBL).
+                        seq.is_bibl_end = true;
+                    }
+                }
+                RawInline::Tracked { class, info, items } => {
+                    let inner = self.resolve_fields_inner(items, seq, field_depth + 1)?;
+                    let wrapped = RawInline::Tracked {
+                        class,
+                        info,
+                        items: inner,
+                    };
+                    push_field_item(&mut stack, &mut out, wrapped);
+                }
+                RawInline::Link {
+                    target,
+                    title,
+                    items,
+                } => {
+                    let inner = self.resolve_fields_inner(items, seq, field_depth + 1)?;
+                    let wrapped = RawInline::Link {
+                        target,
+                        title,
+                        items: inner,
+                    };
+                    push_field_item(&mut stack, &mut out, wrapped);
+                }
+                other => {
+                    push_field_item(&mut stack, &mut out, other);
+                }
+            }
+        }
+        for field in stack {
+            let upper = field.instr.trim().to_ascii_uppercase();
+            if self.citations_enabled()
+                && (upper.starts_with("ADDIN ZOTERO_BIBL")
+                    || upper.starts_with("ADDIN MENDELEY BIBLIOGRAPHY")
+                    || upper.contains("CSL_BIBLIOGRAPHY"))
+            {
+                seq.is_bibl_start = true;
+            } else {
+                out.extend(field.result);
+            }
+        }
+        Ok(out)
+    }
+
+    fn finish_field(
+        &mut self,
+        instr: String,
+        result: Vec<RawInline>,
+        seq: &mut SeqInfo,
+    ) -> Vec<RawInline> {
+        let trimmed = instr.trim();
+        let upper = trimmed.to_ascii_uppercase();
+
+        if upper.starts_with("SEQ ") {
+            seq.has_any = true;
+            return result;
+        }
+
+        if upper.starts_with("XE ") {
+            let args = split_field_args(trimmed[3..].trim());
+            if let Some(entry) = args.first() {
+                return vec![RawInline::Inline(Inline::Span(
+                    Attr::new(
+                        "",
+                        vec!["indexref".into()],
+                        vec![("entry".into(), entry.clone())],
+                    ),
+                    Vec::new(),
+                ))];
+            }
+            return Vec::new();
+        }
+
+        if upper.starts_with("HYPERLINK ") {
+            if let Some((target, title)) = parse_hyperlink_instr(trimmed) {
+                let stripped = strip_hyperlink_underline(result);
+                return vec![RawInline::Link {
+                    target,
+                    title,
+                    items: stripped,
+                }];
+            }
+            return result;
+        }
+
+        if (upper.starts_with("PAGEREF ") || upper.starts_with("REF "))
+            && let Some(anchor) = parse_ref_instr(trimmed)
+        {
+            return vec![RawInline::Link {
+                target: format!("#{anchor}"),
+                title: Text::new(),
+                items: result,
+            }];
+        }
+
+        if self.citations_enabled() && upper.starts_with("ADDIN ") {
+            if upper.starts_with("ADDIN ZOTERO_BIBL")
+                || upper.starts_with("ADDIN MENDELEY BIBLIOGRAPHY")
+                || upper.contains("CSL_BIBLIOGRAPHY")
+            {
+                return Vec::new();
+            }
+            if let Some(cite) = self.parse_csl_citation(trimmed, result.clone()) {
+                return vec![RawInline::Inline(cite)];
+            }
+        }
+
+        result
+    }
+
+    fn parse_csl_citation(&mut self, instr: &str, result: Vec<RawInline>) -> Option<Inline> {
+        let json_start = instr.find('{')?;
+        let val: serde_json::Value = serde_json::from_str(&instr[json_start..]).ok()?;
+        let items = val.get("citationItems")?.as_array()?;
+        let mut citations = Vec::new();
+        for item in items {
+            let id = item
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
+                .or_else(|| {
+                    item.get("itemData")
+                        .and_then(|d| d.get("id"))
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_owned)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        })
+                })
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(item_data) = item.get("itemData") {
+                let mut obj = item_data.clone();
+                if let Some(map) = obj.as_object_mut() {
+                    // Pandoc keys each reference by the citationItem's `id`.
+                    map.insert("id".to_owned(), serde_json::Value::String(id.clone()));
+                }
+                let arr_json = serde_json::Value::Array(vec![obj]).to_string();
+                if let Ok(refs) = weavon_citeproc::csljson::read_references(
+                    &arr_json,
+                    self.context.limits.max_nesting_depth,
+                ) {
+                    for r in refs {
+                        let ref_id = r.id.clone();
+                        self.references
+                            .insert(ref_id, weavon_citeproc::csljson::reference_to_meta(&r));
+                    }
+                }
+            }
+            let prefix = item
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .map(|s| normalize_inline_list(tokenize_text_preserving_edges(s)))
+                .unwrap_or_default();
+            let mut suffix_inlines = Vec::new();
+            if let Some(locator) = item.get("locator").and_then(|v| v.as_str())
+                && !locator.is_empty()
+            {
+                suffix_inlines.push(Inline::Str(",".into()));
+                suffix_inlines.push(Inline::Space);
+                if let Some(label) = item.get("label").and_then(|v| v.as_str())
+                    && !label.is_empty()
+                {
+                    suffix_inlines.extend(tokenize_text_preserving_edges(label));
+                    suffix_inlines.push(Inline::Space);
+                }
+                suffix_inlines.extend(tokenize_text_preserving_edges(locator));
+                suffix_inlines.push(Inline::Space);
+            }
+            if let Some(suf) = item.get("suffix").and_then(|v| v.as_str())
+                && !suf.is_empty()
+            {
+                suffix_inlines.extend(tokenize_text_preserving_edges(suf));
+            }
+            let suffix = normalize_inline_list(suffix_inlines);
+            let mode = if item
+                .get("suppress-author")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                CitationMode::SuppressAuthor
+            } else {
+                CitationMode::NormalCitation
+            };
+            citations.push(Citation {
+                id,
+                prefix,
+                suffix,
+                mode,
+                note_num: 0,
+                hash: 0,
+            });
+        }
+        if citations.is_empty() {
+            return None;
+        }
+        let display_inlines = self.render_raw_inlines(result);
+        Some(Inline::Cite(citations, display_inlines))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SeqInfo {
+    pub(super) has_any: bool,
+    pub(super) is_bibl_start: bool,
+    pub(super) is_bibl_end: bool,
+}
+
+struct ActiveFieldSlot {
+    instr: String,
+    in_result: bool,
+    result: Vec<RawInline>,
+}
+
+fn push_field_item(stack: &mut [ActiveFieldSlot], out: &mut Vec<RawInline>, item: RawInline) {
+    if let Some(top) = stack.last_mut() {
+        if top.in_result {
+            top.result.push(item);
+        }
+    } else {
+        out.push(item);
+    }
+}
+
+/// Returns `true` for the field of a caption label: `SEQ Table` or
+/// `SEQ Figure`. Pandoc keeps the label of another sequence, for example
+/// `SEQ Figur`.
+pub(super) fn is_caption_label(instr: &str) -> bool {
+    let mut words = instr.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
+        && matches!(words.next(), Some("Table" | "Figure"))
+}
+
+fn parse_hyperlink_instr(instr: &str) -> Option<(Text, Text)> {
+    let rest = instr.trim()[9..].trim();
+    let tokens = split_field_args(rest);
+    let mut url: Option<String> = None;
+    let mut anchor: Option<String> = None;
+    let mut tooltip: Option<String> = None;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "\\l" => {
+                if let Some(a) = tokens.get(i + 1) {
+                    anchor = Some(a.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            "\\o" => {
+                if let Some(t) = tokens.get(i + 1) {
+                    tooltip = Some(t.clone());
+                    i += 2;
+                    continue;
+                }
+            }
+            s if s.starts_with('\\') => {
+                i += 1;
+                continue;
+            }
+            other => {
+                if url.is_none() {
+                    url = Some(other.to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+    let target = match (url, anchor) {
+        (Some(u), Some(a)) => format!("{u}#{a}"),
+        (Some(u), None) => u,
+        (None, Some(a)) => format!("#{a}"),
+        (None, None) => return None,
+    };
+    Some((target, tooltip.unwrap_or_default()))
+}
+
+fn parse_ref_instr(instr: &str) -> Option<String> {
+    let rest = instr.split_once(char::is_whitespace)?.1.trim();
+    let tokens = split_field_args(rest);
+    // Only emit a Link when the `\h` (create hyperlink) switch is present.
+    if !tokens.iter().any(|t| t == "\\h") {
+        return None;
+    }
+    tokens
+        .into_iter()
+        .find(|t| !t.is_empty() && !t.starts_with('\\'))
+}
+
+fn split_field_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if ch == '"' {
+            chars.next();
+            let mut arg = String::new();
+            while let Some(c) = chars.next() {
+                if c == '"' {
+                    break;
+                }
+                if c == '\\'
+                    && let Some(&next) = chars.peek()
+                    && (next == '"' || next == '\\')
+                {
+                    arg.push(next);
+                    chars.next();
+                    continue;
+                }
+                arg.push(c);
+            }
+            out.push(arg);
+        } else {
+            let mut arg = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                arg.push(c);
+                chars.next();
+            }
+            out.push(arg);
+        }
+    }
+    out
+}

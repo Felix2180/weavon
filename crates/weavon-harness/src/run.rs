@@ -1,0 +1,444 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use crate::cases::{Outcome, Unit};
+use crate::compare::{self, Verdict};
+use crate::exec::{Program, parallel_map};
+use crate::matrix::{self, UnitFact};
+use crate::{Session, parse_config, write_json};
+
+pub(super) enum RunOutcome<'a> {
+    Compared {
+        expected: &'a Outcome,
+        actual: Outcome,
+        verdict: Verdict,
+        detail: Option<String>,
+    },
+    NotRecorded,
+    Skipped,
+    NoResult {
+        expected: &'a Outcome,
+        error: String,
+    },
+}
+
+impl RunOutcome<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Compared { verdict, .. } if verdict.pass => "pass",
+            Self::Compared { .. } => "fail",
+            Self::NotRecorded => "not_recorded",
+            Self::Skipped => "skipped",
+            Self::NoResult { .. } => "no_result",
+        }
+    }
+
+    pub(super) fn passes(&self) -> bool {
+        matches!(self, Self::Compared { verdict, .. } if verdict.pass)
+    }
+
+    fn expected(&self) -> Option<&Outcome> {
+        match self {
+            Self::Compared { expected, .. } | Self::NoResult { expected, .. } => Some(expected),
+            Self::NotRecorded | Self::Skipped => None,
+        }
+    }
+}
+
+pub(super) struct UnitResult<'a> {
+    unit: &'a Unit,
+    pub(super) outcome: RunOutcome<'a>,
+}
+
+pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitResult<'a>> {
+    let run = |worker, unit: &Unit| {
+        let Some(stdin) = session.stdin(unit) else {
+            return RunOutcome::Skipped;
+        };
+        let Some(expected) = session.current(unit, &stdin) else {
+            return RunOutcome::NotRecorded;
+        };
+        match weavon.run_unit(
+            unit,
+            &stdin,
+            &session.work_dir(worker),
+            &session.config.root,
+        ) {
+            Ok(actual) => {
+                let verdict = compare::compare(unit, expected, &actual);
+                let detail = if verdict.pass {
+                    None
+                } else {
+                    compare::zip_stdout_difference(
+                        unit,
+                        &expected.stdout_bytes(),
+                        &actual.stdout_bytes(),
+                    )
+                };
+                RunOutcome::Compared {
+                    expected,
+                    actual,
+                    verdict,
+                    detail,
+                }
+            }
+            Err(error) => RunOutcome::NoResult { expected, error },
+        }
+    };
+    let results = parallel_map(&session.units, session.config.jobs, run);
+    session
+        .units
+        .iter()
+        .zip(results)
+        .map(|(unit, result)| {
+            let outcome = match result {
+                Some(RunOutcome::NoResult { .. }) | None => run(0, unit),
+                Some(result) => result,
+            };
+            UnitResult { unit, outcome }
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BaselineFile {
+    pub(super) passing: Vec<String>,
+}
+
+/// Reads the baseline. A file that is missing or not valid is an error,
+/// because an empty baseline would hide each regression.
+pub(super) fn load_baseline(path: &Path) -> Result<BTreeSet<String>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: BaselineFile =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file.passing.into_iter().collect())
+}
+
+fn failure_reason(result: &UnitResult<'_>) -> String {
+    match &result.outcome {
+        RunOutcome::NoResult { error, .. } => format!("no result: {error}"),
+        RunOutcome::NotRecorded => "no current oracle result, run record".to_owned(),
+        RunOutcome::Compared {
+            verdict, detail, ..
+        } => {
+            let mut parts = Vec::new();
+            if !verdict.exit_ok {
+                parts.push("exit code");
+            }
+            if !verdict.stderr_ok {
+                parts.push("stderr");
+            }
+            if !verdict.files_ok {
+                parts.push("file changes");
+            }
+            if !verdict.bytes_ok {
+                parts.push(if verdict.content_ok {
+                    "output bytes"
+                } else {
+                    "output"
+                });
+            }
+            let mut reason = parts.join(", ");
+            if let Some(detail) = detail {
+                reason.push_str(": ");
+                reason.push_str(detail);
+            }
+            reason
+        }
+        RunOutcome::Skipped => result.outcome.name().to_owned(),
+    }
+}
+
+pub(super) fn run(session: Session) -> Result<bool, String> {
+    let weavon = session.weavon()?;
+    let results = run_units(&session, &weavon);
+    let config = &session.config;
+
+    let (mut passing, mut failing, mut skipped, mut not_recorded, mut no_result) = (0, 0, 0, 0, 0);
+    let (mut byte_identical, mut content_identical) = (0, 0);
+    let mut problems = Vec::new();
+    for result in &results {
+        match &result.outcome {
+            RunOutcome::Compared { verdict, .. } => {
+                if verdict.exit_ok && verdict.stderr_ok && verdict.files_ok {
+                    byte_identical += usize::from(verdict.bytes_ok);
+                    content_identical += usize::from(verdict.content_ok);
+                }
+                if verdict.pass {
+                    passing += 1;
+                    continue;
+                }
+                failing += 1;
+            }
+            RunOutcome::Skipped => {
+                skipped += 1;
+                continue;
+            }
+            RunOutcome::NotRecorded => not_recorded += 1,
+            RunOutcome::NoResult { .. } => no_result += 1,
+        }
+        problems.push(result);
+    }
+    println!(
+        "harness: {} units: {passing} pass, {failing} fail, {no_result} no result, {not_recorded} not recorded, {skipped} skipped",
+        results.len()
+    );
+    println!(
+        "harness: output byte-identical {byte_identical}, content-identical {content_identical}"
+    );
+    for result in problems.iter().take(25) {
+        println!("  FAIL {} ({})", result.unit.id, failure_reason(result));
+    }
+    if problems.len() > 25 {
+        println!(
+            "  ... and {} more. See the report file.",
+            problems.len() - 25
+        );
+    }
+
+    let report_path = config
+        .report
+        .clone()
+        .unwrap_or_else(|| config.root.join("target/harness/report.json"));
+    let report_units: Vec<serde_json::Value> = results
+        .iter()
+        .map(|result| {
+            let (verdict, detail) = match &result.outcome {
+                RunOutcome::Compared {
+                    verdict, detail, ..
+                } => (Some(verdict), detail.as_deref()),
+                _ => (None, None),
+            };
+            let mut entry = serde_json::json!({
+                "id": result.unit.id,
+                "status": result.outcome.name(),
+                "verdict": verdict,
+            });
+            if let Some(detail) = detail {
+                entry["detail"] = serde_json::json!(detail);
+            }
+            if result.unit.capture_files.is_some() {
+                entry["oracle_writes_file"] =
+                    serde_json::json!(result.outcome.expected().and_then(Outcome::writes_file));
+            }
+            entry
+        })
+        .collect();
+    write_json(
+        &report_path,
+        &serde_json::json!({
+            "summary": {
+                "units": results.len(), "pass": passing, "fail": failing, "no_result": no_result,
+                "not_recorded": not_recorded, "skipped": skipped,
+                "byte_identical": byte_identical, "content_identical": content_identical,
+            },
+            "units": report_units,
+        }),
+    )?;
+
+    if let Some(matrix_path) = &config.matrix {
+        if !config.whole_suite() {
+            return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
+        }
+        let facts: Vec<UnitFact> = results
+            .iter()
+            .filter(|r| !matches!(r.outcome, RunOutcome::Skipped))
+            .map(|r| UnitFact {
+                kind: r.unit.kind.clone(),
+                from: r.unit.from.clone(),
+                to: r.unit.to.clone(),
+                covers: r.unit.covers.clone(),
+                pass: r.outcome.passes(),
+            })
+            .collect();
+        write_json(
+            matrix_path,
+            &matrix::build(&config.root.join("spec"), &facts)?,
+        )?;
+    }
+
+    let mut ok = true;
+    if let Some(baseline_path) = &config.baseline {
+        let passing_ids: BTreeSet<&str> = results
+            .iter()
+            .filter(|r| r.outcome.passes())
+            .map(|r| r.unit.id.as_str())
+            .collect();
+        // The first baseline does not exist before the first update.
+        let baseline = if config.update_baseline && !baseline_path.exists() {
+            BTreeSet::new()
+        } else {
+            load_baseline(baseline_path)?
+        };
+        // A unit of the baseline that the suite no longer has is a regression too.
+        let regressions = baseline_regressions(&baseline, &results, |id, present| {
+            config.selects(id) && (!config.files_only || present)
+        });
+        let new_passes = passing_ids
+            .iter()
+            .filter(|id| !baseline.contains(**id))
+            .count();
+        println!(
+            "harness: baseline {} units: {} regressions, {new_passes} new passes",
+            baseline.len(),
+            regressions.len()
+        );
+        for (id, _) in &regressions {
+            println!("  REGRESSION {id}");
+        }
+        ok = regressions.is_empty();
+        if config.update_baseline {
+            if !config.whole_suite() {
+                return Err(
+                    "--update-baseline needs the whole suite. Remove the filter.".to_owned(),
+                );
+            }
+            if !ok {
+                return Err("the baseline was not updated because there are regressions".to_owned());
+            }
+            let file = BaselineFile {
+                passing: passing_ids.iter().map(|id| (*id).to_owned()).collect(),
+            };
+            write_json(baseline_path, &file)?;
+            println!(
+                "harness: wrote {} passing units to {}",
+                file.passing.len(),
+                baseline_path.display()
+            );
+        }
+    }
+    Ok(ok)
+}
+
+fn print_block(title: &str, bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    println!("--- {title} ---");
+    print!("{text}");
+    if !text.ends_with('\n') && !text.is_empty() {
+        println!("\n(no newline at the end)");
+    }
+}
+
+pub(super) fn show(session: Session) -> Result<bool, String> {
+    let weavon = session.weavon()?;
+    let results = run_units(&session, &weavon);
+    let Some(result) = results.first() else {
+        return Err("no unit".to_owned());
+    };
+    let unit = result.unit;
+    println!("unit: {}", unit.id);
+    println!("status: {}", result.outcome.name());
+    if let RunOutcome::NoResult { error, .. } = &result.outcome {
+        println!("harness: {error}");
+    }
+    println!("command: pandoc {}", unit.args.join(" "));
+    if let Some(stdin) = session.stdin(unit) {
+        print_block("stdin", &stdin);
+    }
+    if let Some(expected) = result.outcome.expected() {
+        println!("expected exit code: {}", expected.exit);
+        print_block("expected stdout", &expected.stdout_bytes());
+        print_block("expected stderr", &expected.stderr_bytes());
+        if let Some(changes) = &expected.file_changes {
+            println!("expected file changes: {changes:#?}");
+        }
+    }
+    if let RunOutcome::Compared {
+        actual,
+        verdict,
+        detail,
+        ..
+    } = &result.outcome
+    {
+        println!("weavon exit code: {}", actual.exit);
+        print_block("weavon stdout", &actual.stdout_bytes());
+        print_block("weavon stderr", &actual.stderr_bytes());
+        if let Some(changes) = &actual.file_changes {
+            println!("weavon file changes: {changes:#?}");
+        }
+        println!("verdict: {verdict:?}");
+        if let Some(detail) = detail {
+            println!("difference: {detail}");
+        }
+    }
+    Ok(result.outcome.passes())
+}
+
+/// The result of [`check_baseline`].
+#[derive(Debug)]
+pub struct BaselineCheck {
+    /// The number of units that ran.
+    pub units: usize,
+    /// The number of units that pass.
+    pub passing: usize,
+    /// Each unit of the baseline that does not pass, with the reason.
+    pub regressions: Vec<String>,
+}
+
+/// Runs the conformance suite under `root` with the program `weavon` and
+/// lists each unit of the baseline that does not pass.
+///
+/// The baseline is `spec/baseline.json`. When the file
+/// `target/harness/local-baseline.json` exists, its units count too. A
+/// workstream writes that file for the units of its branch that are not on
+/// `main` yet.
+///
+/// A test calls this function, so that `cargo test`, coverage and mutation
+/// tests see the conformance suite.
+pub fn check_baseline(
+    root: &Path,
+    weavon: &Path,
+    timeout: Duration,
+) -> Result<BaselineCheck, String> {
+    let mut config = parse_config(&["run".to_owned()])?;
+    config.root = root.to_path_buf();
+    config.weavon = Some(weavon.to_path_buf());
+    config.timeout = timeout;
+    let session = Session::open(config)?;
+    let program = session.weavon()?;
+    let results = run_units(&session, &program);
+
+    let mut baseline = load_baseline(&root.join("spec/baseline.json"))?;
+    let local = root.join("target/harness/local-baseline.json");
+    if local.exists() {
+        baseline.extend(load_baseline(&local)?);
+    }
+    let regressions = baseline_regressions(&baseline, &results, |_, _| true)
+        .into_iter()
+        .map(|(id, result)| match result {
+            Some(result) => format!("{id} ({})", failure_reason(result)),
+            None => format!("{id} (the suite has no such unit)"),
+        })
+        .collect();
+    let passing = results
+        .iter()
+        .filter(|result| result.outcome.passes())
+        .count();
+    Ok(BaselineCheck {
+        units: results.len(),
+        passing,
+        regressions,
+    })
+}
+
+fn baseline_regressions<'a, 'b>(
+    baseline: &'a BTreeSet<String>,
+    results: &'a [UnitResult<'b>],
+    selected: impl Fn(&str, bool) -> bool,
+) -> Vec<(&'a str, Option<&'a UnitResult<'b>>)> {
+    let by_id: BTreeMap<_, _> = results
+        .iter()
+        .map(|result| (result.unit.id.as_str(), result))
+        .collect();
+    baseline
+        .iter()
+        .filter_map(|id| {
+            let result = by_id.get(id.as_str()).copied();
+            (selected(id, result.is_some()) && !result.is_some_and(|r| r.outcome.passes()))
+                .then_some((id.as_str(), result))
+        })
+        .collect()
+}

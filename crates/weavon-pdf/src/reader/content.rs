@@ -1,0 +1,708 @@
+//! The content stream interpreter.
+//!
+//! The interpreter runs the text operators, the graphics state operators,
+//! the marked-content operators and `Do`. It gives the text runs of a page
+//! in page space: one run for each shown string, with the baseline
+//! position, the font size and the style. A run in a `/Artifact`
+//! sequence has `is_artifact`. A run in a sequence with `/MCID` has that
+//! marked-content identifier.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use weavon_core::Result;
+
+use super::budget::{Budget, MAX_PAGE_TOKENS};
+use super::cmap::Font;
+use super::document::{Document, Page};
+use super::parser::{Dict, Object, Parser, Token, is_delimiter, is_white};
+
+/// The largest depth of the graphics state stack.
+const MAX_STATE_DEPTH: usize = 64;
+/// The largest depth of nested form XObjects.
+const MAX_FORM_DEPTH: usize = 8;
+/// The largest number of operands of one operator.
+const MAX_OPERANDS: usize = 128;
+/// The largest depth of the marked-content stack.
+const MAX_MARKED_DEPTH: usize = 256;
+
+/// A 2D affine matrix `[a b c d e f]`.
+type Matrix = [f64; 6];
+
+const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Returns `first × second`: the transform of `first`, then `second`.
+fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
+    [
+        first[0] * second[0] + first[1] * second[2],
+        first[0] * second[1] + first[1] * second[3],
+        first[2] * second[0] + first[3] * second[2],
+        first[2] * second[1] + first[3] * second[3],
+        first[4] * second[0] + first[5] * second[2] + second[4],
+        first[4] * second[1] + first[5] * second[3] + second[5],
+    ]
+}
+
+/// One shown string on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TextRun {
+    pub(crate) text: String,
+    /// The start of the baseline in page space.
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    /// The end of the baseline in page space.
+    pub(crate) end_x: f64,
+    /// The font size in page space.
+    pub(crate) font_size: f64,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) monospace: bool,
+    /// The innermost marked-content identifier.
+    pub(crate) mcid: Option<i64>,
+    /// `true` inside a `/Artifact` sequence.
+    pub(crate) is_artifact: bool,
+}
+
+/// The content of one page.
+#[derive(Debug, Default)]
+pub(crate) struct PageContent {
+    pub(crate) runs: Vec<TextRun>,
+    /// The number of images that are not artifacts.
+    pub(crate) image_count: usize,
+    /// `true` when the page has more content than a limit of the page or
+    /// of the document.
+    pub(crate) truncated: bool,
+    /// The number of content streams that did not decode.
+    pub(crate) skipped_streams: usize,
+}
+
+#[derive(Clone)]
+struct GraphicsState {
+    ctm: Matrix,
+    font: Option<Rc<Font>>,
+    font_size: f64,
+    char_spacing: f64,
+    word_spacing: f64,
+    horizontal_scale: f64,
+    leading: f64,
+    rise: f64,
+}
+
+impl Default for GraphicsState {
+    fn default() -> Self {
+        GraphicsState {
+            ctm: IDENTITY,
+            font: None,
+            font_size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+        }
+    }
+}
+
+struct Marked {
+    artifact: bool,
+    mcid: Option<i64>,
+}
+
+/// The fonts and the decoded form XObjects of a document, by object
+/// number. Each loads once, also when many pages use it, so a shared form
+/// uses the decode budget once.
+#[derive(Default)]
+pub(crate) struct ResourceCache {
+    fonts: HashMap<u32, Rc<Font>>,
+    forms: HashMap<u32, Rc<Vec<u8>>>,
+}
+
+struct Interpreter<'d, 'a> {
+    document: &'d mut Document<'a>,
+    cache: &'d mut ResourceCache,
+    budget: &'d mut Budget,
+    out: PageContent,
+    state: GraphicsState,
+    stack: Vec<GraphicsState>,
+    /// The `q` operators above the stack limit, so `Q` stays balanced.
+    overflow: usize,
+    text_matrix: Matrix,
+    line_matrix: Matrix,
+    marked: Vec<Marked>,
+    marked_overflow: usize,
+    forms: Vec<u32>,
+    /// The content tokens of the page, the operands and the forms included.
+    tokens: usize,
+    /// `true` after a limit stops the page.
+    stopped: bool,
+}
+
+/// Runs the content streams of a page. The work takes from `budget`, so
+/// the work of all pages has a fixed limit.
+pub(crate) fn interpret(
+    document: &mut Document<'_>,
+    cache: &mut ResourceCache,
+    budget: &mut Budget,
+    page: &Page,
+) -> Result<PageContent> {
+    let mut interpreter = Interpreter {
+        document,
+        cache,
+        budget,
+        out: PageContent::default(),
+        state: GraphicsState::default(),
+        stack: Vec::new(),
+        overflow: 0,
+        text_matrix: IDENTITY,
+        line_matrix: IDENTITY,
+        marked: Vec::new(),
+        marked_overflow: 0,
+        forms: Vec::new(),
+        tokens: 0,
+        stopped: false,
+    };
+    let contents = interpreter.document.lookup(&page.dict, "Contents")?;
+    let streams = match contents {
+        Object::Array(items) => items,
+        other => Rc::from([other]),
+    };
+    // The streams of a page join into one stream: an operator can start in
+    // one stream and end in the next.
+    let mut data = Vec::new();
+    for item in streams.iter().take(10_000) {
+        if let Object::Stream(stream) = interpreter.document.resolve(item)? {
+            match interpreter.document.decode_stream(&stream)? {
+                Ok(bytes) => {
+                    data.extend_from_slice(&bytes);
+                    data.push(b'\n');
+                }
+                Err(_) => interpreter.out.skipped_streams += 1,
+            }
+        }
+    }
+    interpreter.run(&data, &page.resources, 0)?;
+    Ok(interpreter.out)
+}
+
+impl Interpreter<'_, '_> {
+    /// Stops the page: a limit of the page or of the document is reached.
+    fn stop(&mut self) {
+        self.out.truncated = true;
+        self.stopped = true;
+    }
+
+    /// Returns the tokens that the page can still use.
+    fn tokens_left(&self) -> usize {
+        MAX_PAGE_TOKENS
+            .saturating_sub(self.tokens)
+            .min(self.budget.tokens_left())
+    }
+
+    /// Runs content data. Each token counts, the operands and the tokens
+    /// inside arrays included, and the data counts as lexed bytes again
+    /// at each run of a form.
+    fn run(&mut self, data: &[u8], resources: &Rc<Dict>, depth: usize) -> Result<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        if !self.budget.take_lexed(data.len()) {
+            self.stop();
+            return Ok(());
+        }
+        let max_depth = self.document.max_depth();
+        let mut parser = Parser::new(data, 0, max_depth);
+        let mut operands: Vec<Object> = Vec::new();
+        let mut counted = 0usize;
+        let mut steps = 0usize;
+        let mut limited = false;
+        loop {
+            let used = parser.lexer.tokens - counted;
+            counted = parser.lexer.tokens;
+            self.tokens += used;
+            self.budget.take_tokens(used);
+            if self.stopped {
+                break;
+            }
+            steps += 1;
+            if steps.is_multiple_of(4096) {
+                self.document.check_deadline()?;
+            }
+            parser.lexer.max_tokens = counted.saturating_add(self.tokens_left());
+            let token = match parser.lexer.next() {
+                Ok(Some(token)) => token,
+                Ok(None) => break,
+                Err(_) => {
+                    limited = parser.lexer.at_token_limit();
+                    break;
+                }
+            };
+            let Token::Keyword(operator) = token else {
+                match parser.object_from(token, 0) {
+                    Ok(object) if operands.len() < MAX_OPERANDS => operands.push(object),
+                    Ok(_) => {}
+                    Err(_) => {
+                        limited = parser.lexer.at_token_limit();
+                        break;
+                    }
+                }
+                continue;
+            };
+            if operator == b"BI" {
+                self.inline_image(&mut parser);
+            } else {
+                self.operator(operator, &operands, resources, depth)?;
+            }
+            operands.clear();
+        }
+        let used = parser.lexer.tokens - counted;
+        self.tokens += used;
+        self.budget.take_tokens(used);
+        // A token limit stops the page. Another lexer error ends this data
+        // only.
+        if limited {
+            if self.budget.tokens_left() == 0 {
+                self.budget.exhausted = true;
+            }
+            self.stop();
+        }
+        Ok(())
+    }
+
+    fn operator(
+        &mut self,
+        operator: &[u8],
+        operands: &[Object],
+        resources: &Rc<Dict>,
+        depth: usize,
+    ) -> Result<()> {
+        let number = |index: usize| operands.get(index).and_then(Object::as_f64);
+        match operator {
+            b"q" => {
+                if self.stack.len() < MAX_STATE_DEPTH {
+                    self.stack.push(self.state.clone());
+                } else {
+                    self.overflow += 1;
+                }
+            }
+            b"Q" => {
+                if self.overflow > 0 {
+                    self.overflow -= 1;
+                } else if let Some(state) = self.stack.pop() {
+                    self.state = state;
+                }
+            }
+            b"cm" => {
+                if let Some(matrix) = matrix_of(operands) {
+                    self.state.ctm = multiply(&matrix, &self.state.ctm);
+                }
+            }
+            b"BT" => {
+                self.text_matrix = IDENTITY;
+                self.line_matrix = IDENTITY;
+            }
+            b"Tf" => {
+                if let (Some(name), Some(size)) =
+                    (operands.first().and_then(Object::as_name), number(1))
+                {
+                    self.state.font = Some(self.font(resources, name)?);
+                    self.state.font_size = size;
+                }
+            }
+            b"Tc" => self.state.char_spacing = number(0).unwrap_or(0.0),
+            b"Tw" => self.state.word_spacing = number(0).unwrap_or(0.0),
+            b"Tz" => self.state.horizontal_scale = number(0).unwrap_or(100.0) / 100.0,
+            b"TL" => self.state.leading = number(0).unwrap_or(0.0),
+            b"Ts" => self.state.rise = number(0).unwrap_or(0.0),
+            b"Td" => self.move_line(number(0).unwrap_or(0.0), number(1).unwrap_or(0.0)),
+            b"TD" => {
+                let (tx, ty) = (number(0).unwrap_or(0.0), number(1).unwrap_or(0.0));
+                self.state.leading = -ty;
+                self.move_line(tx, ty);
+            }
+            b"Tm" => {
+                if let Some(matrix) = matrix_of(operands) {
+                    self.text_matrix = matrix;
+                    self.line_matrix = matrix;
+                }
+            }
+            b"T*" => self.next_line(),
+            b"Tj" => {
+                if let Some(bytes) = operands.first().and_then(Object::as_bytes) {
+                    self.show(bytes);
+                }
+            }
+            b"'" => {
+                self.next_line();
+                if let Some(bytes) = operands.first().and_then(Object::as_bytes) {
+                    self.show(bytes);
+                }
+            }
+            b"\"" => {
+                self.state.word_spacing = number(0).unwrap_or(0.0);
+                self.state.char_spacing = number(1).unwrap_or(0.0);
+                self.next_line();
+                if let Some(bytes) = operands.get(2).and_then(Object::as_bytes) {
+                    self.show(bytes);
+                }
+            }
+            b"TJ" => {
+                for item in operands
+                    .first()
+                    .and_then(Object::as_array)
+                    .unwrap_or_default()
+                {
+                    if self.stopped {
+                        break;
+                    }
+                    match item {
+                        Object::Str(bytes) => self.show(bytes),
+                        other => {
+                            if let Some(adjust) = other.as_f64() {
+                                let tx = -adjust / 1000.0
+                                    * self.state.font_size
+                                    * self.state.horizontal_scale;
+                                self.advance(tx);
+                            }
+                        }
+                    }
+                }
+            }
+            b"BMC" => self.begin_marked(operands.first().and_then(Object::as_name), None),
+            b"BDC" => {
+                let mcid = match operands.get(1) {
+                    Some(Object::Dict(dict)) => dict.get("MCID").and_then(Object::as_i64),
+                    Some(Object::Name(name)) => {
+                        let properties = self.document.lookup_dict(resources, "Properties")?;
+                        match properties.get(&**name) {
+                            Some(value) => self
+                                .document
+                                .resolve(value)?
+                                .as_dict()
+                                .and_then(|dict| dict.get("MCID"))
+                                .and_then(Object::as_i64),
+                            None => None,
+                        }
+                    }
+                    _ => None,
+                };
+                self.begin_marked(operands.first().and_then(Object::as_name), mcid);
+            }
+            b"EMC" => {
+                if self.marked_overflow > 0 {
+                    self.marked_overflow -= 1;
+                } else {
+                    self.marked.pop();
+                }
+            }
+            b"Do" => {
+                if let Some(name) = operands.first().and_then(Object::as_name) {
+                    self.draw_xobject(name, resources, depth)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn begin_marked(&mut self, tag: Option<&str>, mcid: Option<i64>) {
+        if self.marked.len() >= MAX_MARKED_DEPTH {
+            self.marked_overflow += 1;
+            return;
+        }
+        self.marked.push(Marked {
+            artifact: tag == Some("Artifact"),
+            mcid,
+        });
+    }
+
+    fn is_artifact(&self) -> bool {
+        self.marked.iter().any(|marked| marked.artifact)
+    }
+
+    fn mcid(&self) -> Option<i64> {
+        self.marked.iter().rev().find_map(|marked| marked.mcid)
+    }
+
+    fn font(&mut self, resources: &Dict, name: &str) -> Result<Rc<Font>> {
+        let fonts = self.document.lookup_dict(resources, "Font")?;
+        let Some(entry) = fonts.get(name) else {
+            return Ok(Rc::new(Font::fallback()));
+        };
+        let id = entry.ref_id();
+        if let Some(id) = id
+            && let Some(font) = self.cache.fonts.get(&id)
+        {
+            return Ok(Rc::clone(font));
+        }
+        let font = match self.document.resolve(entry)?.as_dict() {
+            Some(dict) => Rc::new(Font::load(self.document, dict)?),
+            None => Rc::new(Font::fallback()),
+        };
+        if let Some(id) = id {
+            self.cache.fonts.insert(id, Rc::clone(&font));
+        }
+        Ok(font)
+    }
+
+    fn move_line(&mut self, tx: f64, ty: f64) {
+        self.line_matrix = multiply(&[1.0, 0.0, 0.0, 1.0, tx, ty], &self.line_matrix);
+        self.text_matrix = self.line_matrix;
+    }
+
+    fn next_line(&mut self) {
+        self.move_line(0.0, -self.state.leading);
+    }
+
+    /// Moves the text position by `tx` in text space.
+    fn advance(&mut self, tx: f64) {
+        let matrix = &mut self.text_matrix;
+        matrix[4] += tx * matrix[0];
+        matrix[5] += tx * matrix[1];
+    }
+
+    /// Returns the current baseline point in page space.
+    fn point(&self) -> (f64, f64) {
+        let full = multiply(&self.text_matrix, &self.state.ctm);
+        let rise = self.state.rise;
+        (full[2] * rise + full[4], full[3] * rise + full[5])
+    }
+
+    /// Shows a string. The text grows only to the text budget that is
+    /// left, so a long CMap destination that repeats in one string cannot
+    /// build a large string before the budget check.
+    fn show(&mut self, bytes: &[u8]) {
+        if self.stopped {
+            return;
+        }
+        // One byte stays for the run itself, as in `push_run`.
+        let left = self
+            .budget
+            .text_left(self.document.source_bytes())
+            .saturating_sub(1);
+        let font = match &self.state.font {
+            Some(font) => Rc::clone(font),
+            None => Rc::new(Font::fallback()),
+        };
+        let full = multiply(&self.text_matrix, &self.state.ctm);
+        let font_size = (self.state.font_size * full[2].hypot(full[3])).abs();
+        let (x, y) = self.point();
+        let mut text = String::new();
+        let size = self.state.font_size;
+        let (char_spacing, word_spacing, scale) = (
+            self.state.char_spacing,
+            self.state.word_spacing,
+            self.state.horizontal_scale,
+        );
+        let mut advance = 0.0;
+        let mut full_budget = false;
+        font.glyphs(bytes, |glyph| {
+            if full_budget {
+                return;
+            }
+            for c in glyph.text.chars().filter(|c| !c.is_control() || *c == '\t') {
+                if text.len() + c.len_utf8() > left {
+                    full_budget = true;
+                    return;
+                }
+                text.push(c);
+            }
+            let spacing = if glyph.is_space { word_spacing } else { 0.0 };
+            advance += (glyph.width * size + char_spacing + spacing) * scale;
+        });
+        self.advance(advance);
+        let (end_x, _) = self.point();
+        if full_budget {
+            // The text budget is for the whole document.
+            self.budget.exhausted = true;
+            self.stop();
+        }
+        if text.is_empty() {
+            return;
+        }
+        let run = TextRun {
+            text,
+            x: x.min(end_x),
+            y,
+            end_x: x.max(end_x),
+            font_size,
+            bold: font.bold,
+            italic: font.italic,
+            monospace: font.monospace,
+            mcid: self.mcid(),
+            is_artifact: self.is_artifact(),
+        };
+        self.push_run(run);
+    }
+
+    /// Adds a run. A run that continues the last run on the same line,
+    /// with the same style and marks, joins it. A small gap becomes a
+    /// space, so the number of runs stays small. The text and each new run
+    /// take from the budget of the document.
+    fn push_run(&mut self, run: TextRun) {
+        let source = self.document.source_bytes();
+        if !self.budget.take_text(run.text.len() + 1, source) {
+            self.stop();
+            return;
+        }
+        if let Some(last) = self.out.runs.last_mut() {
+            let size = last.font_size.max(run.font_size).max(0.1);
+            let gap = run.x - last.end_x;
+            if last.mcid == run.mcid
+                && last.is_artifact == run.is_artifact
+                && (last.bold, last.italic, last.monospace) == (run.bold, run.italic, run.monospace)
+                && (last.font_size - run.font_size).abs() < 0.05 * size
+                && (last.y - run.y).abs() < 0.05 * size
+                && gap > -0.1 * size
+                && gap < 0.9 * size
+            {
+                if gap > 0.18 * size
+                    && !last.text.ends_with(char::is_whitespace)
+                    && !run.text.starts_with(char::is_whitespace)
+                {
+                    last.text.push(' ');
+                }
+                last.text.push_str(&run.text);
+                last.end_x = run.end_x;
+                return;
+            }
+        }
+        if !self.budget.take_run() {
+            self.stop();
+            return;
+        }
+        self.out.runs.push(run);
+    }
+
+    fn image(&mut self) {
+        if !self.is_artifact() {
+            self.out.image_count += 1;
+        }
+    }
+
+    fn draw_xobject(&mut self, name: &str, resources: &Rc<Dict>, depth: usize) -> Result<()> {
+        let xobjects = self.document.lookup_dict(resources, "XObject")?;
+        let Some(entry) = xobjects.get(name) else {
+            return Ok(());
+        };
+        let id = entry.ref_id();
+        let Object::Stream(stream) = self.document.resolve(entry)? else {
+            return Ok(());
+        };
+        match stream.dict.get("Subtype").and_then(Object::as_name) {
+            Some("Image") => self.image(),
+            Some("Form") => {
+                // A form that draws itself, directly or through other
+                // forms, stops here.
+                if depth >= MAX_FORM_DEPTH || id.is_some_and(|id| self.forms.contains(&id)) {
+                    return Ok(());
+                }
+                // Each run of a form takes from the budget, also when the
+                // form data is in the cache.
+                if !self.budget.take_form_run() {
+                    self.stop();
+                    return Ok(());
+                }
+                let cached = id.and_then(|id| self.cache.forms.get(&id)).map(Rc::clone);
+                let data = match cached {
+                    Some(data) => data,
+                    None => match self.document.decode_stream(&stream)? {
+                        Ok(data) => {
+                            let data = Rc::new(data);
+                            if let Some(id) = id {
+                                self.cache.forms.insert(id, Rc::clone(&data));
+                            }
+                            data
+                        }
+                        Err(_) => {
+                            self.out.skipped_streams += 1;
+                            return Ok(());
+                        }
+                    },
+                };
+                let form_resources = match self.document.lookup(&stream.dict, "Resources")? {
+                    Object::Dict(dict) => dict,
+                    _ => Rc::clone(resources),
+                };
+                let saved_state = self.state.clone();
+                let saved_stack = self.stack.len();
+                let saved_marked = self.marked.len();
+                let saved_text = (self.text_matrix, self.line_matrix);
+                if let Some(matrix) = self
+                    .document
+                    .lookup(&stream.dict, "Matrix")?
+                    .as_array()
+                    .and_then(matrix_of)
+                {
+                    self.state.ctm = multiply(&matrix, &self.state.ctm);
+                }
+                if let Some(id) = id {
+                    self.forms.push(id);
+                }
+                let result = self.run(&data, &form_resources, depth + 1);
+                if id.is_some() {
+                    self.forms.pop();
+                }
+                self.state = saved_state;
+                self.stack.truncate(saved_stack);
+                self.marked.truncate(saved_marked);
+                (self.text_matrix, self.line_matrix) = saved_text;
+                result?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Skips an inline image: the key and value pairs, `ID`, the data
+    /// and `EI`.
+    fn inline_image(&mut self, parser: &mut Parser<'_>) {
+        loop {
+            match parser.lexer.next() {
+                Ok(Some(Token::Keyword(b"ID"))) => break,
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return,
+            }
+        }
+        let data = parser.lexer.data;
+        let mut position = parser.lexer.pos + 1;
+        while position + 2 <= data.len() {
+            if is_white(data[position - 1])
+                && data[position..].starts_with(b"EI")
+                && data
+                    .get(position + 2)
+                    .is_none_or(|&b| is_white(b) || is_delimiter(b))
+            {
+                parser.lexer.pos = position + 2;
+                self.image();
+                return;
+            }
+            position += 1;
+        }
+        parser.lexer.pos = data.len();
+        self.image();
+    }
+}
+
+fn matrix_of(operands: &[Object]) -> Option<Matrix> {
+    if operands.len() < 6 {
+        return None;
+    }
+    let mut matrix = [0.0; 6];
+    for (slot, operand) in matrix.iter_mut().zip(&operands[operands.len() - 6..]) {
+        *slot = operand.as_f64()?;
+    }
+    Some(matrix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplies_matrices_in_pdf_order() {
+        let scale = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+        let shift = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+        assert_eq!(multiply(&scale, &shift), [2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
+        assert_eq!(multiply(&shift, &scale), [2.0, 0.0, 0.0, 2.0, 20.0, 40.0]);
+    }
+}

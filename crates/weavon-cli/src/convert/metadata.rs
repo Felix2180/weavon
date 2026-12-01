@@ -1,0 +1,572 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Component, Path};
+
+use weavon::ast::{Inline, Meta, MetaValue, Pandoc};
+use weavon::{
+    Context, Error, Extension, LogMessage, ReaderOptions, Result, Sources, Text, Verbosity, formats,
+};
+use weavon_yaml::{Entrance, Kind, Limits, Node, ResolveOptions, Value};
+
+use super::resources::{data_file, data_path, find_resource, resource_candidates};
+use crate::node::NodeExt;
+use crate::settings::Settings;
+
+/// Converts a YAML metadata node: a string is Markdown text. With
+/// `preserve_yaml_types`, a plain number keeps its source text, so
+/// `version: 3.10` stays `3.10`.
+fn yaml_to_meta(node: &Node, options: &ReaderOptions, context: &mut Context) -> Result<MetaValue> {
+    Ok(match node.resolve() {
+        Value::Sequence(items) => MetaValue::MetaList(
+            items
+                .iter()
+                .map(|item| yaml_to_meta(item, options, context))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Mapping(entries) => {
+            let mut map = BTreeMap::new();
+            for (key, value) in entries {
+                map.insert(
+                    key.as_str().unwrap_or_default().to_owned(),
+                    yaml_to_meta(value, options, context)?,
+                );
+            }
+            MetaValue::MetaMap(map)
+        }
+        Value::Bool(b) => MetaValue::MetaBool(b),
+        Value::Null => MetaValue::MetaString(String::new()),
+        _ => {
+            let preserve = ResolveOptions {
+                preserve_scalar_lexemes: true,
+            };
+            let text = match node.value_with(preserve) {
+                Ok(Value::String(text)) if options.preserve_yaml_types => text.to_owned(),
+                _ => node.text_form().unwrap_or_default(),
+            };
+            markdown_meta(&text, options, context)?
+        }
+    })
+}
+
+/// The reader options of the strings of a metadata file: the options of the
+/// input, with the extensions of `markdown` unless the input format is
+/// `markdown` or `commonmark` (oracle probes of cli-R9-23).
+pub(super) fn metadata_options(reader_options: &ReaderOptions, from: &str) -> ReaderOptions {
+    let mut options = reader_options.clone();
+    if !matches!(from, "markdown" | "commonmark") {
+        options.extensions = weavon::default_extensions("markdown");
+    }
+    options.extensions.enable(Extension::YamlMetadataBlock);
+    options
+}
+
+/// A YAML double-quoted scalar with the characters of `text`.
+fn yaml_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Parses a metadata string as Markdown. The Markdown reader reads it as the
+/// value of a metadata block, so that the string gets the rules of a YAML
+/// metadata block: blocks for a final line break, else inlines (cli-R9-04).
+///
+/// Without a Markdown reader the text becomes words and spaces.
+fn markdown_meta(text: &str, options: &ReaderOptions, context: &mut Context) -> Result<MetaValue> {
+    if let Some(reader) = formats::text_reader("markdown") {
+        let source = format!("---\nx: {}\n---\n", yaml_quoted(text));
+        let mut doc = reader.read(&Sources::from_text(&source), options, context)?;
+        return Ok(doc
+            .meta
+            .0
+            .remove("x")
+            .unwrap_or(MetaValue::MetaInlines(Vec::new())));
+    }
+    let mut inlines = Vec::new();
+    for (index, line) in text.trim().split('\n').enumerate() {
+        if index > 0 {
+            inlines.push(Inline::SoftBreak);
+        }
+        for (position, word) in line.split_whitespace().enumerate() {
+            if position > 0 {
+                inlines.push(Inline::Space);
+            }
+            inlines.push(Inline::Str(word.to_owned()));
+        }
+    }
+    Ok(MetaValue::MetaInlines(inlines))
+}
+
+/// The file `abbreviations` of the user data folder.
+pub(super) fn data_abbreviations(data_dir: &str) -> String {
+    data_path(data_dir, "abbreviations")
+}
+
+/// The second place of a metadata file: the `metadata` folder of the user data folder.
+pub(super) fn data_metadata_file(path: &str, data_dir: &str) -> String {
+    data_file(data_dir, "metadata", path)
+}
+
+/// Reads a metadata file from the working directory or the user data directory.
+pub(super) fn read_metadata_file(
+    path: &str,
+    data_dir: &str,
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Meta> {
+    let bytes = context
+        .host()
+        .read_file(path)
+        .or_else(|error| {
+            if stays_in_metadata_directory(path) {
+                context
+                    .host()
+                    .read_file(&data_metadata_file(path, data_dir))
+            } else {
+                Err(error)
+            }
+        })
+        .map_err(|_| Error::CouldNotFindMetadataFile(path.to_owned()))?;
+    let entrance = Entrance::MetadataFile { name: path };
+    let text =
+        crate::node::decode_text(&bytes).map_err(|error| Error::Parse(error.report(entrance)))?;
+    let limits = Limits {
+        max_depth: context.limits.max_nesting_depth,
+        ..Limits::default()
+    };
+    let root =
+        weavon_yaml::parse(&text, limits).map_err(|error| Error::Parse(error.report(entrance)))?;
+    let mut meta = Meta::default();
+    match &root.kind {
+        Kind::Mapping(entries) => {
+            for (key, value) in entries {
+                let value = yaml_to_meta(value, options, context)?;
+                meta.insert(key.as_str().unwrap_or_default().to_owned(), value);
+            }
+        }
+        _ if root.is_null() => {}
+        _ => {
+            let mark = root.mark;
+            return Err(Error::Parse(format!(
+                "Error at \"{path}\" (line {}, column {}):\nexpected YAML object",
+                mark.line, mark.column
+            )));
+        }
+    }
+    Ok(meta)
+}
+
+/// Checks that the relative path stays inside the metadata folder.
+pub(super) fn stays_in_metadata_directory(path: &str) -> bool {
+    let mut depth = 0;
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Reads the metadata files. A later file replaces a key of an earlier file.
+pub(super) fn read_metadata_files(
+    settings: &Settings,
+    data_dir: &str,
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Meta> {
+    let mut from_files = Meta::default();
+    for path in &settings.metadata_files {
+        let meta = read_metadata_file(path, data_dir, options, context)?;
+        for (key, value) in meta.0 {
+            from_files.0.insert(key, value);
+        }
+    }
+    Ok(from_files)
+}
+
+/// Adds the metadata of the metadata files and the `-M` values to the
+/// document metadata.
+pub(super) fn apply_metadata(doc: &mut Pandoc, from_files: Meta, settings: &Settings) {
+    for (key, value) in from_files.0 {
+        doc.meta.0.entry(key).or_insert(value);
+    }
+    for (key, mut values) in group_by_key(
+        settings
+            .metadata
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone())),
+    ) {
+        let value = if values.len() == 1 {
+            values.remove(0)
+        } else {
+            MetaValue::MetaList(values)
+        };
+        doc.meta.insert(key, value);
+    }
+}
+
+/// Groups the values of each key in the order of the input, with a sorted map,
+/// so that many keys do not take quadratic time.
+pub(super) fn group_by_key<K: Ord, V>(
+    entries: impl Iterator<Item = (K, V)>,
+) -> BTreeMap<K, Vec<V>> {
+    let mut grouped: BTreeMap<K, Vec<V>> = BTreeMap::new();
+    for (key, value) in entries {
+        grouped.entry(key).or_default().push(value);
+    }
+    grouped
+}
+
+/// Sets the metadata fields of `--bibliography`, `--csl` and `--citation-abbreviations`.
+pub(super) fn add_citation_metadata(doc: &mut Pandoc, settings: &Settings) {
+    if !settings.bibliography.is_empty() {
+        let files = settings
+            .bibliography
+            .iter()
+            .map(|file| MetaValue::MetaString(file.clone()))
+            .collect();
+        doc.meta.insert("bibliography", MetaValue::MetaList(files));
+    }
+    if let Some(csl) = &settings.csl {
+        doc.meta.insert("csl", MetaValue::MetaString(csl.clone()));
+    }
+    // The key of a defaults file replaces the options. As for a repeated
+    // `-M`, one option is a string and more options are a list.
+    // The key of a defaults file replaces the options and `-M`. Each
+    // option is a `-M citation-abbreviations=FILE` in the order of the
+    // command line (`cli::apply`).
+    if let Some(file) = &settings.citation_abbreviations {
+        doc.meta.insert(
+            "citation-abbreviations",
+            MetaValue::MetaString(file.clone()),
+        );
+    }
+}
+
+pub(super) fn metadata_language(value: &MetaValue) -> Option<Text> {
+    match value {
+        MetaValue::MetaString(_) | MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => {
+            Some(weavon::shared::stringify_meta(value))
+        }
+        MetaValue::MetaBool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+pub(super) fn reader_language(settings: &Settings) -> Option<Text> {
+    let mut values = settings.metadata.iter().filter(|(key, _)| key == "lang");
+    let (_, value) = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    metadata_language(value)
+}
+
+pub(super) fn document_language(doc: &Pandoc) -> Option<Text> {
+    doc.meta.get("lang").and_then(metadata_language)
+}
+
+/// The conversion phase that a translation table is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Reader,
+    Writer,
+}
+
+/// Sets the translation table for the next phase.
+///
+/// The lookup tries the full tag, then the language and script when the tag
+/// also has a region, then the language alone. All the candidates in the user
+/// data folder come before the embedded tables.
+pub(super) fn load_translations(
+    lang: Option<&str>,
+    phase: Phase,
+    data_dir: &str,
+    context: &mut Context,
+) {
+    use weavon_citeproc::lang::{parse_lang, render_lang};
+
+    let text = lang.filter(|lang| !lang.is_empty()).unwrap_or("en");
+    let lang = match parse_lang(text).map_err(|_| text) {
+        Ok(lang) => lang,
+        Err(text) => {
+            // Pandoc reports the value at once in the reader phase. In the
+            // writer phase, it reports the value only at the first label
+            // lookup, and `Context` has no hook for that lookup.
+            if phase == Phase::Reader {
+                context.report(LogMessage::InvalidLang(text.into()));
+            }
+            context.set_translations(Some(BTreeMap::new()));
+            return;
+        }
+    };
+    let full = render_lang(&lang);
+    let base = lang.language.as_str();
+    let script = lang
+        .script
+        .as_ref()
+        .filter(|_| lang.region.is_some())
+        .map(|script| format!("{base}-{script}"));
+    let mut tags = vec![full.as_str()];
+    for tag in [script.as_deref(), Some(base)].into_iter().flatten() {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let directory = data_path(data_dir, "translations");
+    let mut names = None;
+    let table = tags.iter().find_map(|tag| {
+        let name = format!("{tag}.yaml");
+        read_translation_file(&data_path(&directory, &name), context).or_else(|| {
+            let files = names.get_or_insert_with(|| {
+                let mut files = context
+                    .host()
+                    .list_directory(&directory)
+                    .unwrap_or_default();
+                files.sort_unstable();
+                files
+            });
+            let file = files
+                .iter()
+                .find(|file| *file != &name && file.eq_ignore_ascii_case(&name))?;
+            read_translation_file(&data_path(&directory, file), context)
+        })
+    });
+    let table = table.or_else(|| {
+        let pairs = tags
+            .iter()
+            .find_map(|tag| weavon_data::terms::term_table(tag))?;
+        Some(
+            pairs
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into()))
+                .collect(),
+        )
+    });
+    match table {
+        Some(table) => context.set_translations(Some(table)),
+        None => context.set_translation_missing(full, format!("translations/{base}.yaml")),
+    }
+}
+
+fn read_translation_file(path: &str, context: &mut Context) -> Option<BTreeMap<Text, Text>> {
+    if !context.host().file_exists(path) {
+        return None;
+    }
+    let max_bytes = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
+    let bytes = context.host().read_file_limited(path, max_bytes).ok()?;
+    let text = crate::node::decode_text(&bytes).ok()?;
+    let root = weavon_yaml::parse(&text, Limits::default()).ok()?;
+    let Kind::Mapping(entries) = root.kind else {
+        return None;
+    };
+    Some(
+        entries
+            .into_iter()
+            .filter_map(
+                |(key, value)| match (key.value().ok()?, value.value().ok()?) {
+                    (Value::String(key), Value::String(value)) => {
+                        Some((key.to_owned(), value.to_owned()))
+                    }
+                    _ => None,
+                },
+            )
+            .collect(),
+    )
+}
+
+/// Runs the citation filter of `weavon-citeproc` with the resource path
+/// and the Markdown reader of this program. Pandoc reads the style, the
+/// locales, the bibliographies and the abbreviations also with `--sandbox`
+/// (oracle probe of r-b98611b-16bf516 finding 4), so the filter uses the
+/// host of the program for its time.
+pub(super) fn run_citeproc(
+    doc: &mut Pandoc,
+    settings: &Settings,
+    reader_options: &ReaderOptions,
+    from: &str,
+    context: &mut Context,
+) -> Result<()> {
+    let options = metadata_options(reader_options, from);
+    with_citation_hooks(
+        &settings.resource_path,
+        &options,
+        settings.sandbox,
+        context,
+        |context, hooks| {
+            if context.state.verbosity != Verbosity::Info {
+                return weavon_citeproc::filter::process_citations(context, doc, hooks);
+            }
+
+            context.report(LogMessage::RunningFilter("citeproc".into()));
+            let started = context.host().current_time();
+            report_citeproc_style(doc, settings, context);
+            weavon_citeproc::filter::process_citations(context, doc, hooks)?;
+            let elapsed = context.host().current_time();
+            let nanoseconds = (i128::from(elapsed.unix_seconds) - i128::from(started.unix_seconds))
+                * 1_000_000_000
+                + i128::from(elapsed.nanoseconds)
+                - i128::from(started.nanoseconds);
+            let milliseconds = u64::try_from(nanoseconds.max(0) / 1_000_000).unwrap_or(u64::MAX);
+            context.report(LogMessage::FilterCompleted("citeproc".into(), milliseconds));
+            Ok(())
+        },
+    )
+}
+
+fn report_citeproc_style(doc: &Pandoc, settings: &Settings, context: &mut Context) {
+    let Some(mut name) = doc
+        .meta
+        .get("csl")
+        .or_else(|| doc.meta.get("citation-style"))
+        .map(weavon::shared::stringify_meta)
+    else {
+        return;
+    };
+    if name.contains("://") || name.starts_with("file:") {
+        return;
+    }
+    if !name
+        .rsplit('/')
+        .next()
+        .is_some_and(|file| file.contains('.'))
+    {
+        name.push_str(".csl");
+    }
+    let found = find_resource(&name, settings, context).or_else(|| {
+        let dir = context.state.user_data_dir.as_ref()?;
+        let path = format!("{dir}/csl/{name}");
+        context.host().file_exists(&path).then_some(path)
+    });
+    if let Some(found) = found {
+        let found = if name.strip_prefix("./") == Some(found.as_str()) {
+            name.clone()
+        } else {
+            found
+        };
+        context.report(LogMessage::LoadedResource(name, found));
+    }
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn with_lua_citation_hooks<T>(
+    context: &mut Context,
+    environment: &weavon_lua::FilterEnvironment,
+    run: impl FnOnce(&mut Context, weavon_citeproc::filter::Hooks<'_>) -> Result<T>,
+) -> Result<T> {
+    let options = metadata_options(&environment.reader_options, "");
+    let resource_path = environment.resource_path.iter().cloned().collect();
+    let bypass_sandbox = environment.sandbox && environment.mode == weavon_lua::Mode::Full;
+    with_citation_hooks(&resource_path, &options, bypass_sandbox, context, run)
+}
+
+fn with_citation_hooks<T>(
+    resource_path: &VecDeque<String>,
+    options: &ReaderOptions,
+    sandbox: bool,
+    context: &mut Context,
+    run: impl FnOnce(&mut Context, weavon_citeproc::filter::Hooks<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut find = |context: &mut Context, name: &str| {
+        resource_candidates(name, resource_path)
+            .into_iter()
+            .find(|candidate| context.host().file_exists(candidate))
+    };
+    let mut yaml = |context: &mut Context, text: &str, path: &str| {
+        yaml_references(text, path, options, context)
+    };
+    let saved = sandbox.then(|| context.replace_host(Box::new(weavon::NativeHost)));
+    let guard = RestoreHost { context, saved };
+    run(
+        &mut *guard.context,
+        weavon_citeproc::filter::Hooks {
+            find_resource: &mut find,
+            yaml_references: &mut yaml,
+            bib_references: Some(&mut weavon_bibtex::references),
+        },
+    )
+}
+
+/// Puts the saved host back into the context when it drops, also when the
+/// citation run panics.
+struct RestoreHost<'a> {
+    context: &'a mut Context,
+    saved: Option<Box<dyn weavon::Host>>,
+}
+
+impl Drop for RestoreHost<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = self.saved.take() {
+            self.context.replace_host(host);
+        }
+    }
+}
+
+/// The `references` of a CSL YAML bibliography, with the strings read as
+/// Markdown, as in a metadata file.
+fn yaml_references(
+    text: &str,
+    path: &str,
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Vec<MetaValue>> {
+    let limits = Limits {
+        max_depth: context.limits.max_nesting_depth,
+        ..Limits::default()
+    };
+    let entrance = Entrance::MetadataFile { name: path };
+    let root =
+        weavon_yaml::parse(text, limits).map_err(|error| Error::Parse(error.report(entrance)))?;
+    if let Kind::Mapping(entries) = &root.kind {
+        for (key, value) in entries {
+            if key.as_str() == Some("references")
+                && let MetaValue::MetaList(items) = yaml_to_meta(value, options, context)?
+            {
+                return Ok(items);
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review Neon 1.4.2: the sandbox host comes back after the citation
+    /// run returns and also after it panics.
+    #[test]
+    fn the_citation_hooks_restore_the_host_after_a_panic() {
+        let mut context = Context::new(Box::new(super::super::resources::SandboxHost::default()));
+        let options = ReaderOptions::default();
+        let path = VecDeque::new();
+        let seen = with_citation_hooks(&path, &options, true, &mut context, |context, _| {
+            Ok(context.host().is_sandboxed())
+        });
+        assert!(!seen.unwrap());
+        assert!(context.host().is_sandboxed());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_citation_hooks(&path, &options, true, &mut context, |_, _| -> Result<()> {
+                panic!("citation run")
+            })
+        }));
+        assert!(result.is_err());
+        assert!(context.host().is_sandboxed());
+    }
+}

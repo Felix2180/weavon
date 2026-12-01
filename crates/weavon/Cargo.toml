@@ -1,0 +1,96 @@
+[package]
+name = "weavon"
+description = "A document converter that is compatible with Pandoc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories = ["text-processing"]
+
+[dependencies]
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-latex = { workspace = true, optional = true }
+weavon-markdown-writer = { workspace = true, optional = true }
+weavon-html = { workspace = true, optional = true }
+weavon-markdown = { workspace = true, optional = true }
+weavon-native = { workspace = true, optional = true }
+weavon-citeproc = { workspace = true, optional = true }
+weavon-html-reader = { workspace = true, optional = true }
+weavon-commonmark = { workspace = true, optional = true }
+weavon-latex-reader = { workspace = true, optional = true }
+weavon-docx = { workspace = true, optional = true }
+weavon-odt = { workspace = true, optional = true }
+weavon-rst = { workspace = true, optional = true }
+weavon-org = { workspace = true, optional = true }
+weavon-rtf = { workspace = true, optional = true }
+weavon-wiki = { workspace = true, optional = true }
+weavon-xmlformats = { workspace = true, optional = true }
+weavon-epub = { workspace = true, optional = true }
+weavon-bibtex = { workspace = true, optional = true }
+weavon-typst = { workspace = true, optional = true }
+weavon-roff = { workspace = true, optional = true }
+weavon-tabular = { workspace = true, optional = true }
+weavon-pod = { workspace = true, optional = true }
+weavon-asciidoc = { workspace = true, optional = true }
+weavon-ipynb = { workspace = true, optional = true }
+weavon-djot = { workspace = true, optional = true }
+weavon-light = { workspace = true, optional = true }
+weavon-tail-writers = { workspace = true, optional = true }
+weavon-office = { workspace = true, optional = true }
+weavon-yaml = { workspace = true, optional = true }
+weavon-pdf = { workspace = true, optional = true }
+
+[features]
+default = ["all-formats"]
+all-formats = [
+    "format-markdown",
+    "format-html",
+    "format-latex",
+    "format-office",
+    "format-epub",
+    "format-xml",
+    "format-academic",
+    "format-wiki",
+    "format-markup",
+    "citeproc",
+]
+format-markdown = [
+    "dep:weavon-markdown",
+    "dep:weavon-markdown-writer",
+    "dep:weavon-commonmark",
+    "dep:weavon-yaml",
+]
+format-html = ["dep:weavon-html", "dep:weavon-html-reader"]
+format-latex = ["dep:weavon-latex", "dep:weavon-latex-reader"]
+format-office = [
+    "dep:weavon-docx",
+    "dep:weavon-odt",
+    "dep:weavon-office",
+    "dep:weavon-rtf",
+    "dep:weavon-tabular",
+]
+format-epub = ["dep:weavon-epub", "format-html"]
+format-xml = ["dep:weavon-xmlformats", "dep:weavon-ipynb"]
+format-academic = ["dep:weavon-bibtex", "dep:weavon-typst", "dep:weavon-org", "dep:weavon-rst"]
+format-wiki = ["dep:weavon-wiki"]
+format-markup = [
+    "dep:weavon-native",
+    "dep:weavon-roff",
+    "dep:weavon-pod",
+    "dep:weavon-asciidoc",
+    "dep:weavon-djot",
+    "dep:weavon-light",
+    "dep:weavon-tail-writers",
+]
+citeproc = ["dep:weavon-citeproc", "dep:weavon-bibtex"]
+# The opt-in reader for born-digital PDF (ADR 34 item 6). It is not part of
+# `all-formats`, so a small build does not contain `weavon-pdf`.
+reader-pdf = ["dep:weavon-pdf"]
+
+[lints]
+workspace = true

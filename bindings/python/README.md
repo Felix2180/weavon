@@ -1,0 +1,137 @@
+# Weavon for Python
+
+This package converts, compares, chunks and checks documents in the Python process. It also gives a typed Pandoc AST for filters that you write in Python.
+
+The package uses the Weavon C library (`libweavon_c`) through `ctypes`. It starts no subprocess and needs no Python package outside the standard library. It replaces `pypandoc` and JSON filters that run as separate processes.
+
+## Install
+
+1. Build the C library.
+
+   ```sh
+   cargo build -p weavon-c --release
+   ```
+
+2. Install the package.
+
+   ```sh
+   pip install ./bindings/python
+   ```
+
+3. Tell the package where the library is. Set `WEAVON_LIB_PATH` to the library file or to its directory.
+
+   ```sh
+   export WEAVON_LIB_PATH="$PWD/target/release/libweavon_c.dylib"
+   ```
+
+The package looks for the library in this order.
+
+1. The `lib_path` argument of `WeavonClient`.
+2. The `WEAVON_LIB_PATH` environment variable.
+3. The `weavon` package directory.
+4. The search path of the system linker.
+
+The library file is `libweavon_c.dylib` on macOS, `libweavon_c.so` on Linux and `weavon_c.dll` on Windows. If the package cannot find the library, it raises `WeavonLibraryNotFoundError`.
+
+## Convert
+
+```python
+import weavon
+
+html = weavon.convert("# Hello\n\nSome *text*.", "html", "markdown")
+
+# Binary formats give bytes. The built-in engine makes PDF 1.7.
+pdf = weavon.convert_bytes("# Report", "pdf", "markdown")
+
+# Keep only the main article of a web page, and make the links absolute.
+text = weavon.convert(page, "markdown", "html",
+                      main_content=True, clean=True, base_url="https://example.com/")
+```
+
+With no input format, Weavon finds the format from the input. `CompatMode.PANDOC_3_13` gives output that is byte-identical to Pandoc 3.13.
+
+```python
+from weavon import CompatMode
+
+weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_13)
+```
+
+## Compare
+
+```python
+weavon.diff("The old text.", "The new text.")              # CriticMarkup text
+weavon.diff(old, new, "html", author="Ann")                 # HTML text
+docx = weavon.diff(old, new, "docx", author="Ann")          # bytes with tracked changes
+pdf = weavon.diff(old, new, "pdf")                          # bytes, changes in color
+```
+
+## Chunk for retrieval
+
+```python
+for chunk in weavon.chunk(text, "markdown", max_tokens=512, overlap_tokens=64):
+    print(chunk["heading_path"], chunk["markdown"])
+```
+
+## Check
+
+```python
+findings = weavon.lint(text, "markdown")                    # a list of findings
+sarif = weavon.lint(text, "markdown", format="sarif")       # a SARIF 2.1.0 log
+report = weavon.lint(text, "markdown", format="human")      # text
+```
+
+## Filters in the process
+
+`parse` reads a document into a typed `Document`. `walk` applies your callbacks to the nodes. `render` writes the result. All three steps run in the process.
+
+```python
+import weavon
+from weavon import ast as A
+
+doc = weavon.parse("# Hello\n\nVisit *world*.", "markdown")
+
+def shift_headers(node):
+    if node.t == "Header":
+        node.level += 1
+        return node
+    return None
+
+def strong_emphasis(node):
+    if node.t == "Emph":
+        return A.Strong(node.content)
+    return None
+
+doc = weavon.walk(doc, block=shift_headers, inline=strong_emphasis)
+print(weavon.render(doc, "html"))
+```
+
+A callback returns one of these values.
+
+- `None` keeps the node.
+- A node replaces the node.
+- A list of nodes puts the nodes in the place of the node. An empty list deletes the node.
+
+The walk is bottom-up. A callback gets a node with filtered children. The walk reaches nodes in metadata, notes, table cells, captions, lists and quotes. The `meta` callback gets the metadata dict and can return a new dict. The walk does not change the input document.
+
+Each node keeps the exact Pandoc JSON structure in `node.t` and `node.c`. A node type that the package does not know keeps its content, so `Document.from_json(raw).to_json()` gives the same JSON. Typed accessors give access to common fields, for example `node.text`, `node.content`, `node.attr`, `node.level` and `node.target`. The `weavon.ast` module has a constructor for each common node, for example `Str`, `Para`, `Header`, `Link`, `Div` and `Table`.
+
+## Errors
+
+Each error is a `WeavonError` with a `status` attribute.
+
+| Class | Status | Cause |
+|---|---|---|
+| `WeavonInvalidArgError` | 1 | An argument is not valid. A string argument with a NUL character is an example. |
+| `WeavonConvertError` | 2 | The conversion failed. An unknown format is an example. |
+| `WeavonPanicError` | 3 | Weavon stopped on an internal error. |
+| `WeavonUtf8Error` | 4 | A text input or a string argument is not valid UTF-8. |
+
+## Run the tests
+
+```sh
+WEAVON_LIB_PATH=/path/to/libweavon_c.dylib python3 -m unittest discover -s bindings/python/tests -v
+```
+
+## License
+
+MIT OR Apache-2.0

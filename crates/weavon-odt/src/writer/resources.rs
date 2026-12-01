@@ -1,0 +1,427 @@
+use std::borrow::Cow;
+use std::path::Path;
+
+use weavon_archive::image::{ImageType, image_size, image_type};
+use weavon_archive::media::{
+    base64_encode, decode_data_uri, extension_for_mime, image_size_and_mime,
+};
+use weavon_archive::xml::{self, XmlLimits, XmlOptions};
+use weavon_ast::{Attr, Inline, MathType, Target};
+use weavon_core::{Context, LogMessage, Result};
+use weavon_layout::{Doc, text};
+
+use super::document_parts::{OOO, XLINK, XML};
+use super::{Format, Renderer, attribute, escaped, span};
+use crate::ns::{self, OFFICE};
+
+impl Renderer<'_> {
+    pub(super) fn formula(&mut self, kind: MathType, math: String) -> Result<Doc> {
+        let is_inline = kind == MathType::InlineMath;
+        let style = if is_inline { "fr1" } else { "fr2" };
+        let anchor = if is_inline { "as-char" } else { "paragraph" };
+        let object = if self.format == Format::Fodt {
+            format!("<draw:object>{math}</draw:object>")
+        } else {
+            let mut index = self.resources.next_index;
+            let path = loop {
+                let path = format!("Formula-{index}");
+                if !self.resources.contains(&format!("{path}/content.xml"))
+                    && !self.resources.contains(&format!("{path}/settings.xml"))
+                {
+                    break path;
+                }
+                index += 1;
+            };
+            let content = format!("<?xml version='1.0' ?>\n{math}\n");
+            let settings = format!(
+                "{XML}<office:document-settings xmlns:office=\"{OFFICE}\" xmlns:xlink=\"{XLINK}\" xmlns:config=\"{}\" xmlns:ooo=\"{OOO}\" office:version=\"1.3\">\n  <office:settings><config:config-item-set config:name=\"ooo:configuration-settings\"><config:config-item config:name=\"IsTextMode\" config:type=\"boolean\">{is_inline}</config:config-item></config:config-item-set></office:settings>\n</office:document-settings>",
+                ns::CONFIG
+            );
+            self.resources.charge(
+                self.context,
+                content.len().saturating_add(settings.len()),
+                2,
+            )?;
+            self.resources.add(
+                format!("{path}/content.xml"),
+                "application/xml",
+                content.into_bytes(),
+            );
+            self.resources.add(
+                format!("{path}/settings.xml"),
+                "application/xml",
+                settings.into_bytes(),
+            );
+            self.resources.next_index = index + 2;
+            format!(
+                "<draw:object xlink:href=\"{path}/\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />"
+            )
+        };
+        Ok(text(format!(
+            "<draw:frame draw:style-name=\"{style}\" text:anchor-type=\"{anchor}\">{object}</draw:frame>"
+        )))
+    }
+
+    pub(super) fn href<'a>(&self, url: &'a str) -> Cow<'a, str> {
+        if self.format != Format::Odt {
+            return Cow::Borrowed(url);
+        }
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        if path.is_empty()
+            || path
+                .split('/')
+                .next()
+                .is_some_and(|part| part.contains(':'))
+            || !valid_uri_reference(url)
+        {
+            return Cow::Borrowed(url);
+        }
+        let prefix = path.strip_prefix("//").map_or(0, |rest| {
+            rest.find('/').map_or(path.len(), |index| index + 2)
+        });
+        if prefix == path.len() {
+            return Cow::Borrowed(url);
+        }
+        let (authority, rest) = url.split_at(prefix);
+        Cow::Owned(format!("{authority}../{rest}"))
+    }
+
+    pub(super) fn image(
+        &mut self,
+        attr: &Attr,
+        alt: &[Inline],
+        target: &Target,
+        depth: usize,
+    ) -> Result<Doc> {
+        self.image_count += 1;
+        let mut width = attr.get("width").map(str::to_owned);
+        let mut height = attr.get("height").map(str::to_owned);
+        let mut reference = self.href(&target.url).into_owned();
+        let mut embedded = None;
+        if self.format != Format::Fragment {
+            match fetch(self.context, &target.url) {
+                Some((bytes, mime)) => {
+                    let (size, detected) = image_size_and_mime(&bytes, Some(&target.url));
+                    let svg = image_type(&bytes) == Some(ImageType::Svg);
+                    let size = if svg {
+                        odt_svg_size(&bytes, &XmlLimits::from_limits(&self.context.limits))
+                    } else {
+                        size.or_else(|| {
+                            image_size(&bytes, 96)
+                                .ok()
+                                .map(|size| (size.width, size.height))
+                        })
+                    };
+                    let size = size.filter(|&(w, h)| w > 0 && h > 0);
+                    let mime = detected
+                        .map(str::to_owned)
+                        .or(mime)
+                        .unwrap_or_else(|| "application/octet-stream".into());
+                    if let Some((w, h)) = size {
+                        let ratio = f64::from(w) / f64::from(h);
+                        let (x_dpi, y_dpi) = if svg {
+                            (96.0, 96.0)
+                        } else {
+                            image_density(&bytes).unwrap_or((72.0, 72.0))
+                        };
+                        match (&width, &height) {
+                            (None, None) => {
+                                width = Some(format!(
+                                    "{}pt",
+                                    image_points((f64::from(w) * 72.0 / x_dpi).max(1.0), svg)
+                                ));
+                                height = Some(format!(
+                                    "{}pt",
+                                    image_points((f64::from(h) * 72.0 / y_dpi).max(1.0), svg)
+                                ));
+                            }
+                            (Some(w), None) => height = scaled(w, 1.0 / ratio),
+                            (None, Some(h)) => width = scaled(h, ratio),
+                            _ => {}
+                        }
+                    } else {
+                        let reason = if svg {
+                            "could not determine SVG size".to_owned()
+                        } else {
+                            image_size(&bytes, 96).err().map_or_else(
+                                || "could not determine image size".into(),
+                                |error| error.to_string(),
+                            )
+                        };
+                        self.context.report(LogMessage::CouldNotDetermineImageSize(
+                            target.url.clone(),
+                            reason,
+                        ));
+                        width.get_or_insert_with(|| "100.0pt".into());
+                        height.get_or_insert_with(|| "100.0pt".into());
+                    }
+                    if !self.options.link_images && self.format == Format::Fodt {
+                        let encoded_size = bytes.len().saturating_add(2) / 3 * 4;
+                        self.resources.charge(self.context, encoded_size, 0)?;
+                        embedded = Some(format!(
+                            "<draw:image draw:mime-type=\"{}\"><office:binary-data>{}</office:binary-data></draw:image>",
+                            escaped(&mime),
+                            base64_encode(&bytes)
+                        ));
+                    } else if !self.options.link_images {
+                        let extension = extension_for_mime(&mime).unwrap_or("bin");
+                        loop {
+                            let index = self.resources.next_index;
+                            self.resources.next_index += 1;
+                            reference = format!("Pictures/{index}.{extension}");
+                            if !self.resources.contains(&reference) {
+                                break;
+                            }
+                        }
+                        self.resources.charge(self.context, bytes.len(), 1)?;
+                        self.resources.add(reference.clone(), mime, bytes);
+                    }
+                }
+                None => {
+                    self.context.report(LogMessage::CouldNotFetchResource(
+                        target.url.clone(),
+                        format!("PandocResourceNotFound {:?}", target.url),
+                    ));
+                    return Ok(if alt.is_empty() {
+                        Doc::default()
+                    } else {
+                        span("Emphasis", self.inlines(alt, depth + 1)?)
+                    });
+                }
+            }
+        }
+        let image = embedded.unwrap_or_else(|| format!("<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />", escaped(&reference)));
+        let mut attrs = format!(
+            "draw:name=\"img{}\" text:anchor-type=\"as-char\"",
+            self.image_count
+        );
+        if let Some(width) = width {
+            attrs.push_str(&attribute("svg:width", &width));
+        }
+        if let Some(height) = height {
+            attrs.push_str(&attribute("svg:height", &height));
+        }
+        Ok(text(format!("<draw:frame {attrs}>{image}</draw:frame>")))
+    }
+}
+
+fn image_points(points: f64, svg: bool) -> String {
+    if svg && points.fract() != 0.0 {
+        points.to_string()
+    } else {
+        format!("{points:.1}")
+    }
+}
+
+fn odt_svg_size(bytes: &[u8], limits: &XmlLimits) -> Option<(u32, u32)> {
+    let xml = xml::parse(
+        std::str::from_utf8(bytes).ok()?,
+        limits,
+        XmlOptions::default(),
+    )
+    .ok()?;
+    let root = xml.root;
+    let has_size = ["width", "height"]
+        .iter()
+        .all(|name| root.attr_local(name).is_some_and(valid_svg_number));
+    if !has_size {
+        let view_box = root.attr_local("viewBox")?;
+        if !view_box
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|part| !part.is_empty())
+            .all(valid_svg_number)
+        {
+            return None;
+        }
+    }
+    let size = image_size(bytes, 96).ok()?;
+    Some((size.width, size.height))
+}
+
+fn valid_svg_number(value: &str) -> bool {
+    let text = value.trim_start();
+    text.strip_prefix('-')
+        .unwrap_or(text)
+        .starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn valid_uri_reference(url: &str) -> bool {
+    let (url, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let path = if let Some(rest) = path.strip_prefix("//") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if !valid_uri_authority(authority) {
+            return false;
+        }
+        path
+    } else {
+        path
+    };
+    valid_uri_component(path, b":@/")
+        && valid_uri_component(query, b":@/?")
+        && valid_uri_component(fragment, b":@/?")
+}
+
+fn valid_uri_authority(authority: &str) -> bool {
+    let (user, host) = authority.split_once('@').unwrap_or(("", authority));
+    if !valid_uri_component(user, b":") {
+        return false;
+    }
+    if let Some(literal) = host.strip_prefix('[') {
+        let Some((ip, port)) = literal.split_once(']') else {
+            return false;
+        };
+        let future = ip
+            .strip_prefix(['v', 'V'])
+            .and_then(|rest| rest.split_once('.'));
+        let valid_ip = ip.parse::<std::net::Ipv6Addr>().is_ok()
+            || future.is_some_and(|(version, address)| {
+                !version.is_empty()
+                    && version.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !address.is_empty()
+                    && !address.contains('%')
+                    && valid_uri_component(address, b":")
+            });
+        return valid_ip && (port.is_empty() || port.strip_prefix(':').is_some_and(ascii_digits));
+    }
+    let (host, port) = host.split_once(':').unwrap_or((host, ""));
+    valid_uri_component(host, b"") && ascii_digits(port)
+}
+
+fn ascii_digits(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(super) fn valid_uri_component(value: &str, extra: &[u8]) -> bool {
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            if !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if !byte.is_ascii_alphanumeric()
+            && !b"-._~!$&'()*+,;=".contains(&byte)
+            && !extra.contains(&byte)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn image_density(bytes: &[u8]) -> Option<(f64, f64)> {
+    let (x, y, scale) = match bytes {
+        [
+            0xff,
+            0xd8,
+            0xff,
+            0xe0,
+            _,
+            _,
+            b'J',
+            b'F',
+            b'I',
+            b'F',
+            0,
+            _,
+            _,
+            unit,
+            x1,
+            x2,
+            y1,
+            y2,
+            ..,
+        ] => {
+            let scale = match unit {
+                1 => 1.0,
+                2 => 2.54,
+                _ => return None,
+            };
+            (
+                u32::from(u16::from_be_bytes([*x1, *x2])),
+                u32::from(u16::from_be_bytes([*y1, *y2])),
+                scale,
+            )
+        }
+        [137, b'P', b'N', b'G', 13, 10, 26, 10, chunks @ ..] => {
+            let mut chunks = chunks;
+            loop {
+                let [l1, l2, l3, l4, kind @ ..] = chunks else {
+                    return None;
+                };
+                let length = u32::from_be_bytes([*l1, *l2, *l3, *l4]) as usize;
+                if let [
+                    b'p',
+                    b'H',
+                    b'Y',
+                    b's',
+                    x1,
+                    x2,
+                    x3,
+                    x4,
+                    y1,
+                    y2,
+                    y3,
+                    y4,
+                    1,
+                    ..,
+                ] = kind
+                    && length == 9
+                {
+                    break (
+                        u32::from_be_bytes([*x1, *x2, *x3, *x4]),
+                        u32::from_be_bytes([*y1, *y2, *y3, *y4]),
+                        0.0254,
+                    );
+                }
+                if kind.starts_with(b"IDAT") {
+                    return None;
+                }
+                chunks = chunks.get(length.checked_add(12)?..)?;
+            }
+        }
+        _ => return None,
+    };
+    (x > 0 && y > 0).then_some((f64::from(x) * scale, f64::from(y) * scale))
+}
+
+fn scaled(dimension: &str, ratio: f64) -> Option<String> {
+    let unit_start = dimension
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(dimension.len());
+    let (number, unit) = dimension.split_at(unit_start);
+    if unit == "%" {
+        return None;
+    }
+    let value = number.parse::<f64>().ok()? * ratio;
+    value.is_finite().then(|| format!("{value:.1}{unit}"))
+}
+
+fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<String>)> {
+    let max = context.limits.max_resource_size;
+    if let Some(item) = context.media.get(url) {
+        return (item.contents.len() as u64 <= max)
+            .then(|| (item.contents.clone(), Some(item.mime_type.clone())));
+    }
+    if url.starts_with("data:") {
+        let (mime, bytes) = decode_data_uri(url, max)?;
+        return Some((bytes, Some(mime)));
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        let headers = context.state.request_headers.clone();
+        let (body, mime) = context.host().fetch_url(url, &headers).ok()?;
+        return (body.len() as u64 <= max).then_some((body, mime));
+    }
+    let limit = usize::try_from(max).unwrap_or(usize::MAX);
+    let path = Path::new(url);
+    for dir in context.state.resource_path.clone() {
+        if let Some(path) = Path::new(&dir).join(path).to_str()
+            && let Ok(bytes) = context.read_file_limited(path, limit)
+        {
+            return Some((bytes, None));
+        }
+    }
+    None
+}

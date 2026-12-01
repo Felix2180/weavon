@@ -1,0 +1,19 @@
+[package]
+name = "weavon-archive"
+description = "Bounded ZIP container, OPC, media, and XML parsing helpers for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+quick-xml = { workspace = true }
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+zip = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,584 @@
+use weavon_archive::media::{base64_decode, base64_encode};
+use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveWriter};
+use weavon_ast::{Attr, Block, Inline, MathType, MetaValue, Pandoc, Target};
+use weavon_core::{
+    Context, Error, LogMessage, MediaItem, PureHost, ReaderOptions, Result, Sources, WriterOptions,
+};
+
+use super::package::{MANIFEST_FILE, MIME, write_fodt, write_odt, zip_error};
+use crate::ns::{self, OFFICE, STYLE};
+
+#[test]
+fn keeps_lone_percent_literal_in_flat_documents() -> Result<()> {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Math(
+            MathType::DisplayMath,
+            "%".into(),
+        )])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let xml = write_fodt(&doc, &WriterOptions::default(), &mut context)?;
+    assert!(xml.contains(">$$%$$</text:p>"));
+    assert!(!xml.contains("<annotation"));
+    assert!(context.log().is_empty());
+    Ok(())
+}
+
+#[test]
+fn reports_svg_image_size_failures() -> Result<()> {
+    let mut context = Context::pure();
+    let mut blocks = Vec::new();
+    for (name, contents) in [
+        ("viewbox.svg", r#"<svg viewBox="-0.5 0 40 20"/>"#),
+        ("minimal.svg", r#"<svg viewBox="-.5 0 40 20"/>"#),
+        ("corrupt.svg", "This file has no SVG element."),
+    ] {
+        context.media.insert(
+            name,
+            MediaItem {
+                contents: contents.as_bytes().to_vec(),
+                mime_type: "image/svg+xml".into(),
+            },
+        );
+        blocks.push(Block::Para(vec![Inline::Image(
+            Attr::default(),
+            Vec::new(),
+            Target::new(name, ""),
+        )]));
+    }
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+    let xml = write_fodt(&doc, &WriterOptions::default(), &mut context)?;
+    assert!(xml.contains(r#"svg:width="30.0pt" svg:height="15.0pt""#));
+    assert_eq!(
+        xml.matches(r#"svg:width="100.0pt" svg:height="100.0pt""#)
+            .count(),
+        2
+    );
+    assert_eq!(
+        context.log(),
+        &[
+            LogMessage::CouldNotDetermineImageSize(
+                "minimal.svg".into(),
+                "could not determine SVG size".into()
+            ),
+            LogMessage::CouldNotDetermineImageSize(
+                "corrupt.svg".into(),
+                "could not determine image type".into()
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn packaged_formula_and_image_round_trip() -> Result<()> {
+    let mut host = PureHost::default();
+    host.environment
+        .insert("SOURCE_DATE_EPOCH".into(), "1700000000".into());
+    let mut context = Context::new(Box::new(host));
+    let gif = base64_decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        .ok_or_else(|| Error::App("The test image is invalid.".into()))?;
+    context.media.insert(
+        "image.gif",
+        MediaItem {
+            contents: gif.clone(),
+            mime_type: "image/gif".into(),
+        },
+    );
+    let doc = Pandoc {
+        blocks: vec![
+            Block::Para(vec![Inline::Math(MathType::InlineMath, "x^2".into())]),
+            Block::Para(vec![Inline::Image(
+                Attr::default(),
+                Vec::new(),
+                Target::new("image.gif", ""),
+            )]),
+        ],
+        ..Pandoc::default()
+    };
+    let options = WriterOptions::default();
+    let odt = write_odt(&doc, &options, &mut context)?;
+    assert_eq!(odt.get(8..10), Some(&[0u8, 0][..]));
+    assert_eq!(odt.get(28..38), Some(&b"\0\0mimetype"[..]));
+    assert_eq!(write_odt(&doc, &options, &mut context)?, odt);
+    let mut zip =
+        Archive::open(&odt, ArchiveLimits::from_limits(&context.limits)).map_err(zip_error)?;
+    assert_eq!(
+        zip.entry_names(),
+        [
+            "mimetype",
+            "meta.xml",
+            MANIFEST_FILE,
+            "content.xml",
+            "Pictures/2.gif",
+            "Formula-0/settings.xml",
+            "Formula-0/content.xml",
+            "manifest.rdf",
+            "styles.xml",
+        ]
+    );
+    assert_eq!(
+        zip.read("mimetype").map_err(zip_error)?.as_deref(),
+        Some(MIME.as_bytes())
+    );
+    assert_eq!(
+        zip.read("Pictures/2.gif").map_err(zip_error)?,
+        Some(gif.clone())
+    );
+    assert!(zip.contains("Formula-0/content.xml") && zip.contains("Formula-0/settings.xml"));
+    let metadata = zip.read("meta.xml").map_err(zip_error)?.unwrap_or_default();
+    assert!(String::from_utf8_lossy(&metadata).contains("2023-11-14T22:13:20Z"));
+
+    let fodt = write_fodt(&doc, &options, &mut context)?;
+    assert!(fodt.contains("office:binary-data"));
+    let reader_options = ReaderOptions::default();
+    let odt = crate::reader::read_odt(&odt, &reader_options, &mut context)?;
+    let fodt = crate::reader::read_fodt(&Sources::from_text(fodt), &reader_options, &mut context)?;
+    for (doc, path) in [(odt, "Pictures/2.gif"), (fodt, "Pictures/image1.gif")] {
+        assert_eq!(
+            doc.blocks,
+            vec![
+                Block::Para(vec![Inline::Math(MathType::DisplayMath, "x^{2}".into())]),
+                Block::Para(vec![Inline::Image(
+                    Attr::new(
+                        "",
+                        Vec::new(),
+                        vec![
+                            ("width".into(), "1.0pt".into()),
+                            ("height".into(), "1.0pt".into())
+                        ]
+                    ),
+                    Vec::new(),
+                    Target::new(path, ""),
+                )]),
+            ]
+        );
+        assert_eq!(
+            context.media.get(path).map(|item| &item.contents),
+            Some(&gif)
+        );
+    }
+    Ok(())
+}
+fn xml_part(archive: &mut Archive<'_>, name: &str) -> Result<String> {
+    let bytes = archive
+        .read(name)
+        .map_err(zip_error)?
+        .ok_or_else(|| Error::App(format!("Missing {name}")))?;
+    String::from_utf8(bytes).map_err(|error| Error::App(error.to_string()))
+}
+
+#[test]
+fn odt_prefixes_relative_links_at_every_output_path() -> Result<()> {
+    let links = [
+        ("file.txt", "../file.txt"),
+        ("a[b].html", "a[b].html"),
+        ("a%5Bb%5D.html", "../a%5Bb%5D.html"),
+        ("a.html?x=[b]", "a.html?x=[b]"),
+        ("//[::1]/a.html", "//[::1]..//a.html"),
+        ("./file.txt", ".././file.txt"),
+        ("../file.txt", "../../file.txt"),
+        ("/file.txt", "..//file.txt"),
+        ("https://example.org/file", "https://example.org/file"),
+        ("#section", "#section"),
+        ("?query", "?query"),
+    ];
+    let doc = Pandoc {
+        blocks: vec![Block::Para(
+            links
+                .iter()
+                .map(|(href, _)| {
+                    Inline::Link(
+                        Attr::default(),
+                        vec![Inline::Str("link".into())],
+                        Target::new(*href, ""),
+                    )
+                })
+                .collect(),
+        )],
+        ..Pandoc::default()
+    };
+    for output in [None, Some("out.odt"), Some("a/b/out.odt")] {
+        let mut context = Context::pure();
+        context.state.output_file = output.map(str::to_owned);
+        let odt = write_odt(&doc, &WriterOptions::default(), &mut context)?;
+        let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+        let content = xml_part(&mut zip, "content.xml")?;
+        for (_, expected) in links {
+            assert!(
+                content.contains(&format!("xlink:href=\"{expected}\"")),
+                "{content}"
+            );
+        }
+    }
+    let fodt = write_fodt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    for (expected, _) in links {
+        assert!(
+            fodt.contains(&format!("xlink:href=\"{expected}\"")),
+            "{fodt}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn data_uri_images_use_intrinsic_size_without_description() -> Result<()> {
+    // A 20-by-10 PNG header with no density chunk.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x0a";
+    let data = format!(
+        "data:image/png;base64,{}",
+        base64_encode(png).replace('/', "%2F")
+    );
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Image(
+            Attr::default(),
+            vec![Inline::Str("Alt text".into())],
+            Target::new(data, ""),
+        )])],
+        ..Pandoc::default()
+    };
+    let mut options = WriterOptions::default();
+    options.dpi = 300;
+    let mut context = Context::pure();
+    let odt = write_odt(&doc, &options, &mut context)?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    assert_eq!(
+        zip.read("Pictures/0.png").map_err(zip_error)?.as_deref(),
+        Some(png.as_slice())
+    );
+    let content = xml_part(&mut zip, "content.xml")?;
+    let fodt = write_fodt(&doc, &options, &mut context)?;
+    assert!(content.contains("xlink:href=\"Pictures/0.png\""));
+    assert!(fodt.contains("<office:binary-data>"));
+    for xml in [content, fodt] {
+        assert!(xml.contains("svg:width=\"20.0pt\" svg:height=\"10.0pt\""));
+        assert!(!xml.contains("<svg:desc"));
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf_data_uri_has_a_pdf_entry() -> Result<()> {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Image(
+            Attr::default(),
+            vec![Inline::Str("PDF".into())],
+            Target::new("data:application/pdf;base64,JVBERg==", ""),
+        )])],
+        ..Pandoc::default()
+    };
+    let odt = write_odt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    assert_eq!(
+        zip.read("Pictures/0.pdf").map_err(zip_error)?.as_deref(),
+        Some(&b"%PDF"[..])
+    );
+    assert!(xml_part(&mut zip, "content.xml")?.contains(r#"xlink:href="Pictures/0.pdf""#));
+    Ok(())
+}
+
+#[test]
+fn language_without_a_region_adds_an_empty_country_to_default_styles() -> Result<()> {
+    let mut doc = Pandoc::default();
+    doc.meta
+        .0
+        .insert("lang".into(), MetaValue::MetaString("de".into()));
+    let odt = write_odt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    let styles = xml_part(&mut zip, "styles.xml")?;
+    assert!(styles.contains(concat!(
+        r#"<style:default-style style:family="paragraph">"#,
+        r#"<style:text-properties fo:language="de" fo:country="" />"#
+    )));
+    Ok(())
+}
+
+#[test]
+fn reference_document_file_uri_reads_the_absolute_path() -> Result<()> {
+    let reference_styles = format!(
+        r#"<office:document-styles xmlns:office="{OFFICE}" xmlns:style="{STYLE}"><office:styles><style:style style:name="ReferenceStyle" style:family="paragraph"/></office:styles></office:document-styles>"#
+    );
+    let mut zip = ArchiveWriter::new();
+    zip.write_stored("styles.xml", reference_styles.as_bytes())
+        .map_err(zip_error)?;
+    let mut host = PureHost::default();
+    let reference = zip.finish().map_err(zip_error)?;
+    host.files.insert("/refs/ref.odt".into(), reference.clone());
+    host.files.insert("/refs/ref doc.odt".into(), reference);
+    let mut context = Context::new(Box::new(host));
+    let mut options = WriterOptions::default();
+    for uri in [
+        "file:///refs/ref.odt",
+        "file://localhost/refs/ref%20doc.odt",
+    ] {
+        options.reference_doc = Some(uri.into());
+        let odt = write_odt(&Pandoc::default(), &options, &mut context)?;
+        let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+        assert!(xml_part(&mut zip, "styles.xml")?.contains(r#"style:name="ReferenceStyle""#));
+    }
+    Ok(())
+}
+
+#[test]
+fn manifest_uses_application_xml_and_styles_use_document_language() -> Result<()> {
+    let mut doc = Pandoc::default();
+    doc.meta
+        .0
+        .insert("lang".into(), MetaValue::MetaString("de-DE".into()));
+    let mut context = Context::pure();
+    let odt = write_odt(&doc, &WriterOptions::default(), &mut context)?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    let manifest = xml_part(&mut zip, MANIFEST_FILE)?;
+    for part in ["styles.xml", "content.xml", "meta.xml"] {
+        assert!(manifest.contains(&format!(
+            r#"manifest:media-type="application/xml" manifest:full-path="{part}""#
+        )));
+    }
+    let styles = xml_part(&mut zip, "styles.xml")?;
+    let fodt = write_fodt(&doc, &WriterOptions::default(), &mut context)?;
+    for xml in [styles, fodt] {
+        assert!(xml.contains(r#"fo:language="de" fo:country="DE""#));
+    }
+    Ok(())
+}
+
+#[test]
+fn reference_documents_use_resource_lookup_and_size_limit() -> Result<()> {
+    let doc = Pandoc::default();
+    let mut options = WriterOptions::default();
+    options.reference_doc = Some("reference.odt".into());
+    let err = write_odt(&doc, &options, &mut Context::pure());
+    assert!(matches!(err, Err(Error::ResourceNotFound(name)) if name == "reference.odt"));
+
+    let styles = format!(
+        r#"<office:document-styles xmlns:office="{OFFICE}" xmlns:style="{STYLE}" xmlns:fo="{}"><office:styles><style:default-style style:family="paragraph"><style:text-properties fo:language="fr" fo:country="CA" /></style:default-style></office:styles></office:document-styles>"#,
+        ns::FO
+    );
+    let mut zip = ArchiveWriter::new();
+    zip.write_stored("styles.xml", styles.as_bytes())
+        .map_err(zip_error)?;
+    let reference = zip.finish().map_err(zip_error)?;
+    let size = reference.len() as u64;
+    let mut host = PureHost::default();
+    host.files
+        .insert("resources/reference.odt".into(), reference);
+    let mut context = Context::new(Box::new(host));
+    context.state.resource_path = vec!["resources".into()];
+    context.limits.max_input_size = 1;
+    let mut doc = doc;
+    doc.meta
+        .0
+        .insert("lang".into(), MetaValue::MetaString("de-DE".into()));
+    let odt = write_odt(&doc, &options, &mut context)?;
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    assert!(xml_part(&mut zip, "styles.xml")?.contains(r#"fo:language="de" fo:country="DE""#));
+    context.limits.max_input_size = size;
+    context.limits.max_resource_size = size - 1;
+    assert!(matches!(
+        write_odt(&doc, &options, &mut context),
+        Err(Error::Io(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn flat_document_sorts_root_attributes_and_merges_font_faces() -> Result<()> {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Code(Attr::default(), "x".into())])],
+        ..Pandoc::default()
+    };
+    let fodt = write_fodt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    assert!(fodt.starts_with(concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document ",
+        "office:mimetype=\"application/vnd.oasis.opendocument.text\" ",
+        "office:version=\"1.3\" xmlns:chart="
+    )));
+    assert!(fodt.contains("xmlns:grddl="), "{fodt}");
+    assert_eq!(fodt.matches("<style:font-face ").count(), 1, "{fodt}");
+    assert!(
+        fodt.contains("</office:meta><office:font-face-decls>"),
+        "{fodt}"
+    );
+    Ok(())
+}
+
+#[test]
+fn languages_and_formats_style_each_run_of_words() -> Result<()> {
+    let attr = |lang: &str| {
+        Attr::new(
+            String::new(),
+            Vec::new(),
+            vec![("lang".into(), lang.into())],
+        )
+    };
+    let word = |text: &str| Inline::Str(text.into());
+    let doc = Pandoc {
+        blocks: vec![Block::Div(
+            attr("fr-CA"),
+            vec![Block::Para(vec![
+                Inline::Span(Attr::new("s", Vec::new(), Vec::new()), vec![word("a")]),
+                Inline::Emph(vec![word("b"), Inline::Code(Attr::default(), "c".into())]),
+                Inline::Note(vec![Block::Para(vec![word("n")])]),
+            ])],
+        )],
+        ..Pandoc::default()
+    };
+    let fodt = write_fodt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+    assert!(fodt.contains(concat!(
+        "<text:bookmark-start text:name=\"s\" /><text:span text:style-name=\"T1\">a</text:span>",
+        "<text:bookmark-end text:name=\"s\" /><text:span text:style-name=\"T2\">b</text:span>",
+        "<text:span text:style-name=\"Source_20_Text\">c</text:span>"
+    )), "{fodt}");
+    assert!(
+        fodt.contains("<text:p text:style-name=\"Footnote\">n</text:p>"),
+        "{fodt}"
+    );
+    assert!(
+        fodt.contains(concat!(
+            "<style:style style:name=\"T2\" style:family=\"text\"><style:text-properties ",
+            "fo:country=\"CA\" fo:font-style=\"italic\" fo:language=\"fr\" ",
+            "style:font-style-asian=\"italic\" style:font-style-complex=\"italic\" /></style:style>"
+        )),
+        "{fodt}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_final_line_break_in_code_adds_no_paragraph() -> Result<()> {
+    let doc = Pandoc {
+        blocks: vec![Block::CodeBlock(Attr::default(), "a\n\nb\n".into())],
+        ..Pandoc::default()
+    };
+    let mut options = WriterOptions::default();
+    options.highlight_style = None;
+    let fodt = write_fodt(&doc, &options, &mut Context::pure())?;
+    assert_eq!(
+        fodt.matches("<text:p text:style-name=\"Preformatted_20_Text\"")
+            .count(),
+        3,
+        "{fodt}"
+    );
+    Ok(())
+}
+
+fn clock_context(mode: weavon_core::CompatMode, seconds: i64, epoch: Option<&str>) -> Context {
+    let mut environment = std::collections::BTreeMap::new();
+    if let Some(epoch) = epoch {
+        environment.insert("SOURCE_DATE_EPOCH".into(), epoch.into());
+    }
+    let host = PureHost {
+        time: weavon_core::Timestamp {
+            unix_seconds: seconds,
+            ..weavon_core::Timestamp::default()
+        },
+        environment,
+        ..PureHost::default()
+    };
+    Context::new(Box::new(host)).with_compat(mode)
+}
+
+#[test]
+fn source_date_epoch_gives_byte_identical_archives() -> Result<()> {
+    use weavon_core::CompatMode;
+
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str("Same bytes".into())])],
+        ..Pandoc::default()
+    };
+    let options = WriterOptions::default();
+    let mut first = clock_context(CompatMode::Native, 1_000, None);
+    first.set_source_date_epoch(Some(1_700_000_000));
+    let mut second = clock_context(CompatMode::Native, 2_000_000, None);
+    second.set_source_date_epoch(Some(1_700_000_000));
+    let odt = write_odt(&doc, &options, &mut first)?;
+    assert_eq!(write_odt(&doc, &options, &mut second)?, odt);
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    let meta = xml_part(&mut zip, "meta.xml")?;
+    assert!(meta.contains("<meta:creation-date>2023-11-14T22:13:20Z</meta:creation-date>"));
+    assert!(meta.contains("<dc:date>2023-11-14T22:13:20Z</dc:date>"));
+    assert_eq!(
+        write_fodt(&doc, &options, &mut first)?,
+        write_fodt(&doc, &options, &mut second)?
+    );
+
+    // In native mode the host variable gives the same fixed time.
+    let native = |seconds| {
+        let mut context = clock_context(CompatMode::Native, seconds, Some("1700000000"));
+        write_odt(&doc, &options, &mut context)
+    };
+    assert_eq!(native(5)?, odt);
+    assert_eq!(native(86_400 * 900)?, odt);
+
+    // The fixed time of the context comes before the host variable.
+    let mut pinned = clock_context(CompatMode::Native, 5, Some("1700000000"));
+    pinned.set_source_date_epoch(Some(0));
+    let pinned = write_odt(&doc, &options, &mut pinned)?;
+    let mut zip = Archive::open(&pinned, ArchiveLimits::default()).map_err(zip_error)?;
+    assert!(xml_part(&mut zip, "meta.xml")?.contains("1970-01-01T00:00:00Z"));
+
+    // With no fixed time, the host clock gives the time.
+    let unpinned = |seconds| {
+        let mut context = clock_context(CompatMode::Native, seconds, None);
+        write_odt(&doc, &options, &mut context)
+    };
+    assert_ne!(unpinned(0)?, unpinned(86_400 * 400)?);
+    Ok(())
+}
+
+#[test]
+fn compat_mode_reads_source_date_epoch_as_before() -> Result<()> {
+    use weavon_core::CompatMode;
+
+    let doc = Pandoc::default();
+    let options = WriterOptions::default();
+    let mut first = clock_context(CompatMode::Pandoc3_13, 1, Some("86400"));
+    let mut second = clock_context(CompatMode::Pandoc3_13, 2, Some("86400"));
+    let odt = write_odt(&doc, &options, &mut first)?;
+    assert_eq!(write_odt(&doc, &options, &mut second)?, odt);
+    let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+    assert!(xml_part(&mut zip, "meta.xml")?.contains("<dc:date>1970-01-02T00:00:00Z</dc:date>"));
+    Ok(())
+}
+
+/// `pandoc -f json -t odt` writes the text of `MetaInlines` and `MetaBlocks`
+/// keywords in a list, an empty place for each other list item, and an empty
+/// keyword for a value that is not a list.
+#[test]
+fn keywords_keep_only_inline_and_block_list_items() -> Result<()> {
+    let inlines = || MetaValue::MetaInlines(vec![Inline::Str("i".into())]);
+    let blocks = || MetaValue::MetaBlocks(vec![Block::Para(vec![Inline::Str("b".into())])]);
+    let string = |s: &str| MetaValue::MetaString(s.into());
+    let k = |s: &str| MetaValue::MetaInlines(vec![Inline::Str(s.into())]);
+    for (value, expected) in [
+        (MetaValue::MetaList(vec![string("k1"), string("k2")]), ", "),
+        (string("s"), ""),
+        (MetaValue::MetaBool(true), ""),
+        (inlines(), ""),
+        (blocks(), ""),
+        (
+            MetaValue::MetaList(vec![
+                string("s"),
+                inlines(),
+                MetaValue::MetaBool(true),
+                blocks(),
+                MetaValue::MetaMap(Default::default()),
+            ]),
+            ", i, , b, ",
+        ),
+        (MetaValue::MetaList(vec![k("k1"), k("k2")]), "k1, k2"),
+    ] {
+        let mut doc = Pandoc::default();
+        doc.meta.0.insert("keywords".into(), value.clone());
+        let odt = write_odt(&doc, &WriterOptions::default(), &mut Context::pure())?;
+        let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
+        let meta = xml_part(&mut zip, "meta.xml")?;
+        let tag = format!("<meta:keyword>{expected}</meta:keyword>");
+        assert!(meta.contains(&tag), "{value:?}: {meta}");
+    }
+    Ok(())
+}

@@ -1,0 +1,24 @@
+[package]
+name = "weavon-html-reader-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+weavon-ast = { path = "../../weavon-ast" }
+weavon-core = { path = "../../weavon-core" }
+weavon-html-reader = { path = ".." }
+
+[[bin]]
+name = "html_read"
+path = "fuzz_targets/html_read.rs"
+test = false
+doc = false
+bench = false
+
+# The fuzz crate is not a member of the main workspace.
+[workspace]

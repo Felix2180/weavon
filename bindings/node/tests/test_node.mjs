@@ -1,0 +1,315 @@
+// Tests of the Weavon Node.js package against the real weavon_wasm.wasm.
+//
+//   WEAVON_WASM_PATH=.../weavon_wasm.wasm node --test bindings/node/tests/test_node.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  MAX_WALK_DEPTH,
+  WeavonError,
+  ResultCode,
+  attr,
+  blockQuote,
+  bulletList,
+  code,
+  createWeavon,
+  doc,
+  emph,
+  header,
+  link,
+  loadWeavon,
+  metaInlines,
+  para,
+  space,
+  str,
+  stringify,
+  strong,
+  table,
+  plain,
+  note,
+  walk,
+} from "../index.mjs";
+
+const weavon = await loadWeavon();
+
+const RICH = `---
+title: The *title*
+---
+
+# Hello
+
+Visit *world* [a link](https://example.com "Title").[^1]
+
+[^1]: A **note**.
+
+| fruit | count |
+|---|---|
+| apple | 12 |
+
+- one
+- two
+
+> quoted *text*
+
+Term
+:   definition
+`;
+
+const latin1 = (bytes) => new TextDecoder("latin1").decode(bytes);
+
+test("version and sniffFormat", () => {
+  const info = weavon.version();
+  assert.match(info.version, /^\d+\.\d+\.\d+/);
+  assert.equal(info.pandoc_version, "3.13");
+  assert.ok(info.features.includes("pdf"));
+  assert.equal(weavon.sniffFormat("# plain text"), null);
+  assert.equal(weavon.sniffFormat("<!DOCTYPE html><html><body><p>x</p></body></html>"), "html");
+});
+
+test("createWeavon accepts bytes and loadWeavon reports a missing file", async () => {
+  const client = await createWeavon(readFileSync(process.env.WEAVON_WASM_PATH));
+  assert.equal(client.version().version, weavon.version().version);
+  await assert.rejects(loadWeavon("/nonexistent/weavon_wasm.wasm"), (error) => {
+    assert.ok(error instanceof WeavonError);
+    assert.equal(error.code, ResultCode.INVALID_ARG);
+    return true;
+  });
+});
+
+test("convert Markdown to HTML, SVG math and PDF", () => {
+  assert.match(weavon.convert({ input: "# Hi\n\n*x*", from: "markdown", to: "html" }), /<h1 id="hi">Hi<\/h1>\n<p><em>x<\/em><\/p>/);
+  assert.match(weavon.convert({ input: "$x^2$", to: "html", math: "svg" }), /<svg [^>]*class="math inline"/);
+  const pdf = weavon.convertBytes({ input: "# Title\n\nBody.", to: "pdf" });
+  assert.equal(latin1(pdf.subarray(0, 8)), "%PDF-1.7");
+  assert.ok(latin1(pdf).includes("/MarkInfo"));
+  assert.ok(latin1(pdf).includes("/StructTreeRoot"));
+});
+
+test("compat mode rejects PDF output", () => {
+  assert.equal(weavon.convert({ input: "*x*", to: "html", compat: "pandoc-3.13" }).trim(), "<p><em>x</em></p>");
+  assert.throws(() => weavon.convertBytes({ input: "x", to: "pdf", compat: "pandoc-3.13" }), (error) => {
+    assert.ok(error instanceof WeavonError);
+    assert.match(error.message, /native mode/);
+    return true;
+  });
+});
+
+test("PDF input converts to Markdown in native mode only", () => {
+  const source = "# Title\n\nHello *world* paragraph.\n\n- one\n- two\n";
+  const pdf = weavon.convertBytes({ input: source, to: "pdf" });
+  assert.ok(pdf instanceof Uint8Array);
+  assert.equal(weavon.sniffFormat(pdf), "pdf");
+  assert.equal(weavon.convert({ input: pdf, from: "pdf", to: "markdown" }), source);
+  assert.equal(weavon.convert({ input: pdf, to: "markdown" }), source);
+  assert.equal(
+    weavon.convert({ input: pdf, to: "html" }),
+    "<h1>Title</h1>\n<p>Hello <em>world</em> paragraph.</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n",
+  );
+  assert.throws(() => weavon.convert({ input: pdf, from: "pdf", to: "markdown", compat: "pandoc-3.13" }), (error) => {
+    assert.ok(error instanceof WeavonError);
+    assert.equal(error.code, ResultCode.CONVERT);
+    assert.equal(error.message, "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.");
+    return true;
+  });
+});
+
+test("diff, chunk and lint", () => {
+  assert.equal(weavon.diff({ old: "a b", new: "a c" }).trim(), "a {~~b~>c~~}");
+  assert.match(weavon.diff({ old: "a b", new: "a c", to: "html", author: "Ann" }), /<del[\s\S]*<ins/);
+  const pdf = weavon.diff({ old: "a b", new: "a c", to: "pdf" });
+  assert.ok(pdf instanceof Uint8Array);
+  assert.equal(latin1(pdf.subarray(0, 8)), "%PDF-1.7");
+  // This module has no office feature, so a DOCX diff is an unknown format.
+  if (!weavon.version().features.includes("office")) {
+    assert.throws(() => weavon.diff({ old: "a", new: "b", to: "docx" }), (error) => error.code === ResultCode.CONVERT);
+  }
+  const chunks = weavon.chunk({ input: "# A\n\ntext\n\n## B\n\nmore" });
+  assert.deepEqual(chunks.map((c) => c.heading_path), [["A"], ["A", "B"]]);
+  const sarif = weavon.lint({ input: "# A\n\n[x](#nope)", format: "sarif" });
+  assert.equal(sarif.version, "2.1.0");
+  assert.equal(sarif.runs[0].results[0].ruleId, "W005");
+});
+
+test("parse, walk and render with JS filters", () => {
+  const ast = weavon.parse("# Hello\n\nVisit *world*.", { from: "markdown" });
+  const original = structuredClone(ast);
+  const out = walk(ast, {
+    block(node) {
+      if (node.t === "Header") return header(node.c[0] + 1, node.c[2], node.c[1]);
+    },
+    inline(node) {
+      if (node.t === "Emph") return strong([str(stringify(node).toUpperCase())]);
+    },
+  });
+  assert.deepEqual(ast, original, "walk does not change the input");
+  const html = weavon.render(out, { to: "html" });
+  assert.match(html, /<h2 id="hello">Hello<\/h2>/);
+  assert.match(html, /<strong>WORLD<\/strong>/);
+  assert.equal(weavon.render(out, { to: "markdown" }).trim(), "## Hello\n\nVisit **WORLD**.");
+});
+
+test("walk deletes and splices nodes", () => {
+  const ast = weavon.parse("keep *drop* this\n\n---\n\nend");
+  const out = walk(ast, {
+    inline(node) {
+      if (node.t === "Emph") return [];
+      if (node.t === "Str" && node.c === "this") return [str("this"), space(), code("added")];
+    },
+    block(node) {
+      if (node.t === "HorizontalRule") return [para([str("one")]), para([str("two")])];
+    },
+  });
+  assert.deepEqual(out.blocks.map((b) => b.t), ["Para", "Para", "Para", "Para"]);
+  const html = weavon.render(out, { to: "html" });
+  assert.ok(!html.includes("drop"));
+  assert.match(html, /this <code>added<\/code>/);
+  assert.match(html, /<p>one<\/p>\n<p>two<\/p>/);
+});
+
+test("walk reaches tables, block quotes, notes, definitions and metadata", () => {
+  const ast = weavon.parse(RICH, { from: "markdown" });
+  const seen = [];
+  const out = walk(ast, {
+    inline(node) {
+      if (node.t === "Str") {
+        seen.push(node.c);
+        return str(node.c.toUpperCase());
+      }
+    },
+    meta(meta) {
+      return { ...meta, subtitle: metaInlines([str("added")]) };
+    },
+  });
+  for (const word of ["title", "Hello", "link", "note", "12", "count", "two", "text", "definition"]) {
+    assert.ok(seen.includes(word), word);
+  }
+  const html = weavon.render(out, { to: "html" });
+  for (const part of ["NOTE", "<td>12</td>", "<th>COUNT</th>", "TEXT", "DEFINITION", "LINK"]) {
+    assert.ok(html.includes(part), part);
+  }
+  assert.equal(stringify(out.meta.title), "THE TITLE");
+  assert.equal(stringify(out.meta.subtitle), "added");
+});
+
+test("identity walk is lossless", () => {
+  const raw = weavon.convert({ input: RICH, from: "markdown", to: "json" });
+  const ast = JSON.parse(raw);
+  assert.deepEqual(walk(ast), ast);
+  assert.equal(weavon.render(walk(ast), { to: "html" }), weavon.convert({ input: RICH, from: "markdown", to: "html" }));
+  const unknown = doc([{ t: "FutureBlock", c: { any: [1, { t: "Str", c: "x" }] } }]);
+  assert.deepEqual(walk(unknown), unknown);
+});
+
+test("builders render through the module", () => {
+  const built = doc([
+    header(1, [str("T")], attr("t")),
+    para([emph([str("e")]), space(), link([str("l")], "https://x.org"), note([para([str("n")])])]),
+    bulletList([[plain([str("a")])], [plain([str("b")])]]),
+    blockQuote([para([str("q")])]),
+    table([[plain([str("h")])]], [[[plain([str("v")])]]]),
+  ]);
+  const html = weavon.render(built, { to: "html" });
+  for (const part of ['<h1 id="t">T</h1>', "<em>e</em>", 'href="https://x.org"', "<li>b</li>", "<blockquote>", "<th>h</th>", "<td>v</td>", "footnote"]) {
+    assert.ok(html.includes(part), part);
+  }
+  assert.equal(stringify(built), "T\ne l\na\nb\nq\nh\nv");
+  const pdf = weavon.renderBytes(built, { to: "pdf" });
+  assert.equal(latin1(pdf.subarray(0, 8)), "%PDF-1.7");
+});
+
+test("transform runs parse, filter and render in one call", () => {
+  const html = weavon.transform("# A\n\n*b*", {
+    from: "markdown",
+    to: "html",
+    filter: [
+      { block: (node) => (node.t === "Header" ? para(node.c[2]) : undefined) },
+      { inline: (node) => (node.t === "Emph" ? strong(node.c) : undefined) },
+    ],
+  });
+  assert.equal(html.trim(), "<p>A</p>\n<p><strong>b</strong></p>");
+  assert.equal(weavon.transform("*x*", { to: "markdown" }).trim(), "*x*");
+});
+
+test("error paths", () => {
+  assert.throws(() => weavon.convert({ input: "x", to: "nope" }), (error) => error instanceof WeavonError && error.code === ResultCode.CONVERT);
+  assert.throws(() => weavon.convert({ input: "{bad", from: "json", to: "html" }), (error) => error.code === ResultCode.CONVERT);
+  assert.throws(() => weavon.render({ nope: true }, { to: "html" }), (error) => error.code === ResultCode.INVALID_ARG);
+  assert.throws(() => weavon.render(doc(), {}), (error) => error.code === ResultCode.INVALID_ARG);
+  assert.throws(() => weavon.render(doc(), { to: "html", from: "markdown" }), (error) => error.code === ResultCode.INVALID_ARG);
+  assert.throws(() => weavon.render(doc([{ t: "Para", c: "not a list" }]), { to: "html" }), WeavonError);
+  assert.throws(() => walk(doc([para([str("x")])]), { block: () => "text" }), TypeError);
+  assert.throws(() => walk({}, {}), TypeError);
+  assert.throws(() => weavon.convert({ input: "# x", to: "pdf" }), /convertBytes/);
+});
+
+const packageDir = new URL("../", import.meta.url);
+const repoFile = (path) => new URL(`../../../${path}`, import.meta.url);
+
+test("the core module copies match crates/weavon-wasm/js byte for byte", () => {
+  // Copy them again with:
+  //   cp crates/weavon-wasm/js/weavon.mjs bindings/node/core.mjs
+  //   cp crates/weavon-wasm/js/weavon.d.ts bindings/node/core.d.ts
+  assert.deepEqual(readFileSync(new URL("core.mjs", packageDir)), readFileSync(repoFile("crates/weavon-wasm/js/weavon.mjs")));
+  assert.deepEqual(readFileSync(new URL("core.d.ts", packageDir)), readFileSync(repoFile("crates/weavon-wasm/js/weavon.d.ts")));
+});
+
+test("the package imports only its own files and works from a copy", async () => {
+  const pkg = JSON.parse(readFileSync(new URL("package.json", packageDir), "utf8"));
+  for (const file of pkg.files.filter((name) => /\.(mjs|ts)$/.test(name))) {
+    const text = readFileSync(new URL(file, packageDir), "utf8");
+    assert.doesNotMatch(text, /from\s+["']\.\.\//, `${file} imports a file outside the package`);
+  }
+  // Copy the published files only, as `npm install` does, and load them.
+  const dir = mkdtempSync(join(tmpdir(), "weavon-node-"));
+  try {
+    for (const file of [...pkg.files, "package.json"]) {
+      cpSync(new URL(file, packageDir), join(dir, file));
+    }
+    const installed = await import(join(dir, "index.mjs"));
+    const copy = await installed.loadWeavon();
+    assert.equal(copy.convert({ input: "*x*", from: "markdown", to: "html" }).trim(), "<p><em>x</em></p>");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("transform sends compat and the reader options to parse", () => {
+  const pdf = weavon.convertBytes({ input: "Hello PDF", to: "pdf" });
+  const failure = (call) => {
+    try {
+      call();
+    } catch (error) {
+      return error;
+    }
+    assert.fail("compat mode accepted PDF input");
+  };
+  for (const options of [{ to: "html", compat: "pandoc-3.13" }, { from: "pdf", to: "html", compat: "pandoc-3.13" }]) {
+    const expected = failure(() => weavon.convert({ ...options, input: pdf }));
+    const actual = failure(() => weavon.transform(pdf, options));
+    assert.ok(actual instanceof WeavonError);
+    assert.equal(actual.code, expected.code);
+    assert.equal(actual.message, expected.message);
+  }
+  assert.throws(() => weavon.transform(pdf, { from: "pdf", to: "html", compat: "pandoc-3.13" }), {
+    message: "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.",
+  });
+  const html = "<html><body><nav>Menu</nav><main><p>Body text</p></main></body></html>";
+  assert.equal(
+    weavon.transform(html, { from: "html", to: "markdown", mainContent: true }),
+    weavon.convert({ input: html, from: "html", to: "markdown", mainContent: true }),
+  );
+});
+
+test("deep documents and large tables give WeavonError, not RangeError", () => {
+  let block = para([str("x")]);
+  for (let index = 0; index < MAX_WALK_DEPTH; index += 1) block = blockQuote([block]);
+  for (const call of [() => walk(doc([block]), {}), () => stringify(doc([block]))]) {
+    assert.throws(call, (error) => error instanceof WeavonError && error.code === ResultCode.INVALID_ARG);
+  }
+  const rows = Array.from({ length: 200_000 }, () => [[plain([str("a")])]]);
+  assert.equal(table([[plain([str("h")])]], rows).c[4][0][3].length, 200_000);
+});

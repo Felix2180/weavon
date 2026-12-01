@@ -1,0 +1,554 @@
+use std::fmt::Write as _;
+
+use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
+use weavon_core::shared::stringify;
+use weavon_core::{Extension, LogMessage, Result, WrapOption};
+
+use super::{Writer, html_attr};
+use crate::Wiki;
+use crate::inline::url_start;
+
+impl Writer<'_> {
+    pub(super) fn inlines(&mut self, items: &[Inline], depth: usize) -> Result<String> {
+        self.depth(depth)?;
+        let mut out = String::new();
+        for (index, item) in items.iter().enumerate() {
+            let adjacent = self.wiki == Wiki::Jira
+                && (out.ends_with(|ch: char| {
+                    ch.is_alphanumeric() || matches!(ch, '\u{2004}' | '\u{2005}')
+                }) || matches!(items.get(index + 1), Some(Inline::Str(s)) if s.starts_with(char::is_alphanumeric)));
+            if self.wiki == Wiki::Media
+                && out.ends_with('[')
+                && matches!(item, Inline::Link(..) | Inline::Image(..))
+            {
+                out.push_str("<nowiki/>");
+            }
+            let isolated = out.ends_with(' ')
+                && matches!(
+                    items.get(index + 1),
+                    Some(Inline::Space | Inline::SoftBreak)
+                );
+            out.push_str(&self.inline(item, adjacent, isolated, depth)?);
+        }
+        Ok(out)
+    }
+
+    fn inline(
+        &mut self,
+        item: &Inline,
+        adjacent: bool,
+        isolated: bool,
+        depth: usize,
+    ) -> Result<String> {
+        Ok(match item {
+            Inline::Str(text) => match self.wiki {
+                Wiki::Media if text.contains("://") => {
+                    format!("<nowiki>{}</nowiki>", escape_html(text))
+                }
+                Wiki::Media => escape_html(text),
+                Wiki::Doku => escape_doku(text),
+                Wiki::Jira => escape_jira(text, isolated),
+                Wiki::Creole => text.clone(),
+            },
+            Inline::Space => " ".into(),
+            Inline::SoftBreak
+                if self.options.wrap_text == WrapOption::WrapPreserve && !self.in_list =>
+            {
+                "\n".into()
+            }
+            Inline::SoftBreak => " ".into(),
+            Inline::LineBreak => self.line_break().into(),
+            Inline::Emph(items) => self.mark(items, ["''", "//", "_"], adjacent, depth)?,
+            Inline::Strong(items) => self.mark(items, ["'''", "**", "*"], adjacent, depth)?,
+            Inline::Underline(items) => self.mark(items, ["<u>", "__", "+"], adjacent, depth)?,
+            Inline::Strikeout(items) => self.mark(items, ["<s>", "<del>", "-"], adjacent, depth)?,
+            Inline::Superscript(items) => {
+                self.mark(items, ["<sup>", "<sup>", "^"], adjacent, depth)?
+            }
+            Inline::Subscript(items) => {
+                self.mark(items, ["<sub>", "<sub>", "~"], adjacent, depth)?
+            }
+            Inline::SmallCaps(items) if self.wiki == Wiki::Jira => {
+                self.mark(items, ["", "", "*"], adjacent, depth)?
+            }
+            Inline::SmallCaps(items) | Inline::Cite(_, items) => self.inlines(items, depth + 1)?,
+            Inline::Quoted(kind, items) => {
+                let body = self.inlines(items, depth + 1)?;
+                match kind {
+                    QuoteType::DoubleQuote if self.wiki == Wiki::Jira => format!("\"{body}\""),
+                    QuoteType::SingleQuote if self.wiki == Wiki::Jira => format!("'{body}'"),
+                    QuoteType::DoubleQuote => format!("“{body}”"),
+                    QuoteType::SingleQuote => format!("‘{body}’"),
+                }
+            }
+            Inline::Code(_, text) => match self.wiki {
+                Wiki::Media => format!("<code>{}</code>", escape_html(text)),
+                Wiki::Doku => format!("''%%{text}%%''"),
+                Wiki::Jira => format!("{{{{{}}}}}", escape_jira(text, false)),
+                Wiki::Creole => text.clone(),
+            },
+            Inline::Math(kind, text) => match self.wiki {
+                Wiki::Media => format!(
+                    "<math display=\"{}\">{text}</math>",
+                    if *kind == MathType::DisplayMath {
+                        "block"
+                    } else {
+                        "inline"
+                    }
+                ),
+                Wiki::Doku => {
+                    let delim = if *kind == MathType::DisplayMath {
+                        "$$"
+                    } else {
+                        "$"
+                    };
+                    format!("{delim}{text}{delim}")
+                }
+                Wiki::Jira => self.jira_math(*kind, text, depth)?,
+                Wiki::Creole => text.clone(),
+            },
+            Inline::RawInline(format, text)
+                if format.0 == self.wiki.name()
+                    || self.wiki == Wiki::Media && format.0 == "html" =>
+            {
+                text.clone()
+            }
+            Inline::RawInline(format, text)
+                if self.wiki == Wiki::Doku
+                    && format.0 == "html"
+                    && self.options.extensions.contains(Extension::RawHtml) =>
+            {
+                format!("<html>{text}</html>")
+            }
+            Inline::RawInline(_, _) => String::new(),
+            Inline::Link(attr, items, target) => self.link(attr, items, target, depth + 1)?,
+            Inline::Image(attr, items, target) => {
+                self.image(attr, items, target, !self.in_figure, depth + 1)?
+            }
+            Inline::Note(blocks) => match self.wiki {
+                Wiki::Media => {
+                    self.media_notes = true;
+                    format!(
+                        "<ref>{}</ref>",
+                        self.blocks(blocks, depth + 1)?.trim_end_matches('\n')
+                    )
+                }
+                Wiki::Doku => {
+                    let mut content = if self.in_list {
+                        self.depth(depth + 1)?;
+                        let mut content = String::new();
+                        for block in blocks {
+                            let text = self.block(block, depth + 1)?;
+                            content.push_str(text.trim_end_matches('\n'));
+                            content.push('\n');
+                        }
+                        content
+                    } else {
+                        self.blocks(blocks, depth + 1)?
+                    };
+                    content.truncate(content.trim_end_matches('\n').len());
+                    if matches!(blocks.last(), Some(Block::Para(_))) && !self.in_list
+                        || matches!(blocks.last(), Some(Block::CodeBlock(..))) && self.in_list
+                    {
+                        content.push('\n');
+                    }
+                    format!("(({content}))")
+                }
+                Wiki::Jira => {
+                    let index = self.notes.len();
+                    self.notes.push(String::new());
+                    let content = self.blocks(blocks, depth + 1)?;
+                    self.notes[index] = content;
+                    format!("[{}]", index + 1)
+                }
+                Wiki::Creole => String::new(),
+            },
+            Inline::Span(attr, items) => {
+                let body = self.inlines(items, depth + 1)?;
+                match self.wiki {
+                    Wiki::Media => {
+                        let mut attr = attr.clone();
+                        for (key, _) in &mut attr.attributes {
+                            if key == "key" {
+                                *key = "data-key".into();
+                            }
+                        }
+                        format!("<span{}>{body}</span>", html_attr(&attr))
+                    }
+                    Wiki::Jira if !attr.id.is_empty() => format!("{{anchor:{}}}{body}", attr.id),
+                    Wiki::Jira if let Some(color) = attr.get("color") => {
+                        format!("{{color:{color}}}{body}{{color}}")
+                    }
+                    _ => body,
+                }
+            }
+        })
+    }
+
+    pub(super) fn line_break(&self) -> &'static str {
+        match self.wiki {
+            Wiki::Media => "<br />\n",
+            Wiki::Doku => "\\\\\n",
+            _ => "\n",
+        }
+    }
+
+    fn mark(
+        &mut self,
+        items: &[Inline],
+        marks: [&str; 3],
+        adjacent: bool,
+        depth: usize,
+    ) -> Result<String> {
+        let body = self.inlines(items, depth + 1)?;
+        let mark = match self.wiki {
+            Wiki::Media => marks[0],
+            Wiki::Doku => marks[1],
+            _ => marks[2],
+        };
+        Ok(if let Some(tag) = mark.strip_prefix('<') {
+            format!("{mark}{body}</{tag}")
+        } else if adjacent {
+            format!("{{{mark}}}{body}{{{mark}}}")
+        } else {
+            format!("{mark}{body}{mark}")
+        })
+    }
+
+    fn link(
+        &mut self,
+        attr: &Attr,
+        items: &[Inline],
+        target: &Target,
+        depth: usize,
+    ) -> Result<String> {
+        let nested = self.in_link;
+        self.in_link = true;
+        let body = self.inlines(items, depth)?;
+        self.in_link = nested;
+        let url = if matches!(self.wiki, Wiki::Media | Wiki::Doku) {
+            target.url.strip_prefix('/').unwrap_or(&target.url)
+        } else {
+            &target.url
+        };
+        let label_target = if self.wiki == Wiki::Doku {
+            &target.url
+        } else {
+            url
+        };
+        let matching = matches!(items, [Inline::Str(text)] if text == label_target);
+        Ok(match self.wiki {
+            Wiki::Media if nested => format!("<span>{body}</span>"),
+            Wiki::Media if url_start(url) => {
+                if matching {
+                    url.to_owned()
+                } else if body.is_empty() {
+                    format!("[{url}]")
+                } else {
+                    format!("[{url} {body}]")
+                }
+            }
+            Wiki::Media
+                if matching
+                    || attr.has_class("wikilink")
+                        && !body.is_empty()
+                        && body.replace(' ', "_") == url =>
+            {
+                format!("[[{url}]]")
+            }
+            Wiki::Media => format!("[[{url}|{body}]]"),
+            Wiki::Doku
+                if url.starts_with("mailto:")
+                    && let [Inline::Str(text)] = items =>
+            {
+                format!("<{text}>")
+            }
+            Wiki::Doku if matching => target.url.clone(),
+            Wiki::Doku => format!("[[{url}|{body}]]"),
+            Wiki::Jira if attr.has_class("attachment") => format!("[^{url}]"),
+            Wiki::Jira if matching || url.strip_prefix("mailto:") == Some(body.as_str()) => {
+                format!("[{url}]")
+            }
+            Wiki::Jira => format!("[{body}|{url}]"),
+            Wiki::Creole => body,
+        })
+    }
+
+    fn jira_math(&mut self, kind: MathType, tex: &str, depth: usize) -> Result<String> {
+        let display = kind == MathType::DisplayMath;
+        let remaining = self.depth_limit.saturating_sub(depth);
+        let body = match weavon_math::to_inlines(kind, tex, remaining) {
+            Ok(inlines) => self.inlines(&inlines, depth)?,
+            Err(error) => {
+                self.messages.push(LogMessage::CouldNotConvertTexMath(
+                    tex.to_owned(),
+                    error.detail(tex),
+                ));
+                let delim = if display { "$$" } else { "$" };
+                let escaped = escape_jira_math(tex);
+                format!("{delim}{escaped}{delim}")
+            }
+        };
+        Ok(if display { format!("\n{body}\n") } else { body })
+    }
+
+    pub(super) fn image(
+        &mut self,
+        attr: &Attr,
+        alt: &[Inline],
+        target: &Target,
+        thumb: bool,
+        depth: usize,
+    ) -> Result<String> {
+        let body = self.inlines(alt, depth)?;
+        let url = &target.url;
+        let pixels = |key| {
+            attr.get(key)
+                .and_then(|value| image_pixels(value, self.options.dpi))
+        };
+        let width = pixels("width");
+        let height = pixels("height");
+        let size = match height {
+            Some(height) => format!(
+                "{}x{height}",
+                width
+                    .as_deref()
+                    .unwrap_or(if self.wiki == Wiki::Doku { "0" } else { "" })
+            ),
+            None => width.unwrap_or_default(),
+        };
+        Ok(match self.wiki {
+            Wiki::Media if url_start(url) || url.starts_with("data:") => {
+                format!("<nowiki></nowiki>{url}<nowiki></nowiki>")
+            }
+            Wiki::Media => {
+                let mut out = format!("[[File:{url}");
+                let thumb_title = thumb.then(|| target.title.strip_prefix("fig:")).flatten();
+                if thumb_title.is_some() {
+                    out.push_str("|thumb|none");
+                }
+                if !size.is_empty() {
+                    let _ = write!(out, "|{size}px");
+                }
+                if let Some(title) = thumb_title {
+                    let alt = if title.is_empty() { &body } else { title };
+                    let bytes = out
+                        .len()
+                        .saturating_add(alt.len())
+                        .saturating_add(body.len())
+                        .saturating_add(5 * usize::from(!alt.is_empty()))
+                        .saturating_add(usize::from(!body.is_empty()))
+                        .saturating_add(2);
+                    self.output_size(bytes)?;
+                    if !alt.is_empty() {
+                        let _ = write!(out, "|alt={alt}");
+                    }
+                    if !body.is_empty() {
+                        let _ = write!(out, "|{body}");
+                    }
+                } else {
+                    let label = if alt.is_empty() { &target.title } else { &body };
+                    if !label.is_empty() {
+                        let _ = write!(out, "|{label}");
+                    }
+                }
+                out.push_str("]]");
+                out
+            }
+            Wiki::Doku => {
+                let query = if size.is_empty() {
+                    String::new()
+                } else {
+                    format!("?{size}")
+                };
+                let label = if target.title.is_empty() {
+                    &body
+                } else {
+                    &target.title
+                };
+                let label = if label.is_empty() {
+                    String::new()
+                } else {
+                    format!("|{label}")
+                };
+                format!("{{{{{url}{query}{label}}}}}")
+            }
+            Wiki::Jira if attr.has_class("thumbnail") => format!("!{url}|thumbnail!"),
+            Wiki::Jira => {
+                let mut args = Vec::new();
+                if !target.title.is_empty() {
+                    args.push(format!("title={}", target.title));
+                }
+                if !alt.is_empty() {
+                    args.push(format!("alt={}", stringify(alt)));
+                }
+                args.extend(
+                    attr.attributes
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}")),
+                );
+                if args.is_empty() {
+                    format!("!{url}!")
+                } else {
+                    format!("!{url}|{}!", args.join(", "))
+                }
+            }
+            Wiki::Creole => body,
+        })
+    }
+}
+
+fn image_pixels(value: &str, dpi: i64) -> Option<String> {
+    let end = value
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '.')
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(end);
+    let (integer, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    if integer.is_empty()
+        || fraction.is_empty()
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let factor = match unit.trim_start() {
+        "" | "px" => {
+            let integer = integer.trim_start_matches('0');
+            return Some(if integer.is_empty() { "0" } else { integer }.into());
+        }
+        "in" | "inch" => 1.0,
+        "cm" => 2.54,
+        "mm" => 25.4,
+        "pt" => 72.0,
+        "pc" => 6.0,
+        "em" => 96.0 / 16.5,
+        _ => return None,
+    };
+    let pixels = number.parse::<f64>().ok()? / factor * dpi as f64;
+    pixels.is_finite().then(|| format!("{}", pixels.floor()))
+}
+
+pub(super) fn jira_args(attr: &Attr) -> String {
+    if attr.attributes.is_empty() {
+        return String::new();
+    }
+    let args: Vec<_> = attr
+        .attributes
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    format!(":{}", args.join("|"))
+}
+
+pub(super) fn escape_html(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(super) fn escape_doku(text: &str) -> String {
+    let url = text.contains("://");
+    let mut out = String::new();
+    let mut at = 0;
+    while at < text.len() {
+        let tail = &text[at..];
+        if ["**", "//", "__", "''", "[[", "{{", "%%", "(("]
+            .iter()
+            .any(|mark| tail.starts_with(mark))
+            && !url
+        {
+            let _ = write!(out, "%%{}%%", &tail[..2]);
+            at += 2;
+        } else if let Some(ch) = tail.chars().next() {
+            out.push(ch);
+            at += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn escape_jira_math(tex: &str) -> String {
+    let mut out = String::new();
+    for (index, ch) in tex.char_indices() {
+        let rest = &tex[index..];
+        let previous = tex[..index].chars().next_back();
+        let follows_escape =
+            previous.is_some_and(|c| c.is_whitespace() || matches!(c, '{' | '}' | '('));
+        if ch == '\\' && (follows_escape || previous == Some('\\') || rest.starts_with("\\\\")) {
+            out.push_str("&bsol;");
+            continue;
+        }
+        let mark = matches!(ch, '_' | '+' | '-' | '^' | '*' | '~' | '!' | '&' | '|');
+        let emoticon = [
+            "()", "(x)", "(X)", "(/)", "(y)", "(n)", "(i)", "(a)", "(-)", "(+)", "(!)", "(?)",
+            ":P", ":D", ":)", ":(", ";)",
+        ]
+        .iter()
+        .any(|face| rest.starts_with(face));
+        let next = rest[ch.len_utf8()..].chars().next();
+        if matches!(ch, '{' | '}' | '[')
+            || ch == ']' && !previous.is_some_and(char::is_whitespace)
+            || mark
+                && (follows_escape && !next.is_some_and(char::is_whitespace)
+                    || previous.is_some_and(|c| "_+-^*~!&|".contains(c))
+                    || next.is_some_and(|c| "_+-^*~!&|{}".contains(c)))
+            || emoticon
+        {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn jira_word_neighbor(ch: char) -> bool {
+    !ch.is_whitespace() && !"_+-^*~!&|[]{}\\(?;:".contains(ch)
+}
+
+fn escape_jira(text: &str, isolated: bool) -> String {
+    const FACES: [&str; 10] = [
+        ":P", ":D", ":)", ":(", ";)", "(/)", "(x)", "(y)", "(n)", "(i)",
+    ];
+    let mut out = String::new();
+    let mut previous = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if matches!(ch, ':' | ';' | '(')
+            && let Some(face) = FACES.iter().find(|face| {
+                text[at..]
+                    .strip_prefix(**face)
+                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            })
+        {
+            out.push('\\');
+            out.push_str(face);
+            for _ in 1..face.len() {
+                previous = chars.next().map(|(_, ch)| ch);
+            }
+            continue;
+        }
+        let next = chars.peek().map(|&(_, ch)| ch);
+        let in_word =
+            previous.is_some_and(jira_word_neighbor) && next.is_some_and(jira_word_neighbor);
+        let separated = (isolated && text.len() == 1)
+            || previous.is_some_and(char::is_whitespace) && next.is_some_and(char::is_whitespace);
+        if ch == '\\' && !in_word && !separated {
+            out.push_str("&bsol;");
+        } else {
+            let mark = "_+-^*~!&|[](".contains(ch);
+            if matches!(ch, '{' | '}') || mark && !in_word && !separated {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        previous = Some(ch);
+    }
+    out
+}

@@ -1,0 +1,358 @@
+use std::fmt::Write as _;
+
+use weavon_ast::{Block, Inline, ListAttributes, MathType};
+use weavon_core::Result;
+
+use super::{Writer, ensure_newline};
+use crate::Wiki;
+
+impl Writer<'_> {
+    pub(super) fn definitions(
+        &mut self,
+        terms: &[(Vec<Inline>, Vec<Vec<Block>>)],
+        depth: usize,
+    ) -> Result<String> {
+        self.depth(depth)?;
+        let html = self.wiki == Wiki::Media
+            && terms.iter().any(|(_, definitions)| {
+                definitions.iter().any(|body| {
+                    body.iter()
+                        .filter(|block| WikiList::from_block(block).is_none())
+                        .nth(1)
+                        .is_some()
+                })
+            });
+        let mut out = if html {
+            "<dl>\n".to_owned()
+        } else {
+            String::new()
+        };
+        for (term, definitions) in terms {
+            let term = self.inlines(term, depth)?;
+            if html {
+                let _ = writeln!(out, "<dt>{term}</dt>");
+                for body in definitions {
+                    let content = self.html_blocks(body, depth)?;
+                    let _ = writeln!(out, "<dd>{}</dd>", content.trim_end_matches('\n'));
+                }
+                continue;
+            }
+            let mut rendered = Vec::new();
+            if self.wiki == Wiki::Doku && definitions.iter().any(|body| doku_wrap_item(body)) {
+                let _ = writeln!(out, "  * **{term}** <WRAP>");
+                for block in definitions.iter().flatten() {
+                    if let Some(list) = WikiList::from_block(block) {
+                        out.push_str(&self.list(list, "  ", depth + 1)?);
+                    } else {
+                        let text = self.block(block, depth)?;
+                        out.push_str(&doku_item_block(block, text));
+                    }
+                }
+                out.push_str("</WRAP>\n");
+                continue;
+            }
+            for body in definitions {
+                let text = self.definition_body(body, depth)?;
+                rendered.push(text.trim_end_matches('\n').to_owned());
+            }
+            match self.wiki {
+                Wiki::Doku => {
+                    let _ = writeln!(out, "  * **{term}** {}", rendered.join("; "));
+                }
+                Wiki::Jira => {
+                    let _ = writeln!(out, "* *{term}*\n{}", rendered.join("\n"));
+                }
+                _ => {
+                    let _ = writeln!(out, "; {}", term.replace(':', "<nowiki>:</nowiki>"));
+                    for definition in rendered {
+                        let _ = writeln!(out, ": {definition}");
+                    }
+                }
+            }
+        }
+        if html {
+            out.truncate(out.trim_end_matches('\n').len());
+            out.push_str("</dl>\n");
+        }
+        out.push('\n');
+        Ok(out)
+    }
+
+    fn definition_body(&mut self, blocks: &[Block], depth: usize) -> Result<String> {
+        self.depth(depth)?;
+        if self.wiki == Wiki::Media {
+            let mut text = String::new();
+            for block in blocks {
+                if let Some(list) = WikiList::from_block(block) {
+                    text.push_str(&self.list(list, ";", depth + 1)?);
+                } else {
+                    text.push_str(&ensure_newline(
+                        self.block(block, depth)?.trim_end_matches('\n').into(),
+                    ));
+                }
+            }
+            return Ok(text);
+        }
+        let mut text = String::new();
+        for block in blocks {
+            if let Some(list) = WikiList::from_block(block) {
+                text.push_str(&self.list(
+                    list,
+                    if self.wiki == Wiki::Doku { "  " } else { "*" },
+                    depth + 1,
+                )?);
+            } else {
+                let rendered = self.block(block, depth)?;
+                if self.wiki == Wiki::Doku {
+                    text.push_str(&doku_item_block(block, rendered));
+                } else {
+                    text.push_str(&ensure_newline(rendered.trim_end_matches('\n').into()));
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    pub(super) fn list_block(&mut self, list: WikiList<'_>, depth: usize) -> Result<String> {
+        let previous = std::mem::replace(&mut self.in_list, true);
+        let result = if self.wiki == Wiki::Media && list.needs_html() {
+            self.html_list(list, depth)
+        } else {
+            self.list(list, "", depth)
+        };
+        self.in_list = previous;
+        let mut output = result?;
+        if !output.is_empty() && !output.ends_with("\n\n") {
+            output.push('\n');
+        }
+        Ok(output)
+    }
+
+    fn list(&mut self, list: WikiList<'_>, prefix: &str, depth: usize) -> Result<String> {
+        self.depth(depth)?;
+        let ordered = list.ordered.is_some();
+        let items = list.items;
+        let marker = match (self.wiki, ordered) {
+            (Wiki::Doku, true) => "-",
+            (_, true) => "#",
+            _ => "*",
+        };
+        let (line_prefix, nested_prefix) = if self.wiki == Wiki::Doku {
+            (format!("{prefix}  {marker} "), format!("{prefix}  "))
+        } else {
+            (format!("{prefix}{marker} "), format!("{prefix}{marker}"))
+        };
+        let mut out = String::new();
+        for item in items {
+            let start = out.len();
+            out.push_str(&line_prefix);
+            let mut first = true;
+            if self.wiki == Wiki::Doku && doku_wrap_item(item) {
+                out.push_str("<WRAP>\n");
+                for child in item {
+                    if let Some(list) = WikiList::from_block(child) {
+                        out.push_str(&self.list(list, &nested_prefix, depth + 1)?);
+                    } else {
+                        if matches!(child, Block::HorizontalRule) {
+                            out.push('\n');
+                        }
+                        let text = self.block(child, depth)?;
+                        out.push_str(&doku_item_block(child, text));
+                    }
+                }
+                out.push_str("</WRAP>\n");
+                continue;
+            }
+            for child in item {
+                if let Some(list) = WikiList::from_block(child) {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(&self.list(list, &nested_prefix, depth + 1)?);
+                } else {
+                    let text = self.block(child, depth)?;
+                    if !first && self.wiki != Wiki::Doku && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if self.wiki == Wiki::Doku && !first && matches!(child, Block::CodeBlock(_, _))
+                    {
+                        if ordered && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        out.push_str(&text);
+                    } else if self.wiki == Wiki::Media && !first {
+                        let _ = write!(out, "{nested_prefix}: {}", text.trim_end_matches('\n'));
+                    } else if self.wiki == Wiki::Jira && ends_with_display_math(child) {
+                        out.push_str(&text);
+                    } else {
+                        out.push_str(text.trim_end_matches('\n'));
+                    }
+                }
+                first = false;
+            }
+            if self.wiki == Wiki::Media && out.len() == start + line_prefix.len() {
+                out.pop();
+            }
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
+
+    fn html_list(&mut self, list: WikiList<'_>, depth: usize) -> Result<String> {
+        self.depth(depth)?;
+        let items = list.items;
+        let tag = if list.ordered.is_some() { "ol" } else { "ul" };
+        let mut out = format!("<{tag}");
+        if let Some(attr) = list.ordered {
+            if attr.start != 1 {
+                let _ = write!(out, " start=\"{}\"", attr.start);
+            }
+            let style = match attr.style {
+                weavon_ast::ListNumberStyle::Decimal => Some("decimal"),
+                weavon_ast::ListNumberStyle::LowerRoman => Some("lower-roman"),
+                weavon_ast::ListNumberStyle::UpperRoman => Some("upper-roman"),
+                weavon_ast::ListNumberStyle::LowerAlpha => Some("lower-alpha"),
+                weavon_ast::ListNumberStyle::UpperAlpha => Some("upper-alpha"),
+                weavon_ast::ListNumberStyle::DefaultStyle if list_has_table_or_code(items) => {
+                    Some("decimal")
+                }
+                _ => None,
+            };
+            if let Some(style) = style {
+                let _ = write!(out, " style=\"list-style-type: {style};\"");
+            }
+        }
+        out.push_str(">\n");
+        for item in items {
+            out.push_str("<li>");
+            let content = self.html_blocks(item, depth)?;
+            out.push_str(content.trim_end_matches('\n'));
+            out.push_str("</li>\n");
+        }
+        out.truncate(out.trim_end_matches('\n').len());
+        let _ = writeln!(out, "</{tag}>");
+        Ok(out)
+    }
+
+    fn html_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<String> {
+        self.depth(depth)?;
+        let mut out = String::new();
+        for block in blocks {
+            match block {
+                Block::Para(items) => {
+                    let _ = writeln!(out, "<p>{}</p>", self.inlines(items, depth)?);
+                }
+                Block::BlockQuote(children) => {
+                    let _ = writeln!(
+                        out,
+                        "<blockquote>{}</blockquote>",
+                        self.html_blocks(children, depth + 1)?
+                    );
+                }
+                Block::BulletList(items) => {
+                    out.push_str(&self.html_list(
+                        WikiList {
+                            ordered: None,
+                            items,
+                        },
+                        depth + 1,
+                    )?);
+                }
+                Block::OrderedList(attr, items) => {
+                    out.push_str(&self.html_list(
+                        WikiList {
+                            ordered: Some(attr),
+                            items,
+                        },
+                        depth + 1,
+                    )?);
+                }
+                _ => out.push_str(&ensure_newline(
+                    self.block(block, depth)?.trim_end_matches('\n').into(),
+                )),
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WikiList<'a> {
+    pub(super) ordered: Option<&'a ListAttributes>,
+    pub(super) items: &'a [Vec<Block>],
+}
+
+impl<'a> WikiList<'a> {
+    fn from_block(block: &'a Block) -> Option<Self> {
+        match block {
+            Block::BulletList(items) => Some(Self {
+                ordered: None,
+                items,
+            }),
+            Block::OrderedList(attr, items) => Some(Self {
+                ordered: Some(attr),
+                items,
+            }),
+            _ => None,
+        }
+    }
+
+    fn needs_html(self) -> bool {
+        self.ordered.is_some_and(|attr| {
+            attr.start != 1
+                || attr.style != weavon_ast::ListNumberStyle::DefaultStyle
+                    && attr.style != weavon_ast::ListNumberStyle::Decimal
+                || list_has_table_or_code(self.items)
+        }) || self.items.iter().any(|item| {
+            item.iter()
+                .filter(|block| Self::from_block(block).is_some())
+                .count()
+                > 1
+                || item
+                    .iter()
+                    .filter(|block| matches!(block, Block::Para(_)))
+                    .count()
+                    > 1
+        })
+    }
+}
+fn doku_wrap_item(blocks: &[Block]) -> bool {
+    match blocks {
+        [] | [Block::Plain(_) | Block::Para(_), Block::CodeBlock(..)] => false,
+        [Block::Plain(_) | Block::Para(_), rest @ ..] => rest
+            .iter()
+            .any(|block| WikiList::from_block(block).is_none()),
+        _ => true,
+    }
+}
+
+fn doku_item_block(block: &Block, text: String) -> String {
+    if matches!(
+        block,
+        Block::CodeBlock(..) | Block::Table(_) | Block::HorizontalRule
+    ) {
+        ensure_newline(text)
+    } else {
+        ensure_newline(text.trim_end_matches('\n').into())
+    }
+}
+
+pub(super) fn ends_with_display_math(mut block: &Block) -> bool {
+    while let Some(WikiList { items, .. }) = WikiList::from_block(block) {
+        let Some(last) = items.last().and_then(|item| item.last()) else {
+            return false;
+        };
+        block = last;
+    }
+    matches!(block, Block::Plain(items) | Block::Para(items)
+        if matches!(items.last(), Some(Inline::Math(MathType::DisplayMath, _))))
+}
+
+fn list_has_table_or_code(items: &[Vec<Block>]) -> bool {
+    items
+        .iter()
+        .flatten()
+        .any(|block| matches!(block, Block::Table(_) | Block::CodeBlock(..)))
+}

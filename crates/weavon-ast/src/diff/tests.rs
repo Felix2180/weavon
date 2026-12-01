@@ -1,0 +1,495 @@
+//! Tests for the semantic diff.
+
+use super::*;
+use crate::{ColSpec, ListAttributes};
+
+fn words(text: &str) -> Vec<Inline> {
+    let mut inlines = Vec::new();
+    for word in text.split(' ') {
+        if !inlines.is_empty() {
+            inlines.push(Inline::Space);
+        }
+        inlines.push(Inline::Str(word.into()));
+    }
+    inlines
+}
+
+fn para(text: &str) -> Block {
+    Block::Para(words(text))
+}
+
+fn plain(text: &str) -> Block {
+    Block::Plain(words(text))
+}
+
+fn header(level: i64, text: &str) -> Block {
+    let id = text.to_lowercase().replace(' ', "-");
+    Block::Header(level, Attr::new(id, vec![], vec![]), words(text))
+}
+
+fn bullets(items: &[&str]) -> Block {
+    Block::BulletList(items.iter().map(|item| vec![plain(item)]).collect())
+}
+
+fn table(rows: &[[&str; 2]]) -> Block {
+    let row = |cells: &[&str; 2]| Row {
+        attr: Attr::default(),
+        cells: cells
+            .iter()
+            .map(|text| Cell {
+                content: vec![plain(text)],
+                ..Cell::default()
+            })
+            .collect(),
+    };
+    Block::Table(Box::new(Table {
+        col_specs: vec![ColSpec::default(); 2],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![row(&["Fruit", "Count"])],
+        },
+        bodies: vec![TableBody {
+            body: rows.iter().map(row).collect(),
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }))
+}
+
+fn doc(blocks: Vec<Block>) -> Pandoc {
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+fn run(old: Vec<Block>, new: Vec<Block>) -> (String, DiffStats) {
+    let result = diff_documents(&doc(old), &doc(new), &DiffOptions::default());
+    (render_criticmarkup_diff(&result.document), result.stats)
+}
+
+fn stats(unchanged: usize, added: usize, removed: usize, modified: usize) -> DiffStats {
+    DiffStats {
+        blocks_unchanged: unchanged,
+        blocks_added: added,
+        blocks_removed: removed,
+        blocks_modified: modified,
+        ..DiffStats::default()
+    }
+}
+
+fn mark(class: &str) -> Attr {
+    Attr::new("", vec![class.into()], vec![])
+}
+
+#[test]
+fn identical_documents_have_no_changes() {
+    let blocks = vec![
+        header(1, "Title"),
+        para("Some text here."),
+        bullets(&["a", "b"]),
+        table(&[["Apple", "1"]]),
+        Block::CodeBlock(Attr::default(), "x = 1".into()),
+    ];
+    let result = diff_documents(
+        &doc(blocks.clone()),
+        &doc(blocks.clone()),
+        &DiffOptions::default(),
+    );
+    assert_eq!(result.stats, stats(5, 0, 0, 0));
+    assert_eq!(result.document, doc(blocks));
+}
+
+#[test]
+fn word_edits_in_a_paragraph_are_marked() {
+    let (text, stats) = run(
+        vec![para("The quick brown fox jumps")],
+        vec![para("The slow brown fox leaps")],
+    );
+    assert_eq!(text, "The {~~quick~>slow~~} brown fox {~~jumps~>leaps~~}");
+    assert_eq!((stats.blocks_modified, stats.blocks_unchanged), (1, 0));
+    assert_eq!((stats.words_added, stats.words_removed), (2, 2));
+}
+
+#[test]
+fn adjacent_changes_become_one_deletion_and_one_insertion() {
+    let result = diff_documents(
+        &doc(vec![para("one two three four")]),
+        &doc(vec![para("one five six four")]),
+        &DiffOptions::default(),
+    );
+    let Block::Para(inlines) = &result.document.blocks[0] else {
+        panic!("not a paragraph");
+    };
+    assert_eq!(
+        inlines,
+        &[
+            Inline::Str("one".into()),
+            Inline::Space,
+            Inline::Span(mark(DELETION_CLASS), words("two three")),
+            Inline::Span(mark(INSERTION_CLASS), words("five six")),
+            Inline::Space,
+            Inline::Str("four".into()),
+        ]
+    );
+    let (text, _) = run(vec![para("a b c")], vec![para("x y z")]);
+    assert_eq!(text, "{~~a b c~>x y z~~}");
+}
+
+#[test]
+fn marks_carry_the_author_and_the_date() {
+    let options = DiffOptions {
+        author: Some("Ana".into()),
+        date: Some("2026-11-30".into()),
+        word_level: true,
+    };
+    let result = diff_documents(
+        &doc(vec![para("the old text")]),
+        &doc(vec![para("the new text"), para("added block")]),
+        &options,
+    );
+    let expected = Attr::new(
+        "",
+        vec![INSERTION_CLASS.into()],
+        vec![
+            ("author".into(), "Ana".into()),
+            ("date".into(), "2026-11-30".into()),
+        ],
+    );
+    let Block::Para(inlines) = &result.document.blocks[0] else {
+        panic!("not a paragraph");
+    };
+    // `the`, a space, the deletion, the insertion.
+    assert!(matches!(&inlines[3], Inline::Span(attr, _) if *attr == expected));
+    assert!(matches!(&result.document.blocks[1], Block::Div(attr, _) if *attr == expected));
+}
+
+#[test]
+fn heading_text_and_level_edits() {
+    let (text, stats) = run(
+        vec![header(2, "Old intro text")],
+        vec![header(2, "New intro text")],
+    );
+    assert_eq!(text, "## {~~Old~>New~~} intro text");
+    assert_eq!(stats.blocks_modified, 1);
+
+    let (text, stats) = run(vec![header(1, "Title")], vec![header(2, "Title")]);
+    assert_eq!(text, "{--# Title--}\n\n{++## Title++}");
+    assert_eq!(
+        stats,
+        DiffStats {
+            blocks_modified: 1,
+            words_added: 1,
+            words_removed: 1,
+            ..DiffStats::default()
+        }
+    );
+}
+
+#[test]
+fn list_items_can_be_inserted_deleted_reordered_and_edited() {
+    let (text, stats) = run(
+        vec![bullets(&["alpha", "beta"])],
+        vec![bullets(&["alpha", "gamma", "beta"])],
+    );
+    assert_eq!(text, "- alpha\n- {++gamma++}\n- beta");
+    assert_eq!(stats.blocks_modified, 1);
+
+    let (text, _) = run(
+        vec![bullets(&["alpha", "beta", "gamma"])],
+        vec![bullets(&["alpha", "gamma"])],
+    );
+    assert_eq!(text, "- alpha\n- {--beta--}\n- gamma");
+
+    let (text, _) = run(
+        vec![bullets(&["alpha", "beta", "gamma"])],
+        vec![bullets(&["gamma", "alpha", "beta"])],
+    );
+    assert_eq!(text, "- {++gamma++}\n- alpha\n- beta\n- {--gamma--}");
+
+    let (text, _) = run(
+        vec![bullets(&["the red apple", "pear"])],
+        vec![bullets(&["the green apple", "pear"])],
+    );
+    assert_eq!(text, "- the {~~red~>green~~} apple\n- pear");
+
+    let ordered = |items: &[&str]| {
+        Block::OrderedList(
+            ListAttributes::default(),
+            items.iter().map(|item| vec![plain(item)]).collect(),
+        )
+    };
+    let (text, _) = run(
+        vec![ordered(&["one", "two"])],
+        vec![ordered(&["one", "too"])],
+    );
+    assert_eq!(text, "1. one\n2. {~~two~>too~~}");
+}
+
+#[test]
+fn table_cell_and_row_edits() {
+    let (text, stats) = run(
+        vec![table(&[["Apple", "1"], ["Pear", "2"]])],
+        vec![table(&[["Apple", "3"], ["Pear", "2"]])],
+    );
+    assert_eq!(
+        text,
+        "| Fruit | Count |\n| Apple | {~~1~>3~~} |\n| Pear | 2 |"
+    );
+    assert_eq!(stats.blocks_modified, 1);
+
+    let (text, _) = run(
+        vec![table(&[["Apple", "1"]])],
+        vec![table(&[["Apple", "1"], ["Kiwi", "4"]])],
+    );
+    assert_eq!(
+        text,
+        "| Fruit | Count |\n| Apple | 1 |\n| {++Kiwi++} | {++4++} |"
+    );
+}
+
+#[test]
+fn a_code_block_edit_is_a_deletion_and_an_insertion() {
+    let (text, stats) = run(
+        vec![Block::CodeBlock(Attr::default(), "let x = 1;".into())],
+        vec![Block::CodeBlock(Attr::default(), "let x = 2;".into())],
+    );
+    assert_eq!(
+        text,
+        "{--```\nlet x = 1;\n```--}\n\n{++```\nlet x = 2;\n```++}"
+    );
+    assert_eq!(
+        stats,
+        DiffStats {
+            blocks_modified: 1,
+            words_added: 4,
+            words_removed: 4,
+            ..DiffStats::default()
+        }
+    );
+}
+
+#[test]
+fn added_and_removed_blocks_are_wrapped_in_a_div() {
+    let (text, stats) = run(
+        vec![para("first"), para("second"), para("third")],
+        vec![para("first"), para("third"), para("a new end")],
+    );
+    assert_eq!(text, "first\n\n{--second--}\n\nthird\n\n{++a new end++}");
+    assert_eq!(
+        stats,
+        DiffStats {
+            blocks_unchanged: 2,
+            blocks_added: 1,
+            blocks_removed: 1,
+            blocks_modified: 0,
+            words_added: 3,
+            words_removed: 1,
+        }
+    );
+}
+
+#[test]
+fn containers_and_formatting_are_compared_inside() {
+    let callout = |text: &str| {
+        Block::Div(
+            Attr::new(
+                "",
+                vec!["callout".into()],
+                vec![("kind".into(), "note".into())],
+            ),
+            vec![para("Intro."), Block::BlockQuote(vec![para(text)])],
+        )
+    };
+    let result = diff_documents(
+        &doc(vec![callout("keep this line")]),
+        &doc(vec![callout("keep that line")]),
+        &DiffOptions::default(),
+    );
+    let Block::Div(attr, _) = &result.document.blocks[0] else {
+        panic!("not a div");
+    };
+    assert!(attr.has_class("callout"));
+    assert_eq!(
+        render_criticmarkup_diff(&result.document),
+        "Intro.\n\n> keep {~~this~>that~~} line"
+    );
+
+    let emph = |word: &str| {
+        let mut inlines = words("an");
+        inlines.push(Inline::Space);
+        inlines.push(Inline::Emph(words(&format!("{word} idea"))));
+        Block::Para(inlines)
+    };
+    let (text, _) = run(vec![emph("old")], vec![emph("new")]);
+    assert_eq!(text, "an _{~~old~>new~~} idea_");
+}
+
+#[test]
+fn without_word_level_a_changed_paragraph_is_replaced() {
+    let options = DiffOptions {
+        word_level: false,
+        ..DiffOptions::default()
+    };
+    let result = diff_documents(
+        &doc(vec![para("a red door")]),
+        &doc(vec![para("a blue door")]),
+        &options,
+    );
+    assert_eq!(
+        render_criticmarkup_diff(&result.document),
+        "{--a red door--}\n\n{++a blue door++}"
+    );
+    assert_eq!(result.stats.blocks_modified, 1);
+}
+
+#[test]
+fn the_diff_is_deterministic() {
+    let old = doc(vec![
+        para("a b c"),
+        bullets(&["x", "y"]),
+        table(&[["A", "1"]]),
+    ]);
+    let new = doc(vec![
+        para("a c d"),
+        bullets(&["y", "x"]),
+        table(&[["B", "1"]]),
+    ]);
+    let first = diff_documents(&old, &new, &DiffOptions::default());
+    assert_eq!(first, diff_documents(&old, &new, &DiffOptions::default()));
+}
+
+#[test]
+fn large_inputs_fall_back_within_the_budget() {
+    let old: Vec<Block> = (0..3_000)
+        .map(|i| para(&format!("Paragraph {i} text")))
+        .collect();
+    let mut new = old.clone();
+    new.reverse();
+    let result = diff_documents(
+        &doc(old.clone()),
+        &doc(new.clone()),
+        &DiffOptions::default(),
+    );
+    let stats = result.stats;
+    assert_eq!(
+        stats.blocks_unchanged + stats.blocks_removed + stats.blocks_modified,
+        old.len()
+    );
+    assert_eq!(
+        stats.blocks_unchanged + stats.blocks_added + stats.blocks_modified,
+        new.len()
+    );
+    assert!(stats.blocks_unchanged < 10);
+}
+
+fn budget(check: &mut dyn FnMut() -> bool) -> Budget<'_> {
+    Budget {
+        left: TOTAL_WORK,
+        since_check: 0,
+        check,
+        stopped: false,
+    }
+}
+
+#[test]
+fn myers_stops_at_its_budget() {
+    let mut yes = || true;
+    let mut full = budget(&mut yes);
+    assert_eq!(myers(3_000, 3_000, &mut full, |_, _| false), None);
+    let edits = myers(3, 2, &mut full, |_, _| false).unwrap();
+    assert_eq!(edits.iter().filter(|e| **e == Edit::Old).count(), 3);
+    assert_eq!(edits.iter().filter(|e| **e == Edit::New).count(), 2);
+    assert_eq!(myers(0, 0, &mut full, |_, _| true), Some(vec![]));
+}
+
+#[test]
+fn the_shared_budget_stops_each_later_search() {
+    let mut yes = || true;
+    let mut shared = budget(&mut yes);
+    shared.left = 100;
+    assert!(myers(3, 2, &mut shared, |_, _| false).is_some());
+    assert_eq!(myers(50, 50, &mut shared, |_, _| false), None);
+    assert_eq!(shared.left, 0);
+    assert_eq!(myers(3, 2, &mut shared, |_, _| false), None);
+    assert!(!shared.stopped);
+}
+
+/// Many similar, modified paragraphs: each pair gets a word-level search.
+fn large_documents() -> (Pandoc, Pandoc) {
+    let text = |index: usize, change: &str| {
+        let words: Vec<String> = (0..60).map(|word| format!("w{index}x{word}")).collect();
+        format!("{} {change}", words.join(" "))
+    };
+    let old = (0..3_000).map(|index| para(&text(index, "old"))).collect();
+    let new = (0..3_000).map(|index| para(&text(index, "new"))).collect();
+    (doc(old), doc(new))
+}
+
+#[test]
+fn a_check_that_returns_false_stops_a_large_diff() {
+    let (old, new) = large_documents();
+    let mut calls = 0;
+    let started = std::time::Instant::now();
+    let result = diff_documents_with_check(&old, &new, &DiffOptions::default(), &mut || {
+        calls += 1;
+        calls < 2
+    });
+    assert_eq!(result, Err(DiffCancelled));
+    assert_eq!(calls, 2, "the diff stops at the first false");
+    assert!(started.elapsed().as_secs_f64() < 2.0);
+
+    let mut never = || false;
+    let result = diff_documents_with_check(&old, &new, &DiffOptions::default(), &mut never);
+    assert_eq!(result, Err(DiffCancelled));
+}
+
+#[test]
+fn a_check_that_returns_true_gives_the_normal_result() {
+    let old = doc(vec![para("a red door"), para("same")]);
+    let new = doc(vec![para("a blue door"), para("same")]);
+    let options = DiffOptions::default();
+    let checked = diff_documents_with_check(&old, &new, &options, &mut || true).unwrap();
+    assert_eq!(checked, diff_documents(&old, &new, &options));
+}
+
+/// Checks the Myers script against a table of longest common subsequences.
+#[test]
+fn myers_finds_a_shortest_edit_script() {
+    let mut seed: u64 = 7;
+    let mut next = move |limit: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % limit
+    };
+    for _ in 0..200 {
+        let a: Vec<u64> = (0..next(30)).map(|_| next(4)).collect();
+        let b: Vec<u64> = (0..next(30)).map(|_| next(4)).collect();
+        let mut yes = || true;
+        let edits = myers(a.len(), b.len(), &mut budget(&mut yes), |i, j| a[i] == b[j]).unwrap();
+        let (mut i, mut j, mut same) = (0, 0, 0);
+        for edit in &edits {
+            match edit {
+                Edit::Same => {
+                    assert_eq!(a[i], b[j]);
+                    i += 1;
+                    j += 1;
+                    same += 1;
+                }
+                Edit::Old => i += 1,
+                Edit::New => j += 1,
+            }
+        }
+        assert_eq!((i, j), (a.len(), b.len()));
+        let mut table = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+        for x in (0..a.len()).rev() {
+            for y in (0..b.len()).rev() {
+                table[x][y] = if a[x] == b[y] {
+                    table[x + 1][y + 1] + 1
+                } else {
+                    table[x + 1][y].max(table[x][y + 1])
+                };
+            }
+        }
+        assert_eq!(same, table[0][0], "{a:?} {b:?}");
+    }
+}

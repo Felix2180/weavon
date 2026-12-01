@@ -1,0 +1,960 @@
+//! Structured diagnostics for native mode (ADR 34 item 4).
+//!
+//! A [`Diagnostic`] has a stable rule code, a severity, a message and
+//! optional source spans. [`render_human`], [`render_json`] and
+//! [`render_sarif`] write a list of diagnostics in the three forms of
+//! `--diagnostics=human|json|sarif`. [`did_you_mean`] finds the nearest
+//! known name for an unknown name.
+//!
+//! Compat mode does not use these forms: its warning text and its `--log`
+//! JSON stay equal to Pandoc.
+
+use std::fmt::Write as _;
+
+use crate::spans::{ByteSpan, SourceMap, SourceRange};
+
+/// The severity of a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Severity {
+    /// The conversion cannot give a correct result.
+    Error,
+    /// The result is possibly not what the author wants.
+    Warning,
+    /// A fact about the conversion.
+    Info,
+    /// A possible improvement.
+    Hint,
+}
+
+impl Severity {
+    /// Returns the lowercase name: `error`, `warning`, `info` or `hint`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+            Severity::Hint => "hint",
+        }
+    }
+
+    /// Returns the SARIF 2.1.0 `level`: `error`, `warning` or `note`.
+    pub fn sarif_level(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info | Severity::Hint => "note",
+        }
+    }
+
+    fn ansi_color(self) -> &'static str {
+        match self {
+            Severity::Error => "\x1b[1;31m",
+            Severity::Warning => "\x1b[1;33m",
+            Severity::Info => "\x1b[1;36m",
+            Severity::Hint => "\x1b[1;32m",
+        }
+    }
+}
+
+/// The output form of `--diagnostics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DiagnosticFormat {
+    /// Text for a terminal, with source snippets.
+    #[default]
+    Human,
+    /// A JSON array.
+    Json,
+    /// A SARIF 2.1.0 log.
+    Sarif,
+}
+
+impl DiagnosticFormat {
+    /// Returns the format for a `--diagnostics` value: `human`, `json` or
+    /// `sarif`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "human" => Some(Self::Human),
+            "json" => Some(Self::Json),
+            "sarif" => Some(Self::Sarif),
+            _ => None,
+        }
+    }
+}
+
+/// A secondary span with a label, for example the first definition of a
+/// duplicate identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabeledSpan {
+    /// The span.
+    pub span: ByteSpan,
+    /// The text to show at the span.
+    pub label: String,
+}
+
+/// One message about the input or the conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The stable rule code, for example `unknown-extension`.
+    pub code: String,
+    /// The severity.
+    pub severity: Severity,
+    /// The message.
+    pub message: String,
+    /// The span that caused the diagnostic.
+    pub primary: Option<ByteSpan>,
+    /// Related spans.
+    pub secondary: Vec<LabeledSpan>,
+    /// An explanation of a possible fix.
+    pub help: Option<String>,
+    /// The replacement text that fixes the problem, for example the nearest
+    /// known name.
+    pub suggestion: Option<String>,
+}
+
+impl Diagnostic {
+    /// Makes a diagnostic with no span.
+    pub fn new(code: impl Into<String>, severity: Severity, message: impl Into<String>) -> Self {
+        Diagnostic {
+            code: code.into(),
+            severity,
+            message: message.into(),
+            primary: None,
+            secondary: Vec::new(),
+            help: None,
+            suggestion: None,
+        }
+    }
+
+    /// Makes an error.
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Error, message)
+    }
+
+    /// Makes a warning.
+    pub fn warning(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Warning, message)
+    }
+
+    /// Makes an information message.
+    pub fn info(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Info, message)
+    }
+
+    /// Makes a hint.
+    pub fn hint(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Hint, message)
+    }
+
+    /// Sets the primary span.
+    #[must_use]
+    pub fn with_span(mut self, span: ByteSpan) -> Self {
+        self.primary = Some(span);
+        self
+    }
+
+    /// Adds a secondary span with a label.
+    #[must_use]
+    pub fn with_secondary(mut self, span: ByteSpan, label: impl Into<String>) -> Self {
+        self.secondary.push(LabeledSpan {
+            span,
+            label: label.into(),
+        });
+        self
+    }
+
+    /// Sets the help text.
+    #[must_use]
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Sets the suggested replacement.
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
+        self.suggestion = Some(suggestion.into());
+        self
+    }
+}
+
+/// Returns the name to show for a file. Standard input has no name.
+fn display_name(name: &str) -> &str {
+    if name.is_empty() { "<stdin>" } else { name }
+}
+
+// ---------------------------------------------------------------------------
+// Human form
+
+const BLUE: &str = "\x1b[1;34m";
+const BOLD: &str = "\x1b[1m";
+const RESET: &str = "\x1b[0m";
+
+struct Style {
+    color: bool,
+    /// The spaces of the line number gutter.
+    pad: String,
+}
+
+impl Style {
+    fn paint(&self, code: &'static str, text: &str) -> String {
+        if self.color {
+            format!("{code}{text}{RESET}")
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+/// Writes diagnostics as text for a terminal, in the style of `rustc`.
+///
+/// Each diagnostic has a header line, then a snippet with a line number
+/// gutter for each span that the source map knows. A `^~~~` line marks the
+/// primary span and a `----` line marks a secondary span. With `color`, the
+/// text has ANSI color codes.
+///
+/// ```text
+/// warning[unknown-extension]: unknown extension 'fenced-divs'
+///  --> doc.md:1:10
+///   |
+/// 1 | markdown+fenced-divs
+///   |          ^~~~~~~~~~~
+///   = help: Pandoc extension names use '_'
+///   = suggestion: fenced_divs
+/// ```
+pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> String {
+    let mut style = Style {
+        color,
+        pad: String::new(),
+    };
+    let mut out = String::new();
+    for (index, diagnostic) in diagnostics.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        render_one_human(&mut out, diagnostic, sources, &mut style);
+    }
+    out
+}
+
+fn render_one_human(
+    out: &mut String,
+    diagnostic: &Diagnostic,
+    sources: &SourceMap,
+    style: &mut Style,
+) {
+    let severity = diagnostic.severity;
+    let title = if diagnostic.code.is_empty() {
+        severity.as_str().to_owned()
+    } else {
+        format!("{}[{}]", severity.as_str(), diagnostic.code)
+    };
+    let _ = writeln!(
+        out,
+        "{}{}",
+        style.paint(severity.ansi_color(), &title),
+        style.paint(BOLD, &format!(": {}", diagnostic.message))
+    );
+
+    let primary = diagnostic
+        .primary
+        .and_then(|span| sources.lookup_range(span));
+    let secondary: Vec<(SourceRange, &str)> = diagnostic
+        .secondary
+        .iter()
+        .filter_map(|labeled| {
+            sources
+                .lookup_range(labeled.span)
+                .map(|range| (range, labeled.label.as_str()))
+        })
+        .collect();
+    let widest_line = primary
+        .iter()
+        .chain(secondary.iter().map(|(range, _)| range))
+        .map(|range| range.start.line)
+        .max()
+        .unwrap_or(0);
+    style.pad = " ".repeat(widest_line.to_string().len());
+    let style = &*style;
+    let pad = &style.pad;
+
+    if let Some(range) = &primary {
+        let marker = Marker {
+            first: '^',
+            rest: '~',
+            color: severity.ansi_color(),
+        };
+        render_snippet(out, sources, range, "-->", marker, "", style);
+    }
+    for (range, label) in &secondary {
+        let marker = Marker {
+            first: '-',
+            rest: '-',
+            color: BLUE,
+        };
+        render_snippet(out, sources, range, ":::", marker, label, style);
+    }
+    for (name, text) in [
+        ("help", &diagnostic.help),
+        ("suggestion", &diagnostic.suggestion),
+    ] {
+        if let Some(text) = text {
+            let _ = writeln!(out, "{pad} {} {name}: {text}", style.paint(BLUE, "="));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Marker {
+    first: char,
+    rest: char,
+    color: &'static str,
+}
+
+fn render_snippet(
+    out: &mut String,
+    sources: &SourceMap,
+    range: &SourceRange,
+    arrow: &str,
+    marker: Marker,
+    label: &str,
+    style: &Style,
+) {
+    let pad = &style.pad;
+    let _ = writeln!(
+        out,
+        "{pad}{} {}:{}:{}",
+        style.paint(BLUE, arrow),
+        display_name(&range.file_name),
+        range.start.line,
+        range.start.col
+    );
+    let bar = style.paint(BLUE, "|");
+    let _ = writeln!(out, "{pad} {bar}");
+    let line = sources
+        .line_text(range.byte_span.file, range.start.line)
+        .unwrap_or("");
+    let shown: String = line
+        .chars()
+        .map(|c| {
+            if c == '\t' {
+                "    ".to_owned()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    let number = format!("{:>width$}", range.start.line, width = pad.len());
+    let _ = writeln!(
+        out,
+        "{} {bar} {}",
+        style.paint(BLUE, &number),
+        shown.trim_end()
+    );
+
+    // The marker starts at the start column and ends at the end column, or
+    // at the end of the line for a span over more than one line.
+    let start_char = (range.start.col as usize).saturating_sub(1);
+    let line_chars = line.chars().count();
+    let end_char = if range.end.line == range.start.line {
+        (range.end.col as usize).saturating_sub(1)
+    } else {
+        line_chars
+    };
+    let width_of = |from: usize, to: usize| -> usize {
+        line.chars()
+            .skip(from)
+            .take(to.saturating_sub(from))
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum()
+    };
+    let indent = width_of(0, start_char) + start_char.saturating_sub(line_chars);
+    let length = width_of(start_char, end_char).max(1);
+    let mut underline = String::with_capacity(length);
+    underline.push(marker.first);
+    underline.extend(std::iter::repeat_n(marker.rest, length - 1));
+    let mut mark = format!(
+        "{}{}",
+        " ".repeat(indent),
+        style.paint(marker.color, &underline)
+    );
+    if !label.is_empty() {
+        mark.push(' ');
+        mark.push_str(&style.paint(marker.color, label));
+    }
+    let _ = writeln!(out, "{pad} {bar} {mark}");
+}
+
+// ---------------------------------------------------------------------------
+// JSON form
+
+/// A JSON value for the writers of this module. Object keys keep their
+/// order, so the output is deterministic.
+enum Json {
+    Null,
+    Number(u64),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(&'static str, Json)>),
+}
+
+impl Json {
+    fn string(text: &str) -> Json {
+        Json::String(text.to_owned())
+    }
+
+    fn optional(text: Option<&str>) -> Json {
+        text.map_or(Json::Null, Json::string)
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Number(number) => {
+                let _ = write!(out, "{number}");
+            }
+            Json::String(text) => write_json_string(out, text),
+            Json::Array(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    item.write(out);
+                }
+                out.push(']');
+            }
+            Json::Object(fields) => {
+                out.push('{');
+                for (index, (key, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write_json_string(out, key);
+                    out.push(':');
+                    value.write(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    fn render(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out.push('\n');
+        out
+    }
+}
+
+/// Writes a JSON string literal with the escapes of RFC 8259.
+fn write_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c < '\u{20}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn json_location(range: &SourceRange) -> Json {
+    Json::Object(vec![
+        ("file", Json::string(&range.file_name)),
+        ("start_line", Json::Number(range.start.line.into())),
+        ("start_col", Json::Number(range.start.col.into())),
+        ("end_line", Json::Number(range.end.line.into())),
+        ("end_col", Json::Number(range.end.col.into())),
+    ])
+}
+
+/// Writes diagnostics as one JSON array on one line, with a final newline.
+///
+/// Each element has the keys `code`, `severity`, `message`, `location`,
+/// `secondary`, `help` and `suggestion`, in this order. A `location` has the
+/// keys `file`, `start_line`, `start_col`, `end_line` and `end_col`. Lines and
+/// columns start at 1, and columns count characters. A missing location, help
+/// or suggestion is `null`. Each element of `secondary` has a `location` and
+/// a `label`.
+pub fn render_json(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
+    let items = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let location = diagnostic
+                .primary
+                .and_then(|span| sources.lookup_range(span))
+                .map_or(Json::Null, |range| json_location(&range));
+            let secondary = diagnostic
+                .secondary
+                .iter()
+                .map(|labeled| {
+                    Json::Object(vec![
+                        (
+                            "location",
+                            sources
+                                .lookup_range(labeled.span)
+                                .map_or(Json::Null, |range| json_location(&range)),
+                        ),
+                        ("label", Json::string(&labeled.label)),
+                    ])
+                })
+                .collect();
+            Json::Object(vec![
+                ("code", Json::string(&diagnostic.code)),
+                ("severity", Json::string(diagnostic.severity.as_str())),
+                ("message", Json::string(&diagnostic.message)),
+                ("location", location),
+                ("secondary", Json::Array(secondary)),
+                ("help", Json::optional(diagnostic.help.as_deref())),
+                (
+                    "suggestion",
+                    Json::optional(diagnostic.suggestion.as_deref()),
+                ),
+            ])
+        })
+        .collect();
+    Json::Array(items).render()
+}
+
+// ---------------------------------------------------------------------------
+// SARIF form
+
+/// The JSON schema of SARIF 2.1.0.
+pub const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
+
+/// Returns a relative URI reference for a file name. Each byte outside the
+/// RFC 3986 unreserved set and `/` gets a percent escape. A backslash
+/// becomes `/`.
+fn file_uri(name: &str) -> String {
+    if name.is_empty() {
+        return "stdin".to_owned();
+    }
+    let mut uri = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(byte as char);
+            }
+            b'\\' => uri.push('/'),
+            byte => {
+                let _ = write!(uri, "%{byte:02X}");
+            }
+        }
+    }
+    uri
+}
+
+fn sarif_location(range: &SourceRange, label: Option<&str>) -> Json {
+    let mut fields = vec![(
+        "physicalLocation",
+        Json::Object(vec![
+            (
+                "artifactLocation",
+                Json::Object(vec![("uri", Json::String(file_uri(&range.file_name)))]),
+            ),
+            (
+                "region",
+                Json::Object(vec![
+                    ("startLine", Json::Number(range.start.line.into())),
+                    ("startColumn", Json::Number(range.start.col.into())),
+                    ("endLine", Json::Number(range.end.line.into())),
+                    ("endColumn", Json::Number(range.end.col.into())),
+                ]),
+            ),
+        ]),
+    )];
+    if let Some(label) = label {
+        fields.push(("message", Json::Object(vec![("text", Json::string(label))])));
+    }
+    Json::Object(fields)
+}
+
+/// Writes diagnostics as a SARIF 2.1.0 log with one run, on one line with a
+/// final newline.
+///
+/// The tool driver is `weavon` with the version `tool_version`. The rules
+/// are the distinct codes in name order, and each result refers to its rule
+/// by `ruleId` and `ruleIndex`. Columns count Unicode code points, so the run
+/// sets `columnKind` to `unicodeCodePoints`. The help text and the
+/// suggestion go in the `properties` of the result.
+pub fn render_sarif(diagnostics: &[Diagnostic], sources: &SourceMap, tool_version: &str) -> String {
+    let mut codes: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    let rules = codes
+        .iter()
+        .map(|code| Json::Object(vec![("id", Json::string(code))]))
+        .collect();
+    let results = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let rule_index = codes
+                .binary_search(&diagnostic.code.as_str())
+                .unwrap_or_default();
+            let locations = diagnostic
+                .primary
+                .and_then(|span| sources.lookup_range(span))
+                .map(|range| sarif_location(&range, None))
+                .into_iter()
+                .collect();
+            let mut fields = vec![
+                ("ruleId", Json::string(&diagnostic.code)),
+                ("ruleIndex", Json::Number(rule_index as u64)),
+                ("level", Json::string(diagnostic.severity.sarif_level())),
+                (
+                    "message",
+                    Json::Object(vec![("text", Json::string(&diagnostic.message))]),
+                ),
+                ("locations", Json::Array(locations)),
+            ];
+            let related: Vec<Json> = diagnostic
+                .secondary
+                .iter()
+                .filter_map(|labeled| {
+                    sources
+                        .lookup_range(labeled.span)
+                        .map(|range| sarif_location(&range, Some(&labeled.label)))
+                })
+                .collect();
+            if !related.is_empty() {
+                fields.push(("relatedLocations", Json::Array(related)));
+            }
+            let mut properties = Vec::new();
+            if let Some(help) = &diagnostic.help {
+                properties.push(("help", Json::string(help)));
+            }
+            if let Some(suggestion) = &diagnostic.suggestion {
+                properties.push(("suggestion", Json::string(suggestion)));
+            }
+            if !properties.is_empty() {
+                fields.push(("properties", Json::Object(properties)));
+            }
+            Json::Object(fields)
+        })
+        .collect();
+    Json::Object(vec![
+        ("$schema", Json::string(SARIF_SCHEMA)),
+        ("version", Json::string("2.1.0")),
+        (
+            "runs",
+            Json::Array(vec![Json::Object(vec![
+                (
+                    "tool",
+                    Json::Object(vec![(
+                        "driver",
+                        Json::Object(vec![
+                            ("name", Json::string("weavon")),
+                            ("version", Json::string(tool_version)),
+                            ("rules", Json::Array(rules)),
+                        ]),
+                    )]),
+                ),
+                ("columnKind", Json::string("unicodeCodePoints")),
+                ("results", Json::Array(results)),
+            ])]),
+        ),
+    ])
+    .render()
+}
+
+// ---------------------------------------------------------------------------
+// Name suggestions
+
+/// Returns the lowercase form of a name with `-` in place of `_`.
+fn normalize_name(name: &str) -> Vec<char> {
+    name.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '-' { '_' } else { c })
+        .collect()
+}
+
+/// Returns the optimal string alignment distance: the number of character
+/// insertions, deletions, substitutions and swaps of two adjacent
+/// characters that change `a` into `b`.
+fn osa_distance(a: &[char], b: &[char]) -> usize {
+    let width = b.len() + 1;
+    // Three rows: two rows back, one row back, and the current row.
+    let mut rows = vec![0usize; width * 3];
+    for (j, cell) in rows[..width].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        let current = (i % 3) * width;
+        let previous = ((i - 1) % 3) * width;
+        let before = ((i + 1) % 3) * width;
+        rows[current] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (rows[previous + j] + 1)
+                .min(rows[current + j - 1] + 1)
+                .min(rows[previous + j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[before + j - 2] + 1);
+            }
+            rows[current + j] = best;
+        }
+    }
+    rows[(a.len() % 3) * width + b.len()]
+}
+
+/// Returns the known name that is nearest to `input`, for a "did you mean?"
+/// hint.
+///
+/// The comparison ignores letter case and treats `-` and `_` as equal. A
+/// candidate that is equal to `input` in this form wins. Otherwise the
+/// candidate with the smallest optimal string alignment distance wins, if
+/// the distance is at most `max(2, n / 3)` for an input of `n` characters.
+/// The first candidate wins a tie. For example, `fenced-divs` gives
+/// `fenced_divs` and `embed-resource` gives `embed-resources`.
+pub fn did_you_mean<'a>(
+    input: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let wanted = normalize_name(input);
+    if wanted.is_empty() {
+        return None;
+    }
+    let limit = (wanted.len() / 3).max(2);
+    let mut best: Option<(usize, &'a str)> = None;
+    for candidate in candidates {
+        let normalized = normalize_name(candidate);
+        if normalized == wanted {
+            return Some(candidate);
+        }
+        // The distance is at least the difference of the lengths.
+        if normalized.len().abs_diff(wanted.len()) > limit {
+            continue;
+        }
+        let distance = osa_distance(&wanted, &normalized);
+        if distance <= limit && best.is_none_or(|(known, _)| distance < known) {
+            best = Some((distance, candidate));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spans::FileId;
+
+    fn sample() -> (SourceMap, Vec<Diagnostic>) {
+        let mut map = SourceMap::new();
+        let file = map.add_file("doc.md", "# Title\n\nSee [x](#nosuch) \"here\".\n");
+        let diagnostics = vec![
+            Diagnostic::warning("broken-anchor", "no heading has the id 'nosuch'")
+                .with_span(ByteSpan::new(file, 17, 24))
+                .with_secondary(ByteSpan::new(file, 0, 7), "the nearest heading")
+                .with_help("check the identifier")
+                .with_suggestion("#title"),
+            Diagnostic::error("io", "cannot read \"a\\b\"\n\u{1}"),
+        ];
+        (map, diagnostics)
+    }
+
+    #[test]
+    fn parses_each_diagnostic_format() {
+        assert_eq!(
+            DiagnosticFormat::parse("human"),
+            Some(DiagnosticFormat::Human)
+        );
+        assert_eq!(
+            DiagnosticFormat::parse("json"),
+            Some(DiagnosticFormat::Json)
+        );
+        assert_eq!(
+            DiagnosticFormat::parse("sarif"),
+            Some(DiagnosticFormat::Sarif)
+        );
+        assert_eq!(DiagnosticFormat::parse("xml"), None);
+    }
+
+    #[test]
+    fn the_builder_sets_each_field() {
+        let span = ByteSpan::new(FileId(0), 1, 2);
+        let diagnostic = Diagnostic::hint("c", "m")
+            .with_span(span)
+            .with_secondary(span, "l")
+            .with_help("h")
+            .with_suggestion("s");
+        assert_eq!(diagnostic.severity, Severity::Hint);
+        assert_eq!(diagnostic.primary, Some(span));
+        assert_eq!(
+            diagnostic.secondary,
+            [LabeledSpan {
+                span,
+                label: "l".into()
+            }]
+        );
+        assert_eq!(diagnostic.help.as_deref(), Some("h"));
+        assert_eq!(diagnostic.suggestion.as_deref(), Some("s"));
+        assert_eq!(Diagnostic::info("c", "m").severity, Severity::Info);
+        assert_eq!(Diagnostic::error("c", "m").severity, Severity::Error);
+    }
+
+    #[test]
+    fn renders_human_text_with_snippets() {
+        let (map, diagnostics) = sample();
+        let expected = "\
+warning[broken-anchor]: no heading has the id 'nosuch'
+ --> doc.md:3:9
+  |
+3 | See [x](#nosuch) \"here\".
+  |         ^~~~~~~
+ ::: doc.md:1:1
+  |
+1 | # Title
+  | ------- the nearest heading
+  = help: check the identifier
+  = suggestion: #title
+
+error[io]: cannot read \"a\\b\"\n\u{1}
+";
+        assert_eq!(render_human(&diagnostics, &map, false), expected);
+    }
+
+    #[test]
+    fn human_text_marks_a_span_over_lines_to_the_end_of_the_first_line() {
+        let mut map = SourceMap::new();
+        let file = map.add_file("", "ab\tcd\nef\n");
+        let diagnostic = Diagnostic::error("", "m").with_span(ByteSpan::new(file, 3, 7));
+        let expected = "\
+error: m
+ --> <stdin>:1:4
+  |
+1 | ab    cd
+  |       ^~
+";
+        assert_eq!(render_human(&[diagnostic], &map, false), expected);
+    }
+
+    #[test]
+    fn human_text_with_color_has_ansi_codes() {
+        let (map, diagnostics) = sample();
+        let text = render_human(&diagnostics[..1], &map, true);
+        assert!(text.starts_with("\x1b[1;33mwarning[broken-anchor]\x1b[0m"));
+        assert!(text.contains("\x1b[1;34m-->\x1b[0m"));
+        assert!(text.contains("\x1b[1;33m^~~~~~~\x1b[0m"));
+    }
+
+    #[test]
+    fn renders_a_json_array() {
+        let (map, diagnostics) = sample();
+        let expected = concat!(
+            r#"[{"code":"broken-anchor","severity":"warning","#,
+            r#""message":"no heading has the id 'nosuch'","#,
+            r#""location":{"file":"doc.md","start_line":3,"start_col":9,"end_line":3,"end_col":16},"#,
+            r#""secondary":[{"location":{"file":"doc.md","start_line":1,"start_col":1,"end_line":1,"end_col":8},"label":"the nearest heading"}],"#,
+            r##""help":"check the identifier","suggestion":"#title"},"##,
+            r#"{"code":"io","severity":"error","message":"cannot read \"a\\b\"\n\u0001","#,
+            r#""location":null,"secondary":[],"help":null,"suggestion":null}]"#,
+            "\n"
+        );
+        assert_eq!(render_json(&diagnostics, &map), expected);
+        assert_eq!(render_json(&[], &map), "[]\n");
+    }
+
+    #[test]
+    fn escapes_json_strings_as_rfc_8259_requires() {
+        let mut out = String::new();
+        write_json_string(&mut out, "q\"b\\n\n\r\t\u{8}\u{c}\u{1f}é\u{2028}");
+        assert_eq!(
+            out,
+            r#""q\"b\\n\n\r\t\b\f\u001fé"#.to_owned() + "\u{2028}\""
+        );
+    }
+
+    #[test]
+    fn renders_a_sarif_2_1_0_log() {
+        let (mut map, diagnostics) = sample();
+        let spaced = map.add_file("dir\\a b.md", "x");
+        let mut diagnostics = diagnostics;
+        diagnostics
+            .push(Diagnostic::hint("broken-anchor", "m").with_span(ByteSpan::new(spaced, 0, 1)));
+        let sarif = render_sarif(&diagnostics, &map, "0.1.0");
+        let value: serde_json::Value = serde_json::from_str(&sarif).unwrap();
+        assert_eq!(value["$schema"], SARIF_SCHEMA);
+        assert_eq!(value["version"], "2.1.0");
+        let run = &value["runs"][0];
+        assert_eq!(run["tool"]["driver"]["name"], "weavon");
+        assert_eq!(run["tool"]["driver"]["version"], "0.1.0");
+        assert_eq!(
+            run["tool"]["driver"]["rules"],
+            serde_json::json!([{"id": "broken-anchor"}, {"id": "io"}])
+        );
+        let first = &run["results"][0];
+        assert_eq!(first["ruleId"], "broken-anchor");
+        assert_eq!(first["ruleIndex"], 0);
+        assert_eq!(first["level"], "warning");
+        assert_eq!(first["message"]["text"], "no heading has the id 'nosuch'");
+        let location = &first["locations"][0]["physicalLocation"];
+        assert_eq!(location["artifactLocation"]["uri"], "doc.md");
+        assert_eq!(
+            location["region"],
+            serde_json::json!({"startLine": 3, "startColumn": 9, "endLine": 3, "endColumn": 16})
+        );
+        assert_eq!(
+            first["relatedLocations"][0]["message"]["text"],
+            "the nearest heading"
+        );
+        assert_eq!(first["properties"]["suggestion"], "#title");
+        let second = &run["results"][1];
+        assert_eq!(second["ruleIndex"], 1);
+        assert_eq!(second["level"], "error");
+        assert_eq!(second["locations"], serde_json::json!([]));
+        assert!(second.get("properties").is_none());
+        let third = &run["results"][2];
+        assert_eq!(third["level"], "note");
+        assert_eq!(
+            third["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "dir/a%20b.md"
+        );
+        assert!(sarif.ends_with("}\n"));
+    }
+
+    #[test]
+    fn suggests_the_nearest_name() {
+        let extensions = ["fenced_divs", "fenced_code_blocks", "smart", "emoji"];
+        assert_eq!(did_you_mean("fenced-divs", extensions), Some("fenced_divs"));
+        assert_eq!(did_you_mean("FENCED_DIVS", extensions), Some("fenced_divs"));
+        assert_eq!(did_you_mean("smrat", extensions), Some("smart"));
+        assert_eq!(did_you_mean("smat", extensions), Some("smart"));
+        assert_eq!(did_you_mean("emojis", extensions), Some("emoji"));
+        assert_eq!(did_you_mean("tables", extensions), None);
+        assert_eq!(did_you_mean("", extensions), None);
+        let options = ["embed-resources", "standalone", "self-contained"];
+        assert_eq!(
+            did_you_mean("embed-resource", options),
+            Some("embed-resources")
+        );
+        assert_eq!(did_you_mean("standlone", options), Some("standalone"));
+        assert_eq!(did_you_mean("xyz", options), None);
+    }
+
+    #[test]
+    fn an_exact_normalized_match_wins_over_a_nearer_spelling() {
+        assert_eq!(did_you_mean("a-b", ["a_c", "A_B"]), Some("A_B"));
+        assert_eq!(did_you_mean("abcd", ["abce", "abcf"]), Some("abce"));
+    }
+
+    #[test]
+    fn the_distance_counts_a_swap_as_one_edit() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        assert_eq!(osa_distance(&chars("ab"), &chars("ba")), 1);
+        assert_eq!(osa_distance(&chars("kitten"), &chars("sitting")), 3);
+        assert_eq!(osa_distance(&chars(""), &chars("abc")), 3);
+        assert_eq!(osa_distance(&chars("ca"), &chars("abc")), 3);
+    }
+}

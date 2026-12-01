@@ -1,0 +1,606 @@
+//! Tests of the native extensions and the native dialect writers.
+
+use weavon_ast::{Attr, Block, Format, Inline, MathType, Meta, MetaValue, Pandoc, Target, Text};
+use weavon_core::{Context, Extension, Extensions, WrapOption, WriterOptions};
+
+use crate::{SsgDialect, Variant, write_llm_markdown, write_ssg_markdown};
+
+fn str(text: &str) -> Inline {
+    Inline::Str(text.into())
+}
+
+fn para(inlines: Vec<Inline>) -> Block {
+    Block::Para(inlines)
+}
+
+fn doc(blocks: Vec<Block>) -> Pandoc {
+    Pandoc {
+        meta: Meta::default(),
+        blocks,
+    }
+}
+
+fn span(class: &str, text: &str) -> Inline {
+    Inline::Span(
+        Attr::new("", vec![class.into()], Vec::new()),
+        vec![str(text)],
+    )
+}
+
+fn callout(pairs: &[(&str, &str)], body: Vec<Block>) -> Block {
+    Block::Div(
+        Attr::new(
+            "",
+            vec!["callout".into()],
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        ),
+        body,
+    )
+}
+
+/// Writes blocks with the standard writer of a variant and extensions.
+fn write_with(variant: Variant, extensions: Extensions, blocks: Vec<Block>) -> Text {
+    let mut options = WriterOptions::default();
+    options.extensions = extensions;
+    options.wrap_text = WrapOption::WrapNone;
+    crate::without_final_line(
+        crate::write(&doc(blocks), &options, &mut Context::pure(), variant).unwrap(),
+    )
+}
+
+fn gfm_with(extension: Extension) -> Extensions {
+    let mut extensions = weavon_core::default_extensions("gfm");
+    extensions.enable(extension);
+    extensions
+}
+
+fn ssg(dialect: SsgDialect, blocks: Vec<Block>) -> Text {
+    ssg_doc(dialect, doc(blocks))
+}
+
+fn ssg_doc(dialect: SsgDialect, doc: Pandoc) -> Text {
+    let out = write_ssg_markdown(
+        &doc,
+        dialect,
+        &WriterOptions::default(),
+        &mut Context::pure(),
+    );
+    crate::without_final_line(out.unwrap())
+}
+
+#[test]
+fn mdx_safe_escapes_braces_and_angle_brackets_in_text_only() {
+    let blocks = vec![
+        para(vec![
+            str("a{b}<c>"),
+            Inline::Space,
+            Inline::Code(Attr::default(), "{x} <y>".into()),
+            Inline::Space,
+            Inline::Math(MathType::InlineMath, "\\frac{a}{b}".into()),
+        ]),
+        Block::CodeBlock(Attr::default(), "fn f() { 1 < 2 }".into()),
+        para(vec![Inline::Math(MathType::DisplayMath, "x^{2}".into())]),
+    ];
+    let mut extensions = gfm_with(Extension::XMdxSafe);
+    extensions.disable(Extension::TexMathGfm);
+    for variant in [Variant::Commonmark, Variant::Markdown] {
+        let out = write_with(variant, extensions, blocks.clone());
+        assert!(out.starts_with("a\\{b\\}\\<c"), "{out}");
+        assert!(out.contains("`{x} <y>`"), "{out}");
+        assert!(out.contains("$\\frac{a}{b}$"), "{out}");
+        assert!(out.contains("fn f() { 1 < 2 }"), "{out}");
+        assert!(out.contains("$$x^{2}$$"), "{out}");
+    }
+    // Without the extension the text keeps the Pandoc escapes.
+    let out = write_with(
+        Variant::Commonmark,
+        weavon_core::default_extensions("gfm"),
+        vec![para(vec![str("a{b}<c>")])],
+    );
+    assert_eq!(out, "a{b}\\<c\\>");
+}
+
+#[test]
+fn mdx_safe_writes_no_autolinks_and_no_html_comments() {
+    let url = "https://example.com";
+    let link = Inline::Link(
+        Attr::default(),
+        vec![str(url)],
+        Target {
+            url: url.into(),
+            title: Text::new(),
+        },
+    );
+    let out = write_with(
+        Variant::Commonmark,
+        gfm_with(Extension::XMdxSafe),
+        vec![para(vec![link])],
+    );
+    assert_eq!(out, "[https://example.com](https://example.com)");
+    let list = || Block::BulletList(vec![vec![Block::Plain(vec![str("a")])]]);
+    let out = write_with(
+        Variant::Commonmark,
+        gfm_with(Extension::XMdxSafe),
+        vec![list(), list()],
+    );
+    assert_eq!(out, "- a\n\n{/* */}\n\n- a");
+}
+
+fn raw_html(text: &str) -> Inline {
+    Inline::RawInline(Format("html".into()), text.into())
+}
+
+/// Raw HTML with the MDX problems of M7, inline and as blocks.
+fn mdx_problem_blocks() -> Vec<Block> {
+    vec![
+        para(vec![
+            str("a"),
+            raw_html("<br>"),
+            str("b"),
+            Inline::Space,
+            raw_html("<!-- note -->"),
+            Inline::Space,
+            raw_html("<img src=\"a.png\">"),
+        ]),
+        Block::RawBlock(
+            Format("html".into()),
+            "<div class=\"box\">\n<label for=\"x\">x</label><hr>\n</div>".into(),
+        ),
+        Block::RawBlock(Format("html".into()), "<!-- comment -->".into()),
+    ]
+}
+
+#[test]
+fn mdx_safe_sanitizes_raw_html() {
+    let expected = "a<br />b {/* note */} <img src=\"a.png\" />\n\n\
+        <div className=\"box\">\n<label htmlFor=\"x\">x</label><hr />\n</div>\n\n\
+        {/* comment */}";
+    let out = write_with(
+        Variant::Commonmark,
+        gfm_with(Extension::XMdxSafe),
+        mdx_problem_blocks(),
+    );
+    assert_eq!(out, expected);
+    // Pandoc Markdown writes two raw blocks in a row with no blank line.
+    let out = write_with(
+        Variant::Markdown,
+        gfm_with(Extension::XMdxSafe),
+        mdx_problem_blocks(),
+    );
+    assert_eq!(out, expected.replace("</div>\n\n{", "</div>\n{"));
+    let out = ssg(SsgDialect::DocusaurusMdx, mdx_problem_blocks());
+    assert!(out.contains(expected), "{out}");
+    // JSX components and quoted values stay as they are.
+    let out = write_with(
+        Variant::Commonmark,
+        gfm_with(Extension::XMdxSafe),
+        vec![para(vec![
+            raw_html("<Tabs class=\"a\">"),
+            raw_html("<span title=\"class=b\" class=\"c\">"),
+        ])],
+    );
+    assert_eq!(
+        out,
+        "<Tabs class=\"a\"><span title=\"class=b\" className=\"c\">"
+    );
+    // An empty comment gives no output.
+    let out = write_with(
+        Variant::Commonmark,
+        gfm_with(Extension::XMdxSafe),
+        vec![para(vec![str("a"), raw_html("<!-- -->"), str("b")])],
+    );
+    assert_eq!(out, "ab");
+}
+
+#[test]
+fn raw_html_without_mdx_safe_is_unchanged() {
+    let expected = "a<br>b <!-- note --> <img src=\"a.png\">\n\n\
+        <div class=\"box\">\n<label for=\"x\">x</label><hr>\n</div>\n\n\
+        <!-- comment -->";
+    let out = write_with(
+        Variant::Commonmark,
+        weavon_core::default_extensions("gfm"),
+        mdx_problem_blocks(),
+    );
+    assert_eq!(out, expected);
+    for dialect in [
+        SsgDialect::MkDocsMaterial,
+        SsgDialect::Hugo,
+        SsgDialect::AstroStarlight,
+        SsgDialect::Myst,
+    ] {
+        let out = ssg(dialect, mdx_problem_blocks());
+        assert!(out.contains(expected), "{dialect:?}: {out}");
+    }
+}
+
+#[test]
+fn criticmarkup_writes_each_change_kind() {
+    let blocks = vec![para(vec![
+        span("insertion", "new"),
+        Inline::Space,
+        span("deletion", "old"),
+        Inline::Space,
+        span("mark", "hi"),
+        Inline::Space,
+        span("comment", "note"),
+        Inline::Space,
+        span("deletion", "a"),
+        span("insertion", "b"),
+    ])];
+    let expected = "{++new++} {--old--} {==hi==} {>>note<<} {~~a~>b~~}";
+    for variant in [Variant::Commonmark, Variant::Markdown] {
+        let extensions = gfm_with(Extension::XCriticmarkup);
+        assert_eq!(write_with(variant, extensions, blocks.clone()), expected);
+    }
+    // Without the extension the spans keep the Pandoc form.
+    let out = write_with(
+        Variant::Commonmark,
+        weavon_core::default_extensions("gfm"),
+        vec![para(vec![span("insertion", "new")])],
+    );
+    assert_eq!(out, "<span class=\"insertion\">new</span>");
+}
+
+#[test]
+fn criticmarkup_pairs_only_a_deletion_directly_before_an_insertion() {
+    let blocks = vec![para(vec![
+        span("insertion", "b"),
+        span("deletion", "a"),
+        Inline::Space,
+        span("insertion", "c"),
+        span("deletion", "d"),
+        span("insertion", "e"),
+        span("insertion", "f"),
+    ])];
+    assert_eq!(
+        write_with(
+            Variant::Commonmark,
+            gfm_with(Extension::XCriticmarkup),
+            blocks
+        ),
+        "{++b++}{--a--} {++c++}{~~d~>e~~}{++f++}"
+    );
+}
+
+#[test]
+fn llm_markdown_has_no_attributes_raw_html_or_fenced_divs() {
+    let id_attr = Attr::new("intro", vec!["lead".into()], vec![("k".into(), "v".into())]);
+    let blocks = vec![
+        Block::Header(1, id_attr.clone(), vec![str("Title")]),
+        Block::Div(
+            id_attr.clone(),
+            vec![para(vec![
+                Inline::Span(id_attr.clone(), vec![str("span")]),
+                Inline::Space,
+                str("text"),
+                Inline::SoftBreak,
+                str("more"),
+                Inline::Space,
+                Inline::RawInline(Format("html".into()), "<b>".into()),
+            ])],
+        ),
+        Block::RawBlock(Format("html".into()), "<div>raw</div>".into()),
+        Block::CodeBlock(
+            Attr::new("c", vec!["rust".into()], Vec::new()),
+            "let x = 1;".into(),
+        ),
+        Block::CodeBlock(Attr::default(), "plain".into()),
+        para(vec![Inline::Image(
+            id_attr,
+            vec![str("alt")],
+            Target {
+                url: "a.png".into(),
+                title: Text::new(),
+            },
+        )]),
+        callout(
+            &[("kind", "warning"), ("title", "Be careful")],
+            vec![para(vec![str("Body")])],
+        ),
+        callout(&[("kind", "recipe")], vec![para(vec![str("Mix")])]),
+    ];
+    let mut context = Context::pure();
+    let out = write_llm_markdown(&doc(blocks), &WriterOptions::default(), &mut context);
+    let out = crate::without_final_line(out.unwrap());
+    assert_eq!(
+        out,
+        "# Title\n\nspan text more\n\n``` rust\nlet x = 1;\n```\n\n```\nplain\n```\n\n\
+         ![alt](a.png)\n\n> [!WARNING]\n> **Be careful**\n>\n> Body\n\n\
+         > [!NOTE]\n> **Recipe**\n>\n> Mix"
+    );
+    for noise in ["{", ":::", "<", "class"] {
+        assert!(!out.contains(noise), "{noise} in {out}");
+    }
+}
+
+#[test]
+fn llm_markdown_writes_simple_tables_as_pipe_tables() {
+    let options = WriterOptions::default();
+    let row = |texts: [&str; 2]| weavon_ast::Row {
+        attr: Attr::default(),
+        cells: texts
+            .iter()
+            .map(|text| weavon_ast::Cell {
+                content: vec![Block::Plain(vec![str(text)])],
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let table = Block::Table(Box::new(weavon_ast::Table {
+        col_specs: vec![weavon_ast::ColSpec::default(); 2],
+        head: weavon_ast::TableHead {
+            attr: Attr::default(),
+            rows: vec![row(["A", "B"])],
+        },
+        bodies: vec![weavon_ast::TableBody {
+            body: vec![row(["1", "2"])],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let out = write_llm_markdown(&doc(vec![table]), &options, &mut Context::pure()).unwrap();
+    assert_eq!(out, "| A   | B   |\n|-----|-----|\n| 1   | 2   |\n");
+}
+
+fn titled() -> Block {
+    callout(
+        &[("kind", "tip"), ("title", "Use \"this\"")],
+        vec![para(vec![str("Body")])],
+    )
+}
+
+fn untitled() -> Block {
+    callout(&[("kind", "warning")], vec![para(vec![str("Body")])])
+}
+
+fn folded(collapse: &str) -> Block {
+    callout(
+        &[("kind", "note"), ("title", "More"), ("collapse", collapse)],
+        vec![para(vec![str("Body")])],
+    )
+}
+
+fn nested() -> Block {
+    callout(
+        &[("kind", "danger")],
+        vec![
+            para(vec![str("Outer")]),
+            callout(&[("kind", "info")], vec![para(vec![str("Inner")])]),
+        ],
+    )
+}
+
+fn with_meta(blocks: Vec<Block>) -> Pandoc {
+    let mut doc = doc(blocks);
+    doc.meta
+        .0
+        .insert("title".into(), MetaValue::MetaInlines(vec![str("Page")]));
+    doc
+}
+
+#[test]
+fn docusaurus_writes_admonitions_and_mdx_safe_text() {
+    let d = SsgDialect::DocusaurusMdx;
+    assert_eq!(
+        ssg(d, vec![titled()]),
+        ":::tip[Use \"this\"]\n\nBody\n\n:::"
+    );
+    assert_eq!(ssg(d, vec![untitled()]), ":::warning\n\nBody\n\n:::");
+    assert_eq!(
+        ssg(d, vec![folded("closed")]),
+        ":::note[More]\n\nBody\n\n:::"
+    );
+    assert_eq!(
+        ssg(d, vec![nested()]),
+        "::::danger\n\nOuter\n\n:::info\n\nInner\n\n:::\n\n::::"
+    );
+    assert_eq!(ssg(d, vec![para(vec![str("{x} <y>")])]), "\\{x\\} \\<y\\>");
+    assert_eq!(
+        ssg_doc(d, with_meta(vec![untitled()])),
+        "---\ntitle: Page\n---\n\n:::warning\n\nBody\n\n:::"
+    );
+}
+
+#[test]
+fn mkdocs_writes_admonitions_with_an_indented_body() {
+    let d = SsgDialect::MkDocsMaterial;
+    assert_eq!(
+        ssg(d, vec![titled()]),
+        "!!! tip \"Use &quot;this&quot;\"\n\n    Body"
+    );
+    assert_eq!(ssg(d, vec![untitled()]), "!!! warning\n\n    Body");
+    assert_eq!(
+        ssg(d, vec![folded("closed")]),
+        "??? note \"More\"\n\n    Body"
+    );
+    assert_eq!(
+        ssg(d, vec![folded("open")]),
+        "???+ note \"More\"\n\n    Body"
+    );
+    assert_eq!(
+        ssg(d, vec![nested()]),
+        "!!! danger\n\n    Outer\n\n    !!! info\n\n        Inner"
+    );
+    assert_eq!(
+        ssg_doc(d, with_meta(vec![untitled()])),
+        "---\ntitle: Page\n---\n\n!!! warning\n\n    Body"
+    );
+}
+
+#[test]
+fn hugo_writes_notice_shortcodes() {
+    let d = SsgDialect::Hugo;
+    assert_eq!(
+        ssg(d, vec![titled()]),
+        "{{% notice tip \"Use \\\"this\\\"\" %}}\nBody\n{{% /notice %}}"
+    );
+    assert_eq!(
+        ssg(d, vec![untitled()]),
+        "{{% notice warning %}}\nBody\n{{% /notice %}}"
+    );
+    assert_eq!(
+        ssg(d, vec![folded("open")]),
+        "{{% notice note \"More\" %}}\nBody\n{{% /notice %}}"
+    );
+    assert_eq!(
+        ssg(d, vec![nested()]),
+        "{{% notice warning %}}\nOuter\n\n{{% notice info %}}\nInner\n{{% /notice %}}\n{{% /notice %}}"
+    );
+    assert_eq!(
+        ssg_doc(d, with_meta(vec![untitled()])),
+        "---\ntitle: Page\n---\n\n{{% notice warning %}}\nBody\n{{% /notice %}}"
+    );
+}
+
+#[test]
+fn starlight_writes_asides() {
+    let d = SsgDialect::AstroStarlight;
+    assert_eq!(
+        ssg(d, vec![titled()]),
+        ":::tip[Use \"this\"]\n\nBody\n\n:::"
+    );
+    assert_eq!(ssg(d, vec![untitled()]), ":::caution\n\nBody\n\n:::");
+    assert_eq!(
+        ssg(d, vec![folded("closed")]),
+        ":::note[More]\n\nBody\n\n:::"
+    );
+    assert_eq!(
+        ssg(d, vec![nested()]),
+        "::::danger\n\nOuter\n\n:::note\n\nInner\n\n:::\n\n::::"
+    );
+    assert_eq!(
+        ssg_doc(d, with_meta(vec![untitled()])),
+        "---\ntitle: Page\n---\n\n:::caution\n\nBody\n\n:::"
+    );
+    // Starlight reads `.md` files, so the text keeps the gfm escapes.
+    assert_eq!(ssg(d, vec![para(vec![str("{x}")])]), "{x}");
+}
+
+#[test]
+fn myst_writes_directives() {
+    let d = SsgDialect::Myst;
+    assert_eq!(
+        ssg(d, vec![titled()]),
+        "```{admonition} Use \"this\"\n:class: tip\n\nBody\n```"
+    );
+    assert_eq!(ssg(d, vec![untitled()]), "```{warning}\nBody\n```");
+    assert_eq!(
+        ssg(d, vec![folded("closed")]),
+        "```{admonition} More\n:class: note dropdown\n\nBody\n```"
+    );
+    assert_eq!(
+        ssg(d, vec![nested()]),
+        "````{danger}\nOuter\n\n```{admonition} Info\n:class: info\n\nInner\n```\n````"
+    );
+    let code = callout(
+        &[("kind", "note")],
+        vec![Block::CodeBlock(
+            Attr::new("", vec!["py".into()], Vec::new()),
+            "x = 1".into(),
+        )],
+    );
+    assert_eq!(ssg(d, vec![code]), "````{note}\n``` py\nx = 1\n```\n````");
+    assert_eq!(
+        ssg_doc(d, with_meta(vec![untitled()])),
+        "---\ntitle: Page\n---\n\n```{warning}\nBody\n```"
+    );
+}
+
+#[test]
+fn dialect_names_parse() {
+    for (name, dialect) in [
+        ("docusaurus-mdx", SsgDialect::DocusaurusMdx),
+        ("docusaurus", SsgDialect::DocusaurusMdx),
+        ("mkdocs-md", SsgDialect::MkDocsMaterial),
+        ("mkdocs", SsgDialect::MkDocsMaterial),
+        ("hugo-md", SsgDialect::Hugo),
+        ("hugo", SsgDialect::Hugo),
+        ("starlight-md", SsgDialect::AstroStarlight),
+        ("starlight", SsgDialect::AstroStarlight),
+        ("myst-md", SsgDialect::Myst),
+        ("myst", SsgDialect::Myst),
+    ] {
+        assert_eq!(SsgDialect::parse(name), Some(dialect));
+        assert_eq!(SsgDialect::parse(dialect.name()), Some(dialect));
+    }
+    assert_eq!(SsgDialect::parse("jekyll"), None);
+}
+
+#[test]
+fn dialects_write_dollar_math_and_fenced_code() {
+    let blocks = vec![
+        para(vec![Inline::Math(MathType::InlineMath, "x".into())]),
+        Block::CodeBlock(Attr::default(), "code".into()),
+    ];
+    for dialect in [
+        SsgDialect::DocusaurusMdx,
+        SsgDialect::MkDocsMaterial,
+        SsgDialect::Hugo,
+        SsgDialect::AstroStarlight,
+        SsgDialect::Myst,
+    ] {
+        assert_eq!(ssg(dialect, blocks.clone()), "$x$\n\n```\ncode\n```");
+    }
+}
+
+#[test]
+fn the_standard_writers_keep_callout_divs() {
+    let out = write_with(
+        Variant::Markdown,
+        weavon_core::default_extensions("markdown"),
+        vec![untitled()],
+    );
+    assert_eq!(out, "::: {.callout kind=\"warning\"}\nBody\n:::");
+}
+
+#[test]
+fn nested_callouts_are_safe_on_a_small_stack() {
+    fn nested_callouts(levels: usize) -> Pandoc {
+        let mut block = para(vec![str("x")]);
+        for _ in 0..levels {
+            block = callout(&[("kind", "note"), ("title", "T")], vec![block]);
+        }
+        doc(vec![block])
+    }
+    let write = |dialect: Option<SsgDialect>, levels: usize| {
+        let doc = nested_callouts(levels);
+        let options = WriterOptions::default();
+        let mut context = Context::pure();
+        let result = match dialect {
+            Some(dialect) => write_ssg_markdown(&doc, dialect, &options, &mut context),
+            None => write_llm_markdown(&doc, &options, &mut context),
+        };
+        // The drop of the tree is recursive and does not count.
+        std::mem::forget(doc);
+        result
+    };
+    for dialect in [
+        None,
+        Some(SsgDialect::DocusaurusMdx),
+        Some(SsgDialect::MkDocsMaterial),
+        Some(SsgDialect::Hugo),
+        Some(SsgDialect::AstroStarlight),
+        Some(SsgDialect::Myst),
+    ] {
+        let (deepest, deep_error) = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let mut deepest = 0;
+                for levels in 1..=130 {
+                    if write(dialect, levels).is_ok() {
+                        deepest = levels;
+                    }
+                }
+                (deepest, write(dialect, 10_000).is_err())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(deepest >= 40, "{dialect:?}: {deepest}");
+        assert!(deep_error, "{dialect:?}");
+    }
+}

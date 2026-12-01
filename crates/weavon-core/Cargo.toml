@@ -1,0 +1,26 @@
+[package]
+name = "weavon-core"
+description = "Shared contracts for Weavon readers and writers: options, extensions, errors and the conversion context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+weavon-data = { workspace = true }
+weavon-ast = { workspace = true }
+weavon-layout = { workspace = true }
+weavon-templates = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs"] }
+
+[dev-dependencies]
+# The replay tests read their data files with a general JSON parser.
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

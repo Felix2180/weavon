@@ -1,0 +1,62 @@
+//! Shared contracts for Weavon readers and writers.
+//!
+//! A reader turns input into a [`weavon_ast::Pandoc`] document. A writer turns
+//! a document into output. Both get their options from this crate and do all
+//! input, output and logging through a [`Context`].
+//!
+//! The coordinator of the project owns this crate. A reader or a writer must
+//! not change the types here. See `docs/ARCHITECTURE.md`.
+
+#![forbid(unsafe_code)]
+
+pub mod compat;
+mod context;
+pub mod control;
+pub mod diagnostics;
+pub mod error;
+mod extensions;
+#[rustfmt::skip]
+mod extensions_data;
+mod format;
+mod logging;
+pub mod options;
+pub mod shared;
+pub mod sniff;
+pub mod spans;
+
+pub use compat::CompatMode;
+pub use context::{
+    CapabilityPolicy, CommonState, Context, DependencyLog, Host, Limits, MediaBag, MediaItem,
+    NativeHost, PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost,
+    RecordingHost, ScopedNativeHost, Term, Timestamp, is_safe_media_segment,
+    read_real_file_limited, write_real_media_file,
+};
+pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
+pub use diagnostics::{
+    Diagnostic, DiagnosticFormat, LabeledSpan, Severity, did_you_mean, render_human, render_json,
+    render_sarif,
+};
+pub use error::{Error, Result};
+pub use extensions::{
+    Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, supported_extensions,
+    supported_extensions_for_mode,
+};
+pub use extensions_data::{ALL_EXTENSIONS, FORMAT_EXTENSIONS, FormatExtensions};
+pub use format::{
+    BinaryReader, BinaryWriter, Output, Reader, Source, Sources, TemplateWriter, TextReader,
+    TextWriter, Writer,
+};
+pub use logging::{LogMessage, SourcePos, Verbosity};
+pub use options::{
+    CaptionPosition, CiteMethod, HighlightMethod, HtmlMathMethod, IpynbOutput, LoadedFile,
+    ObfuscationMethod, ReaderOptions, ReferenceLocation, TopLevelDivision, TrackChanges,
+    WrapOption, WriterOptions,
+};
+pub use sniff::{SniffConfidence, SniffedFormat, sniff_format};
+pub use spans::{ByteSpan, FileId, IncludeOrigin, LineCol, SourceMap, SourceRange, SpanTable};
+pub use weavon_ast::Text;
+/// Template parser, compiler and renderer.
+pub use weavon_templates as templates;
+
+/// The Pandoc version that Weavon is compatible with.
+pub const PANDOC_VERSION: &str = "3.13";

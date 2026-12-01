@@ -1,0 +1,110 @@
+# Documentation index
+
+This file lists the documentation and the structure of the repository. The
+project overview is in the [project README](../README.md).
+
+## Start here
+
+| Document | Purpose |
+| --- | --- |
+| [Project README](../README.md) | Project overview, status, installation, and differences from Pandoc |
+| [Product vision and roadmap](VISION.md) | Working-backwards 1.0 announcement, full specification, and phased delivery plan |
+| [Citations](CITATIONS.md) | Built-in citation data, style and locale selection, and optional upstream CSL files |
+| [Changelog](../CHANGELOG.md) | Changes by release |
+| [Security policy](../SECURITY.md) | Vulnerability reporting and security boundaries |
+| [`../PROGRESS.md`](../PROGRESS.md) | Current compatibility metrics, crate status, and next priorities |
+
+## Architecture and design
+
+| Document | Purpose |
+| --- | --- |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 46 workspace crates, shared interfaces, and reader and writer rules |
+| [`ADR.md`](ADR.md) | Architecture decision records through ADR 34 |
+| [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc 3.13, deliberate safety limits, and open findings |
+
+## Verification, testing, and benchmarks
+
+| Document | Purpose |
+| --- | --- |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Clean-room rules, engineering standards, merge gate requirements, finding severity levels, reuse rules, and verification commands |
+| [`../conformance/README.md`](../conformance/README.md) | Differential conformance case format, file and ZIP snapshots, and harness commands |
+| [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.13's external test suite against Weavon |
+| [`CORPUS.md`](CORPUS.md) | Real-world open-licence document corpus (`tools/corpus/`) |
+| [`BENCHMARKS.md`](BENCHMARKS.md) | CPU and memory benchmarks against Pandoc (`tools/bench/`) |
+| [`../tools/measure/suites/README.md`](../tools/measure/suites/README.md) | Adding and running pluggable measurement suites (`tools/measure/`) |
+| [`../tools/casegen/README.md`](../tools/casegen/README.md) | Deterministic differential case generator (`tools/casegen/`) |
+| [`../tools/pivot/README.md`](../tools/pivot/README.md) | 400-tree writer pivot set and writer measurement (`tools/pivot/`) |
+
+## Licensing and provenance
+
+| Document | Purpose |
+| --- | --- |
+| [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | Attribution for reused code, dependencies, and data |
+| [`PRIOR_ART.md`](PRIOR_ART.md) | Reuse policy, active open-source ports and dependencies, and audited candidates |
+| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc 3.13 data file (decisions D1 to D4) |
+
+## Repository navigation
+
+### Root files
+
+| Path | Content |
+| --- | --- |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [46 crates](ARCHITECTURE.md#workspace-crates-46) |
+| [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
+| [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
+| [`deny.toml`](../deny.toml), [`about.toml`](../about.toml) | Dependency licence policy (`cargo-deny`) and release licence report (`cargo-about`) |
+| [`LICENSE-MIT`](../LICENSE-MIT), [`LICENSE-APACHE`](../LICENSE-APACHE) | Dual licence (`MIT OR Apache-2.0`) |
+
+### Top-level directories
+
+| Directory | Content |
+| --- | --- |
+| [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
+| [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
+| [`spec/`](../spec/) | Pandoc 3.13 feature inventory (`inventory/`), `baseline.json`, `capabilities.json`, `corpus.json`, `pandoc-testsuite.json`, `normalizations.toml`, and `unstable.json` |
+| [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
+| [`benchmarks/`](../benchmarks/) | Benchmark definitions, inputs, and recorded results |
+| [`third_party/licences/`](../third_party/licences/) | Full upstream licence texts for all third-party material |
+| [`tools/`](../tools/) | Measurement, verification, and data preparation tools (see the next table) |
+
+### Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `tools/measure/` | Measurement runner (`measure.py`), full verification gate (`gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
+| `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
+| `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
+| `tools/readers/` | Reader compatibility suite across all 52 Pandoc input formats |
+| `tools/errors/` | Exit code and conversion log verification suite |
+| `tools/ast/` | JSON and `native` AST round-trip verification suite |
+| `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
+| `tools/server/` | `pandoc-server` HTTP and CGI compatibility suite |
+| `tools/extension-caps/` | Extension capability probes across all 1,719 `(direction, format, extension)` pairs |
+| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.13 (`$WEAVON_PANDOC_SRC/test`) |
+| `tools/corpus/` | Open-licence real-document corpus runner (`$WEAVON_CORPUS`) |
+| `tools/commonmark-spec/` | External CommonMark 0.31.2 specification runner |
+| `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |
+| `tools/harness-verdicts/` | Determinism checker that compares parallel harness runs |
+| `tools/commonmark-cases/` | Helper scripts that generate the CommonMark Unicode and URI scheme tables |
+| `tools/issues_tidy.py` | Moves closed rows of `ISSUES.md` to the closed table and sorts each table (`--check` only reports) |
+
+### Commands
+
+Pandoc 3.13 is the test oracle only. Weavon never calls Pandoc.
+
+```sh
+# Fast gate (rustfmt, clippy, rustdoc, cargo test, conformance baseline)
+scripts/gate.sh
+
+# Extended gate (adds the licence scan, the oracle SHA-256 check, clean-room checks, and Python tool tests)
+python3 tools/measure/gate.py --quick
+
+# Run the differential conformance harness
+cargo run -q -p weavon-harness -- run --baseline spec/baseline.json
+cargo run -q -p weavon-harness -- show 'json/roundtrip/numbers#write:json'
+
+# Run one measurement suite (harness, pandoc, corpus, readers, writers,
+# defaults, errors, files, ast_roundtrip, lua, custom, server, extension_caps)
+python3 tools/measure/measure.py --suite harness
+python3 tools/measure/measure.py --suite readers --filter html
+```

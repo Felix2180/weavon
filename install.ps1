@@ -1,0 +1,198 @@
+# Installs the weavon program from a GitHub Release of Weavon on Windows.
+#
+#   irm https://weavon.github.io/weavon/install.ps1 | iex
+#   & ([scriptblock]::Create((irm https://weavon.github.io/weavon/install.ps1))) -AsPandoc
+#
+# The script works in Windows PowerShell 5.1 and in PowerShell 7. It uses
+# `return` and `throw`, never `exit`, so `iex` does not close your shell.
+param(
+    [string] $Version = $env:WEAVON_VERSION,
+    [string] $InstallDir = $env:WEAVON_INSTALL_DIR,
+    [switch] $AsPandoc,
+    [switch] $Force,
+    [switch] $Uninstall,
+    [string] $ReleaseBaseUrl = $env:WEAVON_RELEASE_BASE_URL
+)
+
+function Install-Weavon {
+    param(
+        [string] $Version,
+        [string] $InstallDir,
+        [bool] $AsPandoc,
+        [bool] $Force,
+        [bool] $Uninstall,
+        [string] $ReleaseBaseUrl
+    )
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+
+    $RepoUrl = 'https://github.com/weavon/weavon'
+    $ApiUrl = 'https://api.github.com/repos/weavon/weavon/releases/latest'
+    $Target = 'x86_64-pc-windows-msvc'
+    if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\Weavon\bin' }
+    if (-not $ReleaseBaseUrl) { $ReleaseBaseUrl = "$RepoUrl/releases/download" }
+    if ($env:WEAVON_AS_PANDOC -in @('1', 'true', 'yes')) { $AsPandoc = $true }
+    $Exe = Join-Path $InstallDir 'weavon.exe'
+    $PandocExe = Join-Path $InstallDir 'pandoc.exe'
+
+    function Say([string] $Text) { Write-Host 'weavon: ' -ForegroundColor Green -NoNewline; Write-Host $Text }
+    function Note([string] $Text) { Write-Host 'weavon: ' -ForegroundColor Yellow -NoNewline; Write-Host $Text }
+
+    function Get-Sha256([string] $Path) {
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+    }
+
+    # pandoc.exe belongs to Weavon when it has the same bytes as weavon.exe.
+    function Test-WeavonPandoc {
+        (Test-Path -LiteralPath $PandocExe -PathType Leaf) -and
+        (Test-Path -LiteralPath $Exe -PathType Leaf) -and
+        ((Get-Sha256 $PandocExe) -eq (Get-Sha256 $Exe))
+    }
+
+    function Get-UserPath {
+        $key = Get-Item -LiteralPath 'HKCU:\Environment'
+        [string] $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    }
+
+    function Set-UserPath([string] $Value) {
+        Set-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $Value -Type ExpandString
+        # A change through this API tells open programs that the environment changed.
+        [Environment]::SetEnvironmentVariable('WEAVON_INSTALL_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('WEAVON_INSTALL_REFRESH', $null, 'User')
+    }
+
+    function Test-SameFolder([string] $A, [string] $B) {
+        $A.Trim().TrimEnd('\') -ieq $B.Trim().TrimEnd('\')
+    }
+
+    if ($Uninstall) {
+        $removed = $false
+        if (Test-WeavonPandoc) {
+            Remove-Item -LiteralPath $PandocExe -Force
+            Say "removed $PandocExe"
+            $removed = $true
+        } elseif (Test-Path -LiteralPath $PandocExe) {
+            Note "kept $PandocExe, because it is not a copy of weavon.exe"
+        }
+        if (Test-Path -LiteralPath $Exe) {
+            Remove-Item -LiteralPath $Exe -Force
+            Say "removed $Exe"
+            $removed = $true
+        }
+        Get-ChildItem -LiteralPath $InstallDir -Filter 'weavon.exe.old*' -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        $parts = @((Get-UserPath) -split ';' | Where-Object { $_ -and -not (Test-SameFolder $_ $InstallDir) })
+        if ($parts.Count -ne @((Get-UserPath) -split ';' | Where-Object { $_ }).Count) {
+            Set-UserPath ($parts -join ';')
+            Say "removed $InstallDir from your user PATH"
+            $removed = $true
+        }
+        if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
+            Remove-Item -LiteralPath $InstallDir -Force
+        }
+        if (-not $removed) { Say "nothing to remove in $InstallDir" }
+        return
+    }
+
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -eq 'ARM64') {
+        Note 'this is an ARM64 computer. Windows runs the x86_64 build with emulation.'
+    } elseif ($arch -ne 'AMD64') {
+        throw "weavon: no release build for the processor '$arch'. Run 'cargo install weavon-cli' instead."
+    }
+
+    if ($AsPandoc -and (Test-Path -LiteralPath $PandocExe) -and -not (Test-WeavonPandoc) -and -not $Force) {
+        throw "weavon: $PandocExe exists and is not a copy of weavon.exe. Weavon changed nothing. Run the installer again with -Force to replace it, or use -InstallDir DIR."
+    }
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    if (-not $Version) {
+        try {
+            $Version = (Invoke-RestMethod -UseBasicParsing -Uri $ApiUrl).tag_name
+        } catch {
+            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.1.0."
+        }
+    }
+    $Tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+
+    $archive = "weavon-$Tag-$Target.zip"
+    $url = "$ReleaseBaseUrl/$Tag/$archive"
+    $work = Join-Path ([IO.Path]::GetTempPath()) ("weavon-install-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        Say "installing weavon $Tag for $Target"
+        $zip = Join-Path $work $archive
+        $sumFile = "$zip.sha256"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile $sumFile
+        } catch {
+            throw "weavon: could not download $url. Check the version with -Version, or see $RepoUrl/releases."
+        }
+
+        $expected = ((Get-Content -LiteralPath $sumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+        $actual = Get-Sha256 $zip
+        if ($expected.Length -ne 64 -or $expected -ne $actual) {
+            throw "weavon: the SHA-256 checksum of $archive does not match (expected $expected, actual $actual). Weavon installed nothing."
+        }
+        Say 'checked the SHA-256 checksum'
+
+        $unpacked = Join-Path $work 'unpacked'
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force
+        $binary = Join-Path $unpacked "weavon-$Tag-$Target\weavon.exe"
+        if (-not (Test-Path -LiteralPath $binary)) {
+            $found = Get-ChildItem -LiteralPath $unpacked -Recurse -Filter 'weavon.exe' | Select-Object -First 1
+            if (-not $found) { throw "weavon: $archive has no weavon.exe." }
+            $binary = $found.FullName
+        }
+        & $binary --version | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'weavon: the downloaded program does not run on this computer. Weavon installed nothing.' }
+
+        $ownedPandoc = Test-WeavonPandoc
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Get-ChildItem -LiteralPath $InstallDir -Filter 'weavon.exe.old*' -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        $staged = Join-Path $InstallDir ".weavon.install.$PID.exe"
+        Copy-Item -LiteralPath $binary -Destination $staged -Force
+        if (Test-Path -LiteralPath $Exe) {
+            # Windows can rename a running program but not replace it.
+            Move-Item -LiteralPath $Exe -Destination "$Exe.old-$PID" -Force
+        }
+        Move-Item -LiteralPath $staged -Destination $Exe -Force
+        $installed = (& $Exe --version | Select-Object -First 1)
+        Say "installed $installed to $Exe"
+
+        if ($AsPandoc -or $ownedPandoc) {
+            if ((Test-Path -LiteralPath $PandocExe) -and -not $ownedPandoc) { Note "replacing $PandocExe (-Force)" }
+            if (Test-Path -LiteralPath $PandocExe) {
+                Move-Item -LiteralPath $PandocExe -Destination "$Exe.old-pandoc-$PID" -Force
+            }
+            try {
+                New-Item -ItemType HardLink -Path $PandocExe -Target $Exe | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $Exe -Destination $PandocExe -Force
+            }
+            Say "made $PandocExe (drop-in mode)"
+        }
+
+        $userPath = Get-UserPath
+        $onPath = @($userPath -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0
+        if (-not $onPath) {
+            $parts = @($userPath -split ';' | Where-Object { $_ }) + $InstallDir
+            Set-UserPath ($parts -join ';')
+            Say "added $InstallDir to your user PATH. Open a new terminal to use it."
+        }
+        if (-not (@($env:Path -split ';' | Where-Object { $_ -and (Test-SameFolder $_ $InstallDir) }).Count -gt 0)) {
+            $env:Path = "$InstallDir;$env:Path"
+        }
+        Say 'next step: weavon doctor'
+    } finally {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        if ($staged -and (Test-Path -LiteralPath $staged)) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Install-Weavon -Version $Version -InstallDir $InstallDir -AsPandoc $AsPandoc.IsPresent -Force $Force.IsPresent `
+    -Uninstall $Uninstall.IsPresent -ReleaseBaseUrl $ReleaseBaseUrl

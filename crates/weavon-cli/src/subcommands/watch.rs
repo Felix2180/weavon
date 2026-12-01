@@ -1,0 +1,640 @@
+//! `weavon watch`: converts a document again after each change of a file
+//! that the conversion read (ADR 34 item 5).
+//!
+//! Each pass runs the full native conversion with a fresh
+//! [`RecordingHost`]. The [`weavon::DependencyLog`] of the host gives the
+//! tracked files: the input, each `x_include` file, `weavon.yaml`, the
+//! templates, the bibliographies and the other files that the conversion
+//! read or looked for. A pass writes the output to a temporary file in the
+//! output folder and renames it to the output path, so a reader never sees
+//! a partial file. A failed pass does not change the output file.
+//!
+//! A run with `--sandbox` tracks the input files and `weavon.yaml` only,
+//! because the sandbox host reads the other files.
+
+use std::collections::BTreeSet;
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use weavon::{Error, NativeHost, RecordingHost, Result};
+
+use super::document::note;
+use crate::NativeRun;
+use crate::convert::RunHooks;
+
+pub(super) const USAGE: &str = "\
+Usage: weavon watch INPUT -o OUTPUT [OPTIONS]
+
+Converts INPUT to OUTPUT, and converts it again after each change of a
+file that the conversion read: the input, the x_include files,
+weavon.yaml, the templates, the bibliographies and the other files. A
+failed conversion keeps the last good OUTPUT. Each conversion option of
+weavon applies. With --sandbox, only the input files and weavon.yaml are
+watched.
+
+Options:
+  -o, --output FILE        The output file.
+  -f, --from FORMAT        The input format.
+  -t, --to FORMAT          The output format.
+      --interval MS        The time between two checks for changes. The
+                           default is 250. The smallest value is 50.
+      --once               Convert one time and stop.
+      --max-rebuilds N     Stop after N conversions that follow a change.
+  -s, --standalone         Write a complete document.
+      --clean              Remove raw HTML, attributes and wrappers.
+      --main-content       Keep only the main article of HTML input.
+      --base-url URL       Resolve relative links and images against URL.
+      --profile NAME       Use a profile of weavon.yaml.
+      --trust-config       Trust the paths and filters of weavon.yaml.
+      --diagnostics=human|json|sarif
+                           The form of the diagnostics.
+  -h, --help               Show this text.
+";
+
+/// The default time between two checks for changes.
+const DEFAULT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The shortest time between two checks for changes.
+const MIN_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The wait after a change, so that an editor can finish its writes.
+const DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// The largest file that a snapshot reads for its hash. A larger file is
+/// compared by time and length only.
+const MAX_HASHED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The age below which a second write can keep the time of a file, because
+/// a file system keeps times with a limited resolution. Only a file this
+/// recent gets a hash of its contents.
+const RECENT: Duration = Duration::from_secs(2);
+
+/// The options of `weavon watch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchOptions {
+    interval: Duration,
+    once: bool,
+    max_rebuilds: Option<u64>,
+    /// The conversion options.
+    rest: Vec<String>,
+}
+
+fn parse(arguments: &[String]) -> Result<WatchOptions> {
+    let mut options = WatchOptions {
+        interval: DEFAULT_INTERVAL,
+        once: false,
+        max_rebuilds: None,
+        rest: Vec::new(),
+    };
+    let mut iter = arguments.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            options.rest.push(arg.clone());
+            options.rest.extend(iter.by_ref().cloned());
+            break;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = |name: &str| {
+            inline
+                .clone()
+                .or_else(|| iter.next().cloned())
+                .ok_or_else(|| option_error(&format!("{name} needs a value.")))
+        };
+        match name {
+            "--once" => options.once = true,
+            "--interval" => {
+                let text = value(name)?;
+                let millis: u64 = text.parse().map_err(|_| {
+                    option_error(&format!("--interval needs milliseconds, not '{text}'."))
+                })?;
+                options.interval = Duration::from_millis(millis).max(MIN_INTERVAL);
+            }
+            "--max-rebuilds" => {
+                let text = value(name)?;
+                let count = text.parse().map_err(|_| {
+                    option_error(&format!("--max-rebuilds needs a number, not '{text}'."))
+                })?;
+                options.max_rebuilds = Some(count);
+            }
+            _ => options.rest.push(arg.clone()),
+        }
+    }
+    Ok(options)
+}
+
+fn option_error(message: &str) -> Error {
+    Error::Option(format!(
+        "weavon watch: {message}\nTry weavon watch --help for more information."
+    ))
+}
+
+/// The state of one tracked file or folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileState {
+    /// The time of the last change. A folder has no time.
+    modified: Option<SystemTime>,
+    /// The length in bytes.
+    len: u64,
+    /// A hash of the contents of a [`RECENT`] file, or `None`.
+    hash: Option<u64>,
+}
+
+/// The state of one tracked path. A missing path has no state.
+type PathState = Option<FileState>;
+
+/// The state of each tracked path.
+type Snapshot = Vec<(PathBuf, PathState)>;
+
+/// Reads the state of a path. A file with a [`RECENT`] time also gets a
+/// hash of its contents.
+fn path_state(path: &Path) -> PathState {
+    let metadata = std::fs::metadata(path).ok()?;
+    // A folder counts by its existence only, so a write in the folder of
+    // the project (such as a `.git` folder) does not start a pass.
+    if metadata.is_dir() {
+        return Some(FileState {
+            modified: None,
+            len: 0,
+            hash: None,
+        });
+    }
+    let modified = metadata.modified().ok();
+    let hash = if metadata.is_file() && is_recent(modified) {
+        file_hash(path, metadata.len())
+    } else {
+        None
+    };
+    Some(FileState {
+        modified,
+        len: metadata.len(),
+        hash,
+    })
+}
+
+/// Returns `true` when `modified` is less than [`RECENT`] before now, or
+/// after now.
+fn is_recent(modified: Option<SystemTime>) -> bool {
+    modified.is_some_and(|modified| {
+        SystemTime::now()
+            .duration_since(modified)
+            .map_or(true, |age| age < RECENT)
+    })
+}
+
+/// Returns a hash of the contents of a file of `len` bytes, or `None` for
+/// a file above [`MAX_HASHED_BYTES`] or a file that cannot be read.
+fn file_hash(path: &Path, len: u64) -> Option<u64> {
+    if len > MAX_HASHED_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&bytes);
+    Some(hasher.finish())
+}
+
+fn snapshot<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Snapshot {
+    paths
+        .into_iter()
+        .map(|path| (path.clone(), path_state(path)))
+        .collect()
+}
+
+/// Returns `true` when `path` changed after `state`.
+///
+/// A new time or length is a change. The check reads the contents only
+/// when the time and the length are the same and `state` has a hash, that
+/// is, when the file was [`RECENT`] at the snapshot. When the time is no
+/// longer recent and the contents are the same, the check removes the
+/// hash, because each later write gives a new time.
+fn changed(path: &Path, state: &mut PathState) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return state.is_some();
+    };
+    let Some(old) = state.as_mut() else {
+        return true;
+    };
+    let modified = if metadata.is_dir() {
+        None
+    } else {
+        metadata.modified().ok()
+    };
+    let len = if metadata.is_dir() { 0 } else { metadata.len() };
+    if old.modified != modified || old.len != len {
+        return true;
+    }
+    let Some(hash) = old.hash else {
+        return false;
+    };
+    if file_hash(path, len) != Some(hash) {
+        return true;
+    }
+    if !is_recent(modified) {
+        old.hash = None;
+    }
+    false
+}
+
+/// The result of one pass.
+struct Pass {
+    /// The output path as the command line gives it. `None` when the
+    /// options fail.
+    output: Option<String>,
+    /// The state of each path that the pass read or looked for, from the
+    /// end of the conversion, before the output write.
+    snapshot: Snapshot,
+    /// The error of the pass.
+    error: Option<Error>,
+}
+
+/// The result of [`build`].
+enum Step {
+    /// An information command such as `--print-config` ran.
+    Exit(i32),
+    /// A conversion ran, or its options failed.
+    Pass(Pass),
+}
+
+/// The settings of one conversion.
+struct Prepared {
+    settings: crate::settings::Settings,
+    positional: Vec<String>,
+    output: String,
+    inputs: Vec<String>,
+}
+
+pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    let options = parse(arguments)?;
+    let mut tracked = Snapshot::new();
+    let mut output = String::new();
+    let mut rebuilds: u64 = 0;
+    let mut first = true;
+    loop {
+        let started = Instant::now();
+        let pass = match build(&options.rest, &tracked) {
+            Step::Exit(code) => return Ok(code),
+            Step::Pass(pass) => pass,
+        };
+        if !first {
+            rebuilds += 1;
+        }
+        match (pass.output, pass.error) {
+            // A bad command line stops the first pass, as in a conversion.
+            (None, Some(error)) if first => return Err(error),
+            (name, error) => {
+                if let Some(name) = name {
+                    output = name;
+                }
+                let failed = error.is_some();
+                tracked = pass.snapshot;
+                let files = tracked
+                    .iter()
+                    .filter(|(_, state)| state.is_some_and(|state| state.modified.is_some()))
+                    .count();
+                report(&output, first, started, files, error.as_ref());
+                if options.once || options.max_rebuilds.is_some_and(|max| rebuilds >= max) {
+                    return Ok(i32::from(failed));
+                }
+            }
+        }
+        first = false;
+        wait_for_change(&tracked, options.interval);
+    }
+}
+
+fn report(output: &str, first: bool, started: Instant, tracked: usize, error: Option<&Error>) {
+    match error {
+        None => note(&format!(
+            "{} {output} in {} ms ({tracked} tracked files)",
+            if first { "Built" } else { "Rebuilt" },
+            started.elapsed().as_millis(),
+        )),
+        Some(error) => {
+            let kept = if !output.is_empty() && Path::new(output).exists() {
+                format!("kept previous {output}")
+            } else {
+                "no output written".to_owned()
+            };
+            note(&format!(
+                "Watch error ({kept}): {}",
+                error.to_string().trim_end()
+            ));
+        }
+    }
+}
+
+/// Waits until a tracked path changes, appears or disappears.
+fn wait_for_change(before: &Snapshot, interval: Duration) {
+    let mut current = before.clone();
+    loop {
+        std::thread::sleep(interval);
+        // Check each path, also after the first change, so that each hash
+        // that a later check does not need is removed.
+        let mut any = false;
+        for (path, state) in &mut current {
+            any |= changed(path, state);
+        }
+        if any {
+            std::thread::sleep(DEBOUNCE);
+            return;
+        }
+    }
+}
+
+/// Runs one conversion with a fresh recording host. A failed pass can
+/// stop before it reads each file of the last pass, so it keeps watching
+/// the `previous` files too.
+fn build(rest: &[String], previous: &Snapshot) -> Step {
+    let (mut host, log) = RecordingHost::new(NativeHost);
+    let tracked = |inputs: &[String], output: Option<&str>, failed: bool| -> Snapshot {
+        // The conversion does not read the temporary file of the output,
+        // so only the output itself can be in the log.
+        let skip: Vec<PathBuf> = output
+            .map(|output| vec![absolute(Path::new(output))])
+            .unwrap_or_default();
+        let mut paths: BTreeSet<PathBuf> = log
+            .paths()
+            .iter()
+            .chain(inputs)
+            .map(|path| absolute(Path::new(path)))
+            .filter(|path| !skip.contains(path))
+            .collect();
+        if failed {
+            paths.extend(previous.iter().map(|(path, _)| path.clone()));
+        }
+        snapshot(&paths)
+    };
+    let prepared = match prepare(rest, &mut host) {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(code)) => return Step::Exit(code),
+        Err(error) => {
+            return Step::Pass(Pass {
+                output: None,
+                snapshot: tracked(&[], None, true),
+                error: Some(error),
+            });
+        }
+    };
+    let Prepared {
+        settings,
+        positional,
+        output,
+        inputs,
+    } = prepared;
+    let mut bytes = None;
+    let hooks = RunHooks {
+        capture: None,
+        output: Some(&mut bytes),
+        host: Some(Box::new(host)),
+        process_exits: false,
+    };
+    let mut error = crate::convert::run_with(settings, positional, hooks).err();
+    let snapshot = tracked(&inputs, Some(&output), error.is_some());
+    if error.is_none()
+        && let Some(bytes) = bytes
+    {
+        error = replace_atomically(&output, &bytes).err();
+    }
+    Step::Pass(Pass {
+        output: Some(output),
+        snapshot,
+        error,
+    })
+}
+
+/// Applies the options and `weavon.yaml`. An information command gives its
+/// exit code as the inner error.
+fn prepare(
+    rest: &[String],
+    host: &mut RecordingHost<NativeHost>,
+) -> Result<std::result::Result<Prepared, i32>> {
+    let (settings, positional) = match crate::native_settings("weavon", rest, host)? {
+        NativeRun::Exit(code) => return Ok(Err(code)),
+        NativeRun::Convert(settings, positional) => (*settings, positional),
+    };
+    if settings.native.output_dir.is_some() {
+        return Err(option_error(
+            "--output-dir starts a batch. Use weavon build for a batch.",
+        ));
+    }
+    let Some(output) = settings.output_file.clone().filter(|path| path != "-") else {
+        return Err(option_error("give the output file with -o OUTPUT."));
+    };
+    let mut inputs = settings.input_files.clone().unwrap_or_default();
+    inputs.extend(positional.iter().cloned());
+    if inputs.is_empty() || inputs.iter().any(|input| input == "-") {
+        return Err(option_error(
+            "give an input file. Standard input cannot be watched.",
+        ));
+    }
+    Ok(Ok(Prepared {
+        settings,
+        positional,
+        output,
+        inputs,
+    }))
+}
+
+/// Returns a new temporary file name for an output path: a hidden file in
+/// the output folder, so the rename does not cross file systems. The name
+/// has a random part, so another user cannot easily guess it.
+fn temporary_path(output: &str) -> PathBuf {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let path = Path::new(output);
+    let name = path
+        .file_name()
+        .map_or_else(|| "output".into(), |name| name.to_string_lossy());
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let random = RandomState::new().hash_one((std::process::id(), count, SystemTime::now()));
+    path.with_file_name(format!(".{name}.weavon-watch-{random:016x}.tmp"))
+}
+
+/// Writes the bytes to a temporary file and renames it to `output`.
+fn replace_atomically(output: &str, bytes: &[u8]) -> Result<()> {
+    let path = Path::new(output);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            weavon::error::io_error(&parent.to_string_lossy(), "createDirectory", &error)
+        })?;
+    }
+    // `create_new` fails on each existing name, also on a symbolic link, so
+    // the write cannot follow a link that another user made.
+    let mut attempts = 0;
+    let (temporary, mut file) = loop {
+        let temporary = temporary_path(output);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1;
+            }
+            Err(error) => return Err(weavon::error::io_error(output, "withFile", &error)),
+        }
+    };
+    let result = file.write_all(bytes).and_then(|()| {
+        drop(file);
+        std::fs::rename(&temporary, path)
+    });
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(weavon::error::io_error(output, "withFile", &error));
+    }
+    Ok(())
+}
+
+/// Returns an absolute path with no `.` or `..` parts.
+fn absolute(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn watch_options_are_removed_and_the_rest_is_kept() {
+        let options = parse(&strings(&[
+            "in.md",
+            "--interval=10",
+            "-o",
+            "out.html",
+            "--once",
+            "--max-rebuilds",
+            "3",
+            "-s",
+        ]))
+        .unwrap();
+        assert_eq!(options.interval, MIN_INTERVAL);
+        assert!(options.once);
+        assert_eq!(options.max_rebuilds, Some(3));
+        assert_eq!(options.rest, strings(&["in.md", "-o", "out.html", "-s"]));
+        let options = parse(&strings(&["--interval", "400", "--", "--once"])).unwrap();
+        assert_eq!(options.interval, Duration::from_millis(400));
+        assert!(!options.once);
+        assert_eq!(options.rest, strings(&["--", "--once"]));
+        assert!(parse(&strings(&["--interval", "x"])).is_err());
+        assert!(parse(&strings(&["--max-rebuilds"])).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_sees_a_change_of_contents_a_new_file_and_a_removal() {
+        let dir = std::env::temp_dir().join(format!("weavon-watch-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.md");
+        let missing = dir.join("b.md");
+        std::fs::write(&file, "one").unwrap();
+        let paths: BTreeSet<PathBuf> = [file.clone(), missing.clone()].into();
+        let first = snapshot(&paths);
+        assert_eq!(first, snapshot(&paths));
+        std::fs::write(&file, "two").unwrap();
+        let second = snapshot(&paths);
+        assert_ne!(first, second);
+        std::fs::write(&missing, "").unwrap();
+        let third = snapshot(&paths);
+        assert_ne!(second, third);
+        std::fs::remove_file(&file).unwrap();
+        assert_ne!(third, snapshot(&paths));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_reads_the_contents_of_a_recent_file_only() {
+        let dir = std::env::temp_dir().join(format!("weavon-watch-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.md");
+        std::fs::write(&file, "one").unwrap();
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let set_time = |time: SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        // A recent file gets a hash, so a write with the same time and
+        // length is a change.
+        let mut state = path_state(&file);
+        assert!(state.unwrap().hash.is_some());
+        assert!(!changed(&file, &mut state));
+        std::fs::write(&file, "two").unwrap();
+        set_time(time);
+        assert!(changed(&file, &mut state));
+        // An old file has no hash, and a check compares time and length.
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        set_time(old);
+        let mut state = path_state(&file);
+        assert_eq!(state.unwrap().hash, None);
+        assert!(!changed(&file, &mut state));
+        std::fs::write(&file, "three").unwrap();
+        assert!(changed(&file, &mut state));
+        // A hash from the recent period goes away when the file gets old.
+        set_time(old);
+        // The file system can round the time, so read it back.
+        let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let mut state = Some(FileState {
+            modified: Some(stored),
+            len: 5,
+            hash: file_hash(&file, 5),
+        });
+        assert!(!changed(&file, &mut state));
+        assert_eq!(state.unwrap().hash, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_output_is_replaced_by_a_rename() {
+        let dir = std::env::temp_dir().join(format!("weavon-watch-write-{}", std::process::id()));
+        let output = dir.join("sub/out.html");
+        let output = output.to_string_lossy();
+        replace_atomically(&output, b"one").unwrap();
+        replace_atomically(&output, b"two").unwrap();
+        assert_eq!(std::fs::read(&*output).unwrap(), b"two");
+        // No temporary file stays in the output folder.
+        let names: Vec<_> = std::fs::read_dir(dir.join("sub"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with("._"))
+            .collect();
+        assert_eq!(names, ["out.html"]);
+        assert_ne!(temporary_path(&output), temporary_path(&output));
+        let temp = temporary_path("x/out.html");
+        assert_eq!(temp.parent(), Some(std::path::Path::new("x")));
+        assert!(
+            temp.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".out.html.weavon-watch-"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

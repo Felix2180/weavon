@@ -1,0 +1,528 @@
+use weavon_ast::Attr;
+
+use super::leaves::parse_reference;
+use super::{Continue, Kind, Parser, Start, alert_title};
+use crate::attrs;
+use crate::scan::is_space_or_tab;
+
+impl Parser<'_> {
+    pub(super) fn continue_block(&mut self, container: usize) -> Continue {
+        let kind = self.kind(container).clone();
+        match kind {
+            Kind::Document | Kind::List(_) => Continue::Matched,
+            Kind::BlockQuote => {
+                if !self.indented && self.byte(self.next_nonspace) == b'>' {
+                    self.advance_next_nonspace();
+                    self.advance_offset(1, false);
+                    if is_space_or_tab(self.byte(self.offset)) {
+                        self.advance_offset(1, true);
+                    }
+                    Continue::Matched
+                } else {
+                    Continue::NotMatched
+                }
+            }
+            Kind::Item(data) => {
+                // After a blank line, an item with no closed child continues only on a blank
+                // line (`listItemSpec`). The open last child is on the node stack upstream, not a
+                // child yet. A block of attribute lines is a child of the item upstream.
+                let (blanks, closed) = self.nodes.get(container).map_or((false, 0), |n| {
+                    let open_last = n.children.last().is_some_and(|&c| self.is_open(c));
+                    (
+                        !n.blanks.is_empty(),
+                        n.children.len() + n.removed_children - usize::from(open_last),
+                    )
+                });
+                let no_children =
+                    closed == 0 && self.attr_block.is_none_or(|(block, _)| block != container);
+                if blanks && no_children && !self.blank {
+                    return Continue::NotMatched;
+                }
+                if self.blank {
+                    self.advance_next_nonspace();
+                } else if self.indent >= data.marker_offset + data.padding {
+                    self.advance_offset(data.marker_offset + data.padding, true);
+                } else {
+                    return Continue::NotMatched;
+                }
+                Continue::Matched
+            }
+            Kind::FootnoteDef(_) => {
+                if self.blank {
+                    self.advance_next_nonspace();
+                } else if self.indent >= 4 {
+                    self.advance_offset(4, true);
+                } else {
+                    return Continue::NotMatched;
+                }
+                Continue::Matched
+            }
+            Kind::Div { .. } => {
+                if self.div_close_target() == Some(container) {
+                    self.record_line(container, self.next_nonspace);
+                    let parent = self.parent(container);
+                    while self.tip != parent {
+                        let tip = self.tip;
+                        self.finalize(tip);
+                        if tip == container {
+                            break;
+                        }
+                    }
+                    self.add_empty_paragraph();
+                    return Continue::LineDone;
+                }
+                Continue::Matched
+            }
+            Kind::DefList | Kind::DefItem { .. } => Continue::Matched,
+            Kind::Definition { indent } => {
+                if self.indent >= indent {
+                    self.advance_offset(indent, true);
+                } else if self.blank {
+                    self.advance_next_nonspace();
+                } else {
+                    return Continue::NotMatched;
+                }
+                Continue::Matched
+            }
+            Kind::Heading { .. } | Kind::ThematicBreak => Continue::NotMatched,
+            Kind::CodeBlock {
+                fenced,
+                fence_char,
+                fence_len,
+                fence_offset,
+                ..
+            } => {
+                if fenced {
+                    let rest = self.rest().as_bytes();
+                    let run = rest.iter().take_while(|&&b| b == fence_char).count();
+                    let after = rest.get(run..).unwrap_or(&[]);
+                    if self.indent <= 3
+                        && run >= fence_len
+                        && run >= 3
+                        && after.iter().all(|&b| is_space_or_tab(b))
+                    {
+                        self.record_line(container, self.next_nonspace);
+                        self.finalize(container);
+                        self.add_empty_paragraph();
+                        return Continue::LineDone;
+                    }
+                    let mut i = fence_offset;
+                    while i > 0 && is_space_or_tab(self.byte(self.offset)) {
+                        self.advance_offset(1, true);
+                        i -= 1;
+                    }
+                    Continue::Matched
+                } else if self.indent >= 4 {
+                    self.advance_offset(4, true);
+                    Continue::Matched
+                } else if self.blank {
+                    self.advance_next_nonspace();
+                    Continue::Matched
+                } else {
+                    Continue::NotMatched
+                }
+            }
+            Kind::HtmlBlock(t) => {
+                if self.blank && (t == 6 || t == 7) {
+                    Continue::NotMatched
+                } else {
+                    Continue::Matched
+                }
+            }
+            Kind::Paragraph => {
+                if self.blank {
+                    Continue::NotMatched
+                } else {
+                    Continue::Matched
+                }
+            }
+            Kind::Table(_) => {
+                let full = match kind {
+                    Kind::Table(table) => self.tables.get(table).is_some_and(|data| {
+                        data.rows.len() * data.aligns.len() - data.cells
+                            > self.config.max_added_cells
+                    }),
+                    _ => false,
+                };
+                if self.blank || self.is_last_line || full || self.table_row().is_none() {
+                    Continue::NotMatched
+                } else {
+                    Continue::Matched
+                }
+            }
+        }
+    }
+
+    /// Returns the open div that the closing fence of this line closes: the
+    /// innermost open div with a fence that is not longer than the line's fence.
+    pub(super) fn div_close_target(&mut self) -> Option<usize> {
+        if let Some((line, offset, target)) = self.div_close
+            && line == self.line_number
+            && offset == self.offset
+        {
+            return target;
+        }
+        let rest = self.rest();
+        let colons = rest.bytes().take_while(|&b| b == b':').count();
+        let closing = !self.indented
+            && colons >= 3
+            && rest
+                .get(colons..)
+                .is_some_and(|r| r.bytes().all(is_space_or_tab));
+        let mut target = None;
+        if closing {
+            let mut cursor = self.open_divs.len().checked_sub(1);
+            while let Some(index) = cursor {
+                crate::steps::add(1);
+                let Some(&(node, fence, shorter)) = self.open_divs.get(index) else {
+                    break;
+                };
+                if fence <= colons {
+                    target = Some(node);
+                    break;
+                }
+                cursor = shorter;
+            }
+        }
+        self.div_close = Some((self.line_number, self.offset, target));
+        target
+    }
+
+    /// Returns the deepest open div that a chain of nested open divs reaches from `top`.
+    pub(super) fn div_chain_end(&mut self, top: usize) -> usize {
+        let mut end = self.div_chain_end.get(&top).copied().unwrap_or(top);
+        while end != top && !self.is_open(end) {
+            crate::steps::add(1);
+            end = self.parent(end);
+        }
+        while let Some(child) = self.last_child(end) {
+            crate::steps::add(1);
+            if self.is_open(child) && matches!(self.kind(child), Kind::Div { .. }) {
+                end = child;
+            } else {
+                break;
+            }
+        }
+        self.div_chain_end.insert(top, end);
+        end
+    }
+
+    pub(super) fn start_attributes(&mut self, container: usize) -> Start {
+        if self.indented
+            || self.byte(self.next_nonspace) != b'{'
+            || matches!(self.kind(container), Kind::Paragraph)
+        {
+            return Start::None;
+        }
+        let rest = self.rest();
+        let pairs = match attrs::parse_attributes(rest, 0) {
+            Some((end, pairs))
+                if rest
+                    .get(end..)
+                    .is_some_and(|r| r.bytes().all(is_space_or_tab)) =>
+            {
+                pairs
+            }
+            _ => match self.multiline_attributes(self.next_nonspace) {
+                Some((pairs, lines)) => {
+                    self.skip_lines = lines;
+                    pairs
+                }
+                None => return Start::None,
+            },
+        };
+        self.close_unmatched_blocks();
+        // Attribute lines that follow each other are one block. A new block replaces the
+        // attributes that wait (`attributeSpec` and `addNodeToStack` in `Commonmark/Blocks.hs`).
+        let follows = self
+            .attr_block
+            .is_some_and(|(block, last)| block == container && last + 1 == self.line_number);
+        match &mut self.pending_attrs {
+            Some(waiting) if follows => waiting.extend(pairs),
+            waiting => *waiting = Some(pairs),
+        }
+        self.attr_block = Some((container, self.line_number + self.skip_lines));
+        Start::Consumed
+    }
+
+    fn push_open_div(&mut self, node: usize, fence: usize) {
+        let mut shorter = self.open_divs.len().checked_sub(1);
+        while let Some(index) = shorter {
+            crate::steps::add(1);
+            match self.open_divs.get(index) {
+                Some(&(_, other, below)) if other >= fence => shorter = below,
+                _ => break,
+            }
+        }
+        self.open_divs.push((node, fence, shorter));
+    }
+
+    /// Reads an attribute group that starts at `offset` of this line and ends on
+    /// a later line, with only white space after it on that line, as the
+    /// `commonmark` parser reads the raw input. Returns the attributes and the
+    /// number of later lines that the group holds.
+    fn multiline_attributes(&self, offset: usize) -> Option<(attrs::Pairs, usize)> {
+        let index = self.line_number.checked_sub(1)?;
+        let start = self.line_starts.get(index)? + offset;
+        let (end, pairs) = attrs::parse_attributes(self.full, start)?;
+        let line_end = self
+            .full
+            .get(end..)?
+            .find('\n')
+            .map_or(self.full.len(), |i| end + i);
+        if !self.full.get(end..line_end)?.bytes().all(is_space_or_tab) {
+            return None;
+        }
+        let last = self
+            .line_starts
+            .partition_point(|&s| s <= end)
+            .checked_sub(1)?;
+        let lines = last.checked_sub(index)?;
+        (lines > 0).then_some((pairs, lines))
+    }
+
+    /// Returns `true` when an attribute group starts at `offset` of this line and ends on a later line.
+    fn attribute_group_ends(&self, offset: usize) -> bool {
+        let Some(start) = self
+            .line_number
+            .checked_sub(1)
+            .and_then(|index| self.line_starts.get(index))
+            .map(|s| s + offset)
+        else {
+            return false;
+        };
+        let line_end = self
+            .full
+            .get(start..)
+            .and_then(|r| r.find('\n'))
+            .map(|i| start + i);
+        attrs::parse_attributes(self.full, start)
+            .is_some_and(|(end, _)| line_end.is_some_and(|line_end| end > line_end))
+    }
+
+    pub(super) fn start_block_quote(&mut self) -> Start {
+        if self.indented || self.byte(self.next_nonspace) != b'>' || !self.depth_ok() {
+            return Start::None;
+        }
+        self.advance_next_nonspace();
+        self.advance_offset(1, false);
+        if is_space_or_tab(self.byte(self.offset)) {
+            self.advance_offset(1, true);
+        }
+        self.close_unmatched_blocks();
+        let index = self.add_child(Kind::BlockQuote);
+        if self.config.alerts
+            && self
+                .nodes
+                .get(index)
+                .is_some_and(|n| n.start_line == self.line_number)
+        {
+            let rest = self
+                .line
+                .get(self.offset..)
+                .unwrap_or("")
+                .trim_end_matches([' ', '\t']);
+            if let Some(name) = rest.strip_prefix("[!").and_then(|r| r.strip_suffix(']'))
+                && alert_title(name).is_some()
+            {
+                if let Some(node) = self.nodes.get_mut(index) {
+                    node.content = name.to_uppercase();
+                }
+                self.add_empty_paragraph();
+                return Start::Consumed;
+            }
+        }
+        Start::Container
+    }
+
+    pub(super) fn start_div(&mut self) -> Start {
+        if self.indented || !self.depth_ok() {
+            return Start::None;
+        }
+        let rest = self.rest();
+        let fence_len = rest.bytes().take_while(|&b| b == b':').count();
+        if fence_len < 3 {
+            return Start::None;
+        }
+        let after = rest.get(fence_len..).unwrap_or("");
+        let spec = after.trim_matches([' ', '\t']);
+        if spec.is_empty() {
+            return Start::None;
+        }
+        let spec_offset = self.next_nonspace
+            + fence_len
+            + (after.len() - after.trim_start_matches([' ', '\t']).len());
+        let attr = match attrs::parse_attributes(spec, 0) {
+            Some((end, pairs)) if spec.get(end..).is_some_and(|r| r.trim().is_empty()) => {
+                attrs::merge(pairs, Attr::default())
+            }
+            _ if spec.starts_with('{') && self.multiline_attributes(spec_offset).is_some() => {
+                let (pairs, lines) = self.multiline_attributes(spec_offset).unwrap_or_default();
+                self.skip_lines = lines;
+                attrs::merge(pairs, Attr::default())
+            }
+            // A complete group with text after it on its last line is no div start.
+            _ if spec.starts_with('{') && self.attribute_group_ends(spec_offset) => {
+                return Start::None;
+            }
+            _ => {
+                if spec.contains([' ', '\t']) {
+                    return Start::None;
+                }
+                Attr::new("", vec![spec.to_owned()], Vec::new())
+            }
+        };
+        self.close_unmatched_blocks();
+        let index = self.add_child(Kind::Div {
+            fence_len,
+            attr: Attr::default(),
+        });
+        self.push_open_div(index, fence_len);
+        if let Some(node) = self.nodes.get_mut(index) {
+            node.attr = attr;
+        }
+        self.offset = self.line.len();
+        Start::Container
+    }
+
+    /// Removes link reference definitions from the start of the text of the paragraph
+    /// `index`. With `rebase_relative_paths`, a target gets the folder of the file
+    /// that holds the definition.
+    pub(super) fn extract_refs(&mut self, index: usize, content: &str) -> String {
+        let line = self.nodes.get(index).map_or(1, |n| n.start_line);
+        let dir = self.config.source_dir(line);
+        let mut rest = content;
+        while rest.starts_with('[') {
+            crate::steps::add(1);
+            match parse_reference(rest, self.config.attributes) {
+                Some((len, label, mut def)) => {
+                    def.url = crate::rebase::rebase_path(dir, def.url);
+                    self.refs.entry(label).or_insert(def);
+                    rest = rest.get(len..).unwrap_or("");
+                }
+                None => break,
+            }
+        }
+        rest.to_owned()
+    }
+
+    pub(super) fn finalize(&mut self, index: usize) {
+        let parent = self.parent(index);
+        let (mut line, mut blank) = self
+            .nodes
+            .get(index)
+            .map_or((0, false), |n| (n.blank_line, n.last_line_blank));
+        // The newest value comes from the last child, because later lines go to later children.
+        // Reading only that child keeps a block that opens again (a definition list) at constant cost.
+        let last = self
+            .nodes
+            .get(index)
+            .and_then(|n| n.children.last().copied());
+        if let Some(child) = last.and_then(|c| self.nodes.get(c))
+            && child.blank_line > line
+        {
+            line = child.blank_line;
+            blank = child.last_line_blank;
+        }
+        if let Some(node) = self.nodes.get_mut(index) {
+            node.blank_line = line;
+            node.last_line_blank = blank;
+        }
+        if let Some(node) = self.nodes.get_mut(index) {
+            node.open = false;
+        }
+        let kind = self.kind(index).clone();
+        if matches!(kind, Kind::Div { .. })
+            && let Some(position) = self
+                .open_divs
+                .iter()
+                .rposition(|(node, _, _)| *node == index)
+        {
+            let above: Vec<(usize, usize)> = self
+                .open_divs
+                .drain(position..)
+                .skip(1)
+                .map(|(node, fence, _)| (node, fence))
+                .collect();
+            for (node, fence) in above {
+                self.push_open_div(node, fence);
+            }
+        }
+        if self.config.sourcepos
+            && matches!(kind, Kind::Div { .. } | Kind::DefList)
+            && let Some(node) = self.nodes.get_mut(index)
+        {
+            let closing_line = self
+                .div_close
+                .is_some_and(|(line, _, target)| line == self.line_number && target == Some(index));
+            node.source.finish_at(
+                self.line_number
+                    + self.config.line_offset
+                    + usize::from(closing_line || self.at_end),
+            );
+        }
+        match kind {
+            Kind::Paragraph => {
+                let content = self
+                    .nodes
+                    .get(index)
+                    .map(|n| n.content.clone())
+                    .unwrap_or_default();
+                let original_len = content.len();
+                let content = self.extract_refs(index, &content);
+                let empty = content.trim_matches([' ', '\t', '\n']).is_empty()
+                    && !self.nodes.get(index).is_some_and(|n| n.keep);
+                if let Some(node) = self.nodes.get_mut(index) {
+                    node.content_origin += original_len - content.len();
+                    node.content = content;
+                }
+                if empty
+                    && let Some(p) = self.nodes.get_mut(parent)
+                    && p.children.last() == Some(&index)
+                {
+                    p.children.pop();
+                    p.removed_children += 1;
+                }
+            }
+            Kind::CodeBlock { fenced: false, .. } => {
+                if let Some(node) = self.nodes.get_mut(index) {
+                    let content = std::mem::take(&mut node.content);
+                    let mut lines: Vec<&str> = content.split_terminator('\n').collect();
+                    while lines.last().is_some_and(|l| l.bytes().all(|b| b == b' ')) {
+                        lines.pop();
+                    }
+                    if self.config.sourcepos {
+                        node.source
+                            .finish_at(node.start_line + self.config.line_offset + lines.len());
+                    }
+                    let mut text = lines.join("\n");
+                    text.push('\n');
+                    node.content = text;
+                }
+            }
+            Kind::Item(_) => self.finalize_item_blanks(index),
+            Kind::List(mut data) => {
+                data.tight = self.finalize_list_blanks(index);
+                if let Some(node) = self.nodes.get_mut(index) {
+                    node.kind = Kind::List(data);
+                }
+            }
+            Kind::FootnoteDef(_) => {
+                if let Some(node) = self.nodes.get_mut(parent)
+                    && node.children.last() == Some(&index)
+                {
+                    node.children.pop();
+                }
+                self.notes.push(index);
+            }
+            _ => {}
+        }
+        self.tip = parent;
+    }
+
+    /// The line of the parser position at a finalization: the end of the input is one line
+    /// after the last line, as `sourceLine` of the end position in `Commonmark/Blocks.hs`.
+    pub(super) fn current_line(&self) -> usize {
+        self.line_number + usize::from(self.at_end)
+    }
+}

@@ -1,0 +1,484 @@
+use super::*;
+
+impl<'c> Parser<'c> {
+    pub(super) fn reference_command(
+        &mut self,
+        name: &str,
+        source: &str,
+        out: &mut Inlines,
+    ) -> R<()> {
+        match name {
+            "url" => {
+                let url = self.argument_text()?;
+                let url = unescape(&self.expand_text(url)?);
+                out.push(Inline::Link(
+                    Attr::new("", vec!["uri".into()], vec![]),
+                    vec![Inline::Str(url.clone())],
+                    Target::new(url, ""),
+                ));
+            }
+            "nolinkurl" => {
+                let url = unescape(&self.argument_text()?);
+                out.push(Inline::Code(Attr::default(), url));
+            }
+            "hyperlink" | "hypertarget" | "hyperref" => {
+                let target = if name == "hyperref" {
+                    if let Some(label) = self.bracket_tokens() {
+                        format!("#{}", tokens_text(&label))
+                    } else {
+                        let url = self.argument_text()?;
+                        self.argument_tokens();
+                        self.argument_tokens();
+                        url
+                    }
+                } else {
+                    let label = self.argument_text()?;
+                    if name == "hyperlink" {
+                        format!("#{label}")
+                    } else {
+                        label
+                    }
+                };
+                let text = self.argument_inlines_untrimmed()?;
+                if name == "hypertarget" {
+                    out.push(Inline::Span(Attr::new(target, vec![], vec![]), text));
+                } else {
+                    out.push(Inline::Link(Attr::default(), text, Target::new(target, "")));
+                }
+            }
+            "href" => {
+                let url = self.argument_text()?;
+                let url = unescape(&self.expand_text(url)?);
+                self.require_link_text()?;
+                let text = self.argument_inlines_untrimmed()?;
+                out.push(Inline::Link(Attr::default(), text, Target::new(url, "")));
+            }
+            "label"
+                if self.raw_tex()
+                    && (self.floats.is_empty()
+                        || !self
+                            .scan()
+                            .find(|tok| tok.kind != Kind::Space)
+                            .is_some_and(|tok| tok.kind == Kind::Open)) =>
+            {
+                self.unknown_inline(source, out)?
+            }
+            "label" => {
+                let label = self.argument_text()?;
+                if let Some(float) = self.floats.last_mut() {
+                    float.label = Some(label);
+                } else if self.extensions.contains(Extension::RawTex) {
+                    out.push(Inline::RawInline(
+                        Format::new("latex"),
+                        format!("{source}{{{label}}}"),
+                    ));
+                } else {
+                    if let Some(number) = self.active_note {
+                        self.section_numbers
+                            .insert(label.clone(), number.to_string());
+                    }
+                    out.push(Inline::Span(
+                        Attr::new(label.clone(), vec![], vec![("label".into(), label)]),
+                        vec![],
+                    ));
+                }
+            }
+            "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" if self.raw_tex() => {
+                self.unknown_inline(source, out)?;
+            }
+            "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" => {
+                let label = self.argument_text()?;
+                let kind = match name {
+                    "vref" => "ref",
+                    "autoref" | "cref" => "ref+label",
+                    "Cref" => "ref+Label",
+                    other => other,
+                };
+                out.push(Inline::Link(
+                    Attr::new(
+                        "",
+                        vec![],
+                        vec![
+                            ("reference-type".into(), kind.to_owned()),
+                            ("reference".into(), label.clone()),
+                        ],
+                    ),
+                    vec![Inline::Str(format!("[{label}]"))],
+                    Target::new(format!("#{label}"), ""),
+                ));
+            }
+            "includegraphics" => {
+                self.star();
+                let options = self.bracket_tokens().map(|tokens| {
+                    let mut keep = without_comments();
+                    tokens
+                        .iter()
+                        .filter(|tok| keep(tok))
+                        .map(|tok| tok.text.as_str())
+                        .collect::<Text>()
+                });
+                let mut path = self.argument_text_with(false, without_comments())?;
+                if !path.is_empty()
+                    && std::path::Path::new(&path).extension().is_none()
+                    && !self.context.host().file_exists(&path)
+                {
+                    for extension in [
+                        "pdf", "png", "jpg", "jpeg", "mps", "jbig2", "jb2", "svg", "eps",
+                    ] {
+                        let candidate = format!("{path}.{extension}");
+                        if self.context.host().file_exists(&candidate) {
+                            path = candidate;
+                            break;
+                        }
+                    }
+                }
+                let mut attr = Attr::default();
+                let mut alt = Text::from("image");
+                for (key, value) in options.iter().flat_map(|text| key_value_options(text)) {
+                    match key {
+                        "width" | "height" => {
+                            attr.attributes.push((key.to_owned(), dimension(value)))
+                        }
+                        "alt" => alt = value.to_owned(),
+                        _ => {}
+                    }
+                }
+                let alt = vec![Inline::Str(alt)];
+                out.push(Inline::Image(attr, alt, Target::new(path, "")));
+            }
+            _ => return Err(self.stuck("has no reference command handler")),
+        }
+        Ok(())
+    }
+
+    pub(super) fn quoted_argument(&mut self, name: &str, out: &mut Inlines) -> R<()> {
+        let starred = self.star();
+        let language = if matches!(name, "foreignquote" | "hyphenquote") {
+            babel_language(&self.argument_text()?)
+        } else {
+            None
+        };
+        let single = starred != (self.quote_kinds.last() == Some(&QuoteType::DoubleQuote));
+        if name == "enquote" {
+            self.skip_options()?;
+        }
+        let kind = if single {
+            QuoteType::SingleQuote
+        } else {
+            QuoteType::DoubleQuote
+        };
+        self.require_link_text()?;
+        self.quote_kinds.push(kind);
+        let content = self.argument_inlines_untrimmed();
+        self.quote_kinds.pop();
+        let mut content = content?;
+        if let Some(language) = language {
+            content = vec![Inline::Span(language_attr(language), content)];
+        }
+        out.push(Inline::Quoted(kind, content));
+        Ok(())
+    }
+
+    pub(super) fn color_attributes(&mut self, name: &str) -> R<Attr> {
+        self.skip_options()?;
+        let value = self.argument_text()?;
+        let property = if name == "textcolor" {
+            "color"
+        } else {
+            "background-color"
+        };
+        Ok(Attr::new(
+            "",
+            vec![],
+            vec![("style".into(), format!("{property}: {value}"))],
+        ))
+    }
+
+    /// A citation command. With `star_not_in_raw`, a star is not part of
+    /// the raw text, as in Pandoc for `\textcite*`.
+    pub(super) fn citation(
+        &mut self,
+        source: &str,
+        mode: CitationMode,
+        star_not_in_raw: bool,
+        out: &mut Inlines,
+    ) -> R<()> {
+        self.skip_word_spaces();
+        self.start_record();
+        let recorders = std::mem::take(&mut self.recorders);
+        let starred = self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind == Kind::Other('*'));
+        if starred && !star_not_in_raw {
+            self.recorders = recorders;
+            self.star();
+            let recorders = std::mem::take(&mut self.recorders);
+            self.skip_word_spaces();
+            self.recorders = recorders;
+        } else {
+            self.star();
+            self.skip_word_spaces();
+            self.recorders = recorders;
+        }
+        let first = self.bracket_inlines();
+        let second = match first {
+            Ok(Some(_)) => self.bracket_inlines(),
+            _ => Ok(None),
+        };
+        let keys = self.argument_text_with(true, |tok| tok.kind != Kind::Comment)?;
+        let raw = format!("{source}{}", self.stop_record());
+        let citations = key_group(mode, (first?, second?), &keys);
+        out.push(Inline::Cite(
+            citations,
+            vec![Inline::RawInline(Format::new("latex"), raw)],
+        ));
+        Ok(())
+    }
+
+    /// `\cites(pre)(post)[p][s]{a}[p][s]{b}` and the other biblatex
+    /// commands with several key groups. One `(...)` is the global suffix.
+    pub(super) fn multi_citation(
+        &mut self,
+        source: &str,
+        name: &str,
+        first_mode: CitationMode,
+        out: &mut Inlines,
+    ) -> R<()> {
+        self.skip_word_spaces();
+        if name == "cites" {
+            self.star();
+        }
+        self.start_record();
+        let first = self.paren_inlines()?;
+        let second = match first {
+            Some(_) => self.paren_inlines()?,
+            None => None,
+        };
+        let (global_prefix, global_suffix) = match (first, second) {
+            (Some(prefix), Some(suffix)) => (Some(prefix), Some(suffix)),
+            (Some(suffix), None) => (None, Some(suffix)),
+            _ => (None, None),
+        };
+        let mut citations: Vec<Citation> = Vec::new();
+        let mut rounds = Rounds::default();
+        while self.key_group_ahead() {
+            self.round(&mut rounds)?;
+            self.skip_spaces();
+            let options = self.bracket_inlines()?;
+            self.skip_spaces();
+            let options = match options {
+                Some(first) => (Some(first), self.bracket_inlines()?),
+                None => (None, None),
+            };
+            let keys = self.argument_text()?;
+            citations.extend(key_group(CitationMode::NormalCitation, options, &keys));
+        }
+        if let Some(first) = citations.first_mut() {
+            first.mode = first_mode;
+        }
+        let raw = format!("{source}{}", self.stop_record());
+        if let (Some(prefix), Some(first)) = (
+            global_prefix.filter(|p| !p.is_empty()),
+            citations.first_mut(),
+        ) {
+            let mut joined = prefix;
+            if !first.prefix.is_empty() {
+                joined.push(Inline::Space);
+            }
+            joined.append(&mut first.prefix);
+            first.prefix = joined;
+        }
+        if let (Some(suffix), Some(last)) = (
+            global_suffix.filter(|s| !s.is_empty()),
+            citations.last_mut(),
+        ) {
+            last.suffix.push(Inline::Str(",".into()));
+            last.suffix.push(Inline::Space);
+            last.suffix.extend(suffix);
+        }
+        let cite = Inline::Cite(
+            citations,
+            vec![Inline::RawInline(Format::new("latex"), raw)],
+        );
+        if name == "footcites" {
+            out.push(Inline::Note(vec![Block::Para(vec![
+                cite,
+                Inline::Str(".".into()),
+            ])]));
+        } else {
+            out.push(cite);
+        }
+        Ok(())
+    }
+
+    /// The inlines of a `(...)` argument of `\cites`.
+    fn paren_inlines(&mut self) -> R<Option<Vec<Inline>>> {
+        if !self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind == Kind::Other('('))
+        {
+            return Ok(None);
+        }
+        self.bump();
+        let mut tokens = Vec::new();
+        while let Some(tok) = self.bump() {
+            if tok.kind == Kind::Other(')') {
+                break;
+            }
+            tokens.push(tok);
+        }
+        let recorders = std::mem::take(&mut self.recorders);
+        let inlines = self.inlines_of(tokens);
+        self.recorders = recorders;
+        Ok(Some(inlines?))
+    }
+
+    /// True when spaces, at most two `[...]` and a `{` come next. An option
+    /// longer than `MAX_OPTION_TOKENS` ends the command, so that a run of
+    /// unclosed options is linear.
+    fn key_group_ahead(&self) -> bool {
+        let mut tokens = self
+            .scan()
+            .skip_while(|tok| matches!(tok.kind, Kind::Space | Kind::Newline | Kind::Comment));
+        for _ in 0..3 {
+            match tokens.next().map(|tok| &tok.kind) {
+                Some(Kind::Open) => return true,
+                Some(Kind::Other('[')) => {
+                    let mut nesting = 0usize;
+                    let closed =
+                        tokens
+                            .by_ref()
+                            .take(MAX_OPTION_TOKENS)
+                            .any(|tok| match tok.kind {
+                                Kind::Open => {
+                                    nesting += 1;
+                                    false
+                                }
+                                Kind::Close => {
+                                    nesting = nesting.saturating_sub(1);
+                                    false
+                                }
+                                Kind::Other(']') => nesting == 0,
+                                _ => false,
+                            });
+                    if !closed {
+                        return false;
+                    }
+                    let mut rest = tokens.clone().peekable();
+                    while rest
+                        .peek()
+                        .is_some_and(|tok| matches!(tok.kind, Kind::Space | Kind::Newline))
+                    {
+                        rest.next();
+                        tokens.next();
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+}
+
+/// The citations of one key group: `[prefix][suffix]{keys}`. One optional
+/// argument is the suffix.
+pub(super) fn key_group(
+    mode: CitationMode,
+    options: (Option<Vec<Inline>>, Option<Vec<Inline>>),
+    keys: &str,
+) -> Vec<Citation> {
+    let (prefix, suffix) = match options {
+        (Some(prefix), Some(suffix)) => (prefix, suffix),
+        (Some(suffix), None) => (Vec::new(), suffix),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let keys: Vec<Text> = keys
+        .split(',')
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect();
+    let count = keys.len();
+    keys.into_iter()
+        .enumerate()
+        .map(|(index, id)| Citation {
+            id,
+            prefix: if index == 0 {
+                prefix.clone()
+            } else {
+                Vec::new()
+            },
+            suffix: if index + 1 == count {
+                suffix.clone()
+            } else {
+                Vec::new()
+            },
+            mode: if index > 0 && mode == CitationMode::AuthorInText {
+                CitationMode::NormalCitation
+            } else {
+                mode
+            },
+            note_num: 0,
+            hash: 0,
+        })
+        .collect()
+}
+
+/// The section number for the text of a `\ref`, `\autoref` or `\cref` link.
+pub(super) fn section_reference(attr: &Attr, numbers: &HashMap<Text, Text>) -> Option<Text> {
+    let value = |key: &str| {
+        attr.attributes
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    if !matches!(
+        value("reference-type")?.as_str(),
+        "ref" | "ref+label" | "ref+Label"
+    ) {
+        return None;
+    }
+    numbers.get(value("reference")?).cloned()
+}
+
+/// What a star after a citation command does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Star {
+    /// The citation suppresses the author: `\parencite*`.
+    SuppressAuthor,
+    /// The star is not part of the raw text: `\textcite*`.
+    NotInRaw,
+    /// The star stays in the raw text and changes nothing: `\citep*`.
+    Kept,
+}
+
+pub(super) fn citation_star(name: &str) -> Star {
+    match name {
+        "cite" | "Cite" | "parencite" | "Parencite" | "autocite" | "Autocite" => {
+            Star::SuppressAuthor
+        }
+        "textcite" | "Textcite" | "citeauthor" | "citeyear" => Star::NotInRaw,
+        _ => Star::Kept,
+    }
+}
+
+pub(super) fn citation_mode(name: &str) -> Option<CitationMode> {
+    Some(match name {
+        "cite" | "citep" | "citealp" | "parencite" | "autocite" | "Cite" | "Parencite"
+        | "Autocite" => CitationMode::NormalCitation,
+        "citet" | "citealt" | "textcite" | "Textcite" | "Citet" | "Citep" | "citeauthor" => {
+            CitationMode::AuthorInText
+        }
+        "citeyear" | "citeyearpar" => CitationMode::SuppressAuthor,
+        _ => return None,
+    })
+}
+/// The mode of the first citation of a biblatex command with several key
+/// groups, such as `\cites`. The other citations are normal.
+pub(super) fn multi_citation_mode(name: &str) -> Option<CitationMode> {
+    Some(match name {
+        "cites" | "Cites" | "parencites" | "Parencites" | "autocites" | "Autocites"
+        | "supercites" | "footcites" => CitationMode::NormalCitation,
+        "textcites" | "Textcites" => CitationMode::AuthorInText,
+        _ => return None,
+    })
+}

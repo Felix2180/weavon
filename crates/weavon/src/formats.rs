@@ -1,0 +1,418 @@
+//! The registry of readers and writers.
+//!
+//! The coordinator adds one line here for each format that a workstream
+//! completes. A format crate exports a constructor and does not change this file.
+
+use std::sync::Arc;
+
+use weavon_ast::{Pandoc, Text};
+use weavon_core::{
+    CompatMode, Context, FormatSpec, Reader, ReaderOptions, Result, Sources, TextReader, Writer,
+};
+#[cfg(feature = "format-markdown")]
+use weavon_core::{TemplateWriter, WriterOptions};
+#[cfg(feature = "format-markdown")]
+use weavon_markdown_writer::SsgDialect;
+
+use crate::json_format;
+
+type ReaderLookup = fn(&str) -> Option<Reader>;
+type WriterLookup = fn(&str) -> Option<Writer>;
+
+/// The reader lookup of each format crate. Add one line for a new crate.
+const READERS: &[ReaderLookup] = &[
+    json_format::reader,
+    #[cfg(feature = "format-markdown")]
+    weavon_markdown::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_native::reader,
+    #[cfg(feature = "citeproc")]
+    weavon_citeproc::csljson::reader,
+    #[cfg(feature = "format-html")]
+    weavon_html_reader::reader,
+    #[cfg(feature = "format-markdown")]
+    weavon_commonmark::reader,
+    #[cfg(feature = "format-latex")]
+    weavon_latex_reader::reader,
+    #[cfg(feature = "format-office")]
+    weavon_docx::reader,
+    #[cfg(feature = "format-office")]
+    weavon_odt::reader,
+    #[cfg(feature = "format-academic")]
+    weavon_rst::reader,
+    #[cfg(feature = "format-academic")]
+    weavon_org::reader,
+    #[cfg(feature = "format-office")]
+    weavon_rtf::reader,
+    #[cfg(feature = "format-wiki")]
+    weavon_wiki::reader,
+    #[cfg(feature = "format-xml")]
+    weavon_xmlformats::reader,
+    #[cfg(feature = "format-epub")]
+    weavon_epub::reader,
+    #[cfg(feature = "format-academic")]
+    weavon_bibtex::reader,
+    #[cfg(feature = "format-academic")]
+    weavon_typst::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_roff::reader,
+    #[cfg(feature = "format-office")]
+    weavon_tabular::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_pod::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_asciidoc::reader,
+    #[cfg(feature = "format-xml")]
+    weavon_ipynb::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_djot::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_light::reader,
+    #[cfg(feature = "format-markup")]
+    weavon_tail_writers::reader,
+    #[cfg(feature = "format-office")]
+    weavon_office::reader,
+];
+
+/// The writer lookup of each format crate. Add one line for a new crate.
+const WRITERS: &[WriterLookup] = &[
+    json_format::writer,
+    #[cfg(feature = "format-latex")]
+    weavon_latex::writer,
+    #[cfg(feature = "format-markdown")]
+    weavon_markdown_writer::writer,
+    #[cfg(feature = "format-html")]
+    weavon_html::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_native::writer,
+    #[cfg(feature = "citeproc")]
+    weavon_citeproc::csljson::writer,
+    #[cfg(feature = "format-office")]
+    weavon_odt::writer,
+    #[cfg(feature = "format-academic")]
+    weavon_rst::writer,
+    #[cfg(feature = "format-academic")]
+    weavon_org::writer,
+    #[cfg(feature = "format-office")]
+    weavon_rtf::writer,
+    #[cfg(feature = "format-wiki")]
+    weavon_wiki::writer,
+    #[cfg(feature = "format-xml")]
+    weavon_xmlformats::writer,
+    #[cfg(feature = "format-epub")]
+    weavon_epub::writer,
+    #[cfg(feature = "format-academic")]
+    weavon_bibtex::writer,
+    #[cfg(feature = "format-academic")]
+    weavon_typst::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_roff::writer,
+    #[cfg(feature = "format-office")]
+    weavon_docx::writer,
+    #[cfg(feature = "format-office")]
+    weavon_tabular::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_pod::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_asciidoc::writer,
+    #[cfg(feature = "format-xml")]
+    weavon_ipynb::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_djot::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_light::writer,
+    #[cfg(feature = "format-markup")]
+    weavon_tail_writers::writer,
+    #[cfg(feature = "format-office")]
+    weavon_office::writer,
+];
+
+/// Returns the reader for a format name without extension changes, for example `markdown`.
+pub fn reader(name: &str) -> Option<Reader> {
+    READERS.iter().find_map(|lookup| lookup(name))
+}
+
+/// Returns the text reader for a format name, or `None` for a binary format or an unknown format.
+pub fn text_reader(name: &str) -> Option<Arc<dyn TextReader>> {
+    match reader(name)? {
+        Reader::Text(reader) => Some(reader),
+        Reader::Binary(_) => None,
+    }
+}
+
+/// Returns the writer for a format name without extension changes, for example `html`.
+pub fn writer(name: &str) -> Option<Writer> {
+    WRITERS.iter().find_map(|lookup| lookup(name))
+}
+
+/// The readers that only native mode knows (ADR 34 items 6 and 8).
+const NATIVE_READERS: &[&str] = &[
+    "obsidian",
+    #[cfg(feature = "reader-pdf")]
+    "pdf",
+];
+
+/// The writers that only native mode knows (ADR 34 items 6 and 8).
+const NATIVE_WRITERS: &[&str] = &[
+    "llm-markdown",
+    "docusaurus-mdx",
+    "mkdocs-md",
+    "hugo-md",
+    "starlight-md",
+    "myst-md",
+];
+
+/// Returns the names of the readers that only native mode knows.
+pub fn native_reader_names() -> &'static [&'static str] {
+    NATIVE_READERS
+}
+
+/// Returns the names of the writers that only native mode knows.
+pub fn native_writer_names() -> &'static [&'static str] {
+    NATIVE_WRITERS
+}
+
+/// Returns the specification of a native format name with its extension
+/// changes, for example `docusaurus-mdx+x_mdx_safe`. A native name has a
+/// `-` (`llm-markdown`), so the name is read before the extension changes.
+/// Other names give `None`.
+pub fn native_format_spec(spec: &str) -> Option<FormatSpec> {
+    let lower = spec.to_lowercase();
+    let name = NATIVE_READERS
+        .iter()
+        .chain(NATIVE_WRITERS)
+        .filter(|name| {
+            lower
+                .strip_prefix(**name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', '-']))
+        })
+        .max_by_key(|name| name.len())?;
+    let changes = FormatSpec::parse(&format!("markdown{}", &lower[name.len()..])).changes;
+    Some(FormatSpec {
+        name: Text::from(*name),
+        changes,
+    })
+}
+
+/// Parses a format specification in a conversion mode: native mode knows
+/// the names of [`native_format_spec`] first, and each mode uses
+/// [`FormatSpec::parse`] for the other names.
+pub fn format_spec_with_mode(spec: &str, mode: CompatMode) -> FormatSpec {
+    if mode.is_native()
+        && let Some(native) = native_format_spec(spec)
+    {
+        return native;
+    }
+    FormatSpec::parse(spec)
+}
+
+/// Returns `true` for a reader or writer name that only native mode knows.
+pub fn is_native_only_format(name: &str) -> bool {
+    NATIVE_READERS.contains(&name) || NATIVE_WRITERS.contains(&name)
+}
+
+/// Returns the reader for a format name in a conversion mode.
+///
+/// Compat mode gives the result of [`reader`]. Native mode also knows the
+/// names of [`native_reader_names`]. A native name comes first, so that a
+/// format crate cannot hide it.
+pub fn reader_with_mode(name: &str, mode: CompatMode) -> Option<Reader> {
+    if mode.is_native()
+        && let Some(reader) = native_reader(name)
+    {
+        return Some(reader);
+    }
+    reader(name)
+}
+
+/// Returns the text reader for a format name in a conversion mode, or
+/// `None` for a binary format or a format that the mode does not know.
+pub fn text_reader_with_mode(name: &str, mode: CompatMode) -> Option<Arc<dyn TextReader>> {
+    match reader_with_mode(name, mode)? {
+        Reader::Text(reader) => Some(reader),
+        Reader::Binary(_) => None,
+    }
+}
+
+/// Returns the writer for a format name in a conversion mode.
+///
+/// Compat mode gives the result of [`writer`]. Native mode also knows the
+/// names of [`native_writer_names`].
+pub fn writer_with_mode(name: &str, mode: CompatMode) -> Option<Writer> {
+    if mode.is_native()
+        && let Some(writer) = native_writer(name)
+    {
+        return Some(writer);
+    }
+    writer(name)
+}
+
+/// Reads HTML and keeps only the main article (`--main-content`).
+///
+/// The function forwards to the HTML reader of the `format-html` feature.
+///
+/// # Errors
+///
+/// Without the `format-html` feature, the function gives
+/// [`weavon_core::Error::UnknownReader`].
+pub fn read_html_main_content(
+    sources: &Sources,
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    #[cfg(feature = "format-html")]
+    return weavon_html_reader::read_html_main_content(sources, options, context);
+    #[cfg(not(feature = "format-html"))]
+    {
+        let _ = (sources, options, context);
+        Err(weavon_core::Error::UnknownReader("html".into()))
+    }
+}
+
+#[cfg(not(feature = "format-markdown"))]
+fn native_writer(_name: &str) -> Option<Writer> {
+    None
+}
+
+fn native_reader(name: &str) -> Option<Reader> {
+    match name {
+        #[cfg(feature = "format-markdown")]
+        "obsidian" => Some(Reader::Text(Arc::new(
+            |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
+                let source_name = sources
+                    .0
+                    .first()
+                    .map(|source| source.name.clone())
+                    .unwrap_or_default();
+                weavon_markdown::read_obsidian(&sources.concat(), &source_name, options, context)
+            },
+        ))),
+        #[cfg(feature = "reader-pdf")]
+        "pdf" => Some(Reader::Binary(Arc::new(PdfReader))),
+        _ => None,
+    }
+}
+
+/// The native `pdf` reader (ADR 34 item 6).
+#[cfg(feature = "reader-pdf")]
+struct PdfReader;
+
+#[cfg(feature = "reader-pdf")]
+impl weavon_core::BinaryReader for PdfReader {
+    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+        weavon_pdf::read_pdf(bytes, options, context)
+    }
+}
+
+#[cfg(feature = "format-markdown")]
+fn native_writer(name: &str) -> Option<Writer> {
+    if name == "llm-markdown" {
+        return Some(Writer::Text(Arc::new(TemplateWriter(
+            |doc: &Pandoc, options: &WriterOptions, context: &mut Context| -> Result<Text> {
+                weavon_markdown_writer::write_llm_markdown(doc, options, context)
+            },
+        ))));
+    }
+    if !NATIVE_WRITERS.contains(&name) {
+        return None;
+    }
+    let dialect = SsgDialect::parse(name)?;
+    Some(Writer::Text(Arc::new(TemplateWriter(
+        move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| -> Result<Text> {
+            weavon_markdown_writer::write_ssg_markdown(doc, dialect, options, context)
+        },
+    ))))
+}
+
+#[cfg(all(test, feature = "all-formats"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_is_registered_and_unknown_names_are_not() {
+        assert!(matches!(reader("json"), Some(Reader::Text(_))));
+        assert!(matches!(writer("json"), Some(Writer::Text(_))));
+        assert!(text_reader("json").is_some());
+        assert!(reader("nosuch").is_none());
+        assert!(text_reader("nosuch").is_none());
+        assert!(writer("nosuch").is_none());
+    }
+
+    #[test]
+    fn native_formats_need_native_mode() {
+        for name in native_reader_names() {
+            assert!(is_native_only_format(name));
+            assert!(reader(name).is_none(), "{name}");
+            assert!(reader_with_mode(name, CompatMode::Native).is_some());
+            assert!(reader_with_mode(name, CompatMode::Pandoc3_13).is_none());
+        }
+        for name in native_writer_names() {
+            assert!(is_native_only_format(name));
+            assert!(writer(name).is_none(), "{name}");
+            assert!(
+                writer_with_mode(name, CompatMode::Native).is_some(),
+                "{name}"
+            );
+            assert!(writer_with_mode(name, CompatMode::Pandoc3_13).is_none());
+        }
+        assert!(!is_native_only_format("markdown"));
+        for mode in [CompatMode::Native, CompatMode::Pandoc3_13] {
+            assert!(text_reader_with_mode("markdown", mode).is_some());
+            assert!(writer_with_mode("html", mode).is_some());
+            assert!(text_reader_with_mode("docx", mode).is_none());
+            assert!(matches!(
+                reader_with_mode("docx", mode),
+                Some(Reader::Binary(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn native_readers_and_writers_convert() {
+        let mut context = Context::pure().with_compat(CompatMode::Native);
+        let obsidian = text_reader_with_mode("obsidian", CompatMode::Native).unwrap();
+        let doc = obsidian
+            .read(
+                &Sources::from_text("> [!tip] Title\n> Body\n"),
+                &ReaderOptions::default(),
+                &mut context,
+            )
+            .unwrap();
+        assert!(weavon_ast::callout::Callout::from_block(&doc.blocks[0]).is_some());
+        for name in native_writer_names() {
+            let writer = writer_with_mode(name, CompatMode::Native).unwrap();
+            let out = writer
+                .write(&doc, &WriterOptions::default(), &mut context)
+                .unwrap()
+                .into_bytes();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("Body"), "{name}: {text}");
+        }
+        let llm = writer_with_mode("llm-markdown", CompatMode::Native).unwrap();
+        let out = llm
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        assert!(
+            String::from_utf8(out.into_bytes())
+                .unwrap()
+                .contains("> [!TIP]")
+        );
+    }
+
+    #[cfg(feature = "reader-pdf")]
+    #[test]
+    fn the_pdf_reader_is_native_only_and_binary() {
+        assert!(native_reader_names().contains(&"pdf"));
+        assert!(is_native_only_format("pdf"));
+        assert!(reader_with_mode("pdf", CompatMode::Pandoc3_13).is_none());
+        let Some(Reader::Binary(pdf)) = reader_with_mode("pdf", CompatMode::Native) else {
+            panic!("pdf is not a binary reader in native mode");
+        };
+        assert_eq!(format_spec_with_mode("pdf", CompatMode::Native).name, "pdf");
+        let mut context = Context::pure().with_compat(CompatMode::Native);
+        let error = pdf
+            .read(b"not a pdf", &ReaderOptions::default(), &mut context)
+            .unwrap_err();
+        assert!(matches!(error, weavon_core::Error::Parse(_)), "{error:?}");
+    }
+}

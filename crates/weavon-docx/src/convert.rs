@@ -1,0 +1,552 @@
+//! Main DOCX-to-Pandoc AST conversion pipeline.
+
+mod blocks;
+mod document;
+mod fields;
+mod formatting;
+mod parts;
+mod runs;
+mod tables;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use weavon_archive::opc::{parse_relationships, resolve_target};
+use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
+use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
+use weavon_ast::{Block, Inline, MathType, MetaValue, Pandoc, Table, Text};
+use weavon_core::{Context, Error, Extension, ReaderOptions, Result, TrackChanges};
+
+use self::blocks::{is_caption_style, is_source_code_style};
+use self::document::{
+    apply_identifiers_and_bookmarks, drop_unmatched_comment_ends, extract_metadata,
+    nest_comment_ends,
+};
+use self::fields::is_caption_label;
+use self::formatting::flatten_code_inlines;
+use self::parts::{
+    CommentsPart, NotesPart, RelsMap, choose_alternate_content, is_vml_rule, load_comments_part,
+    load_notes_part, load_optional_part, load_part_rels,
+};
+use self::runs::{RawInline, make_change_span, parse_change_info};
+use crate::ns::{DocxNs, is_mc};
+use crate::numbering::Numbering;
+use crate::omml::omml_to_tex;
+use crate::styles::{ParaProps, StyleSheet};
+
+const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
+const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
+
+/// Reads a DOCX binary archive into a [`Pandoc`] document.
+pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+    if bytes.len() as u64 > context.limits.max_input_size {
+        return Err(Error::Parse(format!(
+            "DOCX input size {} exceeds limit of {} bytes",
+            bytes.len(),
+            context.limits.max_input_size
+        )));
+    }
+
+    let arc_limits = ArchiveLimits::from_limits(&context.limits);
+    let mut archive = Archive::open(bytes, arc_limits).map_err(map_open_error)?;
+    let xml_limits = XmlLimits::from_limits(&context.limits);
+
+    let root_rels_bytes = archive
+        .read("_rels/.rels")
+        .map_err(map_read_error)?
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    let root_rels_doc = parse_xml_strict(&root_rels_bytes, &xml_limits)?;
+    let root_rels = parse_relationships(&root_rels_doc);
+    let main_target = root_rels
+        .iter()
+        .find(|r| !r.external && r.kind.ends_with("/officeDocument"))
+        .map(|r| r.target.as_str())
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+
+    let main_bytes = archive
+        .read(&main_part)
+        .map_err(map_read_error)?
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    let main_doc = parse_xml_strict(&main_bytes, &xml_limits)?;
+    let main_ns = DocxNs::from_root(&main_doc.root);
+
+    if main_ns.w_uri.is_none()
+        || !main_ns.is_w(&main_doc.root, "document")
+        || main_doc.root.name.prefix.as_deref() != Some("w")
+    {
+        return Err(Error::Some(DOC_ERROR.into()));
+    }
+
+    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits);
+    let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)
+        .map(|doc| StyleSheet::parse(&doc))
+        .unwrap_or_default();
+    let numbering = load_optional_part(
+        &mut archive,
+        &main_part,
+        &doc_rels,
+        "/numbering",
+        &xml_limits,
+    )
+    .map(|doc| Numbering::parse(&doc))
+    .unwrap_or_default();
+
+    let footnotes = load_notes_part(
+        &mut archive,
+        &main_part,
+        &doc_rels,
+        "/footnotes",
+        "footnote",
+        &xml_limits,
+    );
+    let endnotes = load_notes_part(
+        &mut archive,
+        &main_part,
+        &doc_rels,
+        "/endnotes",
+        "endnote",
+        &xml_limits,
+    );
+    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits);
+
+    let body = main_ns
+        .w_child(&main_doc.root, "body")
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+
+    let page_width = extract_page_width(body, &main_ns);
+
+    let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
+    let max_expanded_text_bytes = context.limits.max_archive_size;
+    let native_features = options.native_features;
+    let mut conv = Converter {
+        archive: &mut archive,
+        context,
+        options,
+        styles: &styles,
+        numbering: &numbering,
+        footnotes: &footnotes,
+        endnotes: &endnotes,
+        comments: &comments,
+        active_notes: Default::default(),
+        active_comments: HashSet::new(),
+        expanded_nodes_used: 0,
+        max_expanded_nodes,
+        expanded_text_bytes_used: 0,
+        max_expanded_text_bytes,
+        media_cache: HashMap::new(),
+        table_cells_used: 0,
+        depth: 0,
+        page_width,
+        references: BTreeMap::new(),
+        loose_comments: native_features.then(Vec::new),
+    };
+
+    let raw_items = conv.parse_body_children(body, &main_ns, &main_part, &doc_rels)?;
+    let mut blocks = conv.build_blocks(raw_items, true, true)?;
+    if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
+        blocks.push(Block::Para(loose));
+    }
+    let references: Vec<MetaValue> = conv.references.into_values().collect();
+
+    let mut meta = extract_metadata(&mut blocks);
+    if !references.is_empty() {
+        meta.insert("references", MetaValue::MetaList(references));
+    }
+    apply_identifiers_and_bookmarks(&mut blocks, options);
+    let mut doc = Pandoc { meta, blocks };
+    if options.track_changes == TrackChanges::AllChanges {
+        if native_features {
+            drop_unmatched_comment_ends(&mut doc);
+        }
+        nest_comment_ends(&mut doc, context.limits.max_nesting_depth);
+    }
+
+    Ok(doc)
+}
+
+fn extract_page_width(body: &XmlElement, ns: &DocxNs) -> f64 {
+    let Some(sect) = ns.w_child(body, "sectPr") else {
+        return DEFAULT_PAGE_WIDTH;
+    };
+    let Some(pg_sz) = ns.w_child(sect, "pgSz") else {
+        return DEFAULT_PAGE_WIDTH;
+    };
+    let Some(pg_mar) = ns.w_child(sect, "pgMar") else {
+        return DEFAULT_PAGE_WIDTH;
+    };
+    let w = ns.w_attr(pg_sz, "w").and_then(|s| s.parse::<f64>().ok());
+    let left = ns
+        .w_attr(pg_mar, "left")
+        .and_then(|s| s.parse::<f64>().ok());
+    let right = ns
+        .w_attr(pg_mar, "right")
+        .and_then(|s| s.parse::<f64>().ok());
+    let gutter = ns
+        .w_attr(pg_mar, "gutter")
+        .and_then(|s| s.parse::<f64>().ok());
+    match (w, left, right, gutter) {
+        (Some(w), Some(l), Some(r), Some(g)) if w > l + r + g => w - l - r - g,
+        _ => DEFAULT_PAGE_WIDTH,
+    }
+}
+
+fn map_open_error(err: ArchiveError) -> Error {
+    match err {
+        ArchiveError::NotEnoughBytes => {
+            Error::Some("couldn't unpack docx container: not enough bytes".into())
+        }
+        ArchiveError::NoCentralDirectory => Error::Some(
+            "couldn't unpack docx container: Did not find end of central directory signature"
+                .into(),
+        ),
+        ArchiveError::InputTooLarge { .. }
+        | ArchiveError::TooManyEntries { .. }
+        | ArchiveError::DuplicateNames
+        | ArchiveError::EntryTooLarge { .. }
+        | ArchiveError::TotalTooLarge { .. }
+        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string()),
+        ArchiveError::Corrupt { .. } | ArchiveError::Write { .. } => {
+            Error::Some(format!("couldn't unpack docx container: {err}"))
+        }
+    }
+}
+
+fn map_read_error(err: ArchiveError) -> Error {
+    match err {
+        ArchiveError::EntryTooLarge { .. }
+        | ArchiveError::TotalTooLarge { .. }
+        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string()),
+        _ => Error::Some(DOC_ERROR.into()),
+    }
+}
+
+fn parse_xml_strict(bytes: &[u8], limits: &XmlLimits) -> Result<XmlDoc> {
+    let text = xml::decode_utf8(bytes).map_err(|err| match err {
+        XmlError::NotUtf8 { byte, .. } => Error::Fatal(format!(
+            "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
+        )),
+        _ => Error::Some(DOC_ERROR.into()),
+    })?;
+    xml::parse(text, limits, XmlOptions::default()).map_err(|err| match err {
+        XmlError::Depth(limit) => {
+            Error::Parse(format!("DOCX XML nesting exceeded limit of {limit} levels"))
+        }
+        XmlError::EntityBudget => Error::Parse("DOCX XML entity expansion exceeded limit".into()),
+        XmlError::DomBudget => Error::Parse("DOCX XML DOM allocation exceeded limit".into()),
+        _ => Error::Some(DOC_ERROR.into()),
+    })
+}
+
+fn parse_xml_optional(bytes: &[u8], limits: &XmlLimits) -> Option<XmlDoc> {
+    let text = xml::decode_utf8(bytes).ok()?;
+    xml::parse(text, limits, XmlOptions::default()).ok()
+}
+
+#[derive(Debug, Clone)]
+struct ChangeInfo {
+    author: Text,
+    date: Text,
+}
+
+#[derive(Debug, Clone)]
+enum ParaMarkChange {
+    None,
+    Inserted(ChangeInfo),
+    Deleted(ChangeInfo),
+}
+
+#[derive(Debug, Clone)]
+struct ParsedPara {
+    props: ParaProps,
+    style_names: Vec<Text>,
+    inlines: Vec<Inline>,
+    mark_change: ParaMarkChange,
+    has_seq_any: bool,
+    is_bibl_start: bool,
+    is_bibl_end: bool,
+    extra_blocks: Vec<Block>,
+    caption_blocks: Vec<Block>,
+    /// A `HorizontalRule` follows the block of the paragraph: the paragraph
+    /// has a direct bottom border, or it is a VML rule. An empty paragraph
+    /// with a rule gives only the rule. Headings and metadata paragraphs
+    /// do not get the rule.
+    rule: bool,
+}
+
+impl ParsedPara {
+    fn rule_only() -> Self {
+        Self {
+            props: ParaProps::default(),
+            style_names: Vec::new(),
+            inlines: Vec::new(),
+            mark_change: ParaMarkChange::None,
+            has_seq_any: false,
+            is_bibl_start: false,
+            is_bibl_end: false,
+            extra_blocks: Vec::new(),
+            caption_blocks: Vec::new(),
+            rule: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+enum BodyItem {
+    Para(ParsedPara),
+    Table(Box<Table>, Option<i64>),
+}
+
+type ListCounters = BTreeMap<i64, HashMap<Text, i64>>;
+
+fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
+    if let Some(deeper_level) = level.checked_add(1) {
+        counters.split_off(&deeper_level);
+    }
+}
+
+struct Converter<'a, 'b> {
+    archive: &'a mut Archive<'b>,
+    context: &'a mut Context,
+    options: &'a ReaderOptions,
+    styles: &'a StyleSheet,
+    numbering: &'a Numbering,
+    footnotes: &'a NotesPart,
+    endnotes: &'a NotesPart,
+    comments: &'a CommentsPart,
+    active_notes: [HashSet<Text>; 2],
+    active_comments: HashSet<Text>,
+    expanded_nodes_used: usize,
+    max_expanded_nodes: usize,
+    expanded_text_bytes_used: u64,
+    max_expanded_text_bytes: u64,
+    media_cache: HashMap<String, Option<Text>>,
+    table_cells_used: usize,
+    depth: usize,
+    page_width: f64,
+    references: BTreeMap<Text, MetaValue>,
+    /// Native mode only: the comment marks that are direct children of the
+    /// body, a table cell or a content control, as Google Docs writes them.
+    /// The next paragraph gets them at its start. Compat mode drops these
+    /// marks, as Pandoc does, so the value is `None`.
+    loose_comments: Option<Vec<Inline>>,
+}
+
+impl<'a, 'b> Converter<'a, 'b> {
+    fn keep_styles(&self) -> bool {
+        self.options.extensions.contains(Extension::Styles)
+    }
+
+    fn empty_paragraphs(&self) -> bool {
+        self.options.extensions.contains(Extension::EmptyParagraphs)
+    }
+
+    fn citations_enabled(&self) -> bool {
+        self.options.extensions.contains(Extension::Citations)
+    }
+
+    fn parse_body_children(
+        &mut self,
+        parent: &XmlElement,
+        ns: &DocxNs,
+        part_path: &str,
+        rels: &RelsMap,
+    ) -> Result<Vec<BodyItem>> {
+        if self.depth > self.context.limits.max_nesting_depth {
+            return Err(Error::Parse(format!(
+                "DOCX nesting exceeded limit of {} levels",
+                self.context.limits.max_nesting_depth
+            )));
+        }
+        if self.in_expanded_note_or_comment() {
+            self.charge_expanded_node()?;
+        }
+        self.depth += 1;
+        let mut items = Vec::new();
+        for child in parent.elements() {
+            self.parse_body_element(child, ns, part_path, rels, &mut items)?;
+        }
+        self.depth -= 1;
+        Ok(items)
+    }
+
+    fn parse_body_element(
+        &mut self,
+        el: &XmlElement,
+        ns: &DocxNs,
+        part_path: &str,
+        rels: &RelsMap,
+        out: &mut Vec<BodyItem>,
+    ) -> Result<()> {
+        if self.in_expanded_note_or_comment() {
+            self.charge_expanded_node()?;
+        }
+        if ns.is_w(el, "p") {
+            let mut p = self.parse_paragraph(el, ns, part_path, rels)?;
+            if let Some(loose) = self
+                .loose_comments
+                .as_mut()
+                .filter(|loose| !loose.is_empty())
+            {
+                p.inlines.splice(0..0, loose.drain(..));
+            }
+            out.push(BodyItem::Para(p));
+        } else if self.loose_comments.is_some() && ns.is_w(el, "commentRangeStart") {
+            if let Some(span) = self.comment_start(el, ns)?
+                && let Some(loose) = self.loose_comments.as_mut()
+            {
+                loose.push(span);
+            }
+        } else if self.loose_comments.is_some() && ns.is_w(el, "commentRangeEnd") {
+            if let Some(span) = self.comment_end(el, ns) {
+                match out.last_mut() {
+                    Some(BodyItem::Para(p)) => p.inlines.push(span),
+                    _ => self.loose_comments.get_or_insert_default().push(span),
+                }
+            }
+        } else if ns.is_w(el, "tbl") {
+            let (table, list_level) = self.parse_table(el, ns, part_path, rels)?;
+            out.push(BodyItem::Table(table, list_level));
+        } else if ns.is_w(el, "sdt") {
+            if let Some(content) = ns.w_child(el, "sdtContent") {
+                let inner = self.parse_body_children(content, ns, part_path, rels)?;
+                out.extend(inner);
+            }
+        } else if ns.is_w(el, "smartTag") || ns.is_w(el, "customXml") {
+            let inner = self.parse_body_children(el, ns, part_path, rels)?;
+            out.extend(inner);
+        } else if ns.is_w(el, "ins") || ns.is_w(el, "moveTo") {
+            if self.options.track_changes != TrackChanges::RejectChanges {
+                let inner = self.parse_body_children(el, ns, part_path, rels)?;
+                out.extend(inner);
+            }
+        } else if ns.is_w(el, "del") || ns.is_w(el, "moveFrom") {
+            if self.options.track_changes != TrackChanges::AcceptChanges {
+                let inner = self.parse_body_children(el, ns, part_path, rels)?;
+                out.extend(inner);
+            }
+        } else if is_mc(el, "AlternateContent")
+            && let Some(chosen) = choose_alternate_content(el)
+        {
+            let inner = self.parse_body_children(chosen, ns, part_path, rels)?;
+            out.extend(inner);
+        }
+        Ok(())
+    }
+
+    fn parse_paragraph(
+        &mut self,
+        el: &XmlElement,
+        ns: &DocxNs,
+        part_path: &str,
+        rels: &RelsMap,
+    ) -> Result<ParsedPara> {
+        self.context.check_deadline()?;
+        let p_pr_el = ns.w_child(el, "pPr");
+        let direct_p = p_pr_el.map(|p| ParaProps::parse(p, ns)).unwrap_or_default();
+        let (mut props, style_names) = self.styles.resolve_para(&direct_p);
+
+        if props.num_pr.is_none()
+            && let Some(sid) = props.style_id.as_deref()
+            && let Some((nid, ilvl)) = self.numbering.by_style_id(sid)
+        {
+            props.num_pr = Some(crate::styles::NumPr {
+                num_id: Text::from(nid),
+                ilvl,
+            });
+        }
+
+        let mark_change = p_pr_el
+            .and_then(|p| ns.w_child(p, "rPr"))
+            .map(|rpr| {
+                if let Some(ins) = ns.w_child(rpr, "ins") {
+                    ParaMarkChange::Inserted(parse_change_info(ins, ns))
+                } else if let Some(del) = ns.w_child(rpr, "del") {
+                    ParaMarkChange::Deleted(parse_change_info(del, ns))
+                } else {
+                    ParaMarkChange::None
+                }
+            })
+            .unwrap_or(ParaMarkChange::None);
+
+        let is_code_para = is_source_code_style(&style_names);
+        let mut raw_inlines = Vec::new();
+        let mut extra_blocks = Vec::new();
+        let mut caption_blocks = Vec::new();
+
+        // In a caption, Pandoc drops the content up to the end of the first
+        // simple label field (for example "Table 1"). The bookmarks stay.
+        let label_end = if is_caption_style(&style_names) {
+            el.elements().position(|child| {
+                ns.is_w(child, "fldSimple")
+                    && ns.w_attr(child, "instr").is_some_and(is_caption_label)
+            })
+        } else {
+            None
+        };
+        for (index, child) in el.elements().enumerate() {
+            if ns.is_w(child, "pPr")
+                || label_end.is_some_and(|end| index <= end && !ns.is_w(child, "bookmarkStart"))
+            {
+                continue;
+            }
+            if ns.is_m(child, "oMathPara") {
+                for sub in child.elements() {
+                    if ns.is_m(sub, "oMath") {
+                        let tex = omml_to_tex(sub, ns, self.context.limits.max_nesting_depth);
+                        raw_inlines
+                            .push(RawInline::Inline(Inline::Math(MathType::DisplayMath, tex)));
+                    }
+                }
+                continue;
+            }
+            self.parse_inline_element(
+                child,
+                ns,
+                part_path,
+                rels,
+                false,
+                false,
+                &mut raw_inlines,
+                &mut extra_blocks,
+                &mut caption_blocks,
+            )?;
+        }
+
+        let (resolved, seq_info) = self.resolve_fields(raw_inlines)?;
+        let mut inlines = if is_code_para {
+            flatten_code_inlines(&resolved)
+        } else {
+            self.render_raw_inlines(resolved)
+        };
+
+        if self.options.track_changes == TrackChanges::AllChanges {
+            match &mark_change {
+                ParaMarkChange::Inserted(info) => {
+                    inlines.push(make_change_span("paragraph-insertion", info, Vec::new()));
+                }
+                ParaMarkChange::Deleted(info) => {
+                    inlines.push(make_change_span("paragraph-deletion", info, Vec::new()));
+                }
+                ParaMarkChange::None => {}
+            }
+        }
+
+        let bottom_border = p_pr_el
+            .and_then(|p| ns.w_child(p, "pBdr"))
+            .and_then(|borders| ns.w_child(borders, "bottom"))
+            .is_some();
+        Ok(ParsedPara {
+            props,
+            style_names,
+            inlines,
+            mark_change,
+            has_seq_any: seq_info.has_any,
+            is_bibl_start: seq_info.is_bibl_start,
+            is_bibl_end: seq_info.is_bibl_end,
+            extra_blocks,
+            caption_blocks,
+            rule: bottom_border || is_vml_rule(el, ns),
+        })
+    }
+}

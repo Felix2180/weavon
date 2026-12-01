@@ -1,0 +1,863 @@
+//! The graph model and the layered layout that Mermaid flowcharts,
+//! Graphviz DOT and D2 share.
+//!
+//! The layout has five steps:
+//!
+//! 1. A depth-first search in node order marks the back edges, so a cycle
+//!    cannot cause an endless loop. The ranking reverses each back edge.
+//! 2. Each node gets the length of the longest path to it as its rank.
+//! 3. An edge that spans more than one rank gets one virtual point on each
+//!    rank between its ends.
+//! 4. Sweeps down and up order each rank by the barycenter (the mean
+//!    position) of the neighbours. Members of one group stay together.
+//! 5. The ranks become rows (`TB`, `BT`) or columns (`LR`, `RL`), and each
+//!    edge becomes a straight line or a polyline through its virtual points.
+
+use std::collections::BTreeMap;
+
+use super::svg::{
+    Anchor, GROUP_FILL, LINE_HEIGHT, Marker, NODE_FILL, Stroke, Svg, label_lines, label_size,
+};
+
+/// The direction of the ranks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Direction {
+    /// Top to bottom.
+    #[default]
+    TopBottom,
+    /// Bottom to top.
+    BottomTop,
+    /// Left to right.
+    LeftRight,
+    /// Right to left.
+    RightLeft,
+}
+
+impl Direction {
+    /// Reads `TD`, `TB`, `BT`, `LR` or `RL` (any case).
+    pub(crate) fn parse(text: &str) -> Option<Direction> {
+        Some(match text.to_ascii_uppercase().as_str() {
+            "TD" | "TB" => Direction::TopBottom,
+            "BT" => Direction::BottomTop,
+            "LR" => Direction::LeftRight,
+            "RL" => Direction::RightLeft,
+            _ => return None,
+        })
+    }
+
+    fn horizontal(self) -> bool {
+        matches!(self, Direction::LeftRight | Direction::RightLeft)
+    }
+}
+
+/// The outline of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Shape {
+    #[default]
+    Box,
+    Rounded,
+    Stadium,
+    Diamond,
+    Circle,
+    Ellipse,
+    Database,
+    /// Text with no outline.
+    Plain,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Node {
+    pub(crate) label: String,
+    pub(crate) shape: Shape,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Edge {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) label: Option<String>,
+    pub(crate) stroke: Stroke,
+    /// An arrowhead at the target.
+    pub(crate) head: bool,
+    /// An arrowhead at the source.
+    pub(crate) tail: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Group {
+    pub(crate) title: String,
+    pub(crate) members: Vec<usize>,
+    /// The nesting depth: 0 for a group at the top level.
+    pub(crate) depth: usize,
+}
+
+/// The largest number of groups (or sequence frames) of one diagram.
+pub(crate) const MAX_GROUPS: usize = 64;
+/// The largest nesting depth of groups (or sequence frames).
+pub(crate) const MAX_GROUP_DEPTH: usize = 16;
+/// The largest number of characters of one label.
+const MAX_LABEL_CHARS: usize = 512;
+/// The largest number of lines of one label.
+const MAX_LABEL_LINES: usize = 16;
+/// The largest number of virtual points for each permitted edge.
+const VIRTUAL_POINTS_PER_EDGE: usize = 16;
+
+/// The size limits of one diagram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// The largest number of nodes (or participants).
+    pub(crate) max_nodes: usize,
+    /// The largest number of edges (or sequence events).
+    pub(crate) max_edges: usize,
+}
+
+impl Limits {
+    pub(crate) fn new(max_nodes: usize, max_edges: usize) -> Limits {
+        Limits {
+            max_nodes,
+            max_edges,
+        }
+    }
+}
+
+/// Returns an error for a label with more than 512 characters or more
+/// than 16 lines.
+pub(crate) fn check_label(label: &str) -> Result<(), String> {
+    if label.chars().count() > MAX_LABEL_CHARS {
+        return Err(format!(
+            "a label has more than {MAX_LABEL_CHARS} characters (the label limit)"
+        ));
+    }
+    if label_lines(label).len() > MAX_LABEL_LINES {
+        return Err(format!(
+            "a label has more than {MAX_LABEL_LINES} lines (the label limit)"
+        ));
+    }
+    Ok(())
+}
+
+/// Returns a group or frame title on one line: each run of white space,
+/// also a new line, becomes one space.
+pub(crate) fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A graph with limits on its size.
+#[derive(Debug, Clone)]
+pub(crate) struct Graph {
+    pub(crate) direction: Direction,
+    pub(crate) nodes: Vec<Node>,
+    ids: BTreeMap<String, usize>,
+    pub(crate) edges: Vec<Edge>,
+    pub(crate) groups: Vec<Group>,
+    limits: Limits,
+    /// The default shape of a new node.
+    pub(crate) default_shape: Shape,
+}
+
+impl Graph {
+    pub(crate) fn new(limits: Limits) -> Graph {
+        Graph {
+            direction: Direction::default(),
+            nodes: Vec::new(),
+            ids: BTreeMap::new(),
+            edges: Vec::new(),
+            groups: Vec::new(),
+            limits,
+            default_shape: Shape::Box,
+        }
+    }
+
+    /// Returns the node with the identifier, and makes it when it is new.
+    /// A new node gets the identifier as its label.
+    pub(crate) fn node(&mut self, id: &str) -> Result<usize, String> {
+        if let Some(&index) = self.ids.get(id) {
+            return Ok(index);
+        }
+        if self.nodes.len() >= self.limits.max_nodes {
+            return Err(format!(
+                "the diagram has more than {} nodes (the node limit)",
+                self.limits.max_nodes
+            ));
+        }
+        let index = self.nodes.len();
+        self.nodes.push(Node {
+            label: id.to_owned(),
+            shape: self.default_shape,
+        });
+        self.ids.insert(id.to_owned(), index);
+        Ok(index)
+    }
+
+    /// Returns the identifier of a node.
+    pub(crate) fn id_of(&self, node: usize) -> Option<&str> {
+        self.ids
+            .iter()
+            .find(|(_, index)| **index == node)
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Returns the node with the identifier, if it exists.
+    pub(crate) fn find(&self, id: &str) -> Option<usize> {
+        self.ids.get(id).copied()
+    }
+
+    /// Adds an edge.
+    pub(crate) fn edge(&mut self, edge: Edge) -> Result<(), String> {
+        if self.edges.len() >= self.limits.max_edges {
+            return Err(format!(
+                "the diagram has more than {} edges (the edge limit)",
+                self.limits.max_edges
+            ));
+        }
+        self.edges.push(edge);
+        Ok(())
+    }
+
+    /// Adds a group and returns its index. A diagram has at most 64
+    /// groups, nested at most 16 deep.
+    pub(crate) fn group(&mut self, title: String, depth: usize) -> Result<usize, String> {
+        if self.groups.len() >= MAX_GROUPS {
+            return Err(format!(
+                "the diagram has more than {MAX_GROUPS} groups (the group limit)"
+            ));
+        }
+        if depth >= MAX_GROUP_DEPTH {
+            return Err(format!(
+                "the groups are nested more than {MAX_GROUP_DEPTH} deep (the group limit)"
+            ));
+        }
+        self.groups.push(Group {
+            title,
+            members: Vec::new(),
+            depth,
+        });
+        Ok(self.groups.len() - 1)
+    }
+
+    /// Adds a node to each open group when no group holds it yet. A node
+    /// stays in the first group that names it.
+    pub(crate) fn place_in_groups(&mut self, groups: &[usize], node: usize) {
+        if self
+            .groups
+            .iter()
+            .any(|group| group.members.contains(&node))
+        {
+            return;
+        }
+        for &group in groups {
+            self.add_member(group, node);
+        }
+    }
+
+    /// Adds a node to a group, once.
+    pub(crate) fn add_member(&mut self, group: usize, node: usize) {
+        if let Some(group) = self.groups.get_mut(group)
+            && !group.members.contains(&node)
+        {
+            group.members.push(node);
+        }
+    }
+}
+
+/// The space between two ranks.
+const RANK_GAP: f64 = 60.0;
+/// The space between two nodes in one rank.
+const NODE_GAP: f64 = 36.0;
+/// The width of a virtual point.
+const VIRTUAL_WIDTH: f64 = 12.0;
+/// The space between a group border and its members.
+const GROUP_PAD: f64 = 14.0;
+/// The number of down and up sweeps of the ordering.
+const SWEEPS: usize = 4;
+
+/// One item of a rank: a node or a virtual point of an edge.
+#[derive(Debug, Clone, Copy)]
+struct Item {
+    /// The node, or `None` for a virtual point.
+    node: Option<usize>,
+    /// The size along the rank and across the rank.
+    along: f64,
+    across: f64,
+    /// The group key that keeps group members together.
+    group: Option<usize>,
+}
+
+/// A size of a node: width and height.
+fn node_size(node: &Node) -> (f64, f64) {
+    let lines = label_lines(&node.label);
+    let (width, height) = label_size(&lines);
+    let (width, height) = (width.max(24.0), height.max(LINE_HEIGHT));
+    match node.shape {
+        Shape::Box | Shape::Rounded | Shape::Plain => (width + 28.0, height + 18.0),
+        Shape::Stadium => (width + 40.0, height + 18.0),
+        Shape::Database => (width + 28.0, height + 30.0),
+        Shape::Diamond => (width * 1.5 + 30.0, height * 1.5 + 28.0),
+        Shape::Ellipse => (width * 1.3 + 24.0, height + 24.0),
+        Shape::Circle => {
+            let side = (width.max(height) + 24.0).max(48.0);
+            (side, side)
+        }
+    }
+}
+
+/// Lays out the graph and returns the SVG text. `ids` starts the marker
+/// identifiers.
+///
+/// A label over the label limit, more than 16 virtual points for each
+/// permitted edge and a drawing over the size limit of [`Svg::finish`]
+/// give an error.
+pub(crate) fn render(graph: &Graph, title: &str, ids: &str) -> Result<String, String> {
+    for label in graph
+        .nodes
+        .iter()
+        .map(|node| node.label.as_str())
+        .chain(graph.edges.iter().filter_map(|edge| edge.label.as_deref()))
+        .chain(graph.groups.iter().map(|group| group.title.as_str()))
+    {
+        check_label(label)?;
+    }
+    let count = graph.nodes.len();
+    // 1. Mark the back edges with an iterative depth-first search.
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (index, edge) in graph.edges.iter().enumerate() {
+        if edge.from != edge.to {
+            outgoing[edge.from].push(index);
+        }
+    }
+    let mut reversed = vec![false; graph.edges.len()];
+    let mut state = vec![0u8; count]; // 0 new, 1 on the stack, 2 done
+    for start in 0..count {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut stack = vec![(start, 0usize)];
+        state[start] = 1;
+        while let Some(&mut (node, ref mut next)) = stack.last_mut() {
+            if let Some(&edge) = outgoing[node].get(*next) {
+                *next += 1;
+                let target = graph.edges[edge].to;
+                match state[target] {
+                    0 => {
+                        state[target] = 1;
+                        stack.push((target, 0));
+                    }
+                    1 => reversed[edge] = true,
+                    _ => {}
+                }
+            } else {
+                state[node] = 2;
+                stack.pop();
+            }
+        }
+    }
+    // The ranking edges: each edge from the lower end to the higher end.
+    let ends = |index: usize| {
+        let edge = &graph.edges[index];
+        if reversed[index] {
+            (edge.to, edge.from)
+        } else {
+            (edge.from, edge.to)
+        }
+    };
+    // 2. The longest path rank in topological order (Kahn, by node index).
+    let mut indegree = vec![0usize; count];
+    let mut forward: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for index in 0..graph.edges.len() {
+        let (from, to) = ends(index);
+        if from != to {
+            forward[from].push(to);
+            indegree[to] += 1;
+        }
+    }
+    let mut rank = vec![0usize; count];
+    let mut ready: std::collections::BTreeSet<usize> =
+        (0..count).filter(|&node| indegree[node] == 0).collect();
+    while let Some(node) = ready.pop_first() {
+        for &next in &forward[node] {
+            rank[next] = rank[next].max(rank[node] + 1);
+            indegree[next] -= 1;
+            if indegree[next] == 0 {
+                ready.insert(next);
+            }
+        }
+    }
+    // 3. Ranks with virtual points for long edges.
+    let virtual_points: usize = (0..graph.edges.len())
+        .map(|index| {
+            let (from, to) = ends(index);
+            rank[to].saturating_sub(rank[from] + 1)
+        })
+        .sum();
+    let max_virtual = graph
+        .limits
+        .max_edges
+        .saturating_mul(VIRTUAL_POINTS_PER_EDGE);
+    if virtual_points > max_virtual {
+        return Err(format!(
+            "the long edges need more than {max_virtual} bend points (the edge limit)"
+        ));
+    }
+    let group_of: Vec<Option<usize>> = (0..count)
+        .map(|node| {
+            graph
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| group.members.contains(&node))
+                .max_by_key(|(_, group)| group.depth)
+                .map(|(index, _)| index)
+        })
+        .collect();
+    let horizontal = graph.direction.horizontal();
+    let sizes: Vec<(f64, f64)> = graph.nodes.iter().map(node_size).collect();
+    let rank_count = rank.iter().copied().max().map_or(0, |max| max + 1);
+    let mut layers: Vec<Vec<Item>> = vec![Vec::new(); rank_count];
+    for node in 0..count {
+        let (width, height) = sizes[node];
+        let (along, across) = if horizontal {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        layers[rank[node]].push(Item {
+            node: Some(node),
+            along,
+            across,
+            group: group_of[node],
+        });
+    }
+    // The chain of each edge: (rank, index in the rank) of each point.
+    let mut chains: Vec<Vec<(usize, usize)>> = Vec::with_capacity(graph.edges.len());
+    let mut position: Vec<(usize, usize)> = vec![(0, 0); count];
+    for (layer_index, layer) in layers.iter().enumerate() {
+        for (slot, item) in layer.iter().enumerate() {
+            if let Some(node) = item.node {
+                position[node] = (layer_index, slot);
+            }
+        }
+    }
+    for index in 0..graph.edges.len() {
+        let (from, to) = ends(index);
+        let mut chain = vec![position[from]];
+        let shared = match (group_of[from], group_of[to]) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        };
+        for (layer_index, layer) in layers
+            .iter_mut()
+            .enumerate()
+            .take(rank[to])
+            .skip(rank[from] + 1)
+        {
+            layer.push(Item {
+                node: None,
+                along: VIRTUAL_WIDTH,
+                across: 0.0,
+                group: shared,
+            });
+            chain.push((layer_index, layer.len() - 1));
+        }
+        chain.push(position[to]);
+        chains.push(chain);
+    }
+    // 4. Barycenter ordering. `order[layer][slot]` is the place of an item.
+    let mut neighbours_up: Vec<Vec<Vec<usize>>> = layers
+        .iter()
+        .map(|layer| vec![Vec::new(); layer.len()])
+        .collect();
+    let mut neighbours_down = neighbours_up.clone();
+    for chain in &chains {
+        for pair in chain.windows(2) {
+            let ((upper_layer, upper), (lower_layer, lower)) = (pair[0], pair[1]);
+            if upper_layer + 1 == lower_layer {
+                neighbours_down[upper_layer][upper].push(lower);
+                neighbours_up[lower_layer][lower].push(upper);
+            }
+        }
+    }
+    let mut place: Vec<Vec<f64>> = layers
+        .iter()
+        .map(|layer| (0..layer.len()).map(|slot| slot as f64).collect())
+        .collect();
+    let reorder = |layer_index: usize,
+                   neighbours: &[Vec<usize>],
+                   other: &[f64],
+                   place: &mut [f64],
+                   layers: &[Vec<Item>]| {
+        let layer = &layers[layer_index];
+        let mut keys: Vec<(f64, usize)> = (0..layer.len())
+            .map(|slot| {
+                let list = &neighbours[slot];
+                let key = if list.is_empty() {
+                    place[slot]
+                } else {
+                    list.iter().map(|&n| other[n]).sum::<f64>() / list.len() as f64
+                };
+                (key, slot)
+            })
+            .collect();
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(place[a.1].total_cmp(&place[b.1])));
+        let sorted = group_together(keys.iter().map(|&(_, slot)| slot).collect(), layer);
+        for (new_place, slot) in sorted.into_iter().enumerate() {
+            place[slot] = new_place as f64;
+        }
+    };
+    for layer_index in 0..layers.len() {
+        let mut current = std::mem::take(&mut place[layer_index]);
+        let order: Vec<usize> = (0..layers[layer_index].len()).collect();
+        for (new_place, slot) in group_together(order, &layers[layer_index])
+            .into_iter()
+            .enumerate()
+        {
+            current[slot] = new_place as f64;
+        }
+        place[layer_index] = current;
+    }
+    for _ in 0..SWEEPS {
+        for layer_index in 1..layers.len() {
+            let other = place[layer_index - 1].clone();
+            let mut current = std::mem::take(&mut place[layer_index]);
+            reorder(
+                layer_index,
+                &neighbours_up[layer_index],
+                &other,
+                &mut current,
+                &layers,
+            );
+            place[layer_index] = current;
+        }
+        for layer_index in (0..layers.len().saturating_sub(1)).rev() {
+            let other = place[layer_index + 1].clone();
+            let mut current = std::mem::take(&mut place[layer_index]);
+            reorder(
+                layer_index,
+                &neighbours_down[layer_index],
+                &other,
+                &mut current,
+                &layers,
+            );
+            place[layer_index] = current;
+        }
+    }
+    // 5. Coordinates: `along` is the position in the rank, `across` the
+    // position of the rank.
+    let has_labels = graph.edges.iter().any(|edge| edge.label.is_some());
+    let rank_gap = if has_labels {
+        RANK_GAP + 24.0
+    } else {
+        RANK_GAP
+    };
+    let mut across_start = Vec::with_capacity(layers.len());
+    let mut thickness = Vec::with_capacity(layers.len());
+    let mut cursor = 0.0;
+    for layer in &layers {
+        let size = layer.iter().map(|item| item.across).fold(0.0, f64::max);
+        across_start.push(cursor);
+        thickness.push(size);
+        cursor += size + rank_gap;
+    }
+    let mut centers: Vec<Vec<(f64, f64)>> = Vec::with_capacity(layers.len());
+    let mut extents = Vec::with_capacity(layers.len());
+    for (layer_index, layer) in layers.iter().enumerate() {
+        let mut slots: Vec<usize> = (0..layer.len()).collect();
+        slots.sort_by(|a, b| place[layer_index][*a].total_cmp(&place[layer_index][*b]));
+        let mut along = vec![0.0; layer.len()];
+        let mut cursor = 0.0;
+        let mut previous_group: Option<Option<usize>> = None;
+        for slot in slots {
+            let item = layer[slot];
+            if let Some(previous) = previous_group {
+                cursor += NODE_GAP;
+                if previous != item.group {
+                    cursor += GROUP_PAD * 2.0;
+                }
+            }
+            along[slot] = cursor + item.along / 2.0;
+            cursor += item.along;
+            previous_group = Some(item.group);
+        }
+        extents.push(cursor);
+        let middle = across_start[layer_index] + thickness[layer_index] / 2.0;
+        centers.push(along.into_iter().map(|a| (a, middle)).collect());
+    }
+    let widest = extents.iter().copied().fold(0.0, f64::max);
+    for (layer_index, layer) in centers.iter_mut().enumerate() {
+        let shift = (widest - extents[layer_index]) / 2.0;
+        for point in layer.iter_mut() {
+            point.0 += shift;
+        }
+    }
+    let total_across = cursor - rank_gap;
+    // Map (along, across) to (x, y) for the direction.
+    let to_xy = |(along, across): (f64, f64)| match graph.direction {
+        Direction::TopBottom => (along, across),
+        Direction::BottomTop => (along, total_across - across),
+        Direction::LeftRight => (across, along),
+        Direction::RightLeft => (total_across - across, along),
+    };
+    let node_center: Vec<(f64, f64)> = (0..count)
+        .map(|node| {
+            let (layer_index, slot) = position[node];
+            to_xy(centers[layer_index][slot])
+        })
+        .collect();
+
+    let mut svg = Svg::new(ids);
+    // Groups, outer groups first.
+    let mut group_order: Vec<usize> = (0..graph.groups.len()).collect();
+    group_order.sort_by_key(|&index| graph.groups[index].depth);
+    let mut group_boxes: Vec<Option<(f64, f64, f64, f64)>> = vec![None; graph.groups.len()];
+    for &index in group_order.iter().rev() {
+        let group = &graph.groups[index];
+        let mut bounds: Option<(f64, f64, f64, f64)> = None;
+        for &member in &group.members {
+            let (x, y) = node_center[member];
+            let (width, height) = sizes[member];
+            bounds = Some(merge(
+                bounds,
+                (
+                    x - width / 2.0,
+                    y - height / 2.0,
+                    x + width / 2.0,
+                    y + height / 2.0,
+                ),
+            ));
+        }
+        for (child, other) in graph.groups.iter().enumerate() {
+            if other.depth > group.depth
+                && other.members.iter().all(|m| group.members.contains(m))
+                && let Some(child_box) = group_boxes[child]
+            {
+                bounds = Some(merge(bounds, child_box));
+            }
+        }
+        group_boxes[index] = bounds.map(|(x0, y0, x1, y1)| {
+            let title_band = if one_line(&group.title).is_empty() {
+                0.0
+            } else {
+                LINE_HEIGHT + 6.0
+            };
+            (
+                x0 - GROUP_PAD,
+                y0 - GROUP_PAD - title_band,
+                x1 + GROUP_PAD,
+                y1 + GROUP_PAD,
+            )
+        });
+    }
+    for &index in &group_order {
+        if let Some((x0, y0, x1, y1)) = group_boxes[index] {
+            svg.rect(x0, y0, x1 - x0, y1 - y0, 6.0, GROUP_FILL, true);
+            let title = one_line(&graph.groups[index].title);
+            if !title.is_empty() {
+                svg.text(
+                    x0 + 8.0,
+                    y0 + 4.0 + LINE_HEIGHT / 2.0,
+                    &[title],
+                    Anchor::Start,
+                    true,
+                );
+            }
+        }
+    }
+    // Edges.
+    let mut labels = Vec::new();
+    for (index, edge) in graph.edges.iter().enumerate() {
+        let (from_center, to_center) = (node_center[edge.from], node_center[edge.to]);
+        let mut points: Vec<(f64, f64)> = if edge.from == edge.to {
+            let (width, height) = sizes[edge.from];
+            let (x, y) = from_center;
+            let right = x + width / 2.0;
+            let top = y - height / 4.0;
+            let bottom = y + height / 4.0;
+            vec![
+                (right, top),
+                (right + 24.0, top),
+                (right + 24.0, bottom),
+                (right, bottom),
+            ]
+        } else {
+            let chain = &chains[index];
+            let mut middle: Vec<(f64, f64)> = chain[1..chain.len() - 1]
+                .iter()
+                .map(|&(layer_index, slot)| to_xy(centers[layer_index][slot]))
+                .collect();
+            if reversed[index] {
+                middle.reverse();
+            }
+            let first_toward = middle.first().copied().unwrap_or(to_center);
+            let last_from = middle.last().copied().unwrap_or(from_center);
+            let start = boundary(
+                &graph.nodes[edge.from],
+                sizes[edge.from],
+                from_center,
+                first_toward,
+            );
+            let end = boundary(&graph.nodes[edge.to], sizes[edge.to], to_center, last_from);
+            let mut points = vec![start];
+            points.extend(middle);
+            points.push(end);
+            points
+        };
+        points.dedup_by(|a, b| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05);
+        let head = edge.head.then_some(Marker::Arrow);
+        let tail = edge.tail.then_some(Marker::Arrow);
+        svg.polyline(&points, edge.stroke, tail, head);
+        if let Some(label) = &edge.label {
+            labels.push((midpoint(&points), label.clone()));
+        }
+    }
+    // Nodes.
+    for (index, node) in graph.nodes.iter().enumerate() {
+        let (x, y) = node_center[index];
+        let (width, height) = sizes[index];
+        draw_node(&mut svg, node, x, y, width, height);
+    }
+    // Edge labels go last, so a line does not cross them.
+    for ((x, y), label) in labels {
+        let lines = label_lines(&label);
+        let (width, height) = label_size(&lines);
+        svg.rect(
+            x - width / 2.0 - 6.0,
+            y - height / 2.0 - 2.0,
+            width + 12.0,
+            height + 4.0,
+            (height + 4.0) / 2.0,
+            "#ffffff",
+            false,
+        );
+        svg.text(x, y, &lines, Anchor::Middle, false);
+    }
+    svg.finish(title)
+}
+
+fn merge(
+    bounds: Option<(f64, f64, f64, f64)>,
+    other: (f64, f64, f64, f64),
+) -> (f64, f64, f64, f64) {
+    match bounds {
+        None => other,
+        Some(b) => (
+            b.0.min(other.0),
+            b.1.min(other.1),
+            b.2.max(other.2),
+            b.3.max(other.3),
+        ),
+    }
+}
+
+/// Orders the slots so that the members of one group are next to each
+/// other, at the place of the first member.
+fn group_together(order: Vec<usize>, layer: &[Item]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(order.len());
+    let mut done = vec![false; layer.len()];
+    for (position, &slot) in order.iter().enumerate() {
+        if done[slot] {
+            continue;
+        }
+        done[slot] = true;
+        out.push(slot);
+        if let Some(group) = layer[slot].group {
+            for &other in &order[position + 1..] {
+                if !done[other] && layer[other].group == Some(group) {
+                    done[other] = true;
+                    out.push(other);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns the point where the line from `center` toward `toward` leaves
+/// the outline of the node.
+fn boundary(
+    node: &Node,
+    (width, height): (f64, f64),
+    center: (f64, f64),
+    toward: (f64, f64),
+) -> (f64, f64) {
+    let (dx, dy) = (toward.0 - center.0, toward.1 - center.1);
+    if dx.abs() < 1e-9 && dy.abs() < 1e-9 {
+        return center;
+    }
+    let (half_w, half_h) = (width / 2.0, height / 2.0);
+    let scale = match node.shape {
+        Shape::Diamond => 1.0 / (dx.abs() / half_w + dy.abs() / half_h),
+        Shape::Circle | Shape::Ellipse => {
+            1.0 / ((dx / half_w).powi(2) + (dy / half_h).powi(2)).sqrt()
+        }
+        _ => {
+            let sx = if dx.abs() < 1e-9 {
+                f64::INFINITY
+            } else {
+                half_w / dx.abs()
+            };
+            let sy = if dy.abs() < 1e-9 {
+                f64::INFINITY
+            } else {
+                half_h / dy.abs()
+            };
+            sx.min(sy)
+        }
+    };
+    (center.0 + dx * scale, center.1 + dy * scale)
+}
+
+/// Returns the middle of a polyline, measured along its length.
+fn midpoint(points: &[(f64, f64)]) -> (f64, f64) {
+    let lengths: Vec<f64> = points
+        .windows(2)
+        .map(|pair| ((pair[1].0 - pair[0].0).powi(2) + (pair[1].1 - pair[0].1).powi(2)).sqrt())
+        .collect();
+    let mut left = lengths.iter().sum::<f64>() / 2.0;
+    for (pair, length) in points.windows(2).zip(&lengths) {
+        if left <= *length && *length > 0.0 {
+            let t = left / length;
+            return (
+                pair[0].0 + (pair[1].0 - pair[0].0) * t,
+                pair[0].1 + (pair[1].1 - pair[0].1) * t,
+            );
+        }
+        left -= length;
+    }
+    points.first().copied().unwrap_or((0.0, 0.0))
+}
+
+fn draw_node(svg: &mut Svg, node: &Node, x: f64, y: f64, width: f64, height: f64) {
+    let (left, top) = (x - width / 2.0, y - height / 2.0);
+    match node.shape {
+        Shape::Box => svg.rect(left, top, width, height, 0.0, NODE_FILL, false),
+        Shape::Rounded => svg.rect(left, top, width, height, 8.0, NODE_FILL, false),
+        Shape::Stadium => svg.rect(left, top, width, height, height / 2.0, NODE_FILL, false),
+        Shape::Plain => {}
+        Shape::Diamond => svg.polygon(
+            &[(x, top), (left + width, y), (x, top + height), (left, y)],
+            NODE_FILL,
+        ),
+        Shape::Circle | Shape::Ellipse => svg.ellipse(x, y, width / 2.0, height / 2.0, NODE_FILL),
+        Shape::Database => {
+            let ry = 6.0;
+            let right = left + width;
+            let bottom = top + height;
+            let data = format!(
+                "M{l} {t1} A{rx} {ry} 0 0 1 {r} {t1} L{r} {b1} A{rx} {ry} 0 0 1 {l} {b1} Z M{l} {t1} A{rx} {ry} 0 0 0 {r} {t1}",
+                l = super::svg::num(left),
+                r = super::svg::num(right),
+                t1 = super::svg::num(top + ry),
+                b1 = super::svg::num(bottom - ry),
+                rx = super::svg::num(width / 2.0),
+                ry = super::svg::num(ry),
+            );
+            svg.raw_path(&data, NODE_FILL, (left, top, width, height));
+        }
+    }
+    let lines = label_lines(&node.label);
+    let offset = if node.shape == Shape::Database {
+        4.0
+    } else {
+        0.0
+    };
+    svg.text(x, y + offset, &lines, Anchor::Middle, false);
+}

@@ -1,0 +1,1106 @@
+//! JPEG and PNG images for the embedded engine.
+//!
+//! A JPEG file goes into the PDF without change, with the `DCTDecode`
+//! filter. The engine reads only the frame header, so it does not decode
+//! the pixels. A PNG file is decoded, then its color samples and its alpha
+//! samples go into the PDF as 8-bit `FlateDecode` streams. An image that the
+//! engine cannot read or that is larger than the limits gives a warning,
+//! and the PDF shows the alt text instead.
+
+use std::collections::HashMap;
+use std::io::{Read, Write as _};
+
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use weavon_archive::fetch::fetch_resource;
+use weavon_archive::image::image_size;
+use weavon_ast::Attr;
+use weavon_core::shared::sha256_hex;
+use weavon_core::{Context, Diagnostic, Error, Result};
+
+/// The largest width or height of an image, in pixels.
+pub(super) const MAX_DIMENSION: u32 = 8192;
+/// The largest decoded buffer of one PNG image, in bytes.
+pub(super) const MAX_IMAGE_BYTES: usize = 32 << 20;
+/// The largest sum of the decoded bytes of all images of one document.
+pub(super) const MAX_DOCUMENT_BYTES: usize = 64 << 20;
+/// The largest number of different images in one document.
+pub(super) const MAX_IMAGES: usize = 256;
+/// The largest number of image sources that one document can try to load.
+/// A failed source counts too, so many broken images cannot repeat the work.
+pub(super) const MAX_ATTEMPTS: usize = 4 * MAX_IMAGES;
+/// The largest sum of the decoded bytes that one document can try to use.
+/// A PNG image that fails after its header check counts too.
+pub(super) const MAX_DECODE_WORK: usize = 4 * MAX_DOCUMENT_BYTES;
+/// The largest width or height of an image on the page, in points. It is
+/// the largest page side.
+pub(super) const MAX_POINTS: f64 = 14_400.0;
+/// The smallest width or height of an image on the page, in points.
+const MIN_POINTS: f64 = 0.5;
+/// The largest initial buffer for decompressed PNG data. The buffer grows
+/// only when the data is really there.
+const INFLATE_RESERVE: usize = 256 * 1024;
+
+/// The color space of the color samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ColorSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+impl ColorSpace {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            ColorSpace::Gray => "DeviceGray",
+            ColorSpace::Rgb => "DeviceRGB",
+            ColorSpace::Cmyk => "DeviceCMYK",
+        }
+    }
+}
+
+/// The compression of the color samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Filter {
+    /// The JPEG bytes without change.
+    Dct,
+    /// 8-bit samples, compressed with zlib.
+    Flate,
+}
+
+/// An image that is ready for a PDF image object.
+#[derive(Debug)]
+pub(super) struct Image {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) color: ColorSpace,
+    pub(super) filter: Filter,
+    /// The stream data: JPEG bytes, or compressed 8-bit samples.
+    pub(super) data: Vec<u8>,
+    /// `true` for an Adobe CMYK JPEG, which stores inverted values. The PDF
+    /// then gets `/Decode [1 0 1 0 1 0 1 0]`.
+    pub(super) inverted: bool,
+    /// Compressed 8-bit alpha samples for a soft mask, if the image has
+    /// transparent pixels.
+    pub(super) alpha: Option<Vec<u8>>,
+    /// The natural width and height in points, from the image resolution.
+    pub(super) natural: (f64, f64),
+}
+
+/// Why an image did not load.
+enum Failure {
+    /// The conversion must stop, for example at the deadline.
+    Stop(Error),
+    /// The PDF shows the alt text in place of the image.
+    Skip(String),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Failure::Stop(error)
+    }
+}
+
+fn skip<T>(reason: impl Into<String>) -> std::result::Result<T, Failure> {
+    Err(Failure::Skip(reason.into()))
+}
+
+/// The decoded bytes that one more image can use.
+#[derive(Clone, Copy)]
+struct Budget {
+    /// The bytes that are left of [`MAX_DOCUMENT_BYTES`].
+    document: usize,
+    /// The bytes that are left of [`MAX_DECODE_WORK`].
+    work: usize,
+}
+
+impl Budget {
+    fn check(self, cost: usize) -> std::result::Result<(), Failure> {
+        if cost > self.document {
+            return skip(format!(
+                "the images of the document need more than {MAX_DOCUMENT_BYTES} bytes"
+            ));
+        }
+        if cost > self.work {
+            return skip(format!(
+                "the images of the document tried to decode more than {MAX_DECODE_WORK} bytes"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The images of one document. Each different image loads one time, and
+/// identical image bytes share one PDF object.
+#[derive(Default)]
+pub(super) struct ImageStore {
+    images: Vec<Image>,
+    by_digest: HashMap<String, usize>,
+    by_url: HashMap<String, Option<usize>>,
+    /// The decoded bytes of the images in `images`.
+    decoded: usize,
+    /// The decoded bytes of all PNG images that passed the header check,
+    /// also the images that failed after it.
+    work: usize,
+    /// The number of sources that the store tried to load.
+    attempts: usize,
+}
+
+impl ImageStore {
+    /// Loads the image at `url` and returns its index. Returns `None` when
+    /// the PDF must show the alt text. A failed image gives the warning
+    /// `W_PDF_IMAGE_FALLBACK` one time for each URL. Returns an error only
+    /// when the conversion must stop.
+    pub(super) fn load(&mut self, context: &mut Context, url: &str) -> Result<Option<usize>> {
+        // A long data URI keys the cache by its digest, so the cache does
+        // not keep a second copy of the image.
+        let key = if url.len() > 1024 {
+            sha256_hex(url.as_bytes())
+        } else {
+            url.to_owned()
+        };
+        if let Some(&known) = self.by_url.get(&key) {
+            return Ok(known);
+        }
+        context.check_deadline()?;
+        if self.attempts >= MAX_ATTEMPTS {
+            if self.attempts == MAX_ATTEMPTS {
+                context.emit_diagnostic(Diagnostic::warning(
+                    "W_PDF_IMAGE_FALLBACK",
+                    format!(
+                        "The document has more than {MAX_ATTEMPTS} image sources. The PDF shows the alt text for each other image."
+                    ),
+                ));
+            }
+            self.attempts = MAX_ATTEMPTS + 1;
+            return Ok(None);
+        }
+        self.attempts += 1;
+        let loaded = match self.fetch_and_decode(context, url) {
+            Ok(index) => Some(index),
+            Err(Failure::Stop(error)) => return Err(error),
+            Err(Failure::Skip(reason)) => {
+                context.emit_diagnostic(
+                    Diagnostic::warning(
+                        "W_PDF_IMAGE_FALLBACK",
+                        format!(
+                            "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
+                            short_url(url)
+                        ),
+                    )
+                    .with_help("Use a JPEG or a non-interlaced PNG image within the size limits."),
+                );
+                None
+            }
+        };
+        self.by_url.insert(key, loaded);
+        Ok(loaded)
+    }
+
+    fn fetch_and_decode(
+        &mut self,
+        context: &mut Context,
+        url: &str,
+    ) -> std::result::Result<usize, Failure> {
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let remote = trimmed.starts_with("//")
+            || lower.starts_with("http:")
+            || lower.starts_with("https:")
+            || lower.starts_with("ftp:");
+        if remote && context.host().is_sandboxed() {
+            return skip("the sandbox does not allow network access");
+        }
+        let resource_path = context.state.resource_path.clone();
+        let limit = context.limits.max_resource_size;
+        let bytes = match fetch_resource(context, trimmed, &resource_path, &[], limit) {
+            Ok((bytes, _mime)) => bytes,
+            Err(error) => return skip(error.to_string()),
+        };
+        context.check_deadline()?;
+        let digest = sha256_hex(&bytes);
+        if let Some(&index) = self.by_digest.get(&digest) {
+            return Ok(index);
+        }
+        if self.images.len() >= MAX_IMAGES {
+            return skip(format!("the document has more than {MAX_IMAGES} images"));
+        }
+        let budget = Budget {
+            document: MAX_DOCUMENT_BYTES.saturating_sub(self.decoded),
+            work: MAX_DECODE_WORK.saturating_sub(self.work),
+        };
+        let (image, cost) = decode(bytes, context, budget, &mut self.work)?;
+        self.decoded = self.decoded.saturating_add(cost);
+        self.images.push(image);
+        let index = self.images.len() - 1;
+        self.by_digest.insert(digest, index);
+        Ok(index)
+    }
+
+    pub(super) fn get(&self, index: usize) -> &Image {
+        &self.images[index]
+    }
+
+    pub(super) fn into_images(self) -> Vec<Image> {
+        self.images
+    }
+}
+
+/// Decodes JPEG or PNG bytes. Returns the image and the bytes that count
+/// against the document budget. A PNG image adds its decoded bytes to
+/// `work` before it decodes, also when the decode fails later.
+fn decode(
+    bytes: Vec<u8>,
+    context: &Context,
+    budget: Budget,
+    work: &mut usize,
+) -> std::result::Result<(Image, usize), Failure> {
+    let jpeg = bytes.starts_with(&[0xFF, 0xD8]);
+    let (mut image, cost) = if jpeg {
+        let image = parse_jpeg(&bytes)?;
+        (image, bytes.len())
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        decode_png(&bytes, context, budget, work)?
+    } else {
+        return skip("the image is not a JPEG or PNG file");
+    };
+    budget.check(cost)?;
+    image.natural = natural_size(&bytes, image.width, image.height);
+    if jpeg {
+        image.data = bytes;
+    }
+    Ok((image, cost))
+}
+
+/// Returns a URL for a message: a data URI shows only its media type.
+fn short_url(url: &str) -> String {
+    let url = url.trim();
+    if url.len() > 6 && url[..5].eq_ignore_ascii_case("data:") {
+        let header = url.split([',', ';']).next().unwrap_or("data:");
+        return format!("<{header} URI>");
+    }
+    if url.chars().count() > 120 {
+        let start: String = url.chars().take(117).collect();
+        return format!("{start}...");
+    }
+    url.to_owned()
+}
+
+/// Returns the size in points from the resolution in the file. A file
+/// without a resolution has 72 pixels for each inch, so one pixel is one
+/// point.
+fn natural_size(bytes: &[u8], width: u32, height: u32) -> (f64, f64) {
+    let (dpi_x, dpi_y) = image_size(bytes, 72)
+        .map(|size| (size.dpi_x, size.dpi_y))
+        .unwrap_or((72, 72));
+    let points = |pixels: u32, dpi: u32| {
+        let dpi = if dpi == 0 { 72.0 } else { f64::from(dpi) };
+        f64::from(pixels) * 72.0 / dpi
+    };
+    (points(width, dpi_x), points(height, dpi_y))
+}
+
+fn check_dimensions(width: u32, height: u32) -> std::result::Result<(), Failure> {
+    if width == 0 || height == 0 {
+        return skip("the image has no pixels");
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return skip(format!(
+            "the image is {width} x {height} pixels, and the limit is {MAX_DIMENSION} pixels for each side"
+        ));
+    }
+    Ok(())
+}
+
+fn be16(bytes: &[u8], at: usize) -> Option<u16> {
+    let pair = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([pair[0], pair[1]]))
+}
+
+fn be32(bytes: &[u8], at: usize) -> Option<u32> {
+    let quad = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]]))
+}
+
+// JPEG.
+
+/// Reads the frame header of a JPEG file. The pixels stay compressed, and
+/// the caller puts the file bytes in [`Image::data`].
+fn parse_jpeg(bytes: &[u8]) -> std::result::Result<Image, Failure> {
+    let truncated = "the JPEG file is truncated";
+    let mut pos = 2;
+    let mut frame: Option<(u32, u32, u8)> = None;
+    let mut adobe = false;
+    let mut scan = false;
+    loop {
+        if bytes.get(pos) != Some(&0xFF) {
+            return skip(if pos >= bytes.len() {
+                truncated
+            } else {
+                "the JPEG file has an invalid marker"
+            });
+        }
+        while bytes.get(pos) == Some(&0xFF) {
+            pos += 1;
+        }
+        let Some(&marker) = bytes.get(pos) else {
+            return skip(truncated);
+        };
+        pos += 1;
+        match marker {
+            0x01 | 0xD0..=0xD7 => continue,
+            0xD8 | 0x00 => return skip("the JPEG file has an invalid marker"),
+            0xD9 => break,
+            _ => {}
+        }
+        let Some(length) = be16(bytes, pos).map(usize::from) else {
+            return skip(truncated);
+        };
+        if length < 2 {
+            return skip("the JPEG file has an invalid segment length");
+        }
+        let Some(end) = pos.checked_add(length).filter(|end| *end <= bytes.len()) else {
+            return skip(truncated);
+        };
+        let segment = &bytes[pos + 2..end];
+        match marker {
+            0xDA => {
+                scan = true;
+                break;
+            }
+            0xC0 | 0xC2 => {
+                if frame.is_some() {
+                    return skip("the JPEG file has more than one frame");
+                }
+                frame = Some(parse_frame(segment)?);
+            }
+            0xC1 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE => {
+                return skip(
+                    "the JPEG file uses a coding process other than baseline or progressive",
+                );
+            }
+            0xEE if segment.len() >= 12 && segment.starts_with(b"Adobe") => adobe = true,
+            _ => {}
+        }
+        pos = end;
+    }
+    let Some((width, height, components)) = frame else {
+        return skip("the JPEG file has no frame header");
+    };
+    if !scan {
+        return skip("the JPEG file has no image data");
+    }
+    let color = match components {
+        1 => ColorSpace::Gray,
+        3 => ColorSpace::Rgb,
+        4 => ColorSpace::Cmyk,
+        _ => return skip(format!("the JPEG file has {components} color components")),
+    };
+    Ok(Image {
+        width,
+        height,
+        color,
+        filter: Filter::Dct,
+        data: Vec::new(),
+        inverted: color == ColorSpace::Cmyk && adobe,
+        alpha: None,
+        natural: (0.0, 0.0),
+    })
+}
+
+/// Reads the precision, the height, the width and the component count of
+/// a frame header.
+fn parse_frame(segment: &[u8]) -> std::result::Result<(u32, u32, u8), Failure> {
+    if segment.len() < 6 {
+        return skip("the JPEG frame header is truncated");
+    }
+    if segment[0] != 8 {
+        return skip(format!(
+            "the JPEG file has {}-bit samples, and only 8-bit samples are supported",
+            segment[0]
+        ));
+    }
+    let height = u32::from(u16::from_be_bytes([segment[1], segment[2]]));
+    let width = u32::from(u16::from_be_bytes([segment[3], segment[4]]));
+    let components = segment[5];
+    if segment.len() < 6 + 3 * usize::from(components) {
+        return skip("the JPEG frame header is truncated");
+    }
+    check_dimensions(width, height)?;
+    Ok((width, height, components))
+}
+
+// PNG.
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+struct PngHeader {
+    width: u32,
+    height: u32,
+    depth: u8,
+    color_type: u8,
+}
+
+impl PngHeader {
+    fn channels(&self) -> usize {
+        match self.color_type {
+            2 => 3,
+            4 => 2,
+            6 => 4,
+            _ => 1,
+        }
+    }
+}
+
+/// The buffer sizes of a PNG image, from its header.
+struct PngLayout {
+    /// The bytes of one row without the filter byte.
+    stride: usize,
+    /// The bytes of the decompressed data: each row with its filter byte.
+    raw_len: usize,
+    out_channels: usize,
+    has_alpha: bool,
+    color_len: usize,
+    alpha_len: usize,
+    /// The bytes that count against the budget.
+    cost: usize,
+}
+
+impl PngLayout {
+    fn new(
+        header: &PngHeader,
+        transparency: bool,
+        budget: Budget,
+    ) -> std::result::Result<Self, Failure> {
+        let width = header.width as usize;
+        let height = header.height as usize;
+        let too_large = || {
+            Failure::Skip(format!(
+                "the decoded image needs more than {MAX_IMAGE_BYTES} bytes"
+            ))
+        };
+        let bits = header.channels() * usize::from(header.depth);
+        let stride = width
+            .checked_mul(bits)
+            .and_then(|row_bits| row_bits.checked_add(7))
+            .map(|row_bits| row_bits / 8)
+            .ok_or_else(too_large)?;
+        let raw_len = stride
+            .checked_add(1)
+            .and_then(|row| row.checked_mul(height))
+            .filter(|len| *len <= MAX_IMAGE_BYTES)
+            .ok_or_else(too_large)?;
+        let pixels = width.checked_mul(height).ok_or_else(too_large)?;
+        let out_channels = if matches!(header.color_type, 2 | 3 | 6) {
+            3
+        } else {
+            1
+        };
+        let has_alpha = matches!(header.color_type, 4 | 6) || transparency;
+        let color_len = pixels.checked_mul(out_channels).ok_or_else(too_large)?;
+        let alpha_len = if has_alpha { pixels } else { 0 };
+        color_len
+            .checked_add(alpha_len)
+            .filter(|len| *len <= MAX_IMAGE_BYTES)
+            .ok_or_else(too_large)?;
+        let cost = raw_len + color_len + alpha_len;
+        budget.check(cost)?;
+        Ok(PngLayout {
+            stride,
+            raw_len,
+            out_channels,
+            has_alpha,
+            color_len,
+            alpha_len,
+            cost,
+        })
+    }
+
+    /// The largest compressed size: stored deflate blocks add 5 bytes for
+    /// each 65535 bytes, and zlib adds 6 bytes.
+    fn max_compressed(&self) -> usize {
+        self.raw_len + self.raw_len / 1024 + 1024
+    }
+}
+
+/// Reads the PNG chunk at `pos`. Returns its type, its data and the
+/// position of the next chunk.
+fn png_chunk(bytes: &[u8], pos: usize) -> std::result::Result<(&[u8], &[u8], usize), Failure> {
+    let truncated = "the PNG file has a truncated chunk";
+    let Some(length) = be32(bytes, pos).and_then(|length| usize::try_from(length).ok()) else {
+        return skip(truncated);
+    };
+    let Some(kind) = bytes.get(pos + 4..pos + 8) else {
+        return skip(truncated);
+    };
+    let start = pos + 8;
+    let Some(end) = start
+        .checked_add(length)
+        .filter(|end| end.checked_add(4).is_some_and(|crc| crc <= bytes.len()))
+    else {
+        return skip(truncated);
+    };
+    Ok((kind, &bytes[start..end], end + 4))
+}
+
+/// Decodes a non-interlaced PNG file to 8-bit color and alpha samples. The
+/// sizes from the header pass the limits before the image data is copied.
+fn decode_png(
+    bytes: &[u8],
+    context: &Context,
+    budget: Budget,
+    work: &mut usize,
+) -> std::result::Result<(Image, usize), Failure> {
+    let (kind, data, mut pos) = png_chunk(bytes, PNG_SIGNATURE.len())?;
+    if kind != b"IHDR" {
+        return skip("the PNG file does not start with a header chunk");
+    }
+    if data.len() != 13 {
+        return skip("the PNG file has an invalid header chunk");
+    }
+    let header = parse_png_header(data)?;
+    let mut palette: Option<&[u8]> = None;
+    let mut transparency: Option<&[u8]> = None;
+    let mut layout: Option<PngLayout> = None;
+    let mut compressed: Vec<u8> = Vec::new();
+    let mut chunks = 0usize;
+    while pos < bytes.len() {
+        if chunks.is_multiple_of(1024) {
+            context.check_deadline()?;
+        }
+        chunks += 1;
+        let (kind, data, next) = png_chunk(bytes, pos)?;
+        match kind {
+            b"IHDR" => return skip("the PNG file has more than one header chunk"),
+            b"PLTE" | b"tRNS" if layout.is_some() => {
+                return skip(
+                    "the PNG file has a palette or transparency chunk after the image data",
+                );
+            }
+            b"PLTE" => {
+                if data.is_empty() || !data.len().is_multiple_of(3) || data.len() > 768 {
+                    return skip("the PNG file has an invalid palette");
+                }
+                palette = Some(data);
+            }
+            b"tRNS" => transparency = Some(data),
+            b"IDAT" => {
+                let layout = match &mut layout {
+                    Some(layout) => layout,
+                    None => {
+                        let new = PngLayout::new(&header, transparency.is_some(), budget)?;
+                        *work = work.saturating_add(new.cost);
+                        layout.insert(new)
+                    }
+                };
+                if compressed.len() + data.len() > layout.max_compressed() {
+                    return skip("the PNG image data is longer than the header allows");
+                }
+                compressed.extend_from_slice(data);
+            }
+            b"IEND" => break,
+            _ if kind[0] & 0x20 == 0 => {
+                return skip(format!(
+                    "the PNG file has the unknown critical chunk {}",
+                    String::from_utf8_lossy(kind)
+                ));
+            }
+            _ => {}
+        }
+        pos = next;
+    }
+    let Some(layout) = layout else {
+        return skip("the PNG file has no image data");
+    };
+    if header.color_type == 3 && palette.is_none() {
+        return skip("the indexed PNG file has no palette");
+    }
+    let PngLayout {
+        stride,
+        raw_len,
+        out_channels,
+        has_alpha,
+        color_len,
+        alpha_len,
+        cost,
+    } = layout;
+    let height = header.height as usize;
+    let bits = header.channels() * usize::from(header.depth);
+
+    let mut raw = inflate_exact(&compressed, raw_len, context)?;
+    drop(compressed);
+    let filter_step = (bits / 8).max(1);
+    for row in 0..height {
+        if row % 64 == 0 {
+            context.check_deadline()?;
+        }
+        let start = row * (stride + 1);
+        let (before, rest) = raw.split_at_mut(start);
+        let Some((filter, current)) = rest[..=stride].split_first_mut() else {
+            return skip("the PNG image data is truncated");
+        };
+        let previous = (row > 0).then(|| &before[start - stride..start]);
+        unfilter(*filter, current, previous, filter_step)?;
+    }
+
+    let mut color = Vec::with_capacity(color_len);
+    let mut alpha = Vec::with_capacity(alpha_len);
+    for row in 0..height {
+        if row % 64 == 0 {
+            context.check_deadline()?;
+        }
+        let start = row * (stride + 1) + 1;
+        let line = &raw[start..start + stride];
+        convert_row(
+            line,
+            &header,
+            palette,
+            transparency,
+            &mut color,
+            has_alpha.then_some(&mut alpha),
+        )?;
+    }
+    drop(raw);
+    context.check_deadline()?;
+    let opaque = alpha.iter().all(|&value| value == 255);
+    let alpha = if has_alpha && !opaque {
+        Some(zlib(&alpha)?)
+    } else {
+        None
+    };
+    let image = Image {
+        width: header.width,
+        height: header.height,
+        color: if out_channels == 3 {
+            ColorSpace::Rgb
+        } else {
+            ColorSpace::Gray
+        },
+        filter: Filter::Flate,
+        data: zlib(&color)?,
+        inverted: false,
+        alpha,
+        natural: (0.0, 0.0),
+    };
+    Ok((image, cost))
+}
+
+fn parse_png_header(data: &[u8]) -> std::result::Result<PngHeader, Failure> {
+    let width = be32(data, 0).unwrap_or(0);
+    let height = be32(data, 4).unwrap_or(0);
+    let (depth, color_type, compression, filter, interlace) =
+        (data[8], data[9], data[10], data[11], data[12]);
+    check_dimensions(width, height)?;
+    if compression != 0 || filter != 0 {
+        return skip("the PNG file uses an unknown compression or filter method");
+    }
+    if interlace != 0 {
+        return skip("the PNG file is interlaced");
+    }
+    let valid = match color_type {
+        0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+        3 => matches!(depth, 1 | 2 | 4 | 8),
+        2 | 4 | 6 => matches!(depth, 8 | 16),
+        _ => false,
+    };
+    if !valid {
+        return skip(format!(
+            "the PNG file has color type {color_type} with bit depth {depth}"
+        ));
+    }
+    Ok(PngHeader {
+        width,
+        height,
+        depth,
+        color_type,
+    })
+}
+
+/// Decompresses exactly `expected` bytes. The reader stops after one byte
+/// more than `expected`, so a small file cannot expand without limit.
+fn inflate_exact(
+    compressed: &[u8],
+    expected: usize,
+    context: &Context,
+) -> std::result::Result<Vec<u8>, Failure> {
+    let limit = u64::try_from(expected)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut reader = ZlibDecoder::new(compressed).take(limit);
+    let mut out = Vec::with_capacity(inflate_reserve(compressed.len(), expected));
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut reads = 0usize;
+    loop {
+        if reads.is_multiple_of(16) {
+            context.check_deadline()?;
+        }
+        reads += 1;
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(_) => return skip("the PNG image data is corrupt"),
+        };
+        if count == 0 {
+            break;
+        }
+        if out.len() + count > expected {
+            return skip("the PNG image data is longer than the header allows");
+        }
+        out.extend_from_slice(&chunk[..count]);
+    }
+    if out.len() != expected {
+        return skip("the PNG image data is truncated");
+    }
+    Ok(out)
+}
+
+/// Returns the initial buffer size for decompressed data. A truncated or
+/// corrupt file stops early, so the buffer does not reserve `expected`
+/// bytes before the data is there.
+fn inflate_reserve(compressed: usize, expected: usize) -> usize {
+    expected
+        .min(compressed.saturating_mul(4))
+        .min(INFLATE_RESERVE)
+}
+
+/// Reverses the PNG filter of one row in place.
+fn unfilter(
+    filter: u8,
+    current: &mut [u8],
+    previous: Option<&[u8]>,
+    step: usize,
+) -> std::result::Result<(), Failure> {
+    let above = |index: usize| previous.map_or(0, |row| row[index]);
+    match filter {
+        0 => {}
+        1 => {
+            for index in step..current.len() {
+                current[index] = current[index].wrapping_add(current[index - step]);
+            }
+        }
+        2 => {
+            if let Some(row) = previous {
+                for (value, up) in current.iter_mut().zip(row) {
+                    *value = value.wrapping_add(*up);
+                }
+            }
+        }
+        3 => {
+            for index in 0..current.len() {
+                let left = if index >= step {
+                    current[index - step]
+                } else {
+                    0
+                };
+                let mean = (u16::from(left) + u16::from(above(index))) / 2;
+                current[index] = current[index].wrapping_add(mean as u8);
+            }
+        }
+        4 => {
+            for index in 0..current.len() {
+                let (left, corner) = if index >= step {
+                    (current[index - step], above(index - step))
+                } else {
+                    (0, 0)
+                };
+                current[index] = current[index].wrapping_add(paeth(left, above(index), corner));
+            }
+        }
+        _ => return skip(format!("the PNG file has the unknown row filter {filter}")),
+    }
+    Ok(())
+}
+
+fn paeth(left: u8, above: u8, corner: u8) -> u8 {
+    let estimate = i16::from(left) + i16::from(above) - i16::from(corner);
+    let to_left = (estimate - i16::from(left)).abs();
+    let to_above = (estimate - i16::from(above)).abs();
+    let to_corner = (estimate - i16::from(corner)).abs();
+    if to_left <= to_above && to_left <= to_corner {
+        left
+    } else if to_above <= to_corner {
+        above
+    } else {
+        corner
+    }
+}
+
+/// Returns sample `index` of a row at the bit depth of the file.
+fn sample(row: &[u8], index: usize, depth: u8) -> u16 {
+    match depth {
+        16 => u16::from_be_bytes([row[2 * index], row[2 * index + 1]]),
+        8 => u16::from(row[index]),
+        _ => {
+            let depth = usize::from(depth);
+            let bit = index * depth;
+            let shift = 8 - depth - bit % 8;
+            u16::from((row[bit / 8] >> shift) & ((1u8 << depth) - 1))
+        }
+    }
+}
+
+/// Scales a sample to 8 bits.
+fn to_8_bits(value: u16, depth: u8) -> u8 {
+    match depth {
+        16 => (value >> 8) as u8,
+        8 => value as u8,
+        _ => (u32::from(value) * 255 / ((1u32 << depth) - 1)) as u8,
+    }
+}
+
+/// Appends the 8-bit color samples and the alpha samples of one row.
+fn convert_row(
+    row: &[u8],
+    header: &PngHeader,
+    palette: Option<&[u8]>,
+    transparency: Option<&[u8]>,
+    color: &mut Vec<u8>,
+    mut alpha: Option<&mut Vec<u8>>,
+) -> std::result::Result<(), Failure> {
+    let depth = header.depth;
+    let channels = header.channels();
+    let key = |offset: usize| transparency.and_then(|data| be16(data, offset));
+    for x in 0..header.width as usize {
+        let base = x * channels;
+        let opacity = match header.color_type {
+            0 => {
+                let gray = sample(row, base, depth);
+                color.push(to_8_bits(gray, depth));
+                if key(0) == Some(gray) { 0 } else { 255 }
+            }
+            2 => {
+                let rgb = [0, 1, 2].map(|channel| sample(row, base + channel, depth));
+                color.extend(rgb.map(|value| to_8_bits(value, depth)));
+                let keys = [key(0), key(2), key(4)];
+                if keys.iter().zip(rgb).all(|(key, value)| *key == Some(value)) {
+                    0
+                } else {
+                    255
+                }
+            }
+            3 => {
+                let index = usize::from(sample(row, base, depth));
+                let entries = palette.unwrap_or_default();
+                let Some(entry) = entries.get(index * 3..index * 3 + 3) else {
+                    return skip("the PNG file uses a color outside its palette");
+                };
+                color.extend_from_slice(entry);
+                transparency
+                    .and_then(|table| table.get(index).copied())
+                    .unwrap_or(255)
+            }
+            4 => {
+                color.push(to_8_bits(sample(row, base, depth), depth));
+                to_8_bits(sample(row, base + 1, depth), depth)
+            }
+            _ => {
+                let rgb = [0, 1, 2].map(|channel| sample(row, base + channel, depth));
+                color.extend(rgb.map(|value| to_8_bits(value, depth)));
+                to_8_bits(sample(row, base + 3, depth), depth)
+            }
+        };
+        if let Some(alpha) = alpha.as_deref_mut() {
+            alpha.push(opacity);
+        }
+    }
+    Ok(())
+}
+
+/// Compresses bytes with zlib. The output depends on the input only.
+fn zlib(bytes: &[u8]) -> std::result::Result<Vec<u8>, Failure> {
+    deflate(bytes).map_or_else(|_| skip("the image data did not compress"), Ok)
+}
+
+/// Compresses bytes with zlib at the default level. The output depends on
+/// the input only.
+pub(super) fn deflate(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(
+        Vec::with_capacity(bytes.len() / 2 + 64),
+        Compression::default(),
+    );
+    encoder.write_all(bytes)?;
+    encoder.finish()
+}
+
+// Size.
+
+/// Returns the width and the height that the attributes of an image ask
+/// for, in points. `content` is the width and the height of the page
+/// content area, for percentages. A missing dimension keeps the aspect
+/// ratio, and no dimension gives the natural size. Each side is at most
+/// [`MAX_POINTS`], with the same aspect ratio.
+pub(super) fn requested_size(attr: &Attr, natural: (f64, f64), content: (f64, f64)) -> (f64, f64) {
+    let attribute = |name: &str, whole: f64| {
+        attr.attributes
+            .iter()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| attribute_length(value, whole))
+    };
+    let (natural_w, natural_h) = (natural.0.max(0.01), natural.1.max(0.01));
+    let ratio = natural_h / natural_w;
+    let size = match (
+        attribute("width", content.0),
+        attribute("height", content.1),
+    ) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w * ratio),
+        (None, Some(h)) => (h / ratio, h),
+        (None, None) => (natural_w, natural_h),
+    };
+    fit(size, MAX_POINTS, MAX_POINTS)
+}
+
+/// Reads an image dimension: a length with a unit, a percentage of
+/// `whole`, or a number of pixels at 96 pixels for each inch. The result
+/// is at most [`MAX_POINTS`].
+fn attribute_length(value: &str, whole: f64) -> Option<f64> {
+    let value = value.trim();
+    let points = if let Some(percent) = value.strip_suffix('%') {
+        percent.trim().parse::<f64>().ok()? / 100.0 * whole
+    } else if let Ok(pixels) = value.parse::<f64>() {
+        pixels * 0.75
+    } else {
+        super::parse_points(value)?
+    };
+    (points.is_finite() && points > 0.0).then(|| points.min(MAX_POINTS))
+}
+
+/// Scales a size down to fit in `max_w` x `max_h`, with the same aspect
+/// ratio. A size that fits stays the same. The result is always finite and
+/// at least [`MIN_POINTS`] on each side: a side that is not a positive
+/// number counts as [`MIN_POINTS`], and a limit that is not a positive
+/// number counts as [`MAX_POINTS`].
+pub(super) fn fit((w, h): (f64, f64), max_w: f64, max_h: f64) -> (f64, f64) {
+    let positive = |value: f64| value.is_finite() && value > 0.0;
+    let side = |value: f64| if positive(value) { value } else { MIN_POINTS };
+    let limit = |value: f64| {
+        if positive(value) {
+            value.min(MAX_POINTS)
+        } else {
+            MAX_POINTS
+        }
+    };
+    let (w, h) = (side(w), side(h));
+    let scale = (limit(max_w) / w).min(limit(max_h) / h).min(1.0);
+    ((w * scale).max(MIN_POINTS), (h * scale).max(MIN_POINTS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfilters_each_png_filter_type() {
+        let previous = [10u8, 20, 30, 40];
+        let mut sub = [1u8, 2, 3, 4];
+        unfilter(1, &mut sub, Some(&previous), 1).ok();
+        assert_eq!(sub, [1, 3, 6, 10]);
+        let mut up = [1u8, 2, 3, 4];
+        unfilter(2, &mut up, Some(&previous), 1).ok();
+        assert_eq!(up, [11, 22, 33, 44]);
+        let mut average = [1u8, 2, 3, 4];
+        unfilter(3, &mut average, Some(&previous), 1).ok();
+        assert_eq!(average, [6, 15, 25, 36]);
+        let mut paeth_row = [1u8, 2, 3, 4];
+        unfilter(4, &mut paeth_row, Some(&previous), 1).ok();
+        assert_eq!(paeth_row, [11, 22, 33, 44]);
+        assert!(unfilter(5, &mut [0u8], None, 1).is_err());
+        assert_eq!(paeth(10, 20, 15), 15);
+    }
+
+    #[test]
+    fn reads_samples_at_each_depth() {
+        assert_eq!(sample(&[0b1011_0000], 2, 1), 1);
+        assert_eq!(sample(&[0b1110_0100], 1, 2), 2);
+        assert_eq!(sample(&[0xAB], 1, 4), 0xB);
+        assert_eq!(sample(&[0x12, 0x34], 0, 16), 0x1234);
+        assert_eq!(to_8_bits(1, 1), 255);
+        assert_eq!(to_8_bits(2, 2), 170);
+        assert_eq!(to_8_bits(0xABCD, 16), 0xAB);
+    }
+
+    #[test]
+    fn reads_size_attributes() {
+        let attr = |pairs: &[(&str, &str)]| {
+            Attr::new(
+                "",
+                vec![],
+                pairs
+                    .iter()
+                    .map(|(key, value)| ((*key).into(), (*value).into()))
+                    .collect(),
+            )
+        };
+        let natural = (200.0, 100.0);
+        let content = (400.0, 600.0);
+        assert_eq!(requested_size(&attr(&[]), natural, content), (200.0, 100.0));
+        assert_eq!(
+            requested_size(&attr(&[("width", "1in")]), natural, content),
+            (72.0, 36.0)
+        );
+        assert_eq!(
+            requested_size(&attr(&[("height", "50%")]), natural, content),
+            (600.0, 300.0)
+        );
+        assert_eq!(
+            requested_size(
+                &attr(&[("width", "100"), ("height", "2cm")]),
+                natural,
+                content
+            ),
+            (75.0, 72.0 / 2.54 * 2.0)
+        );
+        assert_eq!(
+            requested_size(&attr(&[("width", "huge")]), natural, content),
+            natural
+        );
+        assert_eq!(fit((800.0, 400.0), 400.0, 1000.0), (400.0, 200.0));
+        assert_eq!(fit((100.0, 50.0), 400.0, 1000.0), (100.0, 50.0));
+    }
+
+    #[test]
+    fn extreme_sizes_stay_finite_and_bounded() {
+        let attr = |key: &str, value: &str| Attr::new("", vec![], vec![(key.into(), value.into())]);
+        let natural = (10.0, 20.0);
+        let content = (468.0, 648.0);
+        for (key, value) in [
+            ("width", "1e308"),
+            ("height", "1e308"),
+            ("width", "inf"),
+            ("width", "-5"),
+            ("height", "0"),
+            ("width", "NaN"),
+            ("width", "1e308%"),
+        ] {
+            let (w, h) = requested_size(&attr(key, value), natural, content);
+            assert!(w.is_finite() && h.is_finite(), "{key}={value}: {w} x {h}");
+            assert!((MIN_POINTS..=MAX_POINTS).contains(&w), "{key}={value}: {w}");
+            assert!((MIN_POINTS..=MAX_POINTS).contains(&h), "{key}={value}: {h}");
+        }
+        // A huge width keeps the aspect ratio of the image.
+        assert_eq!(
+            requested_size(&attr("width", "1e308"), natural, content),
+            (7200.0, 14_400.0)
+        );
+        for size in [
+            (f64::INFINITY, 10.0),
+            (f64::NAN, f64::NAN),
+            (0.0, 0.0),
+            (-1.0, 5.0),
+            (1e308, 1e308),
+        ] {
+            let (w, h) = fit(size, 468.0, 648.0);
+            assert!(w.is_finite() && h.is_finite() && w >= MIN_POINTS && h >= MIN_POINTS);
+            assert!(w <= 468.0 && h <= 648.0, "{size:?}: {w} x {h}");
+        }
+        let (w, h) = fit((100.0, 50.0), f64::NAN, 0.0);
+        assert_eq!((w, h), (100.0, 50.0));
+    }
+
+    #[test]
+    fn inflate_reserves_little_for_a_short_stream() {
+        assert_eq!(inflate_reserve(2, 33_521_664), 8);
+        assert_eq!(inflate_reserve(1 << 20, 33_521_664), INFLATE_RESERVE);
+        assert_eq!(inflate_reserve(1 << 20, 100), 100);
+    }
+}

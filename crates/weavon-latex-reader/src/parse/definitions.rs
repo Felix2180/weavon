@@ -1,0 +1,372 @@
+use super::*;
+
+impl<'c> Parser<'c> {
+    /// `\newcommand` and the other macro definitions.
+    pub(super) fn definition(&mut self, command: &str, pos: SourcePos) -> R<()> {
+        self.skip_word_spaces();
+        if command == "global" {
+            // Pandoc accepts only a `\def` or a `\let` form after `\global`.
+            return match self.peek_raw().map(|tok| tok.kind.clone()) {
+                Some(Kind::Word(word)) if is_def_word(&word) || word == "let" => {
+                    let tok = self.bump();
+                    let pos = tok.map_or(pos, |tok| {
+                        SourcePos::new(self.source_name.as_str(), tok.line, tok.column)
+                    });
+                    self.global = true;
+                    self.definition(&word, pos)
+                }
+                Some(Kind::Word(word)) if self.is_flag_setter(&word) => {
+                    self.global = true;
+                    Ok(())
+                }
+                _ => match self.peek_raw() {
+                    Some(tok) if tok.depth > 0 => Err(self.error_at_position(
+                        pos.line,
+                        pos.column,
+                        &format!(
+                            "unexpected {}",
+                            self.diagnostic_spelling(tok, self.scan().nth(1))
+                        ),
+                    )),
+                    _ => Err(self.unexpected_word()),
+                },
+            };
+        }
+        let global = std::mem::take(&mut self.global) || matches!(command, "gdef" | "xdef");
+        if let Some(definition) = xparse::definition_kind(command) {
+            return self.document_definition(definition, pos);
+        }
+        let level = self.group_level;
+        self.star();
+        match command {
+            "let" => {
+                let name = self.defined_name();
+                self.skip_spaces();
+                if matches!(self.peek_raw().map(|t| &t.kind), Some(Kind::Other('='))) {
+                    self.bump();
+                    self.skip_spaces();
+                }
+                let Some(mut target) = self.bump() else {
+                    return Ok(());
+                };
+                if self.field.is_some() {
+                    return Ok(());
+                }
+                let existing = match &target.kind {
+                    Kind::Word(word) => self.macros.get(word).cloned(),
+                    Kind::Symbol(c) => self.macros.get(&c.to_string()).cloned(),
+                    _ => None,
+                };
+                let definition = existing.unwrap_or_else(|| {
+                    target.frozen = true;
+                    Macro {
+                        parameters: 0,
+                        default: None,
+                        signature: None,
+                        body: vec![target].into(),
+                        delimiters: None,
+                    }
+                });
+                self.macros.define(name, definition, level, global);
+            }
+            _ if is_def_word(command) => {
+                let name = self.defined_name();
+                let mut parameters = 0;
+                let mut delimiters = vec![Vec::new()];
+                while let Some(tok) = self.peek_raw() {
+                    match tok.kind {
+                        Kind::Open => break,
+                        Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
+                        Kind::Param(n) => {
+                            parameters = usize::from(n).max(parameters);
+                            if self.field.is_none() {
+                                delimiters.push(Vec::new());
+                            }
+                        }
+                        _ => {
+                            if self.field.is_none()
+                                && let Some(part) = delimiters.last_mut()
+                            {
+                                part.push(tok.clone());
+                            }
+                        }
+                    }
+                    self.bump();
+                }
+                let mut body = self.argument_tokens().unwrap_or_default();
+                if self.field.is_some() {
+                    return Ok(());
+                }
+                if matches!(command, "edef" | "xdef") {
+                    body = self.expand_tokens(body)?;
+                }
+                // Delimiters of other characters only; others keep the
+                // rule of undelimited parameters.
+                let delimited = delimiters.iter().flatten().next().is_some()
+                    && delimiters
+                        .iter()
+                        .flatten()
+                        .all(|tok| matches!(tok.kind, Kind::Other(_)));
+                let delimiters = delimited.then(|| {
+                    self.next_delimiter_id += 1;
+                    Arc::new(Delimiters {
+                        id: self.next_delimiter_id,
+                        chunks: delimiters.into_iter().map(Delimiter::new).collect(),
+                    })
+                });
+                self.macros.define(
+                    name,
+                    Macro {
+                        parameters,
+                        default: None,
+                        signature: None,
+                        body: body.into(),
+                        delimiters,
+                    },
+                    level,
+                    global,
+                );
+            }
+            "newenvironment" | "renewenvironment" | "provideenvironment" => {
+                let name = self.argument_source_text();
+                let (parameters, default) = self.parameter_specification();
+                let begin = self.argument_tokens().unwrap_or_default();
+                let end = self.argument_tokens().unwrap_or_default();
+                if self.field.is_some() {
+                    return Ok(());
+                }
+                if command != "renewenvironment" && self.environments.contains_key(&name) {
+                    return Ok(());
+                }
+                self.environments.define(
+                    name,
+                    EnvironmentMacro {
+                        parameters,
+                        default,
+                        signature: None,
+                        begin,
+                        end,
+                    },
+                    level,
+                    global,
+                );
+            }
+            _ => {
+                let name = self.defined_name();
+                let (parameters, default) = self.parameter_specification();
+                let mut body = self.argument_tokens().unwrap_or_default();
+                if self.field.is_some() {
+                    return Ok(());
+                }
+                if command == "DeclareMathOperator" {
+                    let op = tokens_text(&body);
+                    body = tokenize(&format!("\\mathop{{\\mathrm{{{op}}}}}"), false);
+                }
+                let exists = self.macros.contains_key(&name);
+                if exists && command == "newcommand" {
+                    self.context
+                        .report(LogMessage::MacroAlreadyDefined(format!("\\{name}"), pos));
+                    return Ok(());
+                }
+                if exists && command == "providecommand" {
+                    return Ok(());
+                }
+                self.macros.define(
+                    name,
+                    Macro {
+                        parameters,
+                        default,
+                        signature: None,
+                        body: body.into(),
+                        delimiters: None,
+                    },
+                    level,
+                    global,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn field_definition_name(&self) -> Option<Text> {
+        if self.field.is_some()
+            && let Some(Kind::Word(name)) = self.peek_raw().map(|tok| &tok.kind)
+            && is_definition(name)
+        {
+            return Some(name.clone());
+        }
+        None
+    }
+
+    pub(super) fn consume_field_definition(&mut self, name: &str) -> R<()> {
+        if let Some(tok) = self.bump() {
+            let pos = SourcePos::new(self.source_name.as_str(), tok.line, tok.column);
+            self.definition(name, pos)?;
+        }
+        Ok(())
+    }
+
+    /// The name of the macro in `\newcommand{\name}` or `\def\name`.
+    pub(super) fn defined_name(&mut self) -> Text {
+        let tokens = self.argument_tokens().unwrap_or_default();
+        tokens
+            .iter()
+            .find_map(|tok| match &tok.kind {
+                Kind::Word(word) => Some(word.clone()),
+                Kind::Symbol(c) => Some(c.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// `[n][default]` of a definition.
+    fn parameter_specification(&mut self) -> (usize, Option<Vec<Tok>>) {
+        self.skip_spaces();
+        let count = self
+            .bracket_tokens()
+            .and_then(|tokens| parameter_count(tokens_text(&tokens).trim()))
+            .unwrap_or(0);
+        self.skip_spaces();
+        let default = self.bracket_tokens();
+        (count, default)
+    }
+
+    pub(super) fn store_file_contents(&mut self) {
+        let Some(Tok {
+            kind: Kind::Verbatim(body),
+            ..
+        }) = self.bump()
+        else {
+            return;
+        };
+        let (header, contents) = body.split_once('\n').unwrap_or((&body, ""));
+        let header = header.trim();
+        let header = header
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            .map_or(header, |(_, rest)| rest.trim_start());
+        if let Some(path) = header
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            self.file_contents.insert(path.into(), contents.into());
+        }
+    }
+
+    pub(super) fn char_code(&mut self) {
+        let Some(Tok {
+            kind: Kind::Letters(text),
+            ..
+        }) = self.peek_raw()
+        else {
+            return;
+        };
+        if text.chars().all(|c| c.is_ascii_digit()) {
+            self.bump();
+        }
+    }
+
+    pub(super) fn is_active_definition(&self, name: &str) -> bool {
+        self.extensions.contains(Extension::LatexMacros)
+            && (is_definition(name) || name == "provideenvironment")
+    }
+}
+
+pub(super) fn key_value_options(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    text.split(move |ch| {
+        let separator = !escaped && depth == 0 && ch == ',';
+        if !escaped {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        escaped = !escaped && ch == '\\';
+        separator
+    })
+    .map(str::trim)
+    .filter(|option| !option.is_empty())
+    .map(|option| {
+        let (key, value) = option.split_once('=').unwrap_or((option, ""));
+        let value = value.trim();
+        (
+            key.trim(),
+            value
+                .strip_prefix('{')
+                .and_then(|value| value.strip_suffix('}'))
+                .unwrap_or(value),
+        )
+    })
+}
+
+/// A dimension of `\includegraphics`: a fraction of the text width is a percentage.
+pub(super) fn dimension(value: &str) -> Text {
+    let plain_number = |number: &str| {
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+        !whole.is_empty()
+            && !fraction.is_empty()
+            && whole
+                .chars()
+                .chain(fraction.chars())
+                .all(|c| c.is_ascii_digit())
+    };
+    for unit in ["\\textwidth", "\\linewidth", "\\textheight"] {
+        if let Some(fraction) = value
+            .strip_suffix(unit)
+            .map(str::trim)
+            .filter(|number| plain_number(number))
+            .and_then(|number| number.parse::<f64>().ok())
+        {
+            let percent = fraction * 100.0;
+            return format!("{}%", trim_number(percent));
+        }
+    }
+    value.to_owned()
+}
+
+/// The date `YYYY-MM-DD` of a time in seconds since 1970.
+pub(super) fn iso_date(seconds: i64) -> Text {
+    let days = seconds.div_euclid(86_400);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub(crate) fn is_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "DeclareRobustCommand"
+            | "def"
+            | "gdef"
+            | "edef"
+            | "xdef"
+            | "global"
+            | "let"
+            | "newenvironment"
+            | "renewenvironment"
+            | "DeclareMathOperator"
+    ) || xparse::definition_kind(name).is_some()
+}
+
+/// The TeX primitives that define a macro with a parameter text.
+pub(super) fn is_def_word(name: &str) -> bool {
+    matches!(name, "def" | "gdef" | "edef" | "xdef")
+}

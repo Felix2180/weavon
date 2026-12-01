@@ -1,0 +1,196 @@
+// Type declarations for `weavon.mjs`.
+
+/** The result codes of the module. */
+export declare const ResultCode: Readonly<{
+  OK: 0;
+  INVALID_ARG: 1;
+  CONVERT: 2;
+  PANIC: 3;
+  UTF8: 4;
+}>;
+
+/** One of the `ResultCode` values. */
+export type ResultCodeValue = (typeof ResultCode)[keyof typeof ResultCode];
+
+/** The largest buffer in bytes that the module accepts (32 MiB). */
+export declare const MAX_REQUEST_BYTES: number;
+
+/** An error of the module. */
+export declare class WeavonError extends Error {
+  readonly name: "WeavonError";
+  /** One of the `ResultCode` values. */
+  readonly code: ResultCodeValue;
+  constructor(message: string, code: ResultCodeValue);
+}
+
+/** Binary data: the bytes of a `.docx` file, an image or another file. */
+export type BinaryInput = ArrayBuffer | ArrayBufferView;
+
+/** The sources that `createWeavon` accepts. */
+export type WasmSource =
+  | BinaryInput
+  | WebAssembly.Module
+  | Response
+  | PromiseLike<BinaryInput | WebAssembly.Module | Response>;
+
+/** The result of `WeavonWasm.version`. */
+export interface WeavonVersion {
+  /** The Weavon version. */
+  version: string;
+  /** The Pandoc version that compat mode matches. */
+  pandoc_version: string;
+  /** The Cargo features of the module. */
+  features: Array<"markdown" | "html" | "pdf" | "latex" | "office" | "epub" | "academic" | "all-formats">;
+}
+
+/** The options of `WeavonWasm.convert` and `WeavonWasm.convertBytes`. */
+export interface ConvertOptions {
+  /** The document: text, or bytes for a binary format such as DOCX or EPUB. */
+  input?: string | BinaryInput;
+  /** The document bytes as base64 text. Give `input` or `inputBase64`, not both. */
+  inputBase64?: string;
+  /**
+   * The input format, for example `markdown` or `docx`. With no format,
+   * native mode finds the format from the bytes and compat mode uses `markdown`.
+   */
+  from?: string;
+  /** The output format, for example `html`, `markdown`, `json` or `pdf`. */
+  to: string;
+  /** Writes a complete document with the default template. The default is `false`. */
+  standalone?: boolean;
+  /** `native` (the default) or `pandoc-3.13` for output that is the same as Pandoc 3.13. */
+  compat?: "native" | "pandoc-3.13";
+  /** The HTML math method. `svg` needs native mode. The default is `mathml`. */
+  math?: "mathml" | "plain" | "svg";
+  /** The time for reproducible output, in seconds since 1970-01-01 00:00:00 UTC. */
+  sourceDateEpoch?: number;
+  /** The PDF engine. Only `embedded` exists, and it needs the `pdf` feature and native mode. */
+  pdfEngine?: "embedded";
+  /**
+   * Files that the document refers to, by relative path, for example
+   * `{ "img/logo.png": bytes }`. A string value is base64 text.
+   */
+  media?: Record<string, string | BinaryInput>;
+  /** Keeps only the main article of HTML input. */
+  mainContent?: boolean;
+  /** Cleans the document for a language model. */
+  clean?: boolean;
+  /** The base URL for relative links and images. */
+  baseUrl?: string;
+}
+
+/** The options of `WeavonWasm.diff`. */
+export interface DiffOptions {
+  /** The old document. */
+  old: string;
+  /** The new document. */
+  new: string;
+  /** The input format of the two documents. The default finds it from the text. */
+  from?: string;
+  /** The output format. The default is `criticmarkup`. */
+  to?: "criticmarkup" | "html" | "html5" | "markdown" | "md" | "json" | "docx" | "pdf";
+  /** The author of each change mark. */
+  author?: string;
+  /** The date of each change mark. */
+  date?: string;
+  /** The time for reproducible output, in seconds since 1970-01-01 00:00:00 UTC. */
+  sourceDateEpoch?: number;
+}
+
+/** The options of `WeavonWasm.chunk`. */
+export interface ChunkOptions {
+  /** The document. */
+  input: string;
+  /** The input format. The default finds it from the text. */
+  from?: string;
+  /** The largest token estimate of a chunk. The default is 512. */
+  maxTokens?: number;
+  /** The tokens that a chunk repeats from the previous chunk. The default is 64. */
+  overlapTokens?: number;
+  /** Keeps only the main article of HTML input. */
+  mainContent?: boolean;
+  /** Cleans the document for a language model. */
+  clean?: boolean;
+}
+
+/** One chunk of a document. */
+export interface WeavonChunk {
+  /** The position of the chunk, from 0. */
+  index: number;
+  /** The heading texts from the top level down to the section of the chunk. */
+  heading_path: string[];
+  /** The text of the chunk as clean Markdown. */
+  markdown: string;
+  /** The token estimate of `markdown`. */
+  token_estimate: number;
+  /** The number of characters of `markdown`. */
+  char_count: number;
+  /** The index of the first top-level block of the chunk. */
+  block_start: number;
+  /** The index after the last top-level block of the chunk. */
+  block_end: number;
+  /** The plain-text document metadata, for example `title`. */
+  metadata: Record<string, string>;
+}
+
+/** The options of `WeavonWasm.lint`. */
+export interface LintOptions {
+  /** The document. */
+  input: string;
+  /** The input format. The default finds it from the text. */
+  from?: string;
+  /** The output form. The default is `json`. */
+  format?: "json" | "sarif" | "human";
+}
+
+/** A place in the document. Lines and columns start at 1. */
+export interface LintLocation {
+  file: string;
+  start_line: number;
+  start_col: number;
+  end_line: number;
+  end_col: number;
+}
+
+/** One finding of `WeavonWasm.lint` in the `json` format. */
+export interface LintFinding {
+  code: string;
+  severity: "error" | "warning" | "info" | "hint";
+  message: string;
+  location: LintLocation | null;
+  secondary: Array<{ location: LintLocation | null; label: string }>;
+  help: string | null;
+  suggestion: string | null;
+}
+
+/** Loads the module and returns a `WeavonWasm` instance. */
+export declare function createWeavon(source: WasmSource): Promise<WeavonWasm>;
+
+/**
+ * One loaded Weavon module. Each method runs in a sandbox with no files,
+ * no network and no environment, and throws a `WeavonError` on failure.
+ * After an internal error, the instance refuses later calls: make a new one.
+ */
+export declare class WeavonWasm {
+  private constructor();
+  /** Returns the version, the Pandoc version and the Cargo features. */
+  version(): WeavonVersion;
+  /** Returns the input format of the bytes, or `null` when no signature matches. */
+  sniffFormat(input: string | BinaryInput): string | null;
+  /** Converts a document and returns the output text. Use `convertBytes` for binary output. */
+  convert(options: ConvertOptions): string;
+  /** Converts a document and returns the output bytes. */
+  convertBytes(options: ConvertOptions): Uint8Array;
+  /** Compares two documents and returns the PDF or DOCX bytes. */
+  diff(options: DiffOptions & { to: "pdf" | "docx" }): Uint8Array;
+  /** Compares two documents and returns the output text. */
+  diff(options: DiffOptions): string;
+  /** Splits a document into chunks for retrieval. */
+  chunk(options: ChunkOptions): WeavonChunk[];
+  /** Checks a document and returns the report text. */
+  lint(options: LintOptions & { format: "human" }): string;
+  /** Checks a document and returns the SARIF 2.1.0 log. */
+  lint(options: LintOptions & { format: "sarif" }): Record<string, unknown>;
+  /** Checks a document and returns the findings. */
+  lint(options: LintOptions): LintFinding[];
+}

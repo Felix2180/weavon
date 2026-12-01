@@ -1,0 +1,50 @@
+[package]
+name = "weavon-wasm"
+description = "WebAssembly module for Weavon: sandboxed in-memory conversion, diff, chunks and lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+weavon = { workspace = true, default-features = false }
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+# The default templates of `standalone` output. `weavon-core` already links it.
+weavon-data = { workspace = true }
+weavon-pdf = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# The feature model of ADR 32. The core bundle must stay below 4 MB gzipped.
+[features]
+default = ["core-bundle"]
+core-bundle = ["weavon/format-markdown", "weavon/format-html"]
+pdf = ["dep:weavon-pdf", "weavon/reader-pdf"]
+latex = ["weavon/format-latex"]
+office = ["weavon/format-office"]
+epub = ["weavon/format-epub"]
+academic = ["weavon/format-academic", "weavon/citeproc"]
+all-formats = ["weavon/all-formats", "pdf"]
+
+# The same lints as the workspace, but `unsafe_code` is `deny` in place of
+# `forbid`: the module boundary must read raw pointers into linear memory and
+# export unmangled symbols. Only `src/abi.rs` has exceptions, and each one has
+# a `SAFETY` comment.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+panic = "warn"
+dbg_macro = "warn"

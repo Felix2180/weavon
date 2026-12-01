@@ -1,0 +1,1449 @@
+//! Tests of the PDF reader: the round trip of the embedded engine, untagged
+//! layout recovery, cross-reference streams, fonts, scanned pages and
+//! hostile input.
+
+#![cfg(test)]
+
+use std::io::Write as _;
+use std::time::{Duration, Instant};
+
+use weavon_ast::{
+    Attr, Block, Caption, Cell, ColSpec, Inline, ListAttributes, Meta, MetaValue, Pandoc, Row,
+    Table, TableBody, TableFoot, TableHead, Target,
+};
+use weavon_core::{Context, MediaItem, ReaderOptions, Severity};
+use weavon_pdf::{
+    EmbeddedPdfOptions, PAGE_TRUNCATED_DIAGNOSTIC_CODE, PdfPageFallback, PdfPageInfo,
+    SCANNED_PAGE_DIAGNOSTIC_CODE, STRUCTURE_TREE_DIAGNOSTIC_CODE, read_pdf, read_pdf_with_fallback,
+    write_embedded_pdf,
+};
+
+// Helpers for documents.
+
+fn words(text: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(Inline::Space);
+        }
+        out.push(Inline::Str(word.into()));
+    }
+    out
+}
+
+fn plain_cell(text: &str) -> Cell {
+    Cell {
+        content: vec![Block::Plain(words(text))],
+        ..Cell::default()
+    }
+}
+
+fn row(cells: &[&str]) -> Row {
+    Row {
+        attr: Attr::default(),
+        cells: cells.iter().map(|text| plain_cell(text)).collect(),
+    }
+}
+
+/// Returns the plain text of inlines.
+fn inline_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) | Inline::Code(_, text) => out.push_str(text),
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
+            Inline::Emph(inner) | Inline::Strong(inner) | Inline::Span(_, inner) => {
+                out.push_str(&inline_text(inner));
+            }
+            Inline::Link(_, inner, _) => out.push_str(&inline_text(inner)),
+            Inline::Image(_, alt, _) => out.push_str(&inline_text(alt)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Returns the plain text of blocks, one line for each block.
+fn block_text(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        match block {
+            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+                out.push_str(&inline_text(inlines));
+                out.push('\n');
+            }
+            Block::CodeBlock(_, text) => {
+                out.push_str(text);
+                out.push('\n');
+            }
+            Block::BlockQuote(inner) | Block::Div(_, inner) | Block::Figure(_, _, inner) => {
+                out.push_str(&block_text(inner));
+            }
+            Block::BulletList(items) | Block::OrderedList(_, items) => {
+                for item in items {
+                    out.push_str(&block_text(item));
+                }
+            }
+            Block::Table(table) => {
+                for row in table
+                    .head
+                    .rows
+                    .iter()
+                    .chain(table.bodies.iter().flat_map(|body| &body.body))
+                {
+                    for cell in &row.cells {
+                        out.push_str(&block_text(&cell.content));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn cell_text(cell: &Cell) -> String {
+    block_text(&cell.content).trim().to_owned()
+}
+
+fn read(bytes: &[u8]) -> (Pandoc, Context) {
+    let mut context = Context::pure();
+    let doc = read_pdf(bytes, &ReaderOptions::default(), &mut context).unwrap();
+    (doc, context)
+}
+
+fn read_error(bytes: &[u8]) -> String {
+    let mut context = Context::pure();
+    match read_pdf(bytes, &ReaderOptions::default(), &mut context) {
+        Ok(doc) => panic!("expected an error, got {doc:?}"),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+// Helpers for PDF files.
+
+fn zlib(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Returns a stream object body.
+fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+/// Builds a PDF file with a classic cross-reference table. Object `n` has
+/// the body `objects[n - 1]`.
+fn classic_pdf(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n", index + 1).bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let start = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        out.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} {trailer} >>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    out
+}
+
+/// A one-page document with the given content stream and font resources.
+fn page_pdf(content: &[u8], extra_resources: &str, extra_objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> {extra_resources} >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        stream("/Filter /FlateDecode", &zlib(content)),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    ];
+    objects.extend_from_slice(extra_objects);
+    classic_pdf(&objects, "/Root 1 0 R")
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = kind.to_vec();
+    crc_input.extend_from_slice(data);
+    out.extend(crc32(&crc_input).to_be_bytes());
+    out
+}
+
+/// A 2 by 2 RGB PNG file.
+fn tiny_png() -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = 2u32.to_be_bytes().to_vec();
+    header.extend(2u32.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    out.extend(png_chunk(b"IHDR", &header));
+    let rows = [0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255];
+    out.extend(png_chunk(b"IDAT", &zlib(&rows)));
+    out.extend(png_chunk(b"IEND", b""));
+    out
+}
+
+// The round trip of the embedded engine.
+
+fn rich_document() -> Pandoc {
+    let mut meta = Meta::default();
+    meta.0.insert(
+        "title".into(),
+        MetaValue::MetaInlines(words("Round Trip Report")),
+    );
+    meta.0.insert(
+        "author".into(),
+        MetaValue::MetaList(vec![MetaValue::MetaInlines(words("Ada Lovelace"))]),
+    );
+    let mut paragraph = words("This has");
+    paragraph.extend([
+        Inline::Space,
+        Inline::Emph(words("emphasised words")),
+        Inline::Space,
+        Inline::Str("and".into()),
+        Inline::Space,
+        Inline::Strong(words("strong words")),
+        Inline::Space,
+        Inline::Str("with".into()),
+        Inline::Space,
+        Inline::Code(Attr::default(), "inline_code".into()),
+        Inline::Space,
+        Inline::Str("inside.".into()),
+    ]);
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![ColSpec::default(); 2],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![row(&["Name", "Value"])],
+        },
+        bodies: vec![TableBody {
+            body: vec![row(&["Alpha", "10"]), row(&["Beta", "20"])],
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    };
+    Pandoc {
+        meta,
+        blocks: vec![
+            Block::Header(1, Attr::new("intro", vec![], vec![]), words("Introduction")),
+            Block::Para(paragraph),
+            Block::Header(2, Attr::new("details", vec![], vec![]), words("Details")),
+            Block::BulletList(vec![
+                vec![Block::Plain(words("First item"))],
+                vec![Block::Plain(words("Second item"))],
+            ]),
+            Block::OrderedList(
+                ListAttributes::default(),
+                vec![
+                    vec![Block::Plain(words("Step one"))],
+                    vec![Block::Plain(words("Step two"))],
+                ],
+            ),
+            Block::Table(Box::new(table)),
+            Block::BlockQuote(vec![Block::Para(words("Quoted wisdom stays here."))]),
+            Block::CodeBlock(
+                Attr::default(),
+                "fn main() {\n    println!(\"hi\");\n}".into(),
+            ),
+            Block::Para(vec![Inline::Image(
+                Attr::default(),
+                words("A tiny square"),
+                Target::new("square.png", ""),
+            )]),
+            Block::Para(words("The final paragraph.")),
+        ],
+    }
+}
+
+fn find_block<'a>(blocks: &'a [Block], test: &dyn Fn(&Block) -> bool) -> Option<&'a Block> {
+    for block in blocks {
+        if test(block) {
+            return Some(block);
+        }
+        let inner: Option<&[Block]> = match block {
+            Block::BlockQuote(inner) | Block::Div(_, inner) | Block::Figure(_, _, inner) => {
+                Some(inner)
+            }
+            _ => None,
+        };
+        if let Some(found) = inner.and_then(|inner| find_block(inner, test)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn has_inline(inlines: &[Inline], test: &dyn Fn(&Inline) -> bool) -> bool {
+    inlines.iter().any(|inline| {
+        test(inline)
+            || match inline {
+                Inline::Emph(inner) | Inline::Strong(inner) | Inline::Span(_, inner) => {
+                    has_inline(inner, test)
+                }
+                _ => false,
+            }
+    })
+}
+
+#[test]
+fn embedded_pdf_round_trip_keeps_structure() {
+    let mut context = Context::pure();
+    context.set_source_date_epoch(Some(1_700_000_000));
+    context.media.insert(
+        "square.png",
+        MediaItem {
+            mime_type: "image/png".into(),
+            contents: tiny_png(),
+        },
+    );
+    let pdf = write_embedded_pdf(
+        &rich_document(),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    let (doc, context) = read(&pdf);
+    assert!(
+        context.diagnostics().is_empty(),
+        "{:?}",
+        context.diagnostics()
+    );
+
+    assert_eq!(
+        doc.meta.0.get("title"),
+        Some(&MetaValue::MetaInlines(words("Round Trip Report")))
+    );
+    assert_eq!(
+        doc.meta.0.get("author"),
+        Some(&MetaValue::MetaList(vec![MetaValue::MetaInlines(words(
+            "Ada Lovelace"
+        ))]))
+    );
+
+    let blocks = &doc.blocks;
+    // The title block on the page repeats the metadata, so it goes.
+    assert_eq!(
+        blocks[0],
+        Block::Header(1, Attr::default(), words("Introduction")),
+        "{blocks:#?}"
+    );
+    assert!(blocks.contains(&Block::Header(2, Attr::default(), words("Details"))));
+
+    let Some(Block::Para(paragraph)) = find_block(
+        blocks,
+        &|block| matches!(block, Block::Para(inlines) if inline_text(inlines).starts_with("This has")),
+    ) else {
+        panic!("no styled paragraph in {blocks:#?}");
+    };
+    assert_eq!(
+        inline_text(paragraph),
+        "This has emphasised words and strong words with inline_code inside."
+    );
+    assert!(has_inline(paragraph, &|inline| *inline
+        == Inline::Emph(words("emphasised words"))));
+    assert!(has_inline(paragraph, &|inline| *inline
+        == Inline::Strong(words("strong words"))));
+    assert!(has_inline(
+        paragraph,
+        &|inline| matches!(inline, Inline::Code(_, code) if code == "inline_code")
+    ));
+
+    assert!(
+        blocks.contains(&Block::BulletList(vec![
+            vec![Block::Plain(words("First item"))],
+            vec![Block::Plain(words("Second item"))],
+        ])),
+        "{blocks:#?}"
+    );
+    let Some(Block::OrderedList(attributes, items)) =
+        find_block(blocks, &|block| matches!(block, Block::OrderedList(..)))
+    else {
+        panic!("no ordered list in {blocks:#?}");
+    };
+    assert_eq!(attributes.start, 1);
+    assert_eq!(
+        items,
+        &vec![
+            vec![Block::Plain(words("Step one"))],
+            vec![Block::Plain(words("Step two"))],
+        ]
+    );
+
+    let Some(Block::Table(table)) = find_block(blocks, &|block| matches!(block, Block::Table(_)))
+    else {
+        panic!("no table in {blocks:#?}");
+    };
+    let head: Vec<String> = table.head.rows[0].cells.iter().map(cell_text).collect();
+    assert_eq!(head, ["Name", "Value"]);
+    let body: Vec<Vec<String>> = table.bodies[0]
+        .body
+        .iter()
+        .map(|row| row.cells.iter().map(cell_text).collect())
+        .collect();
+    assert_eq!(body, [["Alpha", "10"], ["Beta", "20"]]);
+    assert_eq!(table.col_specs.len(), 2);
+
+    assert!(blocks.contains(&Block::BlockQuote(vec![Block::Para(words(
+        "Quoted wisdom stays here."
+    ))])));
+    assert!(
+        blocks.contains(&Block::CodeBlock(
+            Attr::default(),
+            "fn main() {\n    println!(\"hi\");\n}".into()
+        )),
+        "{blocks:#?}"
+    );
+    let Some(Block::Para(figure)) = find_block(
+        blocks,
+        &|block| matches!(block, Block::Para(inlines) if inlines.iter().any(|inline| matches!(inline, Inline::Image(..)))),
+    ) else {
+        panic!("no figure in {blocks:#?}");
+    };
+    assert!(matches!(&figure[..], [Inline::Image(_, alt, _)] if *alt == words("A tiny square")));
+    assert_eq!(
+        blocks.last(),
+        Some(&Block::Para(words("The final paragraph.")))
+    );
+    // Page numbers are artifacts.
+    assert!(!block_text(blocks).lines().any(|line| line.trim() == "1"));
+}
+
+// Untagged layout recovery.
+
+#[test]
+fn untagged_pdf_recovers_headings_paragraphs_lists_and_tables() {
+    let content = b"BT /F1 24 Tf 72 720 Td (Annual Report) Tj ET\n\
+        BT /F1 12 Tf 72 690 Td (This is the first paragraph of body text that) Tj ET\n\
+        BT /F1 12 Tf 72 676 Td (continues on a second line.) Tj ET\n\
+        BT /F1 12 Tf 72 650 Td (A second paragraph starts after a gap.) Tj ET\n\
+        BT /F1 12 Tf 72 624 Td (\\225 Apples) Tj ET\n\
+        BT /F1 12 Tf 72 610 Td (\\225 Pears) Tj ET\n\
+        BT /F2 12 Tf 72 584 Td (Fruit) Tj ET BT /F2 12 Tf 250 584 Td (Price) Tj ET\n\
+        BT /F1 12 Tf 72 570 Td (Apple) Tj ET BT /F1 12 Tf 250 570 Td (1.20) Tj ET\n\
+        BT /F1 12 Tf 72 556 Td (Pear) Tj ET BT /F1 12 Tf 250 556 Td (0.90) Tj ET\n\
+        BT /F1 17 Tf 72 520 Td (Summary) Tj ET\n\
+        BT /F1 12 Tf 72 500 Td [(Kerned) -40 ( text)] TJ ET\n\
+        BT /F1 12 Tf 72 486 Td (1. First step) Tj 0 -14 Td (2. Second step) Tj ET\n";
+    let (doc, context) = read(&page_pdf(content, "", &[]));
+    assert!(context.diagnostics().is_empty());
+    let blocks = doc.blocks;
+    assert_eq!(
+        blocks[0],
+        Block::Header(1, Attr::default(), words("Annual Report"))
+    );
+    assert_eq!(
+        blocks[1],
+        Block::Para(words(
+            "This is the first paragraph of body text that continues on a second line."
+        ))
+    );
+    assert_eq!(
+        blocks[2],
+        Block::Para(words("A second paragraph starts after a gap."))
+    );
+    assert_eq!(
+        blocks[3],
+        Block::BulletList(vec![
+            vec![Block::Plain(words("Apples"))],
+            vec![Block::Plain(words("Pears"))],
+        ])
+    );
+    let Block::Table(table) = &blocks[4] else {
+        panic!("no table in {blocks:#?}");
+    };
+    let head: Vec<String> = table.head.rows[0].cells.iter().map(cell_text).collect();
+    assert_eq!(head, ["Fruit", "Price"]);
+    let body: Vec<Vec<String>> = table.bodies[0]
+        .body
+        .iter()
+        .map(|row| row.cells.iter().map(cell_text).collect())
+        .collect();
+    assert_eq!(body, [["Apple", "1.20"], ["Pear", "0.90"]]);
+    assert_eq!(
+        blocks[5],
+        Block::Header(2, Attr::default(), words("Summary"))
+    );
+    assert_eq!(blocks[6], Block::Para(words("Kerned text")));
+    let Block::OrderedList(attributes, items) = &blocks[7] else {
+        panic!("no ordered list in {blocks:#?}");
+    };
+    assert_eq!(attributes.start, 1);
+    assert_eq!(
+        items,
+        &vec![
+            vec![Block::Plain(words("First step"))],
+            vec![Block::Plain(words("Second step"))],
+        ]
+    );
+    assert_eq!(blocks.len(), 8);
+}
+
+// Cross-reference streams, object streams and fonts.
+
+/// Applies the PNG Up filter to rows of `width` bytes.
+fn png_up(data: &[u8], width: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut previous = vec![0u8; width];
+    for row in data.chunks(width) {
+        out.push(2);
+        for (index, &byte) in row.iter().enumerate() {
+            out.push(byte.wrapping_sub(previous[index]));
+        }
+        previous = row.to_vec();
+    }
+    out
+}
+
+#[test]
+fn reads_xref_streams_object_streams_to_unicode_and_differences() {
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+        1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+        3 beginbfchar <0001> <03B1> <0003> <D83DDE00> <0004> <00660069> endbfchar\n\
+        1 beginbfrange <0002> <0002> [<00E9>] endbfrange\n\
+        1 beginbfrange <0010> <0012> <03B2> endbfrange\n\
+        endcmap CMapName currentdict /CMap defineresource pop end end";
+    let content = b"BT /F1 12 Tf 72 700 Td <00010002000300040010001100 12> Tj ET\n\
+        BT /F2 12 Tf 72 670 Td (AB\\200) Tj ET\n";
+    // The objects in the object stream: 1, 2, 3, 4, 5 and 7.
+    let packed: [(u32, &str); 6] = [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>",
+        ),
+        (
+            4,
+            "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+NotoSans /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>",
+        ),
+        (
+            5,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /emdash /Euro 128 /quotedblleft] >> >>",
+        ),
+        (
+            7,
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+NotoSans /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [1 [500 500 500 500] 16 18 500] /DW 1000 >>",
+        ),
+    ];
+    let mut header = String::new();
+    let mut body = String::new();
+    for (id, text) in packed {
+        header.push_str(&format!("{id} {} ", body.len()));
+        body.push_str(text);
+        body.push('\n');
+    }
+    let first = header.len();
+    let object_stream = format!("{header}{body}");
+
+    // A wrong index in the cross-reference stream finds the object
+    // through the object number index of the object stream.
+    for shift in [0u16, 100] {
+        let mut out = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut offsets = std::collections::BTreeMap::new();
+        let mut add = |out: &mut Vec<u8>, id: u32, body: Vec<u8>| {
+            offsets.insert(id, out.len());
+            out.extend(format!("{id} 0 obj\n").bytes());
+            out.extend(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        add(&mut out, 6, stream("/Filter /FlateDecode", &zlib(content)));
+        add(
+            &mut out,
+            8,
+            stream("/Filter /ASCIIHexDecode", hex(to_unicode).as_bytes()),
+        );
+        add(
+            &mut out,
+            9,
+            stream(
+                &format!("/Type /ObjStm /N 6 /First {first} /Filter /FlateDecode"),
+                &zlib(object_stream.as_bytes()),
+            ),
+        );
+        let xref_offset = out.len();
+        offsets.insert(10, xref_offset);
+        // Rows of /W [1 4 2]: the type, the offset or stream, the index.
+        let mut rows = Vec::new();
+        let packed_index = |id: u32| [1u32, 2, 3, 4, 5, 7].iter().position(|&p| p == id);
+        for id in 0..=10u32 {
+            let (kind, second, third): (u8, u32, u16) = if id == 0 {
+                (0, 0, 65535)
+            } else if let Some(index) = packed_index(id) {
+                (2, 9, index as u16 + shift)
+            } else {
+                (1, offsets[&id] as u32, 0)
+            };
+            rows.push(kind);
+            rows.extend(second.to_be_bytes());
+            rows.extend(third.to_be_bytes());
+        }
+        let xref_data = zlib(&png_up(&rows, 7));
+        out.extend(b"10 0 obj\n");
+        out.extend(stream(
+            "/Type /XRef /Size 11 /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 >>",
+            &xref_data,
+        ));
+        out.extend(format!("\nendobj\nstartxref\n{xref_offset}\n%%EOF\n").bytes());
+
+        let (doc, context) = read(&out);
+        assert!(context.diagnostics().is_empty());
+        assert_eq!(
+            doc.blocks,
+            vec![
+                Block::Para(vec![Inline::Str(
+                    "\u{3B1}\u{E9}\u{1F600}fi\u{3B2}\u{3B3}\u{3B4}".into()
+                )]),
+                Block::Para(vec![Inline::Str("\u{2014}\u{20AC}\u{201C}".into())]),
+            ]
+        );
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+    out.push('>');
+    out
+}
+
+// Scanned pages.
+
+fn scanned_pdf() -> Vec<u8> {
+    let content = b"q 612 0 0 792 0 0 cm /Im1 Do Q\n";
+    page_pdf(
+        content,
+        "/XObject << /Im1 7 0 R >>",
+        &[stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &[128],
+        )],
+    )
+}
+
+struct MockOcr {
+    pages: Vec<PdfPageInfo>,
+}
+
+impl PdfPageFallback for MockOcr {
+    fn extract_page(&mut self, page: &PdfPageInfo) -> Option<Vec<Block>> {
+        self.pages.push(page.clone());
+        Some(vec![Block::Para(words("Recognised text"))])
+    }
+}
+
+#[test]
+fn scanned_page_without_fallback_warns() {
+    let (doc, context) = read(&scanned_pdf());
+    assert!(doc.blocks.is_empty());
+    let diagnostics = context.diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.code, SCANNED_PAGE_DIAGNOSTIC_CODE);
+    assert_eq!(diagnostic.code, "W_PDF_SCANNED_PAGE_NEEDS_OCR");
+    assert_eq!(diagnostic.severity, Severity::Warning);
+    assert!(diagnostic.message.contains("ScannedPageNeedsOcr"));
+    assert!(diagnostic.message.contains("page 1"));
+    assert!(diagnostic.help.is_some());
+}
+
+#[test]
+fn scanned_page_uses_the_fallback_hook() {
+    let mut hook = MockOcr { pages: Vec::new() };
+    let mut context = Context::pure();
+    let doc = read_pdf_with_fallback(
+        &scanned_pdf(),
+        &ReaderOptions::default(),
+        &mut context,
+        Some(&mut hook),
+    )
+    .unwrap();
+    assert_eq!(doc.blocks, vec![Block::Para(words("Recognised text"))]);
+    assert!(context.diagnostics().is_empty());
+    assert_eq!(
+        hook.pages,
+        vec![PdfPageInfo {
+            page_number: 1,
+            width_pt: 612.0,
+            height_pt: 792.0,
+            image_count: 1,
+            text_chars: 0,
+        }]
+    );
+}
+
+// Hostile input.
+
+#[test]
+fn rejects_input_that_is_not_pdf() {
+    assert!(read_error(b"hello world").contains("not a PDF file"));
+}
+
+#[test]
+fn rejects_encrypted_files() {
+    let pdf = classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            b"<< /Filter /Standard /V 1 /R 2 /O (x) /U (y) /P -4 >>".to_vec(),
+        ],
+        "/Root 1 0 R /Encrypt 3 0 R",
+    );
+    assert!(read_error(&pdf).contains("encrypted PDF files are not supported"));
+}
+
+#[test]
+fn rejects_a_cyclic_prev_chain() {
+    let mut pdf = classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        ],
+        "/Root 1 0 R /Prev 0000000000",
+    );
+    // Point /Prev at the table itself. The new value has the same length,
+    // so the offsets stay valid.
+    let start = pdf.windows(10).rposition(|w| w == b"startxref\n").unwrap() + 10;
+    let end = start + pdf[start..].iter().position(|&b| b == b'\n').unwrap();
+    let offset = String::from_utf8(pdf[start..end].to_vec()).unwrap();
+    let at = pdf
+        .windows(16)
+        .position(|w| w == b"/Prev 0000000000")
+        .unwrap();
+    pdf[at + 6..at + 16].copy_from_slice(format!("{offset:0>10}").as_bytes());
+    assert!(read_error(&pdf).contains("cycle"));
+}
+
+#[test]
+fn rejects_a_cyclic_page_tree() {
+    let pdf = classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Pages /Kids [2 0 R] /Count 1 >>".to_vec(),
+        ],
+        "/Root 1 0 R",
+    );
+    assert!(read_error(&pdf).contains("/Pages tree has a cycle"));
+}
+
+#[test]
+fn ignores_a_cyclic_structure_tree() {
+    let content = b"/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (Hello cycle) Tj ET EMC\n";
+    // Element 7 has itself as a kid.
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /StructParents 0 >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K 7 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /P /K [0 7 0 R] /Pg 3 0 R >>".to_vec(),
+    ];
+    let (doc, context) = read(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert_eq!(doc.blocks, vec![Block::Para(words("Hello cycle"))]);
+    assert_eq!(context.diagnostics().len(), 1);
+    assert_eq!(
+        context.diagnostics()[0].code,
+        STRUCTURE_TREE_DIAGNOSTIC_CODE
+    );
+}
+
+#[test]
+fn a_repeated_marked_content_reference_gives_its_text_once() {
+    let content = b"/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (Only once) Tj ET EMC\n";
+    let kids = "0 ".repeat(200_000);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K 7 0 R >>".to_vec(),
+        format!("<< /Type /StructElem /S /P /Pg 3 0 R /K [{kids}] >>").into_bytes(),
+    ];
+    let (doc, context) = read(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert!(context.diagnostics().is_empty());
+    assert_eq!(doc.blocks, vec![Block::Para(words("Only once"))]);
+}
+
+#[test]
+fn stops_a_cyclic_form_xobject() {
+    let content = b"/Fm1 Do\n";
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 7 0 R >> >>",
+        b"BT /F1 12 Tf 72 700 Td (Inside form) Tj ET /Fm1 Do",
+    );
+    let pdf = page_pdf(content, "/XObject << /Fm1 7 0 R >>", &[form]);
+    let (doc, _) = read(&pdf);
+    assert_eq!(doc.blocks, vec![Block::Para(words("Inside form"))]);
+}
+
+#[test]
+fn rejects_a_flate_bomb_without_large_memory() {
+    let bomb = zlib(&vec![b' '; 40 << 20]);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        stream("/Filter /FlateDecode", &bomb),
+    ];
+    let error = read_error(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert!(error.contains("decodes to more than"), "{error}");
+}
+
+#[test]
+fn rejects_deeply_nested_objects() {
+    let deep = format!(
+        "<< /Type /Catalog /Pages 2 0 R /Deep {}1{} >>",
+        "[".repeat(5000),
+        "]".repeat(5000)
+    );
+    let objects = vec![
+        deep.into_bytes(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+    ];
+    let error = read_error(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert!(error.contains("nest deeper"), "{error}");
+}
+
+#[test]
+fn malformed_and_truncated_input_never_panics() {
+    let mut context = Context::pure();
+    context.set_source_date_epoch(Some(1_700_000_000));
+    let pdf = write_embedded_pdf(
+        &rich_document(),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    let options = ReaderOptions::default();
+    let step = (pdf.len() / 97).max(1);
+    for end in (0..pdf.len()).step_by(step) {
+        let _ = read_pdf(&pdf[..end], &options, &mut Context::pure());
+    }
+    // Flip bytes with a fixed pseudo-random sequence.
+    let mut seed = 0x2545_F491u32;
+    for _ in 0..150 {
+        let mut copy = pdf.clone();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let index = seed as usize % copy.len();
+            copy[index] = (seed >> 24) as u8;
+        }
+        let _ = read_pdf(&copy, &options, &mut Context::pure());
+    }
+    // Damaged structure: the cross-reference offsets point nowhere, but
+    // the reader scans the file for objects.
+    let content = b"BT /F1 12 Tf 72 700 Td (Recovered text) Tj ET\n";
+    let mut damaged = page_pdf(content, "", &[]);
+    let start = damaged
+        .windows(4)
+        .position(|window| window == b"xref")
+        .unwrap();
+    damaged.truncate(start);
+    damaged.extend(b"trailer\n<< /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+    let (doc, _) = read(&damaged);
+    assert_eq!(doc.blocks, vec![Block::Para(words("Recovered text"))]);
+}
+
+// Work limits for hostile input. Each test builds the repro pattern of
+// one review finding and checks that the reader stops fast. The reader
+// sets no deadline in these tests, the same as the C ABI, Python, WASM
+// and Node surfaces.
+
+/// Reads `bytes` and returns the result and the time it took.
+fn timed_read(bytes: &[u8], context: &mut Context) -> (weavon_core::Result<Pandoc>, Duration) {
+    let start = Instant::now();
+    let result = read_pdf(bytes, &ReaderOptions::default(), context);
+    (result, start.elapsed())
+}
+
+fn has_code(context: &Context, code: &str) -> bool {
+    context
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == code)
+}
+
+/// A document with the given pages. Each page is a content stream; all
+/// pages share the font `F1` and the form `X`, object 4.
+fn pages_pdf(contents: &[Vec<u8>], form: &[u8]) -> Vec<u8> {
+    let count = contents.len();
+    let kids: Vec<String> = (0..count)
+        .map(|index| format!("{} 0 R", 5 + 2 * index))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {count} /Resources << /Font << /F1 3 0 R >> /XObject << /X 4 0 R >> >> /MediaBox [0 0 612 792] >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >>",
+            form,
+        ),
+    ];
+    for (index, content) in contents.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>",
+                6 + 2 * index
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("", content));
+    }
+    classic_pdf(&objects, "/Root 1 0 R")
+}
+
+#[test]
+fn c1_inherited_resources_are_shared_across_many_kids() {
+    // One /Pages node with a 20 KB inline /Resources and 50,000 kids that
+    // are missing objects. Each kid used to copy the /Resources.
+    let names = "/PDF ".repeat(4000);
+    let kids = (0..50_000)
+        .map(|id| format!("{} 0 R", 1000 + id))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Resources << /ProcSet [{names}] >> /Kids [{kids}] /Count 50000 >>"
+        )
+        .into_bytes(),
+    ];
+    let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
+    assert!(result.unwrap().blocks.is_empty());
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+
+    // A node with more kids than the node limit stops before its kids go
+    // on the stack.
+    let kids = "9 0 R ".repeat(100_001);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>").into_bytes(),
+    ];
+    let error = read_error(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert!(error.contains("more than 100000 nodes"), "{error}");
+}
+
+#[test]
+fn c2_form_replay_stops_at_the_document_text_budget() {
+    // One page runs form X 20,000 times. The form shows a 10 KB string.
+    let text = "w".repeat(10_000);
+    let form = format!("BT /F1 12 Tf 72 700 Td ({text}) Tj ET");
+    let content = b"/X Do\n".repeat(20_000);
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&pages_pdf(&[content], form.as_bytes()), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+    let kept = block_text(&doc.blocks).len();
+    assert!(kept > 0 && kept < 4 << 20, "{kept}");
+
+    // Many pages that each run the form: the budget is for the document,
+    // so the reader stops and skips the pages after the limit.
+    let pages = vec![b"/X Do\n".repeat(100); 300];
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&pages_pdf(&pages, form.as_bytes()), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(block_text(&doc.blocks).len() < 4 << 20);
+    let skipped = context
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == PAGE_TRUNCATED_DIAGNOSTIC_CODE)
+        .unwrap();
+    assert!(skipped.message.contains("skips the"), "{}", skipped.message);
+}
+
+#[test]
+fn c2_form_runs_have_a_document_limit() {
+    // Each form run shows no text, so only the form run count stops it.
+    let pages = vec![b"/X Do\n".repeat(10_000); 10];
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&pages_pdf(&pages, b"q Q"), &mut context);
+    result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+}
+
+#[test]
+fn h1_a_shared_alt_string_counts_for_each_reference() {
+    // 20,000 /Figure elements refer to one 20 KB /Alt string.
+    let alt = format!("({})", "a".repeat(20_000));
+    let kids = (0..20_000)
+        .map(|_| "<< /S /Figure /Alt 6 0 R >>")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        format!("<< /Type /StructTreeRoot /K << /S /Document /K [{kids}] >> >>").into_bytes(),
+        alt.into_bytes(),
+    ];
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+    let kept = block_text(&doc.blocks).len();
+    assert!(kept > 20_000 && kept < 4 << 20, "{kept}");
+}
+
+#[test]
+fn h2_h3_repeated_cmap_and_width_ranges_stop_fast() {
+    let mut cmap =
+        b"begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 200 beginbfrange "
+            .to_vec();
+    for _ in 0..200 {
+        cmap.extend_from_slice(b"<0000> <FFFE> <0041> ");
+    }
+    cmap.extend_from_slice(b"endbfrange endcmap");
+    let widths = "0 65534 500 ".repeat(200);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT /F1 12 Tf 72 700 Td <0000> Tj ET"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".to_vec(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /W [{widths}] >>").into_bytes(),
+        stream("", &cmap),
+    ];
+    let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_eq!(block_text(&doc.blocks).trim(), "A");
+}
+
+#[test]
+fn h4_a_refused_table_is_scanned_once() {
+    // 20,000 aligned two-column lines, and a cell budget of 1,000 cells.
+    // Each line used to start a new scan to the end of the page.
+    let mut content = b"BT /F1 1 Tf 1 TL 72 30000 Td ".to_vec();
+    for _ in 0..20_000 {
+        content.extend_from_slice(b"[(a)-22800(b)]TJ T* ");
+    }
+    content.extend_from_slice(b"ET");
+    let mut context = Context::pure();
+    context.limits.max_table_cells = 1000;
+    let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(!doc.blocks.is_empty());
+    assert!(
+        !doc.blocks
+            .iter()
+            .any(|block| matches!(block, Block::Table(_)))
+    );
+}
+
+#[test]
+fn h7_recovery_scans_each_byte_once() {
+    // `trailer(` without `)`: each trailer used to parse a string to the
+    // end of the file.
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    while pdf.len() < 100_000 {
+        pdf.extend_from_slice(b"trailer(");
+    }
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    assert!(result.is_err());
+    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+
+    // A trailer dictionary with a string that does not end.
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    while pdf.len() < 100_000 {
+        pdf.extend_from_slice(b"trailer<</A(");
+    }
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    assert!(result.is_err());
+    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+
+    // Objects with strings that do not end: each object parse used to
+    // read to the end of the file.
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut id = 1;
+    while pdf.len() < 100_000 {
+        pdf.extend(format!("{id} 0 obj(").bytes());
+        id += 1;
+    }
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    assert!(result.is_err());
+    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+}
+
+#[test]
+fn h7_comment_after_trailer_scans_each_byte_once() {
+    // `trailer%` without a line end: each comment used to run to the end
+    // of the file, and the next scan started before it.
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    while pdf.len() < 100_000 {
+        pdf.extend_from_slice(b"trailer%");
+    }
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    assert!(result.is_err());
+    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+}
+
+#[test]
+fn c1_h1_long_names_are_shared() {
+    // A 50 KB name as the inherited /Resources and /MediaBox of 20,000
+    // kids that are missing objects. Each kid used to copy the name.
+    let name = format!("/{}", "N".repeat(50_000));
+    let kids = (0..20_000)
+        .map(|id| format!("{} 0 R", 1000 + id))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Resources {name} /MediaBox {name} /Kids [{kids}] /Count 20000 >>"
+        )
+        .into_bytes(),
+    ];
+    let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
+    assert!(result.unwrap().blocks.is_empty());
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+
+    // A /RoleMap that maps /X to a 50 KB name, and 20,000 /X elements.
+    // Each element used to copy the name as its type.
+    let kids = "<< /S /X >> ".repeat(20_000);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        format!(
+            "<< /Type /StructTreeRoot /RoleMap << /X {name} >> /K << /S /Document /K [{kids}] >> >>"
+        )
+        .into_bytes(),
+    ];
+    let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
+    assert!(result.unwrap().blocks.is_empty());
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+/// Returns a `/ToUnicode` CMap: a `bfrange` of 2-byte codes from `low` to
+/// `high` with the destination `destination`, then code `<01>` to `Z`.
+fn filler_cmap(low: &str, high: &str, destination: &str) -> Vec<u8> {
+    format!(
+        "begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+         1 beginbfrange <{low}> <{high}> <{destination}> endbfrange \
+         1 beginbfchar <01> <005A> endbfchar endcmap"
+    )
+    .into_bytes()
+}
+
+/// A one-page document. Font `Fn` (n from 1) is a Helvetica font with the
+/// CMap `cmaps[n - 1]`.
+fn cmap_fonts_pdf(content: &[u8], cmaps: &[Vec<u8>]) -> Vec<u8> {
+    let fonts: Vec<String> = (0..cmaps.len())
+        .map(|index| format!("/F{} {} 0 R", index + 1, 5 + 2 * index))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << {} >> >> /Contents 4 0 R >>",
+            fonts.join(" ")
+        )
+        .into_bytes(),
+        stream("/Filter /FlateDecode", &zlib(content)),
+    ];
+    for (index, cmap) in cmaps.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {} 0 R >>",
+                6 + 2 * index
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("/Filter /FlateDecode", &zlib(cmap)));
+    }
+    classic_pdf(&objects, "/Root 1 0 R")
+}
+
+#[test]
+fn h2_cmap_destinations_and_text_have_limits() {
+    // One `bfrange` of 65,535 codes with a 4 KB destination. Each code
+    // used to keep the whole destination.
+    let cmap = filler_cmap("0000", "FFFE", &"0041".repeat(1024));
+    let content = b"BT /F1 12 Tf 72 700 Td <01> Tj ET";
+    let (result, elapsed) = timed_read(&cmap_fonts_pdf(content, &[cmap]), &mut Context::pure());
+    result.unwrap();
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+
+    // A range of 49,152 codes with 32 bytes of text each is 1.5 MiB. The
+    // CMap keeps 1 MiB, so the parse stops and `<01>` gets no text.
+    let cmap = filler_cmap("0000", "BFFF", &"0041".repeat(32));
+    let content = b"BT /F1 12 Tf 72 700 Td <01> Tj ET";
+    let (doc, _) = read(&cmap_fonts_pdf(content, &[cmap]));
+    assert!(!block_text(&doc.blocks).contains('Z'));
+
+    // Each CMap keeps 512 KiB and maps `<01>` to `Z`. All CMaps of the
+    // document keep at most 4 MiB, so only the first 7 fonts map `<01>`.
+    let cmap = filler_cmap("0100", "40FF", &"0041".repeat(32));
+    let mut content = b"BT 12 TL 72 700 Td ".to_vec();
+    for font in 1..=10 {
+        content.extend(format!("/F{font} 12 Tf <01> Tj T* ").bytes());
+    }
+    content.extend_from_slice(b"ET");
+    let (result, elapsed) = timed_read(
+        &cmap_fonts_pdf(&content, &vec![cmap; 10]),
+        &mut Context::pure(),
+    );
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    let text = block_text(&doc.blocks);
+    assert_eq!(text.matches('Z').count(), 7, "{text}");
+
+    // The reader cuts a destination to 64 bytes: 32 UTF-16 code units.
+    let cmap = format!(
+        "begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+         1 beginbfchar <01> <{}> endbfchar endcmap",
+        "0042".repeat(100)
+    )
+    .into_bytes();
+    let content = b"BT /F1 12 Tf 72 700 Td <01> Tj ET";
+    let (doc, _) = read(&cmap_fonts_pdf(content, &[cmap]));
+    assert_eq!(block_text(&doc.blocks).trim(), "B".repeat(32));
+}
+
+#[test]
+fn c2_show_stops_at_the_text_budget() {
+    // Code `<01>` maps to a long destination, and one `Tj` shows it
+    // 100,000 times. The string used to grow to its full size before
+    // the budget check, and then the reader dropped all of it.
+    let cmap = format!(
+        "begincmap 1 begincodespacerange <00> <FF> endcodespacerange \
+         1 beginbfchar <01> <{}> endbfchar endcmap",
+        "0041".repeat(64)
+    )
+    .into_bytes();
+    let glyphs = [1u8; 100_000];
+    let mut content = b"BT /F1 12 Tf 72 700 Td (".to_vec();
+    content.extend_from_slice(&glyphs);
+    content.extend_from_slice(b") Tj ET");
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(
+        &cmap_fonts_pdf(&content, std::slice::from_ref(&cmap)),
+        &mut context,
+    );
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+    let kept = block_text(&doc.blocks).len();
+    assert!(kept > 512 << 10 && kept < 4 << 20, "{kept}");
+
+    // A `TJ` array of 50 such strings. The 5 MB content stream permits
+    // about 11 MB of text: 3 strings of 3.2 MB and a part of the fourth
+    // string. The array stops at that string.
+    let mut content = b"BT /F1 12 Tf 72 700 Td [".to_vec();
+    for _ in 0..50 {
+        content.push(b'(');
+        content.extend_from_slice(&glyphs);
+        content.extend_from_slice(b") -10 ");
+    }
+    content.extend_from_slice(b"] TJ ET");
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&cmap_fonts_pdf(&content, &[cmap]), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+    let kept = block_text(&doc.blocks).len();
+    assert!(kept > 10 << 20 && kept < 12 << 20, "{kept}");
+}
+
+#[test]
+fn h7_every_content_token_counts() {
+    // Operands without operators: the operand tokens count too.
+    let content = b"1 ".repeat(1_100_000);
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
+    result.unwrap();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+
+    // The tokens inside one large array count, so the array stops at the
+    // limit.
+    let mut content = b"BT /F1 12 Tf 72 700 Td (Before) Tj ET [".to_vec();
+    content.extend(b"1 ".repeat(1_100_000));
+    content.extend(b"] TJ");
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
+    assert_eq!(doc.blocks, vec![Block::Para(words("Before"))]);
+}
+
+#[test]
+fn h7_failed_filter_output_takes_from_the_decode_budget() {
+    // Each stream inflates 4 MB and then fails at its predictor. The
+    // failed output counts, so the 17th stream passes the 64 MiB budget.
+    let bomb = zlib(&vec![0u8; 4 << 20]);
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+    ];
+    let refs: Vec<String> = (0..20).map(|index| format!("{} 0 R", 4 + index)).collect();
+    objects.push(
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents [{}] >>",
+            refs.join(" ")
+        )
+        .into_bytes(),
+    );
+    for _ in 0..20 {
+        objects.push(stream(
+            "/Filter /FlateDecode /DecodeParms << /Predictor 99 >>",
+            &bomb,
+        ));
+    }
+    let error = read_error(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert!(error.contains("decodes to more than"), "{error}");
+}
+
+#[test]
+fn h7_failed_lookups_are_cached() {
+    // 3,000 streams have /Length 9000 0 R. Object 9000 is a stream with
+    // no endstream before 1 MB of other bytes. Each stream used to parse
+    // object 9000 again and search the 1 MB.
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+    ];
+    let count = 3000;
+    let refs: Vec<String> = (0..count)
+        .map(|index| format!("{} 0 R", 5 + index))
+        .collect();
+    objects.push(
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents [{}] >>",
+            refs.join(" ")
+        )
+        .into_bytes(),
+    );
+    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    for index in 0..count {
+        let data = if index == 0 {
+            "BT /F1 12 Tf 72 700 Td (Cached) Tj ET"
+        } else {
+            ""
+        };
+        objects.push(format!("<< /Length 9000 0 R >>\nstream\n{data}\nendstream").into_bytes());
+    }
+    let mut pdf = classic_pdf(&objects, "/Root 1 0 R");
+    let at = pdf.windows(4).position(|window| window == b"xref").unwrap();
+    let mut tail = pdf.split_off(at);
+    pdf.extend(b"9000 0 obj\n<< >>\nstream\n");
+    pdf.extend(vec![b'x'; 1 << 20]);
+    pdf.push(b'\n');
+    // The cross-reference table moves after the new bytes, so the reader
+    // uses the scan of the file.
+    tail.splice(0..0, b"\n".iter().copied());
+    pdf.extend(tail);
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_eq!(doc.blocks, vec![Block::Para(words("Cached"))]);
+}
+
+#[test]
+fn m1_title_block_removal_is_linear() {
+    let count = 40_000;
+    let mut content = b"BT /F1 10 Tf 72 2000000 Td (T) Tj 0 -30 Td ".to_vec();
+    for _ in 0..count {
+        content.extend_from_slice(b"(a) Tj 0 -30 Td ");
+    }
+    content.extend_from_slice(b"ET");
+    let info = format!("<< /Title (T) /Author ({}) >>", "a;".repeat(count));
+    let mut pdf = page_pdf(&content, "", &[info.into_bytes()]);
+    let at = pdf
+        .windows(11)
+        .position(|window| window == b"/Root 1 0 R")
+        .unwrap();
+    pdf.splice(at..at, b"/Info 7 0 R ".iter().copied());
+    let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
+    let doc = result.unwrap();
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert!(doc.blocks.is_empty(), "{:?}", doc.blocks.first());
+}
+
+#[test]
+fn m2_tagged_table_spans_take_from_the_cell_budget() {
+    let content = b"/TD <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (One) Tj ET EMC\n\
+        /TD <</MCID 1>> BDC BT /F1 12 Tf 300 700 Td (Two) Tj ET EMC\n";
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K << /S /Table /K << /S /TR /K [<< /S /TD /Pg 3 0 R /K 0 /A << /ColSpan 1000 >> >> << /S /TD /Pg 3 0 R /K 1 /A << /ColSpan 1000 >> >>] >> >> >>".to_vec(),
+    ];
+    let pdf = classic_pdf(&objects, "/Root 1 0 R");
+    let mut context = Context::pure();
+    context.limits.max_table_cells = 100;
+    let doc = read_pdf(&pdf, &ReaderOptions::default(), &mut context).unwrap();
+    let columns: usize = doc
+        .blocks
+        .iter()
+        .map(|block| match block {
+            Block::Table(table) => table.col_specs.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(columns <= 100, "{columns}");
+    // With a budget for the spans, the row stays.
+    let mut context = Context::pure();
+    context.limits.max_table_cells = 2000;
+    let doc = read_pdf(&pdf, &ReaderOptions::default(), &mut context).unwrap();
+    let Some(Block::Table(table)) = doc.blocks.first() else {
+        panic!("{:?}", doc.blocks);
+    };
+    assert_eq!(table.col_specs.len(), 2000);
+}

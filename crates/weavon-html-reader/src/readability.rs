@@ -1,0 +1,957 @@
+//! Main content extraction: keeps the main article of a web page and removes
+//! navigation, footers, side bars, scripts, and styles (ADR 34 item 6).
+//!
+//! The extraction works on the `weavon-tagsoup` tokens in four steps.
+//!
+//! 1. Build a small element tree. Each node holds the range of tokens that it
+//!    covers. The tree has a depth limit and a node limit, and all walks are
+//!    loops, so hostile input cannot use too much memory or stack.
+//! 2. Mark boilerplate subtrees as removed.
+//! 3. Score each container by its text density, its punctuation, its link
+//!    text ratio, and its semantic tag, and select the best container.
+//! 4. Render the tokens of the selected container, without the removed
+//!    subtrees, as an HTML fragment for the normal reader.
+
+use weavon_ast::{Pandoc, Text};
+use weavon_core::{Context, ReaderOptions, Result, Sources};
+use weavon_tagsoup::{Token, TokenKind, escape_into, render_close, render_open};
+
+use crate::text::attribute;
+
+/// The settings of the main content extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainContentOptions {
+    /// Keeps the document `<title>` as the `title` metadata when the
+    /// selected content has no `<h1>`.
+    pub preserve_title: bool,
+    /// The smallest count of non-space characters that a container must hold
+    /// to be a candidate. A page with no such container keeps its full body.
+    pub min_text_len: usize,
+}
+
+impl Default for MainContentOptions {
+    fn default() -> Self {
+        MainContentOptions {
+            preserve_title: true,
+            min_text_len: 80,
+        }
+    }
+}
+
+/// Reads HTML and keeps only the main content, with the default settings.
+pub fn read_html_main_content(
+    sources: &Sources,
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    read_html_main_content_with(sources, options, &MainContentOptions::default(), context)
+}
+
+/// Reads HTML and keeps only the main content.
+///
+/// The function selects the main content of the input, then gives the
+/// result to the normal HTML reader. Thus tables, code, math, lists,
+/// headings, links, and images have the normal document tree.
+pub fn read_html_main_content_with(
+    sources: &Sources,
+    options: &ReaderOptions,
+    main_opts: &MainContentOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    let input = sources.concat();
+    let mut html = {
+        let check = || context.check_deadline();
+        extract(&input, main_opts, &check)?
+    };
+    if !html.is_empty() {
+        html.push('\n');
+    }
+    crate::read_html(&html, crate::SOURCE_NAME, options, context)
+}
+
+/// Returns the main content of an HTML page as an HTML fragment.
+///
+/// The output has no boilerplate subtrees. When `preserve_title` is true and
+/// the selected content has no `<h1>`, the output starts with a `<head>`
+/// that holds the document `<title>`. The function is deterministic.
+pub fn extract_main_html(html: &str, main_opts: &MainContentOptions) -> String {
+    extract(html, main_opts, &|| Ok(())).unwrap_or_default()
+}
+
+/// The largest depth of the element tree. A deeper element becomes part of
+/// its deepest ancestor in the tree.
+const MAX_DEPTH: usize = 512;
+/// The largest count of elements in the tree. Later elements become part of
+/// the element that is open.
+const MAX_NODES: usize = 500_000;
+/// The count of tokens between two deadline checks.
+const CHECK_EVERY: usize = 1024;
+/// The largest count of open elements that a close tag looks through.
+const CLOSE_SCAN: usize = 128;
+/// The smallest count of characters in a block that gives points.
+const MIN_BLOCK_LEN: usize = 25;
+/// The link text ratio above which a container gets a large penalty.
+const LINK_HEAVY: f64 = 0.45;
+
+type Check<'a> = &'a dyn Fn() -> Result<()>;
+
+fn extract(html: &str, main_opts: &MainContentOptions, check: Check<'_>) -> Result<String> {
+    check()?;
+    let mut tokens = weavon_tagsoup::tokenize(html);
+    crate::canonicalize(&mut tokens);
+    let tree = Tree::build(&tokens, check)?;
+    let mut analysis = tree.analyze(Level::Strict, main_opts, check)?;
+    if analysis.text[ROOT] == 0 {
+        let lenient = tree.analyze(Level::Lenient, main_opts, check)?;
+        if lenient.text[ROOT] > 0 {
+            analysis = lenient;
+        }
+    }
+    let selected = tree.select(&analysis);
+    Ok(tree.render(&analysis, selected, main_opts))
+}
+
+/// The index of the synthetic root node, which covers all tokens.
+const ROOT: usize = 0;
+
+struct Node {
+    /// The index of the open tag. The root has none.
+    open: Option<usize>,
+    parent: usize,
+    /// The first token of the element.
+    start: usize,
+    /// The token after the element.
+    end: usize,
+    /// The index of the close tag that ends the element.
+    close: Option<usize>,
+    /// Non-space characters of the text tokens directly in the element.
+    chars: usize,
+    /// Commas and sentence marks in the text tokens directly in the element.
+    punct: usize,
+}
+
+struct Tree<'a> {
+    tokens: &'a [Token],
+    nodes: Vec<Node>,
+}
+
+impl<'a> Tree<'a> {
+    fn build(tokens: &'a [Token], check: Check<'_>) -> Result<Self> {
+        let mut tree = Tree {
+            tokens,
+            nodes: vec![Node {
+                open: None,
+                parent: ROOT,
+                start: 0,
+                end: tokens.len(),
+                close: None,
+                chars: 0,
+                punct: 0,
+            }],
+        };
+        let mut stack = vec![ROOT];
+        for (index, token) in tokens.iter().enumerate() {
+            if index % CHECK_EVERY == 0 {
+                check()?;
+            }
+            match &token.kind {
+                TokenKind::Open(name, _) => {
+                    if name.starts_with(['!', '?']) {
+                        continue;
+                    }
+                    tree.close_implied(name, &mut stack, index);
+                    if tree.nodes.len() >= MAX_NODES || stack.len() > MAX_DEPTH {
+                        continue;
+                    }
+                    let parent = stack.last().copied().unwrap_or(ROOT);
+                    let node = tree.nodes.len();
+                    let void = is_void(name);
+                    let end = match tokens.get(index + 1) {
+                        Some(Token {
+                            kind: TokenKind::Close(close),
+                            ..
+                        }) if void && close == name => index + 2,
+                        _ if void => index + 1,
+                        _ => tokens.len(),
+                    };
+                    tree.nodes.push(Node {
+                        open: Some(index),
+                        parent,
+                        start: index,
+                        end,
+                        close: None,
+                        chars: 0,
+                        punct: 0,
+                    });
+                    if !void {
+                        stack.push(node);
+                    }
+                }
+                TokenKind::Close(name) => {
+                    let floor = stack.len().saturating_sub(CLOSE_SCAN).max(1);
+                    let found = (floor..stack.len())
+                        .rev()
+                        .find(|&at| tree.name(stack[at]) == name);
+                    if let Some(at) = found {
+                        for &inner in &stack[at + 1..] {
+                            tree.nodes[inner].end = index;
+                        }
+                        let node = &mut tree.nodes[stack[at]];
+                        node.end = index + 1;
+                        node.close = Some(index);
+                        stack.truncate(at);
+                    }
+                }
+                TokenKind::Text(text) => {
+                    let owner = stack.last().copied().unwrap_or(ROOT);
+                    let node = &mut tree.nodes[owner];
+                    node.chars += text.chars().filter(|c| !c.is_whitespace()).count();
+                    node.punct += text
+                        .chars()
+                        .filter(|c| matches!(c, ',' | '.' | '!' | '?' | ';'))
+                        .count();
+                }
+                TokenKind::Comment(_) => {}
+            }
+        }
+        Ok(tree)
+    }
+
+    /// Closes the open elements that an open tag ends without a close tag,
+    /// for example a `<p>` before a `<div>`, or an `<li>` before an `<li>`.
+    fn close_implied(&mut self, name: &str, stack: &mut Vec<usize>, index: usize) {
+        let (targets, through): (&[&str], fn(&str) -> bool) = match name {
+            "li" => (&["li"], |open| !matches!(open, "ul" | "ol" | "menu")),
+            "dt" | "dd" => (&["dt", "dd"], |open| open != "dl"),
+            "tr" => (&["tr", "td", "th"], |open| {
+                !matches!(open, "table" | "thead" | "tbody" | "tfoot")
+            }),
+            "td" | "th" => (&["td", "th"], |open| !matches!(open, "tr" | "table")),
+            "option" => (&["option"], |open| open != "select"),
+            _ if closes_paragraph(name) => (&["p"], is_inline),
+            _ => return,
+        };
+        loop {
+            let floor = stack.len().saturating_sub(CLOSE_SCAN).max(1);
+            let mut found = None;
+            for at in (floor..stack.len()).rev() {
+                let open = self.name(stack[at]);
+                if targets.contains(&open) {
+                    found = Some(at);
+                    break;
+                }
+                if !through(open) {
+                    break;
+                }
+            }
+            let Some(at) = found else { return };
+            for &inner in &stack[at..] {
+                self.nodes[inner].end = index;
+            }
+            stack.truncate(at);
+            // A new row also ends the cell and then the row before it.
+            if name != "tr" {
+                return;
+            }
+        }
+    }
+
+    fn name(&self, node: usize) -> &str {
+        match self.attributes(node) {
+            Some((name, _)) => name,
+            None => "",
+        }
+    }
+
+    fn attributes(&self, node: usize) -> Option<(&str, &[(Text, Text)])> {
+        let open = self.nodes[node].open?;
+        match &self.tokens[open].kind {
+            TokenKind::Open(name, attributes) => Some((name, attributes)),
+            _ => None,
+        }
+    }
+
+    fn analyze(
+        &self,
+        level: Level,
+        main_opts: &MainContentOptions,
+        check: Check<'_>,
+    ) -> Result<Analysis> {
+        let count = self.nodes.len();
+        let mut removed = vec![false; count];
+        let mut in_link = vec![false; count];
+        // The nearest ancestor or self that is not an inline element.
+        let mut block = vec![ROOT; count];
+        // The nearest strict ancestor that is a candidate container.
+        let mut container = vec![ROOT; count];
+        for node in 1..count {
+            if node % CHECK_EVERY == 0 {
+                check()?;
+            }
+            let parent = self.nodes[node].parent;
+            let (name, attributes) = self.attributes(node).unwrap_or_default();
+            removed[node] = removed[parent] || is_boilerplate(name, attributes, level);
+            in_link[node] = in_link[parent] || name == "a";
+            block[node] = if is_inline(name) { block[parent] } else { node };
+            container[node] = if is_container(self.name(parent)) {
+                parent
+            } else {
+                container[parent]
+            };
+        }
+        let mut text = vec![0; count];
+        let mut links = vec![0; count];
+        let mut has_h1 = vec![false; count];
+        let mut block_text = vec![0; count];
+        let mut block_links = vec![0; count];
+        let mut block_punct = vec![0; count];
+        for node in (0..count).rev() {
+            if removed[node] {
+                continue;
+            }
+            let Node { chars, punct, .. } = self.nodes[node];
+            text[node] += chars;
+            let link = if in_link[node] { chars } else { 0 };
+            links[node] += link;
+            has_h1[node] |= self.name(node) == "h1";
+            let owner = block[node];
+            block_text[owner] += chars;
+            block_links[owner] += link;
+            block_punct[owner] += punct;
+            if node != ROOT {
+                let parent = self.nodes[node].parent;
+                text[parent] += text[node];
+                links[parent] += links[node];
+                has_h1[parent] |= has_h1[node];
+            }
+        }
+        // Each block with enough text gives points to its container, and
+        // half of the points to the container of that container.
+        let mut points = vec![0.0_f64; count];
+        for node in 0..count {
+            let name = self.name(node);
+            if removed[node]
+                || block_text[node] < MIN_BLOCK_LEN
+                || !(is_paragraph(name) || is_container(name))
+            {
+                continue;
+            }
+            let chars = block_text[node] as f64;
+            let ratio = block_links[node] as f64 / chars;
+            let value = (1.0 + block_punct[node] as f64 + (chars / 100.0).min(3.0)) * (1.0 - ratio);
+            let first = if is_container(name) {
+                node
+            } else {
+                container[node]
+            };
+            points[first] += value;
+            if first != ROOT {
+                points[container[first]] += value / 2.0;
+            }
+        }
+        let scores = (0..count)
+            .map(|node| {
+                let (name, attributes) = self.attributes(node).unwrap_or_default();
+                if removed[node] || !is_candidate(name, attributes) || text[node] == 0 {
+                    return None;
+                }
+                if text[node] < main_opts.min_text_len {
+                    return None;
+                }
+                let ratio = links[node] as f64 / text[node] as f64;
+                let mut score = points[node] * (1.0 - ratio);
+                if ratio > LINK_HEAVY {
+                    score *= 0.2;
+                }
+                Some(score + bonus(name, attributes))
+            })
+            .collect();
+        Ok(Analysis {
+            removed,
+            text,
+            has_h1,
+            scores,
+        })
+    }
+
+    /// Selects the node whose content the output keeps.
+    fn select(&self, analysis: &Analysis) -> usize {
+        let mut best: Option<(usize, f64)> = None;
+        for (node, score) in analysis.scores.iter().enumerate() {
+            if let Some(score) = *score
+                && score > 0.0
+                && best.is_none_or(|(_, top)| score > top)
+            {
+                best = Some((node, score));
+            }
+        }
+        if let Some((node, _)) = best {
+            // An `<article>` ancestor is the semantic edge of the content, so
+            // its heading and its byline stay with the text.
+            let mut at = node;
+            while at != ROOT {
+                if self.name(at) == "article" {
+                    return at;
+                }
+                at = self.nodes[at].parent;
+            }
+            return node;
+        }
+        (1..self.nodes.len())
+            .find(|&node| self.name(node) == "body" && !analysis.removed[node])
+            .unwrap_or(ROOT)
+    }
+
+    fn render(
+        &self,
+        analysis: &Analysis,
+        selected: usize,
+        main_opts: &MainContentOptions,
+    ) -> String {
+        let mut out = String::new();
+        let title = (main_opts.preserve_title && !analysis.has_h1[selected])
+            .then(|| self.title())
+            .flatten();
+        let base = (1..self.nodes.len()).find_map(|node| match self.attributes(node) {
+            Some(("base", attributes)) => attribute(attributes, "href"),
+            _ => None,
+        });
+        if title.is_some() || base.is_some() {
+            out.push_str("<head>");
+            if let Some(title) = &title {
+                out.push_str("<title>");
+                escape_into(title, &mut out);
+                out.push_str("</title>");
+            }
+            if let Some(href) = base {
+                render_open("base", &[("href".into(), href.into())], &mut out);
+            }
+            out.push_str("</head>");
+        }
+        let node = &self.nodes[selected];
+        let (from, to) = match node.open {
+            Some(open) => (open + 1, node.close.unwrap_or(node.end)),
+            None => (0, self.tokens.len()),
+        };
+        // The removed subtrees that have a kept parent, in token order.
+        let mut skips = (1..self.nodes.len())
+            .filter(|&node| analysis.removed[node] && !analysis.removed[self.nodes[node].parent])
+            .map(|node| (self.nodes[node].start, self.nodes[node].end))
+            .peekable();
+        let mut index = from;
+        while index < to {
+            while skips.next_if(|&(start, _)| start < index).is_some() {}
+            if let Some(&(start, end)) = skips.peek()
+                && start == index
+            {
+                index = end.max(index + 1);
+                continue;
+            }
+            match &self.tokens[index].kind {
+                TokenKind::Open(name, _) if name.starts_with(['!', '?']) => {}
+                TokenKind::Open(name, attributes) => render_open(name, attributes, &mut out),
+                TokenKind::Close(name) => render_close(name, &mut out),
+                TokenKind::Text(text) => escape_into(text, &mut out),
+                TokenKind::Comment(_) => {}
+            }
+            index += 1;
+        }
+        out
+    }
+
+    /// Returns the text of the first `<title>`, with its spaces collapsed.
+    fn title(&self) -> Option<String> {
+        let node = (1..self.nodes.len()).find(|&node| self.name(node) == "title")?;
+        let Node { start, end, .. } = self.nodes[node];
+        let mut words = Vec::new();
+        for token in &self.tokens[start..end] {
+            if let TokenKind::Text(text) = &token.kind {
+                words.extend(text.split_whitespace());
+            }
+        }
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+}
+
+struct Analysis {
+    /// The nodes in removed subtrees.
+    removed: Vec<bool>,
+    /// The non-space characters in the kept part of each subtree.
+    text: Vec<usize>,
+    /// The subtrees with a kept `<h1>`.
+    has_h1: Vec<bool>,
+    /// The score of each candidate container.
+    scores: Vec<Option<f64>>,
+}
+
+/// How much boilerplate the extraction removes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    /// Removes scripts, hidden elements, navigation, footers, side bars, and
+    /// elements whose role, class, or identifier names boilerplate.
+    Strict,
+    /// Removes only scripts, styles, controls, and hidden elements. The
+    /// extraction uses this level when the strict level keeps no text.
+    Lenient,
+}
+
+fn is_boilerplate(name: &str, attributes: &[(Text, Text)], level: Level) -> bool {
+    if matches!(
+        name,
+        "head"
+            | "title"
+            | "base"
+            | "meta"
+            | "link"
+            | "script"
+            | "style"
+            | "noscript"
+            | "template"
+            | "svg"
+            | "iframe"
+            | "button"
+            | "input"
+            | "select"
+            | "textarea"
+    ) || is_hidden(attributes)
+    {
+        return true;
+    }
+    if level == Level::Lenient {
+        return false;
+    }
+    if matches!(name, "nav" | "footer" | "aside" | "form") {
+        return true;
+    }
+    if matches!(name, "html" | "body" | "main" | "article") || has_positive_name(attributes) {
+        return false;
+    }
+    let role = attribute(attributes, "role").unwrap_or_default();
+    let negative_role = role.split_whitespace().any(|role| {
+        matches!(
+            role.to_ascii_lowercase().as_str(),
+            "navigation" | "banner" | "contentinfo" | "complementary" | "search" | "dialog"
+        )
+    });
+    negative_role || has_negative_name(attributes)
+}
+
+fn is_hidden(attributes: &[(Text, Text)]) -> bool {
+    if attribute(attributes, "hidden").is_some() {
+        return true;
+    }
+    if attribute(attributes, "aria-hidden").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
+    attribute(attributes, "style").is_some_and(|style| {
+        let style: String = style
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
+        style.contains("display:none") || style.contains("visibility:hidden")
+    })
+}
+
+/// The lowercase class names and identifier of an element.
+fn names(attributes: &[(Text, Text)]) -> impl Iterator<Item = String> + '_ {
+    ["class", "id"]
+        .into_iter()
+        .filter_map(|key| attribute(attributes, key))
+        .flat_map(str::split_whitespace)
+        .map(str::to_lowercase)
+}
+
+fn has_positive_name(attributes: &[(Text, Text)]) -> bool {
+    const POSITIVE: [&str; 9] = [
+        "article", "content", "main", "post", "entry", "body", "story", "markdown", "prose",
+    ];
+    names(attributes).any(|name| POSITIVE.iter().any(|word| name.contains(word)))
+}
+
+fn has_negative_name(attributes: &[(Text, Text)]) -> bool {
+    // A part of a name: `cookie` is in `cookiebanner`.
+    const PARTS: [&str; 16] = [
+        "cookie",
+        "consent",
+        "gdpr",
+        "sidebar",
+        "navbar",
+        "topbar",
+        "footer",
+        "breadcrumb",
+        "social",
+        "newsletter",
+        "subscribe",
+        "promo",
+        "advert",
+        "popup",
+        "comment-list",
+        "related-posts",
+    ];
+    // A full word between `-` or `_`: `toc` is in `post-toc`, not in `stock`.
+    const WORDS: [&str; 7] = ["share", "sharing", "modal", "toc", "ad", "ads", "comments"];
+    names(attributes).any(|name| {
+        PARTS.iter().any(|part| name.contains(part))
+            || name.split(['-', '_']).any(|word| WORDS.contains(&word))
+    })
+}
+
+fn bonus(name: &str, attributes: &[(Text, Text)]) -> f64 {
+    let mut bonus = 0.0;
+    if name == "article" {
+        bonus += 30.0;
+    }
+    let role_main =
+        attribute(attributes, "role").is_some_and(|role| role.eq_ignore_ascii_case("main"));
+    if name == "main" || role_main {
+        bonus += 25.0;
+    }
+    if !matches!(name, "html" | "body") && has_positive_name(attributes) {
+        bonus += 15.0;
+    }
+    bonus
+}
+
+fn is_candidate(name: &str, attributes: &[(Text, Text)]) -> bool {
+    is_container(name)
+        || attribute(attributes, "role").is_some_and(|role| role.eq_ignore_ascii_case("main"))
+}
+
+fn is_container(name: &str) -> bool {
+    matches!(name, "main" | "article" | "section" | "div" | "td" | "body")
+}
+
+fn is_paragraph(name: &str) -> bool {
+    matches!(name, "p" | "pre" | "table" | "li" | "blockquote")
+}
+
+fn is_inline(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "abbr"
+            | "b"
+            | "bdi"
+            | "bdo"
+            | "br"
+            | "cite"
+            | "code"
+            | "data"
+            | "del"
+            | "dfn"
+            | "em"
+            | "font"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "label"
+            | "mark"
+            | "q"
+            | "s"
+            | "samp"
+            | "small"
+            | "span"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "time"
+            | "tt"
+            | "u"
+            | "var"
+            | "wbr"
+    )
+}
+
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn closes_paragraph(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "details"
+            | "div"
+            | "dl"
+            | "fieldset"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "table"
+            | "ul"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weavon_ast::json;
+    use weavon_core::{Extension, Extensions};
+
+    fn options() -> ReaderOptions {
+        let mut options = ReaderOptions::default();
+        options.extensions = Extensions::from_list(&[
+            Extension::AutoIdentifiers,
+            Extension::NativeDivs,
+            Extension::NativeSpans,
+        ]);
+        options
+    }
+
+    fn read_main(html: &str) -> Pandoc {
+        let mut context = Context::pure();
+        read_html_main_content(&Sources::from_text(html), &options(), &mut context)
+            .expect("the page reads")
+    }
+
+    fn blocks(doc: &Pandoc) -> String {
+        json::value_to_json(&doc.blocks)
+    }
+
+    const PARAGRAPH: &str = "The tokenizer reads each tag, each comment, and each text run \
+        of the input. It never fails, so broken markup becomes text.";
+
+    fn full_page() -> String {
+        format!(
+            "<!DOCTYPE html><html><head><title>Site | Tokens</title>\
+             <style>body {{ color: red }}</style><script>track('x');</script></head>\
+             <body><header role=\"banner\"><a href=\"/\">SiteLogo</a></header>\
+             <nav><ul><li><a href=\"/a\">NavHome</a></li><li><a href=\"/b\">NavBlog</a></li></ul></nav>\
+             <div class=\"cookie-banner\">CookieNotice we use cookies, accept them all.\
+             <button>AcceptAll</button></div>\
+             <main><article><h1>How tokens work</h1><p>{PARAGRAPH}</p>\
+             <h2>Code</h2><pre><code>let x = 1;</code></pre>\
+             <p>See <a href=\"https://example.com/spec\">the spec</a> for details, \
+             and more, and more.</p>\
+             <table><tr><th>Name</th><th>Kind</th></tr><tr><td>p</td><td>block</td></tr></table>\
+             <p>{PARAGRAPH}</p></article></main>\
+             <aside class=\"sidebar\"><h3>SidebarTitle</h3><p>SidebarText, with commas, many.</p></aside>\
+             <div class=\"newsletter-popup\" style=\"display: none\">NewsletterText</div>\
+             <footer><p>FooterText copyright.</p></footer></body></html>"
+        )
+    }
+
+    #[test]
+    fn a_full_page_keeps_only_the_article() {
+        let doc = read_main(&full_page());
+        let text = blocks(&doc);
+        for gone in [
+            "SiteLogo",
+            "NavHome",
+            "CookieNotice",
+            "AcceptAll",
+            "SidebarTitle",
+            "SidebarText",
+            "NewsletterText",
+            "FooterText",
+            "track",
+            "color",
+        ] {
+            assert!(!text.contains(gone), "{gone} stays in {text}");
+        }
+        for kept in [
+            "\"Header\",\"c\":[1",
+            "How",
+            "\"Header\",\"c\":[2",
+            "CodeBlock",
+            "let x = 1;",
+            "https://example.com/spec",
+            "Table",
+            "block",
+            "tokenizer",
+        ] {
+            assert!(text.contains(kept), "{kept} is missing in {text}");
+        }
+        // The article has an `<h1>`, so the title is not necessary.
+        assert!(!doc.meta.0.contains_key("title"));
+    }
+
+    #[test]
+    fn the_title_stays_when_the_content_has_no_h1() {
+        let page = format!(
+            "<html><head><title>Real &amp; Title</title></head><body>\
+             <nav><a href=\"/\">Home</a></nav><article><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p>\
+             </article></body></html>"
+        );
+        let doc = read_main(&page);
+        let title = format!("{:?}", doc.meta.0.get("title"));
+        assert!(title.contains("Real"), "{title}");
+        assert!(!blocks(&doc).contains("Home"));
+
+        let options = MainContentOptions {
+            preserve_title: false,
+            ..MainContentOptions::default()
+        };
+        let html = extract_main_html(&page, &options);
+        assert!(!html.contains("Title"), "{html}");
+        assert!(html.contains("tokenizer"));
+    }
+
+    #[test]
+    fn text_density_selects_the_article_div_in_div_soup() {
+        let links: String = (0..30)
+            .map(|n| format!("<li><a href=\"/p/{n}\">Related link number {n}, more</a></li>"))
+            .collect();
+        let page = format!(
+            "<html><body><div id=\"top\"><span>BrandName</span></div>\
+             <div class=\"wrapper\"><div class=\"widgets\"><ul>{links}</ul></div>\
+             <div class=\"x1\"><h2>The real story</h2><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p>\
+             <p>{PARAGRAPH}</p></div></div>\
+             <div class=\"bottom\">Small print</div></body></html>"
+        );
+        let html = extract_main_html(&page, &MainContentOptions::default());
+        assert!(html.contains("The real story"), "{html}");
+        assert!(html.contains("tokenizer"));
+        for gone in ["Related link", "BrandName", "Small print"] {
+            assert!(!html.contains(gone), "{gone} stays in {html}");
+        }
+    }
+
+    #[test]
+    fn a_short_fragment_keeps_its_content() {
+        let doc = read_main("<p>Hello world</p>");
+        assert_eq!(
+            blocks(&doc),
+            "[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"Hello\"},{\"t\":\"Space\"},\
+             {\"t\":\"Str\",\"c\":\"world\"}]}]"
+        );
+        assert_eq!(
+            extract_main_html("<p>Hello world</p>", &MainContentOptions::default()),
+            "<p>Hello world</p>"
+        );
+        assert_eq!(extract_main_html("", &MainContentOptions::default()), "");
+    }
+
+    #[test]
+    fn a_page_of_navigation_only_keeps_the_navigation() {
+        let html = extract_main_html(
+            "<nav><a href=\"/a\">Only links</a></nav><footer>Only footer</footer>",
+            &MainContentOptions::default(),
+        );
+        assert!(
+            html.contains("Only links") && html.contains("Only footer"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_positive_name_protects_an_element() {
+        let page = format!(
+            "<body><div class=\"post-content share-target\"><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p></div>\
+             <div class=\"share-bar\">ShareText</div><div class=\"stock-ticker\">\
+             <p>{PARAGRAPH}</p></div></body>"
+        );
+        let html = extract_main_html(&page, &MainContentOptions::default());
+        assert!(html.contains("tokenizer"), "{html}");
+        assert!(!html.contains("ShareText"), "{html}");
+    }
+
+    #[test]
+    fn hidden_elements_go() {
+        for hidden in [
+            "hidden",
+            "aria-hidden=\"TRUE\"",
+            "style=\"visibility : hidden\"",
+        ] {
+            let page = format!("<p>{PARAGRAPH}</p><div {hidden}>HiddenText</div>");
+            let html = extract_main_html(&page, &MainContentOptions::default());
+            assert!(!html.contains("HiddenText"), "{hidden}: {html}");
+            assert!(html.contains("tokenizer"));
+        }
+    }
+
+    #[test]
+    fn the_extraction_is_deterministic() {
+        let page = full_page();
+        let first = extract_main_html(&page, &MainContentOptions::default());
+        assert_eq!(
+            first,
+            extract_main_html(&page, &MainContentOptions::default())
+        );
+    }
+
+    #[test]
+    fn deep_and_large_input_stays_bounded() {
+        let depth = 100_000;
+        let page = format!(
+            "{}<p>{PARAGRAPH}</p>{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let html = extract_main_html(&page, &MainContentOptions::default());
+        assert!(html.contains("tokenizer"));
+        assert!(html.len() <= page.len());
+
+        let unclosed = "<section><li><td><p>x".repeat(50_000);
+        let html = extract_main_html(&unclosed, &MainContentOptions::default());
+        assert!(html.len() <= unclosed.len() * 2);
+
+        let wide = format!("<p>{PARAGRAPH}</p>").repeat(600_000 / PARAGRAPH.len());
+        let html = extract_main_html(&wide, &MainContentOptions::default());
+        assert!(html.contains("tokenizer"));
+    }
+
+    #[test]
+    fn the_reader_checks_the_deadline() {
+        let mut context = Context::pure();
+        context.set_deadline(Some(std::time::Instant::now()));
+        let result =
+            read_html_main_content(&Sources::from_text(full_page()), &options(), &mut context);
+        assert!(result.is_err());
+
+        let deep = "<div>".repeat(20_000);
+        let calls = std::cell::Cell::new(0);
+        let check = || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        extract(&deep, &MainContentOptions::default(), &check).expect("no deadline");
+        assert!(calls.get() > 20_000 / CHECK_EVERY);
+    }
+
+    #[test]
+    fn the_html_reader_is_unchanged() {
+        let page =
+            format!("<nav><a href=\"/\">Home</a></nav><article><p>{PARAGRAPH}</p></article>");
+        let mut context = Context::pure();
+        let plain = crate::read_html(&page, "", &options(), &mut context).expect("reads");
+        assert!(blocks(&plain).contains("Home"));
+        assert!(!blocks(&read_main(&page)).contains("Home"));
+    }
+}

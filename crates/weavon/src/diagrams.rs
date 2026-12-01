@@ -1,0 +1,612 @@
+//! Diagram code blocks, the native extension `x_diagrams` (ADR 34 item 11).
+//!
+//! [`expand_diagrams`] replaces each code block with the class `mermaid`,
+//! `dot`, `graphviz` or `d2` with an SVG drawing. The renderers are pure
+//! Rust: no browser, no Node.js and no Graphviz program. The supported
+//! languages are:
+//!
+//! | Class               | Diagram                                       |
+//! |---------------------|-----------------------------------------------|
+//! | `mermaid`           | `flowchart` and `graph`, and `sequenceDiagram` |
+//! | `dot`, `graphviz`   | `graph` and `digraph`                         |
+//! | `d2`                | nodes, connections, labels and containers     |
+//!
+//! Another diagram type (for example a Mermaid `gantt` chart, or the class
+//! `pikchr`) and text that the parser cannot read give the warning
+//! `W_DIAGRAM_UNSUPPORTED`. The code block then stays as it is.
+//!
+//! The same input gives the same bytes on each run: no random value goes
+//! into the output. A cache keys each drawing by the SHA-256 of the
+//! renderer version, the diagram class, the size limits and the source
+//! text. The marker identifiers of a drawing start with the first eight
+//! digits of that key, so two drawings on one HTML page do not share one.
+
+mod d2;
+mod dot;
+mod graph;
+mod mermaid;
+mod sequence;
+mod svg;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+
+use weavon_ast::walk::walk_blocks_mut;
+use weavon_ast::{Attr, Block, Format, Inline, Pandoc, Target};
+use weavon_core::shared::sha256_hex;
+use weavon_core::{ByteSpan, Context, Diagnostic, FileId, MediaItem, Result};
+
+/// The version of the renderers. A change of the output changes this value,
+/// so old cache files do not match.
+pub const RENDERER_VERSION: &str = "weavon-diagrams-2";
+
+/// The code block classes that name a diagram language.
+const CLASSES: &[&str] = &["mermaid", "dot", "graphviz", "d2", "pikchr"];
+
+/// The largest size, in bytes, of one cache file that the cache reads.
+const MAX_CACHE_FILE: usize = 16 << 20;
+
+/// The largest size, in bytes, of the source of one diagram.
+const MAX_SOURCE: usize = 256 << 10;
+
+/// The start of each drawing.
+const SVG_START: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"";
+
+/// The form of a rendered diagram in the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiagramOutput {
+    /// A raw `html` block with the `<svg>` element, for HTML, Markdown,
+    /// static site and slide outputs.
+    #[default]
+    InlineSvg,
+    /// A paragraph with an image that has a `data:image/svg+xml;base64,`
+    /// URL, for the outputs that cannot use a media file.
+    DataUriImage,
+    /// A paragraph with an image that refers to a media bag entry,
+    /// `media/diagram-<12 hex digits>.svg` with the type `image/svg+xml`,
+    /// for the archive outputs that embed the media bag: DOCX, ODT, PPTX
+    /// and EPUB.
+    MediaBagSvg,
+}
+
+impl DiagramOutput {
+    /// Returns the form for an output format, or `None` when the format
+    /// must keep the code blocks. `llm-markdown` keeps the diagram source,
+    /// because a language model reads the source better than an SVG.
+    ///
+    /// HTML, slide, Markdown and static site outputs get
+    /// [`DiagramOutput::InlineSvg`]. The archive outputs that embed the
+    /// media bag get [`DiagramOutput::MediaBagSvg`]. The other outputs get
+    /// [`DiagramOutput::DataUriImage`].
+    pub fn for_writer(writer: &str) -> Option<DiagramOutput> {
+        let html_like = matches!(
+            writer,
+            "html"
+                | "html4"
+                | "html5"
+                | "chunkedhtml"
+                | "revealjs"
+                | "s5"
+                | "slidy"
+                | "slideous"
+                | "dzslides"
+                | "markdown"
+                | "markdown_strict"
+                | "markdown_phpextra"
+                | "markdown_mmd"
+                | "markdown_github"
+                | "gfm"
+                | "commonmark"
+                | "commonmark_x"
+                | "docusaurus-mdx"
+                | "mkdocs-md"
+                | "hugo-md"
+                | "starlight-md"
+                | "myst-md"
+                | "json"
+                | "native"
+        );
+        // Only an archive writer embeds the media bag. A text writer keeps
+        // a data URI, because without `--extract-media` no code writes the
+        // media files next to its output.
+        let media_files = matches!(writer, "docx" | "odt" | "pptx" | "epub" | "epub2" | "epub3");
+        match writer {
+            "llm-markdown" => None,
+            _ if html_like => Some(DiagramOutput::InlineSvg),
+            _ if media_files => Some(DiagramOutput::MediaBagSvg),
+            _ => Some(DiagramOutput::DataUriImage),
+        }
+    }
+}
+
+/// The settings of [`expand_diagrams`] and [`render_diagram_svg`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramOptions {
+    /// The form of each rendered diagram.
+    pub output: DiagramOutput,
+    /// The folder of the cache files (`<cache_dir>/<hash>.svg`). `None`
+    /// keeps the cache in memory only. Sandbox mode does not use the
+    /// folder.
+    pub cache_dir: Option<String>,
+    /// The largest number of nodes (or participants) of one diagram.
+    pub max_nodes: usize,
+    /// The largest number of edges (or messages) of one diagram.
+    pub max_edges: usize,
+}
+
+impl Default for DiagramOptions {
+    fn default() -> Self {
+        DiagramOptions {
+            output: DiagramOutput::InlineSvg,
+            cache_dir: None,
+            max_nodes: 256,
+            max_edges: 1024,
+        }
+    }
+}
+
+/// The counts of [`expand_diagrams`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiagramStats {
+    /// The diagrams that a renderer drew.
+    pub rendered: usize,
+    /// The diagrams that came from the cache, in memory or on disk.
+    pub cache_hits: usize,
+    /// The diagram code blocks that stay as they are.
+    pub unsupported: usize,
+}
+
+/// Renders the source of one diagram to SVG text.
+///
+/// `kind` is the code block class: `mermaid`, `dot`, `graphviz` or `d2`.
+/// The function is pure: the same arguments give the same bytes.
+///
+/// # Errors
+///
+/// An unknown class, an unsupported diagram type, a syntax error and a
+/// diagram over the size limits give a message. A source of more than
+/// 256 KiB is over the size limits.
+pub fn render_diagram_svg(
+    kind: &str,
+    source: &str,
+    options: &DiagramOptions,
+) -> std::result::Result<String, String> {
+    if source.len() > MAX_SOURCE {
+        return Err(format!(
+            "the diagram source has more than {MAX_SOURCE} bytes (the source limit)"
+        ));
+    }
+    let limits = graph::Limits::new(options.max_nodes, options.max_edges);
+    let key = cache_key(kind, source, options);
+    let ids = &key[..8];
+    match kind {
+        "mermaid" => render_mermaid(source, limits, ids),
+        "dot" | "graphviz" => {
+            let graph = dot::parse_dot(source, limits)?;
+            graph::render(&graph, "Graphviz diagram", ids)
+        }
+        "d2" => {
+            let graph = d2::parse_d2(source, limits)?;
+            graph::render(&graph, "D2 diagram", ids)
+        }
+        other => Err(format!("the diagram language '{other}' is not supported")),
+    }
+}
+
+/// Renders a Mermaid diagram: a flowchart or a sequence diagram.
+fn render_mermaid(
+    source: &str,
+    limits: graph::Limits,
+    ids: &str,
+) -> std::result::Result<String, String> {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut in_front_matter = false;
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if index == 0 && trimmed == "---" {
+            in_front_matter = true;
+            continue;
+        }
+        if in_front_matter {
+            in_front_matter = trimmed != "---";
+            continue;
+        }
+        // `%%` starts a comment or a directive.
+        if trimmed.is_empty() || trimmed.starts_with("%%") {
+            continue;
+        }
+        lines.push((index + 1, trimmed));
+    }
+    let Some(&(_, header)) = lines.first() else {
+        return Err("the Mermaid diagram is empty".to_owned());
+    };
+    let keyword = header
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .next()
+        .unwrap_or_default();
+    match keyword {
+        "flowchart" | "graph" | "flowchart-elk" => {
+            let graph = mermaid::parse_flowchart(header, &lines[1..], limits)?;
+            graph::render(&graph, "Flowchart", ids)
+        }
+        "sequenceDiagram" => sequence::render_sequence(&lines[1..], limits, ids),
+        other => Err(format!(
+            "the Mermaid diagram type '{other}' is not supported"
+        )),
+    }
+}
+
+/// Returns the SHA-256 of the parts, as 64 hexadecimal digits.
+fn content_hash(parts: &[&[u8]]) -> String {
+    let mut message = Vec::new();
+    for part in parts {
+        // The length keeps `("ab", "c")` and `("a", "bc")` apart.
+        message.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        message.extend_from_slice(part);
+    }
+    sha256_hex(&message)
+}
+
+/// Returns the cache key of a diagram.
+fn cache_key(kind: &str, source: &str, options: &DiagramOptions) -> String {
+    content_hash(&[
+        RENDERER_VERSION.as_bytes(),
+        kind.as_bytes(),
+        options.max_nodes.to_string().as_bytes(),
+        options.max_edges.to_string().as_bytes(),
+        source.as_bytes(),
+    ])
+}
+
+/// Encodes bytes as standard base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        for (index, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(char::from(TABLE[((value >> shift) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The cache of one run: memory first, then the cache folder.
+struct Cache<'a> {
+    memory: BTreeMap<String, String>,
+    dir: Option<&'a str>,
+}
+
+impl Cache<'_> {
+    fn path(&self, key: &str) -> Option<String> {
+        let dir = self.dir?;
+        Some(format!("{}/{key}.svg", dir.trim_end_matches(['/', '\\'])))
+    }
+
+    /// Returns the drawing of a key. A cache file must be a regular file
+    /// (not a link or a FIFO) with a drawing that [`is_safe_svg`] accepts.
+    /// A file that is not counts as missing, and the renderer runs again.
+    fn get(&mut self, key: &str, context: &mut Context) -> Option<String> {
+        if let Some(svg) = self.memory.get(key) {
+            return Some(svg.clone());
+        }
+        let path = self.path(key)?;
+        if !context.host().is_regular_file(&path).unwrap_or(false) {
+            return None;
+        }
+        let limit = MAX_CACHE_FILE
+            .min(usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX));
+        let bytes = context.host().read_file_limited(&path, limit).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        if !is_safe_svg(&text, &key[..8]) {
+            return None;
+        }
+        self.memory.insert(key.to_owned(), text.clone());
+        Some(text)
+    }
+
+    /// Stores a drawing. The file goes into the folder through a new file
+    /// and a rename, and a symbolic link at the folder or at the file
+    /// stops the write.
+    fn put(&mut self, key: &str, svg: &str, context: &mut Context) {
+        self.memory.insert(key.to_owned(), svg.to_owned());
+        let Some(path) = self.path(key) else {
+            return;
+        };
+        if let Err(error) = crate::util::replace_file(context.host(), &path, svg.as_bytes(), true) {
+            context.emit_diagnostic(Diagnostic::warning(
+                "W_DIAGRAM_CACHE",
+                format!("cannot write the diagram cache file {path}: {error}"),
+            ));
+            self.dir = None;
+        }
+    }
+}
+
+/// Returns `true` when the cache folder name is safe to use. A root folder
+/// such as `/` is not.
+fn safe_cache_dir(dir: &str) -> bool {
+    let trimmed = dir.trim_end_matches(['/', '\\']);
+    !trimmed.is_empty() && !trimmed.ends_with(':') && !dir.chars().any(char::is_control)
+}
+
+/// The elements of a drawing.
+const SVG_ELEMENTS: &[&str] = &[
+    "svg", "defs", "marker", "path", "rect", "ellipse", "polygon", "line", "text", "tspan",
+];
+
+/// The attributes of a drawing.
+const SVG_ATTRIBUTES: &[&str] = &[
+    "xmlns",
+    "viewBox",
+    "width",
+    "height",
+    "role",
+    "aria-label",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "id",
+    "refX",
+    "refY",
+    "markerWidth",
+    "markerHeight",
+    "orient",
+    "d",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "stroke-dasharray",
+    "x",
+    "y",
+    "rx",
+    "ry",
+    "cx",
+    "cy",
+    "points",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "dy",
+    "text-anchor",
+    "dominant-baseline",
+    "marker-start",
+    "marker-end",
+];
+
+/// Returns `true` when `text` has the form of a drawing of the renderers:
+/// only their elements and attributes, no comment, no blank line (which
+/// ends a Markdown HTML block) and marker identifiers that start with
+/// `rd-{ids}-`. A cache file can come from another user, so a script, an
+/// event attribute or a link does not pass.
+fn is_safe_svg(text: &str, ids: &str) -> bool {
+    if !text.starts_with(SVG_START) || !text.ends_with("</svg>") || text.contains("\n\n") {
+        return false;
+    }
+    let id_prefix = format!("rd-{ids}-");
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        if rest[..open].contains('>') {
+            return false;
+        }
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('>') else {
+            return false;
+        };
+        if !is_safe_tag(&after[..close], &id_prefix) {
+            return false;
+        }
+        rest = &after[close + 1..];
+    }
+    rest.is_empty()
+}
+
+/// Returns `true` for the text between `<` and `>` of one safe tag.
+fn is_safe_tag(tag: &str, id_prefix: &str) -> bool {
+    if let Some(name) = tag.strip_prefix('/') {
+        return SVG_ELEMENTS.contains(&name);
+    }
+    let tag = tag.strip_suffix('/').unwrap_or(tag);
+    let (name, mut attributes) = tag.split_once(' ').unwrap_or((tag, ""));
+    if !SVG_ELEMENTS.contains(&name) {
+        return false;
+    }
+    loop {
+        attributes = attributes.trim_start_matches(' ');
+        if attributes.is_empty() {
+            return true;
+        }
+        let Some((attribute, value)) = attributes.split_once("=\"") else {
+            return false;
+        };
+        let Some((value, after)) = value.split_once('"') else {
+            return false;
+        };
+        let id_ok = attribute != "id" || value.starts_with(id_prefix);
+        if !SVG_ATTRIBUTES.contains(&attribute) || !id_ok || value.contains('<') {
+            return false;
+        }
+        attributes = after;
+    }
+}
+
+/// Replaces each diagram code block of the document with its drawing.
+///
+/// A code block with an identifier keeps it: an inline SVG goes into a
+/// `Div` with that identifier, and an image gets the identifier. The
+/// attribute `alt` gives the alternative text of an image.
+///
+/// # Errors
+///
+/// Only the cancel token and the conversion deadline stop the step. A
+/// diagram that cannot be drawn gives the warning `W_DIAGRAM_UNSUPPORTED`
+/// and stays a code block.
+pub fn expand_diagrams(
+    doc: &mut Pandoc,
+    options: &DiagramOptions,
+    context: &mut Context,
+) -> Result<DiagramStats> {
+    let sandboxed = context.host().is_sandboxed();
+    let mut cache = Cache {
+        memory: BTreeMap::new(),
+        dir: options
+            .cache_dir
+            .as_deref()
+            .filter(|dir| !sandboxed && safe_cache_dir(dir)),
+    };
+    let source = context
+        .source_map()
+        .file_content(FileId(0))
+        .map(str::to_owned);
+    let mut stats = DiagramStats::default();
+    let mut failure = None;
+    walk_blocks_mut(&mut doc.blocks, |block| {
+        if failure.is_some() {
+            return;
+        }
+        let Block::CodeBlock(attr, text) = block else {
+            return;
+        };
+        let Some(kind) = attr
+            .classes
+            .iter()
+            .find(|class| CLASSES.contains(&class.as_str()))
+            .cloned()
+        else {
+            return;
+        };
+        if let Err(error) = context.check_deadline() {
+            failure = Some(error);
+            return;
+        }
+        let key = cache_key(&kind, text, options);
+        let svg = match cache.get(&key, context) {
+            Some(svg) => {
+                stats.cache_hits += 1;
+                svg
+            }
+            None => match render_diagram_svg(&kind, text, options) {
+                Ok(svg) => {
+                    stats.rendered += 1;
+                    cache.put(&key, &svg, context);
+                    svg
+                }
+                Err(message) => {
+                    stats.unsupported += 1;
+                    let mut diagnostic = Diagnostic::warning(
+                        "W_DIAGRAM_UNSUPPORTED",
+                        format!("the {kind} diagram is not drawn: {message}"),
+                    )
+                    .with_help("the code block stays as it is");
+                    if let Some(span) = source.as_deref().and_then(|source| find_span(source, text))
+                    {
+                        diagnostic = diagnostic.with_span(span);
+                    }
+                    context.emit_diagnostic(diagnostic);
+                    return;
+                }
+            },
+        };
+        *block = diagram_block(attr, &kind, &key, svg, options.output, context);
+    });
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(stats),
+    }
+}
+
+/// Returns the span of the first occurrence of `text` in the source.
+fn find_span(source: &str, text: &str) -> Option<ByteSpan> {
+    let needle = text.lines().find(|line| !line.trim().is_empty())?;
+    let start = source.find(needle)?;
+    Some(ByteSpan::new(
+        FileId(0),
+        u32::try_from(start).ok()?,
+        u32::try_from(start + needle.len()).ok()?,
+    ))
+}
+
+/// Returns text as `Str` and `Space` inlines.
+fn words(text: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(Inline::Space);
+        }
+        out.push(Inline::Str(word.to_owned()));
+    }
+    out
+}
+
+/// Returns the media bag path of a drawing with a cache key.
+pub fn media_path(key: &str) -> String {
+    let prefix: String = key.chars().take(12).collect();
+    format!("media/diagram-{prefix}.svg")
+}
+
+/// Makes the block that holds a drawing. [`DiagramOutput::MediaBagSvg`]
+/// puts the drawing into the media bag of the context.
+fn diagram_block(
+    attr: &Attr,
+    kind: &str,
+    key: &str,
+    svg: String,
+    output: DiagramOutput,
+    context: &mut Context,
+) -> Block {
+    let url = match output {
+        DiagramOutput::InlineSvg => {
+            let raw = Block::RawBlock(Format("html".to_owned()), svg);
+            if attr.id.is_empty() {
+                return raw;
+            }
+            return Block::Div(
+                Attr {
+                    id: attr.id.clone(),
+                    classes: vec!["diagram".to_owned()],
+                    attributes: Vec::new(),
+                },
+                vec![raw],
+            );
+        }
+        DiagramOutput::DataUriImage => {
+            format!("data:image/svg+xml;base64,{}", base64(svg.as_bytes()))
+        }
+        DiagramOutput::MediaBagSvg => {
+            let path = media_path(key);
+            context.media.insert(
+                path.clone(),
+                MediaItem {
+                    mime_type: "image/svg+xml".into(),
+                    contents: svg.into_bytes(),
+                },
+            );
+            path
+        }
+    };
+    let alt = attr
+        .attributes
+        .iter()
+        .find(|(key, _)| key == "alt")
+        .map_or_else(|| format!("{kind} diagram"), |(_, value)| value.clone());
+    Block::Para(vec![Inline::Image(
+        Attr {
+            id: attr.id.clone(),
+            classes: Vec::new(),
+            attributes: Vec::new(),
+        },
+        words(&alt),
+        Target {
+            url,
+            title: String::new(),
+        },
+    )])
+}

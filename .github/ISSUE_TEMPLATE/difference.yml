@@ -1,0 +1,40 @@
+name: Difference from Pandoc 3.13
+description: Report a command that gives a different result in Weavon and Pandoc 3.13.
+body:
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: Enter the command and all options. Include any setup commands.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: Paste the smallest input that shows the difference, or attach the input file.
+    validations:
+      required: true
+  - type: textarea
+    id: pandoc-output
+    attributes:
+      label: Pandoc 3.13 output
+      description: Include the output, any diagnostics, and the exit code.
+    validations:
+      required: true
+  - type: textarea
+    id: weavon-output
+    attributes:
+      label: Weavon output
+      description: Include the output, any diagnostics, and the exit code.
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Weavon version
+      description: Paste the output of `weavon --version`.
+      render: text
+    validations:
+      required: true

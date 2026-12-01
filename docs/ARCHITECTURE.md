@@ -1,0 +1,402 @@
+# Architecture
+
+Weavon converts a document in three steps, as Pandoc does:
+
+1. A **reader** parses the input into a document tree (`weavon_ast::Pandoc`).
+2. Filters and transformations change the tree.
+3. A **writer** renders the tree in the output format.
+
+## Workspace crates (47)
+
+The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list.
+
+### Core and library
+
+| Crate | Role |
+| --- | --- |
+| [`weavon-ast`](../crates/weavon-ast/Cargo.toml) | Document tree, JSON codec, and tree traversal. |
+| [`weavon-core`](../crates/weavon-core/Cargo.toml) | Reader and writer interfaces, conversion context, host access, hosts, and limits. |
+| [`weavon-data`](../crates/weavon-data/Cargo.toml) | Embedded templates, document labels, language aliases, and citation data. |
+| [`weavon-layout`](../crates/weavon-layout/Cargo.toml) | Text layout, indentation, and line wrapping. |
+| [`weavon`](../crates/weavon/Cargo.toml) | Public library, registry of document formats, Cargo format features, and batch cache. |
+| [`weavon-templates`](../crates/weavon-templates/Cargo.toml) | Template parser and renderer, with pipes and partials. |
+
+### Format readers and writers
+
+| Crate | Role |
+| --- | --- |
+| [`weavon-asciidoc`](../crates/weavon-asciidoc/Cargo.toml) | AsciiDoc formats. |
+| [`weavon-bibtex`](../crates/weavon-bibtex/Cargo.toml) | BibTeX, BibLaTeX, RIS, and EndNote XML bibliography formats. |
+| [`weavon-commonmark`](../crates/weavon-commonmark/Cargo.toml) | Readers for CommonMark, GitHub Flavored Markdown (GFM), and CommonMark with extensions. |
+| [`weavon-djot`](../crates/weavon-djot/Cargo.toml) | Djot documents. |
+| [`weavon-docx`](../crates/weavon-docx/Cargo.toml) | Microsoft Word documents. |
+| [`weavon-epub`](../crates/weavon-epub/Cargo.toml) | EPUB publications. |
+| [`weavon-html`](../crates/weavon-html/Cargo.toml) | HTML and HTML slide writers. |
+| [`weavon-html-reader`](../crates/weavon-html-reader/Cargo.toml) | HTML reader. |
+| [`weavon-ipynb`](../crates/weavon-ipynb/Cargo.toml) | Jupyter notebooks. |
+| [`weavon-latex`](../crates/weavon-latex/Cargo.toml) | LaTeX and Beamer writers. |
+| [`weavon-latex-reader`](../crates/weavon-latex-reader/Cargo.toml) | LaTeX reader. |
+| [`weavon-light`](../crates/weavon-light/Cargo.toml) | Lightweight text and outline formats, including Textile, Muse, and OPML. |
+| [`weavon-markdown`](../crates/weavon-markdown/Cargo.toml) | Pandoc Markdown readers. |
+| [`weavon-markdown-writer`](../crates/weavon-markdown-writer/Cargo.toml) | Markdown, CommonMark, GFM, plain text, and Markua writers. |
+| [`weavon-native`](../crates/weavon-native/Cargo.toml) | Reader and writer for the Haskell text form of the document tree. |
+| [`weavon-odt`](../crates/weavon-odt/Cargo.toml) | OpenDocument text formats. |
+| [`weavon-office`](../crates/weavon-office/Cargo.toml) | Excel spreadsheet reader and PowerPoint presentation reader and writer. |
+| [`weavon-org`](../crates/weavon-org/Cargo.toml) | Emacs Org documents. |
+| [`weavon-pod`](../crates/weavon-pod/Cargo.toml) | Perl Plain Old Documentation (POD). |
+| [`weavon-roff`](../crates/weavon-roff/Cargo.toml) | Roff formats, including man pages. |
+| [`weavon-rst`](../crates/weavon-rst/Cargo.toml) | reStructuredText documents. |
+| [`weavon-rtf`](../crates/weavon-rtf/Cargo.toml) | Rich Text Format documents. |
+| [`weavon-tabular`](../crates/weavon-tabular/Cargo.toml) | Comma-separated and tab-separated tables. |
+| [`weavon-tail-writers`](../crates/weavon-tail-writers/Cargo.toml) | Additional writers, including ConTeXt, Texinfo, and chunked HTML. |
+| [`weavon-typst`](../crates/weavon-typst/Cargo.toml) | Typst documents. |
+| [`weavon-wiki`](../crates/weavon-wiki/Cargo.toml) | Wiki formats, including MediaWiki, DokuWiki, and Jira. |
+| [`weavon-xmlformats`](../crates/weavon-xmlformats/Cargo.toml) | XML formats, including DocBook, JATS, BITS, FictionBook, and TEI. |
+
+### Conversion and service components
+
+| Crate | Role |
+| --- | --- |
+| [`weavon-archive`](../crates/weavon-archive/Cargo.toml) | Bounded ZIP, XML, media, and office package helpers. |
+| [`weavon-c`](../crates/weavon-c/Cargo.toml) | C ABI (`cdylib` and `staticlib`) for sandboxed in-memory conversion, diff, chunks, and lint, with the header `include/weavon.h`. |
+| [`weavon-citeproc`](../crates/weavon-citeproc/Cargo.toml) | Citation Style Language (CSL) processing and CSL JSON reader and writer. |
+| [`weavon-embed`](../crates/weavon-embed/Cargo.toml) | HTML resource embedding. |
+| [`weavon-highlight`](../crates/weavon-highlight/Cargo.toml) | Syntax highlighting engine with clean-room Rust definitions and permissively licensed KDE definitions. |
+| [`weavon-lua`](../crates/weavon-lua/Cargo.toml) | Lua 5.4 and LPeg, Lua filters, and custom readers and writers. |
+| [`weavon-math`](../crates/weavon-math/Cargo.toml) | Math conversion, including TeX math to MathML, convert-time SVG (`--math-svg`), and document inlines. |
+| [`weavon-pdf`](../crates/weavon-pdf/Cargo.toml) | PDF conversion through external engines, and the embedded AST-direct PDF 1.7 engine of ADR 31 (`--pdf-engine=embedded`). |
+| [`weavon-server`](../crates/weavon-server/Cargo.toml) | HTTP/1.1 document conversion service, with the Pandoc routes and the native `/healthz`, `/metrics`, and `/v1/` routes. |
+| [`weavon-tagsoup`](../crates/weavon-tagsoup/Cargo.toml) | HTML tag tokenizer and renderer. |
+| [`weavon-wasm`](../crates/weavon-wasm/Cargo.toml) | WebAssembly module for browsers, with a linear-memory ABI, a sandboxed JSON API, and the ESM wrapper `js/weavon.mjs`. |
+| [`weavon-yaml`](../crates/weavon-yaml/Cargo.toml) | YAML parser for metadata and settings. |
+
+### Program and test harness
+
+| Crate | Role |
+| --- | --- |
+| [`weavon-cli`](../crates/weavon-cli/Cargo.toml) | The `weavon` command-line program. |
+| [`weavon-harness`](../crates/weavon-harness/Cargo.toml) | Test tool that runs Weavon and Pandoc and compares their output. |
+
+## Server mode
+
+Use `weavon server` to start the HTTP/1.1 conversion service. The program
+names `weavon-server` and `pandoc-server` also start it. The names
+`pandoc-server.cgi` and `weavon-server.cgi` serve one Common Gateway
+Interface (CGI) request and then stop. `weavon-server` uses `std::net` for
+TCP and has separate worker pools for connections and conversions. `ServerLimits` sets the maximum request and response body
+sizes. The server uses deadlines and a restricted conversion context.
+See [ADR 26](ADR.md#adr-26-http11-transport-with-no-http-dependency) and
+the [security policy](../SECURITY.md).
+
+In native mode (`weavon server` and `weavon-server`), the server also
+answers native routes on the same address and port. `GET /healthz` and
+`GET /metrics` (Prometheus text) run on the connection worker, without the
+conversion pool. `POST /v1/convert`, `/v1/diff`, `/v1/chunk`, and
+`/v1/lint` take the raw request body and give the raw output bytes. Each
+`/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
+`CancelToken`. The connection worker cancels it when the request deadline
+passes, and a server stop cancels all jobs. `pandoc-server`, the CGI
+programs, and `--compat=pandoc-3.13` serve only the Pandoc routes.
+
+## Embedded PDF engine
+
+`weavon-pdf` writes PDF 1.7 directly from the AST with
+`--pdf-engine=embedded` (native mode only). The engine has three parts.
+
+1. `embedded/layout.rs` walks the AST one time. It wraps text with the
+   glyph widths of the standard fonts and writes the drawing operators of
+   each page. Fills go to a background layer and text goes to a foreground
+   layer. `embedded/tags.rs` puts each piece of content in a marked-content
+   sequence and builds the PDF/UA structure tree. `embedded/image.rs` loads
+   JPEG and PNG images within limits on size, decoded bytes, and attempts.
+2. `embedded/pdf.rs` writes the objects, the page tree, the image objects
+   with their `/SMask` soft masks, the link annotations, the `/Outlines`
+   tree, the structure tree, the XMP metadata, the cross-reference table,
+   and the trailer. Content and image streams use Flate compression.
+3. `embedded.rs` reads the settings (`papersize`, `margin`, `fontsize`,
+   `pagestyle`) from the template variables and the metadata.
+
+The engine runs no program and reads only the host clock, so it works with
+a sandboxed host. `SOURCE_DATE_EPOCH` fixes the dates and the file
+identifier. The layout checks the deadline and the cancel token, the page
+limit, and the output limit while it runs. The crate has
+`#![forbid(unsafe_code)]`.
+
+## Target 1.0 architecture
+
+The working-backwards 1.0 specification in [`VISION.md`](VISION.md) extends
+the current pipeline across seven areas, tracked in ADRs 28 through 34:
+
+- **Dual conversion modes (ADR 28).** `--compat=pandoc-3.13` and `pandoc`
+  symlink invocations preserve strict Pandoc 3.13 compatibility, while default
+  native mode delivers lossless DOCX round-trips (styles, comments, tracked
+  changes, and merged table cells), an improved PPTX writer, and universal
+  source spans across every reader.
+- **Typed AST and native filters (ADR 29).** Rust, Python, Node, and WASM
+  bindings expose the typed AST and in-process native filter callbacks plus
+  WASM filter modules, eliminating JSON-over-stdio serialization.
+- **Sandboxed Lua and bounded expansion (ADR 30).** Lua 5.4 and `lpeg` run
+  behind the `Host` virtual filesystem (`io.open` and `mediabag` emulation)
+  with CPU and memory caps while preserving Quarto and R Markdown API parity,
+  paired with step limits on LaTeX macro expansion and filters.
+- **Embedded PDF engine and built-in media rendering (ADR 31).** An AST-direct
+  PDF backend with bundled permissive Unicode and math fonts, CJK and
+  right-to-left shaping, tagged PDF/UA and PDF/A output, explicit diagnostics
+  for unsupported `\usepackage` preambles and TikZ fallback, built-in SVG
+  rasterization, and convert-time MathML and SVG math.
+- **Modular features, WASM chunks, and shared batch state (ADR 32).** Granular
+  Cargo features and lazy-loaded WASM chunks keep the core browser bundle
+  under 4 MB, while parallel batch, book-project, and watch modes share parsed
+  `.bib` files, CSL styles, templates, and pre-warmed Lua states with
+  content-hash incremental caching.
+- **Clean-room MIT assets and normalized archive checks (ADR 33).** Original
+  MIT templates and `reference.docx`, `reference.pptx`, and `reference.odt`
+  files ship out of the box, and DOCX, PPTX, ODT, and EPUB verification
+  compares normalized XML trees and archive entries instead of raw compressed
+  `zlib` byte streams.
+- **Native developer workflows (ADR 34).** A shared `weavon::Pipeline` reads
+  one `CompatMode` value at the command-line boundary. A `SpanTable` side
+  table holds source spans without a change to the Pandoc AST types. Spanned
+  diagnostics, project configuration, transclusion, batch mode, `weavon fmt`,
+  `weavon lint`, `weavon diff`, LLM output, dialect presets, and citation
+  lockfiles use these two parts. Compat mode turns each of these features off.
+
+## Shared contracts
+
+The coordinator owns these items. A workstream must not change them. If a
+workstream needs a change, it asks the coordinator, and the coordinator makes
+the change one time for all workstreams.
+
+- `weavon-ast`: all types, the JSON form, `walk`.
+- `weavon-core`: `Reader`, `Writer`, `TextReader`, `BinaryReader`, `TextWriter`,
+  `BinaryWriter`, `Sources`, `ReaderOptions`, `WriterOptions`, `Extension`,
+  `Extensions`, `FormatSpec`, `Error`, `LogMessage`, `Context`, `Host`, `Limits`.
+- `crates/weavon/src/formats.rs`: the registry.
+- The root `Cargo.toml`, `scripts/`, `spec/`, and `PROGRESS.md`.
+- `weavon-harness` and the case file format.
+
+## Rules for a reader or a writer
+
+- **Options.** Read the settings from `ReaderOptions` or `WriterOptions`. Check
+  an extension with `options.extensions.contains(Extension::Smart)`. Do not
+  read global state or environment variables.
+- **System access.** Use the `Context` for each file read, network request,
+  clock read and random value. Do not call `std::fs`, `std::env`, `std::time`
+  or `std::process` in a reader or a writer. This rule makes sandbox mode and
+  WebAssembly possible.
+- **Warnings.** Report a warning with `context.report(LogMessage::...)`. The
+  text of each message must be equal to the Pandoc text. Do not print to
+  standard error.
+- **Errors.** Return `weavon_core::Error`. The variant decides the exit code.
+  The `Display` text must be equal to the Pandoc text.
+- **No panics.** Input is not trusted. Code that input can reach has no
+  `unwrap()`, `expect()`, `todo!()`, `unimplemented!()` or `panic!()`. Index a
+  slice only when the index is proven to be in range. Prefer `get`.
+- **Nesting.** Stop at `context.limits.max_nesting_depth` levels and treat
+  deeper input as plain text or return `Error::Parse`. Recursion without a
+  depth count is a defect.
+- **Archives.** Obey `context.limits` for the size and the number of entries.
+  Reject an entry path that is absolute or that contains `..`.
+- **Size limits.** Refuse an input above `context.limits.max_input_size`
+  bytes before you read or open it. Stop when the tables of one document need
+  more than `context.limits.max_table_cells` cells and columns that the input
+  does not write (a span attribute or a short row can ask for them).
+- **Haskell `show`.** Use `weavon_core::shared::show_string` and `show_char`
+  (also `weavon_ast::json`) for the text that Pandoc writes with `show`.
+- **No `unsafe`.** The workspace forbids `unsafe` code. `weavon-lua` uses
+  `deny` to permit the audited Lua C interface in ADRs 11 and 19. `weavon-c`
+  uses `deny` to permit audited `unsafe` code only at the FFI (foreign
+  function interface) pointer boundary in `crates/weavon-c/src/lib.rs`
+  (ADR 29). `weavon-wasm` permits audited `unsafe` code only at the
+  linear-memory ABI boundary in `crates/weavon-wasm/src/abi.rs` (ADR 29).
+  Each exception has a `SAFETY` comment.
+- **Strings.** Use `weavon_ast::Text` for strings in the tree.
+- **General logic.** Implement the rule of the format. Do not add a special
+  case for one test.
+
+## How a format crate connects
+
+A format crate exports two functions:
+
+```rust
+/// Returns the reader for a format name of this crate, for example "markdown" or "gfm".
+pub fn reader(format: &str) -> Option<weavon_core::Reader>;
+/// Returns the writer for a format name of this crate.
+pub fn writer(format: &str) -> Option<weavon_core::Writer>;
+```
+
+The coordinator adds the crate to the root `Cargo.toml` and one line to
+`crates/weavon/src/formats.rs`.
+
+## System access of the host
+
+Each system access is a method of the trait `Host`: files, directories, the
+working directory, the environment, processes, the clock and the network.
+Each method has a default body that returns an error of the kind
+`Unsupported`, so a host refuses a method that it does not implement.
+`NativeHost` uses the real system; it keeps environment changes in a table
+of the program and gives them to `run_process`. `PureHost` answers from its
+file map and its environment map. The `--sandbox` host of the program reads
+only the files that the command line names. ADR 18 lists the methods.
+
+`weavon-core` has three more hosts in `crates/weavon-core/src/context/`:
+
+- `PolicyHost` (`policy.rs`) wraps a host with read roots, write roots, a URL
+  host allow list, and a process allow list. It refuses a write through a
+  dangling symbolic link, and it refuses the removal or rename of a write
+  root. It is an embedder API (ADR 30), so its tests are its only in-repo
+  callers.
+- `RecordingHost` (`recording.rs`) records each file that a conversion reads.
+  `weavon watch` uses the record to know which files to watch.
+- `ScopedNativeHost` (`scoped.rs`) keeps its own working directory and
+  environment, so one host does not change the state of another host. It has
+  a process deadline. On Unix, at the deadline it kills the whole process
+  group of the child.
+
+## Cargo features
+
+The `weavon` crate has one Cargo feature for each group of formats. The
+default feature `all-formats` turns on all of them:
+
+| Feature | Formats |
+| --- | --- |
+| `format-markdown` | Pandoc Markdown, CommonMark, and GFM, with YAML metadata |
+| `format-html` | HTML reader and writers |
+| `format-latex` | LaTeX reader and writers |
+| `format-office` | DOCX, ODT, PPTX, XLSX, RTF, CSV, and TSV |
+| `format-epub` | EPUB (also turns on `format-html`) |
+| `format-xml` | DocBook, JATS, and other XML formats, and Jupyter notebooks |
+| `format-academic` | BibTeX, Typst, Org, and reStructuredText |
+| `format-wiki` | Wiki formats |
+| `format-markup` | Native, roff, POD, AsciiDoc, Djot, light formats, and the additional writers |
+| `citeproc` | CSL citation processing |
+
+`cargo check -p weavon --no-default-features` builds the library with no
+format crate. CI (continuous integration) checks the feature sets.
+
+## Batch cache
+
+`weavon::cache::BatchCache` lets the workers of `weavon build` share file
+bytes and parsed bibliographies. Each worker wraps its host in
+`CachedHost::new(ScopedNativeHost::new(), ...)`, so a working directory change
+of one worker does not change the other workers. The cache has these limits:
+
+- It keeps only regular files, at most 16 MiB for each file.
+- All entries together hold at most 512 MiB (`MAX_CACHED_TOTAL_BYTES`).
+- It keeps at most 100,000 seen entries and 10,000 parsed entries.
+
+A sandboxed inner host bypasses the cache. On each cache hit, the cache sends
+the bibliography warnings again, so a batch document gets the same warnings
+as a single conversion.
+
+## C ABI
+
+`weavon-c` exports `weavon_convert`, `weavon_diff`, `weavon_chunk`,
+`weavon_lint`, `weavon_result_free`, and a version function. Each call:
+
+1. Uses `PureHost::sandboxed()`, with no files, no network, and no processes.
+2. Applies the `max_input_size` and `max_output_size` of `Limits::restricted()`
+   (64 MiB each).
+3. Runs on its own scoped thread with an 8 MiB stack.
+4. Catches a panic and returns `WEAVON_ERR_PANIC`.
+
+`weavon_result_free` takes a pointer and sets the result to zero, so a second
+call does nothing. An unknown diff or lint format gives
+`WEAVON_ERR_INVALID_ARG`. A caught panic can still print the default Rust
+panic message on standard error.
+
+## WebAssembly module
+
+`weavon-wasm` builds for `wasm32-unknown-unknown`. The default feature
+`core-bundle` has the Markdown and HTML formats. The `pdf` feature adds the
+embedded PDF engine, and `all-formats` adds all formats.
+
+1. `src/abi.rs` exports `weavon_wasm_alloc`, `weavon_wasm_dealloc`, an
+   export for each operation, and the result accessors. It is the only file
+   with `unsafe` code.
+2. `src/api.rs` decodes the JSON request, runs the operation with a
+   sandboxed host, and limits the decoded input and media to 16 MiB.
+3. `js/weavon.mjs` copies each request into linear memory, calls the
+   export, and copies the result out. After a trap, the instance refuses
+   later calls.
+
+The `dist` profile gives about 2.25 MB gzipped for the core bundle and
+about 2.50 MB gzipped with the `pdf` feature, which has the PDF writer
+and the PDF reader (ADR 32).
+
+## PDF reader
+
+The opt-in Cargo feature `reader-pdf` adds `weavon_pdf::read_pdf` and
+`read_pdf_with_fallback` (ADR 34 item 6). Native mode only uses it.
+
+1. `reader/document.rs` reads the cross-reference data, the objects, the
+   object streams, and the page tree. A file with broken cross-reference
+   data gets one scan for objects.
+2. `reader/content.rs` runs the content streams and the form XObjects. It
+   gives one text run for each shown string, with its position, size, and
+   style.
+3. `reader/tags.rs` turns the structure tree of a tagged PDF into blocks.
+   `reader/layout.rs` gives the blocks of each page that the tree does not
+   cover.
+4. A page with images and no text goes to the `PdfPageFallback` hook. With
+   no hook, it gives `W_PDF_SCANNED_PAGE_NEEDS_OCR`.
+
+The reader treats each file as hostile. A parsed object shares its data
+through `Rc`, so the object cache and the inherited page attributes copy
+pointers. The cache keeps each failed parse too. `reader/budget.rs` holds
+the budgets of one document. They limit the content tokens, the lexed
+content bytes, the form XObject runs, the kept text, the text runs, the
+font work, and the text of the `/ToUnicode` CMaps. A shown string grows
+only to the text budget that is left. `Document` limits the decoded stream bytes (64 MiB, each filter
+output included) and the parse work (4 times the source bytes plus 1 MiB).
+These limits do not need a deadline. A used budget gives
+`W_PDF_PAGE_TRUNCATED`, and the reader keeps the text before the limit.
+
+## Python and Node bindings
+
+`bindings/python` loads `libweavon_c` with `ctypes`. `bindings/node` loads
+the WASM module. Neither starts a subprocess. Each one gives the
+operations of the C ABI, a typed Pandoc AST, and a bottom-up `walk` for
+filters in the host language. The Node package contains `core.mjs` and
+`core.d.ts`, which are copies of the files in `crates/weavon-wasm/js/`. A
+test checks that the copies do not change. `transform` in Node sends
+`compat` to `parse` and to `render`, so compat mode refuses the same input
+as `convert`.
+
+## JSON values
+
+`weavon_ast::json::parse_value` parses one JSON value with a depth limit and
+gives the error texts of `aeson`. The result is a `JsonTape`; its root is a
+`JsonValue`, and `JsonValue::kind` gives a `JsonKind`. Use it for JSON that
+is not a Pandoc document, for example CSL JSON.
+
+## Input preparation
+
+The program decodes text input as UTF-8, removes a byte order mark and removes
+each carriage return before it calls a text reader, as Pandoc does. A reader
+gets `Sources`: one named text for each input file.
+
+## Output
+
+A text writer returns the text as the Pandoc writer function gives it: with no
+final newline for a fragment. The program adds one newline when the output is
+not standalone and the text does not end with a newline. Thus an empty
+document gives one newline. Standalone output comes from the template and is
+written as it is.
+
+## Stack depth
+
+The `weavon` program runs the conversion on a thread with a 1 GiB stack and
+sets `max_nesting_depth` to 16384. A library user gets the default limit of 128
+levels, which is safe on a thread with a 2 MB stack.
+
+## Licence boundary
+
+Pandoc is GPL-2.0-or-later. Weavon is MIT OR Apache-2.0. Do not read Pandoc
+source code to write Weavon code, and do not copy Pandoc test files. Use the
+Pandoc manual, the documented interfaces and the output of the oracle.
+Libraries with permissive licences (for example `doclayout`, `doctemplates`,
+`commonmark-hs`, `pandoc-types`, `citeproc`: BSD) can be studied, used as
+dependencies and ported. Follow the reuse rule in `docs/PRIOR_ART.md`:
+check the licence first, record the choice in `docs/PRIOR_ART.md` and
+`docs/ADR.md`, and keep the attribution in `THIRD_PARTY_NOTICES.md`.

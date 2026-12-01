@@ -1,0 +1,377 @@
+//! The tree rules. Each rule was found with Pandoc 3.13 as a black box.
+
+mod arguments;
+mod conditionals;
+mod definitions;
+mod document_commands;
+mod environments;
+mod expansion;
+mod inline_commands;
+mod inline_content;
+mod quantities;
+mod raw_content;
+mod references;
+mod stream;
+mod tables;
+
+use arguments::{
+    name_in, parameter_count, skip_option_gap, tokens_text, unescape, without_comments,
+};
+use conditionals::match_conditionals;
+pub(crate) use definitions::is_definition;
+use definitions::{dimension, is_def_word, iso_date, key_value_options};
+use document_commands::{sectioning_level, trim_number};
+#[cfg(test)]
+pub(crate) use environments::ENVIRONMENTS;
+pub(crate) use environments::{EnvironmentKind, environment_class, is_inline_environment};
+pub(crate) use expansion::{
+    BASE_COPIES, BASE_ROUNDS, COPIES_PER_TOKEN, MAX_EXPANSION_DEPTH, MacroState, ROUNDS_PER_TOKEN,
+};
+use expansion::{
+    Delimiter, Delimiters, EnvironmentMacro, MAX_OPTION_TOKENS, Macro, substitute, token_cost,
+};
+use inline_commands::{
+    babel_language, is_latex_block_only, is_latex_unknown_command, is_stream_noop, language_attr,
+};
+pub(crate) use inline_commands::{is_block_only, is_unknown_command};
+use inline_content::{letter_symbol, push_extracting_spaces};
+use raw_content::{code_attributes, code_inlines, listing_extension};
+use references::{
+    Star, citation_mode, citation_star, key_group, multi_citation_mode, section_reference,
+};
+use stream::{Rounds, after_document, match_environments, match_groups};
+use tables::read_token_group;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
+use weavon_ast::{
+    Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth, Format,
+    Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Meta, MetaValue, QuoteType,
+    Row, Table, TableBody, TableHead, Target, Text,
+};
+use weavon_core::shared::{IdentifierSet, auto_identifier, nfc};
+use weavon_core::{Context, Extension, Extensions, LogMessage, SourcePos};
+
+use crate::FieldOptions;
+use crate::inlines::Inlines;
+use crate::scope::Scoped;
+use crate::tokens::{Kind, Tok, listings_language, tokenize};
+
+/// Why the parser stopped before the end of the input.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Stop {
+    /// The input is nested deeper than the limit of the context.
+    TooDeep,
+    /// A token that the grammar does not permit. The text is the message.
+    Unexpected(Text),
+    /// A nested document ends the enclosing list or table.
+    NestedDocument,
+    /// The table exceeds the configured cell limit.
+    TableLimit,
+    /// A macro expands without an end. The text is the macro name.
+    Loop(Text),
+    /// A parser loop made no progress, or the parser used its step budget.
+    /// Both are defects of the reader. The text is the message.
+    Stuck(Text),
+}
+
+type R<T> = Result<T, Stop>;
+
+const FOOTNOTE_MARK: &str = "\0latex-footnote-mark";
+
+mod eval;
+mod theorem;
+pub(crate) mod translations;
+mod xparse;
+use translations::caption_term;
+use xparse::Signature;
+
+#[cfg(test)]
+thread_local! {
+    /// In tests: true makes each cache and index give way to its plain
+    /// scan, so that a test can compare both.
+    pub(crate) static PLAIN_SCANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True when the caches must give way to the plain scans (tests only).
+pub(crate) fn plain_scans() -> bool {
+    #[cfg(test)]
+    {
+        PLAIN_SCANS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Where a sequence of blocks ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End<'a> {
+    Input,
+    Close,
+    Environment(&'a str),
+    Item(&'a str),
+}
+
+/// Where a sequence of inlines ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Until {
+    /// At the `}` of the group.
+    Close,
+    /// At the end of a required inline argument.
+    Argument,
+    /// At a paragraph break or at the start of a block.
+    Paragraph,
+    /// At the closing quotation mark.
+    Quote(QuoteType),
+    /// At the `]` of an optional argument.
+    Bracket,
+}
+/// The state of a figure or a table environment.
+#[derive(Debug, Default)]
+struct Float {
+    caption: Option<(Option<Vec<Inline>>, Vec<Inline>)>,
+    label: Option<Text>,
+}
+
+pub(crate) struct Parser<'c> {
+    tokens: Vec<Tok>,
+    position: usize,
+    /// Tokens of macro expansions, in reverse order: the last one is next.
+    pending: Vec<Tok>,
+    /// Source token for the first token of an active macro replacement.
+    expansion_call: Option<Tok>,
+    /// For the pending tokens from the bottom: the `\fi` count minus the
+    /// count of words that start with `if` below each token, and the
+    /// minimum of that count up to the token. With it, a conditional in
+    /// `pending` finds in constant time that no `\fi` closes it.
+    fi_profile: Vec<(i64, i64)>,
+    /// The entries of `fi_profile` below this length are current.
+    profile_valid: usize,
+    macros: Scoped<Macro>,
+    environments: Scoped<EnvironmentMacro>,
+    /// The depth of TeX groups at the current position.
+    group_level: u32,
+    /// True after `\global`: the next definition is global.
+    global: bool,
+    /// The number of `\texttt` arguments around the current position:
+    /// there, punctuation gives no dashes and no quotation marks.
+    code_text: usize,
+    math_mode: Option<bool>,
+    extensions: Extensions,
+    depth: usize,
+    max_depth: usize,
+    expanded: usize,
+    /// The base token budget of the macro expansions, from
+    /// `Limits::max_macro_expansions`.
+    max_expanded: usize,
+    /// True when the last macro loop stop was a stop at the token budget.
+    pub(crate) budget_spent: std::cell::Cell<bool>,
+    recorders: Vec<Text>,
+    floats: Vec<Float>,
+    level_offset: i64,
+    identifiers: IdentifierSet,
+    /// The counters of the numbered sections, from `\chapter` to
+    /// `\subparagraph`, and the number of each section label.
+    sections: [u64; 6],
+    section_numbers: HashMap<Text, Text>,
+    theorems: theorem::Theorems,
+    float_counts: [u64; 2],
+    note_count: u64,
+    active_note: Option<u64>,
+    footnote_marks: HashMap<Text, usize>,
+    footnote_text: Vec<Option<Vec<Block>>>,
+    pub(crate) meta: Meta,
+    pub(crate) context: &'c mut Context,
+    finished: bool,
+    input: Text,
+    line_offsets: Vec<usize>,
+    /// The number of tokens consumed, a measure of the work.
+    bumps: usize,
+    /// The number of consumed tokens that a rule put back into the input.
+    /// `bumps - unread` grows in each round of a loop that makes progress.
+    unread: usize,
+    /// The rounds of all parser loops, for the step budget.
+    rounds: usize,
+    /// The number of tokens of the input.
+    input_tokens: usize,
+    /// The name of the input file for error messages; empty for standard input.
+    pub(crate) source_name: Text,
+    /// The depth of `with_tokens`: rules that read a copy of tokens.
+    copies: usize,
+    /// The number of tokens in the live copies of `with_tokens`.
+    copied: usize,
+    /// The source positions of the tables that failed as tables.
+    failed_tables: HashSet<(u32, u32)>,
+    /// The input positions of the `\begin` tokens that have their `\end`.
+    closed_begins: HashSet<usize>,
+    /// For each `{` of the input: the position of its `}`.
+    group_ends: HashMap<usize, usize>,
+    /// The last failed search for the arguments of a macro in the input:
+    /// its start, the position where the search stopped, and the count of
+    /// arguments that it found. A later search between the two positions
+    /// finds no more arguments.
+    failed_arguments: Option<(usize, usize, usize)>,
+    /// For each delimiter text: the last range in which a search for it
+    /// failed at the end of the input.
+    failed_delimiters: HashMap<(usize, bool), (usize, usize)>,
+    next_delimiter_id: usize,
+    restricted_inlines: bool,
+    field: Option<FieldOptions>,
+    /// The copy depth of the table cell that is read now, or 0. An
+    /// environment that a cell ends inside is an error there.
+    cell_copies: usize,
+    /// The depth at which a `}` is a stray closer: 0, or the depth of the
+    /// table cell that is read now.
+    top_depth: usize,
+    /// True in the preamble. Pandoc gives no parse error for a missing
+    /// argument group there, but it does for a definition without a name.
+    in_preamble: bool,
+    file_contents: HashMap<Text, Text>,
+    /// The flags of `\newif`, without the `if`.
+    flags: Scoped<bool>,
+    toggles: Scoped<bool>,
+    /// For each word of the input that starts with `if`: the index of its
+    /// `\else` and of its `\fi`, when it has a `\fi`.
+    conditionals: HashMap<usize, (Option<usize>, usize)>,
+    /// Jumps over the branches of conditionals that are not chosen: from a
+    /// position of the input to the position after the `\fi`.
+    skips: HashMap<usize, usize>,
+    /// The kinds of the `\enquote` commands around the current position.
+    quote_kinds: Vec<QuoteType>,
+    titlecase_exclusions: HashSet<Text>,
+    case_depth: usize,
+    translation_tables: translations::Tables,
+    /// The number of tokens that the lookahead rules examined.
+    scanned: std::cell::Cell<usize>,
+}
+
+const NBSP: &str = "\u{a0}";
+
+impl<'c> Parser<'c> {
+    pub(crate) fn new(input: &str, extensions: Extensions, context: &'c mut Context) -> Self {
+        let tokens = tokenize(input, extensions.contains(Extension::LiterateHaskell));
+        let conditionals = match_conditionals(&tokens);
+        let closed_begins = match_environments(&tokens);
+        let group_ends = match_groups(&tokens);
+        let has = |name: &str| tokens.iter().any(|tok| tok.is_word(name));
+        let level_offset = if has("part") {
+            2
+        } else if has("chapter") {
+            1
+        } else {
+            0
+        };
+        Parser {
+            input_tokens: tokens.len(),
+            tokens,
+            position: 0,
+            pending: Vec::new(),
+            expansion_call: None,
+            fi_profile: Vec::new(),
+            profile_valid: 0,
+            macros: Scoped::default(),
+            environments: Scoped::default(),
+            group_level: 0,
+            global: false,
+            code_text: 0,
+            math_mode: None,
+            extensions,
+            depth: 0,
+            max_depth: context.limits.max_nesting_depth,
+            expanded: 0,
+            max_expanded: context.limits.max_macro_expansions,
+            budget_spent: std::cell::Cell::new(false),
+            recorders: Vec::new(),
+            floats: Vec::new(),
+            level_offset,
+            identifiers: IdentifierSet::new(),
+            sections: [0; 6],
+            section_numbers: HashMap::new(),
+            theorems: theorem::Theorems::default(),
+            float_counts: [0; 2],
+            note_count: 0,
+            active_note: None,
+            footnote_marks: HashMap::new(),
+            footnote_text: Vec::new(),
+            meta: Meta::default(),
+            context,
+            finished: false,
+            input: input.to_owned(),
+            line_offsets: std::iter::once(0)
+                .chain(input.match_indices('\n').map(|(index, _)| index + 1))
+                .collect(),
+            bumps: 0,
+            unread: 0,
+            rounds: 0,
+            source_name: Text::new(),
+            copies: 0,
+            copied: 0,
+            failed_tables: HashSet::new(),
+            closed_begins,
+            group_ends,
+            failed_arguments: None,
+            failed_delimiters: HashMap::new(),
+            next_delimiter_id: 0,
+            restricted_inlines: false,
+            field: None,
+            cell_copies: 0,
+            top_depth: 0,
+            in_preamble: false,
+            file_contents: HashMap::new(),
+            scanned: std::cell::Cell::new(0),
+            quote_kinds: Vec::new(),
+            titlecase_exclusions: HashSet::new(),
+            case_depth: 0,
+            translation_tables: translations::Tables::new(),
+            flags: Scoped::default(),
+            toggles: Scoped::default(),
+            skips: HashMap::new(),
+            conditionals,
+        }
+    }
+
+    pub(crate) fn document(&mut self) -> R<Vec<Block>> {
+        self.math_mode = Some(false);
+        let mut blocks = self.blocks(End::Input)?;
+        if !self.footnote_text.is_empty() {
+            let mut attach = |inline: &mut Inline| {
+                if let Inline::RawInline(format, index) = inline
+                    && format == FOOTNOTE_MARK
+                {
+                    let content = index
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| self.footnote_text.get_mut(index))
+                        .and_then(Option::take);
+                    *inline = content.map_or_else(|| Inline::Str(Text::new()), |mut content| {
+                        walk_inlines_mut(&mut content, |inline| {
+                            if matches!(inline, Inline::RawInline(format, _) if format == FOOTNOTE_MARK) {
+                                *inline = Inline::Str(Text::new());
+                            }
+                        });
+                        Inline::Note(content)
+                    });
+                }
+            };
+            walk_inlines_mut(&mut blocks, &mut attach);
+            for value in self.meta.0.values_mut() {
+                walk_inlines_mut(value, &mut attach);
+            }
+        }
+        if !self.section_numbers.is_empty() {
+            let numbers = &self.section_numbers;
+            walk_inlines_mut(&mut blocks, |inline| {
+                if let Inline::Link(attr, text, _) = inline
+                    && let Some(number) = section_reference(attr, numbers)
+                {
+                    *text = vec![Inline::Str(number)];
+                }
+            });
+        }
+        Ok(blocks)
+    }
+}

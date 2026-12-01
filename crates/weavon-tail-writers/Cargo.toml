@@ -1,0 +1,27 @@
+[package]
+name = "weavon-tail-writers"
+description = "Additional document writers for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-archive = { workspace = true }
+weavon-html = { workspace = true }
+weavon-highlight = { workspace = true }
+weavon-math = { workspace = true }
+weavon-layout = { workspace = true }
+weavon-templates = { workspace = true }
+weavon-data = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

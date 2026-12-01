@@ -1,0 +1,278 @@
+//! A host that records the paths that a conversion reads, for watch mode
+//! and for build caches.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use weavon_ast::Text;
+
+use crate::error::Result;
+use crate::logging::LogMessage;
+
+use super::{Host, PathKind, PathTimes, ProcessOutput, ProcessRequest, Timestamp};
+
+/// The paths that a [`RecordingHost`] recorded. Each clone shares the set.
+#[derive(Debug, Clone, Default)]
+pub struct DependencyLog(Arc<Mutex<BTreeSet<String>>>);
+
+impl DependencyLog {
+    fn lock(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record(&self, path: &str) {
+        let mut paths = self.lock();
+        if !paths.contains(path) {
+            paths.insert(path.to_owned());
+        }
+    }
+
+    /// Returns each recorded path once, in sorted order.
+    pub fn paths(&self) -> Vec<String> {
+        self.lock().iter().cloned().collect()
+    }
+
+    /// Removes each recorded path.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+/// A host that forwards each call to an inner host without a change and
+/// records each path that a read, a file query or a directory list uses.
+///
+/// The log has the path as the caller gave it, also when the call fails:
+/// a missing file is a dependency too, because it can appear later.
+#[derive(Debug)]
+pub struct RecordingHost<H> {
+    inner: H,
+    log: DependencyLog,
+}
+
+impl<H: Host> RecordingHost<H> {
+    /// Makes a host that records the reads of `inner`, and the log that
+    /// gets the paths.
+    pub fn new(inner: H) -> (Self, DependencyLog) {
+        let log = DependencyLog::default();
+        (
+            RecordingHost {
+                inner,
+                log: log.clone(),
+            },
+            log,
+        )
+    }
+
+    /// Returns the inner host.
+    pub fn inner(&self) -> &H {
+        &self.inner
+    }
+
+    /// Returns the inner host and stops the recording.
+    pub fn into_inner(self) -> H {
+        self.inner
+    }
+}
+
+impl<H: Host> Host for RecordingHost<H> {
+    fn is_sandboxed(&self) -> bool {
+        self.inner.is_sandboxed()
+    }
+
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        self.log.record(path);
+        self.inner.read_file(path)
+    }
+
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.log.record(path);
+        self.inner.read_file_limited(path, max_bytes)
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.log.record(path);
+        self.inner.file_exists(path)
+    }
+
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.inner.write_file(path, contents)
+    }
+
+    fn write_media_file(
+        &mut self,
+        root_dir: &str,
+        rel_path: &str,
+        contents: &[u8],
+    ) -> io::Result<()> {
+        self.inner.write_media_file(root_dir, rel_path, contents)
+    }
+
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        headers: &[(Text, Text)],
+    ) -> Result<(Vec<u8>, Option<Text>)> {
+        self.inner.fetch_url(url, headers)
+    }
+
+    fn current_time(&mut self) -> Timestamp {
+        self.inner.current_time()
+    }
+
+    fn random_bytes(&mut self, count: usize) -> Vec<u8> {
+        self.inner.random_bytes(count)
+    }
+
+    fn environment_variable(&mut self, name: &str) -> Option<Text> {
+        self.inner.environment_variable(name)
+    }
+
+    fn show_log_message(&mut self, message: &LogMessage) {
+        self.inner.show_log_message(message);
+    }
+
+    fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
+        self.log.record(path);
+        self.inner.list_directory(path)
+    }
+
+    fn create_directory(&mut self, path: &str, parents: bool) -> io::Result<()> {
+        self.inner.create_directory(path, parents)
+    }
+
+    fn remove_file(&mut self, path: &str) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn remove_directory(&mut self, path: &str, recursive: bool) -> io::Result<()> {
+        self.inner.remove_directory(path, recursive)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.log.record(from);
+        self.inner.copy_file(from, to)
+    }
+
+    fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind> {
+        self.log.record(path);
+        self.inner.path_kind(path, follow_links)
+    }
+
+    fn is_regular_file(&mut self, path: &str) -> io::Result<bool> {
+        self.log.record(path);
+        self.inner.is_regular_file(path)
+    }
+
+    fn path_times(&mut self, path: &str) -> io::Result<PathTimes> {
+        self.log.record(path);
+        self.inner.path_times(path)
+    }
+
+    fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
+        self.inner.canonical_path(path)
+    }
+
+    fn working_directory(&mut self) -> io::Result<Text> {
+        self.inner.working_directory()
+    }
+
+    fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
+        self.inner.set_working_directory(path)
+    }
+
+    fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
+        self.inner.environment()
+    }
+
+    fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()> {
+        self.inner.set_environment_variable(name, value)
+    }
+
+    fn run_process(
+        &mut self,
+        program: &str,
+        arguments: &[Text],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        self.inner.run_process(program, arguments, input)
+    }
+
+    fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput> {
+        self.inner.run_process_with(request)
+    }
+
+    fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {
+        self.inner.create_temporary_directory(parent, template)
+    }
+
+    fn processor_time(&mut self) -> io::Result<std::time::Duration> {
+        self.inner.processor_time()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{Context, PureHost};
+
+    fn pure() -> PureHost {
+        let mut host = PureHost::default();
+        host.files.insert("dir/a.md".into(), b"a".to_vec());
+        host.files.insert("b.md".into(), b"b".to_vec());
+        host.environment.insert("LANG".into(), "C".into());
+        host.time.unix_seconds = 7;
+        host
+    }
+
+    #[test]
+    fn each_read_query_and_list_records_its_path_once() {
+        let (mut host, log) = RecordingHost::new(pure());
+        assert_eq!(host.read_file("dir/a.md").unwrap(), b"a");
+        assert_eq!(host.read_file("dir/a.md").unwrap(), b"a");
+        assert!(host.read_file_limited("b.md", 0).is_err());
+        assert!(!host.file_exists("missing.md"));
+        assert_eq!(host.path_kind("dir", true).unwrap(), PathKind::Directory);
+        assert!(host.is_regular_file("b.md").unwrap());
+        assert_eq!(host.list_directory("dir").unwrap(), ["a.md"]);
+        assert!(host.path_times("b.md").is_err());
+        assert_eq!(
+            log.paths(),
+            ["b.md", "dir", "dir/a.md", "missing.md"].map(String::from)
+        );
+        log.clear();
+        assert!(log.paths().is_empty());
+    }
+
+    #[test]
+    fn the_host_forwards_each_call_without_a_change() {
+        let (mut host, log) = RecordingHost::new(pure());
+        let mut plain = pure();
+        assert_eq!(host.is_sandboxed(), plain.is_sandboxed());
+        assert_eq!(host.current_time(), plain.current_time());
+        assert_eq!(host.random_bytes(4), plain.random_bytes(4));
+        assert_eq!(
+            host.environment_variable("LANG"),
+            plain.environment_variable("LANG")
+        );
+        assert_eq!(host.environment().unwrap(), plain.environment().unwrap());
+        host.write_file("c.md", b"c").unwrap();
+        assert_eq!(
+            host.inner().files.get("c.md").map(Vec::as_slice),
+            Some(&b"c"[..])
+        );
+        host.rename("c.md", "d.md").unwrap();
+        host.remove_file("d.md").unwrap();
+        assert!(host.fetch_url("https://example.org", &[]).is_err());
+        assert!(host.run_process("true", &[], b"").is_err());
+        assert!(log.paths().is_empty());
+        // A context with the host gives the log the reads of a conversion.
+        let mut context = Context::new(Box::new(host));
+        assert!(context.read_file("b.md").is_ok());
+        assert_eq!(log.paths(), ["b.md"]);
+    }
+}

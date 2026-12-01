@@ -1,0 +1,68 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from array import array
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/measure"))
+import licence_scan
+
+REFERENCE = " ".join(f"word{i}" for i in range(40))
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null",
+                    *args], cwd=cwd, check=True, capture_output=True)
+
+
+class CommitHits(unittest.TestCase):
+    def setUp(self):
+        self.old_cwd = os.getcwd()
+        self.dir = tempfile.TemporaryDirectory()
+        self.repo = Path(self.dir.name)
+        os.chdir(self.repo)
+        git(self.repo, "init", "-q")
+        self.index = {"ref": array("Q", sorted(licence_scan.shingle_hashes(REFERENCE)))}
+
+    def tearDown(self):
+        os.chdir(self.old_cwd)
+        self.dir.cleanup()
+
+    def commit(self, files, removed=()):
+        for name in removed:
+            git(self.repo, "rm", "-q", name)
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            git(self.repo, "add", name)
+        git(self.repo, "commit", "-q", "-m", "c")
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def hits(self, sha):
+        return [line.split("\t")[1] for line in licence_scan.commit_hits([sha], self.index, set())]
+
+    def test_a_rename_adds_no_text(self):
+        self.commit({"old/a.txt": f"randoc notes\n{REFERENCE}\nmore randoc text\n"})
+        sha = self.commit({"new/a.txt": f"weavon notes\n{REFERENCE}\nmore weavon text\n"}, ["old/a.txt"])
+        self.assertEqual(self.hits(sha), [])
+
+    def test_a_rename_with_new_reference_text_is_a_hit(self):
+        notes = " ".join(f"note{i}" for i in range(200))
+        self.commit({"old/a.txt": notes})
+        sha = self.commit({"new/a.txt": f"{notes} {REFERENCE}"}, ["old/a.txt"])
+        self.assertIn(("new/a.txt", "old/a.txt"), licence_scan.changed_files(f"{sha}~1", sha))
+        self.assertEqual(self.hits(sha), ["new/a.txt"])
+
+    def test_a_new_file_is_a_hit(self):
+        self.commit({"a.txt": "notes\n"})
+        sha = self.commit({"b.txt": REFERENCE})
+        self.assertEqual(self.hits(sha), ["b.txt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

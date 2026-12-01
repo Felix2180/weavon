@@ -1,0 +1,548 @@
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use weavon::ast::walk::{VisitorMut, walk_mut};
+use weavon::ast::{Attr, Block, Inline, Pandoc};
+use weavon::error::io_error;
+use weavon::{
+    Context, Error, FormatSpec, LogMessage, Reader, ReaderOptions, Result, Source, Sources, Text,
+    formats,
+};
+
+use super::resources::percent_decode;
+use crate::lua::ScriptKind;
+use crate::settings::Settings;
+
+/// Returns the format for a file extension, as Pandoc guesses it.
+pub fn format_from_extension(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    if extension.len() == 1 && extension.bytes().all(|b| b.is_ascii_digit()) {
+        return Some("man");
+    }
+    EXTENSION_FORMATS
+        .iter()
+        .find(|(ext, _)| *ext == extension)
+        .map(|(_, format)| *format)
+}
+
+/// The file extensions that Pandoc 3.13 knows and their formats. Each entry
+/// is checked with the oracle; a digit extension (`.1` to `.9`) is `man`.
+#[rustfmt::skip]
+pub(super) const EXTENSION_FORMATS: [(&str, &str); 55] = [
+    ("adoc", "asciidoc"), ("asciidoc", "asciidoc"), ("bib", "biblatex"), ("context", "context"),
+    ("ctx", "context"), ("csv", "csv"), ("db", "docbook"), ("dj", "djot"), ("docx", "docx"),
+    ("dokuwiki", "dokuwiki"), ("epub", "epub"), ("fb2", "fb2"), ("fodt", "fodt"),
+    ("htm", "html"), ("html", "html"), ("xhtml", "html"), ("icml", "icml"), ("ipynb", "ipynb"),
+    ("json", "json"), ("latex", "latex"), ("ltx", "latex"), ("tex", "latex"),
+    ("markdown", "markdown"), ("md", "markdown"), ("mkd", "markdown"), ("mkdn", "markdown"),
+    ("mdwn", "markdown"), ("mdown", "markdown"), ("text", "markdown"), ("txt", "markdown"),
+    ("markua", "markua"), ("ms", "ms"), ("roff", "ms"), ("muse", "muse"), ("native", "native"),
+    ("odt", "odt"), ("opml", "opml"), ("org", "org"), ("pdf", "pdf"), ("pod", "pod"), ("pptx", "pptx"),
+    ("ris", "ris"), ("rst", "rst"), ("rtf", "rtf"), ("s5", "s5"), ("t2t", "t2t"), ("tei", "tei"),
+    ("texi", "texinfo"), ("texinfo", "texinfo"), ("textile", "textile"), ("tsv", "tsv"),
+    ("typ", "typst"), ("wiki", "mediawiki"), ("xlsx", "xlsx"), ("xml", "xml"),
+];
+
+pub(super) fn extension_of(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.')
+        .map_or(String::new(), |(_, ext)| format!(".{ext}"))
+}
+
+/// Picks the input format from the first input file name with a known
+/// extension, or the default with a warning that names each extension.
+/// Standard input alone (`-` or no file) takes the default without a warning.
+pub(super) fn guess_format(inputs: &[String], default: &str, context: &mut Context) -> String {
+    if inputs.is_empty() || inputs == ["-"] {
+        return default.to_owned();
+    }
+    if let Some(format) = inputs.iter().find_map(|path| format_from_extension(path)) {
+        return format.to_owned();
+    }
+    context.report(LogMessage::CouldNotDeduceFormat(
+        inputs.iter().map(|path| extension_of(path)).collect(),
+        default.to_owned(),
+    ));
+    default.to_owned()
+}
+
+/// Picks the output format from the output file name. Pandoc prints the
+/// warning for an unknown extension but does not put it in the log.
+pub(super) fn guess_output_format(path: Option<&str>, context: &Context) -> String {
+    let Some(path) = path.filter(|p| *p != "-") else {
+        return "html".to_owned();
+    };
+    if let Some(format) = format_from_extension(path) {
+        return format.to_owned();
+    }
+    let message = LogMessage::CouldNotDeduceFormat(vec![extension_of(path)], "html".to_owned());
+    if message.level() <= context.state.verbosity {
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), message.render().as_bytes());
+    }
+    "html".to_owned()
+}
+
+/// Parses a format specification and checks its name syntax.
+pub(super) fn format_spec(spec: &str) -> Result<FormatSpec> {
+    let unexpected = match spec.chars().next() {
+        None => Some("end of input".to_owned()),
+        Some(c @ ('+' | '-')) => Some(format!("'{c}'")),
+        Some(_) => None,
+    };
+    if let Some(unexpected) = unexpected {
+        return Err(Error::Format(format!(
+            "Error parsing format '{spec}': (line 1, column 1):\nunexpected {unexpected}"
+        )));
+    }
+    Ok(FormatSpec::parse(spec))
+}
+
+/// Parses a format specification in a mode. A native format name has a
+/// `-` (`llm-markdown`), so native mode reads such a name before the
+/// extension changes.
+pub(crate) fn format_spec_with_mode(spec: &str, mode: weavon::CompatMode) -> Result<FormatSpec> {
+    if mode.is_native()
+        && let Some(native) = native_format_spec(spec)
+    {
+        return Ok(native);
+    }
+    format_spec(spec)
+}
+
+/// Returns the specification of a native format name with its extension
+/// changes, for example `docusaurus-mdx+x_mdx_safe`.
+pub(crate) fn native_format_spec(spec: &str) -> Option<FormatSpec> {
+    formats::native_format_spec(spec)
+}
+
+/// Changes each tab to spaces up to the next tab stop.
+///
+/// Returns `None` when the result would be longer than `max_len` bytes. Pandoc
+/// runs out of memory for such a tab stop.
+pub fn expand_tabs(text: &str, tab_stop: usize, max_len: usize) -> Option<String> {
+    if tab_stop == 0 || !text.contains('\t') {
+        return Some(text.to_owned());
+    }
+    expand_tab_stops(text, tab_stop, max_len)
+}
+
+/// Expands the tabs as [`expand_tabs`] does. Text without a tab needs no copy.
+fn expand_tabs_owned(text: String, tab_stop: usize, max_len: usize) -> Option<String> {
+    if tab_stop == 0 || !text.contains('\t') {
+        return Some(text);
+    }
+    expand_tab_stops(&text, tab_stop, max_len)
+}
+
+fn expand_tab_stops(text: &str, tab_stop: usize, max_len: usize) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut column = 0;
+    for c in text.chars() {
+        match c {
+            '\t' => {
+                let spaces = tab_stop - column % tab_stop;
+                if out
+                    .len()
+                    .checked_add(spaces)
+                    .is_none_or(|len| len > max_len)
+                {
+                    return None;
+                }
+                out.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+            }
+            '\n' => {
+                out.push(c);
+                column = 0;
+            }
+            _ => {
+                out.push(c);
+                column += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Decodes the bytes of a text input: UTF-8 with a fallback to Latin-1.
+pub fn decode(name: &str, bytes: &[u8], context: &mut Context) -> String {
+    decode_owned(name, bytes.to_vec(), context)
+}
+
+/// Decodes a text input as [`decode`] does. Valid UTF-8 needs no copy.
+pub(crate) fn decode_owned(name: &str, mut bytes: Vec<u8>, context: &mut Context) -> String {
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        bytes.drain(..3);
+    }
+    let mut text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let source = if name.is_empty() { "input" } else { name };
+            context.report(LogMessage::NotUtf8Encoded(source.to_owned()));
+            error.as_bytes().iter().map(|&b| char::from(b)).collect()
+        }
+    };
+    if text.contains('\r') {
+        text.retain(|c| c != '\r');
+    }
+    text
+}
+
+/// Reads all of standard input.
+pub(crate) fn read_stdin() -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::Io(format!("<stdin>: {error}")))?;
+    Ok(bytes)
+}
+
+/// Reads the input files. An empty list or `-` is standard input.
+/// `stdin_bytes` holds standard input when the caller read it before.
+pub(super) fn read_inputs(
+    inputs: &[String],
+    mut stdin_bytes: Option<Vec<u8>>,
+    context: &mut Context,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut stdin_used = false;
+    let mut out = Vec::new();
+    let names: Vec<String> = if inputs.is_empty() {
+        vec!["-".to_owned()]
+    } else {
+        inputs.to_vec()
+    };
+    for path in names {
+        if path == "-" {
+            if stdin_used {
+                return Err(Error::Io(
+                    "<stdin>: hGetBuf: illegal operation (handle is closed)".to_owned(),
+                ));
+            }
+            stdin_used = true;
+            let bytes = match stdin_bytes.take() {
+                Some(bytes) => bytes,
+                None => read_stdin()?,
+            };
+            out.push((String::new(), bytes));
+        } else {
+            let bytes = context
+                .host()
+                .read_file(&path)
+                .map_err(|error| io_error(&path, "withBinaryFile", &error))?;
+            out.push((path, bytes));
+        }
+    }
+    Ok(out)
+}
+
+/// The readers that get the tabs of the input unchanged.
+pub(super) fn keeps_tabs(reader: &str) -> bool {
+    matches!(reader, "t2t" | "man" | "tsv" | "mdoc")
+}
+
+/// Builds the reader options from the settings.
+pub(super) fn reader_options(
+    settings: &Settings,
+    extensions: weavon::Extensions,
+    standalone: bool,
+) -> ReaderOptions {
+    let mut options = ReaderOptions::default();
+    options.extensions = extensions;
+    options.native_features = settings.native.mode.is_native();
+    options.preserve_yaml_types = options.native_features && settings.native.preserve_yaml_types;
+    options.standalone = standalone;
+    options.columns = settings.columns;
+    options.tab_stop = settings.tab_stop;
+    options.indented_code_classes = settings.indented_code_classes.clone();
+    options.default_image_extension = settings.default_image_extension.clone();
+    options.track_changes = settings.track_changes;
+    options.strip_comments = settings.strip_comments;
+    options.typst_inputs = settings.typst_inputs.clone();
+    options.ipynb_output = settings.ipynb_output;
+    options
+}
+
+/// Returns the error of Pandoc for a file NAME whose bytes are not UTF-8.
+pub(crate) fn check_utf8(name: &str, bytes: &[u8]) -> Result<()> {
+    let Err(error) = std::str::from_utf8(bytes) else {
+        return Ok(());
+    };
+    Err(utf8_decoding_error(name, bytes, error))
+}
+
+pub(super) fn utf8_decoding_error(name: &str, bytes: &[u8], error: std::str::Utf8Error) -> Error {
+    let offset = utf8_error_offset(bytes, error.valid_up_to());
+    Error::Utf8Decoding {
+        source: format!("'{name}'"),
+        offset: offset as u64,
+        byte: bytes.get(offset).copied().unwrap_or(0),
+    }
+}
+
+/// Returns the offset that Pandoc names in a UTF-8 error: the first byte that
+/// does not continue the sequence of the lead byte at `valid`, or the lead
+/// byte itself when it cannot start a sequence or the input ends.
+pub(super) fn utf8_error_offset(bytes: &[u8], valid: usize) -> usize {
+    let Some(&lead) = bytes.get(valid) else {
+        return valid;
+    };
+    // The length of the sequence and the range of its second byte (Unicode table 3-7).
+    let (length, second) = match lead {
+        0xC2..=0xDF => (2, 0x80..=0xBF),
+        0xE0 => (3, 0xA0..=0xBF),
+        0xED => (3, 0x80..=0x9F),
+        0xE1..=0xEF => (3, 0x80..=0xBF),
+        0xF0 => (4, 0x90..=0xBF),
+        0xF4 => (4, 0x80..=0x8F),
+        0xF1..=0xF3 => (4, 0x80..=0xBF),
+        _ => return valid,
+    };
+    for offset in valid + 1..valid + length {
+        let permitted = if offset == valid + 1 {
+            second.clone()
+        } else {
+            0x80..=0xBF
+        };
+        match bytes.get(offset) {
+            Some(byte) if permitted.contains(byte) => {}
+            Some(_) => return offset,
+            None => return valid,
+        }
+    }
+    valid
+}
+
+fn file_scope_prefix(path: &str) -> Text {
+    let name = Inline::Str(path.replace('/', "__"));
+    weavon::shared::auto_identifier(&[name], weavon::Extensions::default())
+}
+
+struct FileScope<'a> {
+    prefix: &'a str,
+    paths: &'a BTreeMap<Text, Text>,
+}
+
+impl FileScope<'_> {
+    fn prefix_id(&self, attr: &mut Attr) {
+        if !self.prefix.is_empty() && !attr.id.is_empty() {
+            attr.id = format!("{}__{}", self.prefix, attr.id);
+        }
+    }
+
+    fn rewrite_target(&self, url: &mut Text) {
+        let (path, id) = url.split_once('#').unwrap_or((url, ""));
+        let prefix = if path.is_empty() {
+            self.prefix
+        } else if let Some(prefix) = self.paths.get(&percent_decode(path)) {
+            prefix
+        } else {
+            return;
+        };
+        let id = percent_decode(id);
+        *url = match (prefix.is_empty(), id.is_empty()) {
+            (true, _) => format!("#{id}"),
+            (_, true) => format!("#{prefix}"),
+            _ => format!("#{prefix}__{id}"),
+        };
+    }
+}
+
+impl VisitorMut for FileScope<'_> {
+    fn block(&mut self, block: &mut Block) {
+        match block {
+            Block::Header(_, attr, _) | Block::Div(attr, _) | Block::CodeBlock(attr, _) => {
+                self.prefix_id(attr);
+            }
+            Block::Table(table) => self.prefix_id(&mut table.attr),
+            _ => {}
+        }
+    }
+
+    fn inline(&mut self, inline: &mut Inline) {
+        match inline {
+            Inline::Span(attr, _) | Inline::Code(attr, _) => self.prefix_id(attr),
+            Inline::Link(attr, _, target) | Inline::Image(attr, _, target) => {
+                self.prefix_id(attr);
+                self.rewrite_target(&mut target.url);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Returns the input files: the files of the defaults files first, then the
+/// files of the command line, as Pandoc reads them.
+pub(super) fn input_files(settings: &Settings, positional: Vec<String>) -> Vec<String> {
+    let mut inputs = settings.input_files.clone().unwrap_or_default();
+    if !settings.ignore_args {
+        inputs.extend(positional);
+    }
+    inputs
+}
+
+pub(super) enum InputReader {
+    Text(ReaderSource<dyn weavon::TextReader>),
+    Binary(ReaderSource<dyn weavon::BinaryReader>),
+}
+
+pub(super) enum ReaderSource<R: ?Sized> {
+    Builtin(std::sync::Arc<R>),
+    Script(crate::lua::CustomScript, Vec<String>),
+}
+
+impl ReaderSource<dyn weavon::TextReader> {
+    fn read_text(
+        &mut self,
+        sources: &Sources,
+        options: &ReaderOptions,
+        context: &mut Context,
+    ) -> Result<Pandoc> {
+        match self {
+            Self::Builtin(reader) => reader.read(sources, options, context),
+            Self::Script(script, names) => script.read_text(sources, options, names, context),
+        }
+    }
+}
+
+impl InputReader {
+    pub(super) fn select(
+        from_spec: &FormatSpec,
+        settings: &Settings,
+        data_dir: &str,
+        script_options: crate::lua::Options<'_>,
+        context: &mut Context,
+    ) -> Result<(Self, weavon::Extensions)> {
+        Ok(if crate::lua::is_script(&from_spec.name) {
+            let script = crate::lua::load_custom(
+                &from_spec.name,
+                settings,
+                data_dir,
+                script_options,
+                context,
+            )?;
+            let kind = script.reader_kind()?;
+            let (names, known) = script.extensions(from_spec)?;
+            let reader = match kind {
+                ScriptKind::Text => InputReader::Text(ReaderSource::Script(script, names)),
+                ScriptKind::Binary => InputReader::Binary(ReaderSource::Script(script, names)),
+            };
+            (reader, known)
+        } else {
+            let mode = settings.native.mode;
+            let reader = formats::reader_with_mode(&from_spec.name, mode)
+                .ok_or(Error::UnknownReader(from_spec.name.clone()))?;
+            let reader = match reader {
+                // `--main-content` keeps only the main article of HTML (ADR 34 item 6).
+                Reader::Text(_)
+                    if mode.is_native()
+                        && settings.native.main_content
+                        && from_spec.name == "html" =>
+                {
+                    let main: std::sync::Arc<dyn weavon::TextReader> = std::sync::Arc::new(
+                        |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
+                            formats::read_html_main_content(sources, options, context)
+                        },
+                    );
+                    InputReader::Text(ReaderSource::Builtin(main))
+                }
+                Reader::Text(reader) => InputReader::Text(ReaderSource::Builtin(reader)),
+                Reader::Binary(reader) => InputReader::Binary(ReaderSource::Builtin(reader)),
+            };
+            (reader, from_spec.extensions_with_mode(mode)?)
+        })
+    }
+
+    pub(super) fn read(
+        &mut self,
+        format: &str,
+        settings: &Settings,
+        raw: Vec<(String, Vec<u8>)>,
+        options: &ReaderOptions,
+        context: &mut Context,
+    ) -> Result<Pandoc> {
+        Ok(match self {
+            InputReader::Text(reader) => {
+                let tab_stop = if settings.preserve_tabs || keeps_tabs(format) {
+                    0
+                } else {
+                    usize::try_from(settings.tab_stop).unwrap_or(0)
+                };
+                let max_len =
+                    usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
+                let script_reader = matches!(reader, ReaderSource::Script(..));
+                let mut sources = Vec::new();
+                for (name, bytes) in raw {
+                    let mut text = decode_owned(&name, bytes, context);
+                    // A custom reader gets each text with a final line end and
+                    // one more line end (oracle probes: `a` and `a\n` give
+                    // `a\n\n`, an empty file gives `\n`).
+                    if script_reader {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push('\n');
+                    }
+                    let text = expand_tabs_owned(text, tab_stop, max_len).ok_or_else(|| {
+                            Error::App(format!(
+                                "The tab expansion of {} with --tab-stop={} is larger than {max_len} bytes.",
+                                if name.is_empty() { "<stdin>" } else { name.as_str() },
+                                settings.tab_stop
+                            ))
+                        })?;
+                    sources.push(Source { name, text });
+                }
+                let sources = Sources(sources);
+                if context.compat_mode().is_native() && context.source_map().is_empty() {
+                    *context.source_map_mut() = weavon::SourceMap::from_sources(&sources);
+                }
+                let sources = sources.0;
+                if settings.file_scope && sources.len() > 1 {
+                    let paths: BTreeMap<_, _> = sources
+                        .iter()
+                        .map(|source| (source.name.clone(), file_scope_prefix(&source.name)))
+                        .collect();
+                    let mut combined = Pandoc::default();
+                    for source in sources {
+                        let prefix = &paths[&source.name];
+                        let mut part =
+                            reader.read_text(&Sources(vec![source]), options, context)?;
+                        if !matches!(format, "json" | "native") {
+                            walk_mut(
+                                &mut part,
+                                &mut FileScope {
+                                    prefix,
+                                    paths: &paths,
+                                },
+                            );
+                        }
+                        for (key, value) in part.meta.0 {
+                            combined.meta.0.entry(key).or_insert(value);
+                        }
+                        combined.blocks.extend(part.blocks);
+                    }
+                    combined
+                } else {
+                    reader.read_text(&Sources(sources), options, context)?
+                }
+            }
+            InputReader::Binary(reader) => {
+                // A binary reader reads each input on its own. The metadata of
+                // a later input wins, also without `--file-scope` (oracle: a
+                // `ByteStringReader` with `a.txt` and `b.txt`).
+                let mut combined = Pandoc::default();
+                for (_, bytes) in &raw {
+                    let part = match reader {
+                        ReaderSource::Builtin(reader) => reader.read(bytes, options, context),
+                        ReaderSource::Script(script, names) => {
+                            script.read_binary(bytes, options, names, context)
+                        }
+                    }?;
+                    combined.meta.0.extend(part.meta.0);
+                    combined.blocks.extend(part.blocks);
+                }
+                combined
+            }
+        })
+    }
+}

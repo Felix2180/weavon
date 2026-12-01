@@ -1,0 +1,341 @@
+use weavon_core::PureHost;
+
+use super::*;
+
+fn host(files: &[(&str, &str)]) -> PureHost {
+    let mut host = PureHost::sandboxed();
+    for (path, text) in files {
+        host.files
+            .insert((*path).to_owned(), text.as_bytes().to_vec());
+    }
+    host
+}
+
+#[test]
+fn discovery_walks_up_to_the_project_file() {
+    let mut host = host(&[
+        ("/home/u/repo/.git/HEAD", "ref"),
+        ("/home/u/repo/weavon.yaml", "to: html\n"),
+        ("/home/u/repo/docs/guide/page.md", "x"),
+    ]);
+    assert_eq!(
+        discover_config_path("/home/u/repo/docs/guide", &mut host).as_deref(),
+        Some("/home/u/repo/weavon.yaml")
+    );
+}
+
+#[test]
+fn discovery_prefers_the_nearest_file_and_the_plain_name() {
+    let mut host = host(&[
+        ("/r/.git/HEAD", "ref"),
+        ("/r/weavon.yaml", "to: html\n"),
+        ("/r/docs/.weavon.yaml", "to: pdf\n"),
+        ("/r/docs/weavon.yaml", "to: docx\n"),
+    ]);
+    assert_eq!(
+        discover_config_path("/r/docs", &mut host).as_deref(),
+        Some("/r/docs/weavon.yaml")
+    );
+    let mut host = self::host(&[
+        ("/r/.git/HEAD", "ref"),
+        ("/r/docs/.weavon.yaml", "to: pdf\n"),
+    ]);
+    assert_eq!(
+        discover_config_path("/r/docs/sub", &mut host).as_deref(),
+        Some("/r/docs/.weavon.yaml")
+    );
+}
+
+#[test]
+fn discovery_stops_at_the_git_folder() {
+    let mut host = host(&[
+        ("/outer/weavon.yaml", "to: html\n"),
+        ("/outer/repo/.git/HEAD", "ref"),
+        ("/outer/repo/docs/a.md", "x"),
+    ]);
+    assert_eq!(discover_config_path("/outer/repo/docs", &mut host), None);
+    let mut host = self::host(&[
+        ("/outer/weavon.yaml", "to: html\n"),
+        ("/outer/repo/docs/a.md", "x"),
+    ]);
+    assert_eq!(
+        discover_config_path("/outer/repo/docs", &mut host).as_deref(),
+        Some("/outer/weavon.yaml")
+    );
+}
+
+#[test]
+fn discovery_of_relative_folders_without_a_working_folder() {
+    let mut host = host(&[("weavon.yaml", "to: html\n"), ("docs/a.md", "x")]);
+    assert_eq!(
+        discover_config_path("docs", &mut host).as_deref(),
+        Some("weavon.yaml")
+    );
+    let mut host = self::host(&[]);
+    assert_eq!(discover_config_path("docs", &mut host), None);
+}
+
+const PROJECT: &str = "\
+from: markdown
+to: html
+standalone: true
+columns: 72
+bibliography: refs.bib
+filters:
+  - number.lua
+  - pandoc-crossref
+  - {type: lua, path: strip.filter}
+metadata:
+  title: Guide
+  lang: en
+  version: 3.10
+variables:
+  mainfont: Inter
+toc: true
+profiles:
+  pdf:
+    to: pdf
+    output-file: book.pdf
+    metadata:
+      lang: de
+  llm:
+    to: llm-markdown
+    clean: true
+    main-content: true
+    base-url: https://example.com/docs/
+    jobs: 4
+    keep-going: true
+    emit-llms-txt: true
+    bibliography: [a.bib, b.bib]
+";
+
+#[test]
+fn the_top_level_loads_with_origins() {
+    let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
+    let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
+    let file = ConfigOrigin::ProjectFile("/p/weavon.yaml".into());
+    assert_eq!(cfg.from.as_deref(), Some("markdown"));
+    assert_eq!(cfg.to.as_deref(), Some("html"));
+    assert_eq!(cfg.standalone, Some(true));
+    assert_eq!(cfg.columns, Some(72));
+    assert_eq!(cfg.bibliography, ["/p/refs.bib"]);
+    assert_eq!(cfg.filters, ["pandoc-crossref"]);
+    assert_eq!(cfg.lua_filters, ["/p/number.lua", "/p/strip.filter"]);
+    assert_eq!(
+        cfg.metadata.get("version").map(String::as_str),
+        Some("3.10")
+    );
+    assert_eq!(
+        cfg.variables.get("mainfont").map(String::as_str),
+        Some("Inter")
+    );
+    assert_eq!(cfg.available_profiles, ["llm", "pdf"]);
+    assert_eq!(cfg.config_path.as_deref(), Some("/p/weavon.yaml"));
+    assert_eq!(cfg.origins.get("to"), Some(&file));
+    assert_eq!(cfg.origins.get("metadata.lang"), Some(&file));
+}
+
+#[test]
+fn a_profile_overrides_the_top_level() {
+    let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
+    let cfg = load_project_config("/p/weavon.yaml", Some("pdf"), &mut host).unwrap();
+    let profile = ConfigOrigin::Profile {
+        file: "/p/weavon.yaml".into(),
+        name: "pdf".into(),
+    };
+    let file = ConfigOrigin::ProjectFile("/p/weavon.yaml".into());
+    assert_eq!(cfg.to.as_deref(), Some("pdf"));
+    assert_eq!(cfg.output_file.as_deref(), Some("/p/book.pdf"));
+    assert_eq!(cfg.metadata.get("lang").map(String::as_str), Some("de"));
+    assert_eq!(cfg.metadata.get("title").map(String::as_str), Some("Guide"));
+    assert_eq!(cfg.origins.get("to"), Some(&profile));
+    assert_eq!(cfg.origins.get("metadata.lang"), Some(&profile));
+    assert_eq!(cfg.origins.get("metadata.title"), Some(&file));
+    assert_eq!(cfg.origins.get("from"), Some(&file));
+
+    let cfg = load_project_config("/p/weavon.yaml", Some("llm"), &mut host).unwrap();
+    assert_eq!(cfg.to.as_deref(), Some("llm-markdown"));
+    assert_eq!(cfg.clean, Some(true));
+    assert_eq!(cfg.main_content, Some(true));
+    assert_eq!(cfg.base_url.as_deref(), Some("https://example.com/docs/"));
+    assert_eq!(cfg.jobs, Some(4));
+    assert_eq!(cfg.keep_going, Some(true));
+    assert_eq!(cfg.emit_llms_txt, Some(true));
+    assert_eq!(cfg.bibliography, ["/p/a.bib", "/p/b.bib"]);
+}
+
+#[test]
+fn an_unknown_profile_gets_a_hint() {
+    let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
+    let error = load_project_config("/p/weavon.yaml", Some("pfd"), &mut host).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Option("/p/weavon.yaml: unknown profile 'pfd'. Did you mean 'pdf'?".into())
+    );
+    let error = load_project_config("/p/weavon.yaml", Some("zzzzzz"), &mut host).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Option(
+            "/p/weavon.yaml: unknown profile 'zzzzzz'. The profiles are: llm, pdf".into()
+        )
+    );
+}
+
+#[test]
+fn bad_values_and_files_are_errors() {
+    let mut host = host(&[
+        ("bad-type.yaml", "columns: wide\n"),
+        ("bad-yaml.yaml", "to: [html\n"),
+        ("list.yaml", "- a\n- b\n"),
+        ("empty.yaml", ""),
+    ]);
+    let error = load_project_config("bad-type.yaml", None, &mut host).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Option("bad-type.yaml: line 1: `columns` must be a whole number".into())
+    );
+    assert!(matches!(
+        load_project_config("bad-yaml.yaml", None, &mut host),
+        Err(Error::Option(_))
+    ));
+    assert!(matches!(
+        load_project_config("list.yaml", None, &mut host),
+        Err(Error::Option(_))
+    ));
+    assert!(matches!(
+        load_project_config("missing.yaml", None, &mut host),
+        Err(Error::Option(_))
+    ));
+    let cfg = load_project_config("empty.yaml", None, &mut host).unwrap();
+    assert_eq!(cfg.config_path.as_deref(), Some("empty.yaml"));
+    assert!(cfg.to.is_none());
+}
+
+#[test]
+fn print_config_shows_values_and_origins() {
+    let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
+    let mut cfg = load_project_config("/p/weavon.yaml", Some("pdf"), &mut host).unwrap();
+    cfg.columns = Some(100);
+    cfg.origins.insert("columns".into(), ConfigOrigin::Cli);
+    let text = format_resolved_config(&cfg);
+    let expected = "\
+# project file: /p/weavon.yaml
+# profiles: llm, pdf
+from: markdown  # /p/weavon.yaml
+to: pdf  # profile pdf in /p/weavon.yaml
+standalone: true  # /p/weavon.yaml
+output-file: /p/book.pdf  # profile pdf in /p/weavon.yaml
+columns: 100  # command line
+bibliography:  # /p/weavon.yaml
+  - /p/refs.bib
+filters:  # /p/weavon.yaml
+  - pandoc-crossref
+lua-filters:  # /p/weavon.yaml
+  - /p/number.lua
+  - /p/strip.filter
+metadata:
+  lang: de  # profile pdf in /p/weavon.yaml
+  title: Guide  # /p/weavon.yaml
+  version: \"3.10\"  # /p/weavon.yaml
+variables:
+  mainfont: Inter  # /p/weavon.yaml
+";
+    assert_eq!(text, expected);
+    assert!(weavon_yaml::parse_single(&text, weavon_yaml::Limits::default()).is_ok());
+    let empty = format_resolved_config(&ResolvedConfig::default());
+    assert_eq!(empty, "# project file: none\n");
+}
+
+#[test]
+fn yaml_text_quotes_when_needed() {
+    assert_eq!(yaml_text("plain"), "plain");
+    assert_eq!(yaml_text("a: b"), "\"a: b\"");
+    assert_eq!(yaml_text("- x"), "\"- x\"");
+    assert_eq!(yaml_text(""), "\"\"");
+    assert_eq!(yaml_text("say \"hi\""), "say \"hi\"");
+    assert_eq!(yaml_text("#tag"), "\"#tag\"");
+    assert_eq!(yaml_text("3.10"), "\"3.10\"");
+    assert_eq!(yaml_text("true"), "\"true\"");
+    assert_eq!(yaml_text("null"), "\"null\"");
+}
+
+#[test]
+fn discovery_stops_at_the_home_folder() {
+    let mut host = host(&[
+        ("/home/weavon.yaml", "to: html\n"),
+        ("/home/u/docs/a.md", "x"),
+    ]);
+    host.environment.insert("HOME".into(), "/home/u".into());
+    assert_eq!(discover_config_path("/home/u/docs", &mut host), None);
+    host.files
+        .insert("/home/u/weavon.yaml".into(), b"to: html\n".to_vec());
+    assert_eq!(
+        discover_config_path("/home/u/docs", &mut host).as_deref(),
+        Some("/home/u/weavon.yaml")
+    );
+}
+
+#[test]
+fn relative_paths_start_at_the_folder_of_the_file() {
+    let mut host = host(&[(
+        "docs/weavon.yaml",
+        "filters: [./f.sh, pandoc-crossref, f.lua]\noutput-file: ../out.txt\noutput-dir: site\ncsl: https://x.test/a.csl\nreference-doc: /abs/ref.docx\nbibliography: refs.bib\n",
+    )]);
+    let cfg = load_project_config("docs/weavon.yaml", None, &mut host).unwrap();
+    assert_eq!(cfg.filters, ["docs/f.sh", "pandoc-crossref"]);
+    assert_eq!(cfg.lua_filters, ["docs/f.lua"]);
+    assert_eq!(cfg.output_file.as_deref(), Some("out.txt"));
+    assert_eq!(cfg.output_dir.as_deref(), Some("docs/site"));
+    assert_eq!(cfg.csl.as_deref(), Some("https://x.test/a.csl"));
+    assert_eq!(cfg.reference_doc.as_deref(), Some("/abs/ref.docx"));
+    assert_eq!(cfg.bibliography, ["docs/refs.bib"]);
+}
+
+#[test]
+fn unsafe_keys_are_reported() {
+    let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
+    let cfg = load_project_config("/p/weavon.yaml", Some("pdf"), &mut host).unwrap();
+    assert_eq!(
+        cfg.unsafe_keys_present(),
+        ["filters", "lua-filters", "output-file", "bibliography"]
+    );
+    let cfg = ResolvedConfig {
+        from: Some("markdown+smart+x_include".into()),
+        ..ResolvedConfig::default()
+    };
+    assert_eq!(cfg.unsafe_keys_present(), ["from (x_include)"]);
+    assert!(!enables_include("markdown+x_include-x_include"));
+    assert_eq!(strip_include("markdown+x_include+smart"), "markdown+smart");
+    assert_eq!(strip_include("gfm-smart+X_INCLUDE"), "gfm-smart");
+    assert!(ResolvedConfig::default().unsafe_keys_present().is_empty());
+}
+
+#[test]
+fn compat_is_rejected_and_unknown_keys_warn() {
+    let mut host = host(&[
+        ("c.yaml", "compat: pandoc-3.13\n"),
+        ("u.yaml", "filter: [a.lua]\ntoc: true\nzzzzqq: 1\n"),
+    ]);
+    let error = load_project_config("c.yaml", None, &mut host).unwrap_err();
+    assert!(
+        error.to_string().contains("`compat` is not permitted"),
+        "{error}"
+    );
+    let cfg = load_project_config("u.yaml", None, &mut host).unwrap();
+    assert_eq!(
+        cfg.unknown_key_warnings,
+        [
+            "u.yaml: line 1: unknown key `filter`. Did you mean `filters`?",
+            "u.yaml: line 3: unknown key `zzzzqq`",
+        ]
+    );
+}
+
+#[test]
+fn print_config_escapes_control_characters() {
+    assert_eq!(yaml_text("a\rb"), "\"a\\rb\"");
+    assert_eq!(yaml_text("a\u{1b}b"), "\"a\\x1Bb\"");
+    let text = yaml_text("x\r\u{7}y");
+    let node = weavon_yaml::parse_single(&text, weavon_yaml::Limits::default()).unwrap();
+    assert_eq!(node.scalar_text(), Some("x\r\u{7}y"));
+}

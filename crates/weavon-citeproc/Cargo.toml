@@ -1,0 +1,28 @@
+[package]
+name = "weavon-citeproc"
+description = "The CSL processor of Weavon: a port of the Haskell library citeproc 0.14.1.1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-data = { workspace = true }
+quick-xml = { workspace = true }
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
+
+# The CPU time of the process for tests/time.rs. `ps` is refused in the
+# build sandbox.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31", default-features = false, features = ["time"] }
+
+[lints]
+workspace = true

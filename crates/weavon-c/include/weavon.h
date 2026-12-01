@@ -1,0 +1,160 @@
+/*
+ * weavon.h: the C ABI of Weavon (ADR 29).
+ *
+ * Each call runs in memory in a sandbox. A call does not read or write host
+ * files, does not use the network and does not start processes. A call
+ * uses the restricted limits of the server. An input larger than 64 MiB
+ * gives WEAVON_ERR_INVALID_ARG. An output larger than 64 MiB gives
+ * WEAVON_ERR_CONVERT. The nesting depth limit is 64.
+ *
+ * The work of each call runs on a new thread with a stack of 8 MiB. So a
+ * call from a thread with a small stack is safe.
+ *
+ * Each call that returns a WeavonResult gives the caller ownership of the
+ * result. Release each result with weavon_result_free.
+ *
+ * Weavon catches each internal panic and returns WEAVON_ERR_PANIC. Before
+ * that, the default Rust panic hook can write a message to the standard
+ * error of the process. Set RUST_BACKTRACE to control the backtrace.
+ *
+ * Text arguments are NUL-terminated UTF-8 strings. Input buffers are
+ * pointer and length pairs. A NULL input with a length of 0 is an empty
+ * input.
+ */
+
+#ifndef WEAVON_H
+#define WEAVON_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Status codes of WeavonResult.status. */
+
+/* The call succeeded. data holds the output. */
+#define WEAVON_OK 0
+/* An argument is not valid: a NULL pointer with a length, a NULL required
+ * string, an input above the size limit, or an unknown mode, diff format
+ * or lint format. */
+#define WEAVON_ERR_INVALID_ARG 1
+/* The conversion failed: for example an unknown reader or writer, a reader
+ * error or an output above the size limit. */
+#define WEAVON_ERR_CONVERT 2
+/* Weavon stopped on an internal error. No unwind crossed the C ABI. */
+#define WEAVON_ERR_PANIC 3
+/* A string argument or a text input is not valid UTF-8. */
+#define WEAVON_ERR_UTF8 4
+
+/* Conversion modes. */
+
+/* The Weavon behaviour, with the native extensions and steps. */
+#define WEAVON_MODE_NATIVE 0
+/* Output that is byte-identical to Pandoc 3.13. */
+#define WEAVON_MODE_COMPAT_PANDOC_3_13 1
+
+/*
+ * The result of a call.
+ *
+ * status  One of the WEAVON_OK and WEAVON_ERR_ codes.
+ * data    On success, a buffer of len output bytes. The byte data[len] is
+ *         always 0, so text output is also a C string. Binary output, for
+ *         example DOCX, can contain 0 bytes before data[len], so use len.
+ *         On failure, data is NULL.
+ * len     The number of output bytes, without the trailing 0 byte.
+ * error   On failure, a NUL-terminated UTF-8 message. On success, NULL.
+ */
+typedef struct WeavonResult {
+    int32_t status;
+    uint8_t *data;
+    size_t len;
+    char *error;
+} WeavonResult;
+
+/*
+ * Returns the Weavon version, for example "0.1.0". The string is static.
+ * Do not free it.
+ */
+const char *weavon_version(void);
+
+/*
+ * Converts input from one format to another.
+ *
+ * from  The input format with extension changes, for example
+ *       "markdown+smart". NULL sniffs the input in native mode and uses
+ *       "markdown" in compat mode.
+ * to    The output format, for example "html" or "docx". Must not be NULL.
+ *       In native mode, "pdf" gives PDF 1.7 from the built-in engine,
+ *       with no external program. In compat mode, "pdf" is an unknown
+ *       output format (WEAVON_ERR_CONVERT), as in Pandoc 3.13.
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ */
+WeavonResult weavon_convert(const uint8_t *input, size_t input_len, const char *from,
+                            const char *to, int32_t mode);
+
+/*
+ * Converts input with the native options of the pipeline. The options have
+ * an effect only in native mode.
+ *
+ * main_content  Not 0: HTML input keeps only the main article.
+ * clean         Not 0: cleans the document for a language model.
+ * base_url      The base URL for relative links and images, or NULL.
+ */
+WeavonResult weavon_convert_with_options(const uint8_t *input, size_t input_len,
+                                         const char *from, const char *to, int32_t mode,
+                                         int32_t main_content, int32_t clean,
+                                         const char *base_url);
+
+/*
+ * Compares two documents block by block and word by word, in native mode.
+ *
+ * old_from, new_from  The input formats, or NULL to sniff the input.
+ * to                  "criticmarkup", "html", "markdown", "docx", "json" or
+ *                     "pdf". Must not be NULL. DOCX output has tracked
+ *                     changes. PDF output comes from the built-in engine
+ *                     and shows the changes in color.
+ * author              The author of each change, or NULL.
+ */
+WeavonResult weavon_diff(const uint8_t *old_input, size_t old_len, const char *old_from,
+                         const uint8_t *new_input, size_t new_len, const char *new_from,
+                         const char *to, const char *author);
+
+/*
+ * Splits a document into chunks for retrieval, in native mode. The output
+ * is JSON Lines: one JSON object for each chunk.
+ *
+ * from            The input format, or NULL to sniff the input.
+ * max_tokens      The largest token estimate of a chunk. 0 means 1.
+ * overlap_tokens  The tokens that a chunk repeats from the previous chunk.
+ * main_content    Not 0: HTML input keeps only the main article.
+ * clean           Not 0: cleans the document for a language model.
+ */
+WeavonResult weavon_chunk(const uint8_t *input, size_t input_len, const char *from,
+                          size_t max_tokens, size_t overlap_tokens, int32_t main_content,
+                          int32_t clean);
+
+/*
+ * Checks a document, in native mode. The checks do not read linked files.
+ * A document with findings gives WEAVON_OK: the findings are the output.
+ *
+ * from    The input format, or NULL to sniff the input.
+ * format  "human", "json" or "sarif" (SARIF 2.1.0). Must not be NULL.
+ */
+WeavonResult weavon_lint(const uint8_t *input, size_t input_len, const char *from,
+                         const char *format);
+
+/*
+ * Releases the buffers of *result and sets each field of *result to 0 or
+ * NULL. A NULL result, a result with NULL data and a NULL error, and a
+ * second call on the same result are no-ops. Do not use the old buffers of
+ * the result after this call.
+ */
+void weavon_result_free(WeavonResult *result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* WEAVON_H */

@@ -1,0 +1,633 @@
+// The playground: the Weavon WebAssembly module runs in this page. No
+// document goes to a server.
+
+import { createWeavon } from "./wasm/weavon.mjs";
+import { announce, copyText, selectTab } from "./app.js";
+
+const $ = (id) => document.getElementById(id);
+const encoder = new TextEncoder();
+
+const ui = {
+  modes: $("pg-modes"),
+  status: $("pg-status"),
+  preset: $("pg-preset"),
+  auto: $("pg-auto"),
+  run: $("pg-run"),
+  from: $("pg-from"),
+  to: $("pg-to"),
+  standalone: $("pg-standalone"),
+  main: $("pg-main"),
+  compat: $("pg-compat"),
+  diffTo: $("pg-diff-to"),
+  maxTokens: $("pg-max-tokens"),
+  overlap: $("pg-overlap"),
+  lintFormat: $("pg-lint-format"),
+  single: $("pg-pane-single"),
+  pair: $("pg-pane-pair"),
+  input: $("pg-input"),
+  old: $("pg-old"),
+  new: $("pg-new"),
+  open: $("pg-open"),
+  clear: $("pg-clear"),
+  file: $("pg-file"),
+  meta: $("pg-meta"),
+  code: $("pg-code"),
+  viewList: $("pg-views"),
+  viewSource: $("pg-view-source"),
+  viewPreview: $("pg-view-preview"),
+  htmlFrame: $("pg-frame-html"),
+  pdfFrame: $("pg-frame-pdf"),
+  swap: $("pg-swap"),
+  copy: $("pg-copy"),
+  download: $("pg-download"),
+};
+
+const REPORT = `---
+title: Quarterly report
+---
+
+# Summary
+
+Revenue grew by 12%. The growth rate $r$ is
+
+$$r = \\frac{R_{t} - R_{t-1}}{R_{t-1}}$$
+
+| Region | Q3  | Q4  |
+|--------|----:|----:|
+| North  | 410 | 452 |
+| South  | 388 | 437 |
+
+The North figure includes one late order.[^late]
+
+[^late]: The order arrived on 2 January.
+`;
+
+const TASKS = `## Release checklist
+
+- [x] Tag the commit
+- [ ] Upload the binaries
+- [ ] Announce the release
+
+\`\`\`rust
+fn main() {
+    println!("hello");
+}
+\`\`\`
+
+Visit https://github.com/weavon/weavon for the code.
+`;
+
+const ARTICLE = `<!doctype html>
+<html>
+<head><title>Field notes</title></head>
+<body>
+<nav><a href="/">Home</a> <a href="/blog">Blog</a></nav>
+<article>
+<h1>Field notes</h1>
+<p>We measured the <strong>river level</strong> at <a href="/stations/7">station 7</a>.</p>
+<ul><li>Morning: 1.2 m</li><li>Evening: 1.4 m</li></ul>
+</article>
+<footer>Copyright notice</footer>
+</body>
+</html>
+`;
+
+const GUIDE = `# Install
+
+Download the program for your system.
+
+## macOS
+
+Move the program to a folder on your PATH.
+
+## Linux
+
+Make the file executable with chmod.
+
+# Use
+
+Give an input file and an output format.
+
+## Options
+
+Use --standalone for a complete document.
+`;
+
+const LINT = `# Report
+
+![](chart.png)
+
+### Results
+
+See [this](https://example.com) for the data.
+`;
+
+const PRESETS = {
+  convert: [
+    { name: "Report with math and a table", input: REPORT, from: "markdown", to: "html-svg" },
+    { name: "Task list and code (GFM)", input: TASKS, from: "gfm", to: "html" },
+    { name: "Web page to clean Markdown", input: ARTICLE, from: "html", to: "markdown", main: true },
+    { name: "Report as PDF 1.7", input: REPORT, from: "markdown", to: "pdf" },
+    { name: "Pandoc JSON tree", input: "# Hello\n\nSome *text*.\n", from: "markdown", to: "json" },
+  ],
+  diff: [
+    {
+      name: "Contract clause",
+      old: "# Term\n\nThe contract runs for 12 months.\n\nEither party can end it with 30 days notice.\n",
+      new: "# Term\n\nThe contract runs for 24 months.\n\nEither party can end it with 60 days notice.\n\nThe price stays fixed.\n",
+      to: "html",
+    },
+  ],
+  chunk: [{ name: "Guide with headings", input: GUIDE, maxTokens: 24, overlap: 0 }],
+  lint: [{ name: "Accessibility problems", input: LINT, format: "human" }],
+  sniff: [
+    { name: "HTML page", input: ARTICLE },
+    { name: "Pandoc JSON", input: '{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}' },
+    { name: "Plain Markdown", input: "# Hello\n\nSome *text*.\n" },
+  ],
+};
+
+const PREVIEW_STYLE =
+  "<style>body{font:16px/1.6 system-ui,sans-serif;margin:1.25rem;color:#0f172a;background:#fff}" +
+  "table{border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:.25rem .6rem}" +
+  "pre{background:#f1f5f9;padding:.75rem;overflow:auto}ins{background:#d1fae5}del{background:#fee2e2}</style>";
+
+// The file name extension and the media type of each output.
+const OUTPUT_FILES = {
+  html: ["html", "text/html"],
+  markdown: ["md", "text/markdown"],
+  criticmarkup: ["md", "text/markdown"],
+  commonmark: ["md", "text/markdown"],
+  gfm: ["md", "text/markdown"],
+  plain: ["txt", "text/plain"],
+  human: ["txt", "text/plain"],
+  json: ["json", "application/json"],
+  jsonl: ["jsonl", "application/jsonl"],
+  sarif: ["sarif", "application/sarif+json"],
+  pdf: ["pdf", "application/pdf"],
+};
+
+// The output formats that are also input formats, for the Swap button.
+const SWAP_FROM = { html: "html", "html-svg": "html", markdown: "markdown", commonmark: "commonmark", gfm: "gfm", json: "json" };
+const SWAP_TO = new Set(["html", "markdown", "commonmark", "gfm", "json"]);
+const TEXT_FILE = { md: "markdown", markdown: "markdown", txt: "markdown", html: "html", htm: "html", json: "json" };
+const AUTO_RUN_MS = 220;
+
+let weavon = null;
+let mode = "convert";
+let timer = 0;
+// The visitor's own input stays when the operation changes.
+let ownInput = false;
+// A PDF that the visitor opened: { name, bytes }.
+let pdfInput = null;
+let baseName = "weavon-output";
+// The last result: { text } or { bytes }, with the format key of OUTPUT_FILES.
+let output = null;
+let previewUrl = null;
+let downloadUrl = null;
+
+function setStatus(text, state) {
+  ui.status.textContent = text;
+  ui.status.dataset.state = state;
+}
+
+function selectedMode() {
+  const tab = ui.modes.querySelector('[aria-selected="true"]');
+  return tab ? tab.dataset.mode : "convert";
+}
+
+function fillPresets() {
+  ui.preset.replaceChildren(
+    ...PRESETS[mode].map((preset, index) => new Option(preset.name, String(index))),
+  );
+}
+
+function clearPdf() {
+  pdfInput = null;
+  ui.input.readOnly = false;
+}
+
+function applyPreset() {
+  const preset = PRESETS[mode][Number(ui.preset.value) || 0];
+  baseName = "weavon-output";
+  if (mode === "diff") {
+    ui.old.value = preset.old;
+    ui.new.value = preset.new;
+    ui.diffTo.value = preset.to;
+  } else {
+    clearPdf();
+    ownInput = false;
+    ui.input.value = preset.input;
+  }
+  if (mode === "convert") {
+    ui.from.value = preset.from;
+    ui.to.value = preset.to;
+    ui.main.checked = Boolean(preset.main);
+    syncCompat();
+  } else if (mode === "chunk") {
+    ui.maxTokens.value = String(preset.maxTokens);
+    ui.overlap.value = String(preset.overlap);
+  } else if (mode === "lint") {
+    ui.lintFormat.value = preset.format;
+  }
+  run();
+}
+
+// SVG math, PDF input and output, main content and format sniffing are native features.
+// Compat mode gives the output of Pandoc 3.13, so it turns them off.
+function syncCompat() {
+  const compat = ui.compat.checked;
+  for (const option of [...ui.to.options, ...ui.from.options]) {
+    if (option.dataset.native === "true") {
+      option.disabled = compat;
+    }
+  }
+  ui.main.disabled = compat;
+  if (compat) {
+    ui.main.checked = false;
+  }
+  if (compat && ui.to.selectedOptions[0]?.disabled) {
+    ui.to.value = "html";
+  }
+  if (compat && ui.from.selectedOptions[0]?.disabled) {
+    clearPdf();
+    ui.from.value = "markdown";
+  }
+}
+
+function binaryTarget() {
+  return (mode === "convert" && ui.to.value === "pdf") || (mode === "diff" && ui.diffTo.value === "pdf");
+}
+
+function showMode() {
+  mode = selectedMode();
+  ui.single.hidden = mode === "diff";
+  ui.pair.hidden = mode !== "diff";
+  if (pdfInput && mode !== "convert" && mode !== "sniff") {
+    clearPdf();
+    ownInput = false;
+  }
+  fillPresets();
+  if (ownInput && mode !== "diff") {
+    run();
+  } else {
+    applyPreset();
+  }
+}
+
+function setView(kind) {
+  // kind is "text", "html" or "pdf".
+  const preview = kind !== "text";
+  ui.viewList.hidden = !preview;
+  ui.htmlFrame.hidden = kind !== "html";
+  ui.pdfFrame.hidden = kind !== "pdf";
+  if (!preview) {
+    selectTab(ui.viewSource);
+  }
+}
+
+function showText(text, kind = "text") {
+  ui.code.textContent = text;
+  ui.code.classList.remove("error");
+  setView(kind);
+  if (kind === "html") {
+    const page = /<html[\s>]/i.test(text) ? text : `<!doctype html><meta charset="utf-8">${PREVIEW_STYLE}${text}`;
+    ui.htmlFrame.srcdoc = page;
+  }
+}
+
+function showPdf(bytes) {
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+  }
+  previewUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const header = new TextDecoder().decode(bytes.subarray(0, 8));
+  ui.code.textContent = `Binary output of ${bytes.length.toLocaleString("en-US")} bytes with the header ${header}.\nOpen the preview, or download the file.`;
+  ui.code.classList.remove("error");
+  ui.pdfFrame.src = previewUrl;
+  setView("pdf");
+  selectTab(ui.viewPreview);
+}
+
+function showError(error) {
+  ui.code.textContent = error.message || String(error);
+  ui.code.classList.add("error");
+  setView("text");
+}
+
+function convertRequest() {
+  const to = ui.to.value;
+  const from = ui.from.value;
+  if (from === "pdf" && !pdfInput) {
+    throw new Error("Open a PDF file first. Use Open file, or drop the file on the input.");
+  }
+  const input = from === "pdf" || (from === "auto" && pdfInput) ? pdfInput.bytes : ui.input.value;
+  const request = { input, to: to === "html-svg" ? "html" : to };
+  if (from !== "auto") {
+    request.from = from;
+  }
+  if (to === "html-svg") {
+    request.math = "svg";
+  }
+  if (ui.standalone.checked && to !== "pdf") {
+    request.standalone = true;
+  }
+  if (ui.main.checked) {
+    request.mainContent = true;
+    request.clean = true;
+  }
+  if (ui.compat.checked) {
+    request.compat = "pandoc-3.13";
+  }
+  return request;
+}
+
+function byteLength(input) {
+  return typeof input === "string" ? encoder.encode(input).length : input.length;
+}
+
+function operate() {
+  if (mode === "convert") {
+    const request = convertRequest();
+    const bytesIn = byteLength(request.input);
+    const format = ui.to.value === "html-svg" ? "html" : ui.to.value;
+    if (request.to === "pdf") {
+      return { bytesIn, bytes: weavon.convertBytes(request), format };
+    }
+    const text = weavon.convert(request);
+    return { bytesIn, text, format, kind: request.to === "html" ? "html" : "text" };
+  }
+  if (mode === "diff") {
+    const request = { old: ui.old.value, new: ui.new.value, to: ui.diffTo.value };
+    const bytesIn = byteLength(request.old) + byteLength(request.new);
+    const result = weavon.diff(request);
+    if (result instanceof Uint8Array) {
+      return { bytesIn, bytes: result, format: request.to };
+    }
+    return { bytesIn, text: result, format: request.to, kind: request.to === "html" ? "html" : "text" };
+  }
+  if (mode === "sniff") {
+    const input = pdfInput ? pdfInput.bytes : ui.input.value;
+    const format = weavon.sniffFormat(input);
+    return {
+      bytesIn: byteLength(input),
+      text: format === null ? "No signature matched.\n" : `Format: ${format}\n`,
+      format: "plain",
+    };
+  }
+  const input = ui.input.value;
+  const bytesIn = byteLength(input);
+  if (mode === "chunk") {
+    const chunks = weavon.chunk({
+      input,
+      maxTokens: Number(ui.maxTokens.value) || 512,
+      overlapTokens: Number(ui.overlap.value) || 0,
+    });
+    const text = chunks.map((chunk) => JSON.stringify(chunk)).join("\n") + "\n";
+    return { bytesIn, text, format: "jsonl", note: `${chunks.length} chunks` };
+  }
+  const format = ui.lintFormat.value;
+  const result = weavon.lint({ input, format });
+  return { bytesIn, text: format === "human" ? result || "No findings.\n" : JSON.stringify(result, null, 2) + "\n", format };
+}
+
+function setOutput(result) {
+  output = result;
+  if (downloadUrl) {
+    URL.revokeObjectURL(downloadUrl);
+    downloadUrl = null;
+  }
+  const ready = Boolean(result);
+  ui.copy.disabled = !ready || Boolean(result?.bytes);
+  ui.download.setAttribute("aria-disabled", String(!ready));
+  if (!ready) {
+    ui.download.removeAttribute("href");
+    ui.swap.hidden = mode !== "diff";
+    return;
+  }
+  const [extension, type] = OUTPUT_FILES[result.format] ?? ["txt", "text/plain"];
+  downloadUrl = URL.createObjectURL(new Blob([result.bytes ?? result.text], { type }));
+  ui.download.href = downloadUrl;
+  ui.download.download = `${baseName}.${extension}`;
+  ui.swap.hidden = !(mode === "diff" || (mode === "convert" && result.text !== undefined && SWAP_FROM[ui.to.value]));
+}
+
+function run() {
+  clearTimeout(timer);
+  if (!weavon) {
+    return;
+  }
+  const start = performance.now();
+  try {
+    const result = operate();
+    const ms = performance.now() - start;
+    const bytesOut = result.bytes ? result.bytes.length : encoder.encode(result.text).length;
+    if (result.bytes) {
+      showPdf(result.bytes);
+    } else {
+      showText(result.text, result.kind);
+    }
+    setOutput(result);
+    const note = result.note ? ` · ${result.note}` : "";
+    ui.meta.textContent = `${ms.toFixed(1)} ms in WebAssembly · ${result.bytesIn.toLocaleString("en-US")} B in · ${bytesOut.toLocaleString("en-US")} B out · offline${note}`;
+  } catch (error) {
+    setOutput(null);
+    ui.meta.textContent = `${(performance.now() - start).toFixed(1)} ms in WebAssembly`;
+    showError(error);
+  }
+}
+
+// Text output runs while the visitor types. PDF output runs on Run only.
+function schedule() {
+  clearTimeout(timer);
+  if (!ui.auto.checked || binaryTarget()) {
+    return;
+  }
+  timer = setTimeout(run, AUTO_RUN_MS);
+}
+
+function changed() {
+  if (ui.auto.checked) {
+    run();
+  }
+}
+
+function swap() {
+  if (mode === "diff") {
+    [ui.old.value, ui.new.value] = [ui.new.value, ui.old.value];
+    run();
+    return;
+  }
+  const from = SWAP_FROM[ui.to.value];
+  if (!output || output.text === undefined || !from) {
+    return;
+  }
+  const previous = ui.from.value;
+  clearPdf();
+  ownInput = true;
+  ui.input.value = output.text;
+  ui.from.value = from;
+  ui.to.value = SWAP_TO.has(previous) && previous !== from ? previous : from === "html" ? "markdown" : "html";
+  ui.standalone.checked = false;
+  ui.main.checked = false;
+  run();
+  ui.input.focus();
+}
+
+function clearInput() {
+  clearPdf();
+  ownInput = true;
+  baseName = "weavon-output";
+  if (mode === "diff") {
+    ui.old.value = "";
+    ui.new.value = "";
+    ui.old.focus();
+  } else {
+    ui.input.value = "";
+    ui.input.focus();
+  }
+  run();
+}
+
+async function openFile(file, target) {
+  const name = file.name;
+  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
+  try {
+    if (extension === "pdf") {
+      if (target !== ui.input) {
+        throw new Error("Open a PDF in the input of Convert or Sniff.");
+      }
+      if (mode !== "convert" && mode !== "sniff") {
+        selectTab(ui.modes.querySelector('[data-mode="convert"]'));
+      }
+      pdfInput = { name, bytes: new Uint8Array(await file.arrayBuffer()) };
+      ui.input.value = `${name}\n${pdfInput.bytes.length.toLocaleString("en-US")} bytes of PDF. Weavon reads the file in this page.\nClear the input to type text again.`;
+      ui.input.readOnly = true;
+      if (mode === "convert") {
+        ui.compat.checked = false;
+        syncCompat();
+        ui.from.value = "pdf";
+        if (ui.to.value === "pdf") {
+          ui.to.value = "markdown";
+        }
+      }
+    } else {
+      const text = await file.text();
+      if (target === ui.input) {
+        clearPdf();
+      }
+      target.value = text;
+      const from = TEXT_FILE[extension];
+      if (mode === "convert" && target === ui.input && from && !(from === "markdown" && ["commonmark", "gfm", "commonmark_x"].includes(ui.from.value))) {
+        ui.from.value = from;
+      }
+    }
+    ownInput = true;
+    baseName = name.replace(/\.[^.]+$/, "") || "weavon-output";
+    announce(`Opened ${name}`);
+    run();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function setupFiles() {
+  ui.open.addEventListener("click", () => ui.file.click());
+  ui.file.addEventListener("change", () => {
+    const [file] = ui.file.files;
+    if (file) {
+      openFile(file, ui.input);
+    }
+    ui.file.value = "";
+  });
+  for (const zone of document.querySelectorAll("[data-drop]")) {
+    const target = $(zone.dataset.drop);
+    let depth = 0;
+    zone.addEventListener("dragenter", (event) => {
+      if ([...event.dataTransfer.types].includes("Files")) {
+        event.preventDefault();
+        depth += 1;
+        zone.classList.add("is-dragover");
+      }
+    });
+    zone.addEventListener("dragover", (event) => {
+      if ([...event.dataTransfer.types].includes("Files")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    zone.addEventListener("dragleave", () => {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) {
+        zone.classList.remove("is-dragover");
+      }
+    });
+    zone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      depth = 0;
+      zone.classList.remove("is-dragover");
+      const [file] = event.dataTransfer.files;
+      if (file) {
+        openFile(file, target);
+      }
+    });
+  }
+}
+
+async function load() {
+  setStatus("Loading the WebAssembly module", "loading");
+  ui.run.disabled = true;
+  const start = performance.now();
+  try {
+    weavon = await createWeavon(fetch("./wasm/weavon_wasm.wasm"));
+    const info = weavon.version();
+    const ms = Math.round(performance.now() - start);
+    setStatus(`Weavon ${info.version} ready in ${ms} ms, offline (Pandoc ${info.pandoc_version} compatible)`, "ready");
+    ui.run.disabled = false;
+    run();
+  } catch (error) {
+    setStatus(`The module did not load: ${error.message}`, "error");
+  }
+}
+
+ui.modes.addEventListener("tabchange", showMode);
+ui.preset.addEventListener("change", applyPreset);
+ui.run.addEventListener("click", run);
+ui.swap.addEventListener("click", swap);
+ui.clear.addEventListener("click", clearInput);
+ui.copy.addEventListener("click", () => {
+  if (output && output.text !== undefined) {
+    copyText(ui.copy, output.text);
+  }
+});
+ui.compat.addEventListener("change", () => {
+  syncCompat();
+  changed();
+});
+ui.from.addEventListener("change", () => {
+  if (ui.from.value !== "pdf" && ui.from.value !== "auto" && pdfInput) {
+    clearPdf();
+    ui.input.value = "";
+  }
+  changed();
+});
+for (const control of [ui.to, ui.standalone, ui.main, ui.diffTo, ui.lintFormat]) {
+  control.addEventListener("change", changed);
+}
+ui.auto.addEventListener("change", schedule);
+for (const control of [ui.input, ui.old, ui.new, ui.maxTokens, ui.overlap]) {
+  control.addEventListener("input", () => {
+    ownInput = true;
+    schedule();
+  });
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    run();
+  }
+});
+
+setupFiles();
+showMode();
+load();

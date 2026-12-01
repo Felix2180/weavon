@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "weavon"
+version = "0.1.0"
+description = "Document conversion, semantic diff, RAG chunking and linting in the process, with no subprocess"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["pandoc", "markdown", "docx", "pdf", "conversion", "ast", "rag"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Text Processing :: Markup",
+    "Typing :: Typed",
+]
+
+[tool.setuptools]
+packages = ["weavon"]
+
+[tool.setuptools.package-data]
+weavon = ["py.typed", "*.dylib", "*.so", "*.dll"]

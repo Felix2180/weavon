@@ -1,0 +1,324 @@
+//! Lightweight text and outline formats for Weavon.
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
+use weavon_core::{
+    Context, Error, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer, WriterOptions,
+};
+
+mod inline;
+mod opml;
+mod read;
+mod write;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Textile,
+    Muse,
+    T2t,
+    Haddock,
+    Opml,
+    Vimdoc,
+}
+
+impl Format {
+    fn get(name: &str) -> Option<Self> {
+        Some(match name {
+            "textile" => Self::Textile,
+            "muse" => Self::Muse,
+            "t2t" => Self::T2t,
+            "haddock" => Self::Haddock,
+            "opml" => Self::Opml,
+            "vimdoc" => Self::Vimdoc,
+            _ => return None,
+        })
+    }
+}
+
+/// Returns the reader for a supported input format.
+pub fn reader(name: &str) -> Option<Reader> {
+    let format = Format::get(name)?;
+    if format == Format::Vimdoc {
+        return None;
+    }
+    Some(Reader::Text(Arc::new(
+        move |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
+            let size = sources
+                .0
+                .iter()
+                .map(|source| source.text.len() as u64)
+                .fold(0, u64::saturating_add);
+            if size > context.limits.max_input_size {
+                return Err(Error::App("The input is too large.".into()));
+            }
+            let input = sources.concat();
+            if format == Format::Opml {
+                opml::read(&input, options, context)
+            } else {
+                let macros = (format == Format::T2t).then(|| {
+                    let input = context
+                        .state
+                        .input_files
+                        .first()
+                        .map_or("-", String::as_str)
+                        .to_owned();
+                    let output = context.state.output_file.clone().unwrap_or_default();
+                    let clock = context.host();
+                    let seconds = clock
+                        .environment_variable("SOURCE_DATE_EPOCH")
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap_or_else(|| clock.current_time().unix_seconds);
+                    let mtime = if input == "-" {
+                        String::new()
+                    } else {
+                        clock
+                            .path_times(&input)
+                            .ok()
+                            .map_or_else(String::new, |times| {
+                                let seconds = times.modified.unix_seconds.rem_euclid(86_400);
+                                format!(
+                                    "{:02}:{:02}:{:02}",
+                                    seconds / 3600,
+                                    seconds / 60 % 60,
+                                    seconds % 60
+                                )
+                            })
+                    };
+                    inline::T2tMacros {
+                        input,
+                        output,
+                        date: iso_date(seconds),
+                        mtime,
+                    }
+                });
+                read::read(format, &input, options, &context.limits, macros.as_ref())
+            }
+        },
+    )))
+}
+
+/// Returns the writer for a supported output format.
+pub fn writer(name: &str) -> Option<Writer> {
+    let format = Format::get(name)?;
+    Some(Writer::Text(Arc::new(TemplateWriter(
+        move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
+            if format == Format::Opml {
+                opml::write(doc, options, context)
+            } else {
+                write::write(format, doc, options, context)
+            }
+        },
+    ))))
+}
+
+fn iso_date(seconds: i64) -> String {
+    let (year, month, day) = weavon_core::shared::civil_date(seconds.div_euclid(86_400));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn check_depth(depth: usize, limit: usize) -> Result<()> {
+    if depth > limit {
+        return Err(Error::App("The document is nested too deeply.".into()));
+    }
+    Ok(())
+}
+
+fn expansion_budget(size: usize, limit: u64) -> usize {
+    size.max(1024)
+        .saturating_mul(64)
+        .min(usize::try_from(limit).unwrap_or(usize::MAX))
+}
+
+fn output_limit() -> Error {
+    Error::App("The output is too large.".into())
+}
+
+enum Content<'a> {
+    Blocks(&'a [Block]),
+    Inlines(&'a [Inline]),
+    Meta(&'a MetaValue),
+}
+
+fn attr_size(attr: &Attr) -> usize {
+    attr.id
+        .len()
+        .saturating_add(attr.classes.iter().map(String::len).sum::<usize>())
+        .saturating_add(
+            attr.attributes
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>(),
+        )
+}
+
+pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> {
+    use Content::*;
+    let mut todo = vec![(0, Blocks(&doc.blocks))];
+    todo.extend(doc.meta.0.values().map(|value| (0, Meta(value))));
+    let mut size = 0usize;
+    while let Some((depth, node)) = todo.pop() {
+        check_depth(depth, context.limits.max_nesting_depth)?;
+        let child = depth + 1;
+        size = size.saturating_add(match node {
+            Blocks(blocks) => {
+                let mut bytes = blocks.len();
+                for block in blocks {
+                    bytes = bytes.saturating_add(match block {
+                        Block::Plain(xs) | Block::Para(xs) => {
+                            todo.push((depth, Inlines(xs)));
+                            0
+                        }
+                        Block::Header(_, attr, xs) => {
+                            todo.push((depth, Inlines(xs)));
+                            attr_size(attr)
+                        }
+                        Block::LineBlock(lines) => {
+                            todo.extend(lines.iter().map(|line| (depth, Inlines(line))));
+                            0
+                        }
+                        Block::HorizontalRule => 0,
+                        Block::CodeBlock(attr, text) => attr_size(attr).saturating_add(text.len()),
+                        Block::RawBlock(format, text) => {
+                            format.as_str().len().saturating_add(text.len())
+                        }
+                        Block::BlockQuote(contents) => {
+                            todo.push((child, Blocks(contents)));
+                            0
+                        }
+                        Block::Div(attr, contents) => {
+                            todo.push((child, Blocks(contents)));
+                            attr_size(attr)
+                        }
+                        Block::Figure(attr, caption, contents) => {
+                            todo.push((child, Blocks(contents)));
+                            todo.push((child, Blocks(&caption.long)));
+                            if let Some(short) = &caption.short {
+                                todo.push((child, Inlines(short)));
+                            }
+                            attr_size(attr)
+                        }
+                        Block::BulletList(items) | Block::OrderedList(_, items) => {
+                            todo.extend(items.iter().map(|item| (child, Blocks(item))));
+                            items.len()
+                        }
+                        Block::DefinitionList(items) => {
+                            for (term, definitions) in items {
+                                todo.push((child, Inlines(term)));
+                                todo.extend(definitions.iter().map(|item| (child, Blocks(item))));
+                            }
+                            items.len()
+                        }
+                        Block::Table(table) => {
+                            let mut bytes =
+                                attr_size(&table.attr).saturating_add(table.col_specs.len());
+                            todo.push((child, Blocks(&table.caption.long)));
+                            if let Some(short) = &table.caption.short {
+                                todo.push((child, Inlines(short)));
+                            }
+                            for row in table
+                                .head
+                                .rows
+                                .iter()
+                                .chain(
+                                    table
+                                        .bodies
+                                        .iter()
+                                        .flat_map(|body| body.head.iter().chain(&body.body)),
+                                )
+                                .chain(&table.foot.rows)
+                            {
+                                bytes = bytes
+                                    .saturating_add(attr_size(&row.attr))
+                                    .saturating_add(row.cells.len());
+                                for cell in &row.cells {
+                                    bytes = bytes.saturating_add(attr_size(&cell.attr));
+                                    todo.push((child, Blocks(&cell.content)));
+                                }
+                            }
+                            bytes
+                        }
+                    });
+                }
+                bytes
+            }
+            Inlines(xs) => {
+                let mut bytes = xs.len();
+                for x in xs {
+                    bytes = bytes.saturating_add(match x {
+                        Inline::Str(text) | Inline::Math(_, text) => text.len(),
+                        Inline::RawInline(format, text) => {
+                            format.as_str().len().saturating_add(text.len())
+                        }
+                        Inline::Code(attr, text) => attr_size(attr).saturating_add(text.len()),
+                        Inline::Emph(xs)
+                        | Inline::Strong(xs)
+                        | Inline::Underline(xs)
+                        | Inline::Strikeout(xs)
+                        | Inline::Subscript(xs)
+                        | Inline::Superscript(xs)
+                        | Inline::SmallCaps(xs)
+                        | Inline::Quoted(_, xs) => {
+                            todo.push((child, Inlines(xs)));
+                            0
+                        }
+                        Inline::Cite(citations, xs) => {
+                            todo.push((child, Inlines(xs)));
+                            for citation in citations {
+                                todo.push((child, Inlines(&citation.prefix)));
+                                todo.push((child, Inlines(&citation.suffix)));
+                                bytes = bytes.saturating_add(citation.id.len());
+                            }
+                            0
+                        }
+                        Inline::Span(attr, xs) => {
+                            todo.push((child, Inlines(xs)));
+                            attr_size(attr)
+                        }
+                        Inline::Link(attr, xs, target) | Inline::Image(attr, xs, target) => {
+                            todo.push((child, Inlines(xs)));
+                            attr_size(attr)
+                                .saturating_add(target.url.len())
+                                .saturating_add(target.title.len())
+                        }
+                        Inline::Note(blocks) => {
+                            todo.push((child, Blocks(blocks)));
+                            0
+                        }
+                        Inline::Space | Inline::SoftBreak | Inline::LineBreak => 0,
+                    });
+                }
+                bytes
+            }
+            Meta(value) => match value {
+                MetaValue::MetaMap(values) => {
+                    todo.extend(values.values().map(|value| (child, Meta(value))));
+                    values.keys().map(String::len).sum()
+                }
+                MetaValue::MetaList(values) => {
+                    todo.extend(values.iter().map(|value| (child, Meta(value))));
+                    values.len()
+                }
+                MetaValue::MetaBool(_) => 1,
+                MetaValue::MetaString(text) => text.len(),
+                MetaValue::MetaInlines(xs) => {
+                    todo.push((depth, Inlines(xs)));
+                    0
+                }
+                MetaValue::MetaBlocks(blocks) => {
+                    todo.push((depth, Blocks(blocks)));
+                    0
+                }
+            },
+        });
+        if size as u64 > context.limits.max_input_size {
+            return Err(Error::App("The input is too large.".into()));
+        }
+    }
+    Ok(expansion_budget(size, context.limits.max_input_size))
+}
+
+#[cfg(test)]
+mod tests;

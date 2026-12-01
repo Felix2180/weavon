@@ -1,0 +1,26 @@
+[package]
+name = "weavon-wiki"
+description = "Wiki format readers and writers (mediawiki, dokuwiki, jira, creole, tikiwiki, twiki, vimwiki, xwiki, zimwiki) for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-data = { workspace = true }
+weavon-html-reader = { workspace = true }
+weavon-layout = { workspace = true }
+weavon-math = { workspace = true }
+weavon-native = { workspace = true }
+weavon-templates = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

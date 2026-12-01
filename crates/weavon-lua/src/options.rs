@@ -1,0 +1,483 @@
+//! `PANDOC_READER_OPTIONS` and `PANDOC_WRITER_OPTIONS`: the options of the
+//! conversion that a filter can read, made from the options of `weavon-core`
+//! (oracle matrix `tests/replay/options-expected.txt`).
+
+mod access;
+
+pub(crate) use access::{call, reader_options, writer_options};
+
+use mlua::{Lua, Table, UserData, UserDataFields, Value};
+use weavon_core::{
+    CaptionPosition, CiteMethod, Extensions, HtmlMathMethod, ObfuscationMethod, ReaderOptions,
+    ReferenceLocation, Text, TopLevelDivision, TrackChanges, WrapOption, WriterOptions,
+};
+use weavon_templates::{Context as TemplateContext, Template, Val};
+
+use crate::object::{ensure_cache, typed_fields};
+use crate::peek::{Cx, LuaText, Peek, PeekError};
+use crate::push;
+use access::{EPUB_CHAPTER_LEVEL, SPLIT_LEVEL};
+
+/// The reader options of the command line of Pandoc for the input format
+/// `format`: the default extensions of the format and 72 columns (the
+/// library default of Pandoc is 80).
+pub(crate) fn default_reader_options(format: &str) -> ReaderOptions {
+    let mut options = ReaderOptions::default();
+    options.extensions = crate::formats::default_extensions_of(format);
+    options.columns = 72;
+    options
+}
+
+/// The writer options of Pandoc for the output format `format` and a
+/// conversion from the standard input to the standard output.
+pub(crate) fn default_writer_options(format: &str) -> WriterOptions {
+    let mut options = WriterOptions::default();
+    options.extensions = crate::formats::default_extensions_of(format);
+    options.number_offset = Vec::new();
+    let current = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let text = |value: &str| Val::Simple(weavon_layout::literal(value));
+    options.variables.insert("curdir", text(&current));
+    options.variables.insert("outputfile", text("-"));
+    options.variables.insert("pandoc-version", text("3.13"));
+    options
+        .variables
+        .insert("sourcefile", Val::List(vec![text("-")]));
+    options
+}
+
+/// One field value in its Lua form.
+enum Field<'a> {
+    Boolean(bool),
+    Integer(i64),
+    Text(&'a str),
+    Nil,
+    Texts(&'a [String]),
+    Integers(&'a [i64]),
+    Extensions(Extensions),
+    /// A set: a table from each name to `true`, without a metatable.
+    Set(Vec<&'a str>),
+    /// A text, or a table with the method and the URL.
+    Math(&'static str, Option<&'a str>),
+    Variables(&'a TemplateContext),
+    Template(&'a Template),
+}
+
+fn optional_text(value: &Option<String>) -> Field<'_> {
+    value.as_deref().map_or(Field::Nil, Field::Text)
+}
+
+fn reader_fields(options: &ReaderOptions) -> Vec<(&'static str, Field<'_>)> {
+    use Field::{Boolean, Integer, Texts};
+    let track_changes = name_of(&TRACK_CHANGES, &options.track_changes);
+    vec![
+        (
+            "abbreviations",
+            Field::Set(options.abbreviations.iter().map(String::as_str).collect()),
+        ),
+        ("columns", Integer(options.columns)),
+        (
+            "default_image_extension",
+            Field::Text(&options.default_image_extension),
+        ),
+        ("extensions", Field::Extensions(options.extensions)),
+        (
+            "indented_code_classes",
+            Texts(&options.indented_code_classes),
+        ),
+        ("standalone", Boolean(options.standalone)),
+        ("strip_comments", Boolean(options.strip_comments)),
+        ("tab_stop", Integer(options.tab_stop)),
+        ("track_changes", Field::Text(track_changes)),
+    ]
+}
+
+fn caption(position: CaptionPosition) -> &'static str {
+    name_of(&CAPTION_POSITIONS, &position)
+}
+
+fn writer_fields(options: &WriterOptions) -> Vec<(&'static str, Field<'_>)> {
+    use Field::{Boolean, Integer, Integers, Texts};
+    let text = Field::Text;
+    let math = match &options.html_math_method {
+        HtmlMathMethod::PlainMath => Field::Math("plain", None),
+        HtmlMathMethod::WebTex(url) => Field::Math("webtex", Some(url)),
+        HtmlMathMethod::GladTex => Field::Math("gladtex", None),
+        HtmlMathMethod::MathMl => Field::Math("mathml", None),
+        HtmlMathMethod::MathJax(url) => Field::Math("mathjax", Some(url)),
+        HtmlMathMethod::KaTex(url) => Field::Math("katex", Some(url)),
+        HtmlMathMethod::MathSvg => Field::Math("mathsvg", None),
+    };
+    // Pandoc gives a table of the style for a named style (row I-LUA-27).
+    let highlight = match (&options.highlight_style, options.listings) {
+        (_, true) => "idiomatic",
+        (None, false) => "none",
+        (Some(style), false) if style == "pygments" => "default",
+        (Some(style), false) => style.as_str(),
+    };
+    vec![
+        ("chunk_template", text(&options.chunk_template)),
+        (
+            "cite_method",
+            text(name_of(&CITE_METHODS, &options.cite_method)),
+        ),
+        ("columns", Integer(options.columns)),
+        ("dpi", Integer(options.dpi)),
+        (
+            "email_obfuscation",
+            text(name_of(&OBFUSCATION_METHODS, &options.email_obfuscation)),
+        ),
+        // Pandoc 3.13 keeps one value for both names.
+        (EPUB_CHAPTER_LEVEL, Integer(options.split_level)),
+        ("epub_fonts", Texts(&options.epub_fonts)),
+        ("epub_metadata", optional_text(&options.epub_metadata)),
+        ("epub_subdirectory", text(&options.epub_subdirectory)),
+        ("epub_title_page", Boolean(options.epub_title_page)),
+        ("extensions", Field::Extensions(options.extensions)),
+        (
+            "figure_caption_position",
+            text(caption(options.figure_caption_position)),
+        ),
+        ("highlight_method", text(highlight)),
+        ("html_math_method", math),
+        ("html_q_tags", Boolean(options.html_q_tags)),
+        ("identifier_prefix", text(&options.identifier_prefix)),
+        ("incremental", Boolean(options.incremental)),
+        ("link_images", Boolean(options.link_images)),
+        ("list_of_figures", Boolean(options.list_of_figures)),
+        ("list_of_tables", Boolean(options.list_of_tables)),
+        ("list_tables", Boolean(options.list_tables)),
+        ("number_offset", Integers(&options.number_offset)),
+        ("number_sections", Boolean(options.number_sections)),
+        ("prefer_ascii", Boolean(options.prefer_ascii)),
+        ("reference_doc", optional_text(&options.reference_doc)),
+        ("reference_links", Boolean(options.reference_links)),
+        (
+            "reference_location",
+            text(name_of(&REFERENCE_LOCATIONS, &options.reference_location)),
+        ),
+        ("section_divs", Boolean(options.section_divs)),
+        ("setext_headers", Boolean(options.setext_headers)),
+        (
+            "slide_level",
+            options.slide_level.map_or(Field::Nil, Integer),
+        ),
+        (SPLIT_LEVEL, Integer(options.split_level)),
+        ("tab_stop", Integer(options.tab_stop)),
+        (
+            "table_caption_position",
+            text(caption(options.table_caption_position)),
+        ),
+        ("table_of_contents", Boolean(options.table_of_contents)),
+        // Pandoc passes a compiled `Template` userdata (with partials already resolved).
+        (
+            "template",
+            options
+                .template
+                .as_ref()
+                .map_or(Field::Nil, Field::Template),
+        ),
+        ("toc_depth", Integer(options.toc_depth)),
+        (
+            "top_level_division",
+            text(name_of(&TOP_LEVEL_DIVISIONS, &options.top_level_division)),
+        ),
+        ("variables", Field::Variables(&options.variables)),
+        (
+            "wrap_text",
+            text(name_of(&WRAP_OPTIONS, &options.wrap_text)),
+        ),
+    ]
+}
+
+/// Converts a template value to Lua. The depth limit applies to lists and maps.
+fn push_template_value(
+    lua: &Lua,
+    value: &Val,
+    level: usize,
+    max_depth: usize,
+) -> mlua::Result<Value> {
+    Ok(match value {
+        Val::Simple(doc) => crate::layout::userdata(lua, doc.clone())
+            .map_err(|error| mlua::Error::runtime(error.text()))?,
+        Val::List(items) => {
+            let level = inner_level(level, max_depth)?;
+            let values = items
+                .iter()
+                .map(|item| push_template_value(lua, item, level, max_depth))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            Value::Table(lua.create_sequence_from(values)?)
+        }
+        Val::Map(context) => Value::Table(push_context(
+            lua,
+            context,
+            inner_level(level, max_depth)?,
+            max_depth,
+        )?),
+        Val::Bool(value) => Value::Boolean(*value),
+        Val::Null => Value::Nil,
+    })
+}
+
+fn inner_level(level: usize, max_depth: usize) -> mlua::Result<usize> {
+    if level >= max_depth {
+        return Err(mlua::Error::runtime(crate::peek::depth_message(max_depth)));
+    }
+    Ok(level + 1)
+}
+
+fn push_context(
+    lua: &Lua,
+    context: &TemplateContext,
+    level: usize,
+    max_depth: usize,
+) -> mlua::Result<Table> {
+    let table = crate::template::context_table(lua)?;
+    for (name, value) in &context.0 {
+        table.set(
+            name.as_str(),
+            push_template_value(lua, value, level, max_depth)?,
+        )?;
+    }
+    Ok(table)
+}
+
+fn push_field(lua: &Lua, field: &Field, max_depth: usize) -> mlua::Result<Value> {
+    Ok(match field {
+        Field::Boolean(value) => Value::Boolean(*value),
+        Field::Integer(value) => Value::Integer(*value),
+        Field::Text(text) => push::text(lua, text)?,
+        Field::Nil => Value::Nil,
+        Field::Texts(items) => push::list(lua, items, |lua, item| push::text(lua, item))?,
+        Field::Integers(items) => push::list(lua, items, |_, item| Ok(Value::Integer(*item)))?,
+        Field::Extensions(extensions) => {
+            let names = crate::formats::extension_names(*extensions);
+            push::list(lua, &names, |lua, name| push::text(lua, name))?
+        }
+        Field::Set(items) => {
+            let table = lua.create_table()?;
+            for item in items {
+                table.set(*item, true)?;
+            }
+            Value::Table(table)
+        }
+        Field::Math(method, None) => push::text(lua, method)?,
+        Field::Math(method, Some(url)) => {
+            let table = lua.create_table()?;
+            table.set("method", *method)?;
+            table.set("url", *url)?;
+            Value::Table(table)
+        }
+        Field::Variables(context) => Value::Table(push_context(lua, context, 1, max_depth)?),
+        Field::Template(template) => crate::template::userdata(lua, (*template).clone())?,
+    })
+}
+
+struct LuaReaderOptions(ReaderOptions, Option<Vec<Text>>);
+struct ReadOnlyReaderOptions(ReaderOptions);
+struct LuaWriterOptions(WriterOptions, Option<Vec<Text>>);
+
+impl UserData for LuaReaderOptions {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        typed_fields(fields, "ReaderOptions", &[]);
+    }
+}
+
+impl UserData for ReadOnlyReaderOptions {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        typed_fields(fields, "ReaderOptions (read-only)", &[]);
+    }
+}
+
+impl UserData for LuaWriterOptions {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        typed_fields(fields, "WriterOptions", &[]);
+    }
+}
+
+pub(crate) fn reader_object(
+    cx: &Cx,
+    options: &ReaderOptions,
+    extensions: Option<&[Text]>,
+) -> mlua::Result<Value> {
+    Ok(Value::UserData(cx.lua.create_userdata(
+        LuaReaderOptions(options.clone(), extensions.map(<[Text]>::to_vec)),
+    )?))
+}
+
+pub(crate) fn writer_object(
+    cx: &Cx,
+    options: &WriterOptions,
+    extensions: Option<&[Text]>,
+) -> mlua::Result<Value> {
+    let variables = push_field(cx.lua, &Field::Variables(&options.variables), cx.max_depth)?;
+    let object = cx.lua.create_userdata(LuaWriterOptions(
+        options.clone(),
+        extensions.map(<[Text]>::to_vec),
+    ))?;
+    ensure_cache(cx.lua, &object)?.raw_set("variables", variables)?;
+    Ok(Value::UserData(object))
+}
+
+pub(crate) fn set_globals(
+    lua: &Lua,
+    reader: &ReaderOptions,
+    writer: &WriterOptions,
+    max_depth: usize,
+) -> mlua::Result<()> {
+    let globals = lua.globals();
+    globals.set(
+        "PANDOC_READER_OPTIONS",
+        lua.create_userdata(ReadOnlyReaderOptions(reader.clone()))?,
+    )?;
+    globals.set(
+        "PANDOC_WRITER_OPTIONS",
+        writer_object(&Cx { lua, max_depth }, writer, None)?,
+    )
+}
+
+/// The Lua names of the values of each option type with fixed names.
+const TRACK_CHANGES: [(TrackChanges, &str); 3] = [
+    (TrackChanges::AcceptChanges, "accept-changes"),
+    (TrackChanges::RejectChanges, "reject-changes"),
+    (TrackChanges::AllChanges, "all-changes"),
+];
+const CAPTION_POSITIONS: [(CaptionPosition, &str); 2] = [
+    (CaptionPosition::CaptionAbove, "above"),
+    (CaptionPosition::CaptionBelow, "below"),
+];
+const CITE_METHODS: [(CiteMethod, &str); 3] = [
+    (CiteMethod::Citeproc, "citeproc"),
+    (CiteMethod::Natbib, "natbib"),
+    (CiteMethod::Biblatex, "biblatex"),
+];
+const OBFUSCATION_METHODS: [(ObfuscationMethod, &str); 3] = [
+    (ObfuscationMethod::NoObfuscation, "none"),
+    (ObfuscationMethod::ReferenceObfuscation, "references"),
+    (ObfuscationMethod::JavascriptObfuscation, "javascript"),
+];
+const REFERENCE_LOCATIONS: [(ReferenceLocation, &str); 3] = [
+    (ReferenceLocation::EndOfBlock, "end-of-block"),
+    (ReferenceLocation::EndOfSection, "end-of-section"),
+    (ReferenceLocation::EndOfDocument, "end-of-document"),
+];
+const TOP_LEVEL_DIVISIONS: [(TopLevelDivision, &str); 4] = [
+    (TopLevelDivision::TopLevelPart, "top-level-part"),
+    (TopLevelDivision::TopLevelChapter, "top-level-chapter"),
+    (TopLevelDivision::TopLevelSection, "top-level-section"),
+    (TopLevelDivision::TopLevelDefault, "top-level-default"),
+];
+const WRAP_OPTIONS: [(WrapOption, &str); 3] = [
+    (WrapOption::WrapAuto, "wrap-auto"),
+    (WrapOption::WrapNone, "wrap-none"),
+    (WrapOption::WrapPreserve, "wrap-preserve"),
+];
+
+fn name_of<T: PartialEq>(names: &[(T, &'static str)], value: &T) -> &'static str {
+    names
+        .iter()
+        .find(|(item, _)| item == value)
+        .map_or("", |(_, name)| name)
+}
+
+fn unknown_property() -> PeekError {
+    PeekError::Thrown("Cannot set unknown property.".into())
+}
+
+fn integral(cx: &Cx, value: &Value) -> Peek<i64> {
+    cx.integral(value).map_err(PeekError::thrown)
+}
+
+fn truthy(value: &Value) -> bool {
+    !matches!(value, Value::Nil | Value::Boolean(false))
+}
+
+fn text_list(cx: &Cx, value: &Value) -> Peek<Vec<String>> {
+    cx.list(value, |item| cx.text(item))
+        .map_err(PeekError::thrown)
+}
+
+/// A text field that Pandoc decodes from JSON.
+fn json_text(value: &Value) -> Peek<String> {
+    match value {
+        Value::String(text) => Ok(text.text()),
+        other => Err(PeekError::Thrown(format!(
+            "failed to decode: parsing Text failed, expected String, but encountered {}",
+            json_kind(other)
+        ))),
+    }
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Integer(_) | Value::Number(_) => "Number",
+        Value::Boolean(_) => "Boolean",
+        Value::Table(_) => "Object",
+        _ => "Null",
+    }
+}
+
+/// A value with a fixed name; `label` is the type in the error text of
+/// Pandoc, for example `Unknown wrap method "bad"`.
+fn named<T: Copy>(names: &[(T, &'static str)], label: &str, value: &Value) -> Peek<T> {
+    if let Value::String(text) = value {
+        let text = text.text();
+        if let Some((item, _)) = names.iter().find(|(_, name)| *name == text) {
+            return Ok(*item);
+        }
+        let mut quoted = String::new();
+        crate::json::write_string(&text, &mut quoted);
+        return Err(PeekError::Thrown(format!(
+            "failed to decode: Unknown {label} {quoted}"
+        )));
+    }
+    let shown = match value {
+        Value::Integer(number) => number.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Boolean(on) => on.to_string(),
+        other => json_kind(other).to_string(),
+    };
+    Err(PeekError::Thrown(format!(
+        "failed to decode: Unknown {label} {shown}"
+    )))
+}
+
+fn show_reader(
+    options: &ReaderOptions,
+    custom_extensions: Option<&[Text]>,
+    depth: usize,
+) -> String {
+    let quote = |text: &str| crate::show::show_text(text, depth);
+    let extensions = crate::formats::extension_names(options.extensions)
+        .into_iter()
+        .map(|name| format!("Ext_{name}"))
+        .chain(
+            custom_extensions
+                .into_iter()
+                .flatten()
+                .filter(|name| weavon_core::Extension::from_name(name).is_none())
+                .map(|name| format!("CustomExtension {}", quote(name))),
+        )
+        .collect::<Vec<_>>()
+        .join(",");
+    let list = |values: Vec<&str>| values.into_iter().map(quote).collect::<Vec<_>>().join(",");
+    let abbreviations = list(options.abbreviations.iter().map(String::as_str).collect());
+    let classes = list(
+        options
+            .indented_code_classes
+            .iter()
+            .map(String::as_str)
+            .collect(),
+    );
+    let flag = |value| if value { "True" } else { "False" };
+    format!(
+        "ReaderOptions {{readerExtensions = Extensions (fromList [{extensions}]), readerStandalone = {}, readerColumns = {}, readerTabStop = {}, readerIndentedCodeClasses = [{classes}], readerAbbreviations = fromList [{abbreviations}], readerDefaultImageExtension = {}, readerTrackChanges = {:?}, readerStripComments = {}, readerTypstInputs = []}}",
+        flag(options.standalone),
+        options.columns,
+        options.tab_stop,
+        quote(&options.default_image_extension),
+        options.track_changes,
+        flag(options.strip_comments)
+    )
+}

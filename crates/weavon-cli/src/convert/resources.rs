@@ -1,0 +1,715 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Component, Path, is_separator};
+
+use weavon::ast::{Inline, Pandoc};
+use weavon::error::io_error;
+use weavon::{Context, Error, LogMessage, Result};
+
+use super::input::utf8_decoding_error;
+use super::metadata::{data_abbreviations, data_metadata_file, stays_in_metadata_directory};
+use super::{check_utf8, decode, write_error};
+use crate::cli::HIGHLIGHT_STYLES;
+use crate::settings::{Filter, Settings};
+
+/// Checks a highlighting style name or a theme file, returning the loaded
+/// theme bytes when `style` names a `.theme` file so writers reuse them
+/// without re-reading (allowing single-read sources such as `/dev/stdin`).
+pub(super) fn load_highlight_theme(
+    style: &str,
+    read: impl FnOnce(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Option<weavon::LoadedFile>> {
+    if HIGHLIGHT_STYLES.contains(&style.to_ascii_lowercase().as_str()) {
+        return Ok(None);
+    }
+    if !style.ends_with(".theme") {
+        return Err(Error::Option(format!("Unknown highlight-style {style}")));
+    }
+    let (bytes, _) = read_theme(style, read)?;
+    Ok(Some(weavon::LoadedFile {
+        path: style.to_owned(),
+        bytes: bytes.into(),
+    }))
+}
+
+/// Checks a highlighting style name or a theme file.
+pub fn check_highlight_style(
+    style: &str,
+    read: impl FnOnce(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<()> {
+    load_highlight_theme(style, read).map(|_| ())
+}
+
+/// Reads and parses a theme file with the theme reader of the writers, so
+/// that the check and the writers accept the same files.
+fn read_theme(
+    style: &str,
+    read: impl FnOnce(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<(Vec<u8>, weavon_highlight::Style)> {
+    let bytes = read(style).map_err(|error| io_error(style, "openBinaryFile", &error))?;
+    let theme = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| weavon_highlight::Style::from_json(text).ok())
+        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {style}")))?;
+    Ok((bytes, theme))
+}
+
+/// Extracts media into `dir` and rewrites matching `Image` URLs in `doc` to
+/// match Pandoc 3.13's `--extract-media` output.
+///
+/// Outside `--sandbox`, also fetches referenced local images (and `data:` URIs)
+/// into `context.media` within `context.limits`, replacing missing local images
+/// with Pandoc's placeholder `Span` and warning.
+pub(super) fn extract_media(
+    dir: &str,
+    doc: &mut Pandoc,
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<()> {
+    let mut url_to_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut missing_urls: BTreeSet<String> = BTreeSet::new();
+
+    // Step 1: Collect image URLs referenced in the document and populate
+    // `context.media` for `data:` URIs and (outside `--sandbox`) local files.
+    let mut doc_urls: Vec<String> = Vec::new();
+    {
+        struct UrlCollector<'a>(&'a mut Vec<String>);
+        impl weavon::ast::walk::Visitor for UrlCollector<'_> {
+            fn inline(&mut self, inline: &Inline) {
+                if let Inline::Image(_, _, target) = inline {
+                    self.0.push(target.url.clone());
+                }
+            }
+        }
+        let mut collector = UrlCollector(&mut doc_urls);
+        weavon::ast::walk::query(doc, &mut collector);
+    }
+
+    let max_total = context.limits.max_archive_size;
+    let max_single = context.limits.max_resource_size;
+    let mut fetched_total: u64 = context
+        .media
+        .iter()
+        .map(|(_, item)| item.contents.len() as u64)
+        .sum();
+    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+
+    for url in doc_urls {
+        if !seen_urls.insert(url.clone()) {
+            continue;
+        }
+        let stripped = url.strip_prefix("./").unwrap_or(url.as_str());
+        if context.media.get(&url).is_some() || context.media.get(stripped).is_some() {
+            continue;
+        }
+        if settings.sandbox {
+            continue;
+        }
+        if let Some((mime, bytes)) = weavon_archive::media::decode_data_uri(&url, max_single) {
+            if fetched_total.saturating_add(bytes.len() as u64) <= max_total {
+                fetched_total = fetched_total.saturating_add(bytes.len() as u64);
+                let digest = weavon_archive::media::sha1_hex(&bytes);
+                let key = match extension_for_mime(&mime) {
+                    Some(ext) => format!("{digest}.{ext}"),
+                    None => digest,
+                };
+                context.media.insert(
+                    key.clone(),
+                    weavon::MediaItem {
+                        mime_type: mime,
+                        contents: bytes,
+                    },
+                );
+                url_to_key.insert(url, key);
+            }
+            continue;
+        }
+        if has_uri_scheme(&url) {
+            continue;
+        }
+        let remaining = max_total.saturating_sub(fetched_total).min(max_single);
+        let limit = usize::try_from(remaining).unwrap_or(usize::MAX);
+        let mut loaded: Option<Vec<u8>> = None;
+        let path = percent_decode(&url);
+        for candidate in resource_candidates(&path, &settings.resource_path) {
+            if let Ok(bytes) = context.host().read_file_limited(&candidate, limit) {
+                loaded = Some(bytes);
+                break;
+            }
+        }
+        if let Some(bytes) = loaded {
+            fetched_total = fetched_total.saturating_add(bytes.len() as u64);
+            let (_, mime) = weavon_archive::media::image_size_and_mime(&bytes, Some(&path));
+            let key = if weavon_archive::media::is_safe_media_path(stripped)
+                && !stripped.contains(['%', ' ', '[', ']'])
+            {
+                stripped.to_owned()
+            } else if let Some(ext) =
+                weavon_archive::media::mime_from_extension(&path).and_then(extension_for_mime)
+            {
+                format!("{}.{ext}", weavon_archive::media::sha1_hex(&bytes))
+            } else {
+                let key = weavon_archive::media::hashed_media_path(&path, &bytes);
+                if key.contains('.') {
+                    key
+                } else {
+                    format!("{key}.so")
+                }
+            };
+            context.media.insert(
+                key.clone(),
+                weavon::MediaItem {
+                    mime_type: mime.unwrap_or("application/octet-stream").to_owned(),
+                    contents: bytes,
+                },
+            );
+            url_to_key.insert(url, key);
+        } else {
+            context.report(LogMessage::CouldNotFetchResource(
+                url.clone(),
+                "replacing image with description".to_owned(),
+            ));
+            missing_urls.insert(url);
+        }
+    }
+
+    // Step 2: Write all entries in `context.media` safely confined under `dir`.
+    let entries: Vec<(String, Vec<u8>)> = context
+        .media
+        .iter()
+        .map(|(k, v)| (k.clone(), v.contents.clone()))
+        .collect();
+    let clean_dir = dir.trim_end_matches(is_separator);
+    let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
+
+    for (key, bytes) in entries {
+        let safe_key = weavon_archive::media::sanitize_media_path(&key, &bytes);
+        let ast_target = if clean_dir.is_empty() {
+            format!("/{safe_key}")
+        } else {
+            format!("{clean_dir}/{safe_key}")
+        };
+        let log_target = ast_target
+            .strip_prefix("./")
+            .unwrap_or(ast_target.as_str())
+            .to_owned();
+        context.report(LogMessage::Extracting(log_target));
+        context
+            .host()
+            .write_media_file(dir, &safe_key, &bytes)
+            .map_err(|err| write_error(&ast_target, "withBinaryFile", &err))?;
+        rewrites.insert(key, ast_target.clone());
+        rewrites.insert(safe_key, ast_target);
+    }
+
+    for (orig_url, key) in url_to_key {
+        if let Some(target) = rewrites.get(&key).cloned() {
+            rewrites.insert(orig_url, target);
+        }
+    }
+
+    // Step 3: Rewrite extracted image URLs and replace missing local images.
+    if !rewrites.is_empty() || !missing_urls.is_empty() {
+        struct MediaRewriter<'a> {
+            rewrites: &'a BTreeMap<String, String>,
+            missing: &'a BTreeSet<String>,
+        }
+        impl weavon::ast::walk::VisitorMut for MediaRewriter<'_> {
+            fn inline(&mut self, inline: &mut Inline) {
+                if let Inline::Image(_, alt, target) = inline {
+                    if let Some(new_url) = self.rewrites.get(target.url.as_str()).or_else(|| {
+                        target
+                            .url
+                            .strip_prefix("./")
+                            .and_then(|s| self.rewrites.get(s))
+                    }) {
+                        target.url = new_url.clone();
+                    } else if self.missing.contains(target.url.as_str()) {
+                        let orig_src = std::mem::take(&mut target.url);
+                        let orig_title = std::mem::take(&mut target.title);
+                        let alt_inlines = std::mem::take(alt);
+                        *inline = Inline::Span(
+                            weavon::ast::Attr::new(
+                                "",
+                                vec!["image".into(), "placeholder".into()],
+                                vec![
+                                    ("original-image-src".into(), orig_src),
+                                    ("original-image-title".into(), orig_title),
+                                ],
+                            ),
+                            alt_inlines,
+                        );
+                    }
+                }
+            }
+        }
+        let mut rewriter = MediaRewriter {
+            rewrites: &rewrites,
+            missing: &missing_urls,
+        };
+        weavon::ast::walk::walk_mut(doc, &mut rewriter);
+    }
+    Ok(())
+}
+
+fn has_uri_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    scheme.len() >= 2
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+pub(super) fn percent_decode(url: &str) -> String {
+    let bytes = weavon_archive::media::decode_percent_bytes(url, url.len()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/svg+xml" => Some("svg"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        "image/tiff" => Some("tiff"),
+        "image/x-icon" => Some("ico"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    }
+}
+
+/// Reads the EPUB metadata before the template and input files.
+pub(super) fn read_epub_metadata(path: &str, context: &mut Context) -> Result<String> {
+    let bytes = context
+        .host()
+        .read_file(path)
+        .map_err(|error| io_error(path, "withBinaryFile", &error))?;
+    String::from_utf8(bytes)
+        .map_err(|error| utf8_decoding_error(path, error.as_bytes(), error.utf8_error()))
+}
+
+/// Selects the file names for one sandbox option.
+type SandboxNamedFiles = fn(&Settings) -> Vec<&String>;
+
+const SANDBOX_NAMED_FILES: &[SandboxNamedFiles] = &[
+    |s| s.reference_doc.iter().collect(),
+    |s| s.csl.iter().collect(),
+    |s| s.citation_abbreviations.iter().collect(),
+    |s| s.epub_fonts.iter().collect(),
+    |s| s.bibliography.iter().collect(),
+];
+
+/// Checks the named files that Pandoc reads only in sandbox mode, in read order.
+pub(super) fn read_sandbox_named_files(settings: &Settings, context: &mut Context) -> Result<()> {
+    if !settings.sandbox {
+        return Ok(());
+    }
+    for named in SANDBOX_NAMED_FILES {
+        for path in named(settings) {
+            if !matches!(
+                context.host().path_kind(path, true),
+                Ok(weavon::PathKind::Directory)
+            ) {
+                context
+                    .host()
+                    .read_file(path)
+                    .map_err(|error| io_error(path, "withBinaryFile", &error))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads and parses each `--syntax-definition` file in the order of Pandoc,
+/// after the template. Pandoc does it for each output format, so a bad file
+/// is an error also when the writer does not highlight. Each file is read
+/// one time, so `/dev/stdin` and a pipe work; the writers get the bytes.
+pub(super) fn read_syntax_definitions(
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<Vec<weavon::LoadedFile>> {
+    if settings.syntax_definitions.len() > weavon_highlight::MAX_DEFINITION_FILES {
+        return Err(Error::SyntaxMap(format!(
+            "more than {} syntax definitions",
+            weavon_highlight::MAX_DEFINITION_FILES
+        )));
+    }
+    let mut files = Vec::with_capacity(settings.syntax_definitions.len());
+    let mut total_bytes: usize = 0;
+    for path in &settings.syntax_definitions {
+        let remaining = weavon_highlight::MAX_TOTAL_DEFINITION_BYTES.saturating_sub(total_bytes);
+        let limit = weavon_highlight::MAX_DEFINITION_BYTES.min(remaining);
+        let bytes = context
+            .host()
+            .read_file_limited(path, limit)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::FileTooLarge
+                    && remaining < weavon_highlight::MAX_DEFINITION_BYTES
+                {
+                    Error::SyntaxMap(format!(
+                        "syntax definitions exceed {} bytes",
+                        weavon_highlight::MAX_TOTAL_DEFINITION_BYTES
+                    ))
+                } else if cfg!(windows)
+                    && context.host().path_kind(path, true).ok()
+                        == Some(weavon::PathKind::Directory)
+                {
+                    io_error(
+                        path,
+                        "openBinaryFile",
+                        &std::io::ErrorKind::IsADirectory.into(),
+                    )
+                } else {
+                    io_error(path, "openBinaryFile", &error)
+                }
+            })?;
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        // Pandoc decodes the file before it parses it: a byte that is not
+        // UTF-8, also in a comment, stops the run with exit code 1.
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            return Err(Error::Io(weavon_highlight::utf8_message(&bytes, &error)));
+        }
+        files.push(weavon::LoadedFile {
+            path: path.clone(),
+            bytes: bytes.into(),
+        });
+    }
+    weavon_highlight::Registry::new()
+        .add_definitions(files.iter().map(|file| (file.path.as_str(), &*file.bytes)))
+        .map_err(Error::SyntaxMap)?;
+    Ok(files)
+}
+
+/// The JSON form of a built-in highlighting style or of a theme file, as
+/// `--print-highlight-style` prints it.
+pub fn print_highlight_style(
+    style: &str,
+    read: impl FnOnce(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    if let Some(builtin) = weavon_highlight::Style::builtin(style) {
+        return Ok(builtin.to_json().into_bytes());
+    }
+    if !style.ends_with(".theme") {
+        return Err(Error::Option(format!("Unknown highlight-style {style}")));
+    }
+    let (_, theme) = read_theme(style, read)?;
+    Ok(theme.to_json().into_bytes())
+}
+
+/// Returns the abbreviations for the reader: one on each line of the
+/// `--abbreviations` file, else the default list.
+pub(super) fn abbreviations(
+    settings: &Settings,
+    data_dir: &str,
+    context: &mut Context,
+) -> Result<BTreeSet<String>> {
+    let (name, bytes) = match &settings.abbreviations {
+        Some(path) => {
+            let bytes = context
+                .host()
+                .read_file(path)
+                .map_err(|error| io_error(path, "withBinaryFile", &error))?;
+            (path.as_str(), bytes)
+        }
+        // Pandoc reads the file `abbreviations` of the user data folder, also
+        // under `--sandbox`; its UTF-8 error names the empty name.
+        None => match context.host().read_file(&data_abbreviations(data_dir)) {
+            Ok(bytes) => ("", bytes),
+            // Without the file, Pandoc uses its default list.
+            Err(_) => {
+                return Ok(weavon::shared::default_abbreviations()
+                    .iter()
+                    .map(|a| (*a).to_owned())
+                    .collect());
+            }
+        },
+    };
+    check_utf8(name, &bytes)?;
+    let text = decode(name, &bytes, context);
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The host of `--sandbox`: it reads only the files that the command line or
+/// a defaults file names, and only when the conversion needs them. It has no
+/// other system access.
+#[derive(Debug, Default)]
+pub struct SandboxHost {
+    permitted: BTreeSet<String>,
+    extract_media: Option<String>,
+}
+
+impl SandboxHost {
+    /// Returns a host that permits the files that the settings name: each
+    /// named file and a highlighting theme file. Templates are read past
+    /// this host (`TemplateFiles`).
+    pub fn new(settings: &Settings, inputs: &[String], data_dir: &str) -> Self {
+        let mut permitted: BTreeSet<String> = inputs
+            .iter()
+            .chain(&settings.metadata_files)
+            .chain(&settings.css)
+            .chain(&settings.bibliography)
+            .chain(&settings.syntax_definitions)
+            .chain(&settings.epub_fonts)
+            .chain(settings.abbreviations.iter())
+            .chain(settings.reference_doc.iter())
+            .chain(settings.epub_metadata.iter())
+            .chain(settings.epub_cover_image.iter())
+            .chain(settings.csl.iter())
+            .chain(settings.citation_abbreviations.iter())
+            .chain(&settings.citation_abbreviations_options)
+            .cloned()
+            .collect();
+        for include in settings
+            .include_in_header
+            .iter()
+            .chain(&settings.include_before_body)
+            .chain(&settings.include_after_body)
+        {
+            permitted.extend(resource_candidates(include, &settings.resource_path));
+        }
+        if settings.syntax_highlighting.ends_with(".theme") {
+            permitted.insert(settings.syntax_highlighting.clone());
+        }
+        // The sandbox does not limit the search of the user data folder.
+        permitted.extend(
+            settings
+                .metadata_files
+                .iter()
+                .filter(|path| stays_in_metadata_directory(path))
+                .map(|path| data_metadata_file(path, data_dir)),
+        );
+        permitted.insert(data_abbreviations(data_dir));
+        // `--resolve-citations` names the citation lockfile: `lockfile`
+        // mode reads it with no network access.
+        if settings.native.mode.is_native()
+            && settings.native.resolve_citations
+                != weavon::citations_lock::ResolveCitationsMode::Off
+        {
+            permitted.insert(
+                settings
+                    .native
+                    .citations_lockfile
+                    .clone()
+                    .unwrap_or_else(|| weavon::citations_lock::DEFAULT_LOCKFILE.to_owned()),
+            );
+        }
+        // `--sandbox` does not limit filters: each place of the filter search is permitted.
+        let path_variable = std::env::var("PATH").unwrap_or_default();
+        for filter in &settings.filters {
+            if let Filter::Json(path) = filter {
+                permitted.extend(crate::filter::candidates(path, data_dir, &path_variable));
+            }
+        }
+        SandboxHost {
+            permitted,
+            extract_media: settings.extract_media.clone(),
+        }
+    }
+
+    fn check_read(&self, path: &str) -> std::io::Result<()> {
+        if !self.permitted.contains(path) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        if cfg!(windows) && Path::new(path).is_dir() {
+            return Err(std::io::ErrorKind::IsADirectory.into());
+        }
+        Ok(())
+    }
+}
+
+impl weavon::Host for SandboxHost {
+    fn is_sandboxed(&self) -> bool {
+        true
+    }
+
+    /// Reads a named file of each kind, also `/dev/stdin` or a pipe, as Pandoc does.
+    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.check_read(path)?;
+        std::fs::read(path)
+    }
+
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.check_read(path)?;
+        weavon::read_real_file_limited(path, max_bytes)
+    }
+
+    /// Only a named regular file exists, so a check never blocks on a device.
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.permitted.contains(path) && Path::new(path).is_file()
+    }
+
+    /// Gives the kind of a named file only.
+    fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
+        if !self.permitted.contains(path) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        weavon::Host::path_kind(&mut weavon::NativeHost, path, follow_links)
+    }
+
+    /// Confined write path for `--extract-media` under `--sandbox`: writes only
+    /// inside the user-specified `--extract-media` directory without following symlinks,
+    /// while keeping all other filesystem writes and arbitrary reads disabled.
+    fn write_media_file(
+        &mut self,
+        root_dir: &str,
+        rel_path: &str,
+        contents: &[u8],
+    ) -> std::io::Result<()> {
+        if self.extract_media.as_deref() == Some(root_dir) {
+            weavon::write_real_media_file(root_dir, rel_path, contents)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{root_dir}: media extraction path is not permitted in sandbox"),
+            ))
+        }
+    }
+
+    /// Shows warnings and info messages on standard error, as without `--sandbox`.
+    fn show_log_message(&mut self, message: &LogMessage) {
+        weavon::Host::show_log_message(&mut weavon::NativeHost, message);
+    }
+
+    /// Gives the filter search and the filter runner their variables, as
+    /// without `--sandbox`: Pandoc runs filters outside the sandbox. The
+    /// readers and writers see no environment (oracle: `SOURCE_DATE_EPOCH`
+    /// gives no `pdf-trailer-id`, and `\today` is 1970-01-01).
+    fn environment_variable(&mut self, name: &str) -> Option<weavon::Text> {
+        if crate::filter::ENVIRONMENT_VARIABLES.contains(&name) {
+            weavon::Host::environment_variable(&mut weavon::NativeHost, name)
+        } else {
+            None
+        }
+    }
+
+    /// Gives the working directory to the variable `curdir`: Pandoc fills it
+    /// also with `--sandbox` (oracle probe of cli-R9-L01).
+    fn working_directory(&mut self) -> std::io::Result<weavon::Text> {
+        weavon::Host::working_directory(&mut weavon::NativeHost)
+    }
+
+    /// Sets a variable of the environment of a filter.
+    fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> std::io::Result<()> {
+        weavon::Host::set_environment_variable(&mut weavon::NativeHost, name, value)
+    }
+
+    /// Runs a filter: Pandoc runs filters also with `--sandbox`.
+    fn run_process(
+        &mut self,
+        program: &str,
+        arguments: &[weavon::Text],
+        input: &[u8],
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        weavon::Host::run_process(&mut weavon::NativeHost, program, arguments, input)
+    }
+
+    /// Runs a filter with a working directory, an environment, or output
+    /// limits, under the same rule as `run_process`.
+    fn run_process_with(
+        &mut self,
+        request: &weavon::ProcessRequest<'_>,
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        weavon::Host::run_process_with(&mut weavon::NativeHost, request)
+    }
+}
+
+/// Joins the user data folder and a path in it, as the Haskell `</>` does:
+/// an empty folder gives the path alone, and a folder that ends with `/`
+/// gets no second separator.
+pub fn data_path(data_dir: &str, rest: &str) -> String {
+    if data_dir.is_empty() || data_dir.ends_with(is_separator) {
+        format!("{data_dir}{rest}")
+    } else {
+        format!("{data_dir}/{rest}")
+    }
+}
+
+/// The file `name` in the subfolder `folder` of the user data folder. An
+/// absolute `name` stays as it is, as with the Haskell `</>`: the data
+/// folder never gives a different file for an absolute name.
+pub fn data_file(data_dir: &str, folder: &str, name: &str) -> String {
+    if keeps_own_root(name) {
+        name.to_owned()
+    } else {
+        data_path(data_dir, &format!("{folder}/{name}"))
+    }
+}
+
+/// Joins a resource folder and a name as Pandoc does. A folder that is empty
+/// or ends with `/` gets no separator. Then one `./` at the start goes, with
+/// each `/` that follows it. No other part changes: `r1//` and `./inc.txt`
+/// give `r1//./inc.txt`, and `.` and `./inc.txt` give `./inc.txt`.
+fn join_resource(dir: &str, name: &str) -> String {
+    let joined = if dir.is_empty() || dir.ends_with(is_separator) {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    };
+    match joined.strip_prefix("./") {
+        Some(rest) => rest.trim_start_matches('/').to_owned(),
+        None => joined,
+    }
+}
+
+/// Returns `true` when the Haskell `</>` keeps `name` and drops the folder:
+/// a name with a root (`/a`, and `\a` or `C:\a` on Windows), or a name
+/// with a drive (`C:a` on Windows).
+fn keeps_own_root(name: &str) -> bool {
+    let path = Path::new(name);
+    path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)))
+}
+
+/// The files that Pandoc tries for a resource NAME, in order: NAME in each
+/// folder of the resource path. An absolute NAME is only itself. The resource
+/// path always ends with the working folder (`Settings::add_resource_path`).
+pub fn resource_candidates(name: &str, resource_path: &VecDeque<String>) -> Vec<String> {
+    if keeps_own_root(name) {
+        return vec![name.to_owned()];
+    }
+    resource_path
+        .iter()
+        .map(|dir| join_resource(dir, name))
+        .collect()
+}
+
+/// Returns the first candidate of NAME that is a regular file.
+pub(super) fn find_resource(
+    name: &str,
+    settings: &Settings,
+    context: &mut Context,
+) -> Option<String> {
+    resource_candidates(name, &settings.resource_path)
+        .into_iter()
+        .find(|candidate| context.host().file_exists(candidate))
+}
+
+/// Reads an include file as Pandoc does: an absolute name directly, a
+/// relative name at the first of its resource candidates that is a regular
+/// file. Each read is reported as a loaded resource.
+pub(super) fn read_include(
+    path: &str,
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<Vec<u8>> {
+    let found = if Path::new(path).has_root() {
+        path.to_owned()
+    } else {
+        find_resource(path, settings, context)
+            .ok_or_else(|| Error::ResourceNotFound(path.to_owned()))?
+    };
+    let bytes = context
+        .host()
+        .read_file(&found)
+        .map_err(|error| io_error(&found, "withBinaryFile", &error))?;
+    context.report(LogMessage::LoadedResource(path.to_owned(), found));
+    Ok(bytes)
+}

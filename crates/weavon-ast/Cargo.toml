@@ -1,0 +1,15 @@
+[package]
+name = "weavon-ast"
+description = "The Pandoc document model for Weavon, with Pandoc-compatible JSON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

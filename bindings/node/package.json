@@ -1,0 +1,29 @@
+{
+  "name": "weavon",
+  "version": "0.1.0",
+  "description": "Document conversion, semantic diff, RAG chunking, linting and Pandoc AST filters in the process, with no subprocess",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.mjs"
+    },
+    "./ast": {
+      "types": "./index.d.ts",
+      "default": "./ast.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["index.mjs", "index.d.ts", "ast.mjs", "core.mjs", "core.d.ts", "README.md"],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/test_node.mjs"
+  },
+  "keywords": ["pandoc", "markdown", "pdf", "wasm", "ast", "filter", "rag"],
+  "dependencies": {}
+}

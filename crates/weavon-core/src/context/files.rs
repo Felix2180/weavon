@@ -1,0 +1,508 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use weavon_ast::Text;
+
+use super::{Host, PathKind, Timestamp};
+
+pub(super) fn too_large(max_bytes: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        format!("the file is larger than {max_bytes} bytes"),
+    )
+}
+
+/// Returns `true` if `name` is one plain file name on each platform: not
+/// empty, not `.` or `..`, and without a separator, a drive prefix, `:` or
+/// an ASCII control character.
+pub(super) fn is_plain_file_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    !matches!(name, "" | "." | "..")
+        && !name
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | b':') || b.is_ascii_control())
+        && matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        )
+}
+
+/// Returns `true` if `segment` is a safe file or directory name for one
+/// part of a media path on each platform.
+///
+/// The segment must be a plain file name. It must not end with `.` or a
+/// space, and its part before the first `.` must not be a Windows device
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`).
+pub fn is_safe_media_segment(segment: &str) -> bool {
+    is_plain_file_name(segment)
+        && !segment.ends_with(['.', ' '])
+        && !is_windows_device_name(segment)
+}
+
+fn is_windows_device_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or_default();
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    matches!(
+        stem.as_bytes(),
+        b"CON"
+            | b"PRN"
+            | b"AUX"
+            | b"NUL"
+            | [b'C', b'O', b'M', b'1'..=b'9']
+            | [b'L', b'P', b'T', b'1'..=b'9']
+    )
+}
+
+pub(super) fn validate_relative_media_path(rel_path: &str) -> io::Result<(&str, Vec<&str>)> {
+    let mut segments = rel_path.rsplit('/');
+    let filename = segments.next().unwrap_or_default();
+    let dirs: Vec<_> = segments.rev().collect();
+    if !std::iter::once(filename)
+        .chain(dirs.iter().copied())
+        .all(is_safe_media_segment)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsafe media extraction path: {rel_path}"),
+        ));
+    }
+    Ok((filename, dirs))
+}
+
+/// The path separators of the platform.
+pub(super) const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+/// Removes the trailing separators of `root_dir` but keeps a root such as
+/// `/` or `C:/`, because `C:` alone is the current folder of drive C.
+pub(super) fn media_root(root_dir: &str) -> io::Result<&str> {
+    let trimmed = root_dir.trim_end_matches(SEPARATORS);
+    let root = if trimmed.is_empty() || trimmed.ends_with(':') {
+        root_dir.get(..trimmed.len() + 1).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    if root.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty media extraction directory",
+        ));
+    }
+    Ok(root)
+}
+
+/// Writes `contents` to `rel_path` inside `root_dir` on the real filesystem,
+/// refusing to traverse or overwrite symbolic links in `root_dir`, any
+/// intermediate subdirectory, or the target file.
+pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) -> io::Result<()> {
+    let (filename, dirs) = validate_relative_media_path(rel_path)?;
+    let root = media_root(root_dir)?;
+
+    #[cfg(unix)]
+    {
+        use nix::errno::Errno;
+        use nix::fcntl::{OFlag, open, openat};
+        use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
+        use nix::unistd::{UnlinkatFlags, unlinkat};
+        use std::io::Write;
+
+        let dir_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let mut dir_fd = match open(root, dir_flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => {
+                std::fs::create_dir_all(root)?;
+                open(root, dir_flags, Mode::empty()).map_err(io::Error::from)?
+            }
+            Err(err) => return Err(io::Error::from(err)),
+        };
+
+        for seg in dirs {
+            match mkdirat(&dir_fd, seg, Mode::from_bits_truncate(0o755)) {
+                Ok(()) | Err(Errno::EEXIST) => {}
+                Err(err) => return Err(io::Error::from(err)),
+            }
+            dir_fd = openat(&dir_fd, seg, dir_flags, Mode::empty()).map_err(io::Error::from)?;
+        }
+
+        match fstatat(&dir_fd, filename, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(stat)
+                if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG =>
+            {
+                match unlinkat(&dir_fd, filename, UnlinkatFlags::NoRemoveDir) {
+                    Ok(()) | Err(Errno::ENOENT) => {}
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "media destination is not a regular file",
+                ));
+            }
+            Err(Errno::ENOENT) => {}
+            Err(err) => return Err(io::Error::from(err)),
+        }
+        let file_flags =
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let file_fd = openat(
+            &dir_fd,
+            filename,
+            file_flags,
+            Mode::from_bits_truncate(0o666),
+        )
+        .map_err(io::Error::from)?;
+        let mut file = std::fs::File::from(file_fd);
+        file.write_all(contents)?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        use std::io::Write;
+        let root_path = Path::new(root);
+        match std::fs::symlink_metadata(root_path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{root}: refuses to follow symlink or non-directory"),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(root_path)?;
+            }
+            Err(err) => return Err(err),
+        }
+        let mut cur = root_path.to_path_buf();
+        for seg in dirs {
+            cur.push(seg);
+            match std::fs::symlink_metadata(&cur) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "{}: refuses to follow symlink or non-directory",
+                            cur.display()
+                        ),
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&cur)?;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        cur.push(filename);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.is_file() => match std::fs::remove_file(&cur) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            },
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "media destination is not a regular file",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&cur)?;
+        file.write_all(contents)?;
+        Ok(())
+    }
+}
+
+/// Reads at most `max_bytes` bytes of a real file and stops the read after
+/// one more byte, so that a large file or an endless stream does not fill
+/// the memory.
+pub fn read_real_file_limited(path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(too_large(max_bytes));
+    }
+    Ok(bytes)
+}
+
+pub(super) fn unsupported(path: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{path}: file access is not available"),
+    )
+}
+
+pub(super) fn not_available(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{what}: system access is not available"),
+    )
+}
+
+pub(super) fn copy_real_file(from: &str, to: &str) -> io::Result<()> {
+    let destination = Path::new(to);
+    if destination.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{to}: the destination has no file name"),
+        ));
+    }
+    let folder = match destination.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let (temporary, mut file) = new_copy_file(folder)?;
+    let copied = (|| {
+        let mut input = std::fs::File::open(from)?;
+        let metadata = input.metadata()?;
+        if metadata.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        io::copy(&mut input, &mut file)?;
+        // A file system without permissions (exFAT) refuses the change;
+        // the copy is still correct.
+        let _ = file.set_permissions(metadata.permissions());
+        drop(file);
+        std::fs::rename(&temporary, to)
+    })();
+    if copied.is_err() {
+        remove_copy_file(&temporary);
+    }
+    copied
+}
+
+/// Makes a new temporary file in `folder` with a name that other users
+/// cannot guess.
+fn new_copy_file(folder: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let seed = RandomState::new();
+    let process = std::process::id();
+    let mut last_error = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..100 {
+        let suffix = seed.hash_one((process, COUNT.fetch_add(1, Ordering::Relaxed)));
+        let path = folder.join(format!(".copyFile{process}-{suffix:016x}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last_error = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error)
+}
+
+/// Removes a temporary copy. Windows refuses to remove a read-only file, and
+/// the copy has the permissions of its source.
+fn remove_copy_file(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let mut permissions = metadata.permissions();
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows has no mode bits; the flag only blocks the removal"
+        )]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+pub(super) fn list_real_directory(path: &str) -> io::Result<Vec<Text>> {
+    std::fs::read_dir(path)?
+        .map(|entry| {
+            let name = entry?.file_name();
+            name.into_string().map_err(|name| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: the name is not UTF-8", name.display()),
+                )
+            })
+        })
+        .collect()
+}
+
+pub(super) fn real_path_kind(path: &str, follow_links: bool) -> io::Result<PathKind> {
+    let metadata = if follow_links {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    match metadata {
+        Ok(metadata) if metadata.is_dir() => Ok(PathKind::Directory),
+        Ok(metadata) if metadata.is_symlink() => Ok(PathKind::SymbolicLink),
+        Ok(_) => Ok(PathKind::File),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PathKind::Missing),
+        Err(error) => Err(error),
+    }
+}
+
+/// A host that has no access to the system.
+///
+/// Files come from a map in memory. The clock is fixed. Use this host for
+/// tests, for the server and for WebAssembly.
+///
+/// The host is not in sandbox mode by default, because it models the pure
+/// Pandoc monad, and Pandoc gives other messages in `--sandbox` mode. Use
+/// [`PureHost::sandboxed`] for a host that models `--sandbox`.
+#[derive(Debug, Default)]
+pub struct PureHost {
+    /// The files that the conversion can read, by path.
+    pub files: BTreeMap<Text, Vec<u8>>,
+    /// The time that [`Host::current_time`] returns.
+    pub time: Timestamp,
+    /// The environment variables.
+    pub environment: BTreeMap<Text, Text>,
+    /// The value that [`Host::is_sandboxed`] returns.
+    pub sandboxed: bool,
+}
+
+impl PureHost {
+    /// Makes an empty host in sandbox mode.
+    pub fn sandboxed() -> Self {
+        PureHost::default().with_sandboxed(true)
+    }
+
+    /// Sets the sandbox mode of the host.
+    pub fn with_sandboxed(mut self, sandboxed: bool) -> Self {
+        self.sandboxed = sandboxed;
+        self
+    }
+
+    /// Returns the names under directory `path`: each file name and the
+    /// first part of each longer path. `/` is the root of the absolute
+    /// paths, and `.` or the empty path is the root of the relative paths.
+    fn directory_entries<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a str> {
+        let prefix = match path.trim_end_matches('/') {
+            "" if path.starts_with('/') => Text::from("/"),
+            "" | "." => Text::new(),
+            directory => format!("{directory}/"),
+        };
+        self.files
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .map_while(move |(key, _)| key.strip_prefix(prefix.as_str()))
+            .filter_map(|rest| rest.split('/').next())
+            .filter(|name| !name.is_empty())
+    }
+}
+
+impl Host for PureHost {
+    fn is_sandboxed(&self) -> bool {
+        self.sandboxed
+    }
+
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        self.files.get(path).cloned().ok_or_else(|| not_found(path))
+    }
+
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let bytes = self.files.get(path).ok_or_else(|| not_found(path))?;
+        if bytes.len() > max_bytes {
+            return Err(too_large(max_bytes));
+        }
+        Ok(bytes.clone())
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.files.insert(Text::from(path), contents.to_vec());
+        Ok(())
+    }
+
+    fn current_time(&mut self) -> Timestamp {
+        self.time
+    }
+
+    fn environment_variable(&mut self, name: &str) -> Option<Text> {
+        self.environment.get(name).cloned()
+    }
+
+    /// Lists the files of the map under `path` and the first part of each
+    /// longer path. A map without such a file has no directory `path`.
+    fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
+        let mut names: Vec<Text> = self.directory_entries(path).map(Text::from).collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return Err(not_found(path));
+        }
+        Ok(names)
+    }
+
+    fn remove_file(&mut self, path: &str) -> io::Result<()> {
+        self.files
+            .remove(path)
+            .map(drop)
+            .ok_or_else(|| not_found(path))
+    }
+
+    /// Renames a file of the map.
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let contents = self.files.remove(from).ok_or_else(|| not_found(from))?;
+        self.files.insert(Text::from(to), contents);
+        Ok(())
+    }
+
+    fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let contents = self
+            .files
+            .get(from)
+            .cloned()
+            .ok_or_else(|| not_found(from))?;
+        self.files.insert(Text::from(to), contents);
+        Ok(())
+    }
+
+    /// A path of the map is a file. A path with entries in
+    /// [`Host::list_directory`] is a directory. The map has no links.
+    fn path_kind(&mut self, path: &str, _follow_links: bool) -> io::Result<PathKind> {
+        Ok(if self.files.contains_key(path) {
+            PathKind::File
+        } else if self.directory_entries(path).next().is_some() {
+            PathKind::Directory
+        } else {
+            PathKind::Missing
+        })
+    }
+
+    fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
+        Ok(self
+            .environment
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect())
+    }
+
+    fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()> {
+        match value {
+            Some(value) => self.environment.insert(Text::from(name), Text::from(value)),
+            None => self.environment.remove(name),
+        };
+        Ok(())
+    }
+}
+
+fn not_found(path: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, format!("{path}: does not exist"))
+}

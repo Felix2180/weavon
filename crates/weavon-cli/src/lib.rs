@@ -1,0 +1,686 @@
+//! The command-line program of Weavon.
+//!
+//! The program accepts the options of Pandoc 3.13. The steps are: resolve
+//! the conversion mode ([`native::resolve_mode`]), parse the arguments
+//! ([`opts`]), apply them to the [`settings::Settings`] ([`cli`],
+//! [`defaults`]), then run an information command ([`info`]) or the
+//! conversion ([`convert`]).
+//!
+//! Compat mode (ADR 28) keeps each option, message, exit code and output of
+//! Pandoc 3.13. Native mode adds the native options ([`native`]),
+//! `weavon.yaml`, "did you mean?" hints and the subcommands of
+//! [`subcommands`].
+
+pub mod cli;
+pub mod convert;
+mod data_files;
+pub mod defaults;
+mod filter;
+pub mod info;
+mod lua;
+pub mod native;
+mod node;
+pub mod opts;
+pub mod settings;
+mod steps;
+pub mod subcommands;
+pub mod subsystem;
+pub mod template;
+
+use std::io::Write;
+
+use weavon::{CompatMode, Error, Result};
+
+use crate::cli::{Environment, Step};
+use crate::settings::Settings;
+
+/// The stack size of the conversion thread. Deep documents need a large stack.
+/// The system gives memory to the stack only when the program uses it.
+pub(crate) const CONVERSION_STACK_BYTES: usize = 1 << 30;
+
+/// The nesting limit for the conversion thread. A debug build uses less than
+/// 32 KB of stack for one level, so this depth fits in the stack.
+pub const CLI_MAX_NESTING_DEPTH: usize = 16_384;
+
+/// Runs the program with the given arguments and returns the exit code.
+///
+/// The first argument is the program name.
+pub fn main_with_args(args: Vec<String>) -> i32 {
+    #[cfg(feature = "server")]
+    {
+        let program = program_name(&args);
+        let variable = std::env::var(native::COMPAT_VARIABLE).ok();
+        match server_dispatch(
+            &program,
+            args.get(1..).unwrap_or_default(),
+            variable.as_deref(),
+        ) {
+            Some(ServerDispatch::Cgi(arguments)) => {
+                let result = if version_requested(arguments) {
+                    write_stdout(
+                        info::version_text(server_program(&program), &default_user_data_dir())
+                            .as_bytes(),
+                    )
+                } else {
+                    weavon_server::run_cgi().map_err(|error| Error::App(error.to_string()))
+                };
+                return server_result(result);
+            }
+            Some(ServerDispatch::Http(mode, arguments)) => {
+                return run_server(&program, mode, &arguments);
+            }
+            Some(ServerDispatch::Invalid(error)) => return exit_code(Err(error), None),
+            None => {}
+        }
+    }
+    let worker = std::thread::Builder::new()
+        .stack_size(CONVERSION_STACK_BYTES)
+        .spawn(move || run(&args));
+    match worker.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // The thread did not start or it panicked. Pandoc uses 62 for an internal error.
+        _ => 62,
+    }
+}
+
+#[cfg(feature = "server")]
+#[derive(Debug, PartialEq)]
+enum ServerDispatch<'a> {
+    /// The CGI service. It is always in compat mode.
+    Cgi(&'a [String]),
+    /// The HTTP service in a mode, with the server arguments.
+    Http(CompatMode, Vec<String>),
+    /// A `weavon-server` command line with a bad `--compat` value.
+    Invalid(Error),
+}
+
+/// Selects the server service from the program name and the arguments.
+///
+/// `pandoc-server` keeps its arguments and is always in compat mode. For
+/// `weavon-server` and the `server` subcommand, the mode comes from
+/// `--compat`, then `WEAVON_COMPAT` (`variable`), then the program name, as
+/// for a conversion. So `weavon server` serves the native routes and
+/// `pandoc server` and `weavon --compat=pandoc-3.13 server` do not.
+#[cfg(feature = "server")]
+fn server_dispatch<'a>(
+    program: &str,
+    arguments: &'a [String],
+    variable: Option<&str>,
+) -> Option<ServerDispatch<'a>> {
+    match program {
+        "weavon-server.cgi" | "pandoc-server.cgi" => Some(ServerDispatch::Cgi(arguments)),
+        "pandoc-server" => Some(ServerDispatch::Http(
+            CompatMode::Pandoc3_13,
+            arguments.to_vec(),
+        )),
+        "weavon-server" => Some(match native::resolve_mode(arguments, variable, program) {
+            Ok((mode, rest)) => ServerDispatch::Http(mode, rest),
+            Err(error) => ServerDispatch::Invalid(error),
+        }),
+        _ => {
+            // A bad `--compat` value is an error of the conversion.
+            let (mode, rest) = native::resolve_mode(arguments, variable, program).ok()?;
+            let (command, rest) = rest.split_first()?;
+            (command == "server").then(|| ServerDispatch::Http(mode, rest.to_vec()))
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+fn server_program(program: &str) -> &str {
+    if matches!(program, "pandoc" | "pandoc-server" | "pandoc-server.cgi") {
+        "pandoc"
+    } else {
+        "weavon"
+    }
+}
+
+/// The help text about the native routes. Only native mode adds it.
+#[cfg(feature = "server")]
+const NATIVE_SERVER_HELP: &str = "\
+Native mode also serves these routes, on all network interfaces (0.0.0.0)
+and on the same port as the Pandoc routes:
+  GET  /healthz       health check
+  GET  /metrics       Prometheus metrics
+  POST /v1/convert    raw input bytes in, raw output bytes out (PDF too)
+  POST /v1/diff       semantic diff of two documents
+  POST /v1/chunk      JSON Lines chunks for retrieval
+  POST /v1/lint       lint findings as SARIF, JSON or text
+Use --compat=pandoc-3.13 to turn off the native routes.
+
+";
+
+#[cfg(feature = "server")]
+fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
+    use weavon_server::ServerCliAction;
+
+    let result = match weavon_server::parse_server_args(arguments) {
+        Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
+        // Compat mode keeps the Pandoc 3.13 help text byte for byte.
+        Ok(ServerCliAction::Help(mut text)) => {
+            if mode.is_native() {
+                text.push_str(NATIVE_SERVER_HELP);
+            }
+            write_stdout(text.as_bytes())
+        }
+        // Pandoc prints the text of `pandoc --version`.
+        Ok(ServerCliAction::Version(_)) => write_stdout(
+            info::version_text(server_program(program), &default_user_data_dir()).as_bytes(),
+        ),
+        Err(error) => {
+            let _ = write!(std::io::stderr(), "{error}");
+            return error.exit_code();
+        }
+    };
+    server_result(result)
+}
+
+#[cfg(feature = "server")]
+fn server_result(result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            error.exit_code()
+        }
+    }
+}
+
+fn run(args: &[String]) -> i32 {
+    let program = &program_name(args);
+    let rest = args.get(1..).unwrap_or_default();
+    // `pandoc lua ARGS` and a program called `pandoc-lua` run the Lua
+    // interpreter. Its arguments belong to the script, so no `--compat`
+    // is removed from them.
+    if program == "pandoc-lua" {
+        return exit_code(lua_interpreter(program, rest).map(|()| 0), None);
+    }
+    if let Some(("lua", arguments)) = rest.split_first().map(|(a, r)| (a.as_str(), r)) {
+        return exit_code(lua_interpreter("pandoc lua", arguments).map(|()| 0), None);
+    }
+    let variable = std::env::var(native::COMPAT_VARIABLE).ok();
+    let (mode, rest) = match native::resolve_mode(rest, variable.as_deref(), program) {
+        Ok(resolved) => resolved,
+        Err(error) => return exit_code(Err(error), None),
+    };
+    let result = run_checked(program, mode, &rest);
+    exit_code(result, mode.is_native().then_some(rest.as_slice()))
+}
+
+/// Prints the error of a run and returns the exit code. In native mode
+/// (`native_args` is the command line), an unknown format or extension gets
+/// a "did you mean?" line.
+fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
+    let error = match result {
+        Ok(code) => return code,
+        Err(error) => error,
+    };
+    // A native diagnostic already showed this message.
+    if native_args.is_some() && convert::native_steps::take_shown(&error) {
+        return error.exit_code();
+    }
+    // A failure to write the message must not change the exit code.
+    let hint = match &error {
+        Error::UnknownWriter(format) if format == "pdf" => {
+            "To create a pdf using pandoc, use -t latex|beamer|context|ms|html5|typst\n\
+             and specify an output file with .pdf extension (-o filename.pdf)."
+                .to_owned()
+        }
+        _ => native_args
+            .and_then(|args| native::hints::error_hint(&error, args))
+            .map_or_else(String::new, |hint| format!("\n{hint}")),
+    };
+    let _ = writeln!(std::io::stderr(), "{error}{hint}");
+    error.exit_code()
+}
+
+/// Returns the program name without the directory and without a `.exe`
+/// suffix, in ASCII lower case.
+fn program_name(args: &[String]) -> String {
+    let path = args.first().map_or("weavon", String::as_str);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    match name.strip_suffix(".exe") {
+        Some(stem) => stem.to_owned(),
+        None => name,
+    }
+}
+
+/// Returns the default user data directory: `$XDG_DATA_HOME/pandoc`, else
+/// `$HOME/.local/share/pandoc`, else `$HOME/.pandoc` when only that exists.
+pub fn default_user_data_dir() -> String {
+    if let Some(xdg) = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        return format!("{}/pandoc", defaults::collapse_separators(&xdg));
+    }
+    let home = defaults::collapse_separators(&std::env::var("HOME").unwrap_or_default());
+    let xdg = format!("{home}/.local/share/pandoc");
+    let legacy = format!("{home}/.pandoc");
+    if !std::path::Path::new(&xdg).is_dir() && std::path::Path::new(&legacy).is_dir() {
+        legacy
+    } else {
+        xdg
+    }
+}
+
+/// The system services of the option phase.
+struct NativeEnvironment {
+    defaults_stack: Vec<String>,
+}
+
+impl Environment for NativeEnvironment {
+    fn warn(&mut self, text: &str) {
+        let _ = std::io::stderr().write_all(text.as_bytes());
+    }
+
+    fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()> {
+        let mut stack = std::mem::take(&mut self.defaults_stack);
+        let result = defaults::apply(settings, name, self, &mut stack);
+        self.defaults_stack = stack;
+        result
+    }
+}
+
+impl defaults::Loader for NativeEnvironment {
+    fn read(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn user_data_dir(&mut self, data_dir: Option<&str>) -> String {
+        data_dir.map_or_else(default_user_data_dir, str::to_owned)
+    }
+
+    fn absolute(&mut self, path: &str) -> String {
+        let path = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            format!("{}/{path}", cwd.to_string_lossy())
+        };
+        defaults::collapse_separators(&path)
+    }
+
+    fn env_var(&mut self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn warn(&mut self, text: &str) {
+        Environment::warn(self, text);
+    }
+
+    fn max_depth(&self) -> usize {
+        CLI_MAX_NESTING_DEPTH
+    }
+}
+
+/// Parses the arguments and returns the settings, or the information command.
+pub fn settings_from_args(
+    args: &[String],
+    env: &mut dyn Environment,
+) -> Result<(Settings, Vec<String>, Option<cli::InfoCommand>)> {
+    let parsed = opts::parse(args);
+    check_parsed(&parsed, CompatMode::Pandoc3_13)?;
+    let (settings, command) = apply_actions(&parsed, Settings::default(), env)?;
+    Ok((settings, parsed.positional, command))
+}
+
+/// Returns the error for the parse errors and the unknown options. Native
+/// mode adds a "did you mean?" line after each unknown option.
+fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
+    if parsed.errors.is_empty() && parsed.unknown.is_empty() {
+        return Ok(());
+    }
+    let mut message = parsed.errors.concat();
+    for name in &parsed.unknown {
+        message.push_str(&format!("Unknown option {name}.\n"));
+        if let Some(hint) = mode
+            .is_native()
+            .then(|| native::hints::option_hint(name))
+            .flatten()
+        {
+            message.push_str(&format!("{hint}\n"));
+        }
+    }
+    let program = if mode.is_native() { "weavon" } else { "pandoc" };
+    Err(Error::Option(format!(
+        "{message}Try {program} --help for more information."
+    )))
+}
+
+/// Applies the options to the settings, up to an information command.
+fn apply_actions(
+    parsed: &opts::Parsed,
+    mut settings: Settings,
+    env: &mut dyn Environment,
+) -> Result<(Settings, Option<cli::InfoCommand>)> {
+    for action in &parsed.actions {
+        if let Step::Info(command) = cli::apply(&mut settings, action, env)? {
+            return Ok((settings, Some(command)));
+        }
+    }
+    Ok((settings, None))
+}
+
+fn run_checked(program: &str, mode: CompatMode, rest: &[String]) -> Result<i32> {
+    if version_requested(rest) {
+        write_stdout(info::version_text(program, &default_user_data_dir()).as_bytes())?;
+        return Ok(0);
+    }
+    if mode.is_native() {
+        if let Some((name, arguments)) = rest.split_first()
+            && let Some(command) = subcommands::Subcommand::from_name(name)
+        {
+            return subcommands::run(command, arguments);
+        }
+        return run_native(program, rest);
+    }
+    let mut env = NativeEnvironment {
+        defaults_stack: Vec::new(),
+    };
+    let (settings, positional, command) = settings_from_args(rest, &mut env)?;
+    if let Some(command) = command {
+        run_info(&command, program, &settings)?;
+    } else {
+        convert::run_once(settings, positional)?;
+    }
+    Ok(0)
+}
+
+fn run_info(command: &cli::InfoCommand, program: &str, settings: &Settings) -> Result<()> {
+    let data_dir = settings
+        .data_dir
+        .clone()
+        .unwrap_or_else(default_user_data_dir);
+    write_stdout(&info::run(
+        command,
+        program,
+        &data_dir,
+        settings.native.mode,
+    )?)
+}
+
+/// Runs a conversion in native mode: the native options, `weavon.yaml`,
+/// `--print-config` and the batch of `--output-dir`.
+pub(crate) fn run_native(program: &str, rest: &[String]) -> Result<i32> {
+    match native_settings(program, rest, &mut weavon::NativeHost)? {
+        NativeRun::Exit(code) => Ok(code),
+        NativeRun::Convert(settings, positional) => {
+            if settings.native.output_dir.is_some() {
+                return subcommands::batch::run_conversion_batch(*settings, positional);
+            }
+            convert::run_once(*settings, positional)?;
+            Ok(0)
+        }
+    }
+}
+
+/// The result of [`native_settings`].
+pub(crate) enum NativeRun {
+    /// An information command or `--print-config` ran.
+    Exit(i32),
+    /// The settings and the positional arguments of a conversion.
+    Convert(Box<Settings>, Vec<String>),
+}
+
+/// Applies the native options, `weavon.yaml` and the other options of a
+/// native command line. `host` reads `weavon.yaml`, so a recording host
+/// records it.
+pub(crate) fn native_settings(
+    program: &str,
+    rest: &[String],
+    host: &mut dyn weavon::Host,
+) -> Result<NativeRun> {
+    let parsed = opts::parse_with_native(rest, native::NATIVE_OPTIONS);
+    check_parsed(&parsed, CompatMode::Native)?;
+    let mut base = Settings::default();
+    base.native.mode = CompatMode::Native;
+    for action in &parsed.native {
+        native::apply(&mut base.native, action)?;
+    }
+    let config = native::config::load(
+        &base.native,
+        sandbox_requested(&parsed),
+        &parsed.positional,
+        host,
+    )?
+    .map(|(config, trusted)| {
+        if trusted {
+            // `x_include` files of a trusted project can be anywhere in
+            // the folder of the project file.
+            if base.native.include_root.is_none() {
+                base.native.include_root = config
+                    .config_path
+                    .as_deref()
+                    .map(native::config::parent_folder);
+            }
+            config
+        } else {
+            native::config::restrict(config)
+        }
+    });
+    let plain = base.clone();
+    if let Some(config) = &config {
+        native::config::apply(config, &mut base);
+        // The command line wins over the project file.
+        for action in &parsed.native {
+            native::apply(&mut base.native, action)?;
+        }
+    }
+    let mut env = NativeEnvironment {
+        defaults_stack: Vec::new(),
+    };
+    let (mut settings, mut command) = apply_actions(&parsed, base, &mut env)?;
+    // A defaults file can turn on the sandbox. The project file then does
+    // not apply.
+    let config = if settings.sandbox && config.is_some() {
+        (settings, command) = apply_actions(&parsed, plain, &mut env)?;
+        None
+    } else {
+        config
+    };
+    if settings.native.math_svg {
+        settings.html_math_method = weavon::HtmlMathMethod::MathSvg;
+    }
+    if let Some(command) = command {
+        run_info(&command, program, &settings)?;
+        return Ok(NativeRun::Exit(0));
+    }
+    if settings.native.print_config {
+        write_stdout(native::config::print(config, &parsed, &settings).as_bytes())?;
+        return Ok(NativeRun::Exit(0));
+    }
+    Ok(NativeRun::Convert(Box::new(settings), parsed.positional))
+}
+
+/// Returns `true` when the command line turns on the sandbox: the last
+/// `--sandbox` option has no value or a value other than `false`.
+fn sandbox_requested(parsed: &opts::Parsed) -> bool {
+    parsed
+        .actions
+        .iter()
+        .rfind(|action| action.opt == opts::Opt::Sandbox)
+        .is_some_and(|action| {
+            !action
+                .value
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("false"))
+        })
+}
+
+fn version_requested(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "-v" || arg == "--version")
+}
+
+/// Runs the Lua interpreter with the arguments after `pandoc lua`. The
+/// options of the interpreter are not implemented (I-LUA-29); `--` before
+/// the script is permitted, and the script sees it in `arg[-1]`.
+fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
+    let (options, arguments) = match arguments.split_first() {
+        Some((first, _)) if first == "--" => arguments.split_at(1),
+        Some((first, _)) if first.len() > 1 && first.starts_with('-') => {
+            return Err(Error::App(format!(
+                "Weavon does not support the option {first} of pandoc lua yet."
+            )));
+        }
+        _ => (&[][..], arguments),
+    };
+    lua::interpreter(program, options, arguments)
+}
+
+/// Writes bytes to standard output.
+pub fn write_stdout(bytes: &[u8]) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(bytes)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| Error::Io(format!("<stdout>: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoEnvironment;
+
+    impl Environment for NoEnvironment {
+        fn warn(&mut self, _: &str) {}
+        fn apply_defaults(&mut self, _: &mut Settings, name: &str) -> Result<()> {
+            Err(Error::Io(name.to_owned()))
+        }
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn server_dispatch_uses_the_executable_name_first() {
+        use CompatMode::{Native, Pandoc3_13};
+
+        for (program, mode) in [
+            ("/bin/weavon-server", Native),
+            ("/bin/pandoc-server", Pandoc3_13),
+        ] {
+            let named = args(&[program, "server", "--help"]);
+            assert_eq!(
+                server_dispatch(&program_name(&named), &named[1..], None),
+                Some(ServerDispatch::Http(mode, named[1..].to_vec()))
+            );
+        }
+        for program in ["/bin/weavon-server.cgi", "C:\\bin\\Pandoc-Server.CGI.EXE"] {
+            let named = args(&[program, "server", "--help"]);
+            assert_eq!(
+                server_dispatch(&program_name(&named), &named[1..], Some("native")),
+                Some(ServerDispatch::Cgi(&named[1..]))
+            );
+        }
+        let subcommand = args(&["server", "--port=0"]);
+        let port = args(&["--port=0"]);
+        for (program, mode) in [
+            ("weavon", Native),
+            ("", Native),
+            ("..", Native),
+            ("pandoc", Pandoc3_13),
+        ] {
+            assert_eq!(
+                server_dispatch(program, &subcommand, None),
+                Some(ServerDispatch::Http(mode, port.clone()))
+            );
+        }
+        for ordinary in [
+            &["--server"][..],
+            &["--", "server"],
+            &[],
+            &["--compat=x", "server"],
+        ] {
+            assert_eq!(server_dispatch("weavon", &args(ordinary), None), None);
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn server_mode_follows_the_compat_option_and_the_variable() {
+        use CompatMode::{Native, Pandoc3_13};
+
+        let http = |mode, rest: &[&str]| Some(ServerDispatch::Http(mode, args(rest)));
+        let compat = args(&["--compat=pandoc-3.13", "server", "--port=0"]);
+        assert_eq!(
+            server_dispatch("weavon", &compat, None),
+            http(Pandoc3_13, &["--port=0"])
+        );
+        let subcommand = args(&["server"]);
+        assert_eq!(
+            server_dispatch("weavon", &subcommand, Some("pandoc-3.13")),
+            http(Pandoc3_13, &[])
+        );
+        assert_eq!(
+            server_dispatch("pandoc", &subcommand, Some("native")),
+            http(Native, &[])
+        );
+        let option = args(&["--compat", "pandoc-3.13"]);
+        assert_eq!(
+            server_dispatch("weavon-server", &option, None),
+            http(Pandoc3_13, &[])
+        );
+        assert_eq!(
+            server_dispatch("weavon-server", &[], Some("pandoc")),
+            http(Pandoc3_13, &[])
+        );
+        // `pandoc-server` does not know `--compat` and stays in compat mode.
+        let native = args(&["--compat=native"]);
+        assert_eq!(
+            server_dispatch("pandoc-server", &native, Some("native")),
+            http(Pandoc3_13, &["--compat=native"])
+        );
+        assert!(matches!(
+            server_dispatch("weavon-server", &args(&["--compat=x"]), None),
+            Some(ServerDispatch::Invalid(Error::Option(_)))
+        ));
+    }
+
+    #[test]
+    fn program_names_ignore_the_directory_the_suffix_and_the_case() {
+        for (path, name) in [
+            ("/usr/bin/pandoc", "pandoc"),
+            ("C:\\bin\\Pandoc-Lua.Exe", "pandoc-lua"),
+            ("pandoc.exe", "pandoc"),
+            ("", ""),
+        ] {
+            assert_eq!(program_name(&args(&[path])), name);
+        }
+        assert_eq!(program_name(&[]), "weavon");
+    }
+
+    #[test]
+    fn errors_come_before_unknown_options() {
+        let error =
+            settings_from_args(&args(&["--nosuch", "--to"]), &mut NoEnvironment).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "option `--to' requires an argument FORMAT\nUnknown option --nosuch.\nTry pandoc --help for more information."
+        );
+        let error = settings_from_args(&args(&["--zz", "-x"]), &mut NoEnvironment).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Unknown option --zz.\nUnknown option -x.\nTry pandoc --help for more information."
+        );
+        assert_eq!(error.exit_code(), 6);
+    }
+
+    #[test]
+    fn an_information_command_stops_the_options() {
+        let (_, _, command) = settings_from_args(
+            &args(&["--list-input-formats", "--toc-depth=9"]),
+            &mut NoEnvironment,
+        )
+        .unwrap();
+        assert_eq!(command, Some(cli::InfoCommand::ListInputFormats));
+        assert!(settings_from_args(&args(&["--toc-depth=9", "-h"]), &mut NoEnvironment).is_err());
+    }
+}

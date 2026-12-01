@@ -1,0 +1,603 @@
+//! Conversion of Lua values to values of the document model.
+//!
+//! The functions are a port of the peekers of `hslua-marshalling` 2.3.2 and
+//! `pandoc-lua-marshal` 0.3.2.1 (both MIT). Each function gives the error
+//! text of its Haskell original, because a script can see that text.
+
+mod document_values;
+
+pub(crate) use crate::object::ActiveObjects;
+
+use std::collections::BTreeMap;
+
+use mlua::{Lua, Table, Value};
+use weavon_ast::{Block, Inline, Text};
+
+use crate::object::{Node, with_node};
+use crate::runtime;
+
+/// One item of a definition list: the term and its definitions.
+pub(crate) type DefinitionItem = (Vec<Inline>, Vec<Vec<Block>>);
+
+/// Why a Lua value did not convert.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PeekError {
+    /// The value has the wrong form. A caller can try a different form, and
+    /// each caller adds its context to the message.
+    Failure {
+        /// The message.
+        message: String,
+        /// The contexts, innermost first.
+        context: Vec<String>,
+    },
+    /// A Lua error. No caller tries a different form or adds a context.
+    Thrown(String),
+}
+
+/// The result of a conversion.
+pub(crate) type Peek<T> = Result<T, PeekError>;
+
+impl PeekError {
+    /// Makes a failure with no context.
+    pub(crate) fn failure(message: impl Into<String>) -> Self {
+        PeekError::Failure {
+            message: message.into(),
+            context: Vec::new(),
+        }
+    }
+
+    /// Returns the text that Lua code sees.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            PeekError::Thrown(message) => message.clone(),
+            PeekError::Failure { message, context } => {
+                let mut text = message.clone();
+                for item in context {
+                    text.push_str("\n\twhile ");
+                    text.push_str(item);
+                }
+                text
+            }
+        }
+    }
+
+    /// Makes the error final: no caller adds a context after this.
+    pub(crate) fn thrown(self) -> Self {
+        PeekError::Thrown(self.text())
+    }
+}
+
+impl From<mlua::Error> for PeekError {
+    fn from(error: mlua::Error) -> Self {
+        PeekError::Thrown(runtime::message(&error))
+    }
+}
+
+/// Adds a context to a failure.
+pub(crate) fn within<T>(context: impl FnOnce() -> String, result: Peek<T>) -> Peek<T> {
+    result.map_err(|error| match error {
+        PeekError::Failure {
+            message,
+            context: mut items,
+        } => {
+            items.push(context());
+            PeekError::Failure {
+                message,
+                context: items,
+            }
+        }
+        thrown => thrown,
+    })
+}
+
+/// Adds the context `retrieving WHAT` to a failure.
+pub(crate) fn retrieving<T>(what: &str, result: Peek<T>) -> Peek<T> {
+    within(|| format!("retrieving {what}"), result)
+}
+
+/// Returns `first` when it converts, and the result of `second` when it
+/// fails. A Lua error ends the search.
+fn or_else<T>(first: Peek<T>, second: impl FnOnce() -> Peek<T>) -> Peek<T> {
+    match first {
+        Err(PeekError::Failure { .. }) => second(),
+        other => other,
+    }
+}
+
+/// Replaces the failure of the last form of a `choice` list with the
+/// failure that `choice` of `hslua-marshalling` gives.
+pub(crate) fn all_choices<T>(result: Peek<T>) -> Peek<T> {
+    or_else(result, || Err(PeekError::failure("all choices failed")))
+}
+
+/// Converts a failure to `None`. A Lua error stays an error.
+fn optional<T>(result: Peek<T>) -> Peek<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(PeekError::Failure { .. }) => Ok(None),
+        Err(thrown) => Err(thrown),
+    }
+}
+
+/// Returns the value that stands for a function argument that the caller
+/// did not give. Lua has no value of this kind; a light userdata value with
+/// a null pointer never comes from a script.
+pub(crate) fn none() -> Value {
+    Value::LightUserData(mlua::LightUserData(std::ptr::null_mut()))
+}
+
+/// Returns `true` for the value of [`none`].
+pub(crate) fn is_none(value: &Value) -> bool {
+    matches!(value, Value::LightUserData(data) if data.0.is_null())
+}
+
+/// Returns `true` for `nil` and for an argument that was not given.
+pub(crate) fn is_none_or_nil(value: &Value) -> bool {
+    value.is_nil() || is_none(value)
+}
+
+/// Returns the name of the Lua type of a value as `lua_typename` gives it.
+pub(crate) fn lua_type_name(value: &Value) -> &'static str {
+    match value {
+        _ if is_none(value) => "no value",
+        Value::Nil => "nil",
+        Value::Boolean(_) => "boolean",
+        Value::Integer(_) | Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Table(_) => "table",
+        Value::Function(_) => "function",
+        Value::Thread(_) => "thread",
+        _ => "userdata",
+    }
+}
+
+/// Returns the name of the Lua type as the Haskell type `Type` shows it.
+fn haskell_type_name(value: &Value) -> &'static str {
+    match value {
+        _ if is_none(value) => "TypeNone",
+        Value::Nil => "TypeNil",
+        Value::Boolean(_) => "TypeBoolean",
+        Value::LightUserData(_) => "TypeLightUserdata",
+        Value::Integer(_) | Value::Number(_) => "TypeNumber",
+        Value::String(_) => "TypeString",
+        Value::Table(_) => "TypeTable",
+        Value::Function(_) => "TypeFunction",
+        Value::Thread(_) => "TypeThread",
+        _ => "TypeUserdata",
+    }
+}
+
+/// Returns the field `__name` of the metatable of a table, when it is a
+/// string.
+pub(crate) fn metatable_name(table: &Table) -> Option<String> {
+    let metatable = table.metatable()?;
+    match metatable.raw_get::<Value>("__name") {
+        Ok(Value::String(name)) => Some(name.text()),
+        _ => None,
+    }
+}
+
+/// Returns the type of a value for a message: the `__name` of its
+/// metatable, or the name of its Lua type.
+pub(crate) fn described_type(value: &Value) -> String {
+    match value {
+        Value::Table(table) => metatable_name(table).unwrap_or_else(|| "table".to_string()),
+        Value::UserData(userdata) => {
+            if let Some(name) = with_node(value, Node::type_name) {
+                return name.to_string();
+            }
+            match userdata.type_name() {
+                Ok(name) => name.text(),
+                Err(_) => "userdata".to_string(),
+            }
+        }
+        other => lua_type_name(other).to_string(),
+    }
+}
+
+/// Makes the failure `EXPECTED expected, got TYPE`.
+pub(crate) fn mismatch(expected: &str, value: &Value) -> PeekError {
+    PeekError::failure(format!(
+        "{expected} expected, got {}",
+        described_type(value)
+    ))
+}
+
+/// The state that each conversion needs.
+#[derive(Clone, Copy)]
+pub(crate) struct Cx<'a> {
+    /// The Lua state.
+    pub(crate) lua: &'a Lua,
+    /// The largest nesting depth of a document value.
+    pub(crate) max_depth: usize,
+}
+
+/// The text of bytes as Pandoc decodes a Lua string: a valid UTF-8 sequence
+/// gives its character, and each other byte gives one U+FFFD. (The
+/// conversion of the Rust library gives one U+FFFD for each maximal
+/// invalid part: `"\xE2\xA0"` gives one, Pandoc two.)
+pub(crate) fn text_from_bytes(bytes: &[u8]) -> Text {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                return text;
+            }
+            Err(error) => {
+                let (valid, invalid) = rest.split_at(error.valid_up_to());
+                text.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                let count = error.error_len().unwrap_or(invalid.len());
+                text.extend(std::iter::repeat_n('\u{FFFD}', count));
+                rest = invalid.get(count..).unwrap_or_default();
+            }
+        }
+    }
+}
+
+/// The text of a Lua string, with the decoder of Pandoc.
+pub(crate) trait LuaText {
+    /// See [`text_from_bytes`].
+    fn text(&self) -> Text;
+}
+
+impl LuaText for mlua::LuaString {
+    fn text(&self) -> Text {
+        text_from_bytes(&self.as_bytes())
+    }
+}
+
+impl Cx<'_> {
+    /// Reads a string. Lua converts a number to a string, as `lua_tolstring`
+    /// does.
+    pub(crate) fn text(&self, value: &Value) -> Peek<Text> {
+        match value {
+            Value::String(text) => Ok(text.text()),
+            Value::Integer(_) | Value::Number(_) => match self.lua.coerce_string(value.clone())? {
+                Some(text) => Ok(text.text()),
+                None => Err(mismatch("string", value)),
+            },
+            _ => Err(mismatch("string", value)),
+        }
+    }
+
+    /// Reads an integer: a Lua number with an integer value, or a string in
+    /// the form that the Haskell function `read` accepts.
+    pub(crate) fn integral(&self, value: &Value) -> Peek<i64> {
+        let found = match value {
+            Value::Integer(number) => Some(*number),
+            Value::Number(number) => float_to_integer(*number),
+            Value::String(text) => read_integer(&text.text()),
+            _ => None,
+        };
+        found.ok_or_else(|| mismatch("Integral", value))
+    }
+
+    /// Reads a floating-point number.
+    pub(crate) fn real_float(&self, value: &Value) -> Peek<f64> {
+        let found = match value {
+            Value::Integer(number) => Some(*number as f64),
+            Value::Number(number) => Some(*number),
+            Value::String(text) => read_double(&text.text()),
+            _ => None,
+        };
+        found.ok_or_else(|| mismatch("RealFloat", value))
+    }
+
+    /// Reads a constructor name of a type with no fields.
+    fn read<T>(&self, value: &Value, parse: impl Fn(&str) -> Option<T>) -> Peek<T> {
+        let text = self.text(value)?;
+        parse(text.trim()).ok_or_else(|| PeekError::failure(format!("Could not read: {text}")))
+    }
+
+    /// Reads a list: a table whose items are at the indices 1 to its raw
+    /// length.
+    pub(crate) fn list<T>(&self, value: &Value, item: impl Fn(&Value) -> Peek<T>) -> Peek<Vec<T>> {
+        let read = || {
+            let Value::Table(table) = value else {
+                return Err(mismatch("table", value));
+            };
+            let length = table.raw_len();
+            let mut items = Vec::new();
+            for index in 1..=length {
+                let element: Value = table.raw_get(index)?;
+                items.push(within(
+                    || format!("retrieving index {index}"),
+                    item(&element),
+                )?);
+            }
+            Ok(items)
+        };
+        retrieving("list", read())
+    }
+
+    /// Returns the table of a value, or the Lua error of a raw access to a
+    /// value that is not a table.
+    fn raw_table<'v>(&self, value: &'v Value) -> Peek<&'v Table> {
+        match value {
+            Value::Table(table) => Ok(table),
+            other => Err(mismatch("table", other).thrown()),
+        }
+    }
+
+    fn pair<A, B>(
+        &self,
+        value: &Value,
+        first: impl Fn(&Value) -> Peek<A>,
+        second: impl Fn(&Value) -> Peek<B>,
+    ) -> Peek<(A, B)> {
+        let table = self.raw_table(value)?;
+        let a = first(&table.raw_get::<Value>(1)?)?;
+        let b = second(&table.raw_get::<Value>(2)?)?;
+        Ok((a, b))
+    }
+
+    fn field<T>(&self, value: &Value, name: &str, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
+        let table = self.raw_table(value)?;
+        let item: Value = table.raw_get(name)?;
+        within(|| format!("retrieving raw field '{name}'"), read(&item))
+    }
+
+    fn index<T>(&self, table: &Table, index: usize, read: impl Fn(&Value) -> Peek<T>) -> Peek<T> {
+        let item: Value = table.raw_get(index)?;
+        within(|| format!("retrieving raw index '{index}'"), read(&item))
+    }
+
+    fn key_value_pairs<K, V>(
+        &self,
+        value: &Value,
+        key: impl Fn(&Value) -> Peek<K>,
+        item: impl Fn(&Value) -> Peek<V>,
+    ) -> Peek<Vec<(K, V)>> {
+        let Value::Table(table) = value else {
+            return Err(mismatch("table", value));
+        };
+        let mut pairs = Vec::new();
+        for pair in table.pairs::<Value, Value>() {
+            let (k, v) = pair?;
+            let read = || {
+                let k = retrieving("key", key(&k))?;
+                let v = retrieving("value", item(&v))?;
+                Ok((k, v))
+            };
+            pairs.push(retrieving("key-value pair", read())?);
+        }
+        Ok(pairs)
+    }
+
+    fn map<V>(&self, value: &Value, item: impl Fn(&Value) -> Peek<V>) -> Peek<BTreeMap<Text, V>> {
+        let pairs = self.key_value_pairs(value, |key| self.text(key), item);
+        retrieving("Map", pairs).map(|pairs| pairs.into_iter().collect())
+    }
+
+    /// Reads an `Inline` object.
+    pub(crate) fn inline(&self, value: &Value) -> Peek<Inline> {
+        match self.object("Inline", value)? {
+            Node::Inline(inline) => Ok(inline),
+            _ => Err(mismatch("Inline", value)),
+        }
+    }
+
+    /// Reads a `Block` object.
+    pub(crate) fn block(&self, value: &Value) -> Peek<Block> {
+        match self.object("Block", value)? {
+            Node::Block(block) => Ok(block),
+            _ => Err(mismatch("Block", value)),
+        }
+    }
+
+    /// Calls the metamethod `name` of a value, which converts the value to
+    /// an object.
+    fn metamethod(&self, name: &str, value: &Value) -> Peek<Value> {
+        let field = match value {
+            Value::Table(table) => match table.metatable() {
+                Some(metatable) => metatable.raw_get::<Value>(name)?,
+                None => Value::Nil,
+            },
+            _ => Value::Nil,
+        };
+        match field {
+            Value::Nil => Err(PeekError::failure(format!(
+                "object has no {name} metamethod"
+            ))),
+            Value::Function(function) => match function.call::<Value>(value.clone()) {
+                Ok(result) => Ok(result),
+                Err(error) => Err(PeekError::failure(format!(
+                    "failure in {name}: {}",
+                    runtime::message(&error)
+                ))),
+            },
+            _ => Err(PeekError::failure(format!(
+                "{name} metafield does not contain a function"
+            ))),
+        }
+    }
+
+    fn inline_metamethod(&self, value: &Value) -> Peek<Inline> {
+        let result = self.metamethod("__toinline", value)?;
+        self.inline(&result)
+    }
+
+    fn block_metamethod(&self, value: &Value) -> Peek<Block> {
+        let result = self.metamethod("__toblock", value)?;
+        self.block(&result)
+    }
+
+    /// Reads a value that can stand for one inline.
+    pub(crate) fn inline_fuzzy(&self, value: &Value) -> Peek<Inline> {
+        let read = || match value {
+            Value::String(text) => Ok(Inline::Str(text.text())),
+            Value::Table(_) => or_else(self.inline_metamethod(value), || self.inline(value)),
+            Value::UserData(_) => or_else(self.inline(value), || self.inline_metamethod(value)),
+            _ => Err(mismatch("Inline-ish", value)),
+        };
+        retrieving("Inline", read())
+    }
+
+    /// Reads a value that can stand for a list of inlines.
+    pub(crate) fn inlines_fuzzy(&self, value: &Value) -> Peek<Vec<Inline>> {
+        match value {
+            Value::String(text) => Ok(text_to_inlines(&text.text())),
+            Value::Table(_) => or_else(self.inline_metamethod(value).map(|x| vec![x]), || {
+                self.list(value, |item| self.inline_fuzzy(item))
+            }),
+            Value::UserData(_) => self.inline_fuzzy(value).map(|x| vec![x]),
+            _ => Err(mismatch("Inline, list of Inlines, or string", value)),
+        }
+    }
+
+    /// Reads a value that can stand for one block.
+    pub(crate) fn block_fuzzy(&self, value: &Value) -> Peek<Block> {
+        let result = or_else(self.block(value), || self.block_metamethod(value));
+        let result = or_else(result, || self.inlines_fuzzy(value).map(Block::Plain));
+        or_else(result, || Err(mismatch("Block or list of Inlines", value)))
+    }
+
+    /// Reads a value that can stand for a list of blocks.
+    pub(crate) fn blocks_fuzzy(&self, value: &Value) -> Peek<Vec<Block>> {
+        let result = self.block_metamethod(value).map(|x| vec![x]);
+        let result = or_else(result, || self.list(value, |item| self.block_fuzzy(item)));
+        let result = or_else(result, || self.block_fuzzy(value).map(|x| vec![x]));
+        or_else(result, || {
+            Err(mismatch(
+                "Block, list of Blocks, or compatible element",
+                value,
+            ))
+        })
+    }
+
+    /// Reads the list items of a bullet list or an ordered list.
+    pub(crate) fn items_fuzzy(&self, value: &Value) -> Peek<Vec<Vec<Block>>> {
+        or_else(self.list(value, |item| self.blocks_fuzzy(item)), || {
+            self.blocks_fuzzy(value).map(|x| vec![x])
+        })
+    }
+
+    /// Reads one item of a definition list.
+    pub(crate) fn definition_item(&self, value: &Value) -> Peek<DefinitionItem> {
+        self.pair(
+            value,
+            |term| self.inlines_fuzzy(term),
+            |definitions| all_choices(self.items_fuzzy(definitions)),
+        )
+    }
+}
+
+/// Returns the message of the error for a value that is nested too deep.
+pub(crate) fn depth_message(max_depth: usize) -> String {
+    format!("the value is nested deeper than the limit of {max_depth} levels")
+}
+
+/// Converts a float with an integer value to that integer, as
+/// `lua_tointeger` does.
+fn float_to_integer(number: f64) -> Option<i64> {
+    let in_range = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&number);
+    (number.fract() == 0.0 && in_range).then_some(number as i64)
+}
+
+/// Reads an integer as the Haskell function `read` does for `Int`: white
+/// space and parentheses around the number, a minus sign with optional
+/// white space after it, and decimal, hexadecimal (`0x`)
+/// or octal (`0o`) digits. A number that is too large wraps around.
+fn read_integer(text: &str) -> Option<i64> {
+    let mut text = text.trim_matches(|c: char| c.is_whitespace());
+    // `read` accepts parentheses around the number.
+    while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        text = inner.trim_matches(|c: char| c.is_whitespace());
+    }
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start_matches(|c: char| c.is_whitespace())),
+        None => (false, text),
+    };
+    let (radix, digits) = if let Some(rest) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (16, rest)
+    } else if let Some(rest) = digits
+        .strip_prefix("0o")
+        .or_else(|| digits.strip_prefix("0O"))
+    {
+        (8, rest)
+    } else {
+        (10, digits)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut number: i64 = 0;
+    for c in digits.chars() {
+        let digit = c.to_digit(radix)?;
+        number = number
+            .wrapping_mul(i64::from(radix))
+            .wrapping_add(i64::from(digit));
+    }
+    Some(if negative {
+        number.wrapping_neg()
+    } else {
+        number
+    })
+}
+
+/// Reads a number as the Haskell function `read` does for `Double`.
+fn read_double(text: &str) -> Option<f64> {
+    let text = text.trim_matches(|c: char| c.is_whitespace());
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    match unsigned {
+        "NaN" => return Some(f64::NAN),
+        "Infinity" => {
+            return Some(if text.starts_with('-') {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            });
+        }
+        _ => {}
+    }
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(position) => (&unsigned[..position], Some(&unsigned[position + 1..])),
+        None => (unsigned, None),
+    };
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok = match mantissa.split_once('.') {
+        Some((whole, fraction)) => all_digits(whole) && all_digits(fraction),
+        None => all_digits(mantissa),
+    };
+    let exponent_ok = exponent.is_none_or(|part| {
+        all_digits(
+            part.strip_prefix('-')
+                .or_else(|| part.strip_prefix('+'))
+                .unwrap_or(part),
+        )
+    });
+    if !(mantissa_ok && exponent_ok) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Splits a string into words, as the function `text` of `pandoc-types`
+/// does: a run of spaces, tabs, carriage returns and newlines is a
+/// `SoftBreak` when it has a line end, and a `Space` when it has none.
+pub(crate) fn text_to_inlines(text: &str) -> Vec<Inline> {
+    let is_space = |c: char| matches!(c, ' ' | '\r' | '\n' | '\t');
+    let mut inlines = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let in_space = is_space(first);
+        let end = rest
+            .find(|c: char| is_space(c) != in_space)
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        inlines.push(if !in_space {
+            Inline::Str(run.to_string())
+        } else if run.contains(['\r', '\n']) {
+            Inline::SoftBreak
+        } else {
+            Inline::Space
+        });
+        rest = tail;
+    }
+    inlines
+}

@@ -1,0 +1,904 @@
+mod files;
+mod native;
+mod policy;
+mod recording;
+mod scoped;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::sync::Arc;
+use std::time::Instant;
+
+use weavon_ast::Text;
+
+use crate::compat::CompatMode;
+use crate::control::{CancelToken, ProgressEvent, ProgressSink};
+use crate::diagnostics::Diagnostic;
+use crate::error::{Error, Result};
+use crate::logging::{LogMessage, Verbosity};
+use crate::spans::{SourceMap, SpanTable};
+
+pub use files::{PureHost, is_safe_media_segment, read_real_file_limited, write_real_media_file};
+pub use native::NativeHost;
+pub use policy::{CapabilityPolicy, PolicyHost};
+pub use recording::{DependencyLog, RecordingHost};
+pub use scoped::ScopedNativeHost;
+
+/// A point in time with the local time zone offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Timestamp {
+    /// The seconds since 1970-01-01 00:00:00 UTC.
+    pub unix_seconds: i64,
+    /// The nanoseconds in the current second.
+    pub nanoseconds: u32,
+    /// The offset of local time from UTC, in minutes.
+    pub utc_offset_minutes: i32,
+}
+
+/// The kind of the file system object at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// No object is at the path. A symbolic link to nothing is missing when
+    /// the query follows links.
+    Missing,
+    /// An object that is not a directory or a symbolic link, for example a
+    /// regular file or a device.
+    File,
+    /// A directory.
+    Directory,
+    /// A symbolic link. Only a query that does not follow links gives it.
+    SymbolicLink,
+}
+
+/// The times of a file system object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathTimes {
+    /// The time of the last change of the contents.
+    pub modified: Timestamp,
+    /// The time of the last read.
+    pub accessed: Timestamp,
+}
+
+/// The program and settings for one child process.
+#[derive(Debug)]
+pub struct ProcessRequest<'a> {
+    /// The program name or path.
+    pub program: &'a str,
+    /// The command-line arguments, without the program name.
+    pub arguments: &'a [Text],
+    /// The bytes to write to standard input.
+    pub input: &'a [u8],
+    /// The child working directory. `None` uses the host directory.
+    pub working_directory: Option<&'a str>,
+    /// Child environment changes. A value of `None` removes the variable.
+    pub environment: &'a [(Text, Option<Text>)],
+    /// The maximum number of standard output bytes. `None` sets no limit.
+    pub max_stdout_bytes: Option<u64>,
+    /// The maximum number of standard error bytes. `None` sets no limit.
+    pub max_stderr_bytes: Option<u64>,
+}
+
+/// The result of a process that ran to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessOutput {
+    /// The exit code: 0 for success. A process that a signal stopped has the
+    /// negative signal number, as in Haskell.
+    pub exit_code: i32,
+    /// The bytes that the process wrote to standard output.
+    pub stdout: Vec<u8>,
+    /// The bytes that the process wrote to standard error.
+    pub stderr: Vec<u8>,
+}
+
+/// The services that a conversion gets from its environment.
+///
+/// A reader or a writer must not use the file system, the network, the clock
+/// or a random source directly. It calls the [`Context`], and the context
+/// calls the host. [`NativeHost`] gives access to the real system.
+/// [`PureHost`] gives access to memory only.
+///
+/// Each method has a default that reports "not supported", so that a new
+/// method does not break a host.
+pub trait Host: Send {
+    /// Returns `true` if the host runs the conversion in sandbox mode.
+    fn is_sandboxed(&self) -> bool {
+        false
+    }
+
+    /// Reads a file.
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        Err(files::unsupported(path))
+    }
+
+    /// Reads a file of at most `max_bytes` bytes. A larger file gives an
+    /// error of the kind [`io::ErrorKind::FileTooLarge`]. A host with
+    /// access to real files stops the read after `max_bytes + 1` bytes;
+    /// the default reads the whole file first.
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let bytes = self.read_file(path)?;
+        if bytes.len() > max_bytes {
+            return Err(files::too_large(max_bytes));
+        }
+        Ok(bytes)
+    }
+
+    /// Returns `true` when the file exists.
+    fn file_exists(&mut self, _path: &str) -> bool {
+        false
+    }
+
+    /// Writes a file.
+    fn write_file(&mut self, path: &str, _contents: &[u8]) -> io::Result<()> {
+        Err(files::unsupported(path))
+    }
+
+    /// Writes a media file at safe relative POSIX path `rel_path` inside `root_dir`,
+    /// creating intermediate subdirectories and refusing to traverse or overwrite symlinks.
+    fn write_media_file(
+        &mut self,
+        root_dir: &str,
+        rel_path: &str,
+        contents: &[u8],
+    ) -> io::Result<()> {
+        files::validate_relative_media_path(rel_path)?;
+        let root = files::media_root(root_dir)?;
+        let full = if root.ends_with(files::SEPARATORS) {
+            format!("{root}{rel_path}")
+        } else {
+            format!("{root}/{rel_path}")
+        };
+        if let Some((parent, _)) = full.rsplit_once('/')
+            && !parent.is_empty()
+            && let Err(err) = self.create_directory(parent, true)
+            && err.kind() != io::ErrorKind::Unsupported
+        {
+            return Err(err);
+        }
+        self.write_file(&full, contents)
+    }
+
+    /// Fetches a URL. Returns the body and the content type.
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        _headers: &[(Text, Text)],
+    ) -> Result<(Vec<u8>, Option<Text>)> {
+        Err(Error::Http {
+            url: Text::from(url),
+            message: Text::from("network access is not available"),
+        })
+    }
+
+    /// Returns the current time.
+    fn current_time(&mut self) -> Timestamp {
+        Timestamp::default()
+    }
+
+    /// Returns `count` random bytes.
+    fn random_bytes(&mut self, count: usize) -> Vec<u8> {
+        vec![0; count]
+    }
+
+    /// Returns the value of an environment variable.
+    fn environment_variable(&mut self, _name: &str) -> Option<Text> {
+        None
+    }
+
+    /// Shows a log message to the user. The context calls this method only
+    /// for a message that the verbosity level permits.
+    fn show_log_message(&mut self, _message: &LogMessage) {}
+
+    /// Returns the names of the entries of a directory, without `.` and `..`,
+    /// in the order of the system.
+    fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
+        Err(files::unsupported(path))
+    }
+
+    /// Makes a directory. With `parents`, also makes each missing parent and
+    /// accepts a directory that exists.
+    fn create_directory(&mut self, path: &str, _parents: bool) -> io::Result<()> {
+        Err(files::unsupported(path))
+    }
+
+    /// Removes a file.
+    fn remove_file(&mut self, path: &str) -> io::Result<()> {
+        Err(files::unsupported(path))
+    }
+
+    /// Removes a directory. Without `recursive`, the directory must be empty.
+    fn remove_directory(&mut self, path: &str, _recursive: bool) -> io::Result<()> {
+        Err(files::unsupported(path))
+    }
+
+    /// Gives a file or a directory a new path.
+    fn rename(&mut self, from: &str, _to: &str) -> io::Result<()> {
+        Err(files::unsupported(from))
+    }
+
+    /// Copies a file with its permissions. The copy replaces a file at `to`.
+    fn copy_file(&mut self, from: &str, _to: &str) -> io::Result<()> {
+        Err(files::unsupported(from))
+    }
+
+    /// Returns the kind of the object at a path. With `follow_links`, the
+    /// result is the kind of the object that a symbolic link points to.
+    fn path_kind(&mut self, path: &str, _follow_links: bool) -> io::Result<PathKind> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns `true` when a regular file is at the path. A symbolic link,
+    /// a directory, a device and a FIFO give `false`, so a read cannot
+    /// follow a link or wait for a writer. The default asks
+    /// [`Host::path_kind`] without following links.
+    fn is_regular_file(&mut self, path: &str) -> io::Result<bool> {
+        Ok(self.path_kind(path, false)? == PathKind::File)
+    }
+
+    /// Returns the modification and access times of a file or a directory.
+    fn path_times(&mut self, path: &str) -> io::Result<PathTimes> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns the absolute form of a path with each symbolic link and each
+    /// `.` and `..` part resolved. A host without real files has no links
+    /// and gives an error of the kind [`io::ErrorKind::Unsupported`].
+    fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns the absolute path of the working directory.
+    fn working_directory(&mut self) -> io::Result<Text> {
+        Err(files::not_available("the working directory"))
+    }
+
+    /// Changes the working directory.
+    fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns each environment variable with its value.
+    fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
+        Err(files::not_available("the environment"))
+    }
+
+    /// Sets an environment variable, or removes it when `value` is `None`.
+    fn set_environment_variable(&mut self, name: &str, _value: Option<&str>) -> io::Result<()> {
+        Err(files::not_available(name))
+    }
+
+    /// Runs a program with arguments, writes `input` to its standard input,
+    /// and waits for its end. The system search path finds `program`.
+    fn run_process(
+        &mut self,
+        program: &str,
+        _arguments: &[Text],
+        _input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        Err(files::not_available(program))
+    }
+
+    /// Runs a child process with optional directory, environment, and output limits.
+    ///
+    /// Hosts that implement only `run_process` accept requests with no overrides.
+    fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput> {
+        if request.working_directory.is_none()
+            && request.environment.is_empty()
+            && request.max_stdout_bytes.is_none()
+            && request.max_stderr_bytes.is_none()
+        {
+            self.run_process(request.program, request.arguments, request.input)
+        } else {
+            Err(files::not_available(request.program))
+        }
+    }
+
+    /// Makes a new directory in `parent` whose name starts with `template`,
+    /// and returns its path.
+    fn create_temporary_directory(&mut self, parent: &str, _template: &str) -> io::Result<Text> {
+        Err(files::unsupported(parent))
+    }
+
+    /// Returns the processor time that the process used.
+    fn processor_time(&mut self) -> io::Result<std::time::Duration> {
+        Err(files::not_available("the processor time"))
+    }
+}
+
+/// Limits that protect the program from hostile input.
+///
+/// Pandoc has no such limits. The defaults are high enough that a normal
+/// document does not reach them.
+///
+/// A reader or a writer can use recursion that is as deep as the document.
+/// The default nesting limit is safe on a thread with a 2 MB stack. The
+/// `weavon` program runs on a thread with a large stack and raises the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The largest nesting depth of blocks and inlines that a reader accepts.
+    pub max_nesting_depth: usize,
+    /// The largest total size, in bytes, of the entries that a reader extracts from one archive.
+    pub max_archive_size: u64,
+    /// The largest number of entries that a reader accepts in one archive.
+    pub max_archive_entries: usize,
+    /// The largest size, in bytes, of one fetched resource.
+    pub max_resource_size: u64,
+    /// The largest total size, in bytes, that resource embedding adds.
+    pub max_embedded_size: u64,
+    /// The largest number of table cells and columns that a reader makes for
+    /// one document without input text for each one. One span attribute can
+    /// ask for them; Pandoc has no limit.
+    pub max_table_cells: usize,
+    /// The largest size, in bytes, of one input that a reader accepts: a
+    /// file, standard input, or an archive file before the reader opens it.
+    pub max_input_size: u64,
+    /// The largest permitted output size in bytes.
+    pub max_output_size: u64,
+    /// The base budget, in tokens, of all macro expansions of the LaTeX
+    /// reader in one document. The reader adds 20 tokens to the budget for
+    /// each token of the input, so that the work stays linear in the input.
+    /// A document that uses the budget stops with a macro loop error.
+    pub max_macro_expansions: usize,
+    /// The largest number of Lua VM instructions that one Lua filter,
+    /// custom reader or custom writer can run. The Lua runtime limits also
+    /// apply. [`usize::MAX`] adds no limit.
+    pub max_filter_steps: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_nesting_depth: 128,
+            max_archive_size: 4 << 30,
+            max_archive_entries: 100_000,
+            max_resource_size: 1 << 30,
+            max_embedded_size: 4 << 30,
+            max_table_cells: 200_000,
+            max_input_size: 4 << 30,
+            max_output_size: 4 << 30,
+            max_macro_expansions: 1_000_000,
+            max_filter_steps: usize::MAX,
+        }
+    }
+}
+
+impl Limits {
+    /// Returns strict limits for a server that converts input from the network.
+    pub fn restricted() -> Self {
+        Limits {
+            max_nesting_depth: 64,
+            max_archive_size: 256 << 20,
+            max_archive_entries: 10_000,
+            max_resource_size: 64 << 20,
+            max_embedded_size: 256 << 20,
+            max_table_cells: 20_000,
+            max_input_size: 64 << 20,
+            max_output_size: 64 << 20,
+            // The same budget as the default, so that the server output in
+            // compat mode does not change. A caller can set a lower budget.
+            max_macro_expansions: 1_000_000,
+            max_filter_steps: 500_000_000,
+        }
+    }
+}
+
+/// One file in a [`MediaBag`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaItem {
+    /// The MIME type.
+    pub mime_type: Text,
+    /// The file contents.
+    pub contents: Vec<u8>,
+}
+
+/// The binary resources of a document, for example images.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MediaBag {
+    items: BTreeMap<Text, MediaItem>,
+}
+
+impl MediaBag {
+    /// Adds a resource and returns the resource that it replaces.
+    pub fn insert(&mut self, path: impl Into<Text>, item: MediaItem) -> Option<MediaItem> {
+        self.items.insert(path.into(), item)
+    }
+
+    /// Returns the resource with the given path.
+    pub fn get(&self, path: &str) -> Option<&MediaItem> {
+        self.items.get(path)
+    }
+
+    /// Removes the resource with the given path.
+    pub fn remove(&mut self, path: &str) -> Option<MediaItem> {
+        self.items.remove(path)
+    }
+
+    /// Returns each path with its resource, in path order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Text, &MediaItem)> {
+        self.items.iter()
+    }
+
+    /// Returns the number of resources.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns `true` when there is no resource.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// A document label that can use a translation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Term {
+    /// Label for an abstract.
+    Abstract,
+    /// Label for a figure.
+    Figure,
+    /// Label for a table.
+    Table,
+    /// Heading for the table of contents.
+    Contents,
+    /// Heading for the reference list.
+    References,
+    /// Label for a code listing.
+    Listing,
+    /// Label for an appendix.
+    Appendix,
+    /// Label for a proof.
+    Proof,
+    /// Label for a note.
+    Note,
+    /// Label for a warning.
+    Warning,
+    /// Label for a tip.
+    Tip,
+    /// Label for an important notice.
+    Important,
+    /// Label for a caution.
+    Caution,
+    /// Heading for a bibliography.
+    Bibliography,
+    /// Label for a chapter.
+    Chapter,
+    /// Label for a part.
+    Part,
+    /// Heading for the list of figures.
+    ListOfFigures,
+    /// Heading for the list of tables.
+    ListOfTables,
+    /// Heading for an index.
+    Index,
+    /// Heading for a preface.
+    Preface,
+    /// Label for a page.
+    Page,
+    /// Label for a cross-reference.
+    See,
+    /// Heading for a glossary.
+    Glossary,
+    /// Label for letter enclosures.
+    Encl,
+    /// Label for recipients of a letter copy.
+    Cc,
+    /// Label for the main recipients of a letter.
+    To,
+}
+
+impl Term {
+    /// Returns the exact key in a translation table.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Abstract => "Abstract",
+            Self::Figure => "Figure",
+            Self::Table => "Table",
+            Self::Contents => "Contents",
+            Self::References => "References",
+            Self::Listing => "Listing",
+            Self::Appendix => "Appendix",
+            Self::Proof => "Proof",
+            Self::Note => "Note",
+            Self::Warning => "Warning",
+            Self::Tip => "Tip",
+            Self::Important => "Important",
+            Self::Caution => "Caution",
+            Self::Bibliography => "Bibliography",
+            Self::Chapter => "Chapter",
+            Self::Part => "Part",
+            Self::ListOfFigures => "ListOfFigures",
+            Self::ListOfTables => "ListOfTables",
+            Self::Index => "Index",
+            Self::Preface => "Preface",
+            Self::Page => "Page",
+            Self::See => "See",
+            Self::Glossary => "Glossary",
+            Self::Encl => "Encl",
+            Self::Cc => "Cc",
+            Self::To => "To",
+        }
+    }
+}
+
+/// The settings that all steps of one conversion share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonState {
+    /// The level of the messages that the user sees.
+    pub verbosity: Verbosity,
+    /// The directories that the program searches for resources.
+    pub resource_path: Vec<Text>,
+    /// The input file paths. The list is empty for standard input.
+    pub input_files: Vec<Text>,
+    /// The output file path. `None` means standard output.
+    pub output_file: Option<Text>,
+    /// The user data directory.
+    pub user_data_dir: Option<Text>,
+    /// The translations for the document language.
+    pub translations: Option<BTreeMap<Text, Text>>,
+    /// The URL of the source document, for relative resource URLs.
+    pub source_url: Option<Text>,
+    /// The headers for each network request.
+    pub request_headers: Vec<(Text, Text)>,
+    /// `true` to skip certificate checks for network requests.
+    pub no_check_certificate: bool,
+    /// `true` to print parser trace output.
+    pub trace: bool,
+}
+
+impl Default for CommonState {
+    fn default() -> Self {
+        CommonState {
+            verbosity: Verbosity::default(),
+            resource_path: vec![Text::from(".")],
+            input_files: Vec::new(),
+            output_file: None,
+            user_data_dir: None,
+            translations: None,
+            source_url: None,
+            request_headers: Vec::new(),
+            no_check_certificate: false,
+            trace: false,
+        }
+    }
+}
+
+/// The environment of one conversion.
+///
+/// A reader or a writer does all input, output and logging through this type.
+pub struct Context {
+    host: Box<dyn Host>,
+    /// The shared settings of the conversion.
+    pub state: CommonState,
+    /// The binary resources of the document.
+    pub media: MediaBag,
+    /// The limits for hostile input.
+    pub limits: Limits,
+    deadline: Option<Instant>,
+    log: Vec<LogMessage>,
+    held: Vec<MessageHold>,
+    missing_translation: Option<(Text, Text)>,
+    compat: CompatMode,
+    source_map: SourceMap,
+    span_table: SpanTable,
+    diagnostics: Vec<Diagnostic>,
+    cancel_token: Option<CancelToken>,
+    progress_sink: Option<Arc<dyn ProgressSink>>,
+    /// `Some` after [`Context::set_source_date_epoch`]: the value replaces
+    /// the environment variable.
+    source_date_epoch: Option<Option<i64>>,
+}
+
+#[derive(Default)]
+struct MessageHold {
+    messages: Vec<LogMessage>,
+    reported_missing_translation: bool,
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("state", &self.state)
+            .field("media", &self.media.len())
+            .field("limits", &self.limits)
+            .field("log", &self.log)
+            .field("compat", &self.compat)
+            .field("diagnostics", &self.diagnostics)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Context {
+    /// Sets or clears the conversion deadline.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// Returns the conversion deadline, if set.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// Returns an error if the cancel token is set or the conversion
+    /// deadline passed. Cancellation gives [`Error::Cancelled`].
+    pub fn check_deadline(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Self::check_deadline_at(self.deadline)
+    }
+
+    /// Checks a saved conversion deadline without borrowing the context.
+    pub fn check_deadline_at(deadline: Option<Instant>) -> Result<()> {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(Error::App("The conversion deadline passed.".into()));
+        }
+        Ok(())
+    }
+
+    /// Renders template fields within the conversion limits.
+    pub fn render_template(
+        &self,
+        template: &weavon_templates::Template,
+        fields: &weavon_templates::Context,
+        width: Option<usize>,
+    ) -> Result<String> {
+        let limit = usize::try_from(self.limits.max_output_size).unwrap_or(usize::MAX);
+        let work_limit = limit.saturating_mul(4);
+        let output = template.render_limited_width(fields, width, work_limit, limit, self.deadline);
+        self.check_deadline()?;
+        output.ok_or_else(|| Error::App("The template exceeds the output limit.".into()))
+    }
+
+    /// Returns the translated label. Uses English when no table is set.
+    /// Reports a warning each time a configured table has no entry for the label.
+    /// Returns empty text for a missing entry.
+    pub fn term(&mut self, term: Term) -> Text {
+        self.report_missing_translation();
+        let key = term.key();
+        let Some(translations) = &self.state.translations else {
+            return weavon_data::terms::term_table("en")
+                .and_then(|table| table.iter().find(|(name, _)| *name == key))
+                .map_or(key, |(_, value)| value)
+                .to_owned();
+        };
+        if let Some(value) = translations.get(key) {
+            return value.clone();
+        }
+        self.report(LogMessage::NoTranslation(key.to_owned()));
+        Text::new()
+    }
+
+    /// Sets the table for a new translation phase. Uses English if the table is absent.
+    pub fn set_translations(&mut self, translations: Option<BTreeMap<Text, Text>>) {
+        self.state.translations = translations;
+        self.missing_translation = None;
+    }
+
+    /// Records a missing table for a new translation phase.
+    /// The first term lookup reports the locale and path.
+    pub fn set_translation_missing(&mut self, locale: Text, path: Text) {
+        self.state.translations = Some(BTreeMap::new());
+        self.missing_translation = Some((locale, path));
+        for hold in &mut self.held {
+            hold.reported_missing_translation = false;
+        }
+    }
+
+    fn report_missing_translation(&mut self) {
+        let missing = if let Some(hold) = self.held.last_mut() {
+            if hold.reported_missing_translation {
+                return;
+            }
+            hold.reported_missing_translation = true;
+            self.missing_translation.clone()
+        } else {
+            self.missing_translation.take()
+        };
+        if let Some((locale, path)) = missing {
+            self.report(LogMessage::CouldNotLoadTranslations(locale, path));
+        }
+    }
+
+    /// Makes a context that uses `host` for system access.
+    pub fn new(host: Box<dyn Host>) -> Self {
+        Context {
+            host,
+            state: CommonState::default(),
+            media: MediaBag::default(),
+            limits: Limits::default(),
+            deadline: None,
+            log: Vec::new(),
+            held: Vec::new(),
+            missing_translation: None,
+            compat: CompatMode::default(),
+            source_map: SourceMap::new(),
+            span_table: SpanTable::new(),
+            diagnostics: Vec::new(),
+            cancel_token: None,
+            progress_sink: None,
+            source_date_epoch: None,
+        }
+    }
+
+    /// Returns the context with the given conversion mode.
+    #[must_use]
+    pub fn with_compat(mut self, mode: CompatMode) -> Self {
+        self.compat = mode;
+        self
+    }
+
+    /// Sets the conversion mode. The default is [`CompatMode::Pandoc3_13`].
+    pub fn set_compat_mode(&mut self, mode: CompatMode) {
+        self.compat = mode;
+    }
+
+    /// Returns the conversion mode.
+    pub fn compat_mode(&self) -> CompatMode {
+        self.compat
+    }
+
+    /// Returns the files of the conversion. The map is empty in compat mode.
+    pub fn source_map(&self) -> &SourceMap {
+        &self.source_map
+    }
+
+    /// Returns the files of the conversion, for a change.
+    pub fn source_map_mut(&mut self) -> &mut SourceMap {
+        &mut self.source_map
+    }
+
+    /// Returns the source spans of the AST nodes. The table is empty in
+    /// compat mode.
+    pub fn span_table(&self) -> &SpanTable {
+        &self.span_table
+    }
+
+    /// Returns the source spans of the AST nodes, for a change.
+    pub fn span_table_mut(&mut self) -> &mut SpanTable {
+        &mut self.span_table
+    }
+
+    /// Records a structured diagnostic. The context does not show it: the
+    /// program renders the list with the form of `--diagnostics`.
+    pub fn emit_diagnostic(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Returns each structured diagnostic in emit order.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// Removes each structured diagnostic.
+    pub fn clear_diagnostics(&mut self) {
+        self.diagnostics.clear();
+    }
+
+    /// Sets or removes the cancel token that [`Context::check_deadline`]
+    /// checks.
+    pub fn set_cancel_token(&mut self, token: Option<CancelToken>) {
+        self.cancel_token = token;
+    }
+
+    /// Returns the cancel token, if set.
+    pub fn cancel_token(&self) -> Option<&CancelToken> {
+        self.cancel_token.as_ref()
+    }
+
+    /// Returns `true` when the cancel token is set and cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_token
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+    }
+
+    /// Sets or removes the receiver of progress events.
+    pub fn set_progress_sink(&mut self, sink: Option<Arc<dyn ProgressSink>>) {
+        self.progress_sink = sink;
+    }
+
+    /// Returns the receiver of progress events, if set.
+    pub fn progress_sink(&self) -> Option<&Arc<dyn ProgressSink>> {
+        self.progress_sink.as_ref()
+    }
+
+    /// Sends an event to the progress sink. Does nothing with no sink.
+    pub fn report_progress(&self, event: &ProgressEvent) {
+        if let Some(sink) = &self.progress_sink {
+            sink.on_progress(event);
+        }
+    }
+
+    /// Sets the time for reproducible output, in seconds since 1970-01-01
+    /// 00:00:00 UTC. The value replaces the `SOURCE_DATE_EPOCH` variable in
+    /// each mode. `None` means no fixed time, also when the variable is set.
+    pub fn set_source_date_epoch(&mut self, seconds: Option<i64>) {
+        self.source_date_epoch = Some(seconds);
+    }
+
+    /// Returns the time for reproducible archive, HTML and PDF output.
+    ///
+    /// The value of [`Context::set_source_date_epoch`] comes first. Else, in
+    /// native mode, the host variable `SOURCE_DATE_EPOCH` gives the value
+    /// when it is a whole number. Compat mode does not read the variable, so
+    /// it gives `None`.
+    pub fn source_date_epoch(&mut self) -> Option<i64> {
+        if let Some(seconds) = self.source_date_epoch {
+            return seconds;
+        }
+        if self.compat.is_compat() {
+            return None;
+        }
+        self.host
+            .environment_variable("SOURCE_DATE_EPOCH")
+            .and_then(|value| value.trim().parse().ok())
+    }
+
+    /// Makes a context with no access to the system.
+    pub fn pure() -> Self {
+        Context::new(Box::new(PureHost::default()))
+    }
+
+    /// Makes a context with access to the real system.
+    pub fn native() -> Self {
+        Context::new(Box::new(NativeHost))
+    }
+
+    /// Returns the host, for system access.
+    pub fn host(&mut self) -> &mut dyn Host {
+        self.host.as_mut()
+    }
+
+    /// Puts `host` in place of the host and returns the old host. A step
+    /// that Pandoc runs outside `--sandbox`, such as the citation filter,
+    /// uses the host of the program for its time.
+    pub fn replace_host(&mut self, host: Box<dyn Host>) -> Box<dyn Host> {
+        std::mem::replace(&mut self.host, host)
+    }
+
+    /// Starts a hold for new messages. Held messages stay out of the conversion log.
+    pub fn hold_messages(&mut self) {
+        self.held.push(MessageHold::default());
+    }
+
+    /// Ends the innermost hold and returns its messages in report order.
+    pub fn release_messages(&mut self) -> Vec<LogMessage> {
+        self.held.pop().map_or_else(Vec::new, |hold| hold.messages)
+    }
+
+    /// Records a message and shows it when the verbosity level permits.
+    /// During a hold, adds the message to the innermost hold only.
+    pub fn report(&mut self, message: LogMessage) {
+        if let Some(hold) = self.held.last_mut() {
+            hold.messages.push(message);
+            return;
+        }
+        if message.level() <= self.state.verbosity {
+            self.host.show_log_message(&message);
+        }
+        self.log.push(message);
+    }
+
+    /// Returns each message of the conversion in report order.
+    pub fn log(&self) -> &[LogMessage] {
+        &self.log
+    }
+
+    /// Reads a file and reports a failure as a Pandoc input and output error.
+    pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
+        self.host
+            .read_file(path)
+            .map_err(|error| Error::Io(format!("{path}: {error}")))
+    }
+
+    /// Reads a file of at most `max_bytes` bytes, as
+    /// [`Host::read_file_limited`] does, and reports a failure as a Pandoc
+    /// input and output error.
+    pub fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        self.host
+            .read_file_limited(path, max_bytes)
+            .map_err(|error| Error::Io(format!("{path}: {error}")))
+    }
+}

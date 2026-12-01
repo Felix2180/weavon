@@ -1,0 +1,2656 @@
+{
+  "extensions": {
+    "abbreviations": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "alerts": {
+      "status": "passing",
+      "units": {
+        "passing": 9,
+        "total": 9
+      }
+    },
+    "all_symbols_escapable": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "amuse": {
+      "status": "passing",
+      "units": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "angle_brackets_escapable": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "ascii_identifiers": {
+      "status": "passing",
+      "units": {
+        "passing": 12,
+        "total": 12
+      }
+    },
+    "attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 40,
+        "total": 40
+      }
+    },
+    "auto_identifiers": {
+      "status": "passing",
+      "units": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "autolink_bare_uris": {
+      "status": "passing",
+      "units": {
+        "passing": 9,
+        "total": 9
+      }
+    },
+    "backtick_code_blocks": {
+      "status": "passing",
+      "units": {
+        "passing": 80,
+        "total": 80
+      }
+    },
+    "blank_before_blockquote": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "blank_before_header": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "bracketed_spans": {
+      "status": "passing",
+      "units": {
+        "passing": 85,
+        "total": 85
+      }
+    },
+    "citations": {
+      "status": "passing",
+      "units": {
+        "passing": 33,
+        "total": 33
+      }
+    },
+    "definition_lists": {
+      "status": "passing",
+      "units": {
+        "passing": 39,
+        "total": 39
+      }
+    },
+    "east_asian_line_breaks": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "element_citations": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "emoji": {
+      "status": "passing",
+      "units": {
+        "passing": 37,
+        "total": 37
+      }
+    },
+    "empty_paragraphs": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "epub_html_exts": {
+      "status": "passing",
+      "units": {
+        "passing": 422,
+        "total": 422
+      }
+    },
+    "escaped_line_breaks": {
+      "status": "passing",
+      "units": {
+        "passing": 18,
+        "total": 18
+      }
+    },
+    "example_lists": {
+      "status": "passing",
+      "units": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "fancy_lists": {
+      "status": "passing",
+      "units": {
+        "passing": 92,
+        "total": 92
+      }
+    },
+    "fenced_code_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "fenced_code_blocks": {
+      "status": "passing",
+      "units": {
+        "passing": 80,
+        "total": 80
+      }
+    },
+    "fenced_divs": {
+      "status": "passing",
+      "units": {
+        "passing": 119,
+        "total": 119
+      }
+    },
+    "footnotes": {
+      "status": "passing",
+      "units": {
+        "passing": 54,
+        "total": 54
+      }
+    },
+    "four_space_rule": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "gfm_auto_identifiers": {
+      "status": "passing",
+      "units": {
+        "passing": 29,
+        "total": 29
+      }
+    },
+    "grid_tables": {
+      "status": "passing",
+      "units": {
+        "passing": 1880,
+        "total": 1880
+      }
+    },
+    "gutenberg": {
+      "status": "passing",
+      "units": {
+        "passing": 1,
+        "total": 1
+      }
+    },
+    "hard_line_breaks": {
+      "status": "passing",
+      "units": {
+        "passing": 42,
+        "total": 42
+      }
+    },
+    "header_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 10,
+        "total": 10
+      }
+    },
+    "ignore_line_breaks": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "implicit_figures": {
+      "status": "passing",
+      "units": {
+        "passing": 151,
+        "total": 151
+      }
+    },
+    "implicit_header_references": {
+      "status": "passing",
+      "units": {
+        "passing": 10,
+        "total": 10
+      }
+    },
+    "inline_code_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "inline_notes": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "intraword_underscores": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "latex_macros": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "line_blocks": {
+      "status": "passing",
+      "units": {
+        "passing": 242,
+        "total": 242
+      }
+    },
+    "link_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 88,
+        "total": 88
+      }
+    },
+    "lists_without_preceding_blankline": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "literate_haskell": {
+      "status": "passing",
+      "units": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "mark": {
+      "status": "passing",
+      "units": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "markdown_attribute": {
+      "status": "passing",
+      "units": {
+        "passing": 135,
+        "total": 135
+      }
+    },
+    "markdown_in_html_blocks": {
+      "status": "passing",
+      "units": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "mmd_header_identifiers": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "mmd_link_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "mmd_title_block": {
+      "status": "passing",
+      "units": {
+        "passing": 65,
+        "total": 65
+      }
+    },
+    "multiline_tables": {
+      "status": "passing",
+      "units": {
+        "passing": 1800,
+        "total": 1800
+      }
+    },
+    "native_divs": {
+      "status": "passing",
+      "units": {
+        "passing": 544,
+        "total": 544
+      }
+    },
+    "native_numbering": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "native_spans": {
+      "status": "passing",
+      "units": {
+        "passing": 129,
+        "total": 129
+      }
+    },
+    "ntb": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "old_dashes": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "pandoc_title_block": {
+      "status": "passing",
+      "units": {
+        "passing": 125,
+        "total": 125
+      }
+    },
+    "pipe_tables": {
+      "status": "passing",
+      "units": {
+        "passing": 1514,
+        "total": 1514
+      }
+    },
+    "raw_attribute": {
+      "status": "passing",
+      "units": {
+        "passing": 91,
+        "total": 91
+      }
+    },
+    "raw_html": {
+      "status": "passing",
+      "units": {
+        "passing": 1968,
+        "total": 1968
+      }
+    },
+    "raw_markdown": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "raw_tex": {
+      "status": "passing",
+      "units": {
+        "passing": 1507,
+        "total": 1507
+      }
+    },
+    "rebase_relative_paths": {
+      "status": "passing",
+      "units": {
+        "passing": 1,
+        "total": 1
+      }
+    },
+    "short_subsuperscripts": {
+      "status": "passing",
+      "units": {
+        "passing": 10,
+        "total": 10
+      }
+    },
+    "shortcut_reference_links": {
+      "status": "passing",
+      "units": {
+        "passing": 226,
+        "total": 226
+      }
+    },
+    "simple_tables": {
+      "status": "passing",
+      "units": {
+        "passing": 1866,
+        "total": 1866
+      }
+    },
+    "smart": {
+      "status": "passing",
+      "units": {
+        "passing": 2475,
+        "total": 2475
+      }
+    },
+    "smart_quotes": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "sourcepos": {
+      "status": "passing",
+      "units": {
+        "passing": 16,
+        "total": 16
+      }
+    },
+    "space_in_atx_header": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "spaced_reference_links": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "special_strings": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "startnum": {
+      "status": "passing",
+      "units": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "strikeout": {
+      "status": "passing",
+      "units": {
+        "passing": 34,
+        "total": 34
+      }
+    },
+    "styles": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "subscript": {
+      "status": "passing",
+      "units": {
+        "passing": 30,
+        "total": 30
+      }
+    },
+    "superscript": {
+      "status": "passing",
+      "units": {
+        "passing": 28,
+        "total": 28
+      }
+    },
+    "table_attributes": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "table_captions": {
+      "status": "passing",
+      "units": {
+        "passing": 117,
+        "total": 117
+      }
+    },
+    "tagging": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "task_lists": {
+      "status": "passing",
+      "units": {
+        "passing": 29,
+        "total": 29
+      }
+    },
+    "tex_math_dollars": {
+      "status": "passing",
+      "units": {
+        "passing": 597,
+        "total": 597
+      }
+    },
+    "tex_math_double_backslash": {
+      "status": "passing",
+      "units": {
+        "passing": 92,
+        "total": 92
+      }
+    },
+    "tex_math_gfm": {
+      "status": "passing",
+      "units": {
+        "passing": 62,
+        "total": 62
+      }
+    },
+    "tex_math_single_backslash": {
+      "status": "passing",
+      "units": {
+        "passing": 279,
+        "total": 279
+      }
+    },
+    "wikilinks_title_after_pipe": {
+      "status": "passing",
+      "units": {
+        "passing": 18,
+        "total": 18
+      }
+    },
+    "wikilinks_title_before_pipe": {
+      "status": "passing",
+      "units": {
+        "passing": 16,
+        "total": 16
+      }
+    },
+    "xrefs_name": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "xrefs_number": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "yaml_metadata_block": {
+      "status": "passing",
+      "units": {
+        "passing": 204,
+        "total": 204
+      }
+    }
+  },
+  "generated_by": "weavon-harness run --matrix",
+  "input_formats": {
+    "asciidoc": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "biblatex": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "bibtex": {
+      "read": {
+        "passing": 17,
+        "total": 17
+      },
+      "status": "passing"
+    },
+    "bits": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "commonmark": {
+      "read": {
+        "passing": 720,
+        "total": 720
+      },
+      "status": "passing"
+    },
+    "commonmark_x": {
+      "read": {
+        "passing": 614,
+        "total": 614
+      },
+      "status": "passing"
+    },
+    "creole": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "csljson": {
+      "end_to_end": {
+        "passing": 186,
+        "total": 186
+      },
+      "read": {
+        "passing": 162,
+        "total": 162
+      },
+      "status": "passing"
+    },
+    "csv": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "djot": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "docbook": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "docx": {
+      "read": {
+        "passing": 10,
+        "total": 10
+      },
+      "status": "passing"
+    },
+    "dokuwiki": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "endnotexml": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "epub": {
+      "read": {
+        "passing": 7,
+        "total": 7
+      },
+      "status": "passing"
+    },
+    "fb2": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "fodt": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "gfm": {
+      "read": {
+        "passing": 355,
+        "total": 355
+      },
+      "status": "passing"
+    },
+    "haddock": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "html": {
+      "read": {
+        "passing": 10106,
+        "total": 10106
+      },
+      "status": "passing"
+    },
+    "ipynb": {
+      "read": {
+        "passing": 20,
+        "total": 20
+      },
+      "status": "passing"
+    },
+    "jats": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "jira": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "json": {
+      "end_to_end": {
+        "passing": 13612,
+        "total": 13615
+      },
+      "read": {
+        "passing": 3306,
+        "total": 3309
+      },
+      "status": "partial"
+    },
+    "latex": {
+      "read": {
+        "passing": 7232,
+        "total": 7232
+      },
+      "status": "passing"
+    },
+    "man": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "markdown": {
+      "end_to_end": {
+        "passing": 1847,
+        "total": 1847
+      },
+      "read": {
+        "passing": 2921,
+        "total": 2921
+      },
+      "status": "passing"
+    },
+    "markdown_github": {
+      "read": {
+        "passing": 36,
+        "total": 36
+      },
+      "status": "passing"
+    },
+    "markdown_mmd": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "markdown_phpextra": {
+      "read": {
+        "passing": 19,
+        "total": 19
+      },
+      "status": "passing"
+    },
+    "markdown_strict": {
+      "read": {
+        "passing": 32,
+        "total": 32
+      },
+      "status": "passing"
+    },
+    "mdoc": {
+      "read": {
+        "passing": 36,
+        "total": 40
+      },
+      "status": "partial"
+    },
+    "mediawiki": {
+      "read": {
+        "passing": 17,
+        "total": 17
+      },
+      "status": "passing"
+    },
+    "muse": {
+      "read": {
+        "passing": 24,
+        "total": 24
+      },
+      "status": "passing"
+    },
+    "native": {
+      "end_to_end": {
+        "passing": 1355,
+        "total": 1355
+      },
+      "read": {
+        "passing": 796,
+        "total": 796
+      },
+      "status": "passing"
+    },
+    "odt": {
+      "read": {
+        "passing": 7,
+        "total": 7
+      },
+      "status": "passing"
+    },
+    "opml": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "org": {
+      "read": {
+        "passing": 24,
+        "total": 24
+      },
+      "status": "passing"
+    },
+    "pod": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "pptx": {
+      "read": {
+        "passing": 7,
+        "total": 7
+      },
+      "status": "passing"
+    },
+    "ris": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "rst": {
+      "end_to_end": {
+        "passing": 6,
+        "total": 6
+      },
+      "read": {
+        "passing": 6,
+        "total": 6
+      },
+      "status": "passing"
+    },
+    "rtf": {
+      "read": {
+        "passing": 17,
+        "total": 17
+      },
+      "status": "passing"
+    },
+    "t2t": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "textile": {
+      "read": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing"
+    },
+    "tikiwiki": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "tsv": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "twiki": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "typst": {
+      "read": {
+        "passing": 17,
+        "total": 17
+      },
+      "status": "passing"
+    },
+    "vimwiki": {
+      "read": {
+        "passing": 40,
+        "total": 40
+      },
+      "status": "passing"
+    },
+    "xlsx": {
+      "read": {
+        "passing": 7,
+        "total": 7
+      },
+      "status": "passing"
+    },
+    "xml": {
+      "read": {
+        "passing": 17,
+        "total": 17
+      },
+      "status": "passing"
+    }
+  },
+  "options": {
+    "abbreviations": {
+      "status": "passing",
+      "units": {
+        "passing": 16,
+        "total": 16
+      }
+    },
+    "ascii": {
+      "status": "passing",
+      "units": {
+        "passing": 48,
+        "total": 48
+      }
+    },
+    "base-header-level": {
+      "status": "passing",
+      "units": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "bash-completion": {
+      "reason": "Pandoc prints its own bash completion script, which is GPL text. Weavon generates its script from its own option table (I-CLI-13).",
+      "status": "not_applicable"
+    },
+    "biblatex": {
+      "status": "passing",
+      "units": {
+        "passing": 45,
+        "total": 45
+      }
+    },
+    "bibliography": {
+      "status": "partial",
+      "units": {
+        "passing": 11,
+        "total": 12
+      }
+    },
+    "chunk-template": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "citation-abbreviations": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "citeproc": {
+      "status": "passing",
+      "units": {
+        "passing": 13,
+        "total": 13
+      }
+    },
+    "columns": {
+      "status": "passing",
+      "units": {
+        "passing": 770,
+        "total": 770
+      }
+    },
+    "completion": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "csl": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "css": {
+      "status": "passing",
+      "units": {
+        "passing": 85,
+        "total": 85
+      }
+    },
+    "data-dir": {
+      "status": "passing",
+      "units": {
+        "passing": 20,
+        "total": 20
+      }
+    },
+    "default-image-extension": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "defaults": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "dpi": {
+      "status": "passing",
+      "units": {
+        "passing": 16,
+        "total": 16
+      }
+    },
+    "dump-args": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "email-obfuscation": {
+      "status": "passing",
+      "units": {
+        "passing": 13,
+        "total": 13
+      }
+    },
+    "embed-resources": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "eol": {
+      "status": "passing",
+      "units": {
+        "passing": 39,
+        "total": 39
+      }
+    },
+    "epub-chapter-level": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "epub-cover-image": {
+      "status": "partial",
+      "units": {
+        "passing": 4,
+        "total": 5
+      }
+    },
+    "epub-embed-font": {
+      "status": "partial",
+      "units": {
+        "passing": 2,
+        "total": 3
+      }
+    },
+    "epub-metadata": {
+      "status": "passing",
+      "units": {
+        "passing": 10,
+        "total": 10
+      }
+    },
+    "epub-subdirectory": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "epub-title-page": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "extract-media": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "fail-if-warnings": {
+      "status": "passing",
+      "units": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "figure-caption-position": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "file-scope": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "filter": {
+      "status": "passing",
+      "units": {
+        "passing": 23,
+        "total": 23
+      }
+    },
+    "from": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "gladtex": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "help": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "highlight-style": {
+      "status": "passing",
+      "units": {
+        "passing": 61,
+        "total": 61
+      }
+    },
+    "html-q-tags": {
+      "status": "passing",
+      "units": {
+        "passing": 21,
+        "total": 21
+      }
+    },
+    "id-prefix": {
+      "status": "passing",
+      "units": {
+        "passing": 25,
+        "total": 25
+      }
+    },
+    "ignore-args": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "include-after-body": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "include-before-body": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "include-in-header": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "incremental": {
+      "status": "passing",
+      "units": {
+        "passing": 22,
+        "total": 22
+      }
+    },
+    "indented-code-classes": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "ipynb-output": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "katex": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "link-images": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "list-extensions": {
+      "status": "passing",
+      "units": {
+        "passing": 97,
+        "total": 97
+      }
+    },
+    "list-highlight-languages": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "list-highlight-styles": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "list-input-formats": {
+      "status": "passing",
+      "units": {
+        "passing": 9,
+        "total": 9
+      }
+    },
+    "list-output-formats": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "list-tables": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "listings": {
+      "status": "passing",
+      "units": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "lof": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "log": {
+      "status": "partial",
+      "units": {
+        "passing": 6,
+        "total": 9
+      }
+    },
+    "lot": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "lua-filter": {
+      "status": "passing",
+      "units": {
+        "passing": 60,
+        "total": 60
+      }
+    },
+    "markdown-headings": {
+      "status": "passing",
+      "units": {
+        "passing": 26,
+        "total": 26
+      }
+    },
+    "math-method": {
+      "status": "passing",
+      "units": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "mathjax": {
+      "status": "passing",
+      "units": {
+        "passing": 19,
+        "total": 19
+      }
+    },
+    "mathml": {
+      "status": "passing",
+      "units": {
+        "passing": 20,
+        "total": 20
+      }
+    },
+    "metadata": {
+      "status": "passing",
+      "units": {
+        "passing": 109,
+        "total": 109
+      }
+    },
+    "metadata-file": {
+      "status": "passing",
+      "units": {
+        "passing": 47,
+        "total": 47
+      }
+    },
+    "natbib": {
+      "status": "passing",
+      "units": {
+        "passing": 45,
+        "total": 45
+      }
+    },
+    "no-check-certificate": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "no-highlight": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "number-offset": {
+      "status": "passing",
+      "units": {
+        "passing": 30,
+        "total": 30
+      }
+    },
+    "number-sections": {
+      "status": "passing",
+      "units": {
+        "passing": 33,
+        "total": 33
+      }
+    },
+    "output": {
+      "status": "partial",
+      "units": {
+        "passing": 17,
+        "total": 18
+      }
+    },
+    "pdf-engine": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "pdf-engine-opt": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "preserve-tabs": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "print-default-data-file": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "print-default-template": {
+      "status": "passing",
+      "units": {
+        "passing": 39,
+        "total": 39
+      }
+    },
+    "print-highlight-style": {
+      "status": "passing",
+      "units": {
+        "passing": 23,
+        "total": 23
+      }
+    },
+    "quiet": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "reference-doc": {
+      "status": "partial",
+      "units": {
+        "passing": 105,
+        "total": 106
+      }
+    },
+    "reference-links": {
+      "status": "passing",
+      "units": {
+        "passing": 1496,
+        "total": 1496
+      }
+    },
+    "reference-location": {
+      "status": "passing",
+      "units": {
+        "passing": 43,
+        "total": 43
+      }
+    },
+    "request-header": {
+      "status": "passing",
+      "units": {
+        "passing": 11,
+        "total": 11
+      }
+    },
+    "resource-path": {
+      "status": "passing",
+      "units": {
+        "passing": 94,
+        "total": 94
+      }
+    },
+    "sandbox": {
+      "status": "partial",
+      "units": {
+        "passing": 84,
+        "total": 87
+      }
+    },
+    "section-divs": {
+      "status": "passing",
+      "units": {
+        "passing": 32,
+        "total": 32
+      }
+    },
+    "self-contained": {
+      "status": "passing",
+      "units": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "shift-heading-level-by": {
+      "status": "passing",
+      "units": {
+        "passing": 23,
+        "total": 23
+      }
+    },
+    "slide-level": {
+      "status": "passing",
+      "units": {
+        "passing": 618,
+        "total": 618
+      }
+    },
+    "split-level": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "standalone": {
+      "status": "passing",
+      "units": {
+        "passing": 66,
+        "total": 66
+      }
+    },
+    "strip-comments": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "syntax-definition": {
+      "status": "partial",
+      "units": {
+        "passing": 2,
+        "total": 3
+      }
+    },
+    "syntax-highlighting": {
+      "status": "passing",
+      "units": {
+        "passing": 110,
+        "total": 110
+      }
+    },
+    "tab-stop": {
+      "status": "passing",
+      "units": {
+        "passing": 26,
+        "total": 26
+      }
+    },
+    "table-caption-position": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "template": {
+      "status": "passing",
+      "units": {
+        "passing": 931,
+        "total": 931
+      }
+    },
+    "title-prefix": {
+      "status": "passing",
+      "units": {
+        "passing": 3,
+        "total": 3
+      }
+    },
+    "to": {
+      "status": "passing",
+      "units": {
+        "passing": 9,
+        "total": 9
+      }
+    },
+    "toc": {
+      "status": "partial",
+      "units": {
+        "passing": 144,
+        "total": 146
+      }
+    },
+    "toc-depth": {
+      "status": "passing",
+      "units": {
+        "passing": 41,
+        "total": 41
+      }
+    },
+    "top-level-division": {
+      "status": "passing",
+      "units": {
+        "passing": 23,
+        "total": 23
+      }
+    },
+    "trace": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "track-changes": {
+      "status": "passing",
+      "units": {
+        "passing": 5,
+        "total": 5
+      }
+    },
+    "typst-input": {
+      "status": "passing",
+      "units": {
+        "passing": 6,
+        "total": 6
+      }
+    },
+    "variable": {
+      "status": "passing",
+      "units": {
+        "passing": 4,
+        "total": 4
+      }
+    },
+    "variable-json": {
+      "status": "passing",
+      "units": {
+        "passing": 48,
+        "total": 48
+      }
+    },
+    "verbose": {
+      "status": "passing",
+      "units": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "version": {
+      "status": "passing",
+      "units": {
+        "passing": 2,
+        "total": 2
+      }
+    },
+    "webtex": {
+      "status": "passing",
+      "units": {
+        "passing": 21,
+        "total": 21
+      }
+    },
+    "wrap": {
+      "status": "passing",
+      "units": {
+        "passing": 111,
+        "total": 111
+      }
+    }
+  },
+  "oracle": "pandoc 3.13",
+  "output_formats": {
+    "ansi": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "asciidoc": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "asciidoc_legacy": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "asciidoctor": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode_fluxbb": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode_hubzilla": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode_phpbb": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode_steam": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bbcode_xenforo": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "beamer": {
+      "end_to_end": {
+        "passing": 417,
+        "total": 417
+      },
+      "status": "passing",
+      "write": {
+        "passing": 417,
+        "total": 417
+      }
+    },
+    "biblatex": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "bibtex": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "chunkedhtml": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "commonmark": {
+      "end_to_end": {
+        "passing": 1566,
+        "total": 1566
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1566,
+        "total": 1566
+      }
+    },
+    "commonmark_x": {
+      "end_to_end": {
+        "passing": 813,
+        "total": 813
+      },
+      "status": "passing",
+      "write": {
+        "passing": 813,
+        "total": 813
+      }
+    },
+    "context": {
+      "end_to_end": {
+        "passing": 18,
+        "total": 18
+      },
+      "status": "passing",
+      "write": {
+        "passing": 18,
+        "total": 18
+      }
+    },
+    "csljson": {
+      "end_to_end": {
+        "passing": 629,
+        "total": 629
+      },
+      "status": "passing",
+      "write": {
+        "passing": 579,
+        "total": 579
+      }
+    },
+    "djot": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "docbook": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "docbook4": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "docbook5": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "docx": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "dokuwiki": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "dzslides": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "epub": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "epub2": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "epub3": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "fb2": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "fodt": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "gfm": {
+      "end_to_end": {
+        "passing": 1780,
+        "total": 1780
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1780,
+        "total": 1780
+      }
+    },
+    "haddock": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "html": {
+      "end_to_end": {
+        "passing": 970,
+        "total": 970
+      },
+      "status": "passing",
+      "write": {
+        "passing": 970,
+        "total": 970
+      }
+    },
+    "html4": {
+      "end_to_end": {
+        "passing": 421,
+        "total": 421
+      },
+      "status": "passing",
+      "write": {
+        "passing": 421,
+        "total": 421
+      }
+    },
+    "html5": {
+      "end_to_end": {
+        "passing": 1,
+        "total": 1
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1,
+        "total": 1
+      }
+    },
+    "icml": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "ipynb": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "jats": {
+      "end_to_end": {
+        "passing": 16,
+        "total": 16
+      },
+      "status": "passing",
+      "write": {
+        "passing": 16,
+        "total": 16
+      }
+    },
+    "jats_archiving": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "jats_articleauthoring": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "jats_publishing": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "jira": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "json": {
+      "end_to_end": {
+        "passing": 533,
+        "total": 536
+      },
+      "status": "partial",
+      "write": {
+        "passing": 202,
+        "total": 202
+      }
+    },
+    "latex": {
+      "end_to_end": {
+        "passing": 1158,
+        "total": 1158
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1158,
+        "total": 1158
+      }
+    },
+    "man": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "markdown": {
+      "end_to_end": {
+        "passing": 3811,
+        "total": 3811
+      },
+      "status": "passing",
+      "write": {
+        "passing": 3811,
+        "total": 3811
+      }
+    },
+    "markdown_github": {
+      "end_to_end": {
+        "passing": 1,
+        "total": 1
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1,
+        "total": 1
+      }
+    },
+    "markdown_mmd": {
+      "end_to_end": {
+        "passing": 213,
+        "total": 213
+      },
+      "status": "passing",
+      "write": {
+        "passing": 213,
+        "total": 213
+      }
+    },
+    "markdown_phpextra": {
+      "end_to_end": {
+        "passing": 276,
+        "total": 276
+      },
+      "status": "passing",
+      "write": {
+        "passing": 276,
+        "total": 276
+      }
+    },
+    "markdown_strict": {
+      "end_to_end": {
+        "passing": 1139,
+        "total": 1139
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1139,
+        "total": 1139
+      }
+    },
+    "markua": {
+      "end_to_end": {
+        "passing": 59,
+        "total": 59
+      },
+      "status": "passing",
+      "write": {
+        "passing": 59,
+        "total": 59
+      }
+    },
+    "mediawiki": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "ms": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "muse": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "native": {
+      "end_to_end": {
+        "passing": 672,
+        "total": 672
+      },
+      "status": "passing",
+      "write": {
+        "passing": 636,
+        "total": 636
+      }
+    },
+    "odt": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "opendocument": {
+      "end_to_end": {
+        "passing": 20,
+        "total": 20
+      },
+      "status": "passing",
+      "write": {
+        "passing": 20,
+        "total": 20
+      }
+    },
+    "opml": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "org": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "pdf": {
+      "reason": "PDF output needs an external engine (pdflatex, weasyprint, typst, groff or context). The mock-engine tests in crates/weavon-cli/tests/pdf.rs test it.",
+      "status": "not_applicable"
+    },
+    "plain": {
+      "end_to_end": {
+        "passing": 1772,
+        "total": 1772
+      },
+      "status": "passing",
+      "write": {
+        "passing": 1772,
+        "total": 1772
+      }
+    },
+    "pptx": {
+      "end_to_end": {
+        "passing": 8,
+        "total": 8
+      },
+      "status": "passing",
+      "write": {
+        "passing": 8,
+        "total": 8
+      }
+    },
+    "revealjs": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "rst": {
+      "end_to_end": {
+        "passing": 7,
+        "total": 7
+      },
+      "status": "passing",
+      "write": {
+        "passing": 7,
+        "total": 7
+      }
+    },
+    "rtf": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "s5": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "slideous": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "slidy": {
+      "end_to_end": {
+        "passing": 15,
+        "total": 15
+      },
+      "status": "passing",
+      "write": {
+        "passing": 15,
+        "total": 15
+      }
+    },
+    "t2t": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "tei": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "texinfo": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "textile": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "typst": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "vimdoc": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "xml": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "xwiki": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    },
+    "zimwiki": {
+      "end_to_end": {
+        "passing": 14,
+        "total": 14
+      },
+      "status": "passing",
+      "write": {
+        "passing": 14,
+        "total": 14
+      }
+    }
+  },
+  "status_values": [
+    "not_started",
+    "partial",
+    "passing",
+    "failing",
+    "not_applicable"
+  ],
+  "summary": {
+    "extensions": {
+      "passing": 90
+    },
+    "input_formats": {
+      "partial": 2,
+      "passing": 50
+    },
+    "options": {
+      "not_applicable": 1,
+      "partial": 9,
+      "passing": 99
+    },
+    "output_formats": {
+      "not_applicable": 1,
+      "partial": 1,
+      "passing": 75
+    },
+    "units": {
+      "passing": 65891,
+      "total": 65937
+    }
+  }
+}

@@ -1,0 +1,137 @@
+# Weavon: complete reference
+
+> Weavon is a document converter in Rust that is compatible with Pandoc 3.13. Version 0.1.0. Licence: MIT OR Apache-2.0. Source: https://github.com/weavon/weavon. Website: https://weavon.github.io/weavon/. Weavon is not affiliated with the Pandoc project. The facts in this file are the measurements of the v0.1.0 release.
+
+## What Weavon is
+
+Weavon reads and writes the formats of Pandoc 3.13, and it accepts the same command-line options. For most documents, its output is equal to the output of Pandoc 3.13, byte for byte. It is a clean-room implementation. The project rules forbid reading the Haskell source of Pandoc. The behaviour comes from the Pandoc manual, documented interfaces, and the output of Pandoc 3.13 as a black box. Pandoc runs only in the test tools.
+
+## Measured compatibility
+
+Measured for Weavon v0.1.0 on 2026-11-30. "Equal" means equal output, warnings, and exit code.
+
+- Conformance harness: 65,891 of 65,937 units equal (99.93%). 65,776 units are byte-identical, 420 units are skipped, 46 units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.
+- Input formats: 50 of 52 pass. Partial: json, mdoc.
+- Output formats: 75 of 77 pass. Partial: json. Not applicable: pdf (PDF needs an external engine, so it has no oracle comparison).
+- Extensions: 90 of 90 pass.
+- Options: 99 of 109 pass. Partial: bibliography, epub-cover-image, epub-embed-font, log, output, reference-doc, sandbox, syntax-definition, toc. Not applicable: bash-completion.
+- Pandoc 3.13 test suite: 2,228 of 2,231 tests pass. The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text.
+- Real documents: 690 of 690 conversions equal (230 open-licence documents, 3 output formats: html, json, markdown).
+- Server: 120 of 120 contract cases pass. 25 of 25 parity groups are equal over HTTP and CGI (50 of 50 checks). The full server matrix has 67,813 of 67,828 equal units. The 15 other units are deliberate:
+- I-JSON-01 (6 units): The oracle crashes in the Haskell library scientific on extreme JSON integer exponents.
+- I-SERVER-04 (8 units): The server nesting limit of Weavon stops input that Pandoc reads without a limit.
+- I-CLI-09 (1 units): The version text names Weavon.
+- Lua: 468 of 468 Pandoc 3.13 Lua API names match.
+- Syntax highlighting: built-in definitions for 137 languages (63 permissive KDE definitions and 74 clean-room definitions). Pandoc lists 194 language names.
+
+Input formats: asciidoc, biblatex, bibtex, bits, commonmark, commonmark_x, creole, csljson, csv, djot, docbook, docx, dokuwiki, endnotexml, epub, fb2, fodt, gfm, haddock, html, ipynb, jats, jira, json, latex, man, markdown, markdown_github, markdown_mmd, markdown_phpextra, markdown_strict, mdoc, mediawiki, muse, native, odt, opml, org, pod, pptx, ris, rst, rtf, t2t, textile, tikiwiki, tsv, twiki, typst, vimwiki, xlsx, xml.
+
+Output formats: ansi, asciidoc, asciidoc_legacy, asciidoctor, bbcode, bbcode_fluxbb, bbcode_hubzilla, bbcode_phpbb, bbcode_steam, bbcode_xenforo, beamer, biblatex, bibtex, chunkedhtml, commonmark, commonmark_x, context, csljson, djot, docbook, docbook4, docbook5, docx, dokuwiki, dzslides, epub, epub2, epub3, fb2, fodt, gfm, haddock, html, html4, html5, icml, ipynb, jats, jats_archiving, jats_articleauthoring, jats_publishing, jira, json, latex, man, markdown, markdown_github, markdown_mmd, markdown_phpextra, markdown_strict, markua, mediawiki, ms, muse, native, odt, opendocument, opml, org, pdf, plain, pptx, revealjs, rst, rtf, s5, slideous, slidy, t2t, tei, texinfo, textile, typst, vimdoc, xml, xwiki, zimwiki.
+
+## Differences from Pandoc that a user can see
+
+- Default citation style: The built-in style and locales are Weavon's own work. Some citations can differ from Pandoc's default.csl. What to do: Use --csl with the style that you need.
+- DOCX, ODT, FODT, and PPTX styles: Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ. What to do: Use --reference-doc with your reference document.
+- EPUB stylesheet: Weavon uses its own default stylesheet. What to do: Use --css.
+- Translated labels: Weavon has its own labels (for example Abstract) for 107 language tags. Some labels differ from Pandoc. What to do: Put translation files in DATADIR/translations/.
+- Syntax highlighting: Weavon has built-in definitions for 137 languages. Pandoc lists 194 language names. Code in a language without a definition is plain text. What to do: Use --syntax-definition FILE.xml with a KDE definition.
+- --print-default-data-file: Templates and some built-in data are available. Pandoc translation files are not. What to do: Get other files from the Pandoc distribution.
+- Shell completion: Weavon makes its own completion scripts. What to do: None.
+- Limits: Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input. What to do: None for normal documents.
+- Error messages: Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ. What to do: None.
+
+## Compat mode and native mode
+
+- Compat mode: run the program as pandoc (through a link) or give --compat=pandoc-3.13. Weavon then behaves as Pandoc 3.13. The native features are off. Compat mode reads no configuration file and makes no network request that Pandoc does not make.
+- Native mode: run the program as weavon. Weavon accepts the same command line and adds native workflows. Each native-only extension has the prefix x_.
+
+## Native subcommands and features
+
+- weavon build and --output-dir: convert many files in parallel (-j N). weavon watch: convert again when an input changes.
+- weavon.yaml: project file with named profiles (--profile NAME). --print-config prints each value and its origin. Keys that run programs or write files apply only from a trusted file (--trust-config). x_include includes other files inside the project root.
+- weavon diff OLD NEW: semantic diff, block by block and word by word. Output: Word tracked changes (DOCX), CriticMarkup, HTML with ins and del, Markdown, JSON, or a PDF redline.
+- weavon chunk: JSON Lines chunks for RAG, with heading_path, markdown, token_estimate, char_count, block_start, and block_end. --max-tokens N sets the size.
+- weavon lint: 10 accessibility and DocOps rules, output as human text, JSON, or SARIF 2.1.0 (--diagnostics=human|json|sarif).
+- weavon fmt: formats Markdown, and refuses output whose document tree differs from the input. weavon fmt --check fails on unformatted files.
+- weavon inspect: prints the format, the extensions, and the tree. weavon doctor: checks the environment.
+- --main-content, --clean, --base-url, and -t llm-markdown: clean Markdown from HTML for LLMs. --emit-llms-txt writes llms.txt and llms-full.txt for a batch.
+- -f obsidian: callouts, alerts, embeds, block references, and tags. Writers: docusaurus-mdx, mkdocs-md, hugo-md, starlight-md, myst-md.
+- x_crossref: numbers figures, tables, equations, listings, and sections. x_diagrams: Mermaid, Graphviz DOT, and D2 as SVG in pure Rust.
+- --resolve-citations=lockfile: resolves doi:, arxiv:, pmid:, and isbn: keys from weavon-citations.lock.json with no network request.
+- --math-svg: TeX math as SVG in HTML, with no MathJax.
+- SOURCE_DATE_EPOCH: byte-identical DOCX, EPUB, ODT, PPTX, and embedded PDF output.
+- weavon server: pandoc-server compatible, plus GET /healthz, GET /metrics (Prometheus), and POST /v1/convert, /v1/diff, /v1/chunk, /v1/lint with raw bytes.
+
+## Embedded PDF engine
+
+--pdf-engine=embedded writes PDF 1.7 directly from the document tree, in pure Rust with no unsafe code. It needs no TeX Live and runs no external program, so it works with --sandbox and with an empty PATH. The PDF has bookmarks (/Outlines), links, tables, code blocks, callouts, and footnotes. The engine embeds JPEG and PNG images and tags each PDF for PDF/UA with alt text for figures. With SOURCE_DATE_EPOCH set, the bytes are the same on each run. The engine uses the standard PDF fonts, so it writes Latin text only (the WinAnsi character set). Raw LaTeX gives the warning W_PDF_UNSUPPORTED_RAW_LATEX. For other text and for raw LaTeX, use an external engine such as --pdf-engine=lualatex. In compat mode, Weavon uses the 15 external engines of --pdf-engine.
+
+## PDF reader
+
+The opt-in Cargo feature reader-pdf reads born-digital PDF in native mode. A tagged PDF gives its blocks from the structure tree. An untagged page gives headings, paragraphs, lists, and tables from the layout. The reader does no OCR. A page with images and no text goes to a PdfPageFallback hook, or gives the warning W_PDF_SCANNED_PAGE_NEEDS_OCR.
+
+## Bindings and embedding
+
+- Rust: the weavon crate, with one Cargo feature for each group of formats (for example format-markdown). PolicyHost limits the files, URL hosts, and programs that a conversion can use.
+- C ABI: the weavon-c crate (include/weavon.h) for conversion (also PDF), diff, chunks, and lint. Each call runs in a sandbox with no files, no network, and no processes, with input and output limits of 64 MiB.
+- Python: bindings/python calls the C ABI through ctypes. Install: cargo build -p weavon-c --release, pip install ./bindings/python, then set WEAVON_LIB_PATH.
+- Node.js: bindings/node runs the WebAssembly module, with TypeScript types. Node.js 22 or later. Install: cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf, then npm install ./bindings/node.
+- Both bindings run in the process with no subprocess, and give a typed Pandoc AST and a walk function for filters in the host language.
+
+## WebAssembly
+
+The weavon-wasm crate builds a browser module with an ES module wrapper (crates/weavon-wasm/js/weavon.mjs). It needs no npm package. The operations are convert, convertBytes, diff, chunk, lint, sniffFormat, and version. Each call runs in a sandbox. Bundle sizes (dist profile): core (Markdown and HTML) 5,079,730 bytes raw and 2,053,977 bytes gzipped; core with the pdf feature 5,595,198 bytes raw and 2,240,817 bytes gzipped. The playground at https://weavon.github.io/weavon/playground.html runs it.
+
+## Benchmarks
+
+On 1 MB inputs, Weavon is 6.4 to 22.9 times faster than Pandoc 3.13 in wall time.
+
+Wall time of the command-line program on 1 MB inputs, 2026-12-01, MacBookPro17,1, Apple M1, 16 GiB memory, external exFAT drive, macOS 27.0.1 (arm64). Median of 15 runs. Output byte-equal to Pandoc 3.13.
+
+| Conversion | Weavon | Pandoc 3.13 | Speedup | Weavon peak RSS | Pandoc peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Startup (--version) | 4.4 ms | 34.7 ms | 7.9x | 3.7 MiB | 36.6 MiB |
+| CommonMark to JSON | 36.4 ms | 597.5 ms | 16.4x | 82.1 MiB | 229.3 MiB |
+| HTML to JSON | 32.3 ms | 739.8 ms | 22.9x | 58.4 MiB | 383.2 MiB |
+| JSON to HTML | 22.2 ms | 242.6 ms | 10.9x | 30.4 MiB | 155.0 MiB |
+| JSON to LaTeX | 20.6 ms | 225.8 ms | 11.0x | 28.7 MiB | 153.7 MiB |
+| Markdown to HTML | 136.2 ms | 2,235.4 ms | 16.4x | 131.1 MiB | 263.2 MiB |
+| Markdown to HTML, no highlighting | 116.9 ms | 2,029.2 ms | 17.4x | 127.4 MiB | 251.5 MiB |
+| LaTeX to JSON | 88.6 ms | 566.4 ms | 6.4x | 102.8 MiB | 152.5 MiB |
+| DOCX (108,533 bytes) to JSON | 224.2 ms | 1,752.6 ms | 7.8x | 231.9 MiB | 463.3 MiB |
+
+Release 0.1.0, CPU time, 2026-11-30:
+
+| Measurement | Weavon | Pandoc | Weavon / Pandoc |
+| --- | ---: | ---: | ---: |
+| Startup, --version, median CPU | 2.73 ms | 18.36 ms | 0.149 |
+| Startup, empty Markdown to HTML, median CPU | 3.33 ms | 19.19 ms | 0.173 |
+| Markdown to HTML, 1.29 MB input, median CPU | 556.6 ms | 3,103.1 ms | 0.179 |
+| JSON to HTML, 8.19 MB input, median CPU | 245.9 ms | 1,686.7 ms | 0.143 |
+| Corpus, 690 conversions in sequence, CPU | 5.82 s | 73.73 s | 0.079 |
+| Corpus, median peak memory of one conversion | 7.2 MiB | 109.3 MiB | 0.065 |
+
+Program size: Weavon v0.1.0 13,360,368 bytes (13.4 MB, 12.74 MiB). Pandoc 3.13 195,370,176 bytes (186.3 MiB).
+
+Published reference numbers (not run locally; Carta was not installed on the test machine; ferrodoc was not installed and has no number):
+
+| Conversion | Weavon | Carta (published) |
+| --- | ---: | ---: |
+| CommonMark to JSON | 36.4 ms | 46.0 ms |
+| HTML to JSON | 32.3 ms | 69.0 ms |
+| JSON to HTML | 22.2 ms | 6.6 ms |
+| JSON to LaTeX | 20.6 ms | 7.3 ms |
+
+## Safety
+
+Weavon treats each input as untrusted. Readers stop at limits, and they do not stop the program with a panic. The Rust code forbids unsafe code, with audited exceptions in weavon-lua (two calls to the Lua C interface) and weavon-c (C pointers). --sandbox restricts file and network access, as in Pandoc. The HTML writer is not a sanitizer.
+
+## Install
+
+- macOS and Linux: curl -fsSL https://weavon.github.io/weavon/install.sh | sh
+- Drop-in Pandoc: curl -fsSL https://weavon.github.io/weavon/install.sh | sh -s -- --as-pandoc
+- Windows PowerShell: irm https://weavon.github.io/weavon/install.ps1 | iex
+- Cargo: cargo binstall --git https://github.com/weavon/weavon weavon-cli. Without cargo-binstall: cargo install --locked --git https://github.com/weavon/weavon weavon-cli
+- From source: git clone https://github.com/weavon/weavon, then cargo build --release -p weavon-cli. Needs Rust 1.99 or later and a C compiler.
+- Prebuilt programs for macOS (arm64, x86_64), Linux (x86_64, arm64), and Windows (x86_64) are on https://github.com/weavon/weavon/releases with the v0.1.0 tag. The installers download them from there.
+- Use as pandoc: ln -s "$(command -v weavon)" ~/.local/bin/pandoc. With the name pandoc, the first line of --version is "pandoc 3.13" and the second line names Weavon.

@@ -1,0 +1,284 @@
+//! `weavon doctor`: the environment checks (ADR 34 item 5).
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use weavon::config::discover_config_path;
+use weavon::{NativeHost, Result, WEAVON_VERSION};
+
+use super::args::{Arg, Args};
+use super::document::write_output;
+
+pub(super) const USAGE: &str = "\
+Usage: weavon doctor [--json]
+
+Reports the version, the mode, the Lua and server support, the highlight
+syntaxes, the user data folder, the project file, the pandoc program on
+the PATH, the built-in PDF engine and the PDF engines on the PATH.
+
+Options:
+      --json    Print a JSON object.
+  -h, --help    Show this text.
+";
+
+const KNOWN: &[&str] = &["json", "help"];
+
+/// The status of the embedded engine. It is part of the program, so it is
+/// always present.
+const EMBEDDED_STATUS: &str = "built-in (pure Rust)";
+
+/// The external PDF engines that `--pdf-engine` can run.
+const PDF_ENGINES: [&str; 11] = [
+    "pdflatex",
+    "xelatex",
+    "lualatex",
+    "typst",
+    "tectonic",
+    "wkhtmltopdf",
+    "weasyprint",
+    "prince",
+    "groff",
+    "context",
+    "pdfroff",
+];
+
+/// The facts of the environment.
+struct Report {
+    lua: bool,
+    server: bool,
+    syntaxes: usize,
+    data_dir: String,
+    data_dir_exists: bool,
+    csl_locales: usize,
+    config: Option<String>,
+    pandoc: Pandoc,
+    engines: Vec<(&'static str, Option<PathBuf>)>,
+}
+
+/// The `pandoc` program that the PATH finds.
+enum Pandoc {
+    /// No `pandoc` on the PATH.
+    Missing,
+    /// `pandoc` is this program, through a link or a copy (drop-in mode).
+    Weavon(PathBuf),
+    /// `pandoc` is another program.
+    Other(PathBuf),
+}
+
+impl Pandoc {
+    fn find(path: &std::ffi::OsStr) -> Pandoc {
+        let Some(found) = find_program("pandoc", path) else {
+            return Pandoc::Missing;
+        };
+        if is_this_program(&found) {
+            Pandoc::Weavon(found)
+        } else {
+            Pandoc::Other(found)
+        }
+    }
+
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Pandoc::Missing => None,
+            Pandoc::Weavon(path) | Pandoc::Other(path) => Some(path),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Pandoc::Missing => "not found\n  hint: run ln -s \"$(command -v weavon)\" \
+                 ~/.local/bin/pandoc to turn drop-in mode on"
+                .to_owned(),
+            Pandoc::Weavon(path) => format!(
+                "{} (weavon, drop-in mode is on)\n  hint: remove {} to turn drop-in mode off",
+                path.display(),
+                path.display()
+            ),
+            Pandoc::Other(path) => format!(
+                "{} (another program)\n  hint: link pandoc to weavon in a folder before {} \
+                 on the PATH to turn drop-in mode on",
+                path.display(),
+                path.parent().unwrap_or(path).display()
+            ),
+        }
+    }
+}
+
+/// Returns whether `path` runs this program: the same file after the links
+/// are resolved, or a copy with the same bytes (a Windows `pandoc.exe`).
+fn is_this_program(path: &Path) -> bool {
+    let Ok(this) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+        return false;
+    };
+    let candidate = if path.is_file() {
+        path.to_path_buf()
+    } else {
+        path.with_extension("exe")
+    };
+    let Ok(candidate) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    if candidate == this {
+        return true;
+    }
+    let same_size = match (candidate.metadata(), this.metadata()) {
+        (Ok(a), Ok(b)) => a.len() == b.len(),
+        _ => false,
+    };
+    same_size
+        && matches!(
+            (std::fs::read(&candidate), std::fs::read(&this)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    let mut args = Args::new("doctor", KNOWN, arguments);
+    let mut json = false;
+    while let Some(arg) = args.next_arg() {
+        match arg {
+            Arg::Option(name, value) if name == "--json" => {
+                args.flag(&name, value)?;
+                json = true;
+            }
+            Arg::Option(name, _) => return Err(args.unknown(&name)),
+            Arg::Positional(path) => return Err(args.extra(&path)),
+        }
+    }
+    let report = collect();
+    let text = if json {
+        report_json(&report)
+    } else {
+        report_text(&report)
+    };
+    write_output(None, text.as_bytes())?;
+    Ok(0)
+}
+
+fn collect() -> Report {
+    let data_dir = crate::default_user_data_dir();
+    let csl = Path::new(&data_dir).join("csl");
+    let csl_locales = std::fs::read_dir(&csl).map_or(0, |entries| {
+        entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("locales-"))
+            .count()
+    });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let engines = PDF_ENGINES
+        .iter()
+        .map(|engine| (*engine, find_program(engine, &path)))
+        .collect();
+    Report {
+        pandoc: Pandoc::find(&path),
+        lua: cfg!(feature = "lua"),
+        server: cfg!(feature = "server"),
+        syntaxes: weavon_highlight::Registry::embedded().syntaxes().count(),
+        data_dir_exists: Path::new(&data_dir).is_dir(),
+        data_dir,
+        csl_locales,
+        config: discover_config_path(".", &mut NativeHost),
+        engines,
+    }
+}
+
+/// Returns the path of an executable file with the name in a folder of
+/// `path`.
+fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|dir| {
+        let candidate = dir.join(name);
+        is_executable(&candidate).then_some(candidate)
+    })
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file() || path.with_extension("exe").is_file()
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn report_text(report: &Report) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "weavon {WEAVON_VERSION}");
+    let _ = writeln!(
+        out,
+        "mode: native (--compat=pandoc-3.13 selects compat mode)"
+    );
+    let _ = writeln!(out, "lua: {} (Lua 5.4 with LPeg)", yes_no(report.lua));
+    let _ = writeln!(out, "server: {}", yes_no(report.server));
+    let _ = writeln!(out, "highlight syntaxes: {}", report.syntaxes);
+    let _ = writeln!(
+        out,
+        "user data directory: {} ({})",
+        report.data_dir,
+        if report.data_dir_exists {
+            "found"
+        } else {
+            "missing"
+        }
+    );
+    let _ = writeln!(out, "csl locales in user data: {}", report.csl_locales);
+    let _ = writeln!(
+        out,
+        "config: {}",
+        report.config.as_deref().unwrap_or("none")
+    );
+    let _ = writeln!(out, "pandoc on path: {}", report.pandoc.line());
+    out.push_str("pdf engines:\n");
+    let _ = writeln!(out, "  {}: {EMBEDDED_STATUS}", weavon_pdf::EMBEDDED_ENGINE);
+    for (engine, found) in &report.engines {
+        match found {
+            Some(path) => {
+                let _ = writeln!(out, "  {engine}: {}", path.display());
+            }
+            None => {
+                let _ = writeln!(out, "  {engine}: not found");
+            }
+        }
+    }
+    out
+}
+
+fn report_json(report: &Report) -> String {
+    let embedded = (
+        weavon_pdf::EMBEDDED_ENGINE.to_owned(),
+        json!(EMBEDDED_STATUS),
+    );
+    let engines: serde_json::Map<String, serde_json::Value> = std::iter::once(embedded)
+        .chain(report.engines.iter().map(|(engine, found)| {
+            let value = found.as_ref().map_or(serde_json::Value::Null, |path| {
+                json!(path.display().to_string())
+            });
+            ((*engine).to_owned(), value)
+        }))
+        .collect();
+    let value = json!({
+        "version": WEAVON_VERSION,
+        "mode": "native",
+        "lua": report.lua,
+        "lpeg": report.lua,
+        "server": report.server,
+        "highlight_syntaxes": report.syntaxes,
+        "user_data_dir": report.data_dir,
+        "user_data_dir_exists": report.data_dir_exists,
+        "csl_locales": report.csl_locales,
+        "config": report.config,
+        "pandoc_on_path": report.pandoc.path().map(|path| path.display().to_string()),
+        "pandoc_is_weavon": matches!(report.pandoc, Pandoc::Weavon(_)),
+        "pdf_engines": engines,
+    });
+    let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
+    text.push('\n');
+    text
+}

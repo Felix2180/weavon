@@ -1,0 +1,395 @@
+//! The tagged structure of the embedded engine (PDF/UA).
+//!
+//! The layout opens a structure element for each block, for example `/P`
+//! for a paragraph. Each piece of page content goes into a marked-content
+//! sequence: `/Tag <</MCID n>> BDC ... EMC` for document content, and
+//! `/Artifact BMC ... EMC` for decoration such as rules, fills and page
+//! numbers. The sequences never nest, so each `BDC` and `BMC` has exactly
+//! one `EMC`, also across page breaks.
+
+use std::fmt::Write as _;
+
+/// A child of a structure element.
+#[derive(Clone, Copy, Debug)]
+enum Kid {
+    Elem(usize),
+    /// A marked-content sequence on a page.
+    Mcid {
+        page: usize,
+        mcid: usize,
+    },
+    /// A link annotation, by its index in the annotation list.
+    Annot(usize),
+}
+
+/// One structure element.
+#[derive(Debug)]
+struct Elem {
+    tag: &'static str,
+    parent: usize,
+    kids: Vec<Kid>,
+    alt: Option<String>,
+    /// Extra attribute entries, for example `/O /Table /Scope /Column`.
+    attributes: Option<String>,
+}
+
+/// The kind of the open marked-content sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Open {
+    Tagged(usize),
+    Artifact,
+}
+
+/// What a piece of content belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// The innermost open element.
+    Content,
+    /// A given element, for example a list label or a link.
+    Elem(usize),
+    /// Decoration that is not document content.
+    Artifact,
+}
+
+/// The structure tree while the layout runs.
+#[derive(Debug)]
+pub(super) struct Tagger {
+    elems: Vec<Elem>,
+    stack: Vec<usize>,
+    open: Option<Open>,
+    /// While above zero, all content is artifact content, for example a
+    /// table header that repeats on a new page.
+    artifact_depth: usize,
+    /// For each page, the element of each marked-content identifier.
+    parents: Vec<Vec<usize>>,
+}
+
+/// The identifier of the document element.
+pub(super) const DOCUMENT: usize = 0;
+
+impl Default for Tagger {
+    fn default() -> Self {
+        Tagger {
+            elems: vec![Elem {
+                tag: "Document",
+                parent: DOCUMENT,
+                kids: Vec::new(),
+                alt: None,
+                attributes: None,
+            }],
+            stack: vec![DOCUMENT],
+            open: None,
+            artifact_depth: 0,
+            parents: Vec::new(),
+        }
+    }
+}
+
+impl Tagger {
+    /// Returns the innermost open element.
+    pub(super) fn top(&self) -> usize {
+        self.stack.last().copied().unwrap_or(DOCUMENT)
+    }
+
+    /// Makes a child element of `parent` and returns its identifier. The
+    /// element does not open.
+    pub(super) fn create(&mut self, tag: &'static str, parent: usize) -> usize {
+        let id = self.elems.len();
+        self.elems.push(Elem {
+            tag,
+            parent,
+            kids: Vec::new(),
+            alt: None,
+            attributes: None,
+        });
+        self.elems[parent].kids.push(Kid::Elem(id));
+        id
+    }
+
+    /// Makes a child element of the innermost open element and opens it.
+    pub(super) fn begin(&mut self, tag: &'static str) -> usize {
+        let id = self.create(tag, self.top());
+        self.stack.push(id);
+        id
+    }
+
+    /// Opens an element again, for example a table cell after a page break.
+    pub(super) fn push(&mut self, id: usize) {
+        self.stack.push(id);
+    }
+
+    /// Closes the innermost element. The document element stays open.
+    pub(super) fn end(&mut self) {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+        }
+    }
+
+    pub(super) fn set_alt(&mut self, id: usize, alt: &str) {
+        self.elems[id].alt = Some(alt.to_owned());
+    }
+
+    pub(super) fn set_attributes(&mut self, id: usize, attributes: String) {
+        self.elems[id].attributes = Some(attributes);
+    }
+
+    /// Makes the content that follows artifact content until the matching
+    /// [`Tagger::end_artifact`].
+    pub(super) fn begin_artifact(&mut self) {
+        self.artifact_depth += 1;
+    }
+
+    /// Returns `true` while all content is artifact content.
+    pub(super) fn is_artifact(&self) -> bool {
+        self.artifact_depth > 0
+    }
+
+    pub(super) fn end_artifact(&mut self) {
+        self.artifact_depth = self.artifact_depth.saturating_sub(1);
+    }
+
+    /// Makes sure that the content stream `out` of page `page` has the
+    /// right marked-content sequence open for the next content.
+    pub(super) fn mark(&mut self, out: &mut String, page: usize, mark: Mark) {
+        let want = match mark {
+            _ if self.artifact_depth > 0 => Open::Artifact,
+            Mark::Artifact => Open::Artifact,
+            Mark::Content => Open::Tagged(self.top()),
+            Mark::Elem(id) => Open::Tagged(id),
+        };
+        if self.open == Some(want) {
+            return;
+        }
+        self.close(out);
+        match want {
+            Open::Artifact => out.push_str("/Artifact BMC\n"),
+            Open::Tagged(id) => {
+                if self.parents.len() <= page {
+                    self.parents.resize_with(page + 1, Vec::new);
+                }
+                let mcid = self.parents[page].len();
+                self.parents[page].push(id);
+                self.elems[id].kids.push(Kid::Mcid { page, mcid });
+                let _ = writeln!(out, "/{} <</MCID {mcid}>> BDC", self.elems[id].tag);
+            }
+        }
+        self.open = Some(want);
+    }
+
+    /// Closes the open marked-content sequence, for example at the end of
+    /// a page.
+    pub(super) fn close(&mut self, out: &mut String) {
+        if self.open.take().is_some() {
+            out.push_str("EMC\n");
+        }
+    }
+
+    /// Changes the structure type of an element, for example a `/Link`
+    /// element whose target is not in the document.
+    pub(super) fn retag(&mut self, id: usize, tag: &'static str) {
+        self.elems[id].tag = tag;
+    }
+
+    /// Adds a link annotation to an element.
+    pub(super) fn add_annot(&mut self, id: usize, annot: usize) {
+        self.elems[id].kids.push(Kid::Annot(annot));
+    }
+
+    /// Returns the finished tree.
+    pub(super) fn finish(self, pages: usize) -> StructTree {
+        let mut parents = self.parents;
+        parents.resize_with(pages, Vec::new);
+        StructTree {
+            elems: self.elems,
+            parents,
+        }
+    }
+}
+
+/// The finished structure tree.
+#[derive(Debug)]
+pub(super) struct StructTree {
+    elems: Vec<Elem>,
+    parents: Vec<Vec<usize>>,
+}
+
+/// A link annotation in the PDF file.
+pub(super) struct AnnotRef {
+    /// The object number.
+    pub(super) obj: u32,
+    pub(super) page: usize,
+    /// The key of the annotation in the parent tree.
+    pub(super) key: usize,
+}
+
+/// The PDF objects of a structure tree.
+pub(super) struct TreeObjects {
+    /// The object number of the structure tree root.
+    pub(super) root: u32,
+    pub(super) objects: Vec<(u32, String)>,
+}
+
+impl StructTree {
+    /// Returns the PDF objects of the tree. `alloc` gives new object
+    /// numbers, `page_ids` has the object number of each page, and
+    /// `annots` has an entry for each annotation of the layout. Elements
+    /// without content do not go into the file.
+    pub(super) fn objects(
+        &self,
+        alloc: &mut dyn FnMut() -> u32,
+        page_ids: &[u32],
+        annots: &[Option<AnnotRef>],
+        text_string: &dyn Fn(&str) -> String,
+    ) -> TreeObjects {
+        let count = self.elems.len();
+        let mut owners: Vec<Option<usize>> = vec![None; annots.len()];
+        for (id, elem) in self.elems.iter().enumerate() {
+            for kid in &elem.kids {
+                if let Kid::Annot(index) = kid
+                    && let Some(owner) = owners.get_mut(*index)
+                {
+                    *owner = Some(id);
+                }
+            }
+        }
+        // Children come after their parents, so one reverse pass marks each
+        // element that has content.
+        let mut kept = vec![false; count];
+        kept[DOCUMENT] = true;
+        for id in (1..count).rev() {
+            let elem = &self.elems[id];
+            let content = elem.kids.iter().any(|kid| match kid {
+                Kid::Elem(child) => kept[*child],
+                Kid::Mcid { .. } => true,
+                Kid::Annot(index) => annots.get(*index).is_some_and(Option::is_some),
+            });
+            if content {
+                kept[id] = true;
+            }
+        }
+        let root = alloc();
+        let parent_tree = alloc();
+        let mut ids = vec![0u32; count];
+        for id in 0..count {
+            if kept[id] {
+                ids[id] = alloc();
+            }
+        }
+
+        let mut objects = Vec::new();
+        for (id, elem) in self.elems.iter().enumerate() {
+            if !kept[id] {
+                continue;
+            }
+            let first_page = elem.kids.iter().find_map(|kid| match kid {
+                Kid::Mcid { page, .. } => Some(*page),
+                _ => None,
+            });
+            let parent = if id == DOCUMENT {
+                root
+            } else {
+                ids[elem.parent]
+            };
+            let mut body = format!("<< /Type /StructElem /S /{} /P {parent} 0 R", elem.tag);
+            if let Some(page) = first_page {
+                let _ = write!(body, " /Pg {} 0 R", page_ids[page]);
+            }
+            let mut kids = Vec::new();
+            for kid in &elem.kids {
+                match *kid {
+                    Kid::Elem(child) if kept[child] => kids.push(format!("{} 0 R", ids[child])),
+                    Kid::Elem(_) => {}
+                    Kid::Mcid { page, mcid } if Some(page) == first_page => {
+                        kids.push(mcid.to_string());
+                    }
+                    Kid::Mcid { page, mcid } => kids.push(format!(
+                        "<< /Type /MCR /Pg {} 0 R /MCID {mcid} >>",
+                        page_ids[page]
+                    )),
+                    Kid::Annot(index) => {
+                        if let Some(Some(annot)) = annots.get(index) {
+                            kids.push(format!(
+                                "<< /Type /OBJR /Pg {} 0 R /Obj {} 0 R >>",
+                                page_ids[annot.page], annot.obj
+                            ));
+                        }
+                    }
+                }
+            }
+            let _ = write!(body, " /K [{}]", kids.join(" "));
+            if let Some(alt) = &elem.alt {
+                let _ = write!(body, " /Alt {}", text_string(alt));
+            }
+            if let Some(attributes) = &elem.attributes {
+                let _ = write!(body, " /A << {attributes} >>");
+            }
+            body.push_str(" >>");
+            objects.push((ids[id], body));
+        }
+
+        let mut nums = String::new();
+        for (page, mcids) in self.parents.iter().enumerate() {
+            let refs: Vec<String> = mcids.iter().map(|id| format!("{} 0 R", ids[*id])).collect();
+            let _ = write!(nums, " {page} [{}]", refs.join(" "));
+        }
+        let mut next_key = self.parents.len();
+        for (annot, owner) in annots.iter().zip(&owners) {
+            if let (Some(annot), Some(owner)) = (annot, owner) {
+                let _ = write!(nums, " {} {} 0 R", annot.key, ids[*owner]);
+                next_key = next_key.max(annot.key + 1);
+            }
+        }
+        objects.push((parent_tree, format!("<< /Nums [{} ] >>", nums)));
+        objects.push((
+            root,
+            format!(
+                "<< /Type /StructTreeRoot /K {} 0 R /ParentTree {parent_tree} 0 R /ParentTreeNextKey {next_key} >>",
+                ids[DOCUMENT]
+            ),
+        ));
+        TreeObjects { root, objects }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balances_marked_content_and_prunes_empty_elements() {
+        let mut tagger = Tagger::default();
+        let mut out = String::new();
+        let para = tagger.begin("P");
+        tagger.mark(&mut out, 0, Mark::Content);
+        tagger.mark(&mut out, 0, Mark::Content);
+        tagger.mark(&mut out, 0, Mark::Artifact);
+        tagger.mark(&mut out, 0, Mark::Elem(para));
+        tagger.end();
+        tagger.begin("Div");
+        tagger.end();
+        tagger.close(&mut out);
+        assert_eq!(
+            out,
+            "/P <</MCID 0>> BDC\nEMC\n/Artifact BMC\nEMC\n/P <</MCID 1>> BDC\nEMC\n"
+        );
+        let tree = tagger.finish(1);
+        let mut next = 10;
+        let mut alloc = || {
+            next += 1;
+            next
+        };
+        let objects = tree.objects(&mut alloc, &[5], &[], &|text| format!("({text})"));
+        let bodies: Vec<&str> = objects
+            .objects
+            .iter()
+            .map(|(_, body)| body.as_str())
+            .collect();
+        assert!(
+            bodies
+                .iter()
+                .any(|body| body.contains("/S /P ") && body.contains("/K [0 1]"))
+        );
+        assert!(!bodies.iter().any(|body| body.contains("/S /Div")));
+        assert!(bodies.iter().any(|body| body.contains("/Nums [ 0 [")));
+    }
+}

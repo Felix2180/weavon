@@ -1,0 +1,242 @@
+//! Stretched delimiters, `\\left ... \\right`, and tables.
+
+use super::style::{Atom, Ctx, Level, variant_font};
+use super::{Layout, append, join};
+use crate::render::{self, Unsupported};
+use crate::svg::boxes::{Elem, Font, LayoutBox};
+use crate::svg::{metrics, shapes};
+use crate::tree::{Aligns, Class, Exp, Row};
+
+/// The column alignment of column `i`, and whether the column has no
+/// padding on that side. The rule is the rule of the MathML writer.
+fn column_align(
+    aligns: &Aligns,
+    i: usize,
+    columns: usize,
+    first_row: usize,
+) -> (&'static str, bool) {
+    match aligns {
+        Aligns::All(align) => (align, false),
+        Aligns::FirstRow(align) if i < first_row => (align, false),
+        Aligns::FirstRow(_) => ("center", false),
+        Aligns::Pairs if i.is_multiple_of(2) => ("right", columns.is_multiple_of(2)),
+        Aligns::Pairs => ("left", columns.is_multiple_of(2)),
+        Aligns::Cycle(turns) => (
+            turns
+                .get(i % turns.len().max(1))
+                .copied()
+                .unwrap_or("center"),
+            false,
+        ),
+        Aligns::Columns(list) => list.get(i).copied().unwrap_or(("center", false)),
+    }
+}
+
+impl Layout {
+    pub(super) fn fenced(
+        &mut self,
+        open: Option<&str>,
+        body: &[Exp],
+        close: Option<&str>,
+        ctx: Ctx,
+    ) -> Result<LayoutBox, Unsupported> {
+        let s = ctx.s();
+        let classes = render::classes(body);
+        // `\middle` takes the size of the other items, so it waits.
+        let mut boxes = Vec::with_capacity(body.len());
+        for (exp, class) in body.iter().zip(&classes) {
+            boxes.push(match exp {
+                Exp::Middle(_) => None,
+                exp => Some(self.exp(exp, *class, ctx)?),
+            });
+        }
+        let (mut ascent, mut descent) = (0.0_f64, 0.0_f64);
+        for b in boxes.iter().flatten() {
+            ascent = ascent.max(b.ascent);
+            descent = descent.max(b.descent);
+        }
+        let axis = ctx.axis();
+        let half = (ascent - axis).max(descent + axis);
+        let height = (2.0 * half * 0.901).max(2.0 * half - 0.5 * s);
+        let mut filled = Vec::with_capacity(body.len());
+        for (exp, b) in body.iter().zip(boxes) {
+            filled.push(match (exp, b) {
+                (_, Some(b)) => b,
+                (Exp::Middle(text), None) => self.delimiter(text, height, ctx)?,
+                (_, None) => LayoutBox::default(),
+            });
+        }
+        let inner = join(body, &classes, filled, None, ctx);
+        let mut out = match open {
+            Some(text) => self.delimiter(text, height, ctx)?,
+            None => LayoutBox::space(0.12 * s),
+        };
+        append(&mut out, inner);
+        let close = match close {
+            Some(text) => self.delimiter(text, height, ctx)?,
+            None => LayoutBox::space(0.12 * s),
+        };
+        append(&mut out, close);
+        Ok(out)
+    }
+
+    /// A delimiter with the total `height`, centred on the axis. A small
+    /// height gives the plain glyph.
+    pub(super) fn delimiter(
+        &mut self,
+        text: &str,
+        height: f64,
+        ctx: Ctx,
+    ) -> Result<LayoutBox, Unsupported> {
+        let s = ctx.s();
+        let other = ctx.alphabet.map(|a| a.other);
+        if height <= 1.05 * s || !height.is_finite() {
+            return self.glyph(text, other, false, s);
+        }
+        let top = -ctx.axis() - height / 2.0;
+        let bottom = top + height;
+        if let Some(shape) = shapes::delimiter(text, top, bottom, s) {
+            self.emit(shape.elems.len())?;
+            return Ok(shape);
+        }
+        // No vector form: stretch the glyph to the height.
+        let (font, pairs) = other.map_or((Font::default(), &[][..]), variant_font);
+        let m = metrics::measure(text, font);
+        let natural = (m.ascent + m.descent).max(0.1) * s;
+        let stretch = (height / natural).clamp(1.0, 1000.0);
+        let width = m.width * s;
+        let mut out = LayoutBox {
+            width,
+            ascent: -top,
+            descent: bottom,
+            elems: Vec::new(),
+        };
+        if !text.is_empty() {
+            self.emit(1)?;
+            out.elems.push(Elem::Text {
+                x: width / 2.0,
+                y: top + m.ascent * s * stretch,
+                size: s,
+                stretch,
+                font,
+                text: text
+                    .chars()
+                    .map(|c| render::variant_char(pairs, c))
+                    .collect(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub(super) fn sized(
+        &mut self,
+        percent: &str,
+        delimiter: &Exp,
+        ctx: Ctx,
+    ) -> Result<LayoutBox, Unsupported> {
+        let Exp::Sym(_, text) = delimiter else {
+            return self.exp(delimiter, Class::Ord, ctx);
+        };
+        let factor = percent
+            .trim_end_matches('%')
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .unwrap_or(100.0)
+            / 100.0;
+        self.delimiter(text, factor.clamp(0.0, 10.0) * ctx.s(), ctx)
+    }
+
+    pub(super) fn table(
+        &mut self,
+        aligns: &Aligns,
+        rows: &[Row],
+        ctx: Ctx,
+    ) -> Result<LayoutBox, Unsupported> {
+        let s = ctx.s();
+        // A table resets display style, as `<mtable>` does.
+        let cell_ctx = if ctx.level == Level::Display {
+            ctx.at(Level::Text)
+        } else {
+            ctx
+        };
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let first_row = rows.first().map_or(0, Vec::len);
+        let mut grid = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut cells = Vec::with_capacity(row.len());
+            for (i, cell) in row.iter().enumerate() {
+                // In `aligned`, a relation at the start of a left column
+                // keeps its space, as if an empty item came before it.
+                let lead = (*aligns == Aligns::Pairs && !i.is_multiple_of(2)).then_some(Atom::Ord);
+                cells.push(self.list_after(cell, lead, cell_ctx)?);
+            }
+            grid.push(cells);
+        }
+        let mut widths = vec![0.0_f64; columns];
+        for row in &grid {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = width.max(cell.width);
+            }
+        }
+        let column_aligns: Vec<_> = (0..columns)
+            .map(|i| column_align(aligns, i, columns, first_row))
+            .collect();
+        // Half the column gap on each side of a column, except on a side
+        // with no padding.
+        let half = 0.5 * s;
+        let mut xs = Vec::with_capacity(columns);
+        let mut x = 0.0;
+        let mut previous: Option<(&str, bool)> = None;
+        for (&(align, tight), width) in column_aligns.iter().zip(&widths) {
+            if let Some((prev_align, prev_tight)) = previous {
+                let right_pad = if prev_tight && prev_align == "right" {
+                    0.0
+                } else {
+                    half
+                };
+                let left_pad = if tight && align == "left" { 0.0 } else { half };
+                x += right_pad + left_pad;
+            }
+            xs.push(x);
+            x += width;
+            previous = Some((align, tight));
+        }
+        let width = x;
+        let row_gap = 0.15 * s;
+        let extents: Vec<(f64, f64)> = grid
+            .iter()
+            .map(|row| {
+                row.iter().fold((0.7 * s, 0.3 * s), |(a, d), cell| {
+                    (a.max(cell.ascent), d.max(cell.descent))
+                })
+            })
+            .collect();
+        let total = extents.iter().map(|(a, d)| a + d).sum::<f64>()
+            + row_gap * extents.len().saturating_sub(1) as f64;
+        let top = -ctx.axis() - total / 2.0;
+        let mut out = LayoutBox {
+            width,
+            ascent: -top,
+            descent: top + total,
+            elems: Vec::new(),
+        };
+        let mut y = top;
+        for (row, (ascent, descent)) in grid.into_iter().zip(extents) {
+            let baseline = y + ascent;
+            for (((cell, column_x), column_width), (align, _)) in
+                row.into_iter().zip(&xs).zip(&widths).zip(&column_aligns)
+            {
+                let free = column_width - cell.width;
+                let offset = match *align {
+                    "left" => 0.0,
+                    "right" => free,
+                    _ => free / 2.0,
+                };
+                out.put(cell, column_x + offset, baseline);
+            }
+            y = baseline + descent + row_gap;
+        }
+        Ok(out)
+    }
+}

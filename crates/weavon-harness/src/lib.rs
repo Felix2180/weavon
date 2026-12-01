@@ -1,0 +1,316 @@
+//! The differential conformance harness of Weavon.
+//!
+//! The harness runs the same input and options through Pandoc (the oracle)
+//! and through Weavon, and compares exit codes, standard error, the document
+//! tree and the writer output. See `conformance/README.md`.
+
+mod cases;
+mod compare;
+mod exec;
+mod files;
+mod matrix;
+mod oracle;
+mod run;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use cases::{ExpectedFile, Outcome, Stdin, Unit};
+use exec::Program;
+use oracle::{record, verify_oracle};
+use run::{run, show};
+
+pub use run::{BaselineCheck, check_baseline};
+
+const USAGE: &str = "\
+Usage: weavon-harness COMMAND [OPTIONS]
+
+Commands:
+  record          Run the oracle for each unit that has no current expected result.
+  run             Run Weavon for each unit and compare with the expected results.
+  verify-oracle   Run the oracle again and check that the expected results are current.
+  show UNIT_ID    Run one unit and print the expected result and the Weavon result.
+
+Options:
+  --filter TEXT       Use only the units whose identifier contains TEXT. Repeat for more.
+  --files             Use only units that capture work-folder changes.
+  --all               record and verify-oracle: run the oracle again for each unit.
+  --weavon PATH       The Weavon program. Default: target/debug/weavon.
+  --oracle PATH       The oracle program. Default: the WEAVON_ORACLE_PANDOC environment variable.
+  --baseline FILE     run: fail when a unit in FILE does not pass.
+  --update-baseline   run: write the passing units to the baseline file.
+  --matrix FILE       run: write the capability matrix to FILE.
+  --report FILE       run: write the result of each unit to FILE. Default: target/harness/report.json.
+  --jobs N            The number of programs to run at the same time. The oracle runs at most 2 times.
+  --timeout SECONDS   The wall-time limit for one program run. Default: 600.
+  --root DIR          The repository root. Default: the current directory.
+
+record and verify-oracle need the oracle: Pandoc 3.13.
+";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Selection {
+    Exact(String),
+    Filters(Vec<String>),
+}
+
+#[derive(Debug)]
+struct Config {
+    command: String,
+    selection: Selection,
+    files_only: bool,
+    all: bool,
+    weavon: Option<PathBuf>,
+    oracle: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    update_baseline: bool,
+    matrix: Option<PathBuf>,
+    report: Option<PathBuf>,
+    jobs: usize,
+    timeout: Duration,
+    root: PathBuf,
+}
+
+impl Config {
+    fn whole_suite(&self) -> bool {
+        matches!(&self.selection, Selection::Filters(filters) if filters.is_empty())
+            && !self.files_only
+    }
+
+    fn selects(&self, id: &str) -> bool {
+        match &self.selection {
+            Selection::Exact(unit_id) => unit_id == id,
+            Selection::Filters(filters) => {
+                filters.is_empty() || filters.iter().any(|f| id.contains(f))
+            }
+        }
+    }
+}
+
+fn parse_config(args: &[String]) -> Result<Config, String> {
+    let mut config = Config {
+        command: args.first().cloned().ok_or("no command")?,
+        selection: Selection::Filters(Vec::new()),
+        files_only: false,
+        all: false,
+        weavon: None,
+        oracle: None,
+        baseline: None,
+        update_baseline: false,
+        matrix: None,
+        report: None,
+        jobs: std::thread::available_parallelism().map_or(4, usize::from),
+        timeout: Duration::from_secs(exec::DEFAULT_WALL_SECONDS),
+        root: PathBuf::from("."),
+    };
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().cloned().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--filter" => {
+                let filter = value()?;
+                if let Selection::Filters(filters) = &mut config.selection {
+                    filters.push(filter);
+                }
+            }
+            "--files" => config.files_only = true,
+            "--all" => config.all = true,
+            "--weavon" => config.weavon = Some(PathBuf::from(value()?)),
+            "--oracle" => config.oracle = Some(PathBuf::from(value()?)),
+            "--baseline" => config.baseline = Some(PathBuf::from(value()?)),
+            "--update-baseline" => config.update_baseline = true,
+            "--matrix" => config.matrix = Some(PathBuf::from(value()?)),
+            "--report" => config.report = Some(PathBuf::from(value()?)),
+            "--jobs" => {
+                config.jobs = value()?.parse().map_err(|_| "--jobs needs a number")?;
+            }
+            "--timeout" => {
+                let seconds: u64 = value()?.parse().map_err(|_| "--timeout needs a number")?;
+                config.timeout = Duration::from_secs(seconds);
+            }
+            "--root" => config.root = PathBuf::from(value()?),
+            other
+                if !other.starts_with('-') && matches!(config.selection, Selection::Filters(_)) =>
+            {
+                config.selection = Selection::Exact(other.to_owned());
+            }
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    config.jobs = config.jobs.max(1);
+    Ok(config)
+}
+
+/// The largest number of oracle processes that run at the same time, because of the memory of the machine.
+const MAX_ORACLE_JOBS: usize = 2;
+
+struct Session {
+    config: Config,
+    units: Vec<Unit>,
+    expected: BTreeMap<String, ExpectedFile>,
+    expected_dir: PathBuf,
+    scratch: PathBuf,
+}
+
+impl Session {
+    fn open(config: Config) -> Result<Session, String> {
+        let conformance = config.root.join("conformance");
+        let mut units =
+            cases::load_units(&conformance.join("cases"), &conformance.join("fixtures"))?;
+        if let Selection::Exact(id) = &config.selection
+            && !units.iter().any(|unit| unit.id == *id)
+        {
+            return Err(format!("there is no unit with the identifier {id}"));
+        }
+        units.retain(|unit| {
+            config.selects(&unit.id) && (!config.files_only || unit.capture_files.is_some())
+        });
+        let expected_dir = conformance.join("expected");
+        let mut expected = BTreeMap::new();
+        for unit in &units {
+            if !expected.contains_key(&unit.file_key) {
+                expected.insert(
+                    unit.file_key.clone(),
+                    cases::load_expected(&expected_dir, &unit.file_key)?,
+                );
+            }
+        }
+        // Each session has its own directory, so that two sessions of one process do not share files.
+        static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "weavon-harness-{}-{}",
+            std::process::id(),
+            SESSIONS.fetch_add(1, Ordering::Relaxed)
+        ));
+        Ok(Session {
+            config,
+            units,
+            expected,
+            expected_dir,
+            scratch,
+        })
+    }
+
+    fn oracle_jobs(&self) -> usize {
+        self.config.jobs.min(MAX_ORACLE_JOBS)
+    }
+
+    fn work_dir(&self, worker: usize) -> PathBuf {
+        self.scratch.join(format!("w{worker}"))
+    }
+
+    fn oracle(&self) -> Result<Program, String> {
+        let binary =
+            match &self.config.oracle {
+                Some(path) => path.clone(),
+                None => PathBuf::from(std::env::var("WEAVON_ORACLE_PANDOC").map_err(
+                    |_| "set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc 3.13 program",
+                )?),
+            };
+        Ok(Program {
+            binary,
+            timeout: self.config.timeout,
+            ghcrts: Some(exec::ORACLE_GHCRTS),
+        })
+    }
+
+    fn weavon(&self) -> Result<Program, String> {
+        let binary = match &self.config.weavon {
+            Some(path) => path.clone(),
+            None => {
+                let target = std::env::var("CARGO_TARGET_DIR")
+                    .map_or_else(|_| self.config.root.join("target"), PathBuf::from);
+                target.join("debug").join("weavon")
+            }
+        };
+        let binary = fs::canonicalize(&binary).map_err(|e| {
+            format!(
+                "{}: {e}. Build Weavon first: cargo build -p weavon-cli",
+                binary.display()
+            )
+        })?;
+        Ok(Program {
+            binary,
+            timeout: self.config.timeout,
+            ghcrts: None,
+        })
+    }
+
+    /// Returns the stored oracle result of a unit, also when it is out of date.
+    fn stored(&self, unit: &Unit) -> Option<&Outcome> {
+        self.expected.get(&unit.file_key)?.units.get(&unit.local_id)
+    }
+
+    /// Returns the standard input of a unit, or `None` when the unit cannot run.
+    ///
+    /// A write unit cannot run when the oracle has no document tree for its case.
+    fn stdin(&self, unit: &Unit) -> Option<Vec<u8>> {
+        match &unit.stdin {
+            Stdin::Bytes(bytes) => Some(bytes.clone()),
+            Stdin::OracleTree => {
+                let read = self
+                    .expected
+                    .get(&unit.file_key)?
+                    .units
+                    .get(&unit.read_unit_id())?;
+                (read.exit == 0).then(|| read.stdout_bytes())
+            }
+        }
+    }
+
+    /// Returns the stored oracle result of a unit when it belongs to the current input of the unit.
+    fn current(&self, unit: &Unit, stdin: &[u8]) -> Option<&Outcome> {
+        self.stored(unit)
+            .filter(|outcome| outcome.key == unit.fingerprint(stdin))
+    }
+}
+
+/// The scratch directory goes away also when a command returns early with an error or panics.
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.scratch);
+    }
+}
+
+fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    text.push('\n');
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Runs the `weavon-harness` program. `args` does not include the program name.
+pub fn cli_main(args: &[String]) -> ExitCode {
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{USAGE}");
+        return ExitCode::from(if args.is_empty() { 2 } else { 0 });
+    }
+    let outcome = parse_config(args).and_then(|config| {
+        let command = config.command.clone();
+        let session = Session::open(config)?;
+        match command.as_str() {
+            "record" => record(session),
+            "run" => run(session),
+            "verify-oracle" => verify_oracle(session),
+            "show" => show(session),
+            other => Err(format!("unknown command {other}")),
+        }
+    });
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("weavon-harness: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

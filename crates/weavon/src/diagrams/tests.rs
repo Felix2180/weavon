@@ -1,0 +1,880 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use weavon_ast::{Attr, Block, Format, Inline, Pandoc};
+use weavon_core::{Context, PureHost};
+
+use super::*;
+
+fn render(kind: &str, source: &str) -> String {
+    render_diagram_svg(kind, source, &DiagramOptions::default())
+        .unwrap_or_else(|message| panic!("{kind} failed: {message}"))
+}
+
+/// Checks the frame of an SVG document and that the tags are balanced.
+fn assert_svg(svg: &str) {
+    assert!(
+        svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\""),
+        "{svg}"
+    );
+    assert!(svg.contains(" role=\"img\""));
+    assert!(svg.ends_with("</svg>"));
+    assert!(
+        !svg.contains("\n\n"),
+        "a blank line ends a Markdown HTML block"
+    );
+    assert!(!svg.contains("NaN") && !svg.contains("inf"), "{svg}");
+    for tag in ["svg", "text", "tspan", "defs"] {
+        let open =
+            svg.matches(&format!("<{tag} ")).count() + svg.matches(&format!("<{tag}>")).count();
+        let close = svg.matches(&format!("</{tag}>")).count();
+        assert_eq!(open, close, "<{tag}> in {svg}");
+    }
+}
+
+fn code_block(class: &str, text: &str) -> Block {
+    Block::CodeBlock(
+        Attr {
+            id: String::new(),
+            classes: vec![class.to_owned()],
+            attributes: Vec::new(),
+        },
+        text.to_owned(),
+    )
+}
+
+#[test]
+fn flowchart_top_down_draws_each_shape_and_edge_label() {
+    let svg = render(
+        "mermaid",
+        "flowchart TD\n\
+         A[Box] --> B(Rounded)\n\
+         B --> C([Stadium])\n\
+         C -->|yes| D{Diamond}\n\
+         D -- no --> E((Circle))\n\
+         E -.-> F[(Database)]\n\
+         F ==> G[\"Label with [chars]\"]\n\
+         G --- A2\n",
+    );
+    assert_svg(&svg);
+    for label in [
+        "Box",
+        "Rounded",
+        "Stadium",
+        "Diamond",
+        "Circle",
+        "Database",
+        "Label with [chars]",
+        ">yes<",
+        ">no<",
+    ] {
+        assert!(svg.contains(label), "{label}: {svg}");
+    }
+    assert!(svg.contains("-arrow\" viewBox="));
+    assert!(svg.contains("marker-end=\"url(#rd-"));
+    assert!(svg.contains("<polygon"), "diamond");
+    assert!(svg.contains("<ellipse"), "circle");
+    assert!(svg.contains("stroke-dasharray=\"5 4\""), "dotted edge");
+    assert!(svg.contains("stroke-width=\"3\""), "thick edge");
+    // `---` has no arrowhead: 7 edges, 6 arrowheads.
+    assert_eq!(svg.matches("marker-end=").count(), 6);
+}
+
+#[test]
+fn flowchart_directions_change_the_axis() {
+    let down = render("mermaid", "graph TD\nA --> B");
+    let right = render("mermaid", "graph LR\nA --> B");
+    let view = |svg: &str| -> (f64, f64) {
+        let start = svg.find("viewBox=\"").unwrap() + 9;
+        let parts: Vec<f64> = svg[start..]
+            .split('"')
+            .next()
+            .unwrap()
+            .split(' ')
+            .map(|p| p.parse().unwrap())
+            .collect();
+        (parts[2], parts[3])
+    };
+    let (down_w, down_h) = view(&down);
+    let (right_w, right_h) = view(&right);
+    assert!(down_h > down_w, "{down}");
+    assert!(right_w > right_h, "{right}");
+    for direction in ["TB", "BT", "RL"] {
+        assert_svg(&render(
+            "mermaid",
+            &format!("flowchart {direction}\nA --> B --> C"),
+        ));
+    }
+    assert!(
+        render_diagram_svg("mermaid", "flowchart XY\nA-->B", &DiagramOptions::default()).is_err()
+    );
+}
+
+#[test]
+fn flowchart_chains_lists_and_subgraphs() {
+    let svg = render(
+        "mermaid",
+        "flowchart LR\n\
+         %% a comment\n\
+         subgraph one [First group]\n\
+           a1 --> a2\n\
+         end\n\
+         subgraph two\n\
+           b1 & b2 --> b3\n\
+         end\n\
+         a2 --> b1 --> c; c --> d\n\
+         classDef warm fill:#f96\n\
+         class a1 warm\n",
+    );
+    assert_svg(&svg);
+    assert!(svg.contains("First group"));
+    assert!(svg.contains(">two<"));
+    // Two group boxes with dashed borders.
+    assert_eq!(svg.matches("stroke-dasharray=\"4 3\"").count(), 2);
+    // a1→a2, b1→b3, b2→b3, a2→b1, b1→c, c→d.
+    assert_eq!(svg.matches("marker-end=").count(), 6);
+    let error = render_diagram_svg(
+        "mermaid",
+        "flowchart TD\nsubgraph x\nA-->B",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(error.contains("no 'end'"), "{error}");
+}
+
+#[test]
+fn cyclic_graphs_end_and_draw_each_edge() {
+    let svg = render(
+        "mermaid",
+        "graph TD\nA --> B\nB --> C\nC --> A\nC --> C\nB --> A",
+    );
+    assert_svg(&svg);
+    assert_eq!(svg.matches("marker-end=").count(), 5);
+    let svg = render("dot", "digraph { a -> b -> c -> a; b -> b }");
+    assert_svg(&svg);
+}
+
+#[test]
+fn sequence_diagrams_draw_participants_messages_notes_and_frames() {
+    let svg = render(
+        "mermaid",
+        "sequenceDiagram\n\
+         participant A as Alice\n\
+         actor B as Bob\n\
+         A->>B: Hello Bob\n\
+         B-->>A: Hi Alice\n\
+         A->B: plain\n\
+         A-->B: dashed\n\
+         A-xB: lost\n\
+         A-)B: async\n\
+         B->>B: think\n\
+         Note over A,B: shared note\n\
+         Note left of A: left\n\
+         Note right of B: right\n\
+         alt is sick\n\
+           B->>A: Not so good\n\
+         else is well\n\
+           B->>A: Fine\n\
+         end\n\
+         loop Every minute\n\
+           A->>+B: ping\n\
+         end\n",
+    );
+    assert_svg(&svg);
+    for text in [
+        "Alice",
+        "Bob",
+        "Hello Bob",
+        "Hi Alice",
+        "think",
+        "shared note",
+        ">alt<",
+        "[is sick]",
+        "[is well]",
+        ">loop<",
+        "[Every minute]",
+    ] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+    assert!(svg.contains("-arrow\" viewBox="));
+    assert!(svg.contains("-cross\" viewBox="));
+    assert!(svg.contains("-arrow-open\" viewBox="));
+    // Each participant has a box (or figure) at the top and the bottom:
+    // Alice has 2 boxes, Bob 2 stick-figure heads.
+    assert_eq!(svg.matches("<ellipse").count(), 2);
+    // The lifelines are dashed.
+    assert!(svg.matches("stroke-dasharray=\"4 4\"").count() >= 2);
+    // A self-message is a path with 4 points.
+    assert!(svg.contains(" L"), "{svg}");
+    let error = render_diagram_svg(
+        "mermaid",
+        "sequenceDiagram\nloop x\nA->>B: y",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(error.contains("no 'end'"), "{error}");
+}
+
+#[test]
+fn graphviz_dot_reads_rankdir_shapes_and_labels() {
+    let svg = render(
+        "dot",
+        "digraph G {\n\
+           rankdir=LR;\n\
+           node [shape=box];\n\
+           start [label=\"Start here\", shape=circle];\n\
+           check [shape=diamond, label=\"OK?\"];\n\
+           done [shape=ellipse];\n\
+           start -> check -> done [label=\"next\"];\n\
+           check -> start [style=dashed];\n\
+           subgraph cluster_0 { label=\"Group\"; x; y }\n\
+           // a comment\n\
+         }",
+    );
+    assert_svg(&svg);
+    for text in ["Start here", "OK?", ">done<", ">next<", "Group"] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+    assert!(svg.contains("<polygon"));
+    assert!(svg.contains("<ellipse"));
+    assert!(svg.contains("stroke-dasharray=\"5 4\""));
+    let undirected = render("graphviz", "graph { a -- b -- c }");
+    assert_svg(&undirected);
+    assert!(!undirected.contains("marker-end"));
+    assert!(render_diagram_svg("dot", "flowchart { }", &DiagramOptions::default()).is_err());
+}
+
+#[test]
+fn d2_reads_connections_labels_and_direction() {
+    let svg = render(
+        "d2",
+        "direction: right\n\
+         # a comment\n\
+         server: Web Server\n\
+         db.shape: cylinder\n\
+         server -> db: queries\n\
+         client <-> server\n\
+         cloud: Cloud {\n\
+           a -> b\n\
+         }\n\
+         x -> y -> z: chain\n",
+    );
+    assert_svg(&svg);
+    for text in ["Web Server", ">queries<", ">client<", ">Cloud<", ">chain<"] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+    assert!(svg.contains("marker-start=\"url(#rd-"), "<->");
+    assert!(svg.contains("<path d=\"M"), "cylinder");
+}
+
+#[test]
+fn labels_are_escaped_for_xml() {
+    let svg = render(
+        "mermaid",
+        "flowchart TD\nA[\"<script>alert('x') & {y}</script>\"] --> B",
+    );
+    assert!(!svg.contains("<script>"), "{svg}");
+    assert!(svg.contains("&lt;script&gt;alert(&#39;x&#39;) &amp; &#123;y&#125;&lt;/script&gt;"));
+    let svg = render("dot", "digraph { a [label=\"\\\"q\\\" <b>\"] }");
+    assert!(svg.contains("&quot;q&quot; &lt;b&gt;"), "{svg}");
+    let svg = render(
+        "mermaid",
+        "sequenceDiagram\nA->>B: <img src=x onerror=alert(1)>",
+    );
+    assert!(!svg.contains("<img"), "{svg}");
+}
+
+#[test]
+fn size_limits_stop_large_diagrams() {
+    let options = DiagramOptions {
+        max_nodes: 3,
+        max_edges: 2,
+        ..DiagramOptions::default()
+    };
+    let error = render_diagram_svg("mermaid", "graph TD\nA-->B\nC-->D", &options).unwrap_err();
+    assert!(error.contains("node limit"), "{error}");
+    let error =
+        render_diagram_svg("mermaid", "graph TD\nA-->B\nB-->C\nC-->A", &options).unwrap_err();
+    assert!(error.contains("edge limit"), "{error}");
+    let error =
+        render_diagram_svg("dot", "digraph { a -> b; b -> c; c -> a }", &options).unwrap_err();
+    assert!(error.contains("edge limit"), "{error}");
+    let error = render_diagram_svg(
+        "mermaid",
+        "sequenceDiagram\nA->>B: 1\nB->>A: 2\nA->>B: 3",
+        &options,
+    )
+    .unwrap_err();
+    assert!(error.contains("edge limit"), "{error}");
+    let error = render_diagram_svg("d2", "a -> b\nc -> d", &options).unwrap_err();
+    assert!(error.contains("node limit"), "{error}");
+}
+
+#[test]
+fn the_output_is_deterministic() {
+    let source = "flowchart LR\nA-->B\nB-->C\nA-->C\nC-->D{x}\nD-->|y|A";
+    assert_eq!(render("mermaid", source), render("mermaid", source));
+    assert_eq!(
+        cache_key("mermaid", source, &DiagramOptions::default()).len(),
+        64
+    );
+    assert_ne!(
+        cache_key("mermaid", source, &DiagramOptions::default()),
+        cache_key("dot", source, &DiagramOptions::default())
+    );
+    assert_eq!(base64(b"Man"), "TWFu");
+    assert_eq!(base64(b"Ma"), "TWE=");
+    assert_eq!(base64(b"M"), "TQ==");
+    assert_eq!(svg::num(-0.04), "0");
+    assert_eq!(svg::num(12.25), "12.3");
+    assert_eq!(svg::num(3.0), "3");
+}
+
+#[test]
+fn unsupported_diagrams_warn_and_keep_the_code_block() {
+    let gantt = code_block("mermaid", "gantt\n  title Plan\n  task :a1, 2024-01-01, 3d");
+    let pikchr = code_block("pikchr", "box \"x\"");
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![gantt.clone(), pikchr.clone()],
+    };
+    let mut context = Context::pure();
+    let stats = expand_diagrams(&mut doc, &DiagramOptions::default(), &mut context).unwrap();
+    assert_eq!(
+        stats,
+        DiagramStats {
+            rendered: 0,
+            cache_hits: 0,
+            unsupported: 2
+        }
+    );
+    assert_eq!(doc.blocks, vec![gantt, pikchr]);
+    let codes: Vec<&str> = context
+        .diagnostics()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
+    assert_eq!(codes, ["W_DIAGRAM_UNSUPPORTED", "W_DIAGRAM_UNSUPPORTED"]);
+    assert!(context.diagnostics()[0].message.contains("'gantt'"));
+}
+
+#[test]
+fn expansion_gives_inline_svg_or_a_data_uri_image() {
+    let mut block = code_block("mermaid", "graph TD\nA-->B");
+    if let Block::CodeBlock(attr, _) = &mut block {
+        attr.id = "fig-flow".to_owned();
+        attr.attributes
+            .push(("alt".to_owned(), "The flow".to_owned()));
+    }
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![block.clone(), code_block("python", "print(1)")],
+    };
+    let mut inline = doc.clone();
+    let mut context = Context::pure();
+    expand_diagrams(&mut inline, &DiagramOptions::default(), &mut context).unwrap();
+    let Block::Div(attr, children) = &inline.blocks[0] else {
+        panic!("{:?}", inline.blocks[0]);
+    };
+    assert_eq!(attr.id, "fig-flow");
+    assert!(
+        matches!(&children[0], Block::RawBlock(Format(f), svg) if f == "html" && svg.starts_with("<svg"))
+    );
+    assert_eq!(inline.blocks[1], code_block("python", "print(1)"));
+    let options = DiagramOptions {
+        output: DiagramOutput::DataUriImage,
+        ..DiagramOptions::default()
+    };
+    expand_diagrams(&mut doc, &options, &mut context).unwrap();
+    let Block::Para(inlines) = &doc.blocks[0] else {
+        panic!("{:?}", doc.blocks[0]);
+    };
+    let Inline::Image(attr, alt, target) = &inlines[0] else {
+        panic!("{inlines:?}");
+    };
+    assert_eq!(attr.id, "fig-flow");
+    assert_eq!(
+        alt,
+        &vec![
+            Inline::Str("The".into()),
+            Inline::Space,
+            Inline::Str("flow".into())
+        ]
+    );
+    assert!(target.url.starts_with("data:image/svg+xml;base64,PHN2Zy"));
+    assert_eq!(
+        DiagramOutput::for_writer("html5"),
+        Some(DiagramOutput::InlineSvg)
+    );
+    assert_eq!(
+        DiagramOutput::for_writer("gfm"),
+        Some(DiagramOutput::InlineSvg)
+    );
+    for writer in ["docx", "epub", "epub2", "epub3", "odt", "pptx"] {
+        assert_eq!(
+            DiagramOutput::for_writer(writer),
+            Some(DiagramOutput::MediaBagSvg),
+            "{writer}"
+        );
+    }
+    // A text writer does not embed the media bag, so it keeps a data URI.
+    for writer in [
+        "latex", "beamer", "typst", "rst", "org", "asciidoc", "context",
+    ] {
+        assert_eq!(
+            DiagramOutput::for_writer(writer),
+            Some(DiagramOutput::DataUriImage),
+            "{writer}"
+        );
+    }
+    // A key with a multibyte character at byte 12 does not panic.
+    assert_eq!(
+        media_path("abcdefghijk\u{e9}xyz"),
+        "media/diagram-abcdefghijk\u{e9}.svg"
+    );
+    for writer in ["revealjs", "slidy", "dzslides", "slideous", "s5", "hugo-md"] {
+        assert_eq!(
+            DiagramOutput::for_writer(writer),
+            Some(DiagramOutput::InlineSvg),
+            "{writer}"
+        );
+    }
+    assert_eq!(
+        DiagramOutput::for_writer("rtf"),
+        Some(DiagramOutput::DataUriImage)
+    );
+    assert_eq!(DiagramOutput::for_writer("llm-markdown"), None);
+}
+
+#[test]
+fn the_cache_counts_hits_in_memory_and_on_disk() {
+    let blocks = vec![
+        code_block("mermaid", "graph TD\nA-->B"),
+        code_block("mermaid", "graph TD\nA-->B"),
+    ];
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: blocks.clone(),
+    };
+    let mut context = Context::new(Box::new(PureHost::default()));
+    let options = DiagramOptions {
+        cache_dir: Some("cache".to_owned()),
+        ..DiagramOptions::default()
+    };
+    let stats = expand_diagrams(&mut doc, &options, &mut context).unwrap();
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 1));
+    let key = cache_key("mermaid", "graph TD\nA-->B", &options);
+    let path = format!("cache/{key}.svg");
+    let cached = context.host().read_file(&path).unwrap();
+    assert!(cached.starts_with(b"<svg "));
+    // A second run reads the file from the cache folder.
+    let mut again = Pandoc {
+        meta: Default::default(),
+        blocks: blocks[..1].to_vec(),
+    };
+    let stats = expand_diagrams(&mut again, &options, &mut context).unwrap();
+    assert_eq!((stats.rendered, stats.cache_hits), (0, 1));
+    assert_eq!(again.blocks[0], doc.blocks[0]);
+    // A damaged cache file does not count.
+    context.host().write_file(&path, b"junk").unwrap();
+    let mut third = Pandoc {
+        meta: Default::default(),
+        blocks: blocks[..1].to_vec(),
+    };
+    let stats = expand_diagrams(&mut third, &options, &mut context).unwrap();
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 0));
+    // Sandbox mode does not use the cache folder.
+    let mut sandboxed = Context::new(Box::new(PureHost::sandboxed()));
+    let mut fourth = Pandoc {
+        meta: Default::default(),
+        blocks: blocks[..1].to_vec(),
+    };
+    expand_diagrams(&mut fourth, &options, &mut sandboxed).unwrap();
+    assert!(sandboxed.host().read_file(&path).is_err());
+}
+
+#[test]
+fn a_cancelled_conversion_stops_the_step() {
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![code_block("mermaid", "graph TD\nA-->B")],
+    };
+    let mut context = Context::pure();
+    let token = weavon_core::CancelToken::new();
+    token.cancel();
+    context.set_cancel_token(Some(token));
+    assert!(expand_diagrams(&mut doc, &DiagramOptions::default(), &mut context).is_err());
+}
+
+#[test]
+fn groups_take_nodes_that_were_defined_before() {
+    let svg = render(
+        "mermaid",
+        "flowchart TD\nA --> B\nA --> C\nsubgraph store [Store]\n  B\n  C\nend",
+    );
+    assert!(svg.contains("Store"), "{svg}");
+    assert_eq!(svg.matches("stroke-dasharray=\"4 3\"").count(), 1, "{svg}");
+    let svg = render(
+        "dot",
+        "digraph { a -> b -> c; subgraph cluster_x { label=\"Cluster\"; b; c } }",
+    );
+    assert!(svg.contains("Cluster"), "{svg}");
+    assert_eq!(svg.matches("stroke-dasharray=\"4 3\"").count(), 1, "{svg}");
+    // A subgraph that is not a cluster draws no box.
+    let svg = render("dot", "digraph { subgraph s { a; b } a -> b }");
+    assert!(!svg.contains("stroke-dasharray=\"4 3\""), "{svg}");
+}
+
+#[test]
+fn d2_reads_non_ascii_keys() {
+    let svg = render("d2", "é -> b\n東京 -> 大阪: 線\n\"ü\" -> ö\n");
+    assert_svg(&svg);
+    for text in [">é<", ">東京<", ">大阪<", ">線<", ">ü<", ">ö<"] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+}
+
+/// Renders one diagram through [`expand_diagrams`] with a cache folder.
+fn expand_one(source: &str, cache_dir: &str, context: &mut Context) -> (DiagramStats, Pandoc) {
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![code_block("mermaid", source)],
+    };
+    let options = DiagramOptions {
+        cache_dir: Some(cache_dir.to_owned()),
+        ..DiagramOptions::default()
+    };
+    let stats = expand_diagrams(&mut doc, &options, context).unwrap();
+    (stats, doc)
+}
+
+#[test]
+fn the_cache_accepts_each_drawing_and_refuses_unsafe_files() {
+    let options = DiagramOptions::default();
+    for (kind, source) in [
+        (
+            "mermaid",
+            "flowchart LR\nsubgraph s [Group]\nA -->|yes| B\nend\nB -.-> C((C))",
+        ),
+        (
+            "mermaid",
+            "sequenceDiagram\nactor A\nA->>B: hi\nB--xA: no\nA-)B: open\nNote over A,B: n\nalt x\nA->>A: self\nelse y\nB->>A: z\nend\nrect rgb(0,0,0)\nA->>B: r\nend",
+        ),
+        (
+            "dot",
+            "digraph { subgraph cluster_a { label=\"G\"; a -> b } b -> c [label=\"l\"] }",
+        ),
+        (
+            "d2",
+            "c: Cloud {\n  a -> b: x\n}\ndb.shape: cylinder\nc.a -> db",
+        ),
+    ] {
+        let svg = render(kind, source);
+        let key = cache_key(kind, source, &options);
+        assert!(is_safe_svg(&svg, &key[..8]), "{kind}: {svg}");
+        // The drawing of another key does not pass.
+        assert!(
+            !is_safe_svg(&svg, "00000000") || !svg.contains("<marker"),
+            "{kind}"
+        );
+    }
+    let start = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"";
+    for bad in [
+        format!("{start}><script>alert(1)</script></svg>"),
+        format!("{start} onload=\"alert(1)\"></svg>"),
+        format!("{start}><foreignObject></foreignObject></svg>"),
+        format!("{start}><a href=\"javascript:x\"><text>x</text></a></svg>"),
+        format!("{start}><text>a</text>\n\n<text>b</text></svg>"),
+        format!("{start}><!-- x --></svg>"),
+        format!("{start}><text style=\"x\">a</text></svg>"),
+        "<svg ><script/></svg>".to_owned(),
+    ] {
+        assert!(!is_safe_svg(&bad, "00000000"), "{bad}");
+    }
+    // A tampered cache file does not count, and the renderer runs again.
+    let source = "graph TD\nA-->B";
+    let key = cache_key("mermaid", source, &options);
+    let path = format!("cache/{key}.svg");
+    let mut context = Context::new(Box::new(PureHost::default()));
+    context
+        .host()
+        .write_file(
+            &path,
+            format!("{start}><script>alert(1)</script></svg>").as_bytes(),
+        )
+        .unwrap();
+    let (stats, doc) = expand_one(source, "cache", &mut context);
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 0));
+    assert!(!format!("{doc:?}").contains("<script"));
+    // The renderer replaced the file through a new file and a rename.
+    let cached = context.host().read_file(&path).unwrap();
+    assert!(is_safe_svg(
+        std::str::from_utf8(&cached).unwrap(),
+        &key[..8]
+    ));
+    assert_eq!(
+        context.host().list_directory("cache").unwrap(),
+        [format!("{key}.svg")]
+    );
+    // A cache file over the input limit does not count.
+    let mut small = Context::new(Box::new(PureHost::default()));
+    small.host().write_file(&path, &cached).unwrap();
+    small.limits.max_input_size = 16;
+    let (stats, _) = expand_one(source, "cache", &mut small);
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 0));
+    for (dir, safe) in [
+        ("/", false),
+        ("//", false),
+        ("C:/", false),
+        ("", false),
+        ("a\nb", false),
+        ("cache", true),
+        ("cache/", true),
+        ("/tmp/cache", true),
+    ] {
+        assert_eq!(safe_cache_dir(dir), safe, "{dir:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_refuses_symbolic_links() {
+    let dir = std::env::temp_dir().join(format!("weavon-diagram-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let source = "graph TD\nA-->B";
+    let key = cache_key("mermaid", source, &DiagramOptions::default());
+    // A link at the cache file to a valid drawing: no read and no write
+    // through the link.
+    let target = dir.join("target.svg");
+    let drawing = render("mermaid", source);
+    std::fs::write(&target, &drawing).unwrap();
+    std::os::unix::fs::symlink(&target, cache.join(format!("{key}.svg"))).unwrap();
+    let mut context = Context::new(Box::new(weavon_core::NativeHost));
+    let cache_text = cache.to_str().unwrap().to_owned();
+    let (stats, _) = expand_one(source, &cache_text, &mut context);
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 0));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), drawing);
+    assert!(
+        context
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_DIAGRAM_CACHE"),
+        "{:?}",
+        context.diagnostics()
+    );
+    // A link at the cache folder: no write into the folder that it names.
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = dir.join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let mut context = Context::new(Box::new(weavon_core::NativeHost));
+    let (stats, _) = expand_one(source, linked.to_str().unwrap(), &mut context);
+    assert_eq!(stats.rendered, 1);
+    assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+    // A plain folder gets one file and no left-over temporary file.
+    let plain = dir.join("plain");
+    let mut context = Context::new(Box::new(weavon_core::NativeHost));
+    let (stats, _) = expand_one(source, plain.to_str().unwrap(), &mut context);
+    assert_eq!(stats.rendered, 1);
+    let names: Vec<String> = std::fs::read_dir(&plain)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| !name.starts_with("._"))
+        .collect();
+    assert_eq!(names, [format!("{key}.svg")]);
+    let mut context = Context::new(Box::new(weavon_core::NativeHost));
+    let (stats, _) = expand_one(source, plain.to_str().unwrap(), &mut context);
+    assert_eq!((stats.rendered, stats.cache_hits), (0, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn entity_codes_take_linear_time() {
+    let start = std::time::Instant::now();
+    let source = format!("flowchart TD\nA[{}]", "#".repeat(100_000));
+    let error = render_diagram_svg("mermaid", &source, &DiagramOptions::default()).unwrap_err();
+    assert!(error.contains("label limit"), "{error}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn diagram_limits_stop_hostile_sources() {
+    let options = DiagramOptions::default();
+    let fails = |kind: &str, source: &str, needle: &str| {
+        let start = std::time::Instant::now();
+        let error = render_diagram_svg(kind, source, &options).unwrap_err();
+        assert!(error.contains(needle), "{needle}: {error}");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{needle}"
+        );
+    };
+    // The source limit.
+    fails("dot", &"x".repeat(MAX_SOURCE + 1), "source limit");
+    // A D2 node with 10,000 dots.
+    fails(
+        "d2",
+        &format!("a{} -> c", ".b".repeat(10_000)),
+        "group limit",
+    );
+    // 5,000 sequence notes count against the edge limit.
+    let notes = format!(
+        "sequenceDiagram\nparticipant A\n{}",
+        "Note over A: n\n".repeat(5_000)
+    );
+    fails("mermaid", &notes, "edge limit");
+    // Deeply nested and many frames.
+    let nested = format!(
+        "sequenceDiagram\nA->>B: x\n{}{}",
+        "loop x\n".repeat(20),
+        "end\n".repeat(20)
+    );
+    fails("mermaid", &nested, "group limit");
+    let many = format!(
+        "sequenceDiagram\nA->>B: x\n{}",
+        "loop x\nA->>B: y\nend\n".repeat(65)
+    );
+    fails("mermaid", &many, "group limit");
+    // Mermaid and DOT groups.
+    let subgraphs = format!("flowchart TD\n{}", "subgraph s\nA\nend\n".repeat(65));
+    fails("mermaid", &subgraphs, "group limit");
+    let deep = format!(
+        "flowchart TD\n{}A\n{}",
+        "subgraph s\n".repeat(17),
+        "end\n".repeat(17)
+    );
+    fails("mermaid", &deep, "group limit");
+    let clusters: String = (0..65)
+        .map(|i| format!("subgraph cluster_{i} {{ n{i} }}\n"))
+        .collect();
+    fails("dot", &format!("digraph {{\n{clusters}}}"), "group limit");
+    // Labels.
+    fails(
+        "mermaid",
+        &format!("flowchart TD\nA[{}]", "x".repeat(600)),
+        "label limit",
+    );
+    fails(
+        "mermaid",
+        &format!("flowchart TD\nA[{}]", "a<br>".repeat(17)),
+        "label limit",
+    );
+    fails(
+        "mermaid",
+        &format!("sequenceDiagram\nA->>B: {}", "x".repeat(600)),
+        "label limit",
+    );
+    // A chain of 256 nodes with 769 edges over all ranks.
+    let mut chain: String = (0..255).map(|i| format!("n{i} -> n{};\n", i + 1)).collect();
+    chain.push_str(&"n0 -> n255;\n".repeat(769));
+    fails("dot", &format!("digraph {{\n{chain}}}"), "bend points");
+    // A drawing over the size limit.
+    let tall: String = (0..200).map(|i| format!("n{i} -> n{};\n", i + 1)).collect();
+    fails("dot", &format!("digraph {{\n{tall}}}"), "size limit");
+    // 15 nested frames in a narrow diagram keep a positive width.
+    let narrow = format!(
+        "sequenceDiagram\nparticipant A\n{}A->>A: x\n{}",
+        "loop x\n".repeat(15),
+        "end\n".repeat(15)
+    );
+    let svg = render("mermaid", &narrow);
+    assert_svg(&svg);
+    assert!(!svg.contains("width=\"-"), "{svg}");
+    assert_eq!(svg::num(f64::NAN), "0");
+    assert_eq!(svg::num(f64::INFINITY), "0");
+}
+
+#[test]
+fn marker_ids_are_unique_for_each_drawing() {
+    let options = DiagramOptions::default();
+    let ids: Vec<String> = ["graph TD\nA-->B", "graph TD\nC-->D"]
+        .iter()
+        .map(|source| {
+            let svg = render("mermaid", source);
+            let id = format!("rd-{}-arrow", &cache_key("mermaid", source, &options)[..8]);
+            assert!(svg.contains(&format!("<marker id=\"{id}\"")), "{svg}");
+            assert!(svg.contains(&format!("url(#{id})")), "{svg}");
+            id
+        })
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn d2_dotted_paths_draw_their_container() {
+    let svg = render("d2", "cloud.a -> cloud.b\n");
+    assert!(svg.contains(">cloud<"), "{svg}");
+    assert_eq!(svg.matches("stroke-dasharray=\"4 3\"").count(), 1, "{svg}");
+}
+
+#[test]
+fn mermaid_edge_labels_and_subgraph_titles() {
+    let svg = render(
+        "mermaid",
+        "flowchart TD\nA -->|x; y| B\nA -- \"a #amp; b\" --> C\nsubgraph s[Array[]]\nD\nend\nsubgraph \"Quote\"\"\nE\nend",
+    );
+    for text in [">x; y<", ">a &amp; b<", ">Array[]<", ">Quote&quot;<"] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+}
+
+#[test]
+fn dot_plus_joins_only_strings() {
+    let svg = render("dot", "digraph { a + b \"c\" ; \"d\" + \"e\" }");
+    for text in [">b<", ">c<", ">de<"] {
+        assert!(svg.contains(text), "{text}: {svg}");
+    }
+    assert!(!svg.contains(">bc<"), "{svg}");
+}
+
+#[test]
+fn multiline_group_titles_keep_a_space() {
+    let svg = render(
+        "dot",
+        "digraph { subgraph cluster_a { label=\"Line 1\\nLine 2\"; a } }",
+    );
+    assert!(svg.contains(">Line 1 Line 2<"), "{svg}");
+}
+
+#[test]
+fn media_bag_output_stores_the_drawing_and_refers_to_it() {
+    let source = "graph TD\nA-->B";
+    let mut block = code_block("mermaid", source);
+    if let Block::CodeBlock(attr, _) = &mut block {
+        attr.attributes.push(("alt".to_owned(), "Flow".to_owned()));
+    }
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![block.clone(), block],
+    };
+    let options = DiagramOptions {
+        output: DiagramOutput::MediaBagSvg,
+        ..DiagramOptions::default()
+    };
+    let mut context = Context::pure();
+    let stats = expand_diagrams(&mut doc, &options, &mut context).unwrap();
+    assert_eq!((stats.rendered, stats.cache_hits), (1, 1));
+    let path = media_path(&cache_key("mermaid", source, &options));
+    let hex = path
+        .strip_prefix("media/diagram-")
+        .and_then(|rest| rest.strip_suffix(".svg"))
+        .unwrap();
+    assert_eq!(hex.len(), 12);
+    assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+    let item = context.media.get(&path).unwrap();
+    assert_eq!(item.mime_type, "image/svg+xml");
+    let svg = std::str::from_utf8(&item.contents).unwrap();
+    assert_svg(svg);
+    assert_eq!(svg, render("mermaid", source));
+    assert_eq!(context.media.len(), 1);
+    let expected = Block::Para(vec![Inline::Image(
+        Attr::default(),
+        vec![Inline::Str("Flow".into())],
+        Target {
+            url: path.clone(),
+            title: String::new(),
+        },
+    )]);
+    assert_eq!(doc.blocks, vec![expected.clone(), expected]);
+}

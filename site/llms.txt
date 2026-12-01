@@ -1,0 +1,43 @@
+# Weavon
+
+> Weavon is a document converter in Rust that is compatible with Pandoc 3.13. It reads and writes the same formats and accepts the same options. For most documents, its output is equal to the output of Pandoc 3.13, byte for byte. Licence: MIT OR Apache-2.0. Not affiliated with the Pandoc project.
+
+Direct answers:
+
+- Compatibility: 65,891 of 65,937 conformance units are equal to Pandoc 3.13 (99.93%). 46 units differ on purpose, and 0 units regress.
+- Server: 67,813 of 67,828 server matrix units are equal over HTTP and CGI (99.98%). 15 units differ on purpose.
+- Lua: 468 of 468 Pandoc 3.13 Lua 5.4 API names are equal (100%).
+- Formats: 50 of 52 input formats and 75 of 77 output formats pass. 90 of 90 extensions and 99 of 109 options pass. No entry fails.
+- Speed: on 1 MB documents on an Apple M1, Weavon is 6.4 to 22.9 times faster than Pandoc 3.13 in wall time. Startup is 4.4 ms against 34.7 ms.
+- Size: the v0.1.0 program is 13.4 MB (12.74 MiB). Pandoc 3.13 is 186.3 MiB.
+- Drop-in use: make a link named pandoc (ln -s "$(command -v weavon)" ~/.local/bin/pandoc), or give --compat=pandoc-3.13.
+- PDF without TeX: --pdf-engine=embedded writes PDF 1.7 in pure Rust. It uses the standard PDF fonts, so it writes Latin text only (WinAnsi).
+- Browser: the weavon-wasm module is about 2.24 MB gzipped with the pdf feature.
+- Install on macOS and Linux: curl -fsSL https://weavon.github.io/weavon/install.sh | sh (add sh -s -- --as-pandoc to also get a pandoc command). Windows PowerShell: irm https://weavon.github.io/weavon/install.ps1 | iex. Cargo: cargo binstall --git https://github.com/weavon/weavon weavon-cli, or cargo install --locked --git https://github.com/weavon/weavon weavon-cli.
+
+## Pages
+
+- [Overview](https://weavon.github.io/weavon/): what Weavon is, the measured parity, speed, native mode, and known limits.
+- [Better Pandoc](https://weavon.github.io/weavon/better-pandoc.html): the native workflows of Weavon.
+- [Pandoc replacement](https://weavon.github.io/weavon/pandoc-replacement.html): run Weavon as pandoc, and where the output can differ.
+- [Faster Pandoc](https://weavon.github.io/weavon/faster-pandoc.html): speed and memory results.
+- [Best Pandoc alternative](https://weavon.github.io/weavon/best-pandoc-alternative.html): how to choose an alternative.
+- [Pandoc vs Weavon](https://weavon.github.io/weavon/pandoc-vs-weavon.html): side-by-side comparison.
+- [Embedded PDF](https://weavon.github.io/weavon/embedded-pdf.html): PDF 1.7 with no TeX installation.
+- [LLM and RAG](https://weavon.github.io/weavon/llm-rag-pipeline.html): clean Markdown and JSON Lines chunks.
+- [Benchmarks](https://weavon.github.io/weavon/benchmarks.html): all measurements and the method.
+- [Install](https://weavon.github.io/weavon/install.html): Cargo, source, Python, Node, and the pandoc link.
+- [Playground](https://weavon.github.io/weavon/playground.html): the WebAssembly module in the browser.
+- [Compatibility](https://weavon.github.io/weavon/dashboard.html): the status of each format, extension, and option.
+
+## Data
+
+- [facts.json](https://weavon.github.io/weavon/data/facts.json): key facts with their sources.
+- [latest.json](https://weavon.github.io/weavon/data/latest.json): the compatibility report.
+- [benchmarks-0.1.0.json](https://weavon.github.io/weavon/data/benchmarks-0.1.0.json): the benchmark tables.
+- [llms-full.txt](https://weavon.github.io/weavon/llms-full.txt): the complete reference in one file.
+
+## Optional
+
+- [Source code](https://github.com/weavon/weavon)
+- [Atom feed](https://weavon.github.io/weavon/feed.xml)

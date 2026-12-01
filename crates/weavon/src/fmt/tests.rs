@@ -1,0 +1,161 @@
+use weavon_core::CompatMode;
+
+use super::*;
+
+fn native() -> Context {
+    Context::pure().with_compat(CompatMode::Native)
+}
+
+const MESSY: &str = "---\ntitle:   \"Messy  doc\"\nversion: 3.10\n---\nIntro text with *emphasis* and __strong__ words.\n\nSetext Heading\n==============\n\n* one\n* two\n    + nested item\n\n~~~python\nprint('hi')\n~~~\n\n    indented code\n\nA table:\n\n| a   |b|\n|:--|--:|\n|1|  2 |\n\nMath $x^2$ and a note.[^n]\n\n[^n]: The note.\n\n- [ ] task\n- [x] done\n\n~~gone~~\n\nSub Heading\n-----------\n\nEnd.\n";
+
+#[test]
+fn messy_markdown_becomes_canonical() {
+    let result = format_markdown(MESSY, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(result.changed);
+    let out = &result.formatted;
+    assert!(
+        out.starts_with("---\ntitle:   \"Messy  doc\"\nversion: 3.10\n---\n\n"),
+        "{out}"
+    );
+    assert!(out.contains("# Setext Heading\n"), "{out}");
+    assert!(out.contains("## Sub Heading\n"), "{out}");
+    assert!(out.contains("**strong**"), "{out}");
+    assert!(!out.contains("~~~"), "{out}");
+    assert!(
+        out.contains("``` python\n") || out.contains("```python\n"),
+        "{out}"
+    );
+    assert!(out.contains("[^1]: The note."), "{out}");
+    assert!(out.contains("~~gone~~"), "{out}");
+    assert!(out.contains("$x^2$"), "{out}");
+    assert!(!out.contains("* one"), "{out}");
+    assert!(out.contains("| a   |   b |\n|:----|----:|\n"), "{out}");
+    assert!(out.contains("\n## Sub Heading\n\nEnd.\n"), "{out}");
+    assert!(out.ends_with("[^1]: The note.\n"), "{out}");
+}
+
+#[test]
+fn a_second_run_changes_nothing() {
+    for wrap in [
+        WrapOption::WrapPreserve,
+        WrapOption::WrapAuto,
+        WrapOption::WrapNone,
+    ] {
+        let options = FmtOptions {
+            wrap,
+            ..FmtOptions::default()
+        };
+        let first = format_markdown(MESSY, &options, &mut native()).unwrap();
+        let second = format_markdown(&first.formatted, &options, &mut native()).unwrap();
+        assert!(!second.changed, "{wrap:?}\n{}", first.formatted);
+        assert_eq!(second.formatted, first.formatted);
+    }
+}
+
+#[test]
+fn wrapping_rewraps_long_paragraphs_and_the_guard_passes() {
+    let source = format!("{}\n", ["word"; 40].join(" "));
+    let options = FmtOptions {
+        columns: 30,
+        wrap: WrapOption::WrapAuto,
+        verify_ast: true,
+    };
+    let result = format_markdown(&source, &options, &mut native()).unwrap();
+    assert!(result.formatted.lines().all(|line| line.len() <= 30));
+    assert!(result.formatted.lines().count() > 5);
+}
+
+#[test]
+fn callouts_and_alerts_survive() {
+    let source = "> [!tip] A hint\n> Body text.\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    let again = format_markdown(&result.formatted, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!again.changed, "{}", result.formatted);
+    assert!(result.formatted.contains("Body text."));
+}
+
+#[test]
+fn formatted_text_is_unchanged() {
+    let source = "# Title\n\nText.\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!result.changed, "{}", result.formatted);
+    assert_eq!(result.formatted, source);
+}
+
+#[test]
+fn a_leading_rule_is_not_front_matter() {
+    let source = "---\n\nText.\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!result.formatted.starts_with("---\n\nText.\n---"));
+    assert!(result.formatted.contains("Text."));
+}
+
+#[test]
+fn the_guard_compares_normalized_trees() {
+    let doc = |inlines: Vec<Inline>| Pandoc {
+        meta: Meta::default(),
+        blocks: vec![weavon_ast::Block::Para(inlines)],
+    };
+    let soft = doc(vec![
+        Inline::Str("a".into()),
+        Inline::SoftBreak,
+        Inline::Str("b".into()),
+    ]);
+    let space = doc(vec![
+        Inline::Str("a".into()),
+        Inline::Space,
+        Inline::Str("b".into()),
+    ]);
+    assert_eq!(
+        normalized(soft.clone(), true),
+        normalized(space.clone(), true)
+    );
+    assert_ne!(normalized(soft, false), normalized(space, false));
+}
+
+#[test]
+fn yaml_block_detection() {
+    assert_eq!(yaml_blocks("---\na: 1\n---\nx\n"), [(0, 13)]);
+    assert_eq!(yaml_blocks("---\na: 1\n...\n"), [(0, 13)]);
+    assert!(yaml_blocks("---\n\nx\n").is_empty());
+    assert!(yaml_blocks("---\na: 1\n").is_empty());
+    assert!(yaml_blocks("x\n---\n").is_empty());
+    assert_eq!(yaml_blocks("x\n\n---\na: 1\n---\n"), [(3, 16)]);
+    // Not a mapping, and a block in fenced code.
+    assert!(yaml_blocks("---\njust text\n---\n").is_empty());
+    assert!(yaml_blocks("```\n\n---\na: 1\n---\n```\n").is_empty());
+}
+
+#[test]
+fn a_title_block_stays_at_the_start() {
+    let source = "% My Title\n% Jane Doe\n% 2024-01-02\n\nSome   *text*.\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert_eq!(
+        result.formatted,
+        "% My Title\n% Jane Doe\n% 2024-01-02\n\nSome *text*.\n"
+    );
+    let source = "% My Title\n\n* a\n* b\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert_eq!(result.formatted, "% My Title\n\n- a\n- b\n");
+}
+
+#[test]
+fn a_yaml_block_after_the_start_stays_in_place() {
+    let source = "First   para.\n\n---\ntitle: Late\nversion: 3.10\n...\n\n* item\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert_eq!(
+        result.formatted,
+        "First para.\n\n---\ntitle: Late\nversion: 3.10\n...\n\n- item\n"
+    );
+    let again = format_markdown(&result.formatted, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!again.changed);
+}
+
+#[test]
+fn windows_line_ends_become_unix_line_ends() {
+    let source = "---\r\ntitle: T\r\n---\r\n\r\n* a\r\n* b\r\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(result.changed);
+    assert_eq!(result.formatted, "---\ntitle: T\n---\n\n- a\n- b\n");
+    assert!(!result.formatted.contains('\r'));
+}

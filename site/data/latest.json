@@ -1,0 +1,4116 @@
+{
+  "$schema": "./dashboard.schema.json",
+  "schema": 1,
+  "weavonVersion": "0.1.0",
+  "pandocVersion": "3.13",
+  "siteCommit": "121d2fd32da6b5ae88cb16a29abb38758828fc16",
+  "measuredRelease": "v0.1.0",
+  "measuredDate": "2026-11-30",
+  "generatedDate": "2026-12-01",
+  "sources": [
+    "spec/capabilities.json",
+    "spec/baseline.json",
+    "spec/corpus.json",
+    "spec/pandoc-testsuite.json",
+    "PROGRESS.md"
+  ],
+  "summary": {
+    "conformance": {
+      "passing": 65891,
+      "total": 65937,
+      "byteIdentical": 65776,
+      "skipped": 420,
+      "deliberate": 46,
+      "regressions": 0,
+      "note": "Each of the 46 deliberate units has a GPL data part or an oracle crash."
+    },
+    "inputFormats": {
+      "passing": 50,
+      "partial": 2,
+      "failing": 0,
+      "notApplicable": 0,
+      "total": 52
+    },
+    "outputFormats": {
+      "passing": 75,
+      "partial": 1,
+      "failing": 0,
+      "notApplicable": 1,
+      "total": 77
+    },
+    "extensions": {
+      "passing": 90,
+      "partial": 0,
+      "failing": 0,
+      "notApplicable": 0,
+      "total": 90
+    },
+    "options": {
+      "passing": 99,
+      "partial": 9,
+      "failing": 0,
+      "notApplicable": 1,
+      "total": 109
+    },
+    "pandocTestSuite": {
+      "passing": 2228,
+      "failing": 3,
+      "total": 2231,
+      "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text."
+    },
+    "corpus": {
+      "passing": 690,
+      "total": 690,
+      "documents": 230,
+      "formats": [
+        "html",
+        "json",
+        "markdown"
+      ]
+    },
+    "server": {
+      "parityGroups": 25,
+      "parityGroupsEqual": 25,
+      "checks": 50,
+      "checksEqual": 50,
+      "contractCases": 120,
+      "contractCasesEqual": 120,
+      "matrixEqual": 67813,
+      "matrixTotal": 67828,
+      "deliberate": 15,
+      "deliberateGroups": [
+        {
+          "id": "I-JSON-01",
+          "units": 6,
+          "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."
+        },
+        {
+          "id": "I-SERVER-04",
+          "units": 8,
+          "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."
+        },
+        {
+          "id": "I-CLI-09",
+          "units": 1,
+          "reason": "The version text names Weavon."
+        }
+      ]
+    },
+    "lua": {
+      "equal": 468,
+      "total": 468
+    },
+    "highlightLanguages": 137
+  },
+  "inputFormats": [
+    {
+      "name": "asciidoc",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "biblatex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "bibtex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 17,
+          "total": 17
+        }
+      ]
+    },
+    {
+      "name": "bits",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "commonmark",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 720,
+          "total": 720
+        }
+      ]
+    },
+    {
+      "name": "commonmark_x",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 614,
+          "total": 614
+        }
+      ]
+    },
+    {
+      "name": "creole",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "csljson",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 186,
+          "total": 186
+        },
+        {
+          "kind": "read",
+          "passing": 162,
+          "total": 162
+        }
+      ]
+    },
+    {
+      "name": "csv",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "djot",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "docbook",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "docx",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 10,
+          "total": 10
+        }
+      ]
+    },
+    {
+      "name": "dokuwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "endnotexml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "epub",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "fb2",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "fodt",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "gfm",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 355,
+          "total": 355
+        }
+      ]
+    },
+    {
+      "name": "haddock",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "html",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 10106,
+          "total": 10106
+        }
+      ]
+    },
+    {
+      "name": "ipynb",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 20,
+          "total": 20
+        }
+      ]
+    },
+    {
+      "name": "jats",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "jira",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "json",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 13612,
+          "total": 13615
+        },
+        {
+          "kind": "read",
+          "passing": 3306,
+          "total": 3309
+        }
+      ]
+    },
+    {
+      "name": "latex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 7232,
+          "total": 7232
+        }
+      ]
+    },
+    {
+      "name": "man",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "markdown",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1847,
+          "total": 1847
+        },
+        {
+          "kind": "read",
+          "passing": 2921,
+          "total": 2921
+        }
+      ]
+    },
+    {
+      "name": "markdown_github",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 36,
+          "total": 36
+        }
+      ]
+    },
+    {
+      "name": "markdown_mmd",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "markdown_phpextra",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 19,
+          "total": 19
+        }
+      ]
+    },
+    {
+      "name": "markdown_strict",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 32,
+          "total": 32
+        }
+      ]
+    },
+    {
+      "name": "mdoc",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 36,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "mediawiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 17,
+          "total": 17
+        }
+      ]
+    },
+    {
+      "name": "muse",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 24,
+          "total": 24
+        }
+      ]
+    },
+    {
+      "name": "native",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1355,
+          "total": 1355
+        },
+        {
+          "kind": "read",
+          "passing": 796,
+          "total": 796
+        }
+      ]
+    },
+    {
+      "name": "odt",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "opml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "org",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 24,
+          "total": 24
+        }
+      ]
+    },
+    {
+      "name": "pod",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "pptx",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "ris",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "rst",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 6,
+          "total": 6
+        },
+        {
+          "kind": "read",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "rtf",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 17,
+          "total": 17
+        }
+      ]
+    },
+    {
+      "name": "t2t",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "textile",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "tikiwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "tsv",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "twiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "typst",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 17,
+          "total": 17
+        }
+      ]
+    },
+    {
+      "name": "vimwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "xlsx",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "xml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "read",
+          "passing": 17,
+          "total": 17
+        }
+      ]
+    }
+  ],
+  "outputFormats": [
+    {
+      "name": "ansi",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "asciidoc",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "asciidoc_legacy",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "asciidoctor",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode_fluxbb",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode_hubzilla",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode_phpbb",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode_steam",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bbcode_xenforo",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "beamer",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 417,
+          "total": 417
+        },
+        {
+          "kind": "write",
+          "passing": 417,
+          "total": 417
+        }
+      ]
+    },
+    {
+      "name": "biblatex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "bibtex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "chunkedhtml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "commonmark",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1566,
+          "total": 1566
+        },
+        {
+          "kind": "write",
+          "passing": 1566,
+          "total": 1566
+        }
+      ]
+    },
+    {
+      "name": "commonmark_x",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 813,
+          "total": 813
+        },
+        {
+          "kind": "write",
+          "passing": 813,
+          "total": 813
+        }
+      ]
+    },
+    {
+      "name": "context",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 18,
+          "total": 18
+        },
+        {
+          "kind": "write",
+          "passing": 18,
+          "total": 18
+        }
+      ]
+    },
+    {
+      "name": "csljson",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 629,
+          "total": 629
+        },
+        {
+          "kind": "write",
+          "passing": 579,
+          "total": 579
+        }
+      ]
+    },
+    {
+      "name": "djot",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "docbook",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "docbook4",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "docbook5",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "docx",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "dokuwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "dzslides",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "epub",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "epub2",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "epub3",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "fb2",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "fodt",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "gfm",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1780,
+          "total": 1780
+        },
+        {
+          "kind": "write",
+          "passing": 1780,
+          "total": 1780
+        }
+      ]
+    },
+    {
+      "name": "haddock",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "html",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 970,
+          "total": 970
+        },
+        {
+          "kind": "write",
+          "passing": 970,
+          "total": 970
+        }
+      ]
+    },
+    {
+      "name": "html4",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 421,
+          "total": 421
+        },
+        {
+          "kind": "write",
+          "passing": 421,
+          "total": 421
+        }
+      ]
+    },
+    {
+      "name": "html5",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1,
+          "total": 1
+        },
+        {
+          "kind": "write",
+          "passing": 1,
+          "total": 1
+        }
+      ]
+    },
+    {
+      "name": "icml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "ipynb",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "jats",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 16,
+          "total": 16
+        },
+        {
+          "kind": "write",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "jats_archiving",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "jats_articleauthoring",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "jats_publishing",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "jira",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "json",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 533,
+          "total": 536
+        },
+        {
+          "kind": "write",
+          "passing": 202,
+          "total": 202
+        }
+      ]
+    },
+    {
+      "name": "latex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1158,
+          "total": 1158
+        },
+        {
+          "kind": "write",
+          "passing": 1158,
+          "total": 1158
+        }
+      ]
+    },
+    {
+      "name": "man",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "markdown",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 3811,
+          "total": 3811
+        },
+        {
+          "kind": "write",
+          "passing": 3811,
+          "total": 3811
+        }
+      ]
+    },
+    {
+      "name": "markdown_github",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1,
+          "total": 1
+        },
+        {
+          "kind": "write",
+          "passing": 1,
+          "total": 1
+        }
+      ]
+    },
+    {
+      "name": "markdown_mmd",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 213,
+          "total": 213
+        },
+        {
+          "kind": "write",
+          "passing": 213,
+          "total": 213
+        }
+      ]
+    },
+    {
+      "name": "markdown_phpextra",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 276,
+          "total": 276
+        },
+        {
+          "kind": "write",
+          "passing": 276,
+          "total": 276
+        }
+      ]
+    },
+    {
+      "name": "markdown_strict",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1139,
+          "total": 1139
+        },
+        {
+          "kind": "write",
+          "passing": 1139,
+          "total": 1139
+        }
+      ]
+    },
+    {
+      "name": "markua",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 59,
+          "total": 59
+        },
+        {
+          "kind": "write",
+          "passing": 59,
+          "total": 59
+        }
+      ]
+    },
+    {
+      "name": "mediawiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "ms",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "muse",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "native",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 672,
+          "total": 672
+        },
+        {
+          "kind": "write",
+          "passing": 636,
+          "total": 636
+        }
+      ]
+    },
+    {
+      "name": "odt",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "opendocument",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 20,
+          "total": 20
+        },
+        {
+          "kind": "write",
+          "passing": 20,
+          "total": 20
+        }
+      ]
+    },
+    {
+      "name": "opml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "org",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "pdf",
+      "status": "not_applicable",
+      "checks": [],
+      "reason": "PDF output needs an external engine (pdflatex, weasyprint, typst, groff or context). The mock-engine tests in crates/weavon-cli/tests/pdf.rs test it."
+    },
+    {
+      "name": "plain",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 1772,
+          "total": 1772
+        },
+        {
+          "kind": "write",
+          "passing": 1772,
+          "total": 1772
+        }
+      ]
+    },
+    {
+      "name": "pptx",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 8,
+          "total": 8
+        },
+        {
+          "kind": "write",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "revealjs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "rst",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 7,
+          "total": 7
+        },
+        {
+          "kind": "write",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "rtf",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "s5",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "slideous",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "slidy",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 15,
+          "total": 15
+        },
+        {
+          "kind": "write",
+          "passing": 15,
+          "total": 15
+        }
+      ]
+    },
+    {
+      "name": "t2t",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "tei",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "texinfo",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "textile",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "typst",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "vimdoc",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "xml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "xwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "zimwiki",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "end_to_end",
+          "passing": 14,
+          "total": 14
+        },
+        {
+          "kind": "write",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    }
+  ],
+  "extensions": [
+    {
+      "name": "abbreviations",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "alerts",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 9,
+          "total": 9
+        }
+      ]
+    },
+    {
+      "name": "all_symbols_escapable",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "amuse",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "angle_brackets_escapable",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "ascii_identifiers",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 12,
+          "total": 12
+        }
+      ]
+    },
+    {
+      "name": "attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 40,
+          "total": 40
+        }
+      ]
+    },
+    {
+      "name": "auto_identifiers",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "autolink_bare_uris",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 9,
+          "total": 9
+        }
+      ]
+    },
+    {
+      "name": "backtick_code_blocks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 80,
+          "total": 80
+        }
+      ]
+    },
+    {
+      "name": "blank_before_blockquote",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "blank_before_header",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "bracketed_spans",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 85,
+          "total": 85
+        }
+      ]
+    },
+    {
+      "name": "citations",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 33,
+          "total": 33
+        }
+      ]
+    },
+    {
+      "name": "definition_lists",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 39,
+          "total": 39
+        }
+      ]
+    },
+    {
+      "name": "east_asian_line_breaks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "element_citations",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "emoji",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 37,
+          "total": 37
+        }
+      ]
+    },
+    {
+      "name": "empty_paragraphs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "epub_html_exts",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 422,
+          "total": 422
+        }
+      ]
+    },
+    {
+      "name": "escaped_line_breaks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 18,
+          "total": 18
+        }
+      ]
+    },
+    {
+      "name": "example_lists",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "fancy_lists",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 92,
+          "total": 92
+        }
+      ]
+    },
+    {
+      "name": "fenced_code_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "fenced_code_blocks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 80,
+          "total": 80
+        }
+      ]
+    },
+    {
+      "name": "fenced_divs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 119,
+          "total": 119
+        }
+      ]
+    },
+    {
+      "name": "footnotes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 54,
+          "total": 54
+        }
+      ]
+    },
+    {
+      "name": "four_space_rule",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "gfm_auto_identifiers",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 29,
+          "total": 29
+        }
+      ]
+    },
+    {
+      "name": "grid_tables",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1880,
+          "total": 1880
+        }
+      ]
+    },
+    {
+      "name": "gutenberg",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1,
+          "total": 1
+        }
+      ]
+    },
+    {
+      "name": "hard_line_breaks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 42,
+          "total": 42
+        }
+      ]
+    },
+    {
+      "name": "header_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 10,
+          "total": 10
+        }
+      ]
+    },
+    {
+      "name": "ignore_line_breaks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "implicit_figures",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 151,
+          "total": 151
+        }
+      ]
+    },
+    {
+      "name": "implicit_header_references",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 10,
+          "total": 10
+        }
+      ]
+    },
+    {
+      "name": "inline_code_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "inline_notes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "intraword_underscores",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "latex_macros",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "line_blocks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 242,
+          "total": 242
+        }
+      ]
+    },
+    {
+      "name": "link_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 88,
+          "total": 88
+        }
+      ]
+    },
+    {
+      "name": "lists_without_preceding_blankline",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "literate_haskell",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "mark",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "markdown_attribute",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 135,
+          "total": 135
+        }
+      ]
+    },
+    {
+      "name": "markdown_in_html_blocks",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "mmd_header_identifiers",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "mmd_link_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "mmd_title_block",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 65,
+          "total": 65
+        }
+      ]
+    },
+    {
+      "name": "multiline_tables",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1800,
+          "total": 1800
+        }
+      ]
+    },
+    {
+      "name": "native_divs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 544,
+          "total": 544
+        }
+      ]
+    },
+    {
+      "name": "native_numbering",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "native_spans",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 129,
+          "total": 129
+        }
+      ]
+    },
+    {
+      "name": "ntb",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "old_dashes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "pandoc_title_block",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 125,
+          "total": 125
+        }
+      ]
+    },
+    {
+      "name": "pipe_tables",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1514,
+          "total": 1514
+        }
+      ]
+    },
+    {
+      "name": "raw_attribute",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 91,
+          "total": 91
+        }
+      ]
+    },
+    {
+      "name": "raw_html",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1968,
+          "total": 1968
+        }
+      ]
+    },
+    {
+      "name": "raw_markdown",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "raw_tex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1507,
+          "total": 1507
+        }
+      ]
+    },
+    {
+      "name": "rebase_relative_paths",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1,
+          "total": 1
+        }
+      ]
+    },
+    {
+      "name": "short_subsuperscripts",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 10,
+          "total": 10
+        }
+      ]
+    },
+    {
+      "name": "shortcut_reference_links",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 226,
+          "total": 226
+        }
+      ]
+    },
+    {
+      "name": "simple_tables",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1866,
+          "total": 1866
+        }
+      ]
+    },
+    {
+      "name": "smart",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2475,
+          "total": 2475
+        }
+      ]
+    },
+    {
+      "name": "smart_quotes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "sourcepos",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "space_in_atx_header",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "spaced_reference_links",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "special_strings",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "startnum",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "strikeout",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 34,
+          "total": 34
+        }
+      ]
+    },
+    {
+      "name": "styles",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "subscript",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 30,
+          "total": 30
+        }
+      ]
+    },
+    {
+      "name": "superscript",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 28,
+          "total": 28
+        }
+      ]
+    },
+    {
+      "name": "table_attributes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "table_captions",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 117,
+          "total": 117
+        }
+      ]
+    },
+    {
+      "name": "tagging",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "task_lists",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 29,
+          "total": 29
+        }
+      ]
+    },
+    {
+      "name": "tex_math_dollars",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 597,
+          "total": 597
+        }
+      ]
+    },
+    {
+      "name": "tex_math_double_backslash",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 92,
+          "total": 92
+        }
+      ]
+    },
+    {
+      "name": "tex_math_gfm",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 62,
+          "total": 62
+        }
+      ]
+    },
+    {
+      "name": "tex_math_single_backslash",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 279,
+          "total": 279
+        }
+      ]
+    },
+    {
+      "name": "wikilinks_title_after_pipe",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 18,
+          "total": 18
+        }
+      ]
+    },
+    {
+      "name": "wikilinks_title_before_pipe",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "xrefs_name",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "xrefs_number",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "yaml_metadata_block",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 204,
+          "total": 204
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "abbreviations",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "ascii",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 48,
+          "total": 48
+        }
+      ]
+    },
+    {
+      "name": "base-header-level",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 8,
+          "total": 8
+        }
+      ]
+    },
+    {
+      "name": "bash-completion",
+      "status": "not_applicable",
+      "checks": [],
+      "reason": "Pandoc prints its own bash completion script, which is GPL text. Weavon generates its script from its own option table (I-CLI-13)."
+    },
+    {
+      "name": "biblatex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 45,
+          "total": 45
+        }
+      ]
+    },
+    {
+      "name": "bibliography",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 12
+        }
+      ]
+    },
+    {
+      "name": "chunk-template",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "citation-abbreviations",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "citeproc",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 13,
+          "total": 13
+        }
+      ]
+    },
+    {
+      "name": "columns",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 770,
+          "total": 770
+        }
+      ]
+    },
+    {
+      "name": "completion",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "csl",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "css",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 85,
+          "total": 85
+        }
+      ]
+    },
+    {
+      "name": "data-dir",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 20,
+          "total": 20
+        }
+      ]
+    },
+    {
+      "name": "default-image-extension",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "defaults",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "dpi",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 16,
+          "total": 16
+        }
+      ]
+    },
+    {
+      "name": "dump-args",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "email-obfuscation",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 13,
+          "total": 13
+        }
+      ]
+    },
+    {
+      "name": "embed-resources",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "eol",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 39,
+          "total": 39
+        }
+      ]
+    },
+    {
+      "name": "epub-chapter-level",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "epub-cover-image",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "epub-embed-font",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "epub-metadata",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 10,
+          "total": 10
+        }
+      ]
+    },
+    {
+      "name": "epub-subdirectory",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "epub-title-page",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "extract-media",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "fail-if-warnings",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "figure-caption-position",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "file-scope",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "filter",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 23,
+          "total": 23
+        }
+      ]
+    },
+    {
+      "name": "from",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "gladtex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "help",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "highlight-style",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 61,
+          "total": 61
+        }
+      ]
+    },
+    {
+      "name": "html-q-tags",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 21,
+          "total": 21
+        }
+      ]
+    },
+    {
+      "name": "id-prefix",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 25,
+          "total": 25
+        }
+      ]
+    },
+    {
+      "name": "ignore-args",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "include-after-body",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "include-before-body",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "include-in-header",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "incremental",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 22,
+          "total": 22
+        }
+      ]
+    },
+    {
+      "name": "indented-code-classes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "ipynb-output",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "katex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "link-images",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "list-extensions",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 97,
+          "total": 97
+        }
+      ]
+    },
+    {
+      "name": "list-highlight-languages",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "list-highlight-styles",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "list-input-formats",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 9,
+          "total": 9
+        }
+      ]
+    },
+    {
+      "name": "list-output-formats",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "list-tables",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "listings",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "lof",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "log",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 9
+        }
+      ]
+    },
+    {
+      "name": "lot",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "lua-filter",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 60,
+          "total": 60
+        }
+      ]
+    },
+    {
+      "name": "markdown-headings",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 26,
+          "total": 26
+        }
+      ]
+    },
+    {
+      "name": "math-method",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 14,
+          "total": 14
+        }
+      ]
+    },
+    {
+      "name": "mathjax",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 19,
+          "total": 19
+        }
+      ]
+    },
+    {
+      "name": "mathml",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 20,
+          "total": 20
+        }
+      ]
+    },
+    {
+      "name": "metadata",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 109,
+          "total": 109
+        }
+      ]
+    },
+    {
+      "name": "metadata-file",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 47,
+          "total": 47
+        }
+      ]
+    },
+    {
+      "name": "natbib",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 45,
+          "total": 45
+        }
+      ]
+    },
+    {
+      "name": "no-check-certificate",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "no-highlight",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "number-offset",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 30,
+          "total": 30
+        }
+      ]
+    },
+    {
+      "name": "number-sections",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 33,
+          "total": 33
+        }
+      ]
+    },
+    {
+      "name": "output",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 17,
+          "total": 18
+        }
+      ]
+    },
+    {
+      "name": "pdf-engine",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "pdf-engine-opt",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "preserve-tabs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "print-default-data-file",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "print-default-template",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 39,
+          "total": 39
+        }
+      ]
+    },
+    {
+      "name": "print-highlight-style",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 23,
+          "total": 23
+        }
+      ]
+    },
+    {
+      "name": "quiet",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "reference-doc",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 105,
+          "total": 106
+        }
+      ]
+    },
+    {
+      "name": "reference-links",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 1496,
+          "total": 1496
+        }
+      ]
+    },
+    {
+      "name": "reference-location",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 43,
+          "total": 43
+        }
+      ]
+    },
+    {
+      "name": "request-header",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 11,
+          "total": 11
+        }
+      ]
+    },
+    {
+      "name": "resource-path",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 94,
+          "total": 94
+        }
+      ]
+    },
+    {
+      "name": "sandbox",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 84,
+          "total": 87
+        }
+      ]
+    },
+    {
+      "name": "section-divs",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 32,
+          "total": 32
+        }
+      ]
+    },
+    {
+      "name": "self-contained",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "shift-heading-level-by",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 23,
+          "total": 23
+        }
+      ]
+    },
+    {
+      "name": "slide-level",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 618,
+          "total": 618
+        }
+      ]
+    },
+    {
+      "name": "split-level",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "standalone",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 66,
+          "total": 66
+        }
+      ]
+    },
+    {
+      "name": "strip-comments",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "syntax-definition",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "syntax-highlighting",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 110,
+          "total": 110
+        }
+      ]
+    },
+    {
+      "name": "tab-stop",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 26,
+          "total": 26
+        }
+      ]
+    },
+    {
+      "name": "table-caption-position",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "template",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 931,
+          "total": 931
+        }
+      ]
+    },
+    {
+      "name": "title-prefix",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 3,
+          "total": 3
+        }
+      ]
+    },
+    {
+      "name": "to",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 9,
+          "total": 9
+        }
+      ]
+    },
+    {
+      "name": "toc",
+      "status": "partial",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 144,
+          "total": 146
+        }
+      ]
+    },
+    {
+      "name": "toc-depth",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 41,
+          "total": 41
+        }
+      ]
+    },
+    {
+      "name": "top-level-division",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 23,
+          "total": 23
+        }
+      ]
+    },
+    {
+      "name": "trace",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "track-changes",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 5,
+          "total": 5
+        }
+      ]
+    },
+    {
+      "name": "typst-input",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 6,
+          "total": 6
+        }
+      ]
+    },
+    {
+      "name": "variable",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 4,
+          "total": 4
+        }
+      ]
+    },
+    {
+      "name": "variable-json",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 48,
+          "total": 48
+        }
+      ]
+    },
+    {
+      "name": "verbose",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 7,
+          "total": 7
+        }
+      ]
+    },
+    {
+      "name": "version",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 2,
+          "total": 2
+        }
+      ]
+    },
+    {
+      "name": "webtex",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 21,
+          "total": 21
+        }
+      ]
+    },
+    {
+      "name": "wrap",
+      "status": "passing",
+      "checks": [
+        {
+          "kind": "units",
+          "passing": 111,
+          "total": 111
+        }
+      ]
+    }
+  ]
+}

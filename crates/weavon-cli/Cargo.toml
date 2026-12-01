@@ -1,0 +1,58 @@
+[package]
+name = "weavon-cli"
+description = "The command-line program of Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "weavon"
+path = "src/main.rs"
+
+# `cargo binstall --git https://github.com/weavon/weavon weavon-cli` downloads the archive of the GitHub Release.
+# The names match `.github/workflows/release.yml`. The URL has an explicit
+# `.tar.gz`, because `{ archive-suffix }` gives `.tgz` for the `tgz` format.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/weavon-v{ version }-{ target }.tar.gz"
+bin-dir = "weavon-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/weavon-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
+[features]
+default = ["lua", "server"]
+lua = ["dep:weavon-lua"]
+server = ["dep:weavon-server"]
+
+[dependencies]
+weavon-embed = { workspace = true }
+weavon = { workspace = true, features = ["reader-pdf"] }
+weavon-archive = { workspace = true }
+weavon-bibtex = { workspace = true }
+weavon-citeproc = { workspace = true }
+weavon-data = { workspace = true }
+weavon-highlight = { workspace = true }
+weavon-layout = { workspace = true }
+weavon-pdf = { workspace = true }
+weavon-server = { workspace = true, optional = true }
+weavon-templates = { workspace = true }
+weavon-yaml = { workspace = true }
+# Lua filters; a WebAssembly build turns the feature off (ADR 11).
+weavon-lua = { workspace = true, optional = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+flate2 = { workspace = true }
+weavon-harness = { path = "../weavon-harness" }
+
+[lints]
+workspace = true

@@ -1,0 +1,340 @@
+use weavon_archive::xml::XmlElement;
+use weavon_ast::{
+    Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, ListAttributes, ListNumberDelim,
+    ListNumberStyle, Row, Table, TableBody, TableFoot, TableHead,
+};
+use weavon_core::{Error, Result};
+
+use super::{Converter, RawBlock, is_ignored_container, merge_raw_blocks};
+use crate::ns::{TABLE, TEXT, XML, is_el};
+use crate::reader::styles::ListLevelKind;
+
+impl<'a, 'b> Converter<'a, 'b> {
+    pub(super) fn convert_list(
+        &mut self,
+        el: &XmlElement,
+        inherited_style: Option<&str>,
+        level: usize,
+        depth: usize,
+    ) -> Result<Block> {
+        self.check_depth(depth)?;
+        let style_name = el.attr(TEXT, "style-name").or(inherited_style);
+        let xml_id = el.attr(XML, "id");
+        let continue_numbering = el
+            .attr(TEXT, "continue-numbering")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let continue_list = el.attr(TEXT, "continue-list");
+
+        let level_kind = style_name.and_then(|sn| self.styles.list_level(sn, level));
+
+        let mut items: Vec<Vec<Block>> = Vec::new();
+        // Pandoc ignores `text:start-value` on a list item.
+        for child in el.elements() {
+            if is_el(child, TEXT, "list-item") || is_el(child, TEXT, "list-header") {
+                let item_blocks = self.convert_list_item(child, style_name, level, depth + 1)?;
+                items.push(item_blocks);
+            }
+        }
+
+        let item_count = i64::try_from(items.len()).unwrap_or(0);
+
+        match level_kind {
+            Some(ListLevelKind::Bullet) => Ok(Block::BulletList(items)),
+            Some(ListLevelKind::Number {
+                start: style_start,
+                style,
+                delim,
+            }) => {
+                let start = self.resolve_list_start(
+                    style_start,
+                    style_name,
+                    level,
+                    continue_numbering,
+                    continue_list,
+                );
+                let next_num = start.saturating_add(item_count);
+                if let Some(sn) = style_name {
+                    self.list_next_by_style
+                        .insert((sn.to_owned(), level), next_num);
+                }
+                if let Some(id) = xml_id {
+                    self.list_next_by_id.insert(id.to_owned(), next_num);
+                }
+                self.last_list_next.insert(level, next_num);
+                Ok(Block::OrderedList(
+                    ListAttributes {
+                        start,
+                        style,
+                        delim,
+                    },
+                    items,
+                ))
+            }
+            None => {
+                let start = self.resolve_list_start(
+                    1,
+                    style_name,
+                    level,
+                    continue_numbering,
+                    continue_list,
+                );
+                let next_num = start.saturating_add(item_count);
+                if let Some(sn) = style_name {
+                    self.list_next_by_style
+                        .insert((sn.to_owned(), level), next_num);
+                }
+                if let Some(id) = xml_id {
+                    self.list_next_by_id.insert(id.to_owned(), next_num);
+                }
+                self.last_list_next.insert(level, next_num);
+                Ok(Block::OrderedList(
+                    ListAttributes {
+                        start,
+                        style: ListNumberStyle::DefaultStyle,
+                        delim: ListNumberDelim::DefaultDelim,
+                    },
+                    items,
+                ))
+            }
+        }
+    }
+
+    fn resolve_list_start(
+        &self,
+        style_start: i64,
+        style_name: Option<&str>,
+        level: usize,
+        continue_numbering: bool,
+        continue_list: Option<&str>,
+    ) -> i64 {
+        if let Some(target_id) = continue_list
+            && let Some(&next) = self.list_next_by_id.get(target_id)
+        {
+            return next;
+        }
+        if continue_numbering {
+            if let Some(sn) = style_name
+                && let Some(&next) = self.list_next_by_style.get(&(sn.to_owned(), level))
+            {
+                return next;
+            }
+            if style_name.is_none()
+                && let Some(&next) = self.last_list_next.get(&level)
+            {
+                return next;
+            }
+        }
+        style_start
+    }
+
+    fn convert_list_item(
+        &mut self,
+        item: &XmlElement,
+        inherited_style: Option<&str>,
+        level: usize,
+        depth: usize,
+    ) -> Result<Vec<Block>> {
+        self.check_depth(depth)?;
+        let mut raw_blocks: Vec<RawBlock> = Vec::new();
+        for child in item.elements() {
+            if is_ignored_container(child) {
+                continue;
+            }
+            if is_el(child, TEXT, "list") {
+                let nested = self.convert_list(child, inherited_style, level + 1, depth + 1)?;
+                raw_blocks.push(RawBlock::Block(nested));
+            } else {
+                self.convert_block_element(child, depth + 1, &mut raw_blocks)?;
+            }
+        }
+        let mut blocks = merge_raw_blocks(raw_blocks);
+        if blocks.len() == 1
+            && let Some(Block::Para(_)) = blocks.first()
+            && let Block::Para(inlines) = blocks.remove(0)
+        {
+            blocks.push(Block::Plain(inlines));
+        }
+        Ok(blocks)
+    }
+
+    pub(super) fn convert_table(&mut self, table_el: &XmlElement, depth: usize) -> Result<Table> {
+        self.check_depth(depth)?;
+        let mut head_rows: Vec<Row> = Vec::new();
+        let mut body_rows: Vec<Row> = Vec::new();
+        let mut max_row_cols: usize = 0;
+
+        for child in table_el.elements() {
+            if is_el(child, TABLE, "table-header-rows") {
+                for row_el in child.elements() {
+                    if is_el(row_el, TABLE, "table-row") {
+                        self.push_table_row(row_el, depth + 1, &mut head_rows, &mut max_row_cols)?;
+                    }
+                }
+            } else if is_el(child, TABLE, "table-rows") {
+                for row_el in child.elements() {
+                    if is_el(row_el, TABLE, "table-row") {
+                        self.push_table_row(row_el, depth + 1, &mut body_rows, &mut max_row_cols)?;
+                    }
+                }
+            } else if is_el(child, TABLE, "table-row") {
+                self.push_table_row(child, depth + 1, &mut body_rows, &mut max_row_cols)?;
+            }
+        }
+
+        self.fit_table_rows(&mut head_rows, max_row_cols)?;
+        self.fit_table_rows(&mut body_rows, max_row_cols)?;
+        let col_specs = vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            };
+            max_row_cols
+        ];
+
+        let bodies = vec![TableBody {
+            body: body_rows,
+            ..TableBody::default()
+        }];
+
+        Ok(Table {
+            attr: Attr::default(),
+            caption: Caption {
+                short: None,
+                long: Vec::new(),
+            },
+            col_specs,
+            head: TableHead {
+                attr: Attr::default(),
+                rows: head_rows,
+            },
+            bodies,
+            foot: TableFoot {
+                attr: Attr::default(),
+                rows: Vec::new(),
+            },
+        })
+    }
+
+    // Fit the rows to the width calculated from their declared column spans.
+    // Count row spans within each section, with a limit at the last row.
+    fn fit_table_rows(&mut self, rows: &mut [Row], width: usize) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut occupied_until = vec![0; width];
+        let row_count = rows.len();
+        for (index, row) in rows.iter_mut().enumerate() {
+            let mut cells = std::mem::take(&mut row.cells).into_iter();
+            let mut column = 0;
+            while column < width {
+                if occupied_until[column] > index {
+                    self.charge_table_cells(1)?;
+                    column += 1;
+                    continue;
+                }
+                let mut cell = if let Some(cell) = cells.next() {
+                    cell
+                } else {
+                    self.charge_table_cells(1)?;
+                    Cell::default()
+                };
+                let wanted = usize::try_from(cell.col_span).unwrap_or(usize::MAX);
+                let free = occupied_until[column..]
+                    .iter()
+                    .take(wanted)
+                    .take_while(|&&end| end <= index)
+                    .count();
+                let rows_left = i64::try_from(row_count - index).unwrap_or(i64::MAX);
+                cell.row_span = cell.row_span.clamp(1, rows_left);
+                cell.col_span = i64::try_from(free).unwrap_or(i64::MAX);
+                let end = column + free;
+                occupied_until[column..end].fill(index + cell.row_span as usize);
+                row.cells.push(cell);
+                column = end;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_table_row(
+        &mut self,
+        row_el: &XmlElement,
+        depth: usize,
+        dest: &mut Vec<Row>,
+        max_row_cols: &mut usize,
+    ) -> Result<()> {
+        let row_repeat = usize::try_from(table_count(row_el, "number-rows-repeated").max(1))
+            .unwrap_or(usize::MAX);
+        if row_repeat > self.context.limits.max_table_cells {
+            return Err(Error::Parse(format!(
+                "ODT table row repeat {row_repeat} exceeds limit of {}",
+                self.context.limits.max_table_cells
+            )));
+        }
+
+        let (row, row_cols) = self.with_repeat(row_repeat, |converter| {
+            converter.charge_table_cells(1)?;
+            converter.convert_table_row(row_el, depth)
+        })?;
+        *max_row_cols = (*max_row_cols).max(row_cols);
+
+        for _ in 1..row_repeat {
+            dest.push(row.clone());
+        }
+        dest.push(row);
+        Ok(())
+    }
+
+    fn convert_table_row(&mut self, row_el: &XmlElement, depth: usize) -> Result<(Row, usize)> {
+        self.check_depth(depth)?;
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut col_sum: i64 = 0;
+
+        for child in row_el.elements() {
+            if is_el(child, TABLE, "table-cell") {
+                let repeat = table_count(child, "number-columns-repeated").max(1);
+                let col_repeat = usize::try_from(repeat).unwrap_or(usize::MAX);
+                let col_span = table_count(child, "number-columns-spanned");
+                let span_cost = col_repeat
+                    .saturating_mul(usize::try_from(col_span.max(1)).unwrap_or(usize::MAX));
+                self.charge_table_cells(span_cost)?;
+                col_sum = col_sum.saturating_add(repeat.saturating_mul(col_span));
+
+                let mut blocks = self.with_repeat(col_repeat, |converter| {
+                    converter.convert_blocks(child, depth + 1)
+                })?;
+                if blocks.len() == 1
+                    && let Some(Block::Para(_)) = blocks.first()
+                    && let Block::Para(inlines) = blocks.remove(0)
+                {
+                    blocks.push(Block::Plain(inlines));
+                }
+
+                let cell = Cell {
+                    attr: Attr::default(),
+                    align: Alignment::AlignDefault,
+                    row_span: table_count(child, "number-rows-spanned"),
+                    col_span: col_span.max(1),
+                    content: blocks,
+                };
+                for _ in 1..col_repeat {
+                    cells.push(cell.clone());
+                }
+                cells.push(cell);
+            }
+        }
+        Ok((
+            Row {
+                attr: Attr::default(),
+                cells,
+            },
+            usize::try_from(col_sum.max(0)).unwrap_or(usize::MAX),
+        ))
+    }
+}
+
+fn table_count(el: &XmlElement, attr_name: &str) -> i64 {
+    el.attr(TABLE, attr_name)
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(1)
+}

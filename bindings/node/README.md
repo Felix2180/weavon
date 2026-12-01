@@ -1,0 +1,114 @@
+# Weavon for Node.js
+
+This package converts, compares, chunks and checks documents in the JavaScript process. It also runs Pandoc AST filters that you write in JavaScript.
+
+The package uses the Weavon WebAssembly module (`weavon_wasm.wasm`). It starts no subprocess and has no npm dependency. It replaces `node-pandoc` and JSON filters that run as separate processes. It needs Node.js 22 or later. `createWeavon` also runs in browsers, Deno and Bun.
+
+## Load the module
+
+1. Build the module.
+
+   ```sh
+   cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
+   ```
+
+2. Load it in Node.js. `loadWeavon` reads a path, a `file:` URL, or the path in `WEAVON_WASM_PATH`.
+
+   ```js
+   import { loadWeavon } from "weavon";
+
+   const weavon = await loadWeavon("target/wasm32-unknown-unknown/dist/weavon_wasm.wasm");
+   ```
+
+3. In a browser, give the bytes or a `Response` to `createWeavon`.
+
+   ```js
+   import { createWeavon } from "weavon";
+
+   const weavon = await createWeavon(fetch("/weavon_wasm.wasm"));
+   ```
+
+## Convert
+
+```js
+const html = weavon.convert({ input: "# Hello\n\n$x^2$", from: "markdown", to: "html", math: "svg" });
+const pdf = weavon.convertBytes({ input: "# Report", to: "pdf" });
+weavon.sniffFormat(bytes); // for example "html", or null
+```
+
+`compat: "pandoc-3.13"` gives output that is byte-identical to Pandoc 3.13.
+
+## Compare, chunk and check
+
+```js
+weavon.diff({ old: "The old text.", new: "The new text." });     // CriticMarkup text
+weavon.diff({ old, new: changed, to: "pdf" });                    // Uint8Array
+weavon.chunk({ input: text, maxTokens: 512 });                    // chunks with heading_path
+weavon.lint({ input: text, format: "sarif" });                    // a SARIF 2.1.0 log
+```
+
+## Filters in the process
+
+`parse` reads a document into the Pandoc JSON AST. `walk` applies your visitors to the nodes. `render` writes the result. All three steps run in the process.
+
+```js
+import { loadWeavon, walk, header, strong, stringify } from "weavon";
+
+const weavon = await loadWeavon();
+const doc = weavon.parse("# Hello\n\nVisit *world*.", { from: "markdown" });
+
+const filtered = walk(doc, {
+  block(node) {
+    if (node.t === "Header") return header(node.c[0] + 1, node.c[2], node.c[1]);
+  },
+  inline(node) {
+    if (node.t === "Emph") return strong(node.c);
+  },
+});
+
+weavon.render(filtered, { to: "html" });
+weavon.render(filtered, { to: "markdown" });
+stringify(filtered); // "Hello\nVisit world."
+```
+
+`transform` does the three steps in one call. `filter` is one visitors object or an array of visitors objects that run in order.
+
+```js
+const shiftHeaders = { block: (node) => (node.t === "Header" ? header(node.c[0] + 1, node.c[2], node.c[1]) : undefined) };
+const removeNotes = { inline: (node) => (node.t === "Note" ? [] : undefined) };
+
+weavon.transform("# Hello", { from: "markdown", to: "html", filter: [shiftHeaders, removeNotes] });
+```
+
+A visitor returns one of these values.
+
+- `undefined` keeps the node.
+- A node replaces the node.
+- An array of nodes puts the nodes in the place of the node. An empty array deletes the node.
+
+The walk is bottom-up. A visitor gets a node with filtered children. The walk reaches nodes in metadata, notes, citations, table cells, captions, figures, lists and quotes. The `meta` visitor gets the metadata object and can return a new object. The walk works on a copy, so it does not change the input document.
+
+The package has a builder for each common node, for example `str`, `emph`, `link`, `para`, `header`, `codeBlock`, `div`, `bulletList` and `table`. `index.d.ts` gives the TypeScript types of the full AST.
+
+## Errors
+
+Each method throws a `WeavonError` on failure. The `code` property holds one of the `ResultCode` values.
+
+| Code | Value | Cause |
+|---|---|---|
+| `INVALID_ARG` | 1 | An argument is not valid. |
+| `CONVERT` | 2 | The conversion failed. An unknown format is an example. |
+| `PANIC` | 3 | Weavon stopped on an internal error. |
+| `UTF8` | 4 | A text input is not valid UTF-8. |
+
+After an internal error, the instance refuses later calls. Load a new instance.
+
+## Run the tests
+
+```sh
+WEAVON_WASM_PATH=/path/to/weavon_wasm.wasm node --test bindings/node/tests/test_node.mjs
+```
+
+## License
+
+MIT OR Apache-2.0

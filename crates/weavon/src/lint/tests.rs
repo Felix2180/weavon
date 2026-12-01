@@ -1,0 +1,192 @@
+use weavon_ast::{Cell, Row, Table, TableBody};
+use weavon_core::{CompatMode, PureHost, ReaderOptions, default_extensions, render_sarif};
+
+use super::*;
+
+fn read(text: &str, context: &mut Context) -> Pandoc {
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("markdown");
+    weavon_markdown::read_markdown(text, "doc.md", &options, context).unwrap()
+}
+
+fn native(files: &[&str]) -> Context {
+    let mut host = PureHost::sandboxed();
+    for path in files {
+        host.files.insert((*path).to_owned(), b"x".to_vec());
+    }
+    Context::new(Box::new(host)).with_compat(CompatMode::Native)
+}
+
+fn lint(text: &str, options: &LintOptions) -> (Vec<Diagnostic>, Context) {
+    let mut context = native(&["docs/exists.png", "docs/page.md"]);
+    let doc = read(text, &mut context);
+    let diagnostics = lint_document(&doc, Some(text), options, &mut context);
+    (diagnostics, context)
+}
+
+fn codes(diagnostics: &[Diagnostic]) -> Vec<&str> {
+    diagnostics.iter().map(|d| d.code.as_str()).collect()
+}
+
+/// Returns the source text under the primary span of a diagnostic.
+fn spanned<'a>(diagnostic: &Diagnostic, text: &'a str) -> &'a str {
+    let span = diagnostic.primary.expect("a span");
+    &text[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn a_clean_document_has_no_diagnostics() {
+    let text = "---\nversion: \"3.10\"\n---\n\n# Title\n\n## Part {#part}\n\n![A chart](c.png)\n\nSee [the part](#part).\n\n| a |\n|---|\n| 1 |\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
+fn w001_skipped_heading_level() {
+    let text = "# One\n\n### Three\n\n## Two\n\n#### Four\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W001", "W001"]);
+    assert!(diagnostics[0].message.contains("H1 to H3"));
+    assert_eq!(spanned(&diagnostics[0], text), "Three");
+    assert!(diagnostics[0].help.is_some());
+}
+
+#[test]
+fn w002_image_without_alt_text() {
+    let text = "![](empty.png)\n\n![Good](good.png)\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W002"]);
+    assert_eq!(spanned(&diagnostics[0], text), "empty.png");
+}
+
+#[test]
+fn w003_link_without_text() {
+    let text = "A [](https://example.com) link and [![logo](l.png)](https://x.org).\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W003"]);
+}
+
+#[test]
+fn w004_duplicate_identifier() {
+    let text = "# Same {#dup}\n\n::: {#dup}\nText\n:::\n\n[x]{#once}\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W004"]);
+    assert!(diagnostics[0].message.contains("\"dup\""));
+}
+
+#[test]
+fn w005_broken_fragment_link() {
+    let text = "# Intro\n\n[x]{#anchor .block-ref}\n\n[ok](#intro) [ok2](#anchor) [bad](#intor) [bad2](#nope)\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W005", "W005"]);
+    assert_eq!(diagnostics[0].suggestion.as_deref(), Some("#intro"));
+    assert_eq!(spanned(&diagnostics[1], text), "](#nope");
+}
+
+#[test]
+fn w006_missing_local_file() {
+    let text = "![a](exists.png) ![b](missing.png) [c](page.md#top) [d](gone.md) [e](https://x.org/y) [f](mailto:a@b.c) ![g](data:image/png;base64,AA) ![h](/img/logo.png) [i](/docs/intro)\n";
+    let options = LintOptions {
+        base_dir: Some("docs".into()),
+        check_local_files: true,
+        ..LintOptions::default()
+    };
+    let (diagnostics, _) = lint(text, &options);
+    assert_eq!(codes(&diagnostics), ["W006", "W006"]);
+    assert!(diagnostics[0].message.contains("gone.md"));
+    assert!(diagnostics[1].message.contains("missing.png"));
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn w007_table_without_header() {
+    let cell = Cell {
+        content: vec![Block::Plain(vec![Inline::Str("1".into())])],
+        ..Cell::default()
+    };
+    let table = Table {
+        col_specs: vec![weavon_ast::ColSpec::default()],
+        bodies: vec![TableBody {
+            body: vec![Row {
+                attr: Attr::default(),
+                cells: vec![cell],
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    };
+    let doc = Pandoc {
+        meta: weavon_ast::Meta::default(),
+        blocks: vec![Block::Table(Box::new(table))],
+    };
+    let mut context = native(&[]);
+    let diagnostics = lint_document(&doc, None, &LintOptions::default(), &mut context);
+    assert_eq!(codes(&diagnostics), ["W007"]);
+    assert!(diagnostics[0].primary.is_none());
+}
+
+#[test]
+fn w008_unresolved_cross_reference() {
+    let text = "![A](a.png){#fig:a}\n\nSee @fig:a, @Fig:a, @fig:missing and @smith2020.\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W008"]);
+    assert_eq!(spanned(&diagnostics[0], text), "@fig:missing");
+}
+
+#[test]
+fn w009_unknown_citation() {
+    let text = "As @smith2020 and @smth2020 and @fig:a say.\n";
+    let options = LintOptions {
+        known_citations: Some(BTreeSet::from(["smith2020".to_owned()])),
+        disabled_rules: BTreeSet::from(["W008".to_owned()]),
+        ..LintOptions::default()
+    };
+    let (diagnostics, _) = lint(text, &options);
+    assert_eq!(codes(&diagnostics), ["W009"]);
+    assert_eq!(diagnostics[0].suggestion.as_deref(), Some("@smith2020"));
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W008"]);
+}
+
+#[test]
+fn w010_yaml_float_hazards() {
+    let text = "---\npython: 3.10\nversion: \"2.0\"\nrelease: 1.20 # comment\nratio: 0.5\nlist:\n  - 2.0\n  - 3.9\nname: v1.0.0\n---\n\nBody\n";
+    let (diagnostics, _) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W010", "W010", "W010"]);
+    let values: Vec<&str> = diagnostics.iter().map(|d| spanned(d, text)).collect();
+    assert_eq!(values, ["3.10", "1.20", "2.0"]);
+    assert!(diagnostics[0].message.contains("3.1"));
+    assert_eq!(diagnostics[0].suggestion.as_deref(), Some("\"3.10\""));
+    let (diagnostics, _) = lint("---\n\nversion: 3.10\n", &LintOptions::default());
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn disabled_rules_are_skipped() {
+    let text = "# One\n\n### Three\n\n![](x.png)\n";
+    let options = LintOptions {
+        disabled_rules: BTreeSet::from(["W001".to_owned(), "W002".to_owned()]),
+        ..LintOptions::default()
+    };
+    let (diagnostics, _) = lint(text, &options);
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn sarif_output_names_each_rule_and_location() {
+    let text = "# One\n\n### Three\n\n![](x.png)\n\n[bad](#nope)\n";
+    let (diagnostics, context) = lint(text, &LintOptions::default());
+    assert_eq!(codes(&diagnostics), ["W001", "W002", "W005"]);
+    let sarif = render_sarif(&diagnostics, context.source_map(), crate::WEAVON_VERSION);
+    assert!(
+        sarif.contains("\"version\":\"2.1.0\"") || sarif.contains("\"version\": \"2.1.0\""),
+        "{sarif}"
+    );
+    assert!(sarif.contains("sarif-2.1.0"), "{sarif}");
+    for code in ["W001", "W002", "W005"] {
+        assert!(sarif.contains(&format!("\"{code}\"")), "{code}");
+    }
+    assert!(sarif.contains("\"startLine\""), "{sarif}");
+    assert!(weavon_ast::json::parse_value(&sarif, 64).is_ok());
+}

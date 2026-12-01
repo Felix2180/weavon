@@ -1,0 +1,450 @@
+use std::rc::Rc;
+
+use crate::regex;
+use crate::syntax::{CharSet, KeywordList, Matcher, Re, Rule, fold_case};
+
+use super::{Attempt, CaptureSet, Captures, Dynamic, Tokenizer, is_space_byte};
+
+impl<'s, 'l> Tokenizer<'s, 'l> {
+    pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<String> {
+        let delims = &rule.word_delimiters;
+        Ok(match matcher {
+            Matcher::DetectChar(c) => self.detect_chars(rule.dynamic, &[*c]),
+            Matcher::Detect2Chars(c, d) => self.detect_chars(rule.dynamic, &[*c, *d]),
+            Matcher::AnyChar(set) => self
+                .rest()
+                .chars()
+                .next()
+                .filter(|c| set.contains(*c))
+                .and_then(|_| self.take_chars(1)),
+            Matcher::RangeDetect(c, d) => self.range_detect(*c, *d),
+            Matcher::RegExpr(re) => return self.reg_expr(rule.dynamic, re),
+            Matcher::Int => self.number(delims, scan_int),
+            Matcher::HlCOct => self.number(delims, scan_oct),
+            Matcher::HlCHex => self.number(delims, scan_hex),
+            Matcher::Float => self.number(delims, scan_float),
+            Matcher::HlCStringChar => {
+                let n = scan_cstring_char(self.rest().as_bytes());
+                n.and_then(|n| self.take_chars(n))
+            }
+            Matcher::HlCChar => {
+                let n = scan_cchar(self.rest().as_bytes());
+                n.and_then(|n| self.take_chars(n))
+            }
+            Matcher::Keyword(attr, list) => match list {
+                KeywordList::Unresolved(name) => {
+                    return Err(format!("Keyword with unresolved list {name:?}"));
+                }
+                KeywordList::Resolved(words) => self.keyword(&attr.delims, |w| words.contains(w)),
+            },
+            Matcher::StringDetect(s) => self.string_detect(rule.dynamic, rule.case_sensitive, s),
+            Matcher::WordDetect(s) => self.word_detect(rule.case_sensitive, delims, s),
+            Matcher::LineContinue(c) => {
+                let mut buf = [0u8; 4];
+                if self.rest() == c.encode_utf8(&mut buf) {
+                    self.line_continuation = true;
+                    self.take_chars(1)
+                } else {
+                    None
+                }
+            }
+            Matcher::DetectSpaces => {
+                let n = self
+                    .rest()
+                    .bytes()
+                    .take_while(|b| is_space_byte(*b))
+                    .count();
+                self.charge(n);
+                self.take_chars(n)
+            }
+            Matcher::DetectIdentifier => {
+                let bytes = self.rest().as_bytes();
+                match bytes.first() {
+                    Some(b) if b.is_ascii_alphabetic() || *b == b'_' => {
+                        let n = 1 + bytes
+                            .iter()
+                            .skip(1)
+                            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                            .count();
+                        self.take_chars(n)
+                    }
+                    _ => None,
+                }
+            }
+            Matcher::IncludeRules(_) => None,
+        })
+    }
+
+    /// `detectChar` and `detect2Chars`. In a dynamic rule, a digit `N`
+    /// stands for the first character of capture N.
+    fn detect_chars(&mut self, dynamic: bool, chars: &[char]) -> Option<String> {
+        let mut rest = self.rest().chars();
+        for &c in chars {
+            let want = if dynamic && c.is_ascii_digit() {
+                let n = c.to_digit(10)? as usize;
+                self.get_capture(n)?.chars().next()?
+            } else {
+                c
+            };
+            if rest.next()? != want {
+                return None;
+            }
+        }
+        self.take_chars(chars.len())
+    }
+
+    fn range_detect(&mut self, c: char, d: char) -> Option<String> {
+        if self.rest().chars().next()? != c {
+            return None;
+        }
+        let from = self.cursor.byte_pos + c.len_utf8();
+        let end = self.find_from(d, from)?;
+        let inner = self.line.get(from..end)?.chars().count();
+        self.take_chars(inner + 2)
+    }
+
+    /// The first position of `d` at or after `from`. The memo makes the
+    /// searches of one line linear in total.
+    fn find_from(&mut self, d: char, from: usize) -> Option<usize> {
+        if let Some(&(start, found)) = self.range_memo.get(&d)
+            && start <= from
+            && found.is_none_or(|f| f >= from)
+        {
+            return found;
+        }
+        let tail = self.line.get(from..)?;
+        let found = tail.find(d).map(|i| from + i);
+        self.charge(found.map_or(tail.len(), |f| f - from));
+        self.range_memo.insert(d, (from, found));
+        found
+    }
+
+    fn reg_expr(&mut self, dynamic: bool, re: &'s Re) -> Attempt<String> {
+        let rest = self.rest();
+        if re.source.starts_with("\\b")
+            && let Some(d) = rest.chars().next()
+            && regex::is_word_char(self.cursor.prev_char) == regex::is_word_char(d)
+        {
+            return Ok(None);
+        }
+        let compiled = match &re.compiled {
+            Ok(x) => x,
+            Err(e) => return Err(format!("Error compiling regex {}: {e}", re.source)),
+        };
+        if self.regex_budget == 0 {
+            return Ok(None);
+        }
+        let budget = self.regex_budget;
+        // A pattern that lives for this call only gets its own memory: the
+        // memory of the line holds addresses of compiled patterns.
+        let plain = |dead_ends| regex::Search {
+            max_steps: budget,
+            ordered: false,
+            probe: false,
+            dead_ends,
+            base: 0,
+        };
+        let (found, steps) = if dynamic {
+            let Some(sub) = self.dynamic_pattern(re, &compiled.expression)? else {
+                return Ok(None);
+            };
+            regex::match_budgeted(
+                &sub.groups,
+                &sub.re,
+                rest,
+                plain(&mut regex::DeadEnds::default()),
+            )
+        } else {
+            let Some(result) =
+                compiled.search(rest, budget, &mut self.dead_ends, self.cursor.byte_pos)
+            else {
+                return Ok(None);
+            };
+            #[cfg(test)]
+            if let Some((calls, diffs)) = &mut self.compare_engines {
+                let set = compiled.search_set(rest, plain(&mut regex::DeadEnds::default()));
+                *calls += 1;
+                // The set search can stop at the budget where the ordered
+                // search ends below it.
+                if set.0 != result.0 && set.1 < budget {
+                    *diffs += 1;
+                    eprintln!("engines differ: {} on {rest:?}", re.source);
+                }
+            }
+            result
+        };
+        self.regex_budget = self.regex_budget.saturating_sub(steps);
+        #[cfg(test)]
+        {
+            self.regex_steps += steps;
+            let e = self
+                .regex_profile
+                .entry(re.source.as_str())
+                .or_insert((0, 0));
+            e.0 += steps;
+            e.1 += 1;
+        }
+        self.charge(steps);
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        if !found.captures.is_empty() {
+            let line = self
+                .shared_line
+                .get_or_insert_with(|| Rc::from(self.line))
+                .clone();
+            let base = self.cursor.byte_pos;
+            let groups = found
+                .captures
+                .iter()
+                .map(|(k, (off, len))| (*k, base + off..base + off + len))
+                .collect();
+            self.captures = Captures(Some(Rc::new(CaptureSet { line, groups })));
+        }
+        let n = rest.get(..found.len).map_or(0, |m| m.chars().count());
+        Ok(self.take_chars(n))
+    }
+
+    /// `subDynamic` of `re` with the captures of the top frame. The frame
+    /// keeps the result, so the work grows with the delimiter once per
+    /// frame, not once per line.
+    fn dynamic_pattern(&mut self, re: &'s Re, compiled: &regex::Regex) -> Attempt<Rc<Dynamic>> {
+        let Some(top) = self.stack.last_mut() else {
+            return Ok(None);
+        };
+        let key = std::ptr::from_ref(re);
+        if let Some(found) = top.dynamic.get(&key) {
+            return Ok(found.clone());
+        }
+        let captures = &top.captures;
+        let work = std::cell::Cell::new(0);
+        let sub = regex::substitute_dynamic(compiled, &|n| {
+            let text = captures.get(n)?;
+            work.set(work.get() + text.len());
+            Some(text)
+        })
+        .map_err(|err| format!("Dynamic regular expression exceeds its budget: {err}"))?
+        .map(|re| {
+            Rc::new(Dynamic {
+                groups: regex::capturing_groups(&re),
+                re,
+            })
+        });
+        top.dynamic.insert(key, sub.clone());
+        self.charge(work.get());
+        Ok(sub)
+    }
+
+    /// `parseInt`, `parseOct`, `parseHex` and `parseFloat`: the previous
+    /// character must be a word delimiter.
+    fn number(&mut self, delims: &CharSet, scan: fn(&[u8]) -> Option<usize>) -> Option<String> {
+        if !delims.contains(self.cursor.prev_char) {
+            return None;
+        }
+        let n = scan(self.rest().as_bytes())?;
+        self.charge(n);
+        self.take_chars(n)
+    }
+
+    fn keyword(&mut self, delims: &CharSet, contains: impl Fn(&str) -> bool) -> Option<String> {
+        if !delims.contains(self.cursor.prev_char) {
+            return None;
+        }
+        let rest = self.rest();
+        let end = rest.find(|c| delims.contains(c)).unwrap_or(rest.len());
+        self.charge(end);
+        let word = rest.get(..end)?;
+        if word.is_empty() || !contains(word) {
+            return None;
+        }
+        self.take_chars(word.chars().count())
+    }
+
+    /// `subDynamicText`: the pieces of `s` with `%N` replaced by capture
+    /// N. The pieces borrow the captures, so a long capture is not copied.
+    fn sub_dynamic_text<'a>(&'a self, s: &'a str) -> Option<Vec<&'a str>> {
+        let mut parts = s.split('%');
+        let mut out = vec![parts.next().unwrap_or("")];
+        for part in parts {
+            match part.chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    out.push(self.get_capture(c.to_digit(10)? as usize)?);
+                    out.push(part.get(1..).unwrap_or(""));
+                }
+                _ => {
+                    out.push("%");
+                    out.push(part);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn prefix_chars(&self, n: usize) -> &'l str {
+        let rest = self.rest();
+        let end = rest.char_indices().nth(n).map_or(rest.len(), |(i, _)| i);
+        rest.get(..end).unwrap_or("")
+    }
+
+    fn string_detect(&mut self, dynamic: bool, case_sensitive: bool, s: &str) -> Option<String> {
+        if !dynamic && case_sensitive {
+            let n = self.rest().starts_with(s).then(|| s.chars().count())?;
+            return self.take_chars(n);
+        }
+        let pieces = if dynamic {
+            self.sub_dynamic_text(s)?
+        } else {
+            vec![s]
+        };
+        let rest = self.rest();
+        let n = if case_sensitive {
+            // A failed comparison stops at the first different byte.
+            let mut at = 0;
+            for piece in &pieces {
+                if !rest.get(at..)?.starts_with(piece) {
+                    return None;
+                }
+                at += piece.len();
+            }
+            rest.get(..at)?.chars().count()
+        } else {
+            let target: String = pieces.concat();
+            let n = target.chars().count();
+            if fold_case(&target) != fold_case(self.prefix_chars(n)) {
+                return None;
+            }
+            n
+        };
+        self.take_chars(n)
+    }
+
+    fn word_detect(&mut self, case_sensitive: bool, delims: &CharSet, s: &str) -> Option<String> {
+        let n = s.chars().count();
+        let text = if case_sensitive {
+            if !self.rest().starts_with(s) {
+                return None;
+            }
+            s
+        } else {
+            let t = self.prefix_chars(n);
+            if fold_case(s) != fold_case(t) {
+                return None;
+            }
+            t
+        };
+        let first = text.chars().next()?;
+        let last = text.chars().next_back()?;
+        let is_delim = |c: char| delims.contains(c);
+        if !(is_delim(self.cursor.prev_char) || is_delim(first)) {
+            return None;
+        }
+        let after = self.rest().chars().nth(n).unwrap_or('\n');
+        if !(is_delim(after) || is_delim(last)) {
+            return None;
+        }
+        self.take_chars(text.chars().count())
+    }
+
+    /// The fallthrough of a context without a matching rule: a run of
+    /// spaces, a word that starts with an ASCII letter or digit, or one
+    /// character.
+    pub(super) fn normal_chunk(&mut self) -> Option<String> {
+        let rest = self.rest();
+        let first = rest.chars().next()?;
+        let n = if first == ' ' {
+            rest.bytes().take_while(|b| *b == b' ').count()
+        } else if first.is_ascii_alphanumeric() {
+            rest.chars().take_while(|c| regex::is_alpha_num(*c)).count()
+        } else {
+            1
+        };
+        self.take_chars(n)
+    }
+}
+
+fn digits(bytes: &[u8], f: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().take_while(|b| f(**b)).count()
+}
+
+/// `Int`: one or more decimal digits.
+fn scan_int(bytes: &[u8]) -> Option<usize> {
+    let n = digits(bytes, |b| b.is_ascii_digit());
+    (n > 0).then_some(n)
+}
+
+/// `HlCOct`: `0` and one or more octal digits.
+fn scan_oct(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&b'0') {
+        return None;
+    }
+    let n = digits(bytes.get(1..)?, |b| (b'0'..=b'7').contains(&b));
+    (n > 0).then_some(1 + n)
+}
+
+/// `HlCHex`: `0x` or `0X` and one or more hexadecimal digits.
+fn scan_hex(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&b'0') || !matches!(bytes.get(1), Some(b'x' | b'X')) {
+        return None;
+    }
+    let n = digits(bytes.get(2..)?, |b| b.is_ascii_hexdigit());
+    (n > 0).then_some(2 + n)
+}
+
+/// `Float`: digits, a dot and digits (one side not empty), and an
+/// optional complete exponent.
+fn scan_float(bytes: &[u8]) -> Option<usize> {
+    let before = digits(bytes, |b| b.is_ascii_digit());
+    if bytes.get(before) != Some(&b'.') {
+        return None;
+    }
+    let after = digits(bytes.get(before + 1..)?, |b| b.is_ascii_digit());
+    if before == 0 && after == 0 {
+        return None;
+    }
+    let mut n = before + 1 + after;
+    if matches!(bytes.get(n), Some(b'e' | b'E')) {
+        let mut m = n + 1;
+        if matches!(bytes.get(m), Some(b'+' | b'-')) {
+            m += 1;
+        }
+        let exp = digits(bytes.get(m..).unwrap_or(&[]), |b| b.is_ascii_digit());
+        if exp > 0 {
+            n = m + exp;
+        }
+    }
+    Some(n)
+}
+
+/// `HlCStringChar`: a C escape sequence.
+fn scan_cstring_char(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&b'\\') {
+        return None;
+    }
+    let next = *bytes.get(1)?;
+    let tail = bytes.get(2..).unwrap_or(&[]);
+    match next {
+        b'x' | b'X' => {
+            let n = digits(tail, |b| b.is_ascii_hexdigit());
+            (n > 0).then_some(2 + n)
+        }
+        b'0' => Some(2 + digits(tail, |b| (b'0'..=b'7').contains(&b))),
+        _ if b"abefnrtv\"'?\\".contains(&next) => Some(2),
+        _ => None,
+    }
+}
+
+/// `HlCChar`: a C character literal such as `'a'` or `'\n'`.
+fn scan_cchar(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&b'\'') {
+        return None;
+    }
+    let body = bytes.get(1..)?;
+    let n = match scan_cstring_char(body) {
+        Some(n) => n,
+        None => match body.first() {
+            Some(b) if *b != b'\'' && *b != b'\\' => 1,
+            _ => return None,
+        },
+    };
+    (body.get(n) == Some(&b'\'')).then_some(n + 2)
+}

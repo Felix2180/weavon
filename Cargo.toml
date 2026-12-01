@@ -1,0 +1,225 @@
+[workspace]
+resolver = "3"
+# List each member. Do not use a glob: the coordinator adds one line for each new crate.
+members = [
+    "crates/weavon-ast",
+    "crates/weavon-layout",
+    "crates/weavon-templates",
+    "crates/weavon-data",
+    "crates/weavon-core",
+    "crates/weavon",
+    "crates/weavon-cli",
+    "crates/weavon-harness",
+    "crates/weavon-latex",
+    "crates/weavon-markdown-writer",
+    "crates/weavon-yaml",
+    "crates/weavon-html",
+    "crates/weavon-markdown",
+    "crates/weavon-native",
+    "crates/weavon-citeproc",
+    "crates/weavon-math",
+    "crates/weavon-lua",
+    "crates/weavon-html-reader",
+    "crates/weavon-commonmark",
+    "crates/weavon-latex-reader",
+    "crates/weavon-highlight",
+    "crates/weavon-tagsoup",
+    "crates/weavon-embed",
+    "crates/weavon-server",
+    "crates/weavon-archive",
+    "crates/weavon-docx",
+    "crates/weavon-odt",
+    "crates/weavon-rst",
+    "crates/weavon-org",
+    "crates/weavon-rtf",
+    "crates/weavon-wiki",
+    "crates/weavon-xmlformats",
+    "crates/weavon-epub",
+    "crates/weavon-bibtex",
+    "crates/weavon-typst",
+    "crates/weavon-roff",
+    "crates/weavon-tabular",
+    "crates/weavon-pod",
+    "crates/weavon-asciidoc",
+    "crates/weavon-ipynb",
+    "crates/weavon-djot",
+    "crates/weavon-light",
+    "crates/weavon-tail-writers",
+    "crates/weavon-office",
+    "crates/weavon-pdf",
+    "crates/weavon-c",
+    "crates/weavon-wasm",
+]
+# Each fuzz crate is its own workspace because it needs the nightly toolchain.
+# Cargo has no glob for this list. A path that does not exist yet does no harm.
+exclude = [
+    "crates/weavon-ast/fuzz",
+    "crates/weavon-citeproc/fuzz",
+    "crates/weavon-cli/fuzz",
+    "crates/weavon-commonmark/fuzz",
+    "crates/weavon-highlight/fuzz",
+    "crates/weavon-html/fuzz",
+    "crates/weavon-html-reader/fuzz",
+    "crates/weavon-latex/fuzz",
+    "crates/weavon-layout/fuzz",
+    "crates/weavon-markdown/fuzz",
+    "crates/weavon-markdown-writer/fuzz",
+    "crates/weavon-math/fuzz",
+    "crates/weavon-native/fuzz",
+    "crates/weavon-templates/fuzz",
+    "crates/weavon-yaml/fuzz",
+    "crates/weavon-lua/fuzz",
+    "crates/weavon-latex-reader/fuzz",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/weavon/weavon"
+homepage = "https://weavon.github.io/weavon/"
+authors = ["The Weavon contributors"]
+keywords = ["pandoc", "markdown", "document", "converter", "pdf"]
+categories = ["command-line-utilities", "text-processing"]
+
+[workspace.dependencies]
+weavon-ast = { path = "crates/weavon-ast", version = "0.1.0" }
+weavon-layout = { path = "crates/weavon-layout", version = "0.1.0" }
+weavon-templates = { path = "crates/weavon-templates", version = "0.1.0" }
+weavon-data = { path = "crates/weavon-data", version = "0.1.0" }
+weavon-core = { path = "crates/weavon-core", version = "0.1.0" }
+weavon = { path = "crates/weavon", version = "0.1.0" }
+weavon-cli = { path = "crates/weavon-cli", version = "0.1.0" }
+weavon-latex = { path = "crates/weavon-latex", version = "0.1.0" }
+weavon-markdown-writer = { path = "crates/weavon-markdown-writer", version = "0.1.0" }
+weavon-yaml = { path = "crates/weavon-yaml", version = "0.1.0" }
+weavon-html = { path = "crates/weavon-html", version = "0.1.0" }
+weavon-markdown = { path = "crates/weavon-markdown", version = "0.1.0" }
+weavon-native = { path = "crates/weavon-native", version = "0.1.0" }
+weavon-citeproc = { path = "crates/weavon-citeproc", version = "0.1.0" }
+quick-xml = { version = "=0.42.0", default-features = false }
+weavon-math = { path = "crates/weavon-math", version = "0.1.0" }
+weavon-html-reader = { path = "crates/weavon-html-reader", version = "0.1.0" }
+weavon-commonmark = { path = "crates/weavon-commonmark", version = "0.1.0" }
+weavon-latex-reader = { path = "crates/weavon-latex-reader", version = "0.1.0" }
+weavon-highlight = { path = "crates/weavon-highlight", version = "0.1.0" }
+weavon-tagsoup = { path = "crates/weavon-tagsoup", version = "0.1.0" }
+weavon-embed = { path = "crates/weavon-embed", version = "0.1.0" }
+weavon-server = { path = "crates/weavon-server", version = "0.1.0" }
+weavon-archive = { path = "crates/weavon-archive", version = "0.1.0" }
+weavon-docx = { path = "crates/weavon-docx", version = "0.1.0" }
+weavon-odt = { path = "crates/weavon-odt", version = "0.1.0" }
+weavon-rst = { path = "crates/weavon-rst", version = "0.1.0" }
+weavon-org = { path = "crates/weavon-org", version = "0.1.0" }
+weavon-rtf = { path = "crates/weavon-rtf", version = "0.1.0" }
+weavon-wiki = { path = "crates/weavon-wiki", version = "0.1.0" }
+weavon-xmlformats = { path = "crates/weavon-xmlformats", version = "0.1.0" }
+weavon-epub = { path = "crates/weavon-epub", version = "0.1.0" }
+weavon-bibtex = { path = "crates/weavon-bibtex", version = "0.1.0" }
+weavon-typst = { path = "crates/weavon-typst", version = "0.1.0" }
+weavon-roff = { path = "crates/weavon-roff", version = "0.1.0" }
+weavon-tabular = { path = "crates/weavon-tabular", version = "0.1.0" }
+weavon-pod = { path = "crates/weavon-pod", version = "0.1.0" }
+weavon-asciidoc = { path = "crates/weavon-asciidoc", version = "0.1.0" }
+weavon-ipynb = { path = "crates/weavon-ipynb", version = "0.1.0" }
+weavon-djot = { path = "crates/weavon-djot", version = "0.1.0" }
+weavon-light = { path = "crates/weavon-light", version = "0.1.0" }
+weavon-tail-writers = { path = "crates/weavon-tail-writers", version = "0.1.0" }
+weavon-office = { path = "crates/weavon-office", version = "0.1.0" }
+weavon-pdf = { path = "crates/weavon-pdf", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+zip = { version = "=9.5.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+weavon-lua = { path = "crates/weavon-lua", version = "0.1.0" }
+# ADR 11: Lua 5.4.8 comes from the build script of `weavon-lua`, not from `lua-src`.
+mlua = { version = "=0.12.2", default-features = false, features = ["lua54"] }
+mlua-sys = { version = "=0.13.0", default-features = false, features = ["lua54", "external"] }
+cc = "=1.11.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+panic = "warn"
+dbg_macro = "warn"
+
+# Debug information is off to keep builds fast and the target directory small.
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false
+
+[profile.release]
+debug = false
+
+# Release binaries for distribution. `release` stays fast for local benchmarks.
+# Most crates are compiled for size. The crates on the paths of the speed
+# benchmarks (readers, writers, layout, JSON, highlighting, DOCX, LaTeX,
+# decompression) keep `opt-level = 3`. The program crate `weavon-cli` must
+# stay at `"z"`: fat LTO optimizes the merged code with its level.
+[profile.dist]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dist.package.weavon-ast]
+opt-level = 3
+
+[profile.dist.package.weavon-core]
+opt-level = 3
+
+[profile.dist.package.weavon-layout]
+opt-level = 3
+
+[profile.dist.package.weavon-highlight]
+opt-level = 3
+
+[profile.dist.package.weavon-commonmark]
+opt-level = 3
+
+[profile.dist.package.weavon-markdown]
+opt-level = 3
+
+[profile.dist.package.weavon-html-reader]
+opt-level = 3
+
+[profile.dist.package.weavon-tagsoup]
+opt-level = 3
+
+[profile.dist.package.weavon-html]
+opt-level = 3
+
+[profile.dist.package.weavon-latex]
+opt-level = 3
+
+[profile.dist.package.weavon-latex-reader]
+opt-level = 3
+
+[profile.dist.package.weavon-docx]
+opt-level = 3
+
+[profile.dist.package.weavon-archive]
+opt-level = 3
+
+[profile.dist.package.quick-xml]
+opt-level = 3
+
+[profile.dist.package.zip]
+opt-level = 3
+
+[profile.dist.package.flate2]
+opt-level = 3
+
+[profile.dist.package.zlib-rs]
+opt-level = 3

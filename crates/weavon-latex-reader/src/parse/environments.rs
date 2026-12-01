@@ -1,0 +1,860 @@
+use super::*;
+
+/// The longest pending macro expansion that an environment with a
+/// fallback copies, so that the copies stay linear in the input.
+const MAX_SNAPSHOT_PENDING: usize = 4096;
+
+/// The parser state at the `\begin` of an environment with a fallback.
+#[derive(Clone)]
+struct Snapshot {
+    pub(super) position: usize,
+    pub(super) pending: Vec<Tok>,
+    pub(super) recorders: Vec<usize>,
+    pub(super) quote_kinds: usize,
+    pub(super) sections: [u64; 6],
+    /// The source line and column of the `\begin`; `None` for a token of a
+    /// macro expansion. Copies of tokens keep the source positions.
+    source_position: Option<(u32, u32)>,
+}
+
+impl<'c> Parser<'c> {
+    /// True when the group that the next token opens holds a paragraph
+    /// break or a block at any depth. Pandoc reads such a group as blocks.
+    /// The scan stops at the first block, so a run of such groups is linear.
+    pub(super) fn group_holds_block(&self) -> bool {
+        self.tokens_hold_block(self.scan())
+    }
+
+    fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
+        let mut nesting = 0usize;
+        while let Some(tok) = tokens.next() {
+            match &tok.kind {
+                Kind::Open => nesting += 1,
+                Kind::Close => {
+                    nesting = nesting.saturating_sub(1);
+                    if nesting == 0 {
+                        return false;
+                    }
+                }
+                Kind::Par => return true,
+                Kind::Word(name) if name == "begin" => {
+                    let environment = name_in(tokens.clone().take(64));
+                    if environment.is_some_and(|name| !is_inline_environment(&name)) {
+                        return true;
+                    }
+                }
+                Kind::Word(name)
+                    if sectioning_level(name).is_some()
+                        || matches!(name.as_str(), "title" | "author" | "date" | "rule") =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn color_holds_block(&self) -> bool {
+        let mut tokens = self.scan().skip(1).peekable();
+        skip_option_gap(&mut tokens, usize::MAX);
+        while tokens.next_if(|tok| tok.kind == Kind::Other('[')).is_some() {
+            let mut groups = 0usize;
+            if !tokens.by_ref().any(|tok| match tok.kind {
+                Kind::Open => {
+                    groups += 1;
+                    false
+                }
+                Kind::Close => {
+                    groups = groups.saturating_sub(1);
+                    false
+                }
+                Kind::Other(']') => groups == 0,
+                _ => false,
+            }) {
+                return false;
+            }
+            skip_option_gap(&mut tokens, usize::MAX);
+        }
+        if tokens.peek().is_none_or(|tok| tok.kind != Kind::Open) {
+            return false;
+        }
+        read_token_group(&mut tokens, |_| {});
+        skip_option_gap(&mut tokens, usize::MAX);
+        tokens.peek().is_some_and(|tok| tok.kind == Kind::Open) && self.tokens_hold_block(tokens)
+    }
+
+    /// The name of `\begin{NAME}` when the next token is `\begin`.
+    pub(super) fn environment_name_ahead(&self) -> Option<Text> {
+        name_in(self.ahead().skip(1).take(64))
+    }
+
+    /// The name of `{NAME}` after a `\begin` that was consumed.
+    pub(super) fn environment_name_ahead_of_argument(&self) -> Option<Text> {
+        name_in(self.ahead().take(64))
+    }
+
+    /// The tokens up to the `\end{NAME}` that closes the environment, which
+    /// it consumes, and false when the input ends before that `\end`.
+    pub(super) fn environment_body_tokens(&mut self, name: &str) -> (Vec<Tok>, bool) {
+        let mut nesting = 0usize;
+        let mut body = Vec::new();
+        while let Some(tok) = self.peek_raw() {
+            let begins = tok.is_word("begin");
+            let ends = tok.is_word("end");
+            if begins || ends {
+                let ahead = self.environment_name_ahead();
+                if ahead.as_deref() == Some(name) {
+                    if ends && nesting == 0 {
+                        self.bump();
+                        self.argument_tokens();
+                        return (body, true);
+                    }
+                    if begins {
+                        nesting += 1;
+                    } else {
+                        nesting -= 1;
+                    }
+                }
+            }
+            if let Some(tok) = self.bump() {
+                body.push(tok);
+            }
+        }
+        (body, false)
+    }
+
+    /// The tokens of a math environment up to its `\end{NAME}`, which it
+    /// consumes, and false when the input ends before that `\end`. Macros
+    /// expand, also into the `\end`, as in Pandoc.
+    fn math_body_tokens(&mut self, name: &str) -> R<(Vec<Tok>, bool)> {
+        let mut nesting = 0usize;
+        let mut body = Vec::new();
+        let mut rounds = Rounds::default();
+        while let Some(kind) = self.peek_kind()? {
+            self.round(&mut rounds)?;
+            if let Kind::Word(word) = &kind
+                && (word == "begin" || word == "end")
+                && self.environment_name_ahead().as_deref() == Some(name)
+            {
+                if word == "end" && nesting == 0 {
+                    self.bump();
+                    self.argument_tokens();
+                    return Ok((body, true));
+                }
+                if word == "begin" {
+                    nesting += 1;
+                } else {
+                    nesting -= 1;
+                }
+            }
+            if let Some(tok) = self.bump() {
+                body.push(tok);
+            }
+        }
+        Ok((body, false))
+    }
+
+    /// An environment. For a list, a table and an environment that Pandoc
+    /// does not know, a parse error inside does not stop the document, as
+    /// in Pandoc: the reader reads the environment again with the next rule
+    /// of a chain (a table as an unknown environment, then the source text
+    /// as raw TeX, which only `raw_tex` keeps).
+    pub(super) fn environment(
+        &mut self,
+        name: &str,
+        class: Environment,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> R<()> {
+        let raw_tex = self.raw_tex();
+        if raw_tex
+            && matches!(
+                class.policy,
+                EnvironmentPolicy::Raw | EnvironmentPolicy::RawRetry
+            )
+        {
+            return self.raw_environment(name, blocks);
+        }
+        if !matches!(
+            class.policy,
+            EnvironmentPolicy::Retry | EnvironmentPolicy::RawRetry
+        ) {
+            return self.known_environment(name, class.kind, blocks, in_item);
+        }
+        let start = self.snapshot();
+        let failed = start.as_ref().and_then(|s| s.source_position);
+        let mut tabular_failed =
+            failed.is_some_and(|p| self.failed_tables.contains(&p)) && !plain_scans();
+        if !tabular_failed {
+            let Some(snapshot) = start.clone() else {
+                return self.known_environment(name, class.kind, blocks, in_item);
+            };
+            let mut parsed = Vec::new();
+            match self.known_environment(name, class.kind, &mut parsed, in_item) {
+                Ok(()) => {
+                    blocks.extend(parsed);
+                    return Ok(());
+                }
+                Err(Stop::Unexpected(_)) => self.restore(snapshot),
+                Err(other) => return Err(other),
+            }
+            tabular_failed = class.kind == EnvironmentKind::Tabular;
+            if let Some(position) = failed.filter(|_| tabular_failed) {
+                self.failed_tables.insert(position);
+            }
+        }
+        if tabular_failed && !raw_tex {
+            // The memory of failed tables keeps nested failed tables from
+            // reading their content once for each rule of the chain.
+            if let Some(snapshot) = start.filter(|s| s.source_position.is_some()) {
+                let mut parsed = Vec::new();
+                match self.div_environment(name, &mut parsed) {
+                    Ok(()) => {
+                        blocks.extend(parsed);
+                        return Ok(());
+                    }
+                    Err(Stop::Unexpected(_)) => self.restore(snapshot),
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        let mut raw = Vec::new();
+        self.raw_environment(name, &mut raw)?;
+        if raw_tex {
+            blocks.extend(raw);
+        }
+        Ok(())
+    }
+
+    /// The source text of an environment as a `RawBlock`.
+    fn raw_environment(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
+        self.start_record();
+        self.bump();
+        self.argument_tokens();
+        // Pandoc keeps the text after macro expansion.
+        let closed = self.math_body_tokens(name);
+        let raw = self.stop_record();
+        let (_, closed) = closed?;
+        if !closed {
+            self.unclosed(name)?;
+        }
+        blocks.push(Block::RawBlock(Format::new("latex"), raw));
+        Ok(())
+    }
+
+    /// The state that a failed environment must give back, or `None` when
+    /// it is too large to copy (a long macro expansion is pending).
+    fn snapshot(&self) -> Option<Snapshot> {
+        if self.pending.len() > MAX_SNAPSHOT_PENDING {
+            return None;
+        }
+        Some(Snapshot {
+            position: self.position,
+            pending: self.pending.clone(),
+            recorders: self.recorders.iter().map(Text::len).collect(),
+            quote_kinds: self.quote_kinds.len(),
+            sections: self.sections,
+            source_position: self
+                .peek_raw()
+                .filter(|tok| tok.depth == 0)
+                .map(|tok| (tok.line, tok.column)),
+        })
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.position = snapshot.position;
+        self.pending = snapshot.pending;
+        self.expansion_call = None;
+        self.profile_valid = 0;
+        self.recorders.truncate(snapshot.recorders.len());
+        for (record, len) in self.recorders.iter_mut().zip(snapshot.recorders) {
+            record.truncate(len);
+        }
+        self.quote_kinds.truncate(snapshot.quote_kinds);
+        self.sections = snapshot.sections;
+    }
+
+    pub(super) fn classify_environment(&self, name: &str) -> Environment {
+        let class = environment_class(name, self.extensions.contains(Extension::LiterateHaskell));
+        if class.kind != EnvironmentKind::Math && self.theorems.contains(name) {
+            Environment::new(EnvironmentKind::Theorem, EnvironmentPolicy::Semantic)
+        } else {
+            class
+        }
+    }
+
+    pub(super) fn known_environment(
+        &mut self,
+        name: &str,
+        kind: EnvironmentKind,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> R<()> {
+        self.bump();
+        self.argument_tokens();
+        match kind {
+            EnvironmentKind::Theorem => return self.theorem(name, blocks),
+            EnvironmentKind::Language(language) => {
+                blocks.push(Block::Div(
+                    language_attr(language),
+                    self.blocks(End::Environment(name))?,
+                ));
+            }
+            EnvironmentKind::Document => {
+                blocks.extend(self.blocks(End::Environment(name))?);
+                if self.peek_raw().is_none() {
+                    self.unclosed(name)?;
+                }
+                self.finished = true;
+                return Ok(());
+            }
+            EnvironmentKind::List => return self.list_environment(name, blocks, in_item),
+            EnvironmentKind::Quote => {
+                blocks.push(Block::BlockQuote(self.blocks(End::Environment(name))?));
+            }
+            EnvironmentKind::FileContents => self.store_file_contents(),
+            EnvironmentKind::Verbatim => {
+                if let Some(block) = self.verbatim(name) {
+                    blocks.push(block);
+                }
+            }
+            EnvironmentKind::Figure => blocks.push(self.figure(name)?),
+            EnvironmentKind::Tikz => {
+                let (_, closed) = self.environment_body_tokens(name);
+                if !closed {
+                    self.unclosed(name)?;
+                }
+                return Ok(());
+            }
+            EnvironmentKind::Table => blocks.extend(self.table_float(name)?),
+            EnvironmentKind::Tabular => return self.tabular_environment(name, blocks),
+            EnvironmentKind::Div | EnvironmentKind::Math => return self.div_body(name, blocks),
+            EnvironmentKind::ObeyLines => {
+                let mut content = self.blocks(End::Environment(name))?;
+                walk_inlines_mut(&mut content, |inline| {
+                    if *inline == Inline::SoftBreak {
+                        *inline = Inline::LineBreak;
+                    }
+                });
+                blocks.extend(content);
+            }
+            EnvironmentKind::Abstract => {
+                let content = MetaValue::MetaBlocks(self.blocks(End::Environment(name))?);
+                if self.cell_copies > 0 {
+                    self.append_meta("abstract", content.clone());
+                }
+                self.append_meta("abstract", content);
+            }
+            EnvironmentKind::Proof => blocks.push(self.proof(name)?),
+            EnvironmentKind::Sloppy => blocks.extend(self.blocks(End::Environment(name))?),
+            EnvironmentKind::OtherLanguage => {
+                self.skip_options()?;
+                let language = babel_language(&self.argument_text()?);
+                let content = self.blocks(End::Environment(name))?;
+                if let Some(language) = language {
+                    blocks.push(Block::Div(language_attr(language), content));
+                } else {
+                    blocks.extend(content);
+                }
+            }
+            EnvironmentKind::Alltt => {
+                let mut content = self.blocks(End::Environment(name))?;
+                walk_inlines_mut(&mut content, |inline| {
+                    let replacement = match inline {
+                        Inline::Str(text) => Inline::Code(Attr::default(), std::mem::take(text)),
+                        Inline::Space => Inline::RawInline(Format::new("latex"), "\\ ".into()),
+                        Inline::SoftBreak => Inline::LineBreak,
+                        _ => return,
+                    };
+                    *inline = replacement;
+                });
+                blocks.extend(content);
+            }
+        }
+        self.close_environment(name)
+    }
+
+    fn list_environment(&mut self, name: &str, blocks: &mut Vec<Block>, in_item: bool) -> R<()> {
+        match self.list(name, in_item) {
+            Ok(Block::Div(..)) if self.raw_tex() => {
+                return Err(Stop::Unexpected("Expected list items".into()));
+            }
+            Ok(list) => blocks.push(list),
+            Err(Stop::NestedDocument) => {
+                let (_, closed) = self.environment_body_tokens(name);
+                if !closed {
+                    self.unclosed(name)?;
+                }
+                return Ok(());
+            }
+            Err(other) => return Err(other),
+        }
+        self.close_environment(name)
+    }
+
+    /// An environment read as a `Div` with its name as the class, from its
+    /// `\begin`.
+    fn proof(&mut self, name: &str) -> R<Block> {
+        let mut heading = Inlines(
+            self.bracket_inlines()?
+                .unwrap_or_else(|| vec![Inline::Str("Proof".into())]),
+        );
+        heading.push_str(".");
+        let mut content = self.blocks(End::Environment(name))?;
+        let mut intro = vec![Inline::Emph(heading.0)];
+        if let Some(Block::Para(first)) = content.first_mut() {
+            if !first.is_empty() {
+                intro.push(Inline::Space);
+            }
+            intro.append(first);
+            *first = intro;
+        } else {
+            content.insert(0, Block::Para(intro));
+        }
+        let qed = Inline::Str("\u{a0}◻".into());
+        if let Some(Block::Para(last)) = content.last_mut() {
+            last.push(qed);
+        } else {
+            content.push(Block::Para(vec![qed]));
+        }
+        Ok(Block::Div(
+            Attr::new("", vec![name.into()], vec![]),
+            content,
+        ))
+    }
+
+    fn div_environment(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
+        self.bump();
+        self.argument_tokens();
+        self.div_body(name, blocks)
+    }
+
+    pub(super) fn div_body(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
+        if name == "minipage" {
+            let comments = self
+                .scan()
+                .take_while(|tok| matches!(tok.kind, Kind::Space | Kind::Comment | Kind::Newline))
+                .filter(|tok| tok.kind == Kind::Comment)
+                .count();
+            if comments < 2 {
+                if self.bracket_gap().is_some() {
+                    self.skip_options()?;
+                    self.skip_blank();
+                } else {
+                    self.skip_spaces();
+                }
+                if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+                    self.argument_tokens();
+                }
+            }
+        } else if name != "center" {
+            self.skip_options()?;
+        }
+        let content = self.blocks(End::Environment(name))?;
+        blocks.push(Block::Div(
+            Attr::new("", vec![name.to_owned()], vec![]),
+            content,
+        ));
+        self.close_environment(name)
+    }
+
+    pub(super) fn close_environment(&mut self, name: &str) -> R<()> {
+        if self.peek_raw().is_none() {
+            self.unclosed(name)?;
+        }
+        self.end_environment();
+        Ok(())
+    }
+
+    /// The error of Pandoc for an environment that the input ends inside.
+    /// Pandoc gives it at column 2 of the line after the input. A rule that
+    /// reads a copy of tokens, such as a title, has no such error: its
+    /// copy ends before the input does.
+    pub(super) fn unclosed(&self, name: &str) -> R<()> {
+        self.ends_inside(&format!(
+            "unexpected end of input\nexpecting \\end{{{name}}}"
+        ))
+    }
+
+    /// A list. A description item without a term, or an option of
+    /// `description`, makes a `Div` with the class of the environment, as in
+    /// Pandoc. A list without items is a list only when nothing stands
+    /// before its end: for `itemize` and `description` not even a space;
+    /// `enumerate` permits its option, spaces and a counter command of an
+    /// `enum` counter.
+    fn list(&mut self, name: &str, in_item: bool) -> R<Block> {
+        let mut attributes = ListAttributes {
+            start: 1,
+            style: ListNumberStyle::DefaultStyle,
+            delim: ListNumberDelim::DefaultDelim,
+        };
+        let opened = self.bumps;
+        self.skip_spaces();
+        if name == "enumerate"
+            && self
+                .scan()
+                .find(|tok| {
+                    !matches!(
+                        tok.kind,
+                        Kind::Par | Kind::Space | Kind::Newline | Kind::Comment
+                    )
+                })
+                .is_some_and(|tok| tok.kind == Kind::Other('['))
+        {
+            self.skip_blank();
+        }
+        let option = self.bracket_tokens();
+        let mut valid = true;
+        match &option {
+            Some(_) if name == "description" => valid = false,
+            Some(label) => {
+                (attributes.style, attributes.delim) = list_label(&tokens_text(label));
+            }
+            None => {}
+        }
+        self.skip_blank();
+        let mut bare = self.bumps == opened;
+        if name == "enumerate" {
+            match self.counter_start()? {
+                Counter::Absent => bare = true,
+                Counter::Enum(start) => {
+                    bare = true;
+                    if let Some(start) = start {
+                        attributes.start = start;
+                    }
+                }
+                Counter::Other => bare = false,
+            }
+        }
+        let counted = self.bumps;
+        let mut items = Vec::new();
+        let mut terms = Vec::new();
+        let mut lead = Vec::new();
+        let mut rounds = Rounds::default();
+        loop {
+            self.round(&mut rounds)?;
+            self.skip_blank();
+            let Some(kind) = self.peek_kind()? else {
+                break;
+            };
+            if kind != Kind::Word("item".into()) {
+                if kind == Kind::Word("end".into()) {
+                    break;
+                }
+                let before = self.bumps;
+                let blocks = self.blocks(End::Item(name))?;
+                if items.is_empty() {
+                    lead.extend(blocks);
+                }
+                if self.bumps == before {
+                    self.bump();
+                }
+                continue;
+            }
+            self.bump();
+            self.skip_word_spaces();
+            self.skip_overlay();
+            let term = self.bracket_inlines()?;
+            if name == "description" && term.is_none() && in_item {
+                let mut gap = self.scan().peekable();
+                skip_option_gap(&mut gap, usize::MAX);
+                if gap.peek().is_some_and(|tok| tok.kind == Kind::Par) {
+                    return Err(Stop::Unexpected("Expected description term".into()));
+                }
+            }
+            if name == "description" && term.is_none() {
+                valid = false;
+            }
+            if name != "description" {
+                self.skip_options()?;
+            }
+            let term = if name == "description" {
+                term.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let content = self.blocks(End::Item(name))?;
+            terms.push(term);
+            items.push(content);
+        }
+        if items.is_empty() && bare && self.bumps == counted {
+            return Ok(match name {
+                "itemize" => Block::BulletList(items),
+                "enumerate" => Block::OrderedList(attributes, items),
+                _ => Block::DefinitionList(Vec::new()),
+            });
+        }
+        if items.is_empty() || !valid {
+            let mut content = lead;
+            content.extend(items.into_iter().flatten());
+            return Ok(Block::Div(
+                Attr::new("", vec![name.to_owned()], vec![]),
+                content,
+            ));
+        }
+        Ok(match name {
+            "itemize" => Block::BulletList(items),
+            "enumerate" => Block::OrderedList(attributes, items),
+            _ => Block::DefinitionList(
+                terms
+                    .into_iter()
+                    .zip(items)
+                    .map(|(term, content)| (term, vec![content]))
+                    .collect(),
+            ),
+        })
+    }
+
+    /// The counter command at the start of an `enumerate`:
+    /// `\setcounter{enumN}{VALUE}` gives the start VALUE + 1. Pandoc examines only the first
+    /// command of the list, and only a counter name of `enum` and the
+    /// letters `i` and `v`, and only a decimal VALUE (64-bit wrap).
+    fn counter_start(&mut self) -> R<Counter> {
+        if self.peek_kind()? != Some(Kind::Word("setcounter".into()))
+            || self.next_is_other_after('*')
+        {
+            return Ok(Counter::Absent);
+        }
+        self.bump();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            self.skip_spaces();
+            if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+                return Ok(Counter::Other);
+            }
+            texts.push(self.argument_text()?);
+        }
+        let counter_ok = texts[0]
+            .strip_prefix("enum")
+            .is_some_and(|rest| rest.chars().all(|c| matches!(c, 'i' | 'v')));
+        if !counter_ok {
+            return Ok(Counter::Other);
+        }
+        Ok(Counter::Enum(
+            decimal_wrapping(texts[1].trim()).map(|value| value.wrapping_add(1)),
+        ))
+    }
+
+    /// A block environment inside inline content: its paragraphs become inlines.
+    pub(super) fn block_environment_in_inlines(
+        &mut self,
+        source: &str,
+        name: &str,
+        class: Environment,
+        out: &mut Inlines,
+    ) -> R<()> {
+        let mut begin = vec![self.synthetic(Kind::Word("begin".into()), source)];
+        begin.push(self.synthetic(Kind::Open, "{"));
+        begin.extend(tokenize(name, false));
+        begin.push(self.synthetic(Kind::Close, "}"));
+        self.pending.extend(begin.into_iter().rev());
+        let mut blocks = Vec::new();
+        self.group(|parser| parser.environment(name, class, &mut blocks, false))?;
+        for block in blocks {
+            if let Block::Para(inlines) | Block::Plain(inlines) = block {
+                out.push(Inline::Space);
+                out.append(Inlines(inlines));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn inline_environment(&mut self, name: &str, out: &mut Inlines) -> R<()> {
+        let (body, closed) = self.math_body_tokens(name)?;
+        if !closed {
+            self.unclosed(name)?;
+        }
+        let text = tokens_text(&body);
+        // Pandoc keeps the leading spaces of a body, except in `displaymath`.
+        let text = if name == "displaymath" {
+            text.trim()
+        } else {
+            text.trim_start_matches('\n').trim_end()
+        };
+        let math = match name {
+            "math" => Inline::Math(MathType::InlineMath, text.to_owned()),
+            "displaymath" | "subequations" => Inline::Math(MathType::DisplayMath, text.to_owned()),
+            _ => Inline::Math(
+                MathType::DisplayMath,
+                format!("\\begin{{{name}}}\n{text}\n\\end{{{name}}}"),
+            ),
+        };
+        out.push(math);
+        Ok(())
+    }
+}
+
+/// The number style and the delimiter of an `enumerate` label such as `(a)`.
+fn list_label(label: &str) -> (ListNumberStyle, ListNumberDelim) {
+    let default = (ListNumberStyle::DefaultStyle, ListNumberDelim::DefaultDelim);
+    let (number, delim) = if let Some(inner) = label
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        (inner, ListNumberDelim::TwoParens)
+    } else if let Some(inner) = label.strip_suffix(')') {
+        (inner, ListNumberDelim::OneParen)
+    } else if let Some(inner) = label.strip_suffix('.') {
+        (inner, ListNumberDelim::Period)
+    } else {
+        return default;
+    };
+    let style = match number {
+        "1" => ListNumberStyle::Decimal,
+        "a" => ListNumberStyle::LowerAlpha,
+        "A" => ListNumberStyle::UpperAlpha,
+        "i" => ListNumberStyle::LowerRoman,
+        "I" => ListNumberStyle::UpperRoman,
+        _ => return default,
+    };
+    (style, delim)
+}
+
+/// An optional `-` and decimal digits, read as a 64-bit number that wraps.
+fn decimal_wrapping(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = digits.bytes().fold(0i64, |value, b| {
+        value.wrapping_mul(10).wrapping_add(i64::from(b - b'0'))
+    });
+    Some(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
+}
+
+/// The first command of an `enumerate`, as its start number reads it.
+enum Counter {
+    /// No `\setcounter` comes first.
+    Absent,
+    /// `\setcounter` of an `enum` counter, with VALUE + 1 when VALUE is
+    /// decimal. It is a part of the list, also without items.
+    Enum(Option<i64>),
+    /// `\setcounter` of another counter, or without its two groups.
+    Other,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnvironmentKind {
+    Math,
+    Theorem,
+    Language(&'static str),
+    Document,
+    List,
+    Quote,
+    FileContents,
+    Verbatim,
+    Figure,
+    Tikz,
+    Table,
+    Tabular,
+    Div,
+    Abstract,
+    Proof,
+    Sloppy,
+    OtherLanguage,
+    Alltt,
+    ObeyLines,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvironmentPolicy {
+    Semantic,
+    Retry,
+    Raw,
+    RawRetry,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Environment {
+    pub(crate) kind: EnvironmentKind,
+    policy: EnvironmentPolicy,
+}
+
+impl Environment {
+    const fn new(kind: EnvironmentKind, policy: EnvironmentPolicy) -> Self {
+        Self { kind, policy }
+    }
+}
+
+pub(crate) const ENVIRONMENTS: &[(&str, Environment)] = {
+    use EnvironmentKind::*;
+    use EnvironmentPolicy::*;
+    &[
+        ("Verbatim", Environment::new(Verbatim, Semantic)),
+        ("abstract", Environment::new(Abstract, Semantic)),
+        ("align", Environment::new(Math, Retry)),
+        ("align*", Environment::new(Math, Retry)),
+        ("alignat", Environment::new(Math, Retry)),
+        ("alignat*", Environment::new(Math, Retry)),
+        ("alltt", Environment::new(Alltt, Semantic)),
+        ("center", Environment::new(Div, Semantic)),
+        ("comment", Environment::new(Verbatim, Semantic)),
+        ("description", Environment::new(List, Retry)),
+        ("displaymath", Environment::new(Math, Retry)),
+        ("document", Environment::new(Document, Semantic)),
+        ("enumerate", Environment::new(List, Retry)),
+        ("eqnarray", Environment::new(Math, Retry)),
+        ("eqnarray*", Environment::new(Math, Retry)),
+        ("equation", Environment::new(Math, Retry)),
+        ("equation*", Environment::new(Math, Retry)),
+        ("figure", Environment::new(Figure, Semantic)),
+        ("figure*", Environment::new(Figure, Semantic)),
+        ("filecontents", Environment::new(FileContents, RawRetry)),
+        ("filecontents*", Environment::new(FileContents, RawRetry)),
+        ("flalign", Environment::new(Math, Retry)),
+        ("flalign*", Environment::new(Math, Retry)),
+        ("gather", Environment::new(Math, Retry)),
+        ("gather*", Environment::new(Math, Retry)),
+        ("itemize", Environment::new(List, Retry)),
+        ("letter", Environment::new(Div, Raw)),
+        ("longtable", Environment::new(Tabular, Retry)),
+        ("lstlisting", Environment::new(Verbatim, Semantic)),
+        ("math", Environment::new(Math, Retry)),
+        ("minipage", Environment::new(Div, Semantic)),
+        ("minted", Environment::new(Verbatim, Semantic)),
+        ("multline", Environment::new(Math, Retry)),
+        ("multline*", Environment::new(Math, Retry)),
+        ("obeylines", Environment::new(ObeyLines, Semantic)),
+        ("otherlanguage", Environment::new(OtherLanguage, Semantic)),
+        ("proof", Environment::new(Proof, Semantic)),
+        ("quotation", Environment::new(Quote, Semantic)),
+        ("quote", Environment::new(Quote, Semantic)),
+        ("sloppypar", Environment::new(Sloppy, Semantic)),
+        ("subequations", Environment::new(Math, Retry)),
+        ("subfigure", Environment::new(Figure, Semantic)),
+        ("table", Environment::new(Table, Semantic)),
+        ("tabular", Environment::new(Tabular, Retry)),
+        ("tabular*", Environment::new(Tabular, Retry)),
+        ("tabularx", Environment::new(Tabular, Retry)),
+        ("tikzpicture", Environment::new(Tikz, RawRetry)),
+        ("verbatim", Environment::new(Verbatim, Semantic)),
+        ("verse", Environment::new(Quote, Semantic)),
+    ]
+};
+
+pub(crate) fn environment_class(name: &str, literate_haskell: bool) -> Environment {
+    if name == "code" && literate_haskell {
+        return Environment::new(EnvironmentKind::Verbatim, EnvironmentPolicy::Semantic);
+    }
+    if let Ok(index) = ENVIRONMENTS.binary_search_by_key(&name, |&(name, _)| name) {
+        return ENVIRONMENTS[index].1;
+    }
+    if let Some(language) = babel_language(name) {
+        return Environment::new(
+            EnvironmentKind::Language(language),
+            EnvironmentPolicy::Retry,
+        );
+    }
+    Environment::new(EnvironmentKind::Div, EnvironmentPolicy::RawRetry)
+}
+
+pub(crate) fn is_inline_environment(name: &str) -> bool {
+    environment_class(name, false).kind == EnvironmentKind::Math
+}

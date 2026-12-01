@@ -1,0 +1,25 @@
+[package]
+name = "weavon-rtf"
+description = "Rich Text Format (rtf) reader and writer for Weavon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+weavon-archive = { workspace = true }
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-data = { workspace = true }
+weavon-layout = { workspace = true }
+weavon-templates = { workspace = true }
+
+[dev-dependencies]
+weavon-native = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

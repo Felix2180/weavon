@@ -1,0 +1,531 @@
+use super::*;
+
+mod scaling;
+
+const NORMAL: &str = r##"<context name="Normal" attribute="Normal Text" lineEndContext="#stay">"##;
+
+const ITEMS: &str = r#"<itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Alert" defStyleNum="dsAlert"/>
+      <itemData name="Dec" defStyleNum="dsDecVal"/>
+      <itemData name="Float" defStyleNum="dsFloat"/>
+      <itemData name="BaseN" defStyleNum="dsBaseN"/>
+      <itemData name="Char" defStyleNum="dsChar"/>
+    </itemDatas>"#;
+
+fn registry(lists: &str, contexts: &str) -> Result<Registry, String> {
+    let xml = format!(
+        r#"<language name="Tiny" extensions="*.tiny"><highlighting>{lists}
+            <contexts>{contexts}</contexts>{ITEMS}</highlighting></language>"#
+    );
+    let mut reg = Registry::new();
+    reg.add_definition("tiny.xml", &xml)?;
+    Ok(reg)
+}
+
+type Lines = Vec<Vec<(TokenType, String)>>;
+
+fn run_depth(lists: &str, contexts: &str, text: &str, depth: usize) -> Result<Lines, String> {
+    let reg = registry(lists, contexts)?;
+    let syntax = reg.get("Tiny").ok_or("no syntax")?;
+    tokenize(&reg, syntax, text, depth)
+}
+
+fn run(contexts: &str, text: &str) -> Result<Lines, String> {
+    run_depth("", contexts, text, 64)
+}
+
+fn line(tokens: &[(TokenType, &str)]) -> Vec<(TokenType, String)> {
+    tokens.iter().map(|(t, s)| (*t, s.to_string())).collect()
+}
+
+use TokenType::{
+    Alert, BaseN, Char, Comment, DecVal, Float as FloatTok, Keyword as Kw, Normal, String as Str,
+};
+
+const COMMENT: &str = r##"
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar char="#" attribute="Comment" context="Comment"/>
+      </context>
+      <context name="Comment" attribute="Comment" lineEndContext="#pop">
+        <LineContinue attribute="Comment"/>
+      </context>"##;
+
+#[test]
+fn context_push_and_line_end_pop() {
+    assert_eq!(
+        run(COMMENT, "a #x\nb"),
+        Ok(vec![
+            line(&[(Normal, "a "), (Comment, "#x")]),
+            line(&[(Normal, "b")])
+        ])
+    );
+}
+
+#[test]
+fn lines_like_bytestring_lines() {
+    assert_eq!(run(COMMENT, ""), Ok(vec![]));
+    assert_eq!(run(COMMENT, "a\n"), Ok(vec![line(&[(Normal, "a")])]));
+    assert_eq!(
+        run(COMMENT, "a\n\nb\r"),
+        Ok(vec![
+            line(&[(Normal, "a")]),
+            vec![],
+            line(&[(Normal, "b\r")])
+        ])
+    );
+}
+
+#[test]
+fn line_continuation_keeps_context() {
+    assert_eq!(
+        run(COMMENT, "#a\\\nb\nc"),
+        Ok(vec![
+            line(&[(Comment, "#a\\")]),
+            line(&[(Comment, "b")]),
+            line(&[(Normal, "c")])
+        ])
+    );
+    // An empty line applies the line-empty switches (here the default:
+    // the line-end switches).
+    assert_eq!(
+        run(COMMENT, "#a\\\n\nc"),
+        Ok(vec![
+            line(&[(Comment, "#a\\")]),
+            vec![],
+            line(&[(Normal, "c")])
+        ])
+    );
+}
+
+#[test]
+fn keywords_need_delimiters() {
+    let lists = "<list name=\"kw\"><item>if</item><item>then</item></list>";
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <keyword String="kw" attribute="Keyword"/></context>"#;
+    assert_eq!(
+        run_depth(lists, ctx, "if x then", 64),
+        Ok(vec![line(&[(Kw, "if"), (Normal, " x "), (Kw, "then")])])
+    );
+    assert_eq!(
+        run_depth(lists, ctx, "xif", 64),
+        Ok(vec![line(&[(Normal, "xif")])])
+    );
+}
+
+#[test]
+fn range_detect() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <RangeDetect char="&quot;" char1="&quot;" attribute="String"/></context>"#;
+    assert_eq!(
+        run(ctx, "a \"b\" c \"d"),
+        Ok(vec![line(&[
+            (Normal, "a "),
+            (Str, "\"b\""),
+            (Normal, " c \"d")
+        ])])
+    );
+}
+
+#[test]
+fn lookahead_switches_without_consuming() {
+    let ctx = r##"<context name="Normal" attribute="Normal Text">
+            <RegExpr String="x" lookAhead="true" context="X"/></context>
+            <context name="X" attribute="Keyword">
+            <DetectChar char="x" attribute="Keyword" context="#pop"/></context>"##;
+    assert_eq!(
+        run(ctx, "-x-"),
+        Ok(vec![line(&[(Normal, "-"), (Kw, "x"), (Normal, "-")])])
+    );
+}
+
+#[test]
+fn dynamic_rules_use_captures() {
+    let ctx = r##"<context name="Normal" attribute="Normal Text">
+            <RegExpr String="&lt;&lt;(\w+)" attribute="Keyword" context="Here"/></context>
+            <context name="Here" attribute="String" dynamic="true">
+            <StringDetect String="%1" dynamic="true" attribute="Keyword" context="#pop"/>
+            <RegExpr String="=(%1)" dynamic="true" attribute="Alert"/>
+            <DetectChar char="1" dynamic="true" attribute="Char"/>
+            </context>"##;
+    assert_eq!(
+        run(ctx, "<<END a=END b E END x"),
+        Ok(vec![line(&[
+            (Kw, "<<END"),
+            (Str, " a"),
+            (Alert, "=END"),
+            (Str, " b "),
+            (Char, "E"),
+            (Str, " "),
+            (Kw, "END"),
+            (Normal, " x")
+        ])])
+    );
+}
+
+#[test]
+fn include_rules_with_include_attrib() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <IncludeRules context="Inc" includeAttrib="true" attribute="Alert"/></context>
+            <context name="Inc" attribute="Normal Text">
+            <DetectChar char="@" attribute="Normal Text"/>
+            <DetectChar char="!" attribute="Keyword"/></context>"#;
+    assert_eq!(
+        run(ctx, "@!a"),
+        Ok(vec![line(&[(Alert, "@"), (Kw, "!"), (Normal, "a")])])
+    );
+}
+
+#[test]
+fn include_cycles_end() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <IncludeRules context="B"/><IncludeRules context="B"/></context>
+            <context name="B" attribute="Normal Text">
+            <IncludeRules context="Normal"/><IncludeRules context="B"/>
+            <DetectChar char="!" attribute="Keyword"/></context>"#;
+    assert_eq!(run(ctx, "x!"), Ok(vec![line(&[(Normal, "x"), (Kw, "!")])]));
+}
+
+#[test]
+fn errors_have_skylighting_text() {
+    let unknown_include = r#"<context name="Normal" attribute="Normal Text">
+            <IncludeRules context="Nope"/></context>"#;
+    assert_eq!(
+        run(unknown_include, "x"),
+        Err("IncludeRules in Tiny requires undefined context Nope##Tiny".to_string())
+    );
+    let unknown_push = r#"<context name="Normal" attribute="Normal Text">
+            <DetectChar char="x" context="Nope"/></context>"#;
+    assert_eq!(
+        run(unknown_push, "x"),
+        Err("Unknown syntax or context: (\"Tiny\",\"Nope\")".to_string())
+    );
+    let bad_regex = r#"<context name="Normal" attribute="Normal Text">
+            <RegExpr String="a(" attribute="Keyword"/></context>"#;
+    assert!(run(bad_regex, "b").is_err_and(|e| e.starts_with("Error compiling regex a(:")));
+    // The rule is tried only on a non-empty line.
+    assert_eq!(run(bad_regex, "\n"), Ok(vec![vec![]]));
+}
+
+#[test]
+fn push_loop_hits_loop_limit_or_depth_limit() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <DetectChar char="x" lookAhead="true" context="Normal"/></context>"#;
+    assert_eq!(
+        run_depth("", ctx, "xy", 2000),
+        Ok(vec![line(&[(Normal, "xy")])])
+    );
+    assert!(run_depth("", ctx, "xy", 100).is_err_and(|e| e.starts_with("Context stack deeper")));
+}
+
+#[test]
+fn numbers() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <HlCHex attribute="BaseN"/><Float attribute="Float"/>
+            <HlCOct attribute="BaseN"/><Int attribute="Dec"/></context>"#;
+    assert_eq!(
+        run(ctx, "0x1F 1.5e3 017 42 a1 1.5e .5"),
+        Ok(vec![line(&[
+            (BaseN, "0x1F"),
+            (Normal, " "),
+            (FloatTok, "1.5e3"),
+            (Normal, " "),
+            (BaseN, "017"),
+            (Normal, " "),
+            (DecVal, "42"),
+            (Normal, " a1 "),
+            (FloatTok, "1.5"),
+            (Normal, "e "),
+            (FloatTok, ".5")
+        ])])
+    );
+}
+
+#[test]
+fn c_chars() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <HlCChar attribute="Char"/><HlCStringChar attribute="String"/></context>"#;
+    assert_eq!(
+        run(ctx, "'a' '\\n' \\x41 'ab'"),
+        Ok(vec![line(&[
+            (Char, "'a'"),
+            (Normal, " "),
+            (Char, "'\\n'"),
+            (Normal, " "),
+            (Str, "\\x41"),
+            (Normal, " 'ab'")
+        ])])
+    );
+}
+
+#[test]
+fn word_and_string_detect() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <WordDetect String="end" attribute="Keyword"/>
+            <StringDetect String="BEGIN" insensitive="true" attribute="Alert"/></context>"#;
+    assert_eq!(
+        run(ctx, "end endx begin"),
+        Ok(vec![line(&[
+            (Kw, "end"),
+            (Normal, " endx "),
+            (Alert, "begin")
+        ])])
+    );
+}
+
+#[test]
+fn column_and_first_non_space() {
+    let ctx = r##"<context name="Normal" attribute="Normal Text">
+            <DetectChar char="#" firstNonSpace="true" attribute="Comment"/>
+            <RegExpr String="^!" attribute="Alert"/></context>"##;
+    assert_eq!(
+        run(ctx, "  #x\na #\n!!"),
+        Ok(vec![
+            line(&[(Normal, "  "), (Comment, "#"), (Normal, "x")]),
+            line(&[(Normal, "a #")]),
+            line(&[(Alert, "!"), (Normal, "!")])
+        ])
+    );
+}
+
+#[test]
+fn word_boundary_prefix_check() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <RegExpr String="\bfoo" attribute="Keyword"/></context>"#;
+    assert_eq!(run(ctx, "_foo"), Ok(vec![line(&[(Normal, "_foo")])]));
+    assert_eq!(
+        run(ctx, "-foo"),
+        Ok(vec![line(&[(Normal, "-"), (Kw, "foo")])])
+    );
+}
+
+#[test]
+fn child_rules_extend_the_token() {
+    let ctx = r#"<context name="Normal" attribute="Normal Text">
+            <DetectChar char="a" attribute="Keyword"><DetectChar char="b" attribute="Alert"/></DetectChar>
+            </context>"#;
+    assert_eq!(
+        run(ctx, "ab ac"),
+        Ok(vec![line(&[
+            (Kw, "ab"),
+            (Normal, " "),
+            (Kw, "a"),
+            (Normal, "c")
+        ])])
+    );
+}
+
+#[test]
+fn fallthrough_context() {
+    let ctx = r##"<context name="Normal" attribute="Normal Text">
+            <DetectChar char="(" attribute="Keyword" context="Inner"/></context>
+            <context name="Inner" attribute="String" fallthrough="true" fallthroughContext="#pop">
+            <DetectChar char="x" attribute="Alert"/></context>"##;
+    assert_eq!(
+        run(ctx, "(xxy"),
+        Ok(vec![line(&[(Kw, "("), (Alert, "xx"), (Normal, "y")])])
+    );
+}
+
+#[test]
+fn normalize_joins_only_direct_neighbours() {
+    let tokens = vec![
+        (Normal, "a".to_string()),
+        (Normal, "b".to_string()),
+        (Kw, String::new()),
+        (Normal, "c".to_string()),
+    ];
+    assert_eq!(normalize(tokens), line(&[(Normal, "ab"), (Normal, "c")]));
+}
+
+/// Runs `f` on a thread with the default 2 MiB stack.
+fn on_default_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(f)
+        .ok()?
+        .join()
+        .ok()
+}
+
+fn is_depth_error(r: &Result<Lines, String>) -> bool {
+    r.as_ref()
+        .is_err_and(|e| e.contains("deeper than") || e.contains("nested too deeply"))
+}
+
+const NESTING: &str = r##"<context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <DetectChar char="(" attribute="Keyword" context="Normal"/>
+        <DetectChar char=")" attribute="Keyword" context="#pop"/></context>"##;
+
+/// Standing order 21b: deep input gives the depth error or a correct
+/// result on a 2 MiB stack.
+#[test]
+fn deep_context_stacks() {
+    let got = on_default_stack(|| {
+        let mut ok = true;
+        for n in [10_000, 100_000] {
+            ok &= is_depth_error(&run_depth("", NESTING, &"(".repeat(n), 128));
+            ok &= is_depth_error(&run_depth("", NESTING, &"(\n".repeat(n), 128));
+        }
+        // The default limit itself: 127 pushes on the starting context.
+        let text = format!("{}{}", "(".repeat(127), ")".repeat(127));
+        ok &= run_depth("", NESTING, &text, 128) == Ok(vec![line(&[(Kw, &text)])]);
+        ok
+    });
+    assert_eq!(got, Some(true));
+}
+
+fn include_chain(n: usize) -> String {
+    let mut xml = String::new();
+    for i in 0..n {
+        let name = if i == 0 {
+            "Normal".to_string()
+        } else {
+            format!("C{i}")
+        };
+        xml.push_str(&format!(
+                "<context name=\"{name}\" attribute=\"Normal Text\"><IncludeRules context=\"C{}\"/></context>",
+                i + 1
+            ));
+    }
+    xml.push_str(&format!(
+            "<context name=\"C{n}\" attribute=\"Normal Text\"><DetectChar char=\"x\" attribute=\"Keyword\"/>\
+             <RegExpr String=\"a(?R)?\" attribute=\"Alert\"/></context>"
+        ));
+    xml
+}
+
+#[test]
+fn deep_include_chains() {
+    let got = on_default_stack(|| {
+        let mut ok = true;
+        for n in [10_000, 40_000] {
+            ok &= is_depth_error(&run_depth("", &include_chain(n), "x", 128));
+        }
+        // 31 includes and the rule of the last context: depth 32.
+        let deep_ok = run_depth("", &include_chain(31), "x", 128);
+        ok &= deep_ok == Ok(vec![line(&[(Kw, "x")])]);
+        // The regular expression at the end of the chain recurses as
+        // deep as its own bound allows.
+        let long = "a".repeat(5000);
+        ok &= run_depth("", &include_chain(31), &long, 128) == Ok(vec![line(&[(Normal, &long)])]);
+        ok
+    });
+    assert_eq!(got, Some(true));
+}
+
+#[test]
+fn include_cycles_between_definitions() {
+    let got = on_default_stack(|| {
+        let def = |name: &str, other: &str, extra: &str| {
+            format!(
+                r###"<language name="{name}"><highlighting><contexts>
+                    <context name="Normal" attribute="Normal Text">
+                    <IncludeRules context="##{other}"/>{extra}</context></contexts>{ITEMS}
+                    </highlighting></language>"###
+            )
+        };
+        let mut reg = Registry::new();
+        let a = reg.add_definition("a.xml", &def("A", "B", ""));
+        let b = reg.add_definition(
+            "b.xml",
+            &def("B", "A", r#"<DetectChar char="!" attribute="Keyword"/>"#),
+        );
+        let syntax = reg.get("A")?;
+        let lines = tokenize(&reg, syntax, "x!", 128);
+        Some((a, b, lines))
+    });
+    assert_eq!(
+        got,
+        Some(Some((
+            Ok(()),
+            Ok(()),
+            Ok(vec![line(&[(Normal, "x"), (Kw, "!")])])
+        )))
+    );
+}
+
+#[test]
+fn deep_child_rules() {
+    let got = on_default_stack(|| {
+        let nested = |n: usize| {
+            format!(
+                "{}{}</context>",
+                "<DetectChar char=\"a\" attribute=\"Keyword\">".repeat(n),
+                "</DetectChar>".repeat(n)
+            )
+        };
+        let mut ok = true;
+        for n in [200, 10_000, 100_000] {
+            let r = run_depth("", &format!("{NORMAL}{}", nested(n)), &"a".repeat(n), 128);
+            ok &= is_depth_error(&r);
+        }
+        let r = run_depth("", &format!("{NORMAL}{}", nested(32)), &"a".repeat(32), 128);
+        ok &= r == Ok(vec![line(&[(Kw, &"a".repeat(32))])]);
+        ok
+    });
+    assert_eq!(got, Some(true));
+}
+
+#[test]
+fn every_embedded_definition_runs() {
+    let code = "x = 1 + 2.5 // c\n\t\"s\" 'c' /* d */ <a> # e\n\n";
+    let mut failures = Vec::new();
+    for syntax in Registry::embedded().syntaxes() {
+        if let Err(e) = tokenize(Registry::embedded(), syntax, code, 64) {
+            failures.push(format!("{}: {e}", syntax.name()));
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
+fn embedded_definitions_tokenize() {
+    let reg = Registry::embedded();
+    let samples = [
+        (
+            "rust",
+            "fn main() {\n    let x = 0x1F; // y\n    println!(\"{x} \\n\");\n}\n",
+        ),
+        ("swift", "let s: String = \"v\\(x)\" /* c */ + 1.5e3\n"),
+        (
+            "zig",
+            "const std = @import(\"std\");\npub fn main() void {}\n",
+        ),
+        ("nix", "{ pkgs ? import <nixpkgs> {} }:\npkgs.hello # c\n"),
+        ("dart", "var x = 'a$b'; // c\n"),
+        ("zsh", "cat <<EOF\nhello $X\nEOF\necho done\n"),
+    ];
+    for (lang, code) in samples {
+        let syntax = reg.lookup(lang);
+        assert!(syntax.is_some(), "no syntax {lang}");
+        let Some(syntax) = syntax else { continue };
+        let got = tokenize(reg, syntax, code, 64);
+        let joined: Option<Vec<String>> = got.as_ref().ok().map(|ls| {
+            ls.iter()
+                .map(|l| l.iter().map(|t| t.1.as_str()).collect())
+                .collect()
+        });
+        let expected: Vec<String> = lines(code).map(str::to_string).collect();
+        assert_eq!(joined, Some(expected), "{lang}: {got:?}");
+    }
+}
+
+#[test]
+fn a_passed_deadline_stops_before_the_first_line() {
+    let reg = registry("", &format!("{NORMAL}</context>")).unwrap();
+    let syntax = reg.get("Tiny").unwrap();
+    let passed = Some(Instant::now());
+    assert_eq!(
+        highlight_with_deadline(&reg, syntax, "a\nb", 64, passed),
+        Err(HighlightError::DeadlinePassed)
+    );
+    let later = Instant::now().checked_add(std::time::Duration::from_secs(3600));
+    assert_eq!(
+        highlight_with_deadline(&reg, syntax, "a\nb", 64, later),
+        tokenize(&reg, syntax, "a\nb", 64).map_err(HighlightError::Failed)
+    );
+}

@@ -1,0 +1,718 @@
+//! Tests of the Lua build, the two modes of the state and the depth limits.
+
+mod classic;
+mod document_limits;
+mod host;
+
+use mlua::{Function, Value};
+use weavon_ast::{Attr, Block, Inline, Pandoc};
+use weavon_core::{Context, Error};
+
+use crate::{
+    FilterEnvironment, INSTRUCTION_LIMIT_MESSAGE, LuaFilter, LuaRuntime, Mode, RuntimeLimits,
+    apply_filter,
+};
+
+/// A Lua program that prints each compile-time property of the Lua build
+/// that a script can observe, and the content of each standard library.
+const BUILD_PROBE: &str = r###"local function show(...) local t = table.pack(...) for i = 1, t.n do t[i] = tostring(t[i]) end print(table.concat(t, " ")) end
+show("version", _VERSION)
+show("compat", math.pow, math.cosh, math.sinh, math.tanh, math.frexp, math.ldexp, math.log10)
+show("removed", unpack, loadstring, setfenv, module, bit32)
+show("coercion", pcall(string.len, 123))
+show("config", (package.config:gsub("\n", "|")))
+show("integers", math.maxinteger, math.mininteger, 1 // 1, 7 // 2, 3 | 4, 1 << 62)
+show("floats", 1 / 3, 2^53, 1e15, 1e16, 0.1, -0.0, 1 / 0, -1 / 0, 3.0, 100.0, 2^63, 1e100)
+show("format", string.format("%d %5.2f %g %a %q", 42, 3.14159, 1e20, 1.0, 1 / 3))
+show("pack", string.packsize("j"), string.packsize("n"), string.packsize("i"), string.packsize("T"))
+show("tointeger", math.tointeger(3.0), math.tointeger("8"), math.type(1), math.type(1.0), 10 // 0.0)
+local a = setmetatable({}, { __lt = function() return true end })
+local b = setmetatable({}, { __lt = function() return true end })
+show("le via lt", pcall(function() return a <= b end))
+local function parens(n) return load("return " .. ("("):rep(n) .. "1" .. (")"):rep(n)) end
+show("paren 196", parens(196) ~= nil, "paren 197", parens(197) ~= nil)
+local function nested(n) if n == 0 then return 0 end return 1 + nested(n - 1) end
+show("lua depth", pcall(nested, 150000))
+local function cdepth(n) if n == 0 then return 0 end return select(2, pcall(cdepth, n - 1)) end
+show("pcall depth 190", cdepth(190))
+show("string coercion", "10" + 5, "3" * "4", 10 .. 20)
+show("utf8", utf8.char(228, 8364, 0x10FFFF), utf8.len("häß"), #utf8.charpattern)
+show("gc", collectgarbage("isrunning"), type(collectgarbage("count")))
+show("load mode", type(load(string.dump(function() return 1 end))))
+show("os", type(os.time()), os.getenv("WEAVON_NO_SUCH_VARIABLE"), type(os.tmpname), type(os.execute), type(io.popen))
+for _, lib in ipairs { "coroutine", "debug", "io", "math", "os", "package", "string", "table", "utf8" } do
+  local keys = {}
+  for k in pairs(_G[lib]) do keys[#keys + 1] = k end
+  table.sort(keys)
+  show(lib, table.concat(keys, ","))
+end
+show("searchers", #package.searchers, type(package.loadlib))
+show("path", package.path)
+show("cpath", package.cpath)
+"###;
+
+/// The output of `pandoc lua build_probe2.lua` with Pandoc 3.13.
+const BUILD_PROBE_ORACLE: &str = r###"version Lua 5.4
+compat nil nil nil nil nil nil nil
+removed nil nil nil nil nil
+coercion true 3
+config /|;|?|!|-|
+integers 9223372036854775807 -9223372036854775808 1 3 7 4611686018427387904
+floats 0.33333333333333 9.007199254741e+15 1e+15 1e+16 0.1 -0.0 inf -inf 3.0 100.0 9.2233720368548e+18 1e+100
+format 42  3.14 1e+20 0x1p+0 0x1.5555555555555p-2
+pack 8 8 4 8
+tointeger 3 8 integer float inf
+le via lt false build_probe2.lua:14: attempt to compare two table values
+paren 196 true paren 197 false
+lua depth true 150000
+pcall depth 190 0
+string coercion 15 12 1020
+utf8 ä€􏿿 3 14
+gc true number
+load mode function
+os number nil function function function
+coroutine close,create,isyieldable,resume,running,status,wrap,yield
+debug debug,gethook,getinfo,getlocal,getmetatable,getregistry,getupvalue,getuservalue,setcstacklimit,sethook,setlocal,setmetatable,setupvalue,setuservalue,traceback,upvalueid,upvaluejoin
+io close,flush,input,lines,open,output,popen,read,stderr,stdin,stdout,tmpfile,type,write
+math abs,acos,asin,atan,ceil,cos,deg,exp,floor,fmod,huge,log,max,maxinteger,min,mininteger,modf,pi,rad,random,randomseed,sin,sqrt,tan,tointeger,type,ult
+os clock,date,difftime,execute,exit,getenv,remove,rename,setlocale,time,tmpname
+package config,cpath,loaded,loadlib,path,preload,searchers,searchpath
+string byte,char,dump,find,format,gmatch,gsub,len,lower,match,pack,packsize,rep,reverse,sub,unpack,upper
+table concat,insert,move,pack,remove,sort,unpack
+utf8 char,charpattern,codepoint,codes,len,offset
+searchers 5 function
+path /usr/local/share/lua/5.4/?.lua;/usr/local/share/lua/5.4/?/init.lua;/usr/local/lib/lua/5.4/?.lua;/usr/local/lib/lua/5.4/?/init.lua;./?.lua;./?/init.lua
+cpath /usr/local/lib/lua/5.4/?.so;/usr/local/lib/lua/5.4/loadall.so;./?.so
+"###;
+
+/// Replaces `print` with a function that collects the lines in the global
+/// `OUTPUT`. The function formats its arguments as `print` does.
+const CAPTURE_PRINT: &str = r#"
+OUTPUT = {}
+print = function(...)
+  local parts = table.pack(...)
+  for i = 1, parts.n do parts[i] = tostring(parts[i]) end
+  OUTPUT[#OUTPUT + 1] = table.concat(parts, "\t")
+end
+"#;
+
+/// The limits of each Lua state of a test. A test must not use much
+/// memory, so each state has a small memory limit before any code runs.
+const TEST_LIMITS: RuntimeLimits = RuntimeLimits {
+    max_instructions: Some(2_000_000_000),
+    max_memory: Some(64 << 20),
+};
+
+fn state(mode: Mode) -> LuaRuntime {
+    LuaRuntime::with_limits(mode, TEST_LIMITS).unwrap()
+}
+
+/// The environment of a filter in a test: the defaults of Pandoc and the
+/// limits of a test.
+fn environment() -> FilterEnvironment {
+    let mut environment = FilterEnvironment::new("json");
+    environment.limits = TEST_LIMITS;
+    environment
+}
+
+fn run(runtime: &LuaRuntime, code: &str) -> Result<(), Error> {
+    runtime.run("@test.lua", code.as_bytes())
+}
+
+fn eval(runtime: &LuaRuntime, code: &str) -> String {
+    let value: Value = runtime
+        .lua()
+        .load(code)
+        .set_name("@test.lua")
+        .eval()
+        .unwrap();
+    value.to_string().unwrap()
+}
+
+fn error_text(result: Result<(), Error>) -> String {
+    match result {
+        Err(Error::Lua(message)) => message,
+        other => panic!("expected a Lua error, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_build_has_the_properties_of_the_oracle_build() {
+    let runtime = state(Mode::Full);
+    run(&runtime, CAPTURE_PRINT).unwrap();
+    runtime
+        .run("@build_probe2.lua", BUILD_PROBE.as_bytes())
+        .unwrap();
+    let output = eval(&runtime, r#"return table.concat(OUTPUT, "\n") .. "\n""#);
+    for (ours, theirs) in output.lines().zip(BUILD_PROBE_ORACLE.lines()) {
+        assert_eq!(ours, theirs);
+    }
+    assert_eq!(output, BUILD_PROBE_ORACLE);
+}
+
+#[test]
+fn full_mode_has_the_libraries_that_need_the_unsafe_constructor() {
+    let runtime = state(Mode::Full);
+    assert_eq!(runtime.mode(), Mode::Full);
+    let libraries = eval(
+        &runtime,
+        "return type(debug.sethook) .. ' ' .. type(package.loadlib) .. ' ' .. type(io.open) \
+         .. ' ' .. type(os.execute) .. ' ' .. #package.searchers .. ' ' .. type(dofile)",
+    );
+    assert_eq!(libraries, "function function function function 5 function");
+    // The fifth searcher finds no module, so `require` reports each place
+    // that it searched and does not fail in the searcher.
+    let message = error_text(run(&runtime, "require('weavon_no_such_module')"));
+    assert!(
+        message.contains("module 'weavon_no_such_module' not found"),
+        "{message}"
+    );
+}
+
+#[test]
+fn full_mode_survives_a_script_that_changes_a_metatable_with_debug() {
+    // The safety argument of `full_state` says that a script of full mode
+    // has the trust of the program. A script that removes the metatable of
+    // an object still must not break the Rust side: the object is then not
+    // an object of this crate, and each use gives a Lua error.
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "debug.lua",
+        source:
+            b"local s = pandoc.Str 'a'\n\
+            debug.setmetatable(s, nil)\n\
+            local ok, message = pcall(pandoc.Para, {s})\n\
+            assert(not ok)\n\
+            assert(pandoc.utils.type(s) == 'userdata')\n\
+            return {{Pandoc = function() return pandoc.Pandoc{pandoc.Para(tostring(message))} end}}",
+    };
+    let mut context = Context::pure();
+    apply_filter(&mut doc, &filter, &environment(), &mut context).unwrap();
+    assert_eq!(doc.blocks.len(), 1);
+}
+
+#[test]
+fn restricted_mode_removes_each_way_to_the_system() {
+    let runtime = state(Mode::Restricted);
+    assert_eq!(runtime.mode(), Mode::Restricted);
+    let absent = eval(
+        &runtime,
+        "local names = {} \
+         for _, name in ipairs { 'io', 'os', 'package', 'debug', 'require', 'dofile', 'loadfile' } do \
+           names[#names + 1] = name .. '=' .. type(_G[name]) \
+         end \
+         names[#names + 1] = 'string.dump=' .. type(string.dump) \
+         return table.concat(names, ' ')",
+    );
+    assert_eq!(
+        absent,
+        "io=nil os=nil package=nil debug=nil require=nil dofile=nil loadfile=nil string.dump=nil"
+    );
+    let present = eval(
+        &runtime,
+        "return type(string.format) .. type(table.concat) .. type(math.floor) \
+         .. type(utf8.char) .. type(coroutine.wrap) .. type(load) .. type(pcall)",
+    );
+    assert_eq!(present, "function".repeat(7));
+}
+
+#[test]
+fn restricted_mode_loads_text_and_refuses_a_binary_chunk() {
+    let full = state(Mode::Full);
+    let dump: Function = full
+        .lua()
+        .load("return string.dump(function() return 42 end)")
+        .into_function()
+        .unwrap();
+    let binary: mlua::LuaString = dump.call(()).unwrap();
+    let restricted = state(Mode::Restricted);
+    let lua = restricted.lua();
+    lua.globals()
+        .set("BINARY", lua.create_string(binary.as_bytes()).unwrap())
+        .unwrap();
+    assert_eq!(
+        eval(&restricted, "return tostring(select(2, load(BINARY)))"),
+        "attempt to load a binary chunk (mode is 't')"
+    );
+    assert_eq!(
+        eval(
+            &restricted,
+            "return tostring(select(2, load(BINARY, 'name', 'b')))"
+        ),
+        "attempt to load a binary chunk (mode is 't')"
+    );
+    assert_eq!(eval(&restricted, "return load('return 1 + 1')()"), "2");
+    assert_eq!(
+        eval(
+            &restricted,
+            "return load('return x', 'chunk', 't', { x = 'from env' })()"
+        ),
+        "from env"
+    );
+    // An explicit `nil` environment is not the same as no environment.
+    assert_eq!(
+        eval(
+            &restricted,
+            "return tostring(pcall(load('return x', 'chunk', 't', nil)))"
+        ),
+        "false"
+    );
+    // Full mode keeps the behaviour of Pandoc.
+    full.lua()
+        .globals()
+        .set(
+            "BINARY",
+            full.lua().create_string(binary.as_bytes()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(eval(&full, "return load(BINARY)()"), "42");
+}
+
+fn limited(max_instructions: u64) -> LuaRuntime {
+    let limits = RuntimeLimits {
+        max_instructions: Some(max_instructions),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    LuaRuntime::with_limits(Mode::Restricted, limits).unwrap()
+}
+
+#[test]
+fn the_instruction_limit_stops_a_loop_in_the_main_thread() {
+    let runtime = limited(100_000);
+    let message = error_text(run(&runtime, "while true do end"));
+    assert!(message.contains(INSTRUCTION_LIMIT_MESSAGE), "{message}");
+}
+
+#[test]
+fn the_instruction_limit_stops_a_loop_that_catches_each_error() {
+    let runtime = limited(100_000);
+    let message = error_text(run(
+        &runtime,
+        "while true do pcall(function() while true do end end) end",
+    ));
+    assert!(message.contains(INSTRUCTION_LIMIT_MESSAGE), "{message}");
+}
+
+#[test]
+fn the_instruction_limit_stops_a_coroutine_that_was_made_before_the_limit() {
+    let runtime = limited(100_000);
+    let message = error_text(run(
+        &runtime,
+        "local worker = coroutine.wrap(function() \
+           coroutine.yield() \
+           while true do pcall(function() while true do end end) end \
+         end) \
+         worker() \
+         pcall(function() while true do end end) \
+         worker()",
+    ));
+    assert!(message.contains(INSTRUCTION_LIMIT_MESSAGE), "{message}");
+}
+
+#[test]
+fn a_script_below_the_instruction_limit_ends() {
+    let runtime = limited(10_000_000);
+    run(&runtime, "local n = 0 for i = 1, 100000 do n = n + i end").unwrap();
+    let full = state(Mode::Full);
+    run(&full, "local n = 0 for i = 1, 3000000 do n = n + i end").unwrap();
+}
+
+#[test]
+fn the_memory_limit_stops_an_allocation() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(8 << 20),
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let message = error_text(run(
+        &runtime,
+        "local t = {} for i = 1, 10000000 do t[i] = ('x'):rep(1000) .. i end",
+    ));
+    assert!(message.contains("not enough memory"), "{message}");
+    run(&runtime, "local t = {} for i = 1, 1000 do t[i] = i end").unwrap();
+}
+
+#[test]
+fn each_mode_has_default_limits() {
+    let full = RuntimeLimits::for_mode(Mode::Full);
+    assert_eq!(full.max_instructions, Some(100_000_000_000));
+    assert_eq!(full.max_memory, Some(1 << 30));
+    let restricted = RuntimeLimits::for_mode(Mode::Restricted);
+    assert_eq!(restricted.max_instructions, Some(500_000_000));
+    assert_eq!(restricted.max_memory, Some(256 << 20));
+    // The default state has the memory limit before any script runs. One
+    // string of 1.5 GiB is above each default limit; the allocator of the
+    // state refuses it and allocates nothing.
+    for mode in [Mode::Full, Mode::Restricted] {
+        let runtime = LuaRuntime::new(mode).unwrap();
+        let message = error_text(run(&runtime, "local s = ('x'):rep(1500 << 20)"));
+        assert!(message.contains("not enough memory"), "{message}");
+    }
+}
+
+#[test]
+fn a_filter_in_restricted_mode_runs_and_has_no_system_access() {
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("a".into())])],
+    };
+    let filter = LuaFilter {
+        path: "restricted.lua",
+        source: b"function Str(el) return pandoc.Str(el.text .. type(io) .. type(os) .. type(require)) end",
+    };
+    let mut environment = environment();
+    environment.mode = Mode::Restricted;
+    apply_filter(&mut doc, &filter, &environment, &mut Context::pure()).unwrap();
+    assert_eq!(
+        doc.blocks,
+        vec![Block::Para(vec![Inline::Str("anilnilnil".into())])]
+    );
+    // The instruction limit also stops a filter function.
+    environment.limits.max_instructions = Some(50_000);
+    let endless = LuaFilter {
+        path: "endless.lua",
+        source: b"function Str(el) while true do end end",
+    };
+    let error = apply_filter(&mut doc, &endless, &environment, &mut Context::pure()).unwrap_err();
+    assert_eq!(error.exit_code(), 83);
+    assert!(
+        error.to_string().contains(INSTRUCTION_LIMIT_MESSAGE),
+        "{error}"
+    );
+}
+
+/// A binary chunk of `string.dump`, made in full mode.
+fn binary_chunk(code: &str) -> Vec<u8> {
+    let runtime = state(Mode::Full);
+    let dump: mlua::LuaString = runtime
+        .lua()
+        .load(format!("return string.dump(load({code:?}))"))
+        .eval()
+        .unwrap();
+    dump.as_bytes().to_vec()
+}
+
+#[test]
+fn restricted_mode_refuses_a_binary_chunk_and_full_mode_runs_it() {
+    let script = binary_chunk("RAN = true");
+    let restricted = state(Mode::Restricted);
+    let text = error_text(restricted.run("@bin.luac", &script));
+    assert!(
+        text.contains("attempt to load a binary chunk (mode is 't')"),
+        "{text}"
+    );
+    assert_eq!(eval(&restricted, "return tostring(RAN)"), "nil");
+    let full = state(Mode::Full);
+    full.run("@bin.luac", &script).unwrap();
+    assert_eq!(eval(&full, "return tostring(RAN)"), "true");
+
+    let filter_source = binary_chunk("function Str(s) return pandoc.Str('B') end");
+    let filter = LuaFilter {
+        path: "bin.luac",
+        source: &filter_source,
+    };
+    let para = || Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("a".into())])],
+    };
+    let mut doc = para();
+    let mut environment = environment();
+    environment.mode = Mode::Restricted;
+    let error = apply_filter(&mut doc, &filter, &environment, &mut Context::pure()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("attempt to load a binary chunk (mode is 't')"),
+        "{error}"
+    );
+    assert_eq!(doc, para());
+    let mut doc = para();
+    apply_filter(
+        &mut doc,
+        &filter,
+        &self::environment(),
+        &mut Context::pure(),
+    )
+    .unwrap();
+    assert_eq!(doc.blocks, vec![Block::Para(vec![Inline::Str("B".into())])]);
+}
+
+#[test]
+fn restricted_load_keeps_a_mode_without_text() {
+    let runtime = state(Mode::Restricted);
+    assert_eq!(
+        eval(&runtime, "return select(2, load('return 1', 'x', 'b'))"),
+        "attempt to load a text chunk (mode is 'b')"
+    );
+    assert_eq!(eval(&runtime, "return load('return 1', 'x', 'bt')()"), "1");
+    assert_eq!(
+        eval(&runtime, "return select(2, load('\\27Lua', 'x', 'b'))"),
+        "attempt to load a binary chunk (mode is 't')"
+    );
+    assert_eq!(
+        eval(
+            &runtime,
+            "local done = false \
+             return select(2, load(function() if done then return nil end done = true return 'return 1' end, 'x', 'b'))"
+        ),
+        "attempt to load a text chunk (mode is '')"
+    );
+}
+
+/// Applies `source` to a document with one `Div` and one `Str`, in `mode`.
+fn filter_in_mode(mode: Mode, source: &str) -> Result<Pandoc, Error> {
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Div(
+            Attr::default(),
+            vec![Block::Para(vec![Inline::Str("a".into())])],
+        )],
+    };
+    let filter = LuaFilter {
+        path: "cycle.lua",
+        source: source.as_bytes(),
+    };
+    let mut environment = environment();
+    environment.mode = mode;
+    apply_filter(&mut doc, &filter, &environment, &mut Context::pure()).map(|()| doc)
+}
+
+#[test]
+fn lpeg_and_re_load_in_both_modes() {
+    for mode in [Mode::Full, Mode::Restricted] {
+        let runtime = state(mode);
+        assert_eq!(
+            eval(
+                &runtime,
+                "return table.concat({lpeg.version, \
+                 lpeg.match(lpeg.C(lpeg.R'az'^1), 'abc1'), \
+                 re.match('k=v', '{%a} \"=\" {%a}') == 'k' and 'k' or 'no', \
+                 re.gsub('a.b', '%p', '-')}, ' ')"
+            ),
+            "LPeg 1.1.0 abc k a-b"
+        );
+    }
+    let restricted = state(Mode::Restricted);
+    assert_eq!(
+        eval(&restricted, "return tostring(require) .. tostring(package)"),
+        "nilnil"
+    );
+    let full = state(Mode::Full);
+    assert_eq!(
+        eval(
+            &full,
+            "package.loaded.re = nil \
+             return tostring(require('re') ~= re and package.loaded.lpeg == lpeg)"
+        ),
+        "true"
+    );
+}
+
+/// The checks of the safety argument of `lpeg::lpeg_opener`: an error of
+/// LPeg, an error of a Rust function that a capture calls, a yield inside a
+/// capture and the memory limit each give a Lua error, and the state works
+/// after each one.
+#[test]
+fn lpeg_errors_cross_the_c_boundary_as_lua_errors() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(100_000_000),
+        max_memory: Some(16 << 20),
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let fail = runtime
+        .lua()
+        .create_function(|_, _: mlua::MultiValue| Err::<(), _>(mlua::Error::runtime("from rust")))
+        .unwrap();
+    runtime.lua().globals().set("FAIL", fail).unwrap();
+    let works = "lpeg.match(lpeg.C(1), 'z')";
+    for (code, expected) in [
+        (
+            "return lpeg.P(lpeg.P'')^0",
+            "loop body may accept empty string",
+        ),
+        ("return lpeg.match(lpeg.P(1) / FAIL, 'x')", "from rust"),
+        (
+            "return coroutine.wrap(function() \
+               return lpeg.match(lpeg.P(1) / coroutine.yield, 'x') end)()",
+            "attempt to yield across a C-call boundary",
+        ),
+        (
+            "return lpeg.match(lpeg.Ct(lpeg.C(1)^0), ('a'):rep(1 << 20))",
+            "not enough memory",
+        ),
+    ] {
+        let text = eval(
+            &runtime,
+            &format!(
+                "local ok, e = pcall(function() {code} end) return tostring(ok) .. ' ' .. tostring(e)"
+            ),
+        );
+        assert!(
+            text.starts_with("false ") && text.contains(expected),
+            "{code}: {text}"
+        );
+        assert_eq!(eval(&runtime, &format!("return {works}")), "z");
+    }
+}
+
+#[test]
+fn log_holds_and_live_reads_work_in_both_modes() {
+    let source = br"
+local log = pandoc.log
+if require then assert(log == require 'pandoc.log') end
+assert(#PANDOC_STATE.log == 0)
+warn('before')
+local before = PANDOC_STATE.log
+assert(#before == 1 and before[1].message:match(': before$'))
+assert(pandoc.utils.type(before[1]) == 'LogMessage')
+assert(getmetatable(before[1]) == true)
+
+local held, a, b, c = log.silence(function(x, y)
+  warn('first')
+  local inner = log.silence(function()
+    warn('inner')
+    assert(#PANDOC_STATE.log == 1)
+  end)
+  assert(#inner == 1 and inner[1].message:match(': inner$'))
+  warn('second')
+  return x, nil, y
+end, 10, 20)
+assert(a == 10 and b == nil and c == 20)
+assert(#held == 2 and held[1].message:match(': second$') and held[2].message:match(': first$'))
+
+local marker = {}
+local ok, value = pcall(log.silence, function()
+  warn('discarded')
+  error(marker, 0)
+end)
+assert(not ok and value ~= marker and pandoc.utils.type(value) == 'PandocError')
+warn('after')
+local after = PANDOC_STATE.log
+assert(#after == 2 and after[1].message:match(': before$') and after[2].message:match(': after$'))
+assert(#before == 1 and #PANDOC_STATE.log == 2)
+";
+    for mode in [Mode::Full, Mode::Restricted] {
+        let mut environment = environment();
+        environment.mode = mode;
+        let mut doc = Pandoc::default();
+        let mut context = Context::pure();
+        let filter = LuaFilter {
+            path: "log.lua",
+            source,
+        };
+        apply_filter(&mut doc, &filter, &environment, &mut context).unwrap();
+        assert!(matches!(
+            context.log(),
+            [weavon_core::LogMessage::ScriptingWarning(before, _), weavon_core::LogMessage::ScriptingWarning(after, _)]
+                if before == "before" && after == "after"
+        ));
+    }
+}
+
+/// A filter with an endless loop, also inside `pcall`.
+const ENDLESS: LuaFilter = LuaFilter {
+    path: "endless.lua",
+    source: b"function Pandoc(doc) while true do pcall(function() while true do end end) end end",
+};
+
+/// The environment of an endless filter: no instruction limit, so only the
+/// interrupt stops it.
+fn unlimited(mode: Mode) -> FilterEnvironment {
+    let mut environment = environment();
+    environment.mode = mode;
+    environment.limits.max_instructions = None;
+    environment
+}
+
+#[test]
+fn a_cancel_token_stops_an_endless_filter_without_an_instruction_limit() {
+    for mode in [Mode::Full, Mode::Restricted] {
+        let token = weavon_core::CancelToken::new();
+        let mut context = Context::pure();
+        context.set_cancel_token(Some(token.clone()));
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            token.cancel();
+        });
+        let start = std::time::Instant::now();
+        let error = apply_filter(
+            &mut Pandoc::default(),
+            &ENDLESS,
+            &unlimited(mode),
+            &mut context,
+        )
+        .unwrap_err();
+        canceller.join().unwrap();
+        assert!(matches!(error, Error::Cancelled), "{mode:?}: {error}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn the_deadline_stops_an_endless_filter_and_a_custom_script() {
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+    let mut context = Context::pure();
+    context.set_deadline(deadline());
+    let start = std::time::Instant::now();
+    let error = apply_filter(
+        &mut Pandoc::default(),
+        &ENDLESS,
+        &unlimited(Mode::Full),
+        &mut context,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::DEADLINE_MESSAGE);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    // The top-level code of a custom reader or writer stops too.
+    let mut context = Context::pure();
+    context.set_deadline(deadline());
+    let script = LuaFilter {
+        path: "endless-writer.lua",
+        source: b"while true do end",
+    };
+    let error = crate::CustomScript::load(&script, unlimited(Mode::Restricted), &mut context)
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), crate::DEADLINE_MESSAGE);
+}
+
+#[test]
+fn set_interrupt_adds_the_check_to_a_state_without_an_instruction_limit() {
+    let runtime = LuaRuntime::with_limits(
+        Mode::Restricted,
+        RuntimeLimits {
+            max_instructions: None,
+            max_memory: None,
+        },
+    )
+    .unwrap();
+    let token = weavon_core::CancelToken::new();
+    runtime.set_interrupt(None, Some(token.clone())).unwrap();
+    run(&runtime, "for i = 1, 100000 do end").unwrap();
+    token.cancel();
+    let error = error_text(run(&runtime, "for i = 1, 100000 do end"));
+    assert!(error.contains(crate::CANCELLED_MESSAGE), "{error}");
+    // A fresh state with the check removed runs to its end.
+    let runtime = state(Mode::Restricted);
+    runtime.set_interrupt(None, Some(token)).unwrap();
+    runtime.set_interrupt(None, None).unwrap();
+    run(&runtime, "for i = 1, 100000 do end").unwrap();
+}
+
+#[test]
+fn the_filter_step_limit_of_the_context_caps_the_instruction_limit() {
+    let mut context = Context::pure();
+    context.limits.max_filter_steps = 50_000;
+    let error = apply_filter(
+        &mut Pandoc::default(),
+        &ENDLESS,
+        &unlimited(Mode::Full),
+        &mut context,
+    )
+    .unwrap_err();
+    assert_eq!(error.exit_code(), 83);
+    assert!(
+        error.to_string().contains(INSTRUCTION_LIMIT_MESSAGE),
+        "{error}"
+    );
+}

@@ -1,0 +1,373 @@
+mod blocks;
+pub(crate) mod docbook;
+mod fb2;
+mod inlines;
+mod metadata;
+
+use blocks::code_block;
+use inlines::{is_inline_element, jats_nested_block};
+
+use std::collections::{HashMap, HashSet};
+
+use weavon_archive::{
+    mathml::mathml_to_tex,
+    xml::{self, XmlElement as Element, XmlError, XmlLimits, XmlNode as Node, XmlOptions},
+};
+use weavon_ast::*;
+use weavon_core::{Context, ReaderOptions, Result, Sources, TextReader};
+
+use crate::{Dialect, entities::docbook_entity, limit_error, xml_error};
+
+pub(crate) struct XmlReader(pub(crate) Dialect);
+
+impl TextReader for XmlReader {
+    fn read(&self, sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+        let max_input = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
+        let size = sources
+            .0
+            .iter()
+            .enumerate()
+            .try_fold(0usize, |size, (index, source)| {
+                size.checked_add(source.text.len())?
+                    .checked_add(usize::from(index > 0))
+            });
+        if size.is_none_or(|size| size > max_input) {
+            return Err(limit_error("XML input size", max_input));
+        }
+        let mut input = String::with_capacity(size.unwrap_or_default());
+        for (index, source) in sources.0.iter().enumerate() {
+            if index > 0 {
+                input.push('\n');
+            }
+            input.push_str(&source.text);
+        }
+        let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
+        let limits = XmlLimits::from_limits(&context.limits);
+        let mut has_table_widths = false;
+        let nodes = if self.0 == Dialect::Fb2 {
+            vec![Node::Element(
+                xml::parse(input, &limits, XmlOptions::default())
+                    .map_err(|error| fb2_xml_error(error, input))?
+                    .root,
+            )]
+        } else {
+            let options = XmlOptions {
+                html_entities: self.0.docbook(),
+                extra_entities: self.0.docbook().then_some(docbook_entity),
+            };
+            let table_widths = if self.0.docbook() {
+                docbook::table_width_instructions(input)
+            } else {
+                None
+            };
+            let with_widths = table_widths.as_deref().unwrap_or(input);
+            has_table_widths = table_widths.is_some();
+            xml::parse_fragment(with_widths, &limits, options)
+                .or_else(|error| {
+                    if has_table_widths
+                        && matches!(
+                            error,
+                            XmlError::Syntax { .. } | XmlError::UnknownEntity { .. }
+                        )
+                    {
+                        has_table_widths = false;
+                        xml::parse_fragment(input, &limits, options)
+                    } else {
+                        Err(error)
+                    }
+                })
+                .map_err(xml_error)?
+                .nodes
+        };
+        let mut state = Read {
+            dialect: self.0,
+            ids: HashMap::new(),
+            active: HashSet::new(),
+            quote_depth: 0,
+            section_base: 0,
+            call_depth: 0,
+            work_left: limits.max_nodes,
+            work_limit: limits.max_nodes,
+            literal_layout: false,
+            expansions_left: limits.max_dom_bytes,
+            note_costs: HashMap::new(),
+            table_cells_left: context.limits.max_table_cells,
+            has_table_widths,
+            reference_labels: HashMap::new(),
+            depth: limits.max_depth,
+            context,
+            meta: Meta::default(),
+        };
+        state.index(&nodes);
+        let blocks = state.blocks(&nodes, 1, 0)?;
+        if self.0 == Dialect::Fb2 {
+            state.media(&nodes)?;
+        }
+        Ok(Pandoc {
+            blocks,
+            meta: state.meta,
+        })
+    }
+}
+
+pub(crate) struct Read<'a, 'c> {
+    pub(crate) dialect: Dialect,
+    ids: HashMap<&'a str, &'a Element>,
+    active: HashSet<&'a str>,
+    quote_depth: usize,
+    section_base: i64,
+    call_depth: usize,
+    work_left: usize,
+    work_limit: usize,
+    literal_layout: bool,
+    expansions_left: usize,
+    note_costs: HashMap<&'a str, usize>,
+    pub(crate) table_cells_left: usize,
+    pub(crate) has_table_widths: bool,
+    reference_labels: HashMap<(&'a str, bool), String>,
+    depth: usize,
+    pub(crate) context: &'c mut Context,
+    meta: Meta,
+}
+
+fn fb2_xml_error(error: XmlError, input: &str) -> weavon_core::Error {
+    let legacy = match &error {
+        XmlError::Syntax { detail, .. } if detail == "missing root element" => {
+            Some("XML document has no root element")
+        }
+        XmlError::Syntax { detail, .. } if detail == "multiple root elements" => {
+            Some("unexpected content after the root XML element")
+        }
+        XmlError::Syntax { detail, start, .. }
+            if detail == "character data outside root element" =>
+        {
+            let prefix: String = input.chars().take(start.offset).collect();
+            if prefix.contains("</") || prefix.contains("/>") {
+                Some("unexpected content after the root XML element")
+            } else {
+                Some("XML document has no root element")
+            }
+        }
+        _ => None,
+    };
+    let mut error = xml_error(error);
+    if let (Some(legacy), weavon_core::Error::Xml { message, .. }) = (legacy, &mut error) {
+        *message = legacy.into();
+    }
+    error
+}
+
+fn consume_expansion(remaining: &mut usize, cost: usize) -> Result<()> {
+    *remaining = remaining.checked_sub(cost).ok_or_else(|| {
+        limit_error(
+            "XML reference expansion",
+            XmlLimits::default().max_dom_bytes,
+        )
+    })?;
+    Ok(())
+}
+
+fn subtree_cost(nodes: &[Node]) -> usize {
+    let mut cost = 0usize;
+    let mut pending = vec![nodes.iter()];
+    while let Some(children) = pending.last_mut() {
+        match children.next() {
+            Some(Node::Text(text)) => cost = cost.saturating_add(text.len()),
+            Some(Node::Element(el)) => {
+                cost = cost.saturating_add(1 + el.name.local.len());
+                for (key, value) in &el.attrs {
+                    cost = cost
+                        .saturating_add(key.local.len())
+                        .saturating_add(value.len());
+                }
+                pending.push(el.children.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    cost
+}
+
+pub(crate) fn name(el: &Element) -> &str {
+    &el.name.local
+}
+
+pub(crate) fn attr<'a>(el: &'a Element, name: &str) -> &'a str {
+    el.attr_local(name).unwrap_or_default()
+}
+
+pub(crate) fn id(el: &Element) -> Attr {
+    Attr::new(attr(el, "id"), Vec::new(), Vec::new())
+}
+
+pub(crate) fn class(name: &str) -> Attr {
+    Attr::new("", vec![name.into()], Vec::new())
+}
+
+fn heading_attr(el: &Element, docbook: bool) -> Attr {
+    let mut result = id(el);
+    if docbook {
+        if let Some(role) = el.attr_local("role") {
+            result.attributes.push(("role".into(), role.into()));
+        }
+        if name(el) == "simplesect" {
+            result.classes.push("unnumbered".into());
+        }
+        if let Some(abbrev) = el.child_local("titleabbrev") {
+            result
+                .attributes
+                .push(("titleabbrev".into(), abbrev.all_text().trim().into()));
+        }
+    }
+    result
+}
+
+fn space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+fn trim(items: &mut Vec<Inline>) {
+    let is_space = |i: &Inline| matches!(i, Inline::Space | Inline::SoftBreak);
+    while items.last().is_some_and(is_space) {
+        items.pop();
+    }
+    let first = items
+        .iter()
+        .position(|i| !is_space(i))
+        .unwrap_or(items.len());
+    items.drain(..first);
+}
+
+fn append(items: &mut Vec<Inline>, part: impl IntoIterator<Item = Inline>) {
+    for item in part {
+        match (items.last_mut(), item) {
+            (Some(Inline::Str(left)), Inline::Str(right)) => left.push_str(&right),
+            (Some(previous @ Inline::Space), Inline::SoftBreak) => *previous = Inline::SoftBreak,
+            (Some(Inline::Space | Inline::SoftBreak), Inline::Space | Inline::SoftBreak) => {}
+            (_, item) => items.push(item),
+        }
+    }
+}
+
+fn text(items: &mut Vec<Inline>, mut value: &str, soft: bool) {
+    while let Some(first) = value.chars().next() {
+        let whitespace = space(first);
+        let end = value
+            .find(|c| space(c) != whitespace)
+            .unwrap_or(value.len());
+        let (run, rest) = value.split_at(end);
+        let item = if !whitespace {
+            Inline::Str(run.into())
+        } else if soft && run.contains(['\n', '\r']) {
+            Inline::SoftBreak
+        } else {
+            Inline::Space
+        };
+        append(items, [item]);
+        value = rest;
+    }
+}
+
+fn words(value: &str) -> Vec<Inline> {
+    let mut result = Vec::new();
+    text(&mut result, value, false);
+    trim(&mut result);
+    result
+}
+
+fn style(value: &str) -> ListNumberStyle {
+    use ListNumberStyle::*;
+    match value {
+        "arabic" | "order" => Decimal,
+        "lowerroman" | "roman-lower" => LowerRoman,
+        "upperroman" | "roman-upper" => UpperRoman,
+        "loweralpha" | "alpha-lower" => LowerAlpha,
+        "upperalpha" | "alpha-upper" => UpperAlpha,
+        _ => DefaultStyle,
+    }
+}
+
+fn docbook_code(tag: &str) -> bool {
+    matches!(
+        tag,
+        "literal"
+            | "code"
+            | "filename"
+            | "command"
+            | "option"
+            | "varname"
+            | "constant"
+            | "function"
+            | "parameter"
+            | "envar"
+            | "computeroutput"
+            | "userinput"
+            | "classname"
+            | "methodname"
+            | "type"
+            | "systemitem"
+            | "prompt"
+            | "email"
+            | "returnvalue"
+            | "structname"
+            | "structfield"
+            | "symbol"
+            | "errorcode"
+            | "property"
+    )
+}
+
+impl<'a> Read<'a, '_> {
+    fn index(&mut self, nodes: &'a [Node]) {
+        let mut pending = vec![nodes.iter()];
+        while let Some(children) = pending.last_mut() {
+            match children.next() {
+                Some(Node::Element(el)) => {
+                    if let Some(key) = el.attr_local("id") {
+                        self.ids.entry(key).or_insert(el);
+                    }
+                    pending.push(el.children.iter());
+                }
+                Some(Node::Text(_)) => {}
+                None => {
+                    pending.pop();
+                }
+            }
+        }
+    }
+
+    fn check(&mut self, depth: usize) -> Result<()> {
+        if depth > self.depth {
+            return Err(limit_error("XML conversion depth", self.depth));
+        }
+        self.work_left = self
+            .work_left
+            .checked_sub(1)
+            .ok_or_else(|| limit_error("XML conversion work", self.work_limit))?;
+        Ok(())
+    }
+}
+
+fn flush_plain(inlines: &mut Vec<Inline>, blocks: &mut Vec<Block>) {
+    trim(inlines);
+    if !inlines.is_empty() {
+        blocks.push(Block::Plain(std::mem::take(inlines)));
+    }
+}
+
+fn descendant<'a>(el: &'a Element, tag: &str) -> Option<&'a Element> {
+    let mut pending = vec![el.elements()];
+    while let Some(children) = pending.last_mut() {
+        if let Some(child) = children.next() {
+            if name(child) == tag {
+                return Some(child);
+            }
+            pending.push(child.elements());
+        } else {
+            pending.pop();
+        }
+    }
+    None
+}

@@ -1,0 +1,781 @@
+//! The C ABI of Weavon (ADR 29).
+//!
+//! The header `include/weavon.h` declares the same functions, types and
+//! constants. Each call:
+//!
+//! - catches each panic and gives [`WEAVON_ERR_PANIC`], so no unwind crosses
+//!   the C ABI;
+//! - runs on [`PureHost::sandboxed`] with [`Limits::restricted`], so it does
+//!   not read or write host files, use the network or start processes;
+//! - rejects an input larger than `max_input_size` and an output larger
+//!   than `max_output_size` of [`Limits::restricted`];
+//! - runs the work on a new thread with a stack of [`CALL_STACK_BYTES`], so
+//!   a small stack of the host thread cannot overflow;
+//! - frees each document tree with [`drop_deep`], so a deep tree does not
+//!   overflow the stack.
+//!
+//! Only the pointer boundary is `unsafe`. The work is in safe functions.
+
+use std::any::Any;
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+use std::sync::OnceLock;
+
+use weavon::WEAVON_VERSION;
+use weavon::formats;
+use weavon::lint::{LintOptions, lint_document};
+use weavon::pipeline::{PipelineOptions, PipelineResult, ReadDocument, convert_bytes, read_bytes};
+use weavon::rag::{
+    ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
+};
+use weavon_ast::Pandoc;
+use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
+use weavon_ast::drop_deep;
+use weavon_core::{
+    CompatMode, Context, DiagnosticFormat, Error, Extension, Limits, Output, PureHost,
+    WriterOptions, default_extensions, render_human, render_json, render_sarif,
+};
+
+/// The call succeeded.
+pub const WEAVON_OK: i32 = 0;
+/// An argument is not valid.
+pub const WEAVON_ERR_INVALID_ARG: i32 = 1;
+/// The conversion failed.
+pub const WEAVON_ERR_CONVERT: i32 = 2;
+/// Weavon stopped on an internal error.
+pub const WEAVON_ERR_PANIC: i32 = 3;
+/// A string argument or a text input is not valid UTF-8.
+pub const WEAVON_ERR_UTF8: i32 = 4;
+
+/// The Weavon behaviour, with the native extensions and steps.
+pub const WEAVON_MODE_NATIVE: i32 = 0;
+/// Output that is byte-identical to Pandoc 3.13.
+pub const WEAVON_MODE_COMPAT_PANDOC_3_13: i32 = 1;
+
+/// The stack size of the thread that runs the work of a call. The server
+/// uses the same size.
+pub const CALL_STACK_BYTES: usize = 8 << 20;
+
+/// The result of a call. Release it with [`weavon_result_free`].
+///
+/// On success, `data` holds `len` output bytes and one more 0 byte, and
+/// `error` is null. On failure, `data` is null, `len` is 0 and `error` is a
+/// C string.
+#[repr(C)]
+#[derive(Debug)]
+pub struct WeavonResult {
+    /// One of the `WEAVON_OK` and `WEAVON_ERR_` codes.
+    pub status: i32,
+    /// The output bytes, followed by a 0 byte. Null on failure.
+    pub data: *mut u8,
+    /// The number of output bytes, without the trailing 0 byte.
+    pub len: usize,
+    /// The error message. Null on success.
+    pub error: *mut c_char,
+}
+
+impl WeavonResult {
+    /// Returns a result with null buffers. [`weavon_result_free`] leaves
+    /// this value in a released result.
+    pub const fn empty() -> Self {
+        WeavonResult {
+            status: WEAVON_OK,
+            data: ptr::null_mut(),
+            len: 0,
+            error: ptr::null_mut(),
+        }
+    }
+}
+
+/// Returns the Weavon version as a static C string. Do not free it.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_version` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_version() -> *const c_char {
+    static VERSION: OnceLock<CString> = OnceLock::new();
+    VERSION
+        .get_or_init(|| CString::new(WEAVON_VERSION).unwrap_or_default())
+        .as_ptr()
+}
+
+/// Converts input from one format to another.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` is null
+/// or a NUL-terminated string. `to` is a NUL-terminated string. The data
+/// does not change during the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_convert` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_convert(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    mode: i32,
+) -> WeavonResult {
+    // SAFETY: the caller keeps the contract of this function, which is the
+    // contract of `weavon_convert_with_options` with null `base_url`.
+    unsafe { weavon_convert_with_options(input, input_len, from, to, mode, 0, 0, ptr::null()) }
+}
+
+/// Converts input with the native options of the pipeline.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` and
+/// `base_url` are null or NUL-terminated strings. `to` is a NUL-terminated
+/// string. The data does not change during the call.
+#[allow(unsafe_code, clippy::too_many_arguments)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_convert_with_options` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_convert_with_options(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    mode: i32,
+    main_content: i32,
+    clean: i32,
+    base_url: *const c_char,
+) -> WeavonResult {
+    guarded(
+        || {
+            let mode = compat_mode(mode)?;
+            // SAFETY: the caller guarantees the pointer contract of each argument.
+            let (input, from, to, base_url) = unsafe {
+                (
+                    bytes_arg("input", input, input_len)?,
+                    optional_str("from", from)?,
+                    required_str("to", to)?,
+                    optional_str("base_url", base_url)?,
+                )
+            };
+            check_input("input", input)?;
+            let request = ConvertRequest {
+                from,
+                to,
+                mode,
+                main_content: main_content != 0,
+                clean: clean != 0,
+                base_url,
+            };
+            Ok((input, request))
+        },
+        |(input, request)| convert(input, &request),
+    )
+}
+
+/// Compares two documents in native mode.
+///
+/// # Safety
+///
+/// `old_input` and `new_input` are null or point to `old_len` and
+/// `new_len` readable bytes. `old_from`, `new_from` and `author` are null
+/// or NUL-terminated strings. `to` is a NUL-terminated string. The data
+/// does not change during the call.
+#[allow(unsafe_code, clippy::too_many_arguments)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_diff` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_diff(
+    old_input: *const u8,
+    old_len: usize,
+    old_from: *const c_char,
+    new_input: *const u8,
+    new_len: usize,
+    new_from: *const c_char,
+    to: *const c_char,
+    author: *const c_char,
+) -> WeavonResult {
+    guarded(
+        || {
+            // SAFETY: the caller guarantees the pointer contract of each argument.
+            let (old_input, old_from, new_input, new_from, to, author) = unsafe {
+                (
+                    bytes_arg("old_input", old_input, old_len)?,
+                    optional_str("old_from", old_from)?,
+                    bytes_arg("new_input", new_input, new_len)?,
+                    optional_str("new_from", new_from)?,
+                    required_str("to", to)?,
+                    optional_str("author", author)?,
+                )
+            };
+            check_input("old_input", old_input)?;
+            check_input("new_input", new_input)?;
+            let old = Document {
+                input: old_input,
+                from: old_from,
+            };
+            let new = Document {
+                input: new_input,
+                from: new_from,
+            };
+            Ok((old, new, to, author))
+        },
+        |(old, new, to, author)| diff(old, new, to, author),
+    )
+}
+
+/// Splits a document into JSON Lines chunks in native mode.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` is null
+/// or a NUL-terminated string. The data does not change during the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_chunk` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_chunk(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    max_tokens: usize,
+    overlap_tokens: usize,
+    main_content: i32,
+    clean: i32,
+) -> WeavonResult {
+    guarded(
+        || {
+            // SAFETY: the caller guarantees the pointer contract of each argument.
+            let (input, from) = unsafe {
+                (
+                    bytes_arg("input", input, input_len)?,
+                    optional_str("from", from)?,
+                )
+            };
+            check_input("input", input)?;
+            Ok(Document { input, from })
+        },
+        |document| {
+            let options = ChunkOptions {
+                max_tokens,
+                overlap_tokens,
+                ..ChunkOptions::default()
+            };
+            chunk(document, &options, main_content != 0, clean != 0)
+        },
+    )
+}
+
+/// Checks a document in native mode.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` is null
+/// or a NUL-terminated string. `format` is a NUL-terminated string. The
+/// data does not change during the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_lint` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_lint(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    format: *const c_char,
+) -> WeavonResult {
+    guarded(
+        || {
+            // SAFETY: the caller guarantees the pointer contract of each argument.
+            let (input, from, format) = unsafe {
+                (
+                    bytes_arg("input", input, input_len)?,
+                    optional_str("from", from)?,
+                    required_str("format", format)?,
+                )
+            };
+            check_input("input", input)?;
+            let format = DiagnosticFormat::parse(format).ok_or_else(|| {
+                Failure::InvalidArg(format!(
+                    "unknown lint format '{format}'. The formats are human, json and sarif."
+                ))
+            })?;
+            Ok((Document { input, from }, format))
+        },
+        |(document, format)| lint(document, format),
+    )
+}
+
+/// Releases the buffers of a result and sets each field of `*result` to 0
+/// or null. A null `result` and a result with null buffers are a no-op, so
+/// a second call on the same result does nothing.
+///
+/// # Safety
+///
+/// `result` is null or points to a valid result that came from a function
+/// of this library, or to a result with null buffers. The caller does not
+/// use the old buffers after the call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_result_free` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_result_free(result: *mut WeavonResult) {
+    if result.is_null() {
+        return;
+    }
+    // SAFETY: `result` is not null, and the caller guarantees that it points
+    // to a valid result. The old value moves out, so no copy frees it again.
+    let result = unsafe { ptr::replace(result, WeavonResult::empty()) };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // `success` allocates `len + 1` bytes, so `len + 1` does not overflow.
+        if !result.data.is_null()
+            && let Some(size) = result.len.checked_add(1)
+        {
+            let buffer = ptr::slice_from_raw_parts_mut(result.data, size);
+            // SAFETY: `success` made `data` with `Box::into_raw` from a
+            // `Box<[u8]>` of `len + 1` bytes, and the caller releases it one time.
+            drop(unsafe { Box::from_raw(buffer) });
+        }
+        if !result.error.is_null() {
+            // SAFETY: `failure` made `error` with `CString::into_raw`, and the
+            // caller releases it one time.
+            drop(unsafe { CString::from_raw(result.error) });
+        }
+    }));
+}
+
+/// Reads a pointer and length pair. A null pointer with length 0 is empty.
+///
+/// # Safety
+///
+/// A non-null `data` points to `len` readable bytes that do not change
+/// during the call.
+#[allow(unsafe_code)]
+unsafe fn bytes_arg<'a>(name: &str, data: *const u8, len: usize) -> Result<&'a [u8], Failure> {
+    if data.is_null() {
+        return match len {
+            0 => Ok(&[]),
+            _ => Err(Failure::InvalidArg(format!(
+                "{name} is NULL, but its length is {len}."
+            ))),
+        };
+    }
+    if isize::try_from(len).is_err() {
+        return Err(Failure::InvalidArg(format!(
+            "the length of {name} is too large."
+        )));
+    }
+    // SAFETY: `data` is not null, the caller guarantees `len` readable bytes
+    // that do not change, and `len` is at most `isize::MAX`.
+    Ok(unsafe { std::slice::from_raw_parts(data, len) })
+}
+
+/// Reads an optional C string argument.
+///
+/// # Safety
+///
+/// A non-null `text` points to a NUL-terminated string that does not
+/// change during the call.
+#[allow(unsafe_code)]
+unsafe fn optional_str<'a>(name: &str, text: *const c_char) -> Result<Option<&'a str>, Failure> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: `text` is not null, and the caller guarantees a NUL-terminated
+    // string that does not change during the call.
+    let text = unsafe { CStr::from_ptr(text) };
+    text.to_str()
+        .map(Some)
+        .map_err(|_| Failure::Utf8(format!("{name} is not valid UTF-8.")))
+}
+
+/// Reads a C string argument that must not be null.
+///
+/// # Safety
+///
+/// The contract of [`optional_str`].
+#[allow(unsafe_code)]
+unsafe fn required_str<'a>(name: &str, text: *const c_char) -> Result<&'a str, Failure> {
+    // SAFETY: the caller keeps the contract of `optional_str`.
+    unsafe { optional_str(name, text) }?
+        .ok_or_else(|| Failure::InvalidArg(format!("{name} is NULL.")))
+}
+
+/// Why a call failed.
+#[derive(Debug)]
+enum Failure {
+    InvalidArg(String),
+    Utf8(String),
+    Convert(String),
+}
+
+impl Failure {
+    fn status(&self) -> i32 {
+        match self {
+            Failure::InvalidArg(_) => WEAVON_ERR_INVALID_ARG,
+            Failure::Utf8(_) => WEAVON_ERR_UTF8,
+            Failure::Convert(_) => WEAVON_ERR_CONVERT,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Failure::InvalidArg(message) | Failure::Utf8(message) | Failure::Convert(message) => {
+                message
+            }
+        }
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Utf8Decoding { .. } => Failure::Utf8(error.to_string()),
+            _ => Failure::Convert(error.to_string()),
+        }
+    }
+}
+
+/// Rejects an input that is larger than the restricted input limit.
+fn check_input(name: &str, input: &[u8]) -> Result<(), Failure> {
+    let limit = Limits::restricted().max_input_size;
+    if input.len() as u64 > limit {
+        return Err(Failure::InvalidArg(format!(
+            "{name} is larger than the limit of {limit} bytes."
+        )));
+    }
+    Ok(())
+}
+
+/// Runs a call: `args` reads the arguments on the thread of the caller,
+/// and `work` runs on a new thread with a stack of [`CALL_STACK_BYTES`].
+/// Each panic becomes [`WEAVON_ERR_PANIC`].
+fn guarded<A: Send>(
+    args: impl FnOnce() -> Result<A, Failure>,
+    work: impl FnOnce(A) -> Result<Vec<u8>, Failure> + Send,
+) -> WeavonResult {
+    let outcome = match catch_unwind(AssertUnwindSafe(args)) {
+        Ok(Ok(args)) => on_call_stack(move || work(args)),
+        Ok(Err(failure_value)) => Ok(Err(failure_value)),
+        Err(payload) => Err(payload),
+    };
+    finish(outcome)
+}
+
+/// Runs `work` on a new scoped thread with a stack of [`CALL_STACK_BYTES`]
+/// and catches each panic.
+fn on_call_stack<T: Send>(
+    work: impl FnOnce() -> Result<T, Failure> + Send,
+) -> std::thread::Result<Result<T, Failure>> {
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .stack_size(CALL_STACK_BYTES)
+            .spawn_scoped(scope, move || catch_unwind(AssertUnwindSafe(work)));
+        match spawned {
+            Ok(handle) => handle.join().unwrap_or_else(Err),
+            Err(error) => {
+                let message = format!("Weavon could not start a thread: {error}");
+                Err(Box::new(message) as Box<dyn Any + Send>)
+            }
+        }
+    })
+}
+
+/// Makes the result of a call. An output larger than the restricted
+/// output limit is a conversion error.
+fn finish(outcome: std::thread::Result<Result<Vec<u8>, Failure>>) -> WeavonResult {
+    let limit = Limits::restricted().max_output_size;
+    match outcome {
+        Ok(Ok(bytes)) if bytes.len() as u64 > limit => failure(
+            WEAVON_ERR_CONVERT,
+            &format!("the output is larger than the limit of {limit} bytes."),
+        ),
+        Ok(Ok(bytes)) => success(bytes),
+        Ok(Err(failure_value)) => failure(failure_value.status(), failure_value.message()),
+        Err(payload) => failure(WEAVON_ERR_PANIC, &panic_message(payload.as_ref())),
+    }
+}
+
+fn success(mut bytes: Vec<u8>) -> WeavonResult {
+    let len = bytes.len();
+    bytes.push(0);
+    WeavonResult {
+        status: WEAVON_OK,
+        data: Box::into_raw(bytes.into_boxed_slice()).cast::<u8>(),
+        len,
+        error: ptr::null_mut(),
+    }
+}
+
+fn failure(status: i32, message: &str) -> WeavonResult {
+    let message: Vec<u8> = message.bytes().filter(|byte| *byte != 0).collect();
+    WeavonResult {
+        status,
+        data: ptr::null_mut(),
+        len: 0,
+        error: CString::new(message).unwrap_or_default().into_raw(),
+    }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    let detail = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    format!("Weavon stopped on an internal error: {detail}")
+}
+
+fn compat_mode(mode: i32) -> Result<CompatMode, Failure> {
+    match mode {
+        WEAVON_MODE_NATIVE => Ok(CompatMode::Native),
+        WEAVON_MODE_COMPAT_PANDOC_3_13 => Ok(CompatMode::Pandoc3_13),
+        _ => Err(Failure::InvalidArg(format!(
+            "unknown mode {mode}. The modes are 0 (native) and 1 (Pandoc 3.13)."
+        ))),
+    }
+}
+
+/// Returns a context with no system access and the limits of the server.
+fn sandboxed_context(mode: CompatMode) -> Context {
+    let mut context = Context::new(Box::new(PureHost::sandboxed()));
+    context.limits = Limits::restricted();
+    context.set_compat_mode(mode);
+    context
+}
+
+/// The settings of [`convert`].
+struct ConvertRequest<'a> {
+    from: Option<&'a str>,
+    to: &'a str,
+    mode: CompatMode,
+    main_content: bool,
+    clean: bool,
+    base_url: Option<&'a str>,
+}
+
+fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
+    // PDF is a native output. In compat mode, `pdf` is an unknown writer.
+    if request.mode.is_native()
+        && formats::format_spec_with_mode(request.to, CompatMode::Native).name == "pdf"
+    {
+        return convert_pdf(input, request);
+    }
+    let mut options = PipelineOptions::new(request.mode, request.to);
+    options.from = request.from.map(str::to_owned);
+    options.main_content = request.main_content;
+    options.clean = request.clean;
+    options.base_url = request.base_url.map(str::to_owned);
+    let mut context = sandboxed_context(request.mode);
+    let PipelineResult {
+        output, document, ..
+    } = convert_bytes(input, None, &options, &mut context)?;
+    drop_deep(document);
+    Ok(output.into_bytes())
+}
+
+/// Reads the input in native mode and writes PDF with the embedded engine.
+fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    let document = Document {
+        input,
+        from: request.from,
+    };
+    let mut document = read(&document, request.main_content, false, &mut context)?.document;
+    if request.clean {
+        clean_ast_for_llm(&mut document, request.base_url);
+    } else if let Some(base) = request.base_url {
+        resolve_relative_urls(&mut document, base);
+    }
+    let pdf = write_pdf(&document, &mut context);
+    drop_deep(document);
+    pdf
+}
+
+/// Writes PDF 1.7 with the embedded engine. It runs no program.
+fn write_pdf(doc: &Pandoc, context: &mut Context) -> Result<Vec<u8>, Failure> {
+    let mut options = WriterOptions::default();
+    options.native_features = true;
+    Ok(weavon_pdf::write_embedded_pdf_from_writer_options(
+        doc, &options, context,
+    )?)
+}
+
+/// One input document and its format. `None` sniffs the bytes.
+struct Document<'a> {
+    input: &'a [u8],
+    from: Option<&'a str>,
+}
+
+/// The source name of an input in messages and lint output.
+const SOURCE_NAME: &str = "input";
+
+/// Reads a document in native mode, as the subcommands of the program do.
+fn read(
+    document: &Document<'_>,
+    main_content: bool,
+    clean: bool,
+    context: &mut Context,
+) -> Result<ReadDocument, Failure> {
+    Ok(read_bytes(
+        document.input,
+        SOURCE_NAME,
+        document.from,
+        main_content,
+        clean,
+        context,
+    )?)
+}
+
+fn diff(
+    old: Document<'_>,
+    new: Document<'_>,
+    to: &str,
+    author: Option<&str>,
+) -> Result<Vec<u8>, Failure> {
+    let (writer, extra) = match to {
+        "criticmarkup" => (None, None),
+        "html" | "html5" => (Some("html"), None),
+        "markdown" | "md" => (Some("markdown"), Some(Extension::XCriticmarkup)),
+        "docx" => (Some("docx"), None),
+        "json" => (Some("json"), None),
+        "pdf" => (Some("pdf"), None),
+        _ => {
+            return Err(Failure::InvalidArg(format!(
+                "unknown diff format '{to}'. The formats are criticmarkup, html, markdown, docx, json and pdf."
+            )));
+        }
+    };
+    let mut context = sandboxed_context(CompatMode::Native);
+    let old = read(&old, false, false, &mut context)?.document;
+    let new = read(&new, false, false, &mut context)?.document;
+    let options = DiffOptions {
+        author: author.map(str::to_owned),
+        ..DiffOptions::default()
+    };
+    let document = diff_documents(&old, &new, &options).document;
+    drop_deep(old);
+    drop_deep(new);
+    // The embedded engine draws the `insertion` and `deletion` marks as
+    // colored, underlined and struck-through text.
+    let output = match writer {
+        None => Ok(Output::Text(render_criticmarkup_diff(&document))),
+        Some("pdf") => write_pdf(&document, &mut context).map(Output::Binary),
+        Some(name) => write_native(&document, name, extra, &mut context),
+    };
+    drop_deep(document);
+    Ok(match output? {
+        Output::Binary(bytes) => bytes,
+        Output::Text(mut text) => {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.into_bytes()
+        }
+    })
+}
+
+/// Writes a document with a native writer and its default extensions.
+fn write_native(
+    doc: &Pandoc,
+    name: &str,
+    extra: Option<Extension>,
+    context: &mut Context,
+) -> Result<Output, Failure> {
+    let writer = formats::writer_with_mode(name, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownWriter(name.to_owned()))?;
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions(name);
+    options.native_features = true;
+    if let Some(extension) = extra {
+        options.extensions.enable(extension);
+    }
+    Ok(writer.write(doc, &options, context)?)
+}
+
+fn chunk(
+    document: Document<'_>,
+    options: &ChunkOptions,
+    main_content: bool,
+    clean: bool,
+) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    let loaded = read(&document, main_content, clean, &mut context)?;
+    let chunks = chunk_document(&loaded.document, options, &mut context);
+    drop_deep(loaded.document);
+    Ok(chunks_to_jsonl(&chunks?).into_bytes())
+}
+
+fn lint(document: Document<'_>, format: DiagnosticFormat) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    let loaded = read(&document, false, false, &mut context)?;
+    // The sandbox has no files, so the check of linked files stays off.
+    let options = LintOptions::default();
+    let findings = lint_document(
+        &loaded.document,
+        loaded.text.as_deref(),
+        &options,
+        &mut context,
+    );
+    drop_deep(loaded.document);
+    let sources = context.source_map();
+    let text = match format {
+        DiagnosticFormat::Human => render_human(&findings, sources, false),
+        DiagnosticFormat::Json => render_json(&findings, sources),
+        DiagnosticFormat::Sarif => render_sarif(&findings, sources, WEAVON_VERSION),
+    };
+    Ok(text.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_panic_becomes_a_status_and_does_not_unwind() {
+        let mut result = guarded(|| Ok(()), |()| panic!("boom"));
+        assert_eq!(result.status, WEAVON_ERR_PANIC);
+        assert!(result.data.is_null());
+        // SAFETY: `failure` made the error from a `CString`.
+        let message = unsafe { CStr::from_ptr(result.error) }.to_str().unwrap();
+        assert_eq!(message, "Weavon stopped on an internal error: boom");
+        // SAFETY: the result came from `guarded`.
+        unsafe { weavon_result_free(&raw mut result) };
+        // A panic in the reading of the arguments also becomes a status.
+        let mut result = guarded(
+            || -> Result<(), Failure> { panic!("args") },
+            |()| Ok(Vec::new()),
+        );
+        assert_eq!(result.status, WEAVON_ERR_PANIC);
+        // SAFETY: as above.
+        unsafe { weavon_result_free(&raw mut result) };
+    }
+
+    #[test]
+    fn an_output_above_the_limit_is_a_conversion_error() {
+        let limit = Limits::restricted().max_output_size;
+        let mut result = finish(Ok(Ok(vec![b'x'; limit as usize + 1])));
+        assert_eq!(result.status, WEAVON_ERR_CONVERT);
+        assert!(result.data.is_null());
+        // SAFETY: the result came from `finish`.
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut result)
+        };
+    }
+
+    #[test]
+    fn a_message_with_a_nul_byte_keeps_the_other_bytes() {
+        let mut result = failure(WEAVON_ERR_CONVERT, "a\0b");
+        assert_eq!(result.status, WEAVON_ERR_CONVERT);
+        // SAFETY: as above.
+        #[allow(unsafe_code)]
+        let message = unsafe { CStr::from_ptr(result.error) }.to_bytes().to_vec();
+        assert_eq!(message, b"ab");
+        // SAFETY: as above.
+        #[allow(unsafe_code)]
+        unsafe {
+            weavon_result_free(&raw mut result)
+        };
+    }
+}

@@ -1,0 +1,633 @@
+//! The application of the command-line options to the settings.
+
+#[cfg(test)]
+mod tests;
+
+use weavon::ast::{
+    MetaValue,
+    json::{DEFAULT_MAX_DEPTH, parse_value},
+};
+use weavon::{
+    CaptionPosition, CiteMethod, Error, HtmlMathMethod, ObfuscationMethod, ReferenceLocation,
+    Result, TopLevelDivision, TrackChanges, Verbosity, WrapOption,
+};
+
+use crate::opts::{Action, Opt};
+use crate::settings::{Eol, Filter, IpynbOutput, Settings, VarValue};
+
+/// An information command: it prints a text and ends the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InfoCommand {
+    /// `--help`.
+    Help,
+    /// `--version` in a form that the early check does not see, for example `-sv`.
+    Version,
+    /// `--list-input-formats`.
+    ListInputFormats,
+    /// `--list-output-formats`.
+    ListOutputFormats,
+    /// `--list-extensions[=FORMAT]`.
+    ListExtensions(Option<String>),
+    /// `--list-highlight-languages`.
+    ListHighlightLanguages,
+    /// `--list-highlight-styles`.
+    ListHighlightStyles,
+    /// `--completion=SHELL` and `--bash-completion`.
+    Completion(Shell),
+    /// `--print-default-template=FORMAT`.
+    PrintDefaultTemplate(String),
+    /// `--print-default-data-file=FILE`.
+    PrintDefaultDataFile(String),
+    /// `--print-highlight-style=STYLE|FILE`.
+    PrintHighlightStyle(String),
+}
+
+/// A shell for `--completion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// Bash.
+    Bash,
+    /// Zsh.
+    Zsh,
+    /// Fish.
+    Fish,
+}
+
+/// What the program does after one option.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Continue with the next option.
+    Continue,
+    /// Run the information command and stop.
+    Info(InfoCommand),
+}
+
+/// The names of the highlighting styles that Pandoc knows.
+pub const HIGHLIGHT_STYLES: [&str; 8] = [
+    "pygments",
+    "tango",
+    "espresso",
+    "zenburn",
+    "kate",
+    "monochrome",
+    "breezedark",
+    "haddock",
+];
+
+/// The services that applying an option needs.
+pub trait Environment {
+    /// Prints a warning to standard error at once, for example a deprecation.
+    fn warn(&mut self, text: &str);
+    /// Applies the defaults file `name` to the settings.
+    fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()>;
+}
+
+fn option_error(text: impl Into<String>) -> Error {
+    Error::Option(text.into())
+}
+
+fn bool_arg(opt: Opt, value: Option<&str>) -> Result<bool> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(_) => Err(option_error(format!(
+            "Argument of {} must be either true or false",
+            opt.spellings()
+        ))),
+    }
+}
+
+/// Reads an integer as the Haskell `read` function reads an `Int`.
+///
+/// The text can have spaces around each token, parentheses around the
+/// number, a `-` sign (also with spaces after it, but only inside the
+/// parentheses), and a decimal, `0x` hexadecimal or `0o` octal literal. A
+/// value outside the 64-bit range wraps around, as `fromInteger` does in
+/// Haskell. A `+` sign, a fraction and an exponent are not permitted.
+pub fn read_int(text: &str) -> Option<i64> {
+    let mut rest = text.trim_start();
+    let mut open = 0usize;
+    while let Some(after) = rest.strip_prefix('(') {
+        open += 1;
+        rest = after.trim_start();
+    }
+    let negative = match rest.strip_prefix('-') {
+        Some(after) => {
+            rest = after.trim_start();
+            true
+        }
+        None => false,
+    };
+    let (radix, digits_start) = match rest.get(..2) {
+        Some("0x" | "0X") if rest[2..].starts_with(|c: char| c.is_ascii_hexdigit()) => (16, 2),
+        Some("0o" | "0O") if rest[2..].starts_with(|c: char| c.is_digit(8)) => (8, 2),
+        _ => (10, 0),
+    };
+    rest = &rest[digits_start..];
+    let end = rest
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for digit in rest[..end].chars().filter_map(|c| c.to_digit(radix)) {
+        value = value
+            .wrapping_mul(u64::from(radix))
+            .wrapping_add(u64::from(digit));
+    }
+    rest = rest[end..].trim_start();
+    for _ in 0..open {
+        rest = rest.strip_prefix(')')?.trim_start();
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    // The cast keeps the low 64 bits, which is the wrap-around of Haskell.
+    #[allow(clippy::cast_possible_wrap)]
+    let value = value as i64;
+    Some(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
+}
+
+fn int_in(value: &str, range: std::ops::RangeInclusive<i64>, message: &str) -> Result<i64> {
+    read_int(value)
+        .filter(|n| range.contains(n))
+        .ok_or_else(|| option_error(message))
+}
+
+fn positive(opt: Opt, value: &str) -> Result<i64> {
+    let message = format!(
+        "Argument of --{} must be a number greater than 0",
+        opt.def().long[0]
+    );
+    int_in(value, 1..=i64::MAX, &message)
+}
+
+fn deprecated(env: &mut dyn Environment, old: &str, new: &str) {
+    env.warn(&format!(
+        "[WARNING] Deprecated: --{old}. Use {new} instead.\n"
+    ));
+}
+
+/// Splits `KEY=VALUE` or `KEY:VALUE` at the first separator.
+pub fn split_key_value(text: &str) -> (&str, Option<&str>) {
+    match text.find(['=', ':']) {
+        Some(index) => (&text[..index], Some(&text[index + 1..])),
+        None => (text, None),
+    }
+}
+
+/// Returns the metadata value of `-M KEY=VALUE`.
+pub fn metadata_value(value: Option<&str>) -> MetaValue {
+    match value {
+        None => MetaValue::MetaBool(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => MetaValue::MetaBool(true),
+            "false" => MetaValue::MetaBool(false),
+            _ => MetaValue::MetaString(text.to_owned()),
+        },
+    }
+}
+
+/// The URL of a math method that the command line gives without a URL.
+/// An empty URL that the command line gives stays empty.
+fn default_math_url(method: &str) -> String {
+    HtmlMathMethod::default_url(method)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The native name of [`HtmlMathMethod::MathSvg`] in `--math-method` and in
+/// a defaults file.
+pub(crate) const MATH_SVG: &str = "mathsvg";
+
+/// Parses the argument of `--math-method`, for example `mathjax:URL`.
+pub fn math_method(text: &str) -> Result<HtmlMathMethod> {
+    let (name, url) = match text.split_once(':') {
+        Some((name, url)) => (name, url.to_owned()),
+        None => (text, default_math_url(text)),
+    };
+    Ok(match name {
+        "plain" => HtmlMathMethod::PlainMath,
+        "mathml" => HtmlMathMethod::MathMl,
+        "webtex" => HtmlMathMethod::WebTex(url),
+        "mathjax" => HtmlMathMethod::MathJax(url),
+        "katex" => HtmlMathMethod::KaTex(url),
+        "gladtex" => HtmlMathMethod::GladTex,
+        _ => {
+            return Err(option_error(format!(
+                "Unknown math-method '{text}'.  Expected one of: plain, mathml, webtex, mathjax, katex, gladtex."
+            )));
+        }
+    })
+}
+
+/// Parses a JSON text and gives the message of Pandoc for an error.
+pub fn parse_json(text: &str) -> std::result::Result<serde_json::Value, String> {
+    serde_json::from_str(text).map_err(|error| crate::node::json_error(text, error))
+}
+
+/// Applies one option to the settings.
+///
+/// An information command does not change the settings. The caller runs it.
+pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment) -> Result<Step> {
+    let opt = action.opt;
+    let value = action.value.as_deref();
+    let arg = value.unwrap_or_default();
+    let s = settings;
+    match opt {
+        Opt::From => s.from = Some(arg.to_owned()),
+        Opt::To => s.to = Some(arg.to_owned()),
+        Opt::Output => s.output_file = Some(arg.to_owned()),
+        Opt::DataDir => s.data_dir = Some(arg.to_owned()),
+        Opt::Metadata => {
+            let (key, value) = split_key_value(arg);
+            s.metadata.push((key.to_owned(), metadata_value(value)));
+        }
+        Opt::MetadataFile => s.metadata_files.push(arg.to_owned()),
+        Opt::Defaults => env.apply_defaults(s, arg)?,
+        Opt::FileScope => s.file_scope = bool_arg(opt, value)?,
+        Opt::Sandbox => s.sandbox = bool_arg(opt, value)?,
+        Opt::Standalone => s.standalone = bool_arg(opt, value)?,
+        // A template and an include file turn on standalone output (`Settings::is_standalone`).
+        Opt::Template => s.template = Some(arg.to_owned()),
+        Opt::Variable => {
+            let (key, value) = split_key_value(arg);
+            let value = value.map_or(VarValue::Text("true".to_owned()), |v| {
+                VarValue::Text(v.to_owned())
+            });
+            s.variables.push((key.to_owned(), value));
+        }
+        Opt::VariableJson => {
+            let (key, value) = match split_key_value(arg) {
+                (key, Some(text)) => {
+                    let error = |message| {
+                        option_error(format!("Could not parse '{text}' as JSON:\n{message}"))
+                    };
+                    parse_value(text, DEFAULT_MAX_DEPTH).map_err(|e| error(e.to_string()))?;
+                    // Keep the exact number text before serde_json can round it.
+                    let json = parse_json(&crate::template::exact_numbers(text)).map_err(error)?;
+                    (key, VarValue::Json(json))
+                }
+                (key, None) => (key, VarValue::Json(serde_json::Value::Bool(true))),
+            };
+            s.variables.push((key.to_owned(), value));
+        }
+        Opt::Wrap => {
+            s.wrap = match arg {
+                "auto" => WrapOption::WrapAuto,
+                "none" => WrapOption::WrapNone,
+                "preserve" => WrapOption::WrapPreserve,
+                _ => return Err(option_error("--wrap must be auto, none, or preserve")),
+            }
+        }
+        Opt::Ascii => s.ascii = bool_arg(opt, value)?,
+        Opt::Toc => s.toc = bool_arg(opt, value)?,
+        Opt::TocDepth => {
+            s.toc_depth = int_in(arg, 1..=6, "Argument of --toc-depth must be a number 1-6")?;
+        }
+        Opt::Lof => s.lof = bool_arg(opt, value)?,
+        Opt::Lot => s.lot = bool_arg(opt, value)?,
+        Opt::NumberSections => s.number_sections = bool_arg(opt, value)?,
+        Opt::NumberOffset => {
+            // Pandoc reads `[ARG]` as a list, so an empty argument is an empty list.
+            s.number_offset = arg
+                .split(',')
+                .filter(|_| !arg.trim().is_empty())
+                .map(read_int)
+                .collect::<Option<Vec<i64>>>()
+                .ok_or_else(|| option_error("could not parse argument of --number-offset"))?;
+            // The option turns on numbering; the defaults key `number-offset` does not.
+            s.number_sections = true;
+        }
+        Opt::TopLevelDivision => {
+            s.top_level_division = match arg {
+                "section" => TopLevelDivision::TopLevelSection,
+                "chapter" => TopLevelDivision::TopLevelChapter,
+                "part" => TopLevelDivision::TopLevelPart,
+                "default" => TopLevelDivision::TopLevelDefault,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --top-level division must be section,  chapter, part, or default",
+                    ));
+                }
+            }
+        }
+        Opt::ExtractMedia => s.extract_media = Some(arg.to_owned()),
+        Opt::ResourcePath => s.add_resource_path(
+            arg.split(':')
+                .map(|folder| if folder.is_empty() { "." } else { folder })
+                .map(str::to_owned)
+                .collect(),
+        ),
+        Opt::IncludeInHeader => s.include_in_header.push(arg.to_owned()),
+        Opt::IncludeBeforeBody => s.include_before_body.push(arg.to_owned()),
+        Opt::IncludeAfterBody => s.include_after_body.push(arg.to_owned()),
+        Opt::NoHighlight => {
+            deprecated(env, "no-highlight", "--syntax-highlighting=none");
+            s.syntax_highlighting = "none".to_owned();
+        }
+        Opt::HighlightStyle => {
+            // The conversion checks the last value, so a later option can replace a bad one.
+            deprecated(env, "highlight-style", "--syntax-highlighting");
+            s.syntax_highlighting = arg.to_owned();
+        }
+        Opt::SyntaxDefinition => s.syntax_definitions.push_front(arg.to_owned()),
+        Opt::SyntaxHighlighting => s.syntax_highlighting = arg.to_owned(),
+        Opt::Dpi => s.dpi = positive(opt, arg)?,
+        Opt::Eol => {
+            s.eol = match arg.to_ascii_lowercase().as_str() {
+                "crlf" => Eol::Crlf,
+                "lf" => Eol::Lf,
+                "native" => Eol::Native,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --eol must be crlf, lf, or native",
+                    ));
+                }
+            }
+        }
+        Opt::Columns => s.columns = positive(opt, arg)?,
+        Opt::PreserveTabs => s.preserve_tabs = bool_arg(opt, value)?,
+        Opt::TabStop => s.tab_stop = positive(opt, arg)?,
+        Opt::PdfEngine => {
+            // Native mode also accepts the built-in engine. Compat mode
+            // gives the error of Pandoc 3.13 for it.
+            let embedded = s.native.mode.is_native() && arg == weavon_pdf::EMBEDDED_ENGINE;
+            if !embedded {
+                weavon_pdf::validate_pdf_engine(arg)?;
+            }
+            s.pdf_engine = Some(arg.to_owned());
+        }
+        Opt::PdfEngineOpt => s.pdf_engine_opts.push(arg.to_owned()),
+        Opt::ReferenceDoc => s.reference_doc = Some(arg.to_owned()),
+        Opt::SelfContained => {
+            deprecated(env, "self-contained", "--embed-resources --standalone");
+            let on = bool_arg(opt, value)?;
+            s.embed_resources = on;
+            s.self_contained = on;
+        }
+        Opt::EmbedResources => s.embed_resources = bool_arg(opt, value)?,
+        Opt::LinkImages => s.link_images = bool_arg(opt, value)?,
+        Opt::RequestHeader => {
+            let (name, value) = split_key_value(arg);
+            s.request_headers.push((
+                name.to_owned(),
+                value.unwrap_or_default().trim_start().to_owned(),
+            ));
+        }
+        Opt::NoCheckCertificate => s.no_check_certificate = bool_arg(opt, value)?,
+        Opt::Abbreviations => s.abbreviations = Some(arg.to_owned()),
+        Opt::TypstInput => {
+            // A name without `=` gets the value `true`, as in Pandoc.
+            let (key, value) = arg.split_once('=').unwrap_or((arg, "true"));
+            s.typst_inputs.push((key.to_owned(), value.to_owned()));
+        }
+        Opt::IndentedCodeClasses => {
+            s.indented_code_classes = arg
+                .split([' ', ','])
+                .filter(|class| !class.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        Opt::DefaultImageExtension => s.default_image_extension = arg.to_owned(),
+        Opt::Filter => s.filters.push(Filter::Json(arg.to_owned())),
+        Opt::LuaFilter => s.filters.push(Filter::Lua(arg.to_owned())),
+        Opt::ShiftHeadingLevelBy => {
+            s.shift_heading_level_by = read_int(arg).ok_or_else(|| {
+                option_error("Argument of --shift-heading-level-by must be an integer")
+            })?;
+        }
+        Opt::BaseHeaderLevel => {
+            deprecated(env, "base-header-level", "--shift-heading-level-by");
+            let level = int_in(arg, 1..=5, "Argument of --base-header-level must be 1-5")?;
+            s.shift_heading_level_by = level - 1;
+        }
+        Opt::TrackChanges => {
+            s.track_changes = match arg {
+                "accept" => TrackChanges::AcceptChanges,
+                "reject" => TrackChanges::RejectChanges,
+                "all" => TrackChanges::AllChanges,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --track-changes must be accept, reject, or all",
+                    ));
+                }
+            }
+        }
+        Opt::StripComments => s.strip_comments = bool_arg(opt, value)?,
+        Opt::ReferenceLinks => s.reference_links = bool_arg(opt, value)?,
+        Opt::ReferenceLocation => {
+            s.reference_location = match arg {
+                "block" => ReferenceLocation::EndOfBlock,
+                "section" => ReferenceLocation::EndOfSection,
+                "document" => ReferenceLocation::EndOfDocument,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --reference-location must be block, section, or document",
+                    ));
+                }
+            }
+        }
+        Opt::FigureCaptionPosition => s.figure_caption_position = caption(opt, arg)?,
+        Opt::TableCaptionPosition => s.table_caption_position = caption(opt, arg)?,
+        Opt::MarkdownHeadings => {
+            s.setext_headings = match arg {
+                "setext" => true,
+                "atx" => false,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --markdown-headings must be setext or atx",
+                    ));
+                }
+            }
+        }
+        Opt::ListTables => s.list_tables = bool_arg(opt, value)?,
+        Opt::Listings => {
+            deprecated(env, "listings", "--syntax-highlighting=idiomatic");
+            if bool_arg(opt, value)? {
+                s.syntax_highlighting = "idiomatic".to_owned();
+            }
+        }
+        Opt::Incremental => s.incremental = bool_arg(opt, value)?,
+        Opt::SlideLevel => {
+            s.slide_level = Some(int_in(
+                arg,
+                0..=6,
+                "Argument of --slide-level must be a number between 0 and 6",
+            )?);
+        }
+        Opt::SectionDivs => s.section_divs = bool_arg(opt, value)?,
+        Opt::HtmlQTags => s.html_q_tags = bool_arg(opt, value)?,
+        Opt::EmailObfuscation => {
+            s.email_obfuscation = match arg {
+                "references" => ObfuscationMethod::ReferenceObfuscation,
+                "javascript" => ObfuscationMethod::JavascriptObfuscation,
+                "none" => ObfuscationMethod::NoObfuscation,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --email-obfuscation must be references, javascript, or none",
+                    ));
+                }
+            }
+        }
+        Opt::IdPrefix => s.identifier_prefix = arg.to_owned(),
+        Opt::TitlePrefix => {
+            s.variables
+                .push(("title-prefix".to_owned(), VarValue::Text(arg.to_owned())));
+            s.standalone = true;
+        }
+        Opt::Css => s.css.push(arg.to_owned()),
+        Opt::EpubSubdirectory => s.epub_subdirectory = arg.to_owned(),
+        Opt::EpubCoverImage => s.epub_cover_image = Some(arg.to_owned()),
+        Opt::EpubTitlePage => s.epub_title_page = bool_arg(opt, value)?,
+        Opt::EpubMetadata => s.epub_metadata = Some(arg.to_owned()),
+        Opt::EpubEmbedFont => s.epub_fonts.push_front(arg.to_owned()),
+        Opt::SplitLevel => s.split_level = split_level(opt, arg)?,
+        Opt::ChunkTemplate => s.chunk_template = arg.to_owned(),
+        Opt::EpubChapterLevel => {
+            deprecated(env, "epub-chapter-level", "--split-level");
+            s.split_level = split_level(opt, arg)?;
+        }
+        Opt::IpynbOutput => {
+            s.ipynb_output = match arg {
+                "all" => IpynbOutput::All,
+                "none" => IpynbOutput::None,
+                "best" => IpynbOutput::Best,
+                _ => {
+                    return Err(option_error(
+                        "Argument of --ipynb-output must be all, none, or best",
+                    ));
+                }
+            }
+        }
+        Opt::Citeproc => s.filters.push(Filter::Citeproc),
+        Opt::Bibliography => s.bibliography.push(arg.to_owned()),
+        Opt::Csl => s.csl = Some(arg.to_owned()),
+        Opt::CitationAbbreviations => {
+            s.citation_abbreviations_options.push(arg.to_owned());
+            s.metadata.push((
+                "citation-abbreviations".to_owned(),
+                MetaValue::MetaString(arg.to_owned()),
+            ));
+        }
+        Opt::Natbib => s.cite_method = CiteMethod::Natbib,
+        Opt::Biblatex => s.cite_method = CiteMethod::Biblatex,
+        // Native mode also accepts the SVG math of ADR 31.
+        Opt::MathMethod if s.native.mode.is_native() && arg == MATH_SVG => {
+            s.html_math_method = HtmlMathMethod::MathSvg;
+        }
+        Opt::MathMethod => s.html_math_method = math_method(arg)?,
+        Opt::Mathml => {
+            deprecated(env, "mathml", "--math-method=mathml");
+            s.html_math_method = HtmlMathMethod::MathMl;
+        }
+        Opt::Webtex => {
+            deprecated(env, "webtex", "--math-method=webtex[:URL]");
+            s.html_math_method = HtmlMathMethod::WebTex(
+                value.map_or_else(|| default_math_url("webtex"), str::to_owned),
+            );
+        }
+        Opt::Mathjax => {
+            deprecated(env, "mathjax", "--math-method=mathjax[:URL]");
+            s.html_math_method = HtmlMathMethod::MathJax(
+                value.map_or_else(|| default_math_url("mathjax"), str::to_owned),
+            );
+        }
+        Opt::Katex => {
+            deprecated(env, "katex", "--math-method=katex[:URL]");
+            s.html_math_method = HtmlMathMethod::KaTex(
+                value.map_or_else(|| default_math_url("katex"), str::to_owned),
+            );
+        }
+        Opt::Gladtex => {
+            deprecated(env, "gladtex", "--math-method=gladtex[:URL]");
+            s.html_math_method = HtmlMathMethod::GladTex;
+        }
+        Opt::Trace => s.trace = bool_arg(opt, value)?,
+        Opt::DumpArgs => s.dump_args = bool_arg(opt, value)?,
+        Opt::IgnoreArgs => s.ignore_args = bool_arg(opt, value)?,
+        Opt::Verbose => s.verbosity = Verbosity::Info,
+        Opt::Quiet => s.verbosity = Verbosity::Error,
+        Opt::FailIfWarnings => s.fail_if_warnings = bool_arg(opt, value)?,
+        Opt::Log => s.log_file = Some(arg.to_owned()),
+        Opt::Completion => {
+            let shell = match arg {
+                "bash" => Shell::Bash,
+                "zsh" => Shell::Zsh,
+                "fish" => Shell::Fish,
+                _ => {
+                    return Err(option_error(format!(
+                        "Unknown completion shell '{arg}'.  Expected one of: bash, zsh, fish."
+                    )));
+                }
+            };
+            return Ok(Step::Info(InfoCommand::Completion(shell)));
+        }
+        Opt::BashCompletion => {
+            deprecated(env, "bash-completion", "--completion=bash");
+            return Ok(Step::Info(InfoCommand::Completion(Shell::Bash)));
+        }
+        Opt::ListInputFormats => return Ok(Step::Info(InfoCommand::ListInputFormats)),
+        Opt::ListOutputFormats => return Ok(Step::Info(InfoCommand::ListOutputFormats)),
+        Opt::ListExtensions => {
+            return Ok(Step::Info(InfoCommand::ListExtensions(
+                value.map(str::to_owned),
+            )));
+        }
+        Opt::ListHighlightLanguages => {
+            return Ok(Step::Info(InfoCommand::ListHighlightLanguages));
+        }
+        Opt::ListHighlightStyles => return Ok(Step::Info(InfoCommand::ListHighlightStyles)),
+        Opt::PrintDefaultTemplate => {
+            return Ok(Step::Info(InfoCommand::PrintDefaultTemplate(
+                arg.to_owned(),
+            )));
+        }
+        Opt::PrintDefaultDataFile => {
+            return Ok(Step::Info(InfoCommand::PrintDefaultDataFile(
+                arg.to_owned(),
+            )));
+        }
+        Opt::PrintHighlightStyle => {
+            return Ok(Step::Info(InfoCommand::PrintHighlightStyle(arg.to_owned())));
+        }
+        Opt::Version => return Ok(Step::Info(InfoCommand::Version)),
+        Opt::Help => return Ok(Step::Info(InfoCommand::Help)),
+    }
+    Ok(Step::Continue)
+}
+
+/// Returns the filter for a name in the `filters` list of a defaults file: a
+/// name that ends with `.lua` is a Lua filter. Case counts: `a.LUA` is a JSON
+/// filter (cli-R9-14).
+pub fn filter_for(path: &str) -> Filter {
+    if path.ends_with(".lua") {
+        Filter::Lua(path.to_owned())
+    } else {
+        Filter::Json(path.to_owned())
+    }
+}
+
+fn caption(opt: Opt, arg: &str) -> Result<CaptionPosition> {
+    match arg {
+        "above" => Ok(CaptionPosition::CaptionAbove),
+        "below" => Ok(CaptionPosition::CaptionBelow),
+        _ => Err(option_error(format!(
+            "Argument of --{} must be above or below",
+            opt.def().long[0]
+        ))),
+    }
+}
+
+fn split_level(opt: Opt, arg: &str) -> Result<i64> {
+    let message = format!(
+        "Argument of --{} must be a number between 1 and 6",
+        opt.def().long[0]
+    );
+    int_in(arg, 1..=6, &message)
+}

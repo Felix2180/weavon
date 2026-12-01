@@ -1,0 +1,695 @@
+use mlua::Value;
+use weavon_ast::{Attr, Block, Caption, Cell, Inline, MetaValue, Pandoc, Row, Table, Target};
+use weavon_core::{Context, Error};
+
+use super::{TEST_LIMITS, environment, filter_in_mode};
+use crate::{LuaFilter, LuaRuntime, Mode, RuntimeLimits, apply_filter};
+
+/// Runs `test` on a thread with a 2 MB stack, as standing order 21b asks.
+fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A filter that reads and writes each element, so that the conversion in
+/// both directions, the traversal and `tostring` reach each level.
+const TOUCH_ALL: &[u8] = b"local count = 0\n\
+    function Inline(el) count = count + #tostring(el) % 7; return el:clone() end\n\
+    function Inlines(list) return list:clone() end\n\
+    function Block(el) count = count + #pandoc.utils.stringify(el) % 7; return el end\n\
+    function Blocks(list) return list:walk{} end\n\
+    function Meta(meta) return meta end\n\
+    function Pandoc(doc) assert(doc == doc:clone()); return doc:walk{traverse = 'topdown', Str = function(s) return s end} end";
+
+fn nest(levels: usize, leaf: Block, wrap: impl Fn(Block) -> Block) -> Block {
+    let mut block = leaf;
+    for _ in 0..levels {
+        block = wrap(block);
+    }
+    block
+}
+
+fn leaf() -> Block {
+    Block::Para(vec![Inline::Str("x".into())])
+}
+
+fn table_of(block: Block) -> Block {
+    let cell = Cell {
+        content: vec![block],
+        ..Cell::default()
+    };
+    let row = Row {
+        attr: Attr::default(),
+        cells: vec![cell],
+    };
+    let mut table = Table::default();
+    table.foot.rows.push(row);
+    Block::Table(Box::new(table))
+}
+
+type Wrap = fn(Block) -> Block;
+
+fn wrappers() -> Vec<(&'static str, Wrap)> {
+    vec![
+        ("BlockQuote", |b| Block::BlockQuote(vec![b])),
+        ("Div", |b| Block::Div(Attr::default(), vec![b])),
+        ("BulletList", |b| Block::BulletList(vec![vec![b]])),
+        ("OrderedList", |b| {
+            Block::OrderedList(Default::default(), vec![vec![b]])
+        }),
+        ("DefinitionList", |b| {
+            Block::DefinitionList(vec![(vec![Inline::Str("t".into())], vec![vec![b]])])
+        }),
+        ("Figure", |b| {
+            Block::Figure(Attr::default(), Caption::default(), vec![b])
+        }),
+        ("Table", table_of),
+        ("Note", |b| Block::Para(vec![Inline::Note(vec![b])])),
+        ("Emph", |b| match b {
+            Block::Para(inlines) => Block::Para(vec![Inline::Emph(inlines)]),
+            other => other,
+        }),
+        ("Link", |b| match b {
+            Block::Para(inlines) => Block::Para(vec![Inline::Link(
+                Attr::default(),
+                inlines,
+                Target::new("u", ""),
+            )]),
+            other => other,
+        }),
+        ("Span", |b| match b {
+            Block::Para(inlines) => Block::Para(vec![Inline::Span(Attr::default(), inlines)]),
+            other => other,
+        }),
+    ]
+}
+
+fn filter_error(doc: &mut Pandoc, source: &[u8]) -> Result<(), Error> {
+    let filter = LuaFilter {
+        path: "depth.lua",
+        source,
+    };
+    apply_filter(doc, &filter, &environment(), &mut Context::pure())
+}
+
+#[test]
+fn the_default_depth_limit_is_safe_for_each_container_kind() {
+    on_small_stack(|| {
+        for (name, wrap) in wrappers() {
+            // 126 containers, the paragraph and its text: 128 levels. A
+            // note is two levels: the note and the paragraph that holds it.
+            let wraps = if name == "Note" { 63 } else { 126 };
+            let mut doc = Pandoc {
+                meta: Default::default(),
+                blocks: vec![nest(wraps, leaf(), wrap)],
+            };
+            let before = doc.clone();
+            filter_error(&mut doc, TOUCH_ALL).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(doc, before, "{name}");
+        }
+        let mut value = MetaValue::MetaInlines(vec![Inline::Str("x".into())]);
+        for level in 0..126 {
+            value = if level % 2 == 0 {
+                MetaValue::MetaList(vec![value])
+            } else {
+                MetaValue::MetaMap([("k".to_string(), value)].into())
+            };
+        }
+        let mut doc = Pandoc::default();
+        doc.meta.insert("deep", value);
+        let before = doc.clone();
+        filter_error(&mut doc, TOUCH_ALL).unwrap();
+        assert_eq!(doc, before);
+    });
+}
+
+/// Takes a nested block apart one level at a time. The drop of the
+/// document model recurses (D-003), so a deep tree must not be dropped.
+fn dismantle(mut block: Block) {
+    loop {
+        let child = match &mut block {
+            Block::BlockQuote(content) | Block::Div(_, content) | Block::Figure(_, _, content) => {
+                content.pop()
+            }
+            Block::BulletList(items) | Block::OrderedList(_, items) => {
+                items.pop().and_then(|mut item| item.pop())
+            }
+            Block::DefinitionList(items) => items
+                .pop()
+                .and_then(|(_, mut definitions)| definitions.pop())
+                .and_then(|mut definition| definition.pop()),
+            Block::Table(table) => table
+                .foot
+                .rows
+                .pop()
+                .and_then(|mut row| row.cells.pop())
+                .and_then(|mut cell| cell.content.pop()),
+            Block::Para(inlines) => match inlines.pop() {
+                Some(Inline::Note(mut content)) => content.pop(),
+                Some(Inline::Emph(content))
+                | Some(Inline::Link(_, content, _))
+                | Some(Inline::Span(_, content)) => Some(Block::Para(content)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match child {
+            Some(child) => block = child,
+            None => break,
+        }
+    }
+}
+
+#[test]
+fn a_document_deeper_than_the_limit_gives_the_depth_error() {
+    on_small_stack(|| {
+        for levels in [1_000, 10_000, 100_000] {
+            for (name, wrap) in wrappers() {
+                let mut doc = Pandoc {
+                    meta: Default::default(),
+                    blocks: vec![nest(levels, leaf(), wrap)],
+                };
+                let error = filter_error(&mut doc, TOUCH_ALL).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "Error running filter 'depth.lua':\n\
+                     the value is nested deeper than the limit of 128 levels",
+                    "{name} at {levels}"
+                );
+                doc.blocks.drain(..).for_each(dismantle);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_script_cannot_build_a_value_deeper_than_the_limit() {
+    on_small_stack(|| {
+        let scripts: [&[u8]; 6] = [
+            b"local x = pandoc.Para 'a' for i = 1, 100000 do x = pandoc.BlockQuote{x} end",
+            b"local x = pandoc.Str 'a' for i = 1, 100000 do x = pandoc.Emph{x} end",
+            b"local x = pandoc.Para 'a' for i = 1, 10000 do x = pandoc.Div{pandoc.Para{pandoc.Note{x}}} end",
+            b"local x = pandoc.Para 'a' for i = 1, 10000 do x = pandoc.BulletList{{x}} end",
+            b"local x = pandoc.Para 'a' for i = 1, 10000 do \
+              x = pandoc.Table({}, {}, pandoc.TableHead{pandoc.Row{pandoc.Cell{x}}}, {}, pandoc.TableFoot()) end",
+            b"local x = 'a' for i = 1, 100000 do x = {x} end return {{Meta = function() return {deep = x} end}}",
+        ];
+        for source in scripts {
+            let error = filter_error(&mut Pandoc::default(), source).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains("the value is nested deeper than the limit of 128 levels"),
+                "{message}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_filter_function_cannot_grow_the_document_past_the_limit() {
+    on_small_stack(|| {
+        // Each call adds one level; the walk stops before the limit.
+        let mut doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![nest(120, leaf(), |b| Block::BlockQuote(vec![b]))],
+        };
+        let source = b"function Para(el) \
+            local x = el for i = 1, 20 do x = pandoc.Div{x} end return x end";
+        let message = filter_error(&mut doc, source).unwrap_err().to_string();
+        assert!(
+            message.contains("nested deeper than the limit"),
+            "{message}"
+        );
+    });
+}
+
+#[test]
+fn nested_calls_of_walk_stop_at_a_fixed_number() {
+    on_small_stack(|| {
+        let source = b"local function dive(el, n) \
+              return el:walk{Str = function(s) return dive(pandoc.Emph{s}, n + 1) end} end \
+            function Para(el) return dive(el, 1) end";
+        let mut doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![leaf()],
+        };
+        let message = filter_error(&mut doc, source).unwrap_err().to_string();
+        assert!(
+            message.contains("more than 20 calls of walk are active"),
+            "{message}"
+        );
+    });
+}
+
+/// One input class of the time measurement: a document of `n` repeated
+/// constructs and a filter.
+type TimeClass = (&'static str, fn(usize) -> Pandoc, &'static [u8]);
+
+fn body(blocks: Vec<Block>) -> Pandoc {
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+fn words(n: usize) -> Vec<Inline> {
+    (0..n).map(|i| Inline::Str(format!("w{i}"))).collect()
+}
+
+fn time_classes() -> Vec<TimeClass> {
+    vec![
+        ("Str in one Para, typewise", |n| body(vec![Block::Para(words(n))]), b"function Str(s) return s end"),
+        (
+            "Str in one Para, topdown",
+            |n| body(vec![Block::Para(words(n))]),
+            b"return {{traverse = 'topdown', Str = function(s) return s end}}",
+        ),
+        ("Inlines of one Para", |n| body(vec![Block::Para(words(n))]), b"function Inlines(l) return l end"),
+        (
+            "Para blocks",
+            |n| body((0..n).map(|_| leaf()).collect()),
+            b"function Para(p) return {p} end",
+        ),
+        (
+            "Blocks, topdown",
+            |n| body((0..n).map(|_| leaf()).collect()),
+            b"return {{traverse = 'topdown', Blocks = function(b) return b end, Para = function(p) return p end}}",
+        ),
+        (
+            "BulletList items",
+            |n| body(vec![Block::BulletList((0..n).map(|_| vec![leaf()]).collect())]),
+            b"function Plain(p) return p end function Para(p) return p end",
+        ),
+        (
+            "Table rows",
+            |n| {
+                let row = |_| Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        attr: Attr::default(),
+                        align: weavon_ast::Alignment::AlignDefault,
+                        row_span: 1,
+                        col_span: 1,
+                        content: vec![leaf()],
+                    }],
+                };
+                let table = Table {
+                    bodies: vec![weavon_ast::TableBody {
+                        body: (0..n).map(row).collect(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                body(vec![Block::Table(Box::new(table))])
+            },
+            b"function Str(s) return s end",
+        ),
+        (
+            "Note inlines",
+            |n| {
+                let notes = (0..n).map(|_| Inline::Note(vec![leaf()])).collect();
+                body(vec![Block::Para(notes)])
+            },
+            b"function Note(x) return x end",
+        ),
+    ]
+}
+
+/// Rule 21c: each input class of 50,000 repeated constructs needs time
+/// that grows linearly. The test prints the minimum of 3 runs at 12,500
+/// and at 50,000 constructs.
+#[test]
+#[ignore = "a time measurement for the report; it needs about one minute"]
+fn a_walk_over_many_constructs_needs_linear_time() {
+    for (name, make, source) in time_classes() {
+        let mut times = Vec::new();
+        for n in [12_500, 50_000] {
+            let best = (0..3)
+                .map(|_| {
+                    let mut doc = make(n);
+                    let start = std::time::Instant::now();
+                    filter_error(&mut doc, source).unwrap();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap();
+            times.push(best);
+        }
+        let ratio = times[1].as_secs_f64() / times[0].as_secs_f64();
+        eprintln!(
+            "{name}: {:?} at 12,500, {:?} at 50,000, ratio {ratio:.2}",
+            times[0], times[1]
+        );
+        assert!(ratio < 10.0, "{name}: ratio {ratio}");
+    }
+}
+
+/// Metadata nested to `levels` levels: lists or maps around one string.
+fn deep_meta(levels: usize, wrap: fn(MetaValue) -> MetaValue) -> Pandoc {
+    let mut value = MetaValue::MetaString("x".into());
+    for _ in 1..levels {
+        value = wrap(value);
+    }
+    let mut doc = Pandoc::default();
+    doc.meta.0.insert("deep".into(), value);
+    doc
+}
+
+#[test]
+fn metadata_at_the_depth_limit_passes_and_one_level_more_fails() {
+    on_small_stack(|| {
+        let wraps: [fn(MetaValue) -> MetaValue; 2] = [
+            |v| MetaValue::MetaList(vec![v]),
+            |v| MetaValue::MetaMap([("k".to_string(), v)].into_iter().collect()),
+        ];
+        for wrap in wraps {
+            assert!(filter_error(&mut deep_meta(128, wrap), b"return {}").is_ok());
+            let error = filter_error(&mut deep_meta(129, wrap), b"return {}").unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("nested deeper than the limit of 128 levels"),
+                "{error}"
+            );
+        }
+    });
+}
+
+/// A state with the `pandoc` module and the depth limit of 128.
+fn module_state(limits: RuntimeLimits) -> LuaRuntime {
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    crate::module::install(runtime.lua(), 128).unwrap();
+    runtime
+}
+
+/// Runs `code` and returns the text of the value that it returns, or the
+/// message of its error.
+fn eval_or_error(runtime: &LuaRuntime, code: &str) -> String {
+    match runtime
+        .lua()
+        .load(code)
+        .set_name("@test.lua")
+        .eval::<Value>()
+    {
+        Ok(value) => value.to_string().unwrap(),
+        Err(error) => crate::runtime::message(&error),
+    }
+}
+
+#[test]
+fn make_sections_of_flat_headings_stops_at_the_depth_limit() {
+    on_small_stack(|| {
+        let runtime = module_state(TEST_LIMITS);
+        for count in [10_000, 100_000] {
+            let code = format!(
+                "local b = {{}} for i = 1, {count} do b[i] = pandoc.Header(i, 'x') end \
+                 return tostring(pandoc.utils.make_sections(true, nil, b))"
+            );
+            let text = eval_or_error(&runtime, &code);
+            assert!(
+                text.contains("nested deeper than the limit of 128 levels"),
+                "{text}"
+            );
+        }
+        // Heading levels 1 to 126 nest 126 sections; the text of the last
+        // heading is at level 128.
+        let code = "local b = {} for i = 1, 126 do b[i] = pandoc.Header(i, 'x') end \
+                    local s = pandoc.utils.make_sections(true, nil, b)[1] \
+                    for _ = 1, 125 do s = s.content[2] end \
+                    return s.content[1].attributes.number";
+        assert_eq!(
+            eval_or_error(&runtime, code),
+            format!("1{}", ".1".repeat(125))
+        );
+        let code = "local b = {} for i = 1, 127 do b[i] = pandoc.Header(i, 'x') end \
+                    return tostring(pandoc.utils.make_sections(true, nil, b))";
+        assert!(eval_or_error(&runtime, code).contains("limit of 128 levels"));
+    });
+}
+
+#[test]
+fn make_sections_limits_the_distance_of_a_heading_level() {
+    let runtime = module_state(TEST_LIMITS);
+    let code = |level: i64| {
+        format!(
+            "local s = pandoc.utils.make_sections(true, nil, \
+             {{pandoc.Header(1, 'a'), pandoc.Header({level}, 'b')}}) \
+             return #s[1].content[2].content[1].attributes.number"
+        )
+    };
+    // The distance 999 gives a number with 1000 parts.
+    assert_eq!(eval_or_error(&runtime, &code(1000)), "1999");
+    let text = eval_or_error(&runtime, &code(1001));
+    assert!(
+        text.contains(
+            "a heading of level 1001 is more than 1000 levels below the lowest heading level 1"
+        ),
+        "{text}"
+    );
+    // Without numbers, no counter exists and each level passes.
+    let text = eval_or_error(
+        &runtime,
+        "return #pandoc.utils.make_sections(false, nil, {pandoc.Header(1, 'a'), pandoc.Header(5000, 'b')})",
+    );
+    assert_eq!(text, "1");
+}
+
+const MODULE_TIME_CLASSES: [(&str, &str); 14] = [
+    (
+        "json encode list",
+        "local t = {} for i = 1, N do t[i] = i end return #pandoc.json.encode(t)",
+    ),
+    (
+        "json encode map",
+        "local t = {} for i = 1, N do t['k' .. i] = 'v' end return #pandoc.json.encode(t)",
+    ),
+    (
+        "json decode list",
+        "return #pandoc.json.decode('[' .. string.rep('1,', N) .. '1]')",
+    ),
+    (
+        "json decode string escapes",
+        "return #pandoc.json.decode('\"' .. string.rep('\\\\n', N) .. '\"')",
+    ),
+    (
+        "path normalize",
+        "return #pandoc.path.normalize(string.rep('a/./', N))",
+    ),
+    (
+        "text sub",
+        "return #pandoc.text.sub(string.rep('\u{e9}', N), 2, -2)",
+    ),
+    (
+        "date digits",
+        "return pandoc.utils.normalize_date(string.rep('1', N))",
+    ),
+    (
+        "date spaces",
+        "return pandoc.utils.normalize_date('05' .. string.rep(' ', N) .. 'Jan 2023')",
+    ),
+    ("sha1", "return pandoc.utils.sha1(string.rep('ab', N))"),
+    (
+        "sections same level",
+        "local b = {} for i = 1, N do b[i] = pandoc.Header(1, 'x') end return #pandoc.utils.make_sections(true, nil, b)",
+    ),
+    (
+        "sections two levels",
+        "local b = {} for i = 1, N do b[i] = pandoc.Header(1 + i % 2, 'x') end return #pandoc.utils.make_sections(true, nil, b)",
+    ),
+    (
+        "sections divs",
+        "local b = {} for i = 1, N do b[i] = pandoc.Div{pandoc.Header(2, 'x'), pandoc.Para'y'} end return #pandoc.utils.make_sections(true, nil, b)",
+    ),
+    (
+        "section div classes",
+        "local c = {} for i = 1, N do c[i] = 'c' .. i end return #pandoc.utils.make_sections(true, nil, {pandoc.Div({pandoc.Header(1, 'x', {'', c})}, {'', c})})",
+    ),
+    (
+        "blocks to inlines",
+        "local b = {} for i = 1, N do b[i] = pandoc.Para{pandoc.Str'x', pandoc.Space()} end return #pandoc.utils.blocks_to_inlines(b, {pandoc.Space()})",
+    ),
+];
+
+/// Measures the module functions at 12,500 and 50,000 constructs
+/// (standing order 21c).
+#[test]
+#[ignore = "a time measurement for the report"]
+fn the_module_functions_need_linear_time() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(20_000_000_000),
+        max_memory: Some(512 << 20),
+    };
+    for (name, template) in MODULE_TIME_CLASSES {
+        let mut times = Vec::new();
+        for n in [12_500, 50_000] {
+            let code = template.replace('N', &n.to_string());
+            let best = (0..3)
+                .map(|_| {
+                    let runtime = module_state(limits);
+                    let start = std::time::Instant::now();
+                    let _ = eval_or_error(&runtime, &code);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap();
+            times.push(best);
+        }
+        let ratio = times[1].as_secs_f64() / times[0].as_secs_f64();
+        eprintln!(
+            "{name}: {:?} at 12,500, {:?} at 50,000, ratio {ratio:.2}",
+            times[0], times[1]
+        );
+        assert!(ratio < 10.0, "{name}: ratio {ratio}");
+    }
+}
+
+#[test]
+fn a_value_that_contains_itself_gives_the_error_of_pandoc() {
+    let cycles = [
+        "function Div(d) d.content = {d} return d end",
+        "function Div(d) d.content:insert(d) return d end",
+        "function Str(s) local e = pandoc.Emph{} e.content = {e} return e end",
+        "function Str(s) local n = pandoc.Note{} local p = pandoc.Para{} n.content = {p} p.content = {n} return n end",
+        "function Div(d) local q = pandoc.BlockQuote{} local l = pandoc.BulletList{} q.content = {l} l.content = {{q}} return q end",
+        "function Str(s) local c = pandoc.Citation('k', 'NormalCitation') local x = pandoc.Cite({}, {c}) c.prefix = {x} x.citations = {c} return x end",
+        "function Pandoc(doc) local d = pandoc.Div{} d.content = {d} doc.blocks = {d} return doc end",
+    ];
+    for mode in [Mode::Full, Mode::Restricted] {
+        for source in cycles {
+            let source = source.to_string();
+            on_small_stack(move || {
+                let error = filter_in_mode(mode, &source).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "Error running filter 'cycle.lua':\nstack overflow (retrieving a list)",
+                    "{source}"
+                );
+                assert_eq!(error.exit_code(), 83);
+            });
+        }
+    }
+}
+
+#[test]
+fn a_chain_of_changed_objects_stops_at_its_bound() {
+    for mode in [Mode::Full, Mode::Restricted] {
+        for (levels, passes) in [
+            (24, true),
+            (25, true),
+            (64, true),
+            (126, true),
+            (129, false),
+            (250, false),
+            (10_000, false),
+            (100_000, false),
+        ] {
+            on_small_stack(move || {
+                for setter in ["x.content = {y}", "x.content:insert(y)"] {
+                    let source = format!(
+                        "function Pandoc(doc) local root = pandoc.Div{{}} local x = root \
+                         for i = 1, {levels} do local y = pandoc.Div{{}} {setter} x = y end \
+                         return pandoc.Pandoc{{root}} end"
+                    );
+                    let result = filter_in_mode(mode, &source);
+                    if passes {
+                        assert!(result.is_ok(), "{levels} {setter}: {result:?}");
+                    } else {
+                        let error = result.unwrap_err().to_string();
+                        assert!(
+                            error.contains("nested deeper than the limit of 128 levels"),
+                            "{levels} {setter}: {error}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// A template value with `levels` lists (or maps with the key `k`)
+/// around a text.
+fn nested_variable(levels: usize, map: bool) -> weavon_templates::Val {
+    use weavon_templates::{Context as Variables, Val};
+    let mut value = Val::Simple(weavon_layout::text("x"));
+    for _ in 0..levels {
+        value = if map {
+            Val::Map(Variables([("k".to_owned(), value)].into_iter().collect()))
+        } else {
+            Val::List(vec![value])
+        };
+    }
+    value
+}
+
+/// Takes a nested value apart level by level: the drop of the type is
+/// recursive, and a deep value would overflow the test stack.
+fn take_apart(value: weavon_templates::Val) {
+    use weavon_templates::Val;
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Val::List(items) => pending.extend(items),
+            Val::Map(context) => pending.extend(context.0.into_values()),
+            _ => {}
+        }
+    }
+}
+
+/// The result of an empty filter whose writer options hold the variable
+/// `v` with `levels` levels.
+fn filter_with_deep_variable(levels: usize, map: bool) -> Result<(), String> {
+    let mut environment = environment();
+    environment
+        .writer_options
+        .variables
+        .0
+        .insert("v".to_owned(), nested_variable(levels, map));
+    let filter = LuaFilter {
+        path: "empty.lua",
+        source: b"",
+    };
+    let result = apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .map_err(|error| error.to_string());
+    let variables = std::mem::take(&mut environment.writer_options.variables);
+    variables.0.into_values().for_each(take_apart);
+    result
+}
+
+/// Review lua-R4-01 and standing order 21b: the variables of
+/// `PANDOC_WRITER_OPTIONS` at 10,000 and 100,000 levels give the depth
+/// error on a 2 MB stack, for lists and for maps.
+#[test]
+fn deep_template_variables_give_the_depth_error() {
+    on_small_stack(|| {
+        for levels in [10_000, 100_000] {
+            for map in [false, true] {
+                let error = filter_with_deep_variable(levels, map).unwrap_err();
+                assert!(
+                    error.contains(&crate::peek::depth_message(128)),
+                    "{levels} {map}: {error}"
+                );
+            }
+        }
+    });
+}
+
+/// Standing order 21b: the default limit of 128 levels is safe on a 2 MB
+/// stack for lists and for maps.
+#[test]
+fn template_variables_at_the_depth_limit_pass() {
+    on_small_stack(|| {
+        for map in [false, true] {
+            assert_eq!(filter_with_deep_variable(127, map), Ok(()), "{map}");
+            assert!(filter_with_deep_variable(128, map).is_err(), "{map}");
+        }
+    });
+}

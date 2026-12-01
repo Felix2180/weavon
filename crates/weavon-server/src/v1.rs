@@ -1,0 +1,712 @@
+//! The native `/v1/` routes (ADR 34, wishlist item 8).
+//!
+//! Only a server in native mode serves these routes. Each route takes the
+//! raw request body, with no JSON wrapper and no Base64, and gives the raw
+//! output bytes. Each conversion uses a sandboxed in-memory host, the
+//! restricted limits, the request deadline and the cancel token of the job.
+//!
+//! | Route             | Body              | Response                     |
+//! |-------------------|-------------------|------------------------------|
+//! | `POST /v1/convert`| the input bytes   | the output bytes             |
+//! | `POST /v1/diff`   | a JSON object     | the marked new document      |
+//! | `POST /v1/chunk`  | the input bytes   | JSON Lines chunks            |
+//! | `POST /v1/lint`   | the input bytes   | SARIF, JSON or text findings |
+//!
+//! With `to=pdf` (convert) or `"to": "pdf"` (diff), the embedded engine of
+//! `weavon-pdf` writes PDF 1.7 in the process. It runs no program.
+//!
+//! `POST /v1/convert` takes `math=mathml|plain|svg` for HTML output. The
+//! default is `mathml`. In native mode, `svg` converts TeX math to inline
+//! SVG during the conversion (ADR 31), so the page needs no script.
+//!
+//! An error has a JSON body `{"error":"..."}`. A response that is larger
+//! than the response byte limit gives 400, because the request input causes
+//! it.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use serde::Deserialize;
+use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
+use weavon::formats;
+use weavon::lint::{LintOptions, lint_document};
+use weavon::pipeline::{PipelineOptions, ReadDocument, convert_bytes, read_bytes};
+use weavon::rag::{
+    ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
+};
+use weavon_core::{
+    CompatMode, Context, Error, Extension, HtmlMathMethod, Output, PureHost, WriterOptions,
+    default_extensions, render_human, render_json, render_sarif, sniff_format,
+};
+
+use crate::convert::{compile_template, conversion_limits, file_budget};
+use crate::http::{Request, Response};
+use crate::routes::{Scope, percent_decode};
+
+/// The response header fields that a browser client can read.
+pub(crate) const EXPOSED_HEADERS: &str = "X-Weavon-Detected-Format, X-Weavon-Duration-Ms";
+
+const JSON: &str = "application/json; charset=utf-8";
+const PLAIN: &str = "text/plain; charset=utf-8";
+const HTML: &str = "text/html; charset=utf-8";
+const MARKDOWN: &str = "text/markdown; charset=utf-8";
+const NDJSON: &str = "application/x-ndjson; charset=utf-8";
+const SARIF: &str = "application/sarif+json; charset=utf-8";
+const BINARY: &str = "application/octet-stream";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const ODT: &str = "application/vnd.oasis.opendocument.text";
+const EPUB: &str = "application/epub+zip";
+const PDF: &str = "application/pdf";
+
+/// Returns `true` when `target` names a `/v1/` route.
+pub(crate) fn handles(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or_default();
+    let path = percent_decode(path, false);
+    path == "/v1" || path.starts_with("/v1/")
+}
+
+/// Serves a `/v1/` route. Returns `None` for each other path.
+pub(crate) fn route(request: &Request, path: &str, query: &str, scope: &Scope) -> Option<Response> {
+    let endpoint: fn(&Request, &str, &Scope) -> Outcome = match path {
+        "/v1/convert" => convert,
+        "/v1/diff" => diff,
+        "/v1/chunk" => chunk,
+        "/v1/lint" => lint,
+        "/v1" => return Some(Failure::new(404, "The route does not exist.").response()),
+        _ if path.starts_with("/v1/") => {
+            return Some(Failure::new(404, "The route does not exist.").response());
+        }
+        _ => return None,
+    };
+    if request.method != "POST" {
+        let mut response = Failure::new(405, "The route accepts only POST.").response();
+        response.headers.push(("Allow", "POST".into()));
+        return Some(response);
+    }
+    let started = Instant::now();
+    Some(match endpoint(request, query, scope) {
+        Ok(mut response) => {
+            let elapsed = started.elapsed().as_millis().to_string();
+            response
+                .headers
+                .push(("X-Weavon-Duration-Ms", elapsed.into()));
+            response
+        }
+        Err(failure) => failure.response(),
+    })
+}
+
+/// The JSON error response for a request that the server could not read.
+pub(crate) fn read_error(status: u16) -> Response {
+    let message = match status {
+        400 => "The request is not valid HTTP.",
+        413 => "The request body exceeds the byte limit.",
+        417 => "The server supports only the Expect value 100-continue.",
+        431 => "The request header exceeds the size limit.",
+        500 => "The conversion failed.",
+        503 => "The server could not complete the request in time.",
+        _ => "The request failed.",
+    };
+    Failure::new(status, message).response()
+}
+
+/// The JSON error response for a request that passed its deadline.
+pub(crate) fn timed_out() -> Response {
+    read_error(503)
+}
+
+type Outcome = Result<Response, Failure>;
+
+/// An error response: a status and a message for the client.
+#[derive(Debug)]
+struct Failure {
+    status: u16,
+    message: Cow<'static, str>,
+}
+
+impl Failure {
+    fn new(status: u16, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    fn bad(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(400, message)
+    }
+
+    /// Maps a conversion error. A timeout or a cancel gives 503. An error of
+    /// the server or its host gives 500 with a fixed message, so that no
+    /// host detail goes to the client. Each other error is an input error.
+    fn from_error(error: Error, scope: &Scope) -> Self {
+        if scope.cancel.is_cancelled() || scope.deadline.remaining().is_zero() {
+            return Self::new(503, "The server could not complete the request in time.");
+        }
+        match error {
+            Error::Cancelled => Self::new(503, "The conversion was cancelled."),
+            Error::Io(_)
+            | Error::ShouldNeverHappen(_)
+            | Error::PdfProgramNotFound(_)
+            | Error::Http { .. }
+            | Error::Filter { .. }
+            | Error::Lua(_)
+            | Error::NoScriptingEngine
+            | Error::Pdf(_)
+            | Error::MakePdf(_)
+            | Error::SyntaxMap(_) => Self::new(500, "The conversion failed."),
+            other => Self::bad(other.to_string()),
+        }
+    }
+
+    fn response(self) -> Response {
+        let body = serde_json::json!({ "error": self.message }).to_string();
+        Response::with_body(self.status, JSON, body)
+    }
+}
+
+/// Makes a response if the body fits the response limit.
+fn reply(content_type: &'static str, body: Vec<u8>, scope: &Scope) -> Outcome {
+    if body.len() > scope.limits.max_response_bytes {
+        return Err(Failure::bad(format!(
+            "The response exceeds the response byte limit of {} bytes.",
+            scope.limits.max_response_bytes
+        )));
+    }
+    Ok(Response::with_body(200, content_type, body))
+}
+
+/// The conversion context: a sandboxed in-memory host with no files, the
+/// restricted limits with the server byte limits, the request deadline and
+/// the cancel token of the job.
+fn context(scope: &Scope, mode: CompatMode) -> Context {
+    let mut context = Context::new(Box::new(PureHost::sandboxed()));
+    context.limits =
+        conversion_limits(scope.limits.max_body_bytes, scope.limits.max_response_bytes);
+    context.set_deadline(scope.deadline.instant());
+    context.set_cancel_token(Some(scope.cancel.clone()));
+    context.set_compat_mode(mode);
+    context
+}
+
+/// Returns a check that is `true` while the request has time and no cancel.
+fn running(scope: &Scope) -> impl FnMut() -> bool + '_ {
+    || !scope.cancel.is_cancelled() && !scope.deadline.remaining().is_zero()
+}
+
+/// The decoded query parameters of a request.
+struct Query(BTreeMap<String, String>);
+
+impl Query {
+    /// Decodes `query`. An unknown name, a repeated name, or an invalid
+    /// percent-encoding gives 400. A name with no `=` has an empty value.
+    fn parse(query: &str, known: &[&str]) -> Result<Self, Failure> {
+        let mut values = BTreeMap::new();
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let name = form_decode(name)?;
+            if !known.contains(&name.as_str()) {
+                return Err(Failure::bad(format!(
+                    "Unknown query parameter '{name}'. The parameters are {}.",
+                    known.join(", ")
+                )));
+            }
+            let value = form_decode(value)?;
+            if values.insert(name.clone(), value).is_some() {
+                return Err(Failure::bad(format!(
+                    "The query parameter '{name}' occurs more than once."
+                )));
+            }
+        }
+        Ok(Self(values))
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    /// Reads a Boolean value. A name with no value is `true`.
+    fn flag(&self, name: &str) -> Result<bool, Failure> {
+        match self.get(name) {
+            None | Some("false" | "0") => Ok(false),
+            Some("" | "true" | "1") => Ok(true),
+            Some(_) => Err(Failure::bad(format!(
+                "The query parameter '{name}' must be true or false."
+            ))),
+        }
+    }
+
+    /// Reads a whole number that is `min` or more.
+    fn number(&self, name: &str, default: usize, min: usize) -> Result<usize, Failure> {
+        let Some(value) = self.get(name) else {
+            return Ok(default);
+        };
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|number| *number >= min)
+            .ok_or_else(|| {
+                Failure::bad(format!(
+                    "The query parameter '{name}' must be a whole number of {min} or more."
+                ))
+            })
+    }
+}
+
+/// Decodes a form value: `+` is a space and `%XX` is a byte. The bytes must
+/// be UTF-8.
+fn form_decode(text: &str) -> Result<String, Failure> {
+    let invalid = || Failure::bad("The query has an invalid percent-encoding.");
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        match byte {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let digits = tail.get(..2).ok_or_else(invalid)?;
+                let text = std::str::from_utf8(digits).map_err(|_| invalid())?;
+                bytes.push(u8::from_str_radix(text, 16).map_err(|_| invalid())?);
+                rest = &tail[2..];
+            }
+            _ => bytes.push(byte),
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| Failure::bad("The query is not valid UTF-8."))
+}
+
+/// Checks that `from` names an input format in `mode`.
+fn check_reader(from: Option<&str>, mode: CompatMode) -> Result<(), Failure> {
+    let Some(from) = from else {
+        return Ok(());
+    };
+    let name = formats::format_spec_with_mode(from, mode).name;
+    if formats::reader_with_mode(&name, mode).is_none() {
+        return Err(Failure::bad(format!("Unknown input format '{name}'.")));
+    }
+    Ok(())
+}
+
+/// Returns the writer name of `to` without extension changes.
+fn writer_name(to: &str, mode: CompatMode) -> Result<String, Failure> {
+    let name = formats::format_spec_with_mode(to, mode).name;
+    if formats::writer_with_mode(&name, mode).is_none() {
+        return Err(Failure::bad(format!("Unknown output format '{name}'.")));
+    }
+    Ok(name)
+}
+
+/// Returns the media type of the output of a writer.
+fn output_type(writer: &str, binary: bool) -> &'static str {
+    match writer {
+        "docx" => DOCX,
+        "pptx" => PPTX,
+        "odt" => ODT,
+        "epub" | "epub2" | "epub3" => EPUB,
+        _ if binary => BINARY,
+        "html" | "html4" | "html5" | "revealjs" | "s5" | "slidy" | "slideous" | "dzslides" => HTML,
+        "json" => JSON,
+        "commonmark" | "commonmark_x" | "gfm" | "markua" => MARKDOWN,
+        name if name.contains("markdown") || name.contains("md") => MARKDOWN,
+        _ => PLAIN,
+    }
+}
+
+/// `POST /v1/convert`: converts the body with the shared pipeline.
+fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
+    let query = Query::parse(
+        query,
+        &[
+            "from",
+            "to",
+            "standalone",
+            "clean",
+            "main_content",
+            "base_url",
+            "compat",
+            "math",
+        ],
+    )?;
+    let mode = match query.get("compat") {
+        None => CompatMode::Native,
+        Some(value) => CompatMode::parse(value).ok_or_else(|| {
+            Failure::bad("The query parameter 'compat' must be native or pandoc-3.13.")
+        })?,
+    };
+    let math = math_method(query.get("math"), mode)?;
+    let from = query.get("from").filter(|from| !from.is_empty());
+    check_reader(from, mode)?;
+    let to = query.get("to").unwrap_or("html");
+    // PDF is a native output. In compat mode, `pdf` is an unknown writer.
+    if mode.is_native() && formats::format_spec_with_mode(to, mode).name == "pdf" {
+        return convert_pdf(request, &query, from, scope);
+    }
+    let writer = writer_name(to, mode)?;
+    let standalone = query.flag("standalone")?;
+    let mut options = PipelineOptions::new(mode, to);
+    options.writer_options.html_math_method = math;
+    options.from = from.map(str::to_owned);
+    options.clean = query.flag("clean")?;
+    options.main_content = query.flag("main_content")?;
+    options.base_url = query
+        .get("base_url")
+        .filter(|base| !base.is_empty())
+        .map(str::to_owned);
+
+    let mut context = context(scope, mode);
+    let fail = |error| Failure::from_error(error, scope);
+    if standalone {
+        options.reader_options.standalone = true;
+        let renders = formats::writer_with_mode(&writer, mode)
+            .is_some_and(|writer| writer.renders_template());
+        if renders {
+            options.writer_options.template =
+                compile_template(None, &writer, &mut file_budget(), &mut context).map_err(fail)?;
+        }
+    }
+    let result = convert_bytes(&request.body, None, &options, &mut context).map_err(fail)?;
+    let (body, binary) = match result.output {
+        Output::Binary(bytes) => (bytes, true),
+        Output::Text(mut text) => {
+            if !standalone && !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            (text.into_bytes(), false)
+        }
+    };
+    let mut response = reply(output_type(&writer, binary), body, scope)?;
+    response
+        .headers
+        .push(("X-Weavon-Detected-Format", result.resolved_from.into()));
+    Ok(response)
+}
+
+/// Decodes the `math` query parameter of `POST /v1/convert`. SVG math is a
+/// native feature, so compat mode refuses `svg`.
+fn math_method(value: Option<&str>, mode: CompatMode) -> Result<HtmlMathMethod, Failure> {
+    match value {
+        None | Some("mathml") => Ok(HtmlMathMethod::MathMl),
+        Some("plain") => Ok(HtmlMathMethod::PlainMath),
+        Some("svg") if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
+        Some("svg") => Err(Failure::bad(
+            "The query parameter 'math=svg' needs native mode.",
+        )),
+        Some(_) => Err(Failure::bad(
+            "The query parameter 'math' must be mathml, plain or svg.",
+        )),
+    }
+}
+
+/// `POST /v1/convert?to=pdf`: reads the body in native mode and writes PDF
+/// with the embedded engine.
+fn convert_pdf(request: &Request, query: &Query, from: Option<&str>, scope: &Scope) -> Outcome {
+    // A PDF is always a complete document, so `standalone` changes nothing.
+    query.flag("standalone")?;
+    let clean = query.flag("clean")?;
+    let main_content = query.flag("main_content")?;
+    let base_url = query.get("base_url").filter(|base| !base.is_empty());
+    let detected = formats::format_spec_with_mode(
+        from.unwrap_or_else(|| sniff_format(&request.body).format),
+        CompatMode::Native,
+    )
+    .name
+    .to_string();
+    let mut context = context(scope, CompatMode::Native);
+    let mut read = read_body(request, from, main_content, &mut context, scope)?;
+    if clean {
+        clean_ast_for_llm(&mut read.document, base_url);
+    } else if let Some(base) = base_url {
+        resolve_relative_urls(&mut read.document, base);
+    }
+    let body = write_pdf(&read.document, &mut context, scope)?;
+    let mut response = reply(PDF, body, scope)?;
+    response
+        .headers
+        .push(("X-Weavon-Detected-Format", detected.into()));
+    Ok(response)
+}
+
+/// Writes PDF with the embedded engine. The engine works in memory and its
+/// messages have no host detail, so a PDF error, such as too many pages or
+/// too many bytes, goes to the client as an input error.
+fn write_pdf(
+    document: &weavon::ast::Pandoc,
+    context: &mut Context,
+    scope: &Scope,
+) -> Result<Vec<u8>, Failure> {
+    let mut options = WriterOptions::default();
+    options.native_features = true;
+    weavon_pdf::write_embedded_pdf_from_writer_options(document, &options, context).map_err(
+        |error| match error {
+            Error::Pdf(message) if !scope.cancel.is_cancelled() => Failure::bad(message),
+            other => Failure::from_error(other, scope),
+        },
+    )
+}
+
+/// The body of `POST /v1/diff`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffRequest {
+    old: String,
+    new: String,
+    #[serde(default)]
+    old_from: Option<String>,
+    #[serde(default)]
+    new_from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+/// `POST /v1/diff`: compares two documents and writes the new document
+/// with change marks.
+fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
+    Query::parse(query, &[])?;
+    let body: DiffRequest = serde_json::from_slice(&request.body)
+        .map_err(|error| Failure::bad(format!("The JSON body is not valid: {error}")))?;
+    let format = body.to.as_deref().unwrap_or("criticmarkup");
+    let (writer, content_type) = match format {
+        "criticmarkup" => (None, MARKDOWN),
+        "html" | "html5" => (Some("html"), HTML),
+        "markdown" | "md" => (Some("markdown"), MARKDOWN),
+        "docx" => (Some("docx"), DOCX),
+        "json" => (Some("json"), JSON),
+        "pdf" => (Some("pdf"), PDF),
+        _ => {
+            return Err(Failure::bad(
+                "The field 'to' must be criticmarkup, html, markdown, docx, json or pdf.",
+            ));
+        }
+    };
+    let mode = CompatMode::Native;
+    check_reader(body.old_from.as_deref(), mode)?;
+    check_reader(body.new_from.as_deref(), mode)?;
+    let mut context = context(scope, mode);
+    let fail = |error| Failure::from_error(error, scope);
+    let mut read = |text: &str, name: &str, from: Option<&str>| {
+        read_bytes(text.as_bytes(), name, from, false, false, &mut context)
+            .map(|read| read.document)
+            .map_err(fail)
+    };
+    let old = read(&body.old, "old", body.old_from.as_deref())?;
+    let new = read(&body.new, "new", body.new_from.as_deref())?;
+    context.check_deadline().map_err(fail)?;
+    let options = DiffOptions {
+        author: body.author,
+        date: body.date,
+        ..DiffOptions::default()
+    };
+    let result = diff_documents_with_check(&old, &new, &options, &mut running(scope))
+        .map_err(|_| Failure::new(503, "The server could not complete the request in time."))?;
+    let Some(writer) = writer else {
+        let mut text = render_criticmarkup_diff(&result.document);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        return reply(content_type, text.into_bytes(), scope);
+    };
+    // The embedded engine draws the `insertion` and `deletion` marks as
+    // colored, underlined and struck-through text.
+    if writer == "pdf" {
+        let body = write_pdf(&result.document, &mut context, scope)?;
+        return reply(content_type, body, scope);
+    }
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions(writer);
+    options.native_features = true;
+    if writer == "markdown" {
+        options.extensions.enable(Extension::XCriticmarkup);
+    }
+    let output = formats::writer_with_mode(writer, mode)
+        .ok_or_else(|| Failure::new(500, "The conversion failed."))?
+        .write(&result.document, &options, &mut context)
+        .map_err(fail)?;
+    let body = match output {
+        Output::Binary(bytes) => bytes,
+        Output::Text(mut text) => {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.into_bytes()
+        }
+    };
+    reply(content_type, body, scope)
+}
+
+/// Reads the body in native mode.
+fn read_body(
+    request: &Request,
+    from: Option<&str>,
+    main_content: bool,
+    context: &mut Context,
+    scope: &Scope,
+) -> Result<ReadDocument, Failure> {
+    check_reader(from, CompatMode::Native)?;
+    read_bytes(&request.body, "input", from, main_content, false, context)
+        .map_err(|error| Failure::from_error(error, scope))
+}
+
+/// `POST /v1/chunk`: splits the document into JSON Lines chunks for
+/// retrieval.
+fn chunk(request: &Request, query: &str, scope: &Scope) -> Outcome {
+    let query = Query::parse(
+        query,
+        &[
+            "from",
+            "max_tokens",
+            "overlap",
+            "main_content",
+            "clean",
+            "base_url",
+        ],
+    )?;
+    let options = ChunkOptions {
+        max_tokens: query.number("max_tokens", 512, 1)?,
+        overlap_tokens: query.number("overlap", 64, 0)?,
+        ..ChunkOptions::default()
+    };
+    let clean = query.flag("clean")?;
+    let base_url = query.get("base_url").filter(|base| !base.is_empty());
+    let from = query.get("from").filter(|from| !from.is_empty());
+    let mut context = context(scope, CompatMode::Native);
+    let mut read = read_body(
+        request,
+        from,
+        query.flag("main_content")?,
+        &mut context,
+        scope,
+    )?;
+    if clean {
+        clean_ast_for_llm(&mut read.document, base_url);
+    } else if let Some(base) = base_url {
+        resolve_relative_urls(&mut read.document, base);
+    }
+    let chunks = chunk_document(&read.document, &options, &mut context)
+        .map_err(|error| Failure::from_error(error, scope))?;
+    reply(NDJSON, chunks_to_jsonl(&chunks).into_bytes(), scope)
+}
+
+/// `POST /v1/lint`: checks the document. Rule `W006` is off, because the
+/// sandbox has no files.
+fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
+    let query = Query::parse(query, &["from", "format"])?;
+    let format = query.get("format").unwrap_or("sarif");
+    if !matches!(format, "sarif" | "json" | "human") {
+        return Err(Failure::bad(
+            "The query parameter 'format' must be sarif, json or human.",
+        ));
+    }
+    let from = query.get("from").filter(|from| !from.is_empty());
+    let mut context = context(scope, CompatMode::Native);
+    let read = read_body(request, from, false, &mut context, scope)?;
+    let options = LintOptions {
+        check_local_files: false,
+        ..LintOptions::default()
+    };
+    let findings = lint_document(&read.document, read.text.as_deref(), &options, &mut context);
+    context
+        .check_deadline()
+        .map_err(|error| Failure::from_error(error, scope))?;
+    let sources = context.source_map();
+    let (content_type, text) = match format {
+        "json" => (JSON, render_json(&findings, sources)),
+        "human" => (PLAIN, render_human(&findings, sources, false)),
+        _ => (
+            SARIF,
+            render_sarif(&findings, sources, weavon::WEAVON_VERSION),
+        ),
+    };
+    reply(content_type, text.into_bytes(), scope)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn query_values_are_form_decoded_and_checked() {
+        let query = Query::parse(
+            "to=llm-markdown&base_url=https%3A%2F%2Fa.test%2Fx+y&clean",
+            &["to", "base_url", "clean"],
+        )
+        .unwrap();
+        assert_eq!(query.get("to"), Some("llm-markdown"));
+        assert_eq!(query.get("base_url"), Some("https://a.test/x y"));
+        assert!(query.flag("clean").unwrap());
+        for bad in ["x=1", "to=a&to=b", "to=%zz", "to=%e9", "to=%4"] {
+            let failure = Query::parse(bad, &["to"]).err().unwrap();
+            assert_eq!(failure.status, 400, "{bad}");
+        }
+        let query = Query::parse("clean=yes&max_tokens=-1", &["clean", "max_tokens"]).unwrap();
+        assert_eq!(query.flag("clean").err().unwrap().status, 400);
+        assert_eq!(query.number("max_tokens", 1, 1).err().unwrap().status, 400);
+    }
+
+    #[test]
+    fn each_writer_has_a_media_type() {
+        assert_eq!(output_type("docx", true), DOCX);
+        assert_eq!(output_type("html5", false), HTML);
+        assert_eq!(output_type("llm-markdown", false), MARKDOWN);
+        assert_eq!(output_type("markdown_mmd", false), MARKDOWN);
+        assert_eq!(output_type("gfm", false), MARKDOWN);
+        assert_eq!(output_type("json", false), JSON);
+        assert_eq!(output_type("latex", false), PLAIN);
+        assert_eq!(output_type("chunkedhtml", true), BINARY);
+    }
+
+    #[test]
+    fn a_host_error_does_not_reach_the_client() {
+        let scope = Scope {
+            limits: crate::ServerLimits::default(),
+            deadline: crate::http::Deadline::new(std::time::Duration::from_secs(5)),
+            cancel: weavon_core::CancelToken::new(),
+            compat: CompatMode::Native,
+        };
+        let failure = Failure::from_error(Error::Io("/home/user/secret".into()), &scope);
+        assert_eq!(failure.status, 500);
+        assert!(!failure.message.contains("secret"));
+        scope.cancel.cancel();
+        let failure = Failure::from_error(Error::App("x".into()), &scope);
+        assert_eq!(failure.status, 503);
+    }
+
+    #[test]
+    fn a_cancel_stops_a_large_diff_at_once() {
+        use weavon::ast::{Block, Inline, Pandoc};
+        let document = |change: &str| Pandoc {
+            meta: Default::default(),
+            blocks: (0..3_000)
+                .map(|index| {
+                    let mut inlines = Vec::new();
+                    for word in 0..60 {
+                        inlines.push(Inline::Str(format!("w{index}x{word}")));
+                        inlines.push(Inline::Space);
+                    }
+                    inlines.push(Inline::Str(change.into()));
+                    Block::Para(inlines)
+                })
+                .collect(),
+        };
+        let (old, new) = (document("old"), document("new"));
+        let scope = Scope {
+            limits: crate::ServerLimits::default(),
+            deadline: crate::http::Deadline::new(std::time::Duration::from_secs(60)),
+            cancel: weavon_core::CancelToken::new(),
+            compat: CompatMode::Native,
+        };
+        scope.cancel.cancel();
+        let started = Instant::now();
+        let result =
+            diff_documents_with_check(&old, &new, &DiffOptions::default(), &mut running(&scope));
+        assert!(result.is_err());
+        assert!(started.elapsed().as_millis() < 500);
+    }
+}

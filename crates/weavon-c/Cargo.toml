@@ -1,0 +1,39 @@
+[package]
+name = "weavon-c"
+description = "C ABI for Weavon: sandboxed in-memory conversion, diff, chunks and lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+weavon = { workspace = true, features = ["reader-pdf"] }
+weavon-ast = { workspace = true }
+weavon-core = { workspace = true }
+weavon-pdf = { workspace = true }
+
+# The tests read the DOCX output of `weavon_diff`.
+[dev-dependencies]
+flate2 = { workspace = true }
+weavon-archive = { workspace = true }
+
+# The same lints as the workspace, but `unsafe_code` is `deny` in place of
+# `forbid`: a C ABI must read raw pointers and export unmangled symbols, and
+# `forbid` cannot have an exception. Each exception has a `SAFETY` comment.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+panic = "warn"
+dbg_macro = "warn"

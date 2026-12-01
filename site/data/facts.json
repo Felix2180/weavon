@@ -1,0 +1,74 @@
+{
+  "name": "Weavon",
+  "description": "A document converter in Rust that is compatible with Pandoc 3.13.",
+  "url": "https://weavon.github.io/weavon/",
+  "repository": "https://github.com/weavon/weavon",
+  "version": "0.1.0",
+  "release": "https://github.com/weavon/weavon/releases/tag/v0.1.0",
+  "compatibleWith": "Pandoc 3.13",
+  "language": "Rust",
+  "license": "MIT OR Apache-2.0",
+  "affiliation": "Not affiliated with the Pandoc project.",
+  "siteCommit": "121d2fd32da6b5ae88cb16a29abb38758828fc16",
+  "updated": "2026-12-01",
+  "facts": [
+    {
+      "claim": "65,891 of 65,937 conformance units give the same output, warnings, and exit code as Pandoc 3.13 (99.93%).",
+      "source": "spec/baseline.json"
+    },
+    {
+      "claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.",
+      "source": "PROGRESS.md"
+    },
+    {
+      "claim": "50 of 52 input formats and 75 of 77 output formats pass. No format fails.",
+      "source": "spec/capabilities.json"
+    },
+    {
+      "claim": "90 of 90 extensions and 99 of 109 options pass.",
+      "source": "spec/capabilities.json"
+    },
+    {
+      "claim": "2,228 of 2,231 Pandoc 3.13 test suite tests pass. The 3 failures are the GPL shell completion scripts.",
+      "source": "spec/pandoc-testsuite.json"
+    },
+    {
+      "claim": "690 of 690 real-document conversions (230 documents, 3 output formats) are equal.",
+      "source": "spec/corpus.json"
+    },
+    {
+      "claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate.",
+      "source": "PROGRESS.md"
+    },
+    {
+      "claim": "468 of 468 Pandoc 3.13 Lua API names match.",
+      "source": "PROGRESS.md"
+    },
+    {
+      "claim": "On 1 MB inputs, Weavon is 6.4 to 22.9 times faster than Pandoc 3.13 in wall time on an Apple M1.",
+      "source": "docs/BENCHMARKS.md"
+    },
+    {
+      "claim": "The v0.1.0 program is 13,360,368 bytes (13.4 MB, 12.74 MiB). Pandoc 3.13 is 186.3 MiB.",
+      "source": "docs/BENCHMARKS.md"
+    },
+    {
+      "claim": "The WebAssembly core bundle is 2,053,977 bytes gzipped. With the pdf feature it is 2,240,817 bytes gzipped.",
+      "source": "docs/BENCHMARKS.md"
+    },
+    {
+      "claim": "--pdf-engine=embedded writes PDF 1.7 with no TeX installation. It uses the standard PDF fonts, so it writes Latin text only (WinAnsi).",
+      "source": "README.md"
+    },
+    {
+      "claim": "Syntax highlighting has built-in definitions for 137 languages. Pandoc lists 194 language names.",
+      "source": "README.md"
+    }
+  ],
+  "data": {
+    "compatibility": "https://weavon.github.io/weavon/data/latest.json",
+    "benchmarks": "https://weavon.github.io/weavon/data/benchmarks-0.1.0.json",
+    "llms": "https://weavon.github.io/weavon/llms.txt",
+    "llmsFull": "https://weavon.github.io/weavon/llms-full.txt"
+  }
+}

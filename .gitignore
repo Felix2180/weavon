@@ -1,0 +1,15 @@
+/target/
+**/fuzz/target/
+**/fuzz/artifacts/
+**/fuzz/corpus/
+**/fuzz/Cargo.lock
+/.local/
+mutants.out*/
+*.profraw
+.DS_Store
+# macOS writes these files on FAT and exFAT volumes.
+._*
+__pycache__/
+
+# The Pages workflow builds the WebAssembly module. A local copy for tests stays out of Git.
+/site/wasm/weavon_wasm.wasm

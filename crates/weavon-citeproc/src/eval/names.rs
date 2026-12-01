@@ -1,0 +1,761 @@
+use super::*;
+
+impl<'a> Eval<'a, '_> {
+    /// `eNames`: the names of the variables, or the first `substitute`
+    /// element that gives output when all variables are empty.
+    pub(super) fn names(
+        &mut self,
+        variables: &[Variable],
+        own_format: &NamesFormat,
+        substitute: &[Element],
+        element_formatting: &Formatting,
+        depth: usize,
+    ) -> Result<Output, EvalError> {
+        let mut formatting = element_formatting.clone();
+        if formatting.delimiter.is_none() {
+            formatting.delimiter.clone_from(&self.name_format.delimiter);
+        }
+        let names_format = match &self.substitute_names_form {
+            None => own_format.clone(),
+            Some(outer) => NamesFormat {
+                // `sort_DropNameLabelInSort.txt`.
+                label: if self.in_sort_key {
+                    None
+                } else {
+                    own_format.label.clone().or_else(|| outer.label.clone())
+                },
+                et_al: own_format.et_al.clone().or_else(|| outer.et_al.clone()),
+                name: own_format.name.clone().or_else(|| outer.name.clone()),
+                label_before_name: if own_format.name.is_some() && own_format.label.is_some() {
+                    own_format.label_before_name
+                } else {
+                    outer.label_before_name
+                },
+            },
+        };
+        let mut names: Vec<&str> = variables.iter().map(Variable::as_str).collect();
+        if names.contains(&"editor") && names.contains(&"translator") {
+            let editor = self.ask_variable("editor");
+            let translator = self.ask_variable("translator");
+            let form = match &names_format.label {
+                Some((form, _, _)) => *form,
+                None => TermForm::Long,
+            };
+            let term = self.term(
+                &Term {
+                    form,
+                    ..term_named("editortranslator")
+                },
+                depth,
+            )?;
+            if editor == translator && term != Output::Null {
+                names.retain(|name| *name != "editor" && *name != "translator");
+                names.insert(0, "editortranslator");
+            }
+        }
+        let (name_format, name_formatting) = match &names_format.name {
+            None => (self.name_format.clone(), Formatting::default()),
+            Some((own, f)) => (own.combine(&self.name_format), f.clone()),
+        };
+        let name_formatting = name_formatting.combine(&Formatting {
+            prefix: None,
+            suffix: None,
+            delimiter: None,
+            ..formatting.clone()
+        });
+        let mut contributions = Vec::with_capacity(names.len());
+        for name in names {
+            let asked = if same(name, "editortranslator") {
+                "editor"
+            } else {
+                name
+            };
+            contributions.push((name, self.ask_variable(asked)));
+        }
+        if contributions.iter().all(|(_, value)| value.is_none()) {
+            if substitute.is_empty() || self.substitute_names_form.is_some() {
+                return Ok(Output::Null);
+            }
+            self.substitute_names_form = Some(names_format.clone());
+            let found = self.substitute(substitute, depth);
+            self.substitute_names_form = None;
+            let found = found?;
+            return Ok(match found {
+                Some(found @ Output::Tagged(Tag::Names { .. }, _)) => {
+                    output::formatted(formatting, vec![found])
+                }
+                found => output::formatted(
+                    formatting,
+                    vec![Output::Tagged(
+                        Tag::Names {
+                            variable: String::new(),
+                            format: Box::new(names_format),
+                            names: Vec::new(),
+                        },
+                        Box::new(found.unwrap_or(Output::Null)),
+                    )],
+                ),
+            });
+        }
+        let mut xs = Vec::with_capacity(contributions.len());
+        let mut count = 0;
+        for (name, value) in &contributions {
+            let (x, shown) = self.format_names(
+                &names_format,
+                &name_format,
+                &name_formatting,
+                name,
+                value.as_ref(),
+                depth,
+            )?;
+            xs.push(x);
+            count += shown;
+        }
+        for (name, value) in &contributions {
+            if value.is_some() {
+                self.delete_substituted(name);
+            }
+        }
+        Ok(if name_format.form == Some(NameForm::Count) {
+            Output::Literal(output::from_text(&count.to_string()))
+        } else {
+            output::formatted(
+                Formatting {
+                    prefix: formatting.prefix,
+                    suffix: formatting.suffix,
+                    delimiter: formatting.delimiter,
+                    ..Formatting::default()
+                },
+                xs,
+            )
+        })
+    }
+
+    /// `eSubstitute`: the first output of the first element that gives one.
+    fn substitute(
+        &mut self,
+        elements: &[Element],
+        depth: usize,
+    ) -> Result<Option<Output>, EvalError> {
+        for element in elements {
+            let found = self
+                .element(element, depth)?
+                .into_iter()
+                .find(|x| *x != Output::Null);
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `formatNames`: the names of one variable with their delimiters, `and`,
+    /// `et-al` and the label. The second value counts the names shown.
+    fn format_names(
+        &mut self,
+        names_format: &NamesFormat,
+        name_format: &NameFormat,
+        formatting: &Formatting,
+        variable: &str,
+        value: Option<&Val<Vec<Inline>>>,
+        depth: usize,
+    ) -> Result<(Output, usize), EvalError> {
+        let names = match value {
+            None => return Ok((Output::Null, 0)),
+            Some(Val::Names(names)) => names,
+            Some(_) => {
+                self.warnings
+                    .insert(format!("ignoring non-name value for variable {variable}"));
+                return Ok((Output::Null, 0));
+            }
+        };
+        let mut formatted_names = Vec::with_capacity(names.len());
+        for (order, name) in (1..).zip(names) {
+            formatted_names.push(self.format_name(name_format, formatting, order, name));
+        }
+        let subsequent = !self.in_bibliography && self.positions.contains(&Position::Subsequent);
+        let (et_al_min, et_al_use_first) = if subsequent {
+            (
+                name_format.et_al_subsequent_min.or(name_format.et_al_min),
+                name_format
+                    .et_al_subsequent_use_first
+                    .or(name_format.et_al_use_first),
+            )
+        } else {
+            (name_format.et_al_min, name_format.et_al_use_first)
+        };
+        let delimiter = formatting
+            .delimiter
+            .as_deref()
+            .or(name_format.delimiter.as_deref())
+            .unwrap_or(", ");
+        let suffix_space = formatting.suffix.as_deref().is_some_and(begins_with_space);
+        let prefix_space = formatting.prefix.as_deref().is_some_and(ends_with_space);
+        let delimiter = match (suffix_space, prefix_space) {
+            (true, true) => crate::haskell::strip(delimiter),
+            (true, false) => delimiter.trim_start_matches(crate::haskell::is_space),
+            (false, true) => delimiter.trim_end_matches(crate::haskell::is_space),
+            (false, false) => delimiter,
+        }
+        .to_owned();
+        let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
+        let label = match &names_format.label {
+            Some((form, pluralize, label_formatting)) if !self.in_sort_key => {
+                Some(self.label(variable, *form, *pluralize, label_formatting, depth)?)
+            }
+            _ => None,
+        };
+        let and_term = match name_format.and_style {
+            Some(TermForm::Symbol) => Some(
+                self.lookup_term(&Term {
+                    form: TermForm::Symbol,
+                    ..term_named("and")
+                })
+                .unwrap_or("&")
+                .to_owned(),
+            ),
+            Some(_) => self.lookup_term(&term_named("and")).map(str::to_owned),
+            None => None,
+        };
+        let final_is_others = names
+            .last()
+            .is_some_and(|name| name.literal.as_deref() == Some("others"));
+        let use_last = name_format.et_al_use_last.unwrap_or(false);
+        let threshold = match et_al_min {
+            Some(min) if count >= min => {
+                match (self.disamb.and_then(|d| d.et_al_names), et_al_use_first) {
+                    (Some(n), Some(m)) => Some(m.max(n)),
+                    (_, y) => y,
+                }
+            }
+            Some(_) if final_is_others => Some(count - 1),
+            _ => None,
+        };
+        let inverted = |i: i64| {
+            usize::try_from(i - 1)
+                .ok()
+                .and_then(|i| names.get(i))
+                .is_some_and(|name| name.family.is_some())
+                && match name_format.as_sort_order {
+                    Some(NameAsSortOrder::All) => true,
+                    Some(NameAsSortOrder::First) => i == 1,
+                    None => false,
+                }
+        };
+        let before_last = match and_term {
+            None => delimiter.as_str(),
+            Some(_) => {
+                let precedes = name_format
+                    .delimiter_precedes_last
+                    .unwrap_or(DelimiterPrecedes::Contextual);
+                let with_delimiter = match precedes {
+                    DelimiterPrecedes::Contextual => count > 2,
+                    DelimiterPrecedes::AfterInvertedName => inverted(count - 1),
+                    DelimiterPrecedes::Always => true,
+                    DelimiterPrecedes::Never => false,
+                };
+                if with_delimiter {
+                    delimiter.as_str()
+                } else {
+                    ""
+                }
+            }
+        };
+        let suffix_ends_space = formatting.suffix.as_deref().is_some_and(ends_with_space);
+        let and_pre_space = if before_last.is_empty() {
+            if suffix_ends_space { "" } else { " " }
+        } else if ends_with_space(before_last) {
+            ""
+        } else {
+            " "
+        };
+        let and_post_space = if formatting.prefix.as_deref().is_some_and(begins_with_space) {
+            ""
+        } else {
+            " "
+        };
+        let and_delimiter = and_term
+            .map(|term| format!("{and_pre_space}{term}{and_post_space}"))
+            .unwrap_or_default();
+        let et_al_pre_space = if suffix_ends_space { "" } else { " " };
+        let before_et_al = match name_format
+            .delimiter_precedes_et_al
+            .unwrap_or(DelimiterPrecedes::Contextual)
+        {
+            DelimiterPrecedes::Contextual if count > 2 && threshold.is_some_and(|t| t > 1) => {
+                delimiter.as_str()
+            }
+            DelimiterPrecedes::AfterInvertedName if threshold.is_some_and(inverted) => {
+                delimiter.as_str()
+            }
+            DelimiterPrecedes::Always => delimiter.as_str(),
+            _ => et_al_pre_space,
+        }
+        .to_owned();
+        let et_al_term = match &names_format.et_al {
+            Some((term, _)) => term.as_str(),
+            None => "et-al",
+        };
+        let et_al = match &names_format.et_al {
+            Some((term, f)) => {
+                let prefix = format!("{before_et_al}{}", f.prefix.as_deref().unwrap_or(""));
+                let f = Formatting {
+                    prefix: Some(remove_double_spaces(prefix)),
+                    ..f.clone()
+                };
+                let term = self.term(&term_named(term), depth)?;
+                self.with_formatting(&f, term)
+            }
+            None if use_last && !final_is_others => Output::Formatted(
+                Box::new(Formatting {
+                    prefix: Some(before_et_al),
+                    ..Formatting::default()
+                }),
+                vec![Output::Literal(output::from_text("\u{2026} "))],
+            ),
+            None => Output::Formatted(
+                Box::new(Formatting {
+                    prefix: Some(before_et_al),
+                    ..Formatting::default()
+                }),
+                vec![self.term(&term_named("et-al"), depth)?],
+            ),
+        };
+        let et_al = Output::Tagged(Tag::Term(Box::new(term_named(et_al_term))), Box::new(et_al));
+        let with_prefix = |prefix: String, name: Output| {
+            output::formatted(
+                Formatting {
+                    prefix: Some(prefix),
+                    ..Formatting::default()
+                },
+                vec![name],
+            )
+        };
+        let mut shown = 0;
+        let mut parts = Vec::with_capacity(formatted_names.len() + 1);
+        for (index, name) in (1..).zip(formatted_names) {
+            self.budget.step()?;
+            let after_threshold = |by: i64| threshold.is_some_and(|t| index - 1 - by >= t);
+            let part = if threshold == Some(0) {
+                Output::Null
+            } else if index == 1 {
+                shown += 1;
+                name
+            } else if threshold == Some(index - 1) {
+                if self.in_sort_key {
+                    Output::Null
+                } else {
+                    et_al.clone()
+                }
+            } else if index == count && use_last && !final_is_others && after_threshold(0) {
+                shown += 1;
+                name
+            } else if after_threshold(1) {
+                Output::Null
+            } else if self.in_sort_key {
+                shown += 1;
+                name
+            } else if index == count {
+                shown += 1;
+                with_prefix(format!("{before_last}{and_delimiter}"), name)
+            } else {
+                shown += 1;
+                with_prefix(delimiter.clone(), name)
+            };
+            parts.push(part);
+        }
+        if let Some(label) = label {
+            if names_format.label_before_name {
+                parts.insert(0, label);
+            } else {
+                parts.push(label);
+            }
+        }
+        Ok((
+            Output::Tagged(
+                Tag::Names {
+                    variable: variable.to_owned(),
+                    format: Box::new(names_format.clone()),
+                    names: names.clone(),
+                },
+                Box::new(output::formatted(Formatting::default(), parts)),
+            ),
+            shown,
+        ))
+    }
+
+    /// `formatName`: a literal name, or the parts of a personal name.
+    fn format_name(
+        &self,
+        name_format: &NameFormat,
+        formatting: &Formatting,
+        order: i64,
+        name: &Name,
+    ) -> Output {
+        let hinted;
+        let hint = self.disamb.and_then(|d| d.name_map.get(name));
+        let name_format = match hint {
+            None => name_format,
+            Some(hint) => {
+                let primary = order == 1;
+                let (form, full) = match hint {
+                    NameHint::AddInitials => (true, false),
+                    NameHint::AddInitialsIfPrimary => (primary, false),
+                    NameHint::AddGivenName => (true, true),
+                    NameHint::AddGivenNameIfPrimary => (primary, primary),
+                };
+                hinted = NameFormat {
+                    form: if form {
+                        Some(NameForm::Long)
+                    } else {
+                        name_format.form
+                    },
+                    initialize: if full {
+                        Some(false)
+                    } else {
+                        name_format.initialize
+                    },
+                    ..name_format.clone()
+                };
+                &hinted
+            }
+        };
+        let output = match &name.literal {
+            Some(text) => {
+                let literal = Output::Literal(output::from_text(text));
+                output::formatted(
+                    formatting.clone(),
+                    vec![match &name_format.family_formatting {
+                        Some(f) => Output::Formatted(Box::new(f.clone()), vec![literal]),
+                        None => literal,
+                    }],
+                )
+            }
+            None => self.display_name(name_format, formatting, order, name),
+        };
+        Output::Tagged(Tag::Name(Box::new(name.clone())), Box::new(output))
+    }
+
+    /// `getDisplayName`: the parts of a personal name in the order of the
+    /// name options.
+    fn display_name(
+        &self,
+        name_format: &NameFormat,
+        formatting: &Formatting,
+        order: i64,
+        name: &Name,
+    ) -> Output {
+        let options = &self.style.options;
+        step();
+        let byzantine = name.family.as_deref().is_some_and(output::is_byzantine);
+        let lang = self.locale.language.as_ref();
+        let separator = name_format.sort_separator.as_deref().unwrap_or(", ");
+        let join = |x: Output, y: Output| join_space(byzantine, x, y);
+        let sort_join = |x: Output, y: Output| join_separator(separator, x, y);
+        let affixes = |f: &Option<Formatting>, parts: Vec<Output>| {
+            let f = f.as_ref().map_or_else(Formatting::default, |f| Formatting {
+                prefix: f.prefix.clone(),
+                suffix: f.suffix.clone(),
+                ..Formatting::default()
+            });
+            output::formatted(f, parts)
+        };
+        let part_formatting = |f: &Option<Formatting>, text: &Option<String>, initialize: bool| {
+            let Some(text) = text else {
+                return Output::Null;
+            };
+            let text = match (&name.family, &name_format.initialize_with, initialize) {
+                (Some(_), Some(with), true) => initialize_name(
+                    lang,
+                    name_format.initialize.unwrap_or(true),
+                    options.initialize_with_hyphen,
+                    with,
+                    text,
+                ),
+                _ => text.clone(),
+            };
+            let f = f.as_ref().map_or_else(Formatting::default, |f| Formatting {
+                prefix: None,
+                suffix: None,
+                ..f.clone()
+            });
+            output::formatted(f, vec![Output::Literal(output::from_text(&text))])
+        };
+        let family_affixes = |parts| affixes(&name_format.family_formatting, parts);
+        let given_affixes = |parts| affixes(&name_format.given_formatting, parts);
+        let non_dropping = || {
+            part_formatting(
+                &name_format.family_formatting,
+                &name.non_dropping_particle,
+                false,
+            )
+        };
+        let dropping = || {
+            part_formatting(
+                &name_format.given_formatting,
+                &name.dropping_particle,
+                false,
+            )
+        };
+        let given = || part_formatting(&name_format.given_formatting, &name.given, true);
+        let family = || part_formatting(&name_format.family_formatting, &name.family, false);
+        let suffix = || match &name.suffix {
+            Some(text) => Output::Literal(output::from_text(text)),
+            None => Output::Null,
+        };
+        let as_sort = match name_format.as_sort_order {
+            Some(NameAsSortOrder::All) => true,
+            Some(NameAsSortOrder::First) => order == 1,
+            None => false,
+        };
+        let form = name_format.form.unwrap_or(NameForm::Long);
+        let demote = options.demote_non_dropping_particle;
+        let sort_key = self.in_sort_key;
+        let output = if byzantine {
+            match form {
+                NameForm::Long
+                    if (demote == DemoteNonDroppingParticle::Never && (sort_key || as_sort))
+                        || (demote == DemoteNonDroppingParticle::SortOnly
+                            && !sort_key
+                            && as_sort) =>
+                {
+                    sort_join(
+                        sort_join(
+                            family_affixes(vec![join(non_dropping(), family())]),
+                            given_affixes(vec![join(given(), dropping())]),
+                        ),
+                        suffix(),
+                    )
+                }
+                NameForm::Long
+                    if (demote == DemoteNonDroppingParticle::SortOnly && sort_key)
+                        || (demote == DemoteNonDroppingParticle::DisplayAndSort
+                            && (sort_key || as_sort)) =>
+                {
+                    sort_join(
+                        sort_join(
+                            family_affixes(vec![family()]),
+                            given_affixes(vec![join(join(given(), dropping()), non_dropping())]),
+                        ),
+                        suffix(),
+                    )
+                }
+                NameForm::Long if name.comma_suffix => join(
+                    given_affixes(vec![given()]),
+                    family_affixes(vec![sort_join(
+                        join(join(dropping(), non_dropping()), family()),
+                        suffix(),
+                    )]),
+                ),
+                NameForm::Long => join(
+                    given_affixes(vec![given()]),
+                    family_affixes(vec![join(
+                        join(join(dropping(), non_dropping()), family()),
+                        suffix(),
+                    )]),
+                ),
+                NameForm::Short => family_affixes(vec![join(non_dropping(), family())]),
+                NameForm::Count => Output::Null,
+            }
+        } else {
+            match form {
+                NameForm::Long => output::formatted(
+                    Formatting::default(),
+                    vec![family_affixes(vec![family()]), given_affixes(vec![given()])],
+                ),
+                NameForm::Short => family_affixes(vec![family()]),
+                NameForm::Count => Output::Null,
+            }
+        };
+        output::formatted(formatting.clone(), vec![output])
+    }
+}
+
+/// `<+>` of `getDisplayName`: two name parts with a space between them,
+/// except after an apostrophe, a hyphen, an en dash or a no-break space.
+fn join_space(byzantine: bool, mut x: Output, y: Output) -> Output {
+    if y == Output::Null {
+        return x;
+    }
+    if matches!(x, Output::Linked(..)) {
+        return output::formatted(
+            Formatting {
+                delimiter: Some(" ".into()),
+                ..Formatting::default()
+            },
+            vec![x, y],
+        );
+    }
+    match &mut x {
+        Output::Null => y,
+        Output::Literal(x) => {
+            let x = std::mem::take(x);
+            let joined = output::stringify(&x)
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '\u{2019}' | '\'' | '-' | '\u{2013}' | '\u{a0}'));
+            let delimiter = (byzantine && !joined).then(|| " ".to_owned());
+            output::formatted(
+                Formatting {
+                    delimiter,
+                    ..Formatting::default()
+                },
+                vec![Output::Literal(x), y],
+            )
+        }
+        Output::Formatted(f, x) => {
+            let f = std::mem::take(&mut **f);
+            let x = std::mem::take(x);
+            let delimiter =
+                (!f.suffix.as_deref().is_some_and(ends_with_space)).then(|| " ".to_owned());
+            output::formatted(
+                Formatting {
+                    delimiter,
+                    ..Formatting::default()
+                },
+                vec![output::formatted(f, x), y],
+            )
+        }
+        Output::Linked(..) => Output::Null,
+        Output::Tagged(_, x) | Output::InNote(x) => {
+            join_space(byzantine, std::mem::replace(&mut **x, Output::Null), y)
+        }
+    }
+}
+
+/// `<:>` of `getDisplayName`: two name parts with the sort separator.
+fn join_separator(separator: &str, mut x: Output, y: Output) -> Output {
+    match (&mut x, y) {
+        (_, Output::Null) => x,
+        (Output::Null, y) => y,
+        (Output::Tagged(_, inner) | Output::InNote(inner), y) => {
+            join_separator(separator, std::mem::replace(&mut **inner, Output::Null), y)
+        }
+        (_, y) => output::formatted(
+            Formatting {
+                delimiter: Some(separator.to_owned()),
+                ..Formatting::default()
+            },
+            vec![x, y],
+        ),
+    }
+}
+
+/// A word of a given name: `Left` upstream when it is an initial already.
+enum Word {
+    Initial(String),
+    Full(String),
+}
+
+/// `initialize`: the given name as initials with `initialize-with` after
+/// each one.
+pub(crate) fn initialize_name(
+    lang: Option<&crate::lang::Lang>,
+    make_initials: bool,
+    use_hyphen: bool,
+    with: &str,
+    text: &str,
+) -> String {
+    let turkish = lang.is_some_and(|lang| lang.language == "tr");
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let take = |current: &mut String| std::mem::take(current);
+    for c in text.chars() {
+        step();
+        match c {
+            '.' if current.is_empty() => {}
+            '.' => words.push(Word::Initial(take(&mut current))),
+            '-' if current.is_empty() => current.push('-'),
+            '-' => {
+                words.push(Word::Full(take(&mut current)));
+                current.push('-');
+            }
+            ' ' if current.is_empty() => {}
+            ' ' if current.chars().count() == 1 => words.push(Word::Initial(take(&mut current))),
+            ' ' => words.push(Word::Full(take(&mut current))),
+            c => current.push(c),
+        }
+    }
+    match current.chars().count() {
+        0 => {}
+        1 => words.push(Word::Initial(current)),
+        _ => words.push(Word::Full(current)),
+    }
+    let add_suffix = |t: String| if t.is_empty() { t } else { t + with };
+    let caseless = |c: char| {
+        is_letter(c)
+            && !is_upper(c)
+            && !is_lower(c)
+            && output::is_byzantine(c.encode_utf8(&mut [0; 4]))
+    };
+    let to_initial = |t: &str| -> String {
+        let mut chars = t.chars();
+        match chars.next() {
+            Some('-') => match chars.next() {
+                Some(c) if is_upper(c) && use_hyphen => {
+                    format!("-{}", to_upper(turkish, c.encode_utf8(&mut [0; 4])))
+                }
+                Some(c) if is_upper(c) => to_upper(turkish, c.encode_utf8(&mut [0; 4])),
+                _ => String::new(),
+            },
+            Some(c) if caseless(c) => c.to_string(),
+            Some(c) if is_upper(c) => {
+                let rest = chars.as_str();
+                let mut tail = rest.chars();
+                match tail.next() {
+                    Some(d)
+                        if is_upper(d)
+                            && !tail.as_str().is_empty()
+                            && tail.as_str().chars().all(is_lower) =>
+                    {
+                        format!("{c}{}", to_lower(turkish, d.encode_utf8(&mut [0; 4])))
+                    }
+                    _ => c.to_string(),
+                }
+            }
+            _ => t.to_owned(),
+        }
+    };
+    let mut out = String::new();
+    for word in words {
+        step();
+        match word {
+            Word::Initial(t) => out.push_str(&add_suffix(t)),
+            Word::Full(t) if t.chars().all(is_lower) => {
+                if ends_with_space(with) {
+                    out.push_str(&t);
+                    out.push(' ');
+                } else {
+                    out.push(' ');
+                    out.push_str(&t);
+                    out.push(' ');
+                }
+            }
+            Word::Full(t) if !output::is_byzantine(&t) || !make_initials => {
+                out.push_str(&t);
+                out.push(' ');
+            }
+            Word::Full(t) => out.push_str(&add_suffix(to_initial(&t))),
+        }
+    }
+    out.replace(" -", "-").trim_matches(' ').to_owned()
+}
+
+/// `removeDoubleSpaces`: each run of spaces becomes one space.
+fn remove_double_spaces(text: String) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn ends_with_space(text: &str) -> bool {
+    text.chars().last().is_some_and(crate::haskell::is_space)
+}
+
+pub(super) fn begins_with_space(text: &str) -> bool {
+    text.chars().next().is_some_and(crate::haskell::is_space)
+}

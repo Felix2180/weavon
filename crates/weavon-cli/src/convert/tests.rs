@@ -1,0 +1,821 @@
+use weavon::ast::{Block, Inline, Meta, MetaValue, Pandoc};
+use weavon::{Context, Error, LogMessage, Result, Verbosity};
+
+use super::input::{
+    EXTENSION_FORMATS, extension_of, format_spec, guess_format, input_files, keeps_tabs,
+    utf8_error_offset,
+};
+use super::metadata::{apply_metadata, group_by_key};
+use super::{
+    clean_template, convert, decode, expand_tabs, format_from_extension, is_binary_format,
+    is_html_format, log_text, remove_east_asian_line_breaks, run, shift_headings,
+    supports_embed_resources, write_log,
+};
+use crate::settings::{Eol, Filter, Settings};
+
+use weavon::PureHost;
+
+#[test]
+fn cli_reports_each_deprecated_writer_name_once() {
+    for alias in ["asciidoctor", "markdown_github"] {
+        let (result, ctx) = convert_files(&[("in.md", "x")], &["in.md"], |s| {
+            s.from = Some("markdown".into());
+            s.to = Some(alias.into());
+        });
+        assert_eq!(result.unwrap(), "x\n");
+        assert_eq!(
+            ctx.log()
+                .iter()
+                .filter(|m| matches!(m, LogMessage::Deprecated(name, _) if name == alias))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn direct_ms_recognizes_an_empty_pdf_engine_variable() {
+    let (result, _) = convert_files(&[("in.md", "[x](u)")], &["in.md"], |s| {
+        s.from = Some("markdown".into());
+        s.to = Some("ms".into());
+        s.variables.push((
+            "pdf-engine".into(),
+            crate::settings::VarValue::Text(String::new()),
+        ));
+    });
+    assert!(result.unwrap().contains(".pdfhref W"));
+}
+
+#[test]
+fn direct_ms_uses_the_selected_pdf_engine() {
+    let (result, _) = convert_files(&[("in.md", "[x](u)")], &["in.md"], |s| {
+        s.to = Some("ms".into());
+        s.from = Some("markdown".into());
+        s.pdf_engine = Some("pdfroff".into());
+    });
+    assert!(result.unwrap().contains(".pdfhref W"));
+}
+
+#[test]
+fn embeds_html_before_setting_the_line_endings() {
+    for standalone in [false, true] {
+        for format in [
+            "html", "html4", "html5", "revealjs", "s5", "slidy", "slideous", "dzslides",
+        ] {
+            let (result, _) = convert_files(&[("in.md", "<BR/>\n")], &["in.md"], |s| {
+                s.from = Some("markdown-smart".into());
+                s.to = Some(format.into());
+                s.standalone = standalone;
+                s.embed_resources = true;
+                s.eol = Eol::Crlf;
+            });
+            let text = result.unwrap();
+            assert!(text.contains("<BR />"), "{format}: {text}");
+            assert!(!text.replace("\r\n", "").contains('\n'), "{format}");
+            if !standalone {
+                assert!(text.ends_with("\r\n"), "{format}: {text}");
+            }
+        }
+    }
+    assert!(!supports_embed_resources("chunkedhtml"));
+}
+
+#[test]
+fn leading_section_supplies_the_title() {
+    let input = "# Outer\n\n:::: {.section}\n\n# Inner\n\n::: {.section}\n# Nested\n:::\n\n::::\n";
+    let (result, _) = convert_files(&[("in.md", input)], &["in.md"], |s| {
+        s.from = Some("markdown".into());
+        s.shift_heading_level_by = -1;
+    });
+    let doc = weavon::ast::json::from_json(&result.unwrap()).unwrap();
+    assert_eq!(
+        doc.meta
+            .get("title")
+            .map(weavon::shared::stringify_meta)
+            .as_deref(),
+        Some("Inner")
+    );
+    let [Block::Div(_, blocks)] = &doc.blocks[..] else {
+        panic!("Expected a section");
+    };
+    let [Block::Div(_, nested)] = &blocks[..] else {
+        panic!("Expected a nested section");
+    };
+    assert!(matches!(&nested[..], [Block::Para(_)]));
+}
+
+#[test]
+fn file_scope_rewrites_ids_and_targets_for_multiple_inputs() {
+    let files = [
+        (
+            "docs/First.md",
+            "# Start\n\n::: {#example}\n[x]{#span} `code`{#code} [here](#start){#link} [next](docs/Next%20file.md#end) [file](docs/Next%20file.md) [other](Else.md#end) ![]( #start){#image}\n:::\n",
+        ),
+        ("docs/Next file.md", "# End\n\n~~~ {#sample}\ncode\n~~~\n"),
+    ];
+    let (result, _) = convert_files(&files, &["docs/First.md", "docs/Next file.md"], |s| {
+        s.from = Some("markdown".into());
+        s.file_scope = true;
+    });
+    let json = result.unwrap();
+    for value in [
+        "docs__first.md__start",
+        "docs__first.md__example",
+        "docs__first.md__span",
+        "docs__first.md__code",
+        "docs__first.md__link",
+        "docs__first.md__image",
+        "#docs__first.md__start",
+        "#docs__next-file.md__end",
+        "#docs__next-file.md",
+        "Else.md#end",
+        "docs__next-file.md__sample",
+    ] {
+        assert!(json.contains(&format!("\"{value}\"")), "{value}: {json}");
+    }
+
+    let (result, _) = convert_files(&files, &["docs/First.md"], |s| {
+        s.from = Some("markdown".into());
+        s.file_scope = true;
+    });
+    assert!(!result.unwrap().contains("docs__"));
+}
+
+#[test]
+fn templates_lose_the_byte_order_mark_and_carriage_returns() {
+    assert_eq!(clean_template(b"\xef\xbb\xbfa\r\nb\r".to_vec()), b"a\nb");
+    assert_eq!(clean_template(b"a\xef\xbb\xbf".to_vec()), b"a\xef\xbb\xbf");
+}
+
+#[test]
+fn tabs_expand_to_the_next_stop() {
+    let expand = |text, stop| expand_tabs(text, stop, 1 << 20).unwrap_or_default();
+    assert_eq!(expand("a\tb\n\tc", 4), "a   b\n    c");
+    assert_eq!(expand("abcd\te", 4), "abcd    e");
+    assert_eq!(expand("a\tb", 0), "a\tb");
+    assert_eq!(expand_tabs("a\tb", usize::MAX, 1 << 20), None);
+    assert_eq!(expand_tabs("\t", 8, 8).as_deref(), Some("        "));
+    assert_eq!(expand_tabs("\t", 9, 8), None);
+}
+
+#[test]
+fn extensions_select_formats() {
+    assert_eq!(format_from_extension("a.JSON"), Some("json"));
+    assert_eq!(format_from_extension("d.d/a.md"), Some("markdown"));
+    assert_eq!(format_from_extension("a.1"), Some("man"));
+    assert_eq!(format_from_extension("a.x"), None);
+    assert_eq!(format_from_extension("a.12"), None);
+    // A sample of the table, each checked with the oracle.
+    for (file, format) in [
+        ("a.adoc", "asciidoc"),
+        ("a.bib", "biblatex"),
+        ("a.ctx", "context"),
+        ("a.db", "docbook"),
+        ("a.dj", "djot"),
+        ("a.XHTML", "html"),
+        ("a.ltx", "latex"),
+        ("a.mdown", "markdown"),
+        ("a.roff", "ms"),
+        ("a.texi", "texinfo"),
+        ("a.typ", "typst"),
+        ("a.wiki", "mediawiki"),
+        ("a.xml", "xml"),
+        ("a.xlsx", "xlsx"),
+        ("a.pdf", "pdf"),
+    ] {
+        assert_eq!(format_from_extension(file), Some(format), "{file}");
+    }
+    for (ext, format) in EXTENSION_FORMATS {
+        assert_eq!(format_from_extension(&format!("x.{ext}")), Some(format));
+    }
+    assert_eq!(format_from_extension("a.ris"), Some("ris"));
+    assert_eq!(format_from_extension("a.fodt"), Some("fodt"));
+    assert_eq!(format_from_extension("a.mdtxt"), None);
+    assert_eq!(format_from_extension("a.xyz"), None);
+    assert_eq!(format_from_extension("noextension"), None);
+    assert_eq!(extension_of("dir.x/out"), "");
+    assert_eq!(extension_of("out.md.gz"), ".gz");
+}
+
+#[test]
+fn format_specifications_must_start_with_a_letter() {
+    assert_eq!(
+        format_spec("").unwrap_err().to_string(),
+        "Error parsing format '': (line 1, column 1):\nunexpected end of input"
+    );
+    assert_eq!(format_spec("-t").unwrap_err().exit_code(), 20);
+    assert_eq!(format_spec("+x").unwrap_err().exit_code(), 20);
+    // Pandoc 3.13 reads each other first character as part of a format name.
+    assert_eq!(
+        format_spec("#x").map(|s| s.name).ok(),
+        Some("#x".to_owned())
+    );
+    assert_eq!(
+        format_spec("\u{fffd}").map(|s| s.name).ok(),
+        Some("\u{fffd}".to_owned())
+    );
+    assert_eq!(
+        format_spec("JSON").map(|s| s.name).ok(),
+        Some("json".to_owned())
+    );
+}
+
+#[test]
+fn decoding_falls_back_to_latin1() {
+    let mut context = Context::pure();
+    assert_eq!(decode("f", b"\xef\xbb\xbfa\r\nb", &mut context), "a\nb");
+    assert!(context.log().is_empty());
+    assert_eq!(decode("", b"a\xe9", &mut context), "a\u{e9}");
+    assert_eq!(
+        context.log(),
+        [LogMessage::NotUtf8Encoded("input".to_owned())]
+    );
+}
+
+#[test]
+fn many_leading_headings_take_linear_steps() {
+    for size in [5_000, 20_000] {
+        let mut doc = Pandoc {
+            blocks: vec![Block::Header(1, Default::default(), Vec::new()); size],
+            ..Pandoc::default()
+        };
+        crate::steps::take();
+        shift_headings(&mut doc, -1);
+        assert!(doc.blocks.is_empty());
+        assert!(crate::steps::take() <= size, "{size}");
+    }
+}
+
+/// The wall-time form of `many_leading_headings_take_linear_steps`.
+#[test]
+#[ignore = "wall time depends on the load of the machine"]
+fn many_leading_headings_finish_in_linear_time() {
+    let run = |size: usize| {
+        let mut doc = Pandoc {
+            blocks: vec![Block::Header(1, Default::default(), Vec::new()); size],
+            ..Pandoc::default()
+        };
+        let start = std::time::Instant::now();
+        shift_headings(&mut doc, -1);
+        let time = start.elapsed();
+        assert!(doc.blocks.is_empty());
+        assert_eq!(
+            doc.meta.get("title"),
+            Some(&MetaValue::MetaInlines(Vec::new()))
+        );
+        time
+    };
+    assert_grows_linearly(run, 5_000);
+}
+
+/// Checks that four times the input takes less than ten times the time.
+/// Each size runs five times and the fastest run counts, so that the
+/// test does not fail on correct code when the machine is busy.
+fn assert_grows_linearly(run: impl Fn(usize) -> std::time::Duration, small: usize) {
+    let fastest = |size: usize| (0..5).map(|_| run(size)).min().unwrap_or_default();
+    let small_time = fastest(small).max(std::time::Duration::from_micros(50));
+    let large_time = fastest(small * 4);
+    assert!(
+        large_time < small_time * 10,
+        "{small}: {small_time:?}, {}: {large_time:?}",
+        small * 4
+    );
+}
+
+#[test]
+fn extreme_shifts_wrap_around_as_in_haskell() {
+    // Pandoc 3.13 gives a paragraph for both limits of a 64-bit integer.
+    for by in [i64::MAX, i64::MIN, i64::MIN + 1] {
+        let mut doc = Pandoc {
+            blocks: vec![Block::Header(1, Default::default(), Vec::new())],
+            ..Pandoc::default()
+        };
+        shift_headings(&mut doc, by);
+        assert!(matches!(doc.blocks.as_slice(), [Block::Para(_)]), "{by}");
+    }
+    let mut doc = Pandoc {
+        blocks: vec![Block::Header(3, Default::default(), Vec::new())],
+        ..Pandoc::default()
+    };
+    shift_headings(&mut doc, 2003764205206896639);
+    assert!(matches!(
+        doc.blocks.as_slice(),
+        [Block::Header(2003764205206896642, ..)]
+    ));
+}
+
+#[test]
+fn headings_shift_and_low_headings_become_paragraphs() {
+    let mut doc = Pandoc {
+        blocks: vec![
+            Block::Header(1, Default::default(), vec![Inline::Str("T".into())]),
+            Block::Header(2, Default::default(), vec![Inline::Str("S".into())]),
+        ],
+        ..Pandoc::default()
+    };
+    shift_headings(&mut doc, -1);
+    assert_eq!(
+        doc.meta.get("title"),
+        Some(&MetaValue::MetaInlines(vec![Inline::Str("T".into())]))
+    );
+    assert!(matches!(doc.blocks.as_slice(), [Block::Header(1, ..)]));
+    let mut doc = Pandoc {
+        blocks: vec![Block::Header(1, Default::default(), Vec::new())],
+        ..Pandoc::default()
+    };
+    shift_headings(&mut doc, -2);
+    assert!(matches!(doc.blocks.as_slice(), [Block::Para(_)]));
+    shift_headings(&mut doc, 0);
+    assert!(doc.meta.is_empty());
+}
+
+pub(super) const EMPTY: &str = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
+const DOC: &str = r#"{"pandoc-api-version":[1,23,1,2],"meta":{"title":{"t":"MetaString","c":"D"}},"blocks":[{"t":"Header","c":[1,["a",[],[]],[{"t":"Str","c":"A"}]]},{"t":"Header","c":[2,["b",[],[]],[{"t":"Str","c":"B"}]]}]}"#;
+
+pub(super) fn out_path(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("weavon-cli-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(name).to_string_lossy().into_owned()
+}
+
+pub(super) fn convert_files(
+    files: &[(&str, &str)],
+    inputs: &[&str],
+    change: impl FnOnce(&mut Settings),
+) -> (Result<String>, Context) {
+    let mut host = PureHost::default();
+    for (name, text) in files {
+        host.files
+            .insert((*name).to_owned(), text.as_bytes().to_vec());
+    }
+    let mut context = Context::new(Box::new(host));
+    let mut settings = Settings {
+        from: Some("json".to_owned()),
+        to: Some("json".to_owned()),
+        ..Settings::default()
+    };
+    let name = format!(
+        "out-{}.txt",
+        files.len() * 31 + inputs.len() + context.log().len()
+    );
+    let output = out_path(&format!(
+        "{}-{name}",
+        std::thread::current()
+            .name()
+            .unwrap_or("t")
+            .replace("::", "-")
+    ));
+    settings.output_file = Some(output.clone());
+    change(&mut settings);
+    let inputs: Vec<String> = inputs.iter().map(|s| (*s).to_owned()).collect();
+    let result = convert(&settings, &inputs, "/u", &mut context, None, false)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    (result, context)
+}
+
+#[test]
+fn empty_bibliography_writes_zero_bytes() {
+    for format in ["bibtex", "biblatex"] {
+        let (result, _) = convert_files(&[("in.json", EMPTY)], &["in.json"], |settings| {
+            settings.to = Some(format.to_owned());
+        });
+        assert_eq!(result.unwrap(), "");
+    }
+}
+
+#[test]
+fn converts_json_with_metadata_and_heading_shifts() {
+    let (result, _) = convert_files(
+        &[
+            ("in.json", DOC),
+            ("m.yaml", "x: [a, true]\ntitle: F\n"),
+            ("/u/metadata/n.yaml", "y: z w\n"),
+        ],
+        &["in.json"],
+        |s| {
+            s.metadata_files = vec!["m.yaml".to_owned(), "n.yaml".to_owned()];
+            s.metadata = vec![
+                ("k".to_owned(), MetaValue::MetaBool(true)),
+                ("k".to_owned(), MetaValue::MetaString("2".to_owned())),
+            ];
+            s.bibliography = vec!["r.json".to_owned()];
+            s.csl = Some("c.csl".to_owned());
+            s.citation_abbreviations_options = vec!["a.json".to_owned()];
+            s.shift_heading_level_by = 1;
+            s.eol = Eol::Crlf;
+        },
+    );
+    let text = result.unwrap();
+    assert!(text.ends_with("}\r\n"));
+    assert!(text.contains(
+        r#""k":{"t":"MetaList","c":[{"t":"MetaBool","c":true},{"t":"MetaString","c":"2"}]}"#
+    ));
+    assert!(text.contains(r#""title":{"t":"MetaString","c":"D"}"#));
+    assert!(text.contains(
+        r#""y":{"t":"MetaInlines","c":[{"t":"Str","c":"z"},{"t":"Space"},{"t":"Str","c":"w"}]}"#
+    ));
+    assert!(text.contains(r#""csl":{"t":"MetaString","c":"c.csl"}"#));
+    assert!(text.contains(r#""c":[2,["a""#));
+}
+
+#[test]
+fn command_line_files_follow_the_defaults_input_files() {
+    // Pandoc reads the file of the defaults file first, so a missing one fails the run.
+    let settings = Settings {
+        input_files: Some(vec!["missing.json".to_owned()]),
+        ..Settings::default()
+    };
+    assert_eq!(
+        input_files(&settings, vec!["a.json".to_owned()]),
+        ["missing.json", "a.json"]
+    );
+    let ignore = Settings {
+        ignore_args: true,
+        ..settings
+    };
+    assert_eq!(
+        input_files(&ignore, vec!["a.json".to_owned()]),
+        ["missing.json"]
+    );
+}
+
+#[test]
+// The counter in the key does not change the order of the keys.
+#[allow(clippy::mutable_key_type)]
+fn many_metadata_values_take_linear_time() {
+    // A key that counts its comparisons, so that the test counts steps
+    // and does not depend on the load of the machine.
+    #[derive(Debug)]
+    struct Counted<'a>(usize, &'a std::cell::Cell<usize>);
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0 == other.0
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.1.set(self.1.get() + 1);
+            self.0.cmp(&other.0)
+        }
+    }
+    let steps = |size: usize| {
+        let counter = std::cell::Cell::new(0);
+        let grouped = group_by_key((0..size).map(|i| (Counted(i % (size / 2), &counter), i)));
+        assert_eq!(grouped.len(), size / 2);
+        counter.get()
+    };
+    let (small, large) = (steps(10_000), steps(40_000));
+    // n log n gives about 4.6 times the steps; a search of each group gives 16.
+    assert!(large < small * 6, "{small} {large}");
+    let mut doc = Pandoc::default();
+    let settings = Settings {
+        metadata: vec![
+            ("a".to_owned(), MetaValue::MetaBool(true)),
+            ("b".to_owned(), MetaValue::MetaBool(false)),
+            ("a".to_owned(), MetaValue::MetaBool(false)),
+        ],
+        ..Settings::default()
+    };
+    apply_metadata(&mut doc, Meta::default(), &settings);
+    assert_eq!(
+        doc.meta.get("a"),
+        Some(&MetaValue::MetaList(vec![
+            MetaValue::MetaBool(true),
+            MetaValue::MetaBool(false)
+        ]))
+    );
+}
+
+#[test]
+fn standalone_json_has_no_final_newline_and_file_scope_reads_each_file() {
+    let (result, _) = convert_files(
+        &[("a.json", EMPTY), ("b.json", DOC)],
+        &["a.json", "b.json"],
+        |s| {
+            s.standalone = true;
+            s.file_scope = true;
+        },
+    );
+    let text = result.unwrap();
+    assert!(text.ends_with("]}"));
+    assert!(text.contains(r#""Header""#));
+}
+
+#[test]
+fn errors_before_the_reader_follow_pandoc() {
+    let error = |change: fn(&mut Settings)| {
+        convert_files(&[("in.json", EMPTY)], &["in.json"], change)
+            .0
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        error(|s| s.from = Some("nosuch".to_owned())),
+        "Unknown input format 'nosuch'"
+    );
+    assert_eq!(
+        error(|s| s.to = Some("nosuch+smart".to_owned())),
+        "Unknown output format 'nosuch'"
+    );
+    assert!(error(|s| s.from = Some("json+smart".to_owned())).starts_with("The extension 'smart'"));
+    assert!(error(|s| s.to = Some(String::new())).starts_with("Error parsing format ''"));
+    assert_eq!(
+        error(|s| s.to = Some("pdf+smart".to_owned())),
+        "Unknown output format 'pdf'"
+    );
+    assert_eq!(
+        error(|s| s.template = Some("t".to_owned())),
+        "Could not find data file 'templates/t.json'"
+    );
+    assert_eq!(
+        error(|s| s.include_in_header = vec!["h".to_owned()]),
+        "File 'h' not found in resource path"
+    );
+    assert!(
+        error(|s| s.abbreviations = Some("ab".to_owned()))
+            .starts_with("ab: withBinaryFile: does not exist")
+    );
+    assert!(error(|s| s.epub_metadata = Some("e".to_owned())).starts_with("e: withBinaryFile"));
+    assert_eq!(
+        error(|s| s.metadata_files = vec!["m".to_owned()]),
+        "Could not find metadata file 'm'"
+    );
+    let missing = std::fs::File::open("f.lua").unwrap_err().to_string();
+    let reason = missing.split(" (os error").next().unwrap_or(&missing);
+    assert_eq!(
+        error(|s| s.filters = vec![Filter::Lua("f.lua".to_owned())]),
+        format!("Error running filter 'f.lua':\ncannot open f.lua: {reason}")
+    );
+    assert_eq!(
+        error(|s| s.filters = vec![Filter::Json("nosuch-filter".to_owned())]),
+        "Error running filter 'nosuch-filter':\nCould not find executable nosuch-filter"
+    );
+    assert_eq!(
+        error(|s| {
+            s.filters = vec![Filter::Citeproc];
+            s.bibliography = vec!["r.json".to_owned()];
+        }),
+        "File 'r.json' not found in resource path"
+    );
+    assert_eq!(
+        error(|s| {
+            s.filters = vec![Filter::Citeproc];
+            s.csl = Some("c.csl".to_owned());
+        }),
+        "File 'c.csl' not found in resource path"
+    );
+    assert!(
+        convert_files(&[("in.json", EMPTY)], &["in.json"], |s| {
+            s.filters = vec![Filter::Citeproc];
+        })
+        .0
+        .is_ok()
+    );
+    assert!(
+        convert_files(&[], &["nosuch.json"], |_| {})
+            .0
+            .unwrap_err()
+            .to_string()
+            .starts_with("nosuch.json: withBinaryFile: does not exist")
+    );
+}
+
+// Pandoc 3.13, template `$header-includes$|$include-before$|$include-after$`
+// with each include file: `EF BB BF x` gives `x`, `a CR b` gives `ab`,
+// `a CR LF b` gives `a LF b`, `x EF BB BF y` keeps the inner mark.
+#[test]
+fn found_files_reach_the_subsystem_errors() {
+    let files = [
+        ("in.json", EMPTY),
+        ("r.xyz", ""),
+        ("t.json", "$body$"),
+        ("h", "x"),
+        ("ab", "Mr.\n\nDr.\n"),
+    ];
+    let (result, _) = convert_files(&files, &["in.json"], |s| {
+        s.filters = vec![Filter::Citeproc];
+        s.bibliography = vec!["r.xyz".to_owned()];
+    });
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Could not determine bibliography format for r.xyz"
+    );
+    let (result, _) = convert_files(&files, &["in.json"], |s| {
+        s.template = Some("t.json".to_owned());
+        s.include_after_body = vec!["h".to_owned()];
+        s.abbreviations = Some("ab".to_owned());
+        s.embed_resources = true;
+        s.extract_media = Some("m".to_owned());
+    });
+    assert!(result.is_ok());
+}
+
+#[test]
+fn a_failure_for_warnings_writes_no_output_but_the_log() {
+    let input = out_path("latin1-input.json");
+    let output = out_path("latin1-output.json");
+    let log = out_path("latin1-log.json");
+    let _ = std::fs::remove_file(&output);
+    std::fs::write(&input, b"{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaString\",\"c\":\"\xe9\"}},\"blocks\":[]}").unwrap();
+    let settings = Settings {
+        from: Some("json".to_owned()),
+        to: Some("json".to_owned()),
+        output_file: Some(output.clone()),
+        log_file: Some(log.clone()),
+        fail_if_warnings: true,
+        verbosity: Verbosity::Error,
+        ..Settings::default()
+    };
+    assert_eq!(run(settings, vec![input]), Err(Error::FailOnWarning));
+    assert!(!std::path::Path::new(&output).exists());
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("NotUTF8Encoded")
+    );
+}
+
+// Review cli-R9-20: `run` used the stack of its caller.
+#[test]
+fn run_is_safe_on_a_small_stack_for_deep_documents() {
+    let check = || {
+        for (depth, ok) in [(1_000, true), (10_000, true), (100_000, false)] {
+            let input = out_path(&format!("deep-{depth}.json"));
+            let output = out_path(&format!("deep-{depth}-out.json"));
+            let open = r#"{"t":"BlockQuote","c":["#;
+            let text = format!(
+                r#"{{"pandoc-api-version":[1,23,1,2],"meta":{{}},"blocks":[{}{}{}]}}"#,
+                open.repeat(depth),
+                r#"{"t":"Para","c":[{"t":"Str","c":"x"}]}"#,
+                "]}".repeat(depth)
+            );
+            std::fs::write(&input, &text).unwrap();
+            let settings = Settings {
+                from: Some("json".to_owned()),
+                to: Some("json".to_owned()),
+                output_file: Some(output.clone()),
+                ..Settings::default()
+            };
+            let result = run(settings, vec![input.clone()]);
+            assert_eq!(result.is_ok(), ok, "{depth}: {result:?}");
+            if ok {
+                assert_eq!(std::fs::read_to_string(&output).unwrap(), text + "\n");
+            }
+            let _ = std::fs::remove_file(&input);
+            let _ = std::fs::remove_file(&output);
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_failed_conversion_writes_no_log() {
+    let log = out_path("failed-log.json");
+    std::fs::write(&log, "user file").unwrap();
+    let settings = Settings {
+        from: Some("json".to_owned()),
+        to: Some("json".to_owned()),
+        log_file: Some(log.clone()),
+        ..Settings::default()
+    };
+    assert!(run(settings, vec![out_path("nosuch-input.json")]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap_or_default(),
+        "user file"
+    );
+}
+
+#[test]
+fn a_log_to_a_directory_has_the_text_of_pandoc() {
+    let folder = out_path("log-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let error = write_log(&folder, &[]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{folder}: withBinaryFile: inappropriate type (Is a directory)")
+    );
+}
+
+#[test]
+fn the_log_has_the_form_of_pandoc() {
+    assert_eq!(log_text(&[]), "[]");
+    let text = log_text(&[
+        LogMessage::NotUtf8Encoded("a.json".to_owned()),
+        LogMessage::CouldNotDeduceFormat(vec![".xyz".to_owned()], "markdown".to_owned()),
+        LogMessage::LoadedResource("i".to_owned(), "sub/i".to_owned()),
+    ]);
+    assert_eq!(
+        text,
+        "[\n    {\n        \"type\": \"NotUTF8Encoded\",\n        \"verbosity\": \"WARNING\",\n        \"source\": \"a.json\",\n        \"pretty\": \"a.json is not UTF-8 encoded: falling back to latin1.\"\n    },\n    {\n        \"type\": \"CouldNotDeduceFormat\",\n        \"verbosity\": \"WARNING\",\n        \"extensions\": [\n            \".xyz\"\n        ],\n        \"format\": \"markdown\",\n        \"pretty\": \"Could not deduce format from file extension .xyz\\nDefaulting to markdown\"\n    },\n    {\n        \"type\": \"LoadedResource\",\n        \"verbosity\": \"INFO\",\n        \"for\": \"i\",\n        \"from\": \"sub/i\",\n        \"pretty\": \"Loaded i from sub/i\"\n    }\n]"
+    );
+}
+
+#[test]
+fn utf8_errors_name_the_byte_that_pandoc_names() {
+    // Pandoc 3.13: `ab\xe2\x82(` offset 4, `ab\xc3(` offset 3, `ab\xe2` offset 2, `a\x80b` offset 1.
+    let offset = |bytes: &[u8]| {
+        let valid = std::str::from_utf8(bytes)
+            .err()
+            .map_or(0, |e| e.valid_up_to());
+        utf8_error_offset(bytes, valid)
+    };
+    assert_eq!(offset(b"ab\xe2\x82("), 4);
+    assert_eq!(offset(b"ab\xc3("), 3);
+    assert_eq!(offset(b"ab\xe2"), 2);
+    assert_eq!(offset(b"a\x80b"), 1);
+    assert_eq!(offset(b"\xe9t\xe9"), 1);
+}
+
+#[test]
+fn latin1_input_gives_a_warning_and_a_log_file() {
+    let mut context = Context::pure();
+    let _ = decode("in.json", b"\xe9", &mut context);
+    let path = out_path("log.json");
+    write_log(&path, context.log()).unwrap();
+    let log = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(log.contains(r#""type": "NotUTF8Encoded""#));
+    assert!(log.contains(r#""verbosity": "WARNING""#));
+}
+
+#[test]
+fn soft_breaks_between_wide_characters_go() {
+    let str = |text: &str| Inline::Str(text.to_owned());
+    let para = |inlines: Vec<Inline>| Pandoc {
+        blocks: vec![Block::Para(inlines)],
+        ..Pandoc::default()
+    };
+    let cases = [
+        (vec![str("中"), Inline::SoftBreak, str("中")], 2),
+        (
+            vec![Inline::Emph(vec![str("中")]), Inline::SoftBreak, str("中")],
+            2,
+        ),
+        (
+            vec![
+                str("中"),
+                Inline::SoftBreak,
+                Inline::Code(Default::default(), "中".to_owned()),
+            ],
+            2,
+        ),
+        (vec![str("中"), Inline::SoftBreak, str("a")], 3),
+        (vec![str("ｱ"), Inline::SoftBreak, str("中")], 3),
+        (vec![Inline::SoftBreak, str("中")], 2),
+        (
+            vec![
+                str("中"),
+                Inline::SoftBreak,
+                str("中"),
+                Inline::SoftBreak,
+                str("中"),
+            ],
+            3,
+        ),
+    ];
+    for (inlines, expected) in cases {
+        let mut doc = para(inlines.clone());
+        remove_east_asian_line_breaks(&mut doc);
+        assert!(
+            matches!(doc.blocks.first(), Some(Block::Para(result)) if result.len() == expected),
+            "{inlines:?}"
+        );
+    }
+}
+
+#[test]
+fn guessed_formats_warn_for_unknown_extensions() {
+    let mut context = Context::pure();
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        guess_format(&names(&["a.xyz", "-"]), "html", &mut context),
+        "html"
+    );
+    assert_eq!(guess_format(&names(&["-"]), "html", &mut context), "html");
+    assert_eq!(guess_format(&names(&[]), "html", &mut context), "html");
+    assert_eq!(
+        guess_format(&names(&["abbr", "b.native", "c.md"]), "html", &mut context),
+        "native"
+    );
+    assert_eq!(
+        context.log(),
+        [LogMessage::CouldNotDeduceFormat(
+            names(&[".xyz", ""]),
+            "html".to_owned()
+        )]
+    );
+    assert!(keeps_tabs("man") && !keeps_tabs("json"));
+    assert!(is_html_format("html5") && !is_html_format("json"));
+    assert!(is_binary_format("docx") && !is_binary_format("json"));
+}

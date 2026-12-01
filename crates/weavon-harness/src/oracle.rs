@@ -1,0 +1,200 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use crate::cases::{self, Outcome, Unit, UnitKind};
+use crate::exec::{Program, parallel_map};
+use crate::{Session, write_json};
+
+fn oracle_version(oracle: &Program, work_dir: &Path) -> Result<String, String> {
+    let outcome = oracle.run(&["--version".to_owned()], b"", &BTreeMap::new(), work_dir)?;
+    let stdout = String::from_utf8_lossy(&outcome.stdout_bytes()).into_owned();
+    let first_line = stdout.lines().next().unwrap_or("");
+    if outcome.exit != 0 || first_line.is_empty() {
+        return Err("the oracle did not print its version".to_owned());
+    }
+    Ok(first_line.to_owned())
+}
+
+#[derive(Clone, Copy)]
+enum RecordPhase {
+    Independent,
+    TreeDependent,
+}
+
+enum RecordUpdate {
+    Recorded(Outcome),
+    OracleError(String),
+    MissingTree,
+}
+
+pub(super) fn record(mut session: Session) -> Result<bool, String> {
+    let oracle = session.oracle()?;
+    let version = oracle_version(&oracle, &session.work_dir(0))?;
+    let all = session.config.all;
+    let mut recorded = 0usize;
+    let mut errors = 0usize;
+    // Only the expected files that change are written again: a write on exFAT is slow.
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+
+    // The write units need the document tree from the read units, so the read units run first.
+    for phase in [RecordPhase::Independent, RecordPhase::TreeDependent] {
+        let todo: Vec<(&Unit, Option<Vec<u8>>)> = session
+            .units
+            .iter()
+            .filter(|unit| match phase {
+                RecordPhase::Independent => unit.kind != UnitKind::Write,
+                RecordPhase::TreeDependent => unit.kind == UnitKind::Write,
+            })
+            .map(|unit| (unit, session.stdin(unit)))
+            .filter(|(unit, stdin)| match stdin {
+                Some(stdin) => all || session.current(unit, stdin).is_none(),
+                None => session.stored(unit).is_some(),
+            })
+            .collect();
+        let outcomes = parallel_map(&todo, session.oracle_jobs(), |worker, (unit, stdin)| {
+            let Some(stdin) = stdin else {
+                return RecordUpdate::MissingTree;
+            };
+            match oracle.run_unit(unit, stdin, &session.work_dir(worker), &session.config.root) {
+                Ok(mut outcome) => {
+                    outcome.key = unit.fingerprint(stdin);
+                    RecordUpdate::Recorded(outcome)
+                }
+                Err(error) => RecordUpdate::OracleError(error),
+            }
+        });
+        for ((unit, _), outcome) in todo.into_iter().zip(outcomes) {
+            let file = session.expected.entry(unit.file_key.clone()).or_default();
+            let change = match outcome {
+                Some(RecordUpdate::Recorded(outcome)) => {
+                    recorded += 1;
+                    file.units.insert(unit.local_id.clone(), outcome);
+                    true
+                }
+                Some(RecordUpdate::OracleError(error)) => {
+                    println!("  ORACLE ERROR {}: {error}", unit.id);
+                    errors += 1;
+                    file.units.remove(&unit.local_id).is_some()
+                }
+                Some(RecordUpdate::MissingTree) | None => {
+                    file.units.remove(&unit.local_id).is_some()
+                }
+            };
+            if change {
+                changed.insert(unit.file_key.clone());
+            }
+        }
+    }
+
+    // Without a filter the harness knows each unit, so it can remove results that have no unit.
+    let prune = session.config.whole_suite();
+    let mut known: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for unit in &session.units {
+        known
+            .entry(&unit.file_key)
+            .or_default()
+            .insert(&unit.local_id);
+    }
+    let mut removed = 0usize;
+    for (file_key, file) in &mut session.expected {
+        if prune {
+            let before = file.units.len();
+            let keep = known.get(file_key.as_str());
+            file.units
+                .retain(|id, _| keep.is_some_and(|ids| ids.contains(id.as_str())));
+            removed += before - file.units.len();
+            if before != file.units.len() {
+                changed.insert(file_key.clone());
+            }
+        }
+        if file.oracle != version {
+            file.oracle = version.clone();
+            changed.insert(file_key.clone());
+        }
+        if changed.contains(file_key) {
+            cases::save_expected(&session.expected_dir, file_key, file)?;
+        }
+    }
+    println!(
+        "harness: recorded {recorded} units with {version}, removed {removed} results that have no unit, {errors} oracle errors, wrote {} expected files",
+        changed.len()
+    );
+    Ok(errors == 0)
+}
+
+/// The digest of each stored result that the oracle confirmed, by unit identifier.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedFile {
+    verified: BTreeMap<String, String>,
+}
+
+pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
+    let oracle = session.oracle()?;
+    let version = oracle_version(&oracle, &session.work_dir(0))?;
+    let cache_path = session
+        .config
+        .root
+        .join("target/harness/verified-oracle.json");
+    // A cache that is missing or not valid only costs time: each unit runs again.
+    let mut cache: VerifiedFile = if session.config.all {
+        VerifiedFile::default()
+    } else {
+        fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    let digest = |unit: &Unit| {
+        let stdin = session.stdin(unit)?;
+        session
+            .current(unit, &stdin)
+            .map(|stored| stored.digest(&version))
+    };
+    let todo: Vec<&Unit> = session
+        .units
+        .iter()
+        .filter(|unit| digest(unit).is_none_or(|d| cache.verified.get(&unit.id) != Some(&d)))
+        .collect();
+    let unchanged = session.units.len() - todo.len();
+    let fresh = parallel_map(&todo, session.oracle_jobs(), |worker, unit| {
+        let stdin = session.stdin(unit)?;
+        Some(oracle.run_unit(
+            unit,
+            &stdin,
+            &session.work_dir(worker),
+            &session.config.root,
+        ))
+    });
+    let mut different = 0usize;
+    let mut checked = 0usize;
+    for (unit, outcome) in todo.into_iter().zip(fresh) {
+        cache.verified.remove(&unit.id);
+        let Some(outcome) = outcome.flatten() else {
+            continue;
+        };
+        checked += 1;
+        let stored = session
+            .stdin(unit)
+            .and_then(|stdin| session.current(unit, &stdin));
+        let problem = match (stored, outcome) {
+            (Some(stored), Ok(outcome)) if stored.same_result(&outcome) => {
+                cache
+                    .verified
+                    .insert(unit.id.clone(), stored.digest(&version));
+                continue;
+            }
+            (Some(_), Ok(_)) => "the stored result is different from the oracle result".to_owned(),
+            (None, Ok(_)) => "no current stored result, run record".to_owned(),
+            (_, Err(error)) => format!("no oracle result: {error}"),
+        };
+        different += 1;
+        println!("  STALE {} ({problem})", unit.id);
+    }
+    write_json(&cache_path, &cache)?;
+    println!(
+        "harness: checked {checked} units against the oracle, {unchanged} confirmed results did not change: {different} stored results are not current"
+    );
+    Ok(different == 0)
+}
