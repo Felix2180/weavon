@@ -1,55 +1,10 @@
-// Shared behavior of each Weavon page: theme switch with smooth transitions,
-// floating topbar scroll state, sliding-pill segmented controls, copy buttons,
-// smooth FAQ accordions, scroll reveals, count-up numbers, and panda motion.
+// Shared behavior of each Weavon page: the masthead scroll state and reading
+// progress, sliding-pill segmented controls, copy buttons, smooth FAQ
+// accordions, scroll reveals and press rules, count-up numbers, and panda motion.
+// The site has one light theme, so there is no theme switch.
 
 const root = document.documentElement;
-const THEME_KEY = "weavon-theme";
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-
-function storedTheme() {
-  try {
-    return localStorage.getItem(THEME_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function applyTheme(theme) {
-  root.dataset.theme = theme;
-  for (const button of document.querySelectorAll("[data-theme-switch]")) {
-    const dark = theme === "dark";
-    button.setAttribute("aria-checked", String(dark));
-    button.setAttribute("aria-label", dark ? "Dark theme is on" : "Dark theme is off");
-  }
-}
-
-function setupTheme() {
-  applyTheme(root.dataset.theme === "light" ? "light" : "dark");
-  for (const button of document.querySelectorAll("[data-theme-switch]")) {
-    button.addEventListener("click", () => {
-      const next = root.dataset.theme === "dark" ? "light" : "dark";
-      const flip = () => {
-        applyTheme(next);
-        try {
-          localStorage.setItem(THEME_KEY, next);
-        } catch {
-          // Storage is unavailable.
-        }
-      };
-      if (typeof document.startViewTransition === "function" && !reduceMotion.matches) {
-        document.startViewTransition(flip);
-      } else {
-        flip();
-      }
-    });
-  }
-  const query = matchMedia("(prefers-color-scheme: light)");
-  query.addEventListener("change", (event) => {
-    if (storedTheme() === null) {
-      applyTheme(event.matches ? "light" : "dark");
-    }
-  });
-}
 
 function setupHeader() {
   const header = document.querySelector(".topbar");
@@ -283,7 +238,7 @@ function setupCopy() {
 function setupCodeBlocks() {
   for (const code of document.querySelectorAll("pre > code")) {
     const pre = code.parentElement;
-    if (pre.closest(".command, .tool, .code-block, .terminal, .swap, .wf-visual")) {
+    if (pre.closest(".command, .tool, .code-block, .terminal, .desk-out")) {
       continue;
     }
     const block = document.createElement("div");
@@ -363,7 +318,7 @@ function setupFaq() {
   }
 }
 
-// Count-up animation for big headline numbers and tiles.
+// Count-up animation for the numbers marked with data-count.
 const NUM_RE = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
 
 function formatLike(sample, value) {
@@ -427,10 +382,10 @@ function setupMotion() {
     }
   }
 
-  const revealItems = [...document.querySelectorAll("[data-reveal]")];
+  const revealItems = [...document.querySelectorAll("[data-reveal], [data-draw-rule]")];
   const animateItems = [...document.querySelectorAll("[data-animate]")];
   const loopItems = [...document.querySelectorAll("[data-loop]")];
-  const countItems = [...document.querySelectorAll(".big-num, .tile-num, [data-count]")];
+  const countItems = [...document.querySelectorAll("[data-count]")];
 
   const markReveal = (item) => {
     item.classList.add("is-revealed");
@@ -523,10 +478,9 @@ function setupMotion() {
   });
 }
 
-function setupPandaAndHeroMotion() {
-  const glow = document.querySelector(".hero-glow");
+function setupPandaMotion() {
   const pandas = [...document.querySelectorAll(".panda-scene")];
-  if (!glow && !pandas.length) {
+  if (!pandas.length) {
     return;
   }
   const visible = new Set();
@@ -549,10 +503,6 @@ function setupPandaAndHeroMotion() {
     }
     tilt = 0;
     lastY = window.scrollY;
-    if (glow) {
-      glow.style.transform = "";
-      glow.style.opacity = "";
-    }
     pandas.forEach((p) => {
       p.style.removeProperty("--py");
       p.style.removeProperty("--pr");
@@ -565,17 +515,13 @@ function setupPandaAndHeroMotion() {
       return;
     }
     const y = window.scrollY;
-    if (glow) {
-      const clamped = Math.min(y, 900);
-      glow.style.transform = `translate3d(0, ${(clamped * 0.18).toFixed(1)}px, 0)`;
-      glow.style.opacity = String(Math.max(0, 1 - clamped / 900));
-    }
     const v = y - lastY;
     lastY = y;
     tilt += (Math.max(-5, Math.min(5, v * 0.25)) - tilt) * 0.16;
     const vh = window.innerHeight || 1;
     visible.forEach((p) => {
-      const perched = p.classList.contains("panda--peek") || p.classList.contains("panda--dropin") || Boolean(p.closest(".peek"));
+      // A perched panda sits on a card, so it only tilts and never drifts off its seat.
+      const perched = p.classList.contains("is-perched") || Boolean(p.closest(".peek"));
       if (!perched) {
         const r = p.getBoundingClientRect();
         const off = Math.max(-1, Math.min(1, (r.top + r.height / 2 - vh / 2) / vh));
@@ -611,7 +557,6 @@ function setupPandaAndHeroMotion() {
   }
 }
 
-setupTheme();
 setupHeader();
 setupTabs();
 setupCopy();
@@ -619,4 +564,4 @@ setupCodeBlocks();
 setupCharts();
 setupFaq();
 setupMotion();
-setupPandaAndHeroMotion();
+setupPandaMotion();

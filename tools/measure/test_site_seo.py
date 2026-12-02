@@ -15,6 +15,7 @@ another origin.
 from __future__ import annotations
 
 import importlib.util
+import html
 import json
 import re
 import struct
@@ -460,9 +461,9 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-PANDAS = ("coding", "speed", "terminal", "docs", "diff", "404")
+PANDAS = ("coding", "speed", "terminal", "docs", "diff", "404", "press", "weaver", "loupe", "colophon")
 PANDA_PAGES = {
-    "index.html": ("coding", "terminal", "speed", "docs", "diff"),
+    "index.html": ("press", "speed", "weaver", "loupe", "colophon"),
     "pandoc-replacement.html": ("terminal",),
     "install.html": ("terminal",),
     "benchmarks.html": ("speed",),
@@ -598,12 +599,13 @@ class SiteSeoTests(unittest.TestCase):
                 url = canonical(name)
                 self.assertTrue(raw.startswith("<!doctype html>"))
                 self.assertEqual(page.html_attrs.get("lang"), "en")
-                self.assertEqual(page.html_attrs.get("data-theme"), "dark")
+                self.assertEqual(page.html_attrs.get("data-theme"), "light")
                 description = page.metas["description"][0]
                 self.assertTrue(60 <= len(description) <= 170, f"description length {len(description)}")
                 self.assertEqual(page.metas["robots"], [ROBOTS])
-                self.assertEqual(page.metas["theme-color"], ["#0e0e0f", "#f7f5f0"])
-                self.assertEqual(page.metas["theme-color-media"], ["(prefers-color-scheme: dark)", "(prefers-color-scheme: light)"])
+                self.assertEqual(page.metas["color-scheme"], ["light"])
+                self.assertEqual(page.metas["theme-color"], ["#f7f4ee"])
+                self.assertEqual(page.metas["theme-color-media"], [""])
                 rels = {}
                 for link in page.links:
                     rels.setdefault(link.get("rel"), []).append(link)
@@ -633,13 +635,16 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertEqual(page.metas["og:image:alt"], page.metas["twitter:image:alt"])
 
     def test_zero_flash_theme_script(self) -> None:
+        """The site has one light theme. The only inline script marks the page for motion before the first paint."""
         for name in [*EXPECTED_PAGES, "404.html"]:
             with self.subTest(page=name):
                 _, page = parse(name)
+                self.assertEqual(page.html_attrs.get("data-theme"), "light")
                 self.assertEqual(len(page.inline_scripts), 1)
                 script = page.inline_scripts[0]
-                for needle in ("localStorage", "prefers-color-scheme", "data-theme"):
-                    self.assertIn(needle, script)
+                self.assertIn('classList.add("js")', script)
+                for needle in ("localStorage", "prefers-color-scheme", "dark"):
+                    self.assertNotIn(needle, script)
                 order = page.head_order
                 self.assertLess(order.index("link:stylesheet"), order.index("script:classic"))
                 self.assertLess(order.index("script:classic"), order.index("script:module"))
@@ -760,7 +765,7 @@ class SiteSeoTests(unittest.TestCase):
                 current = [href for href, _, flag in page.nav_links if flag]
                 target = {"index.html": "./", "playground.html": "./playground.html", "benchmarks.html": "./benchmarks.html", "dashboard.html": "./dashboard.html", "install.html": "./install.html"}
                 self.assertEqual(current, [target[name]] if name in target else [])
-                self.assertIn("theme-switch", page.classes)
+                self.assertNotIn("theme-switch", page.classes, "the site is light only")
 
     def test_internal_links_resolve(self) -> None:
         for name in [*EXPECTED_PAGES, "404.html"]:
@@ -808,9 +813,19 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertIsNone(TRACKERS.search(raw))
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("@import", css)
-        self.assertNotIn("@font-face", css)
+        # Fonts are self-hosted WOFF2 files. No font, image, or style comes from another origin.
+        faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
+        self.assertEqual(len(faces), 3)
+        for face in faces:
+            self.assertIn("font-display: swap", face)
+            for url in re.findall(r"url\(([^)]*)\)", face):
+                path = url.strip("\"'")
+                self.assertRegex(path, r"^\./assets/fonts/[a-z0-9-]+\.woff2$")
+                self.assertTrue((SITE / path).is_file(), path)
         for url in re.findall(r"url\(([^)]*)\)", css):
-            self.assertTrue(url.strip("\"'").startswith("./"), url)
+            value = url.strip("\"'")
+            self.assertFalse(re.match(r"^(https?:)?//", value), value)
+            self.assertTrue(value.startswith("./"), url)
         for path in [*(p for p in SITE.glob("*.js") if not p.name.startswith("._")), SITE / "wasm/weavon.mjs"]:
             source = path.read_text(encoding="utf-8")
             self.assertIsNone(TRACKERS.search(source), path.name)
@@ -850,25 +865,25 @@ class SiteSeoTests(unittest.TestCase):
         for name in [*EXPECTED_PAGES, "404.html"]:
             _, page = parse(name)
             self.assertFalse(page.classes & {"eyebrow", "kicker", "badge", "chip", "pill", "tag"}, name)
-        themes = {}
+        # One light palette: warm archival paper, printer's ink, press vermilion, and panda jade.
+        palettes = []
         for selector, body in re.findall(r"(:root[^{]*)\{([^{}]*)\}", css):
             tokens = dict(re.findall(r"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})", body))
             if "bg" in tokens:
-                themes["light" if "light" in selector else "dark"] = tokens
-        self.assertEqual(themes["dark"]["bg"].lower(), "#0e0e0f")
-        self.assertEqual(themes["dark"]["accent"].lower(), "#22c3b2")
-        self.assertEqual(themes["light"]["bg"].lower(), "#f7f5f0")
-        self.assertEqual(themes["light"]["accent"].lower(), "#0c7a6e")
-        for theme, tokens in themes.items():
-            for surface in ("bg", "s1"):
-                for ink in ("ink", "ink-2", "ink-3", "accent", "pass", "partial", "fail"):
-                    with self.subTest(theme=theme, pair=(ink, surface)):
-                        self.assertGreaterEqual(contrast(tokens[ink], tokens[surface]), 4.5)
-            for surface in ("s2", "s3"):
-                for ink in ("ink", "ink-2", "ink-3", "pass", "partial", "fail"):
-                    with self.subTest(theme=theme, pair=(ink, surface)):
-                        self.assertGreaterEqual(contrast(tokens[ink], tokens[surface]), 4.5)
-            self.assertGreaterEqual(contrast(tokens["accent-ink"], tokens["accent"]), 4.5)
+                palettes.append((selector.strip(), tokens))
+        self.assertEqual([selector for selector, _ in palettes], [":root"], "one light theme")
+        self.assertNotIn('data-theme="dark"', css)
+        self.assertNotIn("prefers-color-scheme", css)
+        tokens = palettes[0][1]
+        self.assertEqual(tokens["bg"].lower(), "#f7f4ee")
+        self.assertEqual(tokens["accent"].lower(), "#096958")
+        self.assertEqual(tokens["press"].lower(), "#a93220")
+        for surface in ("bg", "s1", "s2", "s3", "paper"):
+            for ink in ("ink", "ink-2", "ink-3", "accent", "press", "pass", "partial", "fail"):
+                with self.subTest(pair=(ink, surface)):
+                    self.assertGreaterEqual(contrast(tokens[ink], tokens[surface]), 4.5)
+        self.assertGreaterEqual(contrast(tokens["accent-ink"], tokens["accent"]), 4.5)
+        self.assertGreaterEqual(contrast(tokens["press-ink"], tokens["press"]), 4.5)
 
     # Crawler, feed and verification files -----------------------------------
 
@@ -936,7 +951,8 @@ class SiteSeoTests(unittest.TestCase):
         manifest = json.loads((SITE / "manifest.webmanifest").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "Weavon")
         self.assertEqual(manifest["start_url"], "./")
-        self.assertEqual(manifest["theme_color"], "#0e0e0f")
+        self.assertEqual(manifest["theme_color"], "#f7f4ee")
+        self.assertEqual(manifest["background_color"], "#f7f4ee")
         for icon in manifest["icons"]:
             self.assertTrue((SITE / icon["src"]).is_file())
 
@@ -1150,16 +1166,15 @@ class SiteSeoTests(unittest.TestCase):
     # Pandas, charts, and motion -------------------------------------------
 
     def test_panda_illustrations(self) -> None:
-        """Each panda has a light and a dark transparent PNG, and each page shows the theme pair."""
+        """Each panda is one transparent PNG on the light paper, and each page shows its pandas."""
         for name in PANDAS:
-            for suffix in ("", "-dark"):
-                path = SITE / f"assets/panda-{name}{suffix}.png"
-                with self.subTest(png=path.name):
-                    data = path.read_bytes()
-                    self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
-                    self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
-                    self.assertEqual((data[24], data[25]), (8, 6), "8-bit RGBA")
-                    self.assertEqual(png_corner_alpha(data), 0, "the corner is transparent")
+            path = SITE / f"assets/panda-{name}.png"
+            with self.subTest(png=path.name):
+                data = path.read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
+                self.assertEqual((data[24], data[25]), (8, 6), "8-bit RGBA")
+                self.assertEqual(png_corner_alpha(data), 0, "the corner is transparent")
         used = set()
         for page, names in PANDA_PAGES.items():
             raw = (SITE / page).read_text(encoding="utf-8")
@@ -1167,7 +1182,6 @@ class SiteSeoTests(unittest.TestCase):
                 with self.subTest(page=page, panda=name):
                     self.assertIn(f'class="panda-scene panda-{name}', raw)
                     self.assertIn(f'src="./assets/panda-{name}.png"', raw)
-                    self.assertIn(f'src="./assets/panda-{name}-dark.png"', raw)
                 used.add(name)
         self.assertEqual(used, set(PANDAS))
         for page in [*EXPECTED_PAGES, "404.html"]:
@@ -1179,10 +1193,10 @@ class SiteSeoTests(unittest.TestCase):
                     self.assertIn('width="512" height="512"', tag)
             for scene in re.findall(r'<span class="panda-scene[^"]*"([^>]*)>', raw):
                 self.assertIn('aria-hidden="true"', scene, page)
+            self.assertNotIn("-dark.png", raw, page)
         css = (SITE / "styles.css").read_text(encoding="utf-8")
-        for rule in (".panda-dark,\n:root[data-theme=\"dark\"] .panda-light {\n  display: none;", ':root[data-theme="dark"] .panda-dark {\n  display: block;'):
-            self.assertIn(rule, css)
-        for animation in ("panda-float 4s ease-in-out infinite", "panda-drift"):
+        self.assertNotIn("panda-dark", css)
+        for animation in ("panda-float 4.6s ease-in-out infinite", "@keyframes stamp", "@keyframes zoom-rail", "@keyframes rock", "@keyframes lean", "@keyframes steam"):
             self.assertIn(animation, css)
 
     def test_parity_rings(self) -> None:
@@ -1206,23 +1220,27 @@ class SiteSeoTests(unittest.TestCase):
         latest = load("data/latest.json")
         s = latest["summary"]
         raw = (SITE / "index.html").read_text(encoding="utf-8")
-        match = re.search(r'<section class="band" id="checked".*?</section>', raw, re.DOTALL)
+        match = re.search(r'<section [^>]*id="checked".*?</section>', raw, re.DOTALL)
         self.assertIsNotNone(match)
         section = match.group(0)
         self.assertIn('href="./dashboard.html"', section)
-        self.assertIn('class="card verify"', section)
-        conformance_pct = f"{100 * s['conformance']['passing'] / s['conformance']['total']:.2f}%"
+        self.assertIn('class="par-ring"', section)
+        share = s["conformance"]["passing"] / s["conformance"]["total"]
+        self.assertIn(f'style="--p:{share:.4f}"', section)
+
+        def receipt(passing: int, total: int) -> str:
+            return f'<span data-count>{passing:,}</span> / {total:,}'
+
         expected_receipts = [
-            f"{s['conformance']['passing']:,} / {s['conformance']['total']:,}",
-            conformance_pct,
-            f"{s['inputFormats']['passing']} of {s['inputFormats']['total']} pass",
-            f"{s['outputFormats']['passing']} of {s['outputFormats']['total']} pass",
-            f"{s['highlightLanguages']} of {s['highlightLanguages']} pass",
-            f'{s["corpus"]["passing"]:,}<span class="tile-total"> / {s["corpus"]["total"]:,}</span>',
-            f'{s["lua"]["equal"]:,}<span class="tile-total"> / {s["lua"]["total"]:,}</span>',
-            f'{s["server"]["matrixEqual"]:,}<span class="tile-total"> / {s["server"]["matrixTotal"]:,}</span>',
-            f'{s["pandocTestSuite"]["passing"]:,}<span class="tile-total"> / {s["pandocTestSuite"]["total"]:,}</span>',
-            f">{s['inputFormats']['total'] + s['outputFormats']['total']}<",
+            f"{100 * share:.2f}%",
+            receipt(s["conformance"]["passing"], s["conformance"]["total"]),
+            receipt(s["corpus"]["passing"], s["corpus"]["total"]),
+            receipt(s["lua"]["equal"], s["lua"]["total"]),
+            receipt(s["highlightLanguages"], s["highlightLanguages"]),
+            receipt(s["pandocTestSuite"]["passing"], s["pandocTestSuite"]["total"]),
+            f"{s['inputFormats']['passing']} of {s['inputFormats']['total']} readers and {s['outputFormats']['passing']} of {s['outputFormats']['total']} writers pass every test",
+            f"{s['conformance']['deliberate']} units differ on purpose",
+            "0 regressions",
         ]
         for needle in expected_receipts:
             self.assertIn(needle, section, needle)
@@ -1244,7 +1262,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertLess(len(lede.split()), 18, lede)
 
     def test_comparison_charts(self) -> None:
-        for page in ("index.html", "benchmarks.html", "pandoc-vs-weavon.html"):
+        for page in ("benchmarks.html", "pandoc-vs-weavon.html"):
             raw = (SITE / page).read_text(encoding="utf-8")
             with self.subTest(page=page):
                 self.assertEqual(raw.count("data-compare data-reveal"), 1)
@@ -1268,6 +1286,47 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn(".reveal-ready .compare-group:not(.is-drawn) .cbar-fill", css)
         self.assertIn(".reveal-ready .rings:not(.is-revealed) .ring-value", css)
 
+    def test_homepage_benchmark_ledger_matches_data(self) -> None:
+        """The homepage has one benchmark section. Its ledger data comes from the benchmark receipts."""
+        raw = (SITE / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(raw.count('id="ledger"'), 1)
+        self.assertEqual(raw.count("data-compare"), 0, "the full comparison chart stays on the benchmark pages")
+        ledger = json.loads(html.unescape(re.search(r'data-ledger="([^"]*)"', raw).group(1)))
+        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        cases = {case["key"]: case for case in bench["competitors"]["cases"]}
+        names = {tool["key"]: f'{tool["name"]} {tool["version"]}' for tool in bench["competitors"]["tools"]}
+        self.assertEqual(list(ledger["cases"]), ["md-html", "docx-json", "latex-json", "html-json", "corpus"])
+        for slug, view in ledger["cases"].items():
+            if slug == "corpus":
+                continue
+            with self.subTest(case=slug):
+                results = cases[slug]["results"]
+                for row, key in zip(view["rows"], ("weavon", "carta", "ferrodoc", "pandoc")):
+                    self.assertEqual(row["tool"], names[key])
+                    result = results[key]
+                    if result.get("fastestWallMs") is None:
+                        self.assertIsNone(row["time"])
+                        self.assertEqual(row["mark"], "none")
+                        continue
+                    self.assertEqual(row["time"], result["fastestWallMs"])
+                    self.assertEqual(row["mem"], result["peakRssMiB"])
+                speedup = results["pandoc"]["fastestWallMs"] / results["weavon"]["fastestWallMs"]
+                self.assertIn(f"{speedup:.1f}x faster than Pandoc 3.13", view["claimTime"])
+                self.assertEqual(view["rows"][0]["mark"], "exact")
+                self.assertEqual(view["rows"][3]["mark"], "reference")
+        corpus = {(row["program"], row["jobs"]): row for row in bench["release"]["corpus"]}
+        weavon4 = corpus[("Weavon", 4)]
+        self.assertEqual(ledger["cases"]["corpus"]["rows"][0]["timeLabel"], f'{weavon4["wallSeconds"]:.2f} s')
+        sizes = {tool["key"]: tool["programBytes"] for tool in bench["competitors"]["tools"]}
+        self.assertEqual([row["sizeLabel"] for row in ledger["size"]["rows"]], [f"{sizes[k] / 1e6:.2f} MB" for k in ("weavon", "carta", "ferrodoc", "pandoc")])
+        self.assertIn("Apple M1. 21 interleaved runs for each Rust tool and 3 for Pandoc 3.13.", raw)
+        self.assertIn('href="./benchmarks.html"', raw)
+        for metric in ("time", "mem", "size"):
+            self.assertIn(f'data-metric="{metric}"', raw)
+        first = re.findall(r'<li class="lg-row[^"]*" style="--v:([0-9.]+)"', raw)
+        self.assertEqual(len(first), 4)
+        self.assertTrue(all(0 < float(v) <= 1 for v in first), first)
+
     def test_no_raw_seo_clutter_and_clean_footer(self) -> None:
         """Homepage, header nav, and disclosure footer stay free of raw keyword-stuffed labels."""
         raw_keywords = ("Better Pandoc", "Faster Pandoc", "Best Pandoc alternative", "Pandoc replacement")
@@ -1286,14 +1345,28 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_homepage_interactive_showcase_and_counters(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertGreaterEqual(len(re.findall(r'class="big-num"', raw)), 6, "animated headline counters")
         self.assertIn('class="scroll-progress"', raw)
-        self.assertIn('id="swap-widget"', raw)
-        self.assertIn('id="race-widget"', raw)
-        self.assertIn('id="workflows-widget"', raw)
-        self.assertIn('id="cmp-panel"', raw)
-        for mode in ("md-html", "latex-json", "docx-json"):
-            self.assertIn(f'data-race-mode="{mode}"', raw)
+        self.assertIn('class="page-loader"', raw)
+        for widget in ('id="install"', 'id="desk"', 'id="ledger"', 'id="atlas"', 'id="checked"', 'id="faq"'):
+            self.assertEqual(raw.count(widget), 1, widget)
+        tabs = re.findall(r'id="desk-tab-([a-z]+)"[^>]*>.*?<span>([^<]+)</span>', raw)
+        self.assertEqual([label for _, label in tabs], ["Embedded PDF 1.7", "Word redline", "RAG JSONL", "Parallel build", "SARIF lint", "SVG diagrams"])
+        for needle in ("weavon build docs/ --output-dir dist -j 8", "3:5", "5:5", "7:7", "W001", "W002", "W003",
+                       "Deterministic with SOURCE_DATE_EPOCH", "Chunk 0 record, markdown excerpt", "--pdf-engine=embedded"):
+            self.assertIn(escape_html(needle) if "<" in needle else needle, re.sub(r"</?span[^>]*>", "", raw), needle)
+        self.assertGreaterEqual(raw.count("data-count"), 6, "animated counters")
+        self.assertGreaterEqual(raw.count("data-draw-rule"), 4, "press rules draw on scroll")
+        self.assertEqual(raw.count('data-node="in"'), 8)
+        self.assertEqual(raw.count('data-node="out"'), 8)
+        self.assertEqual(raw.count('data-node="wf"'), 8)
+        workflows = re.findall(r'<li data-node="wf"[^>]*><a href="([^"]+)"', raw)
+        self.assertEqual(len(workflows), 8)
+        self.assertTrue(all(href.startswith("./") and href.split("#")[0].endswith(".html") for href in workflows))
+        hero = re.search(r'<section class="hero".*?</section>', raw, re.DOTALL).group(0)
+        self.assertEqual(hero.count('class="btn btn-primary'), 1, "one primary action in the hero")
+        self.assertIn('href="./playground.html"', hero)
+        for label in ("macOS and Linux", "Drop-in Pandoc", "Windows", "Homebrew", "pip", "npm", "Cargo"):
+            self.assertIn(f">{label}</button>", hero)
         for page in GUIDE_PAGES:
             guide_raw = (SITE / page).read_text(encoding="utf-8")
             self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
@@ -1332,6 +1405,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertNotIn("is-revealed", raw, page)
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertIn(".reveal-ready [data-reveal]:not(.is-revealed)", css)
+        self.assertIn(".reveal-ready [data-draw-rule]:not(.is-revealed) .press-rule-line", css)
         self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", css)
         reduced = css[css.index("@media (prefers-reduced-motion: reduce)"):]
         for needle in ("animation-duration: 0.01ms", "transition-duration: 0.01ms"):

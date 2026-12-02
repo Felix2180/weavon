@@ -8,10 +8,8 @@ receipts. A HowTo step may have a `short` text for the page, and its full
 markers in a body become a component: `<!--panda-NAME-->`, `<!--icon-NAME-->`,
 `<!--rings-->`, `<!--dropin-->`, `<!--compare-->`, `<!--compare-short-->`,
 `<!--bars-->`, `<!--svg-efficiency-->`, `<!--svg-coverage-->`,
-`<!--svg-speedup-->`, `<!--svg-speedup-compact-->`, `<!--svg-memory-->`,
-`<!--race-->`, `<!--pipeline-->`, `<!--workflows-->`, `<!--league-->`,
-`<!--checked-->`, `<!--swap-->`, `<!--feature-matrix-->`, `<!--steps-->` and
-`<!--install-more-->`.
+`<!--svg-speedup-->`, `<!--steps-->` and `<!--install-more-->`. The
+homepage sections come from `build_site.py` directly.
 
 The visible copy is short. A paragraph has at most two short sentences, and
 cards, tiles, charts, and commands carry the rest. The complete facts stay in
@@ -134,6 +132,15 @@ INSTALL_TABS = [
     ("cargo", "Cargo", CARGO_BINSTALL, "Downloads the prebuilt binary through `cargo-binstall`.", None),
 ]
 
+# The install bar of the homepage: the four main paths plus the package managers.
+HERO_INSTALL_TABS = [
+    *INSTALL_TABS[:3],
+    ("brew", "Homebrew", BREW_INSTALL, None, None),
+    ("pip", "pip", PYTHON_INSTALL, None, None),
+    ("npm", "npm", NODE_INSTALL, None, None),
+    INSTALL_TABS[3],
+]
+
 # The other install paths on the install page: group key, group label, group
 # icon, and cards of (id, icon, title, text, command).
 INSTALL_MORE = [
@@ -163,38 +170,8 @@ INSTALL_MORE = [
 INDEX = {
     "title": "Weavon, Pandoc 3.13 compatible document converter in Rust",
     "description": "Weavon is a clean-room document converter in Rust that matches Pandoc 3.13. Same formats, same options, byte-equal output, and native workflows.",
-    "h1": "The complete document toolchain <br>in one Rust&nbsp;binary.",
-    "lede": "Pandoc 3.13 output up to 46x faster, plus PDF, Word diffs, RAG chunks, lint, and diagrams.",
-    "body": """<!--race-->
-<!--pipeline-->
-<!--workflows-->
-<section class="band" id="speed" aria-labelledby="speed-title">
-<div class="container">
-<div class="weaver-head" data-reveal>
-<h2 class="band-title" id="speed-title">Faster than Pandoc and every alternative</h2>
-<!--panda-speed-fx-->
-</div>
-<div class="stat-row speed-stats" data-reveal>
-<figure class="big-stat"><!--icon-equal-ok--><div class="big-num">11 / 11</div><figcaption class="big-cap">Cases fastest, byte-equal</figcaption></figure>
-<figure class="big-stat"><!--icon-bolt--><div class="big-num">16.8x to 46.1x</div><figcaption class="big-cap">Faster than Pandoc 3.13</figcaption></figure>
-<figure class="big-stat"><!--icon-memory--><div class="big-num">4.2x to 17.5x</div><figcaption class="big-cap">Less peak memory</figcaption></figure>
-</div>
-<div class="svg-charts">
-<!--svg-speedup-compact-->
-<!--svg-memory-->
-</div>
-<div class="card speed-panel" data-reveal>
-<!--compare-short-->
-</div>
-<div class="band-cta" data-reveal>
-<a class="btn btn-soft" href="./benchmarks.html"><span>All benchmarks</span><!--icon-arrow--></a>
-</div>
-</div>
-</section>
-<!--league-->
-<!--checked-->
-<!--swap-->
-<!--feature-matrix-->""",
+    "h1": "Typeset, convert,<br>and diff at Rust speed.",
+    "lede": "One clean-room Rust binary that reads [[in_total]] formats and writes [[out_total]], with Pandoc 3.13 output.",
     "faqs": [
         ("What is Weavon?", "Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. It is free under the MIT licence or Apache License 2.0, and is not affiliated with the Pandoc project."),
         ("Can Weavon replace Pandoc in existing scripts?", "Yes. Run it as `pandoc` or pass `--compat=pandoc-3.13`, and [[units_pass]] of [[units_total]] conformance units match Pandoc 3.13 output, warnings, and exit codes."),
@@ -360,7 +337,7 @@ FASTER_PANDOC = {
 </section>
 <section id="results" aria-labelledby="results-title">
 <h2 id="results-title">Wall time on 1 MB documents</h2>
-<p class="prose">Each bar is the minimum of 21 interleaved runs on a quiet Apple M1, and the output is byte-equal to Pandoc 3.13.</p>
+<p class="prose">Each bar is the minimum on a quiet Apple M1 across 21 interleaved runs for Weavon and 3 for Pandoc 3.13, with byte-equal conversion output.</p>
 <!--bars-->
 </section>
 <section id="why" aria-labelledby="why-title">
@@ -506,7 +483,7 @@ VERSUS = {
 </section>
 <section id="rust-converters" aria-labelledby="rust-converters-title">
 <h2 id="rust-converters-title">Weavon, Carta, and ferrodoc at a glance</h2>
-<p class="prose">Measured on one quiet Apple M1 across 11 conversions (21 interleaved runs). Weavon wins every conversion on speed, peak RSS, instructions, and parity.</p>
+<p class="prose">Measured on one quiet Apple M1 across 11 conversions, 21 interleaved runs per Rust tool and 3 for Pandoc 3.13. Weavon wins every conversion on speed, peak RSS, instructions, and parity.</p>
 <div class="table-scroll"><table id="rust-versus-table"><caption>Quiet Apple M1 comparison of Weavon 0.1.0, Carta 0.0.16, and ferrodoc 1.0.1 against Pandoc 3.13.</caption>
 <thead><tr><th scope="col">Metric</th><th scope="col">Weavon 0.1.0</th><th scope="col">Carta 0.0.16</th><th scope="col">ferrodoc 1.0.1</th></tr></thead>
 <tbody>
