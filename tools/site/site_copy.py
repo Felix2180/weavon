@@ -8,7 +8,10 @@ receipts. A HowTo step may have a `short` text for the page, and its full
 markers in a body become a component: `<!--panda-NAME-->`, `<!--icon-NAME-->`,
 `<!--rings-->`, `<!--dropin-->`, `<!--compare-->`, `<!--compare-short-->`,
 `<!--bars-->`, `<!--svg-efficiency-->`, `<!--svg-coverage-->`,
-`<!--svg-speedup-->`, `<!--steps-->` and `<!--install-more-->`.
+`<!--svg-speedup-->`, `<!--svg-speedup-compact-->`, `<!--svg-memory-->`,
+`<!--race-->`, `<!--pipeline-->`, `<!--workflows-->`, `<!--league-->`,
+`<!--checked-->`, `<!--swap-->`, `<!--feature-matrix-->`, `<!--steps-->` and
+`<!--install-more-->`.
 
 The visible copy is short. A paragraph has at most two short sentences, and
 cards, tiles, charts, and commands carry the rest. The complete facts stay in
@@ -140,13 +143,13 @@ INSTALL_MORE = [
         ("cargo", "package", "Cargo", "Downloads the prebuilt binary. Use `cargo install --locked` to build from source.", CARGO_BINSTALL),
     ]),
     ("automation", "CI and containers", "workflow", [
-        ("github-action", "workflow", "GitHub Actions", "Installs Weavon on each runner. `as-pandoc: true` routes Pandoc steps to it.", ACTION_STEP),
+        ("github-action", "actions", "GitHub Actions", "Installs Weavon on each runner. `as-pandoc: true` routes Pandoc steps to it.", ACTION_STEP),
         ("docker", "container", "Docker", "Writes PDF with no TeX. Mount your folder at `/data`.", DOCKER_RUN),
         ("pre-commit", "commit", "pre-commit", "Runs `weavon` from PATH with no Python or Node setup.", PRE_COMMIT),
     ]),
-    ("languages", "Languages", "code", [
-        ("python", "code", "Python", "Installs prebuilt wheels with bundled `libweavon_c` and a `pypandoc` compat module.", PYTHON_INSTALL),
-        ("node", "code", "Node.js", "Installs bundled WebAssembly with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
+    ("languages", "Languages", "python", [
+        ("python", "python", "Python", "Installs prebuilt wheels with bundled `libweavon_c` and a `pypandoc` compat module.", PYTHON_INSTALL),
+        ("node", "node", "Node.js", "Installs bundled WebAssembly with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
     ]),
     ("editors", "Editors", "editor", [
         ("vscode", "editor", "VS Code", "Converts files, exports PDF with no TeX, and reports lint findings in Problems.", VSCODE_INSTALL),
@@ -160,11 +163,11 @@ INSTALL_MORE = [
 INDEX = {
     "title": "Weavon, Pandoc 3.13 compatible document converter in Rust",
     "description": "Weavon is a clean-room document converter in Rust that matches Pandoc 3.13. Same formats, same options, byte-equal output, and native workflows.",
-    "h1": "The fast document <br>toolchain in&nbsp;Rust.",
-    "lede": "Pandoc 3.13 parity up to 46x faster, plus Word diffs, lint, chunks, diagrams, and PDF without TeX.",
+    "h1": "The complete document toolchain <br>in one Rust&nbsp;binary.",
+    "lede": "Pandoc 3.13 output up to 46x faster, plus PDF, Word diffs, RAG chunks, lint, and diagrams.",
     "body": """<!--race-->
+<!--pipeline-->
 <!--workflows-->
-<!--swap-->
 <section class="band" id="speed" aria-labelledby="speed-title">
 <div class="container">
 <div class="weaver-head" data-reveal>
@@ -172,12 +175,15 @@ INDEX = {
 <!--panda-speed-fx-->
 </div>
 <div class="stat-row speed-stats" data-reveal>
-<figure class="big-stat"><div class="big-num">11 / 11</div><figcaption class="big-cap">Cases fastest, byte-equal</figcaption></figure>
-<figure class="big-stat"><div class="big-num">16.8x to 46.1x</div><figcaption class="big-cap">Faster than Pandoc 3.13</figcaption></figure>
-<figure class="big-stat"><div class="big-num">4.2x to 17.5x</div><figcaption class="big-cap">Less peak memory</figcaption></figure>
+<figure class="big-stat"><!--icon-equal-ok--><div class="big-num">11 / 11</div><figcaption class="big-cap">Cases fastest, byte-equal</figcaption></figure>
+<figure class="big-stat"><!--icon-bolt--><div class="big-num">16.8x to 46.1x</div><figcaption class="big-cap">Faster than Pandoc 3.13</figcaption></figure>
+<figure class="big-stat"><!--icon-memory--><div class="big-num">4.2x to 17.5x</div><figcaption class="big-cap">Less peak memory</figcaption></figure>
+</div>
+<div class="svg-charts">
+<!--svg-speedup-compact-->
+<!--svg-memory-->
 </div>
 <div class="card speed-panel" data-reveal>
-<p class="speed-note">Weavon is [[speed_span]] faster than Pandoc 3.13 overall (16.8 to 46.1 times on conversions). It beats Carta 0.0.16 in all [[cases]] cases and ferrodoc 1.0.1 in its [[ferrodoc_ran]] supported cases, matching Pandoc bytes in all [[weavon_equal]].</p>
 <!--compare-short-->
 </div>
 <div class="band-cta" data-reveal>
@@ -185,7 +191,9 @@ INDEX = {
 </div>
 </div>
 </section>
+<!--league-->
 <!--checked-->
+<!--swap-->
 <!--feature-matrix-->""",
     "faqs": [
         ("What is Weavon?", "Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. It is free under the MIT licence or Apache License 2.0, and is not affiliated with the Pandoc project."),

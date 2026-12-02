@@ -1,5 +1,6 @@
-// Home page interactions: OS-aware install tabs, dual-terminal speed race,
-// and filterable feature comparison table.
+// Home page interactions: OS-aware install tabs, the speed race on one
+// real-time clock, the wires of the architecture diagram, and the filterable
+// feature comparison table.
 
 import { placeSegPill, selectTab } from "./app.js";
 
@@ -66,6 +67,10 @@ function initRace() {
   const pandocBar = document.getElementById("race-bar-pandoc");
   const weavonBar = document.getElementById("race-bar-weavon");
   const caption = document.getElementById("race-caption");
+  const field = document.getElementById("race-field");
+  const fieldRows = document.getElementById("race-rows");
+  const clock = document.getElementById("race-clock");
+  let fieldRaf = 0;
   const buttons = [...seg.querySelectorAll("[data-race-mode]")];
   let current = buttons[0]?.dataset.raceMode || "md-html";
   let timer = 0;
@@ -111,6 +116,97 @@ function initRace() {
       `<div class="bar-track"><div class="bar-fill is-weavon" style="--v:${ratio.toFixed(4)};--bar-dur:${weavonDur}ms"></div></div>` +
       `<div class="race-bar-meta"><span class="muted">weavon</span><span class="st-pass" data-race-ms="weavon">${fmtMs(m.weavonMs)} (${m.speedup.toFixed(1)}x faster)</span></div>`;
     caption.textContent = m.caption;
+    renderField(m);
+  };
+
+  const longestOf = (m) => Math.max(...m.field.filter((row) => row.ms !== null).map((row) => row.ms));
+
+  const renderField = (m) => {
+    if (!fieldRows) {
+      return;
+    }
+    const longest = longestOf(m);
+    fieldRows.innerHTML = m.field
+      .map((row) => {
+        const share = row.ms === null ? 0 : Math.max(row.ms / longest, 0.004);
+        return (
+          `<li class="race-row race-row-${row.key}" data-ms="${row.ms ?? ""}" style="--v:${share.toFixed(4)}">` +
+          `<span class="race-row-name">${row.name}</span>` +
+          '<span class="race-row-track"><span class="race-row-fill"></span></span>' +
+          `<span class="race-row-ms">${row.ms === null ? "None" : fmtMs(row.ms)}</span>` +
+          `<span class="race-row-mark is-${row.mark}">${row.markHtml}</span></li>`
+        );
+      })
+      .join("");
+    clock.textContent = fmtMs(longest);
+  };
+
+  const stopField = () => {
+    if (fieldRaf) {
+      cancelAnimationFrame(fieldRaf);
+      fieldRaf = 0;
+    }
+    field?.classList.remove("is-running");
+  };
+
+  // Replays the four runs in real time: a run of 53.6 ms ends after 53.6 ms.
+  const runField = (m) => {
+    if (!fieldRows) {
+      return;
+    }
+    stopField();
+    const longest = longestOf(m);
+    const rows = [...fieldRows.children].map((li) => ({
+      li,
+      ms: li.dataset.ms === "" ? null : Number(li.dataset.ms),
+      fill: li.querySelector(".race-row-fill"),
+      text: li.querySelector(".race-row-ms"),
+    }));
+    if (reduceMotion.matches) {
+      return;
+    }
+    field.classList.add("is-running");
+    for (const row of rows) {
+      row.li.classList.toggle("is-done", row.ms === null);
+      if (row.ms !== null) {
+        row.fill.style.transform = "scaleX(0)";
+        row.text.textContent = fmtMs(0);
+      }
+    }
+    const t0 = performance.now();
+    const step = (now) => {
+      if (reduceMotion.matches) {
+        finishField();
+        return;
+      }
+      const t = now - t0;
+      clock.textContent = fmtMs(Math.min(t, longest));
+      for (const row of rows) {
+        if (row.ms === null || row.li.classList.contains("is-done")) {
+          continue;
+        }
+        const e = Math.min(t, row.ms);
+        row.fill.style.transform = `scaleX(${(e / longest).toFixed(4)})`;
+        row.text.textContent = fmtMs(e);
+        if (t >= row.ms) {
+          row.fill.style.transform = "";
+          row.text.textContent = fmtMs(row.ms);
+          row.li.classList.add("is-done");
+        }
+      }
+      if (t < longest) {
+        fieldRaf = requestAnimationFrame(step);
+      } else {
+        fieldRaf = 0;
+        field.classList.remove("is-running");
+      }
+    };
+    fieldRaf = requestAnimationFrame(step);
+  };
+
+  const finishField = () => {
+    stopField();
+    renderField(modes[current]);
   };
 
   const startTick = (m) => {
@@ -149,6 +245,7 @@ function initRace() {
   const play = () => {
     clearTimeout(timer);
     stopTick();
+    stopField();
     render();
     const m = modes[current];
     if (reduceMotion.matches) {
@@ -162,6 +259,7 @@ function initRace() {
       widget.classList.add("is-bars");
       if (m) {
         startTick(m);
+        runField(m);
       }
     }, 340);
   };
@@ -169,6 +267,7 @@ function initRace() {
     if (reduceMotion.matches) {
       clearTimeout(timer);
       stopTick();
+      stopField();
       render();
       widget.classList.add("is-playing", "is-bars");
     }
@@ -190,6 +289,113 @@ function initRace() {
   if (widget.classList.contains("is-in")) {
     play();
   }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const PIPE_CYCLE = 5.6;
+
+/** Draws the wires of the architecture diagram between its HTML nodes. */
+function initPipeline() {
+  const fig = document.getElementById("pipeline-widget");
+  const svg = fig?.querySelector(".pipe-wires");
+  const core = fig?.querySelector("[data-pipe-core]");
+  if (!fig || !svg || !core) {
+    return;
+  }
+  const inCol = fig.querySelector(".pipe-in");
+  const outCol = fig.querySelector(".pipe-out");
+  const ins = [...fig.querySelectorAll("[data-pipe-in]")];
+  const outs = [...fig.querySelectorAll("[data-pipe-out]")];
+  fig.style.setProperty("--cycle", `${PIPE_CYCLE}s`);
+  const wires = new Map();
+
+  // Offsets ignore CSS transforms, so the reveal animation cannot skew the wires.
+  const box = (el) => {
+    let x = 0;
+    let y = 0;
+    for (let node = el; node && node !== fig; node = node.offsetParent) {
+      x += node.offsetLeft;
+      y += node.offsetTop;
+    }
+    return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+  };
+  const curve = (x1, y1, x2, y2) => {
+    const dx = (x2 - x1) * 0.55;
+    return `M${x1.toFixed(1)} ${y1.toFixed(1)}C${(x1 + dx).toFixed(1)} ${y1.toFixed(1)} ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+  };
+  const spread = (count, index, from, to) => from + ((to - from) * index) / Math.max(1, count - 1);
+
+  const draw = () => {
+    svg.setAttribute("viewBox", `0 0 ${fig.offsetWidth} ${fig.offsetHeight}`);
+    svg.replaceChildren();
+    wires.clear();
+    const c = box(core);
+    const a = box(inCol);
+    const stacked = c.y >= a.y + a.h;
+    const specs = [];
+    if (stacked) {
+      const b = box(outCol);
+      const cx = c.x + c.w / 2;
+      for (const k of [-1, 0, 1]) {
+        const x = cx + k * 28;
+        specs.push({ d: `M${x} ${a.y + a.h + 8}L${x} ${c.y - 8}`, delay: ((k + 1) * PIPE_CYCLE) / 3 });
+        specs.push({ d: `M${x} ${c.y + c.h + 8}L${x} ${b.y - 8}`, delay: ((k + 1) * PIPE_CYCLE) / 3 + PIPE_CYCLE / 6 });
+      }
+    } else {
+      ins.forEach((li, i) => {
+        const b = box(li.firstElementChild);
+        const delay = (i * PIPE_CYCLE) / ins.length;
+        li.firstElementChild.style.setProperty("--d", `${delay.toFixed(2)}s`);
+        specs.push({ key: li, d: curve(b.x + b.w, b.y + b.h / 2, c.x, c.y + spread(ins.length, i, 0.22, 0.78) * c.h), delay });
+      });
+      outs.forEach((li, j) => {
+        const b = box(li.firstElementChild);
+        const delay = (j * PIPE_CYCLE) / outs.length;
+        li.firstElementChild.style.setProperty("--d", `${delay.toFixed(2)}s`);
+        specs.push({ key: li, d: curve(c.x + c.w, c.y + spread(outs.length, j, 0.16, 0.84) * c.h, b.x, b.y + b.h / 2), delay });
+      });
+    }
+    for (const spec of specs) {
+      const base = document.createElementNS(SVG_NS, "path");
+      base.setAttribute("class", "pipe-wire");
+      base.setAttribute("d", spec.d);
+      const packet = document.createElementNS(SVG_NS, "path");
+      packet.setAttribute("class", "pipe-packet");
+      packet.setAttribute("d", spec.d);
+      packet.setAttribute("pathLength", "100");
+      packet.style.setProperty("--d", `${spec.delay.toFixed(2)}s`);
+      svg.append(base, packet);
+      if (spec.key) {
+        wires.set(spec.key, base);
+      }
+    }
+  };
+
+  const hot = (li, on) => {
+    li.firstElementChild.classList.toggle("is-hot", on);
+    wires.get(li)?.classList.toggle("is-hot", on);
+  };
+  for (const li of [...ins, ...outs]) {
+    li.addEventListener("pointerenter", () => hot(li, true));
+    li.addEventListener("pointerleave", () => hot(li, false));
+    li.addEventListener("focusin", () => hot(li, true));
+    li.addEventListener("focusout", () => hot(li, false));
+  }
+
+  let frame = 0;
+  const schedule = () => {
+    if (!frame) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        draw();
+      });
+    }
+  };
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(schedule).observe(fig);
+  }
+  window.addEventListener("resize", schedule, { passive: true });
+  draw();
 }
 
 function initCompareFilter() {
@@ -224,4 +430,5 @@ function initCompareFilter() {
 
 initInstall();
 initRace();
+initPipeline();
 initCompareFilter();

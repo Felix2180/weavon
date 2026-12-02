@@ -283,7 +283,7 @@ function setupCopy() {
 function setupCodeBlocks() {
   for (const code of document.querySelectorAll("pre > code")) {
     const pre = code.parentElement;
-    if (pre.closest(".command, .tool, .code-block, .terminal, .swap")) {
+    if (pre.closest(".command, .tool, .code-block, .terminal, .swap, .wf-visual")) {
       continue;
     }
     const block = document.createElement("div");
