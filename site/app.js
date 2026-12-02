@@ -1,8 +1,10 @@
-// Shared behaviour of each page: the theme switch, the header state, tabs,
-// and copy buttons. The page works without this file.
+// Shared behavior of each Weavon page: theme switch with smooth transitions,
+// floating topbar scroll state, sliding-pill segmented controls, copy buttons,
+// smooth FAQ accordions, scroll reveals, count-up numbers, and panda motion.
 
 const root = document.documentElement;
 const THEME_KEY = "weavon-theme";
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 function storedTheme() {
   try {
@@ -26,15 +28,21 @@ function setupTheme() {
   for (const button of document.querySelectorAll("[data-theme-switch]")) {
     button.addEventListener("click", () => {
       const next = root.dataset.theme === "dark" ? "light" : "dark";
-      applyTheme(next);
-      try {
-        localStorage.setItem(THEME_KEY, next);
-      } catch {
-        // Storage is not available. The switch still works for this page.
+      const flip = () => {
+        applyTheme(next);
+        try {
+          localStorage.setItem(THEME_KEY, next);
+        } catch {
+          // Storage is unavailable.
+        }
+      };
+      if (typeof document.startViewTransition === "function" && !reduceMotion.matches) {
+        document.startViewTransition(flip);
+      } else {
+        flip();
       }
     });
   }
-  // Follow the system setting until the visitor makes a choice.
   const query = matchMedia("(prefers-color-scheme: light)");
   query.addEventListener("change", (event) => {
     if (storedTheme() === null) {
@@ -44,7 +52,7 @@ function setupTheme() {
 }
 
 function setupHeader() {
-  const header = document.querySelector(".site-header");
+  const header = document.querySelector(".topbar");
   const bar = document.querySelector(".scroll-progress");
   if (!header && !bar) {
     return;
@@ -71,6 +79,59 @@ function setupHeader() {
   update();
 }
 
+const ACTIVE_ATTRS = ["aria-selected", "aria-checked", "aria-pressed"];
+
+/** Moves the sliding pill behind the active button of a segmented control or tablist. */
+export function placeSegPill(group) {
+  const pill = group.querySelector(":scope > .seg-pill, :scope > .tab-indicator");
+  const active = [...group.querySelectorAll("button")].find((btn) =>
+    ACTIVE_ATTRS.some((attr) => btn.getAttribute(attr) === "true"),
+  );
+  if (!pill || !active || !active.offsetWidth) {
+    if (pill) {
+      pill.style.opacity = "0";
+    }
+    return;
+  }
+  pill.style.opacity = "1";
+  pill.style.setProperty("--x", `${active.offsetLeft}px`);
+  pill.style.setProperty("--y", `${active.offsetTop}px`);
+  pill.style.setProperty("--w", `${active.offsetWidth}px`);
+  pill.style.setProperty("--h", `${active.offsetHeight}px`);
+}
+
+function attachSegPill(group) {
+  if (group.dataset.pill === "on") {
+    return;
+  }
+  group.dataset.pill = "on";
+  const pill = document.createElement("span");
+  pill.className = "seg-pill tab-indicator";
+  pill.setAttribute("aria-hidden", "true");
+  group.prepend(pill);
+  group.classList.add("has-indicator");
+  placeSegPill(group);
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      placeSegPill(group);
+      group.classList.add("pill-ready");
+      pill.classList.add("is-live");
+    }),
+  );
+  if ("MutationObserver" in window) {
+    new MutationObserver(() => placeSegPill(group)).observe(group, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ACTIVE_ATTRS,
+    });
+  }
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(() => placeSegPill(group)).observe(group);
+  }
+  group.addEventListener("scroll", () => placeSegPill(group), { passive: true });
+}
+
 /** Selects one tab of a tab list and shows its panel. */
 export function selectTab(tab, { focus = false } = {}) {
   const list = tab.closest('[role="tablist"]');
@@ -86,34 +147,16 @@ export function selectTab(tab, { focus = false } = {}) {
   if (focus) {
     tab.focus();
   }
-  placeIndicator(list);
+  placeSegPill(list);
   list.dispatchEvent(new CustomEvent("tabchange", { detail: { tab }, bubbles: true }));
 }
 
-/** Moves the sliding indicator of a tab list under its selected tab. */
-function placeIndicator(list) {
-  const indicator = list.querySelector(":scope > .tab-indicator");
-  const tab = list.querySelector('[role="tab"][aria-selected="true"]');
-  if (!indicator || !tab) {
-    return;
-  }
-  indicator.style.setProperty("--x", `${tab.offsetLeft}px`);
-  indicator.style.setProperty("--y", `${tab.offsetTop}px`);
-  indicator.style.setProperty("--w", `${tab.offsetWidth}px`);
-  indicator.style.setProperty("--h", `${tab.offsetHeight}px`);
-}
-
 function setupTabs() {
-  const resize = "ResizeObserver" in window ? new ResizeObserver((entries) => entries.forEach((entry) => placeIndicator(entry.target))) : null;
+  for (const group of document.querySelectorAll(".seg, .tab-list, [role='tablist']")) {
+    attachSegPill(group);
+  }
   for (const list of document.querySelectorAll('[role="tablist"]')) {
     const tabs = [...list.querySelectorAll('[role="tab"]')];
-    const indicator = document.createElement("span");
-    indicator.className = "tab-indicator";
-    indicator.setAttribute("aria-hidden", "true");
-    list.prepend(indicator);
-    list.classList.add("has-indicator");
-    resize?.observe(list);
-    requestAnimationFrame(() => requestAnimationFrame(() => indicator.classList.add("is-live")));
     const current = tabs.find((tab) => tab.getAttribute("aria-selected") === "true") ?? tabs[0];
     for (const tab of tabs) {
       tab.addEventListener("click", () => selectTab(tab));
@@ -137,7 +180,9 @@ function setupTabs() {
         selectTab(next, { focus: true });
       }
     });
-    selectTab(current);
+    if (current) {
+      selectTab(current);
+    }
   }
 }
 
@@ -156,12 +201,12 @@ let announcer = null;
 export function announce(message) {
   if (!announcer) {
     announcer = document.createElement("p");
+    announcer.id = "live-region";
     announcer.className = "visually-hidden";
     announcer.setAttribute("role", "status");
     document.body.append(announcer);
   }
   announcer.textContent = "";
-  // A new text node makes the screen reader read the same message again.
   requestAnimationFrame(() => {
     announcer.textContent = message;
   });
@@ -173,7 +218,7 @@ async function writeClipboard(text) {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // The browser refused. Try the selection below.
+      // Fallback below.
     }
   }
   const area = document.createElement("textarea");
@@ -224,7 +269,6 @@ export async function copyText(button, text) {
   button.dataset.copyTimer = String(timer);
 }
 
-// The install commands have their own copy button next to each command.
 function setupCopy() {
   for (const button of document.querySelectorAll("[data-copy]")) {
     button.addEventListener("click", () => {
@@ -236,12 +280,10 @@ function setupCopy() {
   }
 }
 
-// Each other code block gets a copy button in its top right corner. The
-// playground has its own output buttons.
 function setupCodeBlocks() {
   for (const code of document.querySelectorAll("pre > code")) {
     const pre = code.parentElement;
-    if (pre.closest(".command, .tool, .code-block, .terminal")) {
+    if (pre.closest(".command, .tool, .code-block, .terminal, .swap")) {
       continue;
     }
     const block = document.createElement("div");
@@ -258,16 +300,11 @@ function setupCodeBlocks() {
   }
 }
 
-const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-
-/** Draws the bars of one visible chart group again, so that they grow from zero. */
 function redraw(group) {
   group.classList.remove("is-drawn");
   requestAnimationFrame(() => requestAnimationFrame(() => group.classList.add("is-drawn")));
 }
 
-// The comparison charts: the tabs pick a metric, the select picks a case.
-// Without this code, each group shows at its full length.
 function setupCharts() {
   for (const chart of document.querySelectorAll("[data-compare]")) {
     const select = chart.querySelector("[data-compare-case]");
@@ -292,36 +329,94 @@ function setupCharts() {
   }
 }
 
-// Animate stat counters from 0 to their target value when scrolled into view.
-function animateCount(node) {
-  if (node.dataset.counted) {
-    return;
-  }
-  node.dataset.counted = "1";
-  const raw = (node.dataset.count || "").replace(/,/g, "");
-  const target = Number(raw);
-  if (!Number.isFinite(target) || reduceMotion.matches) {
-    return;
-  }
-  const suffix = node.dataset.suffix || "";
-  const formatted = (value) => Math.round(value).toLocaleString("en-US") + suffix;
-  const start = performance.now();
-  const duration = 880;
-  const tick = (now) => {
-    const t = Math.min(1, (now - start) / duration);
-    const eased = 1 - Math.pow(1 - t, 3);
-    node.textContent = formatted(target * eased);
-    if (t < 1) {
-      requestAnimationFrame(tick);
-    } else {
-      node.textContent = formatted(target);
+// Smooth animated FAQ accordions matching Wefti.
+function setupFaq() {
+  for (const item of document.querySelectorAll("details.faq-item")) {
+    const summary = item.querySelector("summary");
+    const answer = item.querySelector(".faq-answer");
+    if (!summary || !answer) {
+      continue;
     }
-  };
-  requestAnimationFrame(tick);
+    if (item.open) {
+      item.classList.add("is-open");
+    }
+    summary.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (!item.open) {
+        item.open = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => item.classList.add("is-open")));
+        return;
+      }
+      item.classList.remove("is-open");
+      if (reduceMotion.matches) {
+        item.open = false;
+        return;
+      }
+      const done = () => {
+        if (!item.classList.contains("is-open")) {
+          item.open = false;
+        }
+      };
+      answer.addEventListener("transitionend", done, { once: true });
+      setTimeout(done, 420);
+    });
+  }
 }
 
-// Assign stagger indices to sibling items inside [data-stagger] containers.
-function setupStagger() {
+// Count-up animation for big headline numbers and tiles.
+const NUM_RE = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
+
+function formatLike(sample, value) {
+  const dec = (sample.split(".")[1] || "").length;
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: dec,
+    maximumFractionDigits: dec,
+    useGrouping: sample.includes(","),
+  });
+}
+
+function runCount(el) {
+  if (el.dataset.counted || reduceMotion.matches) {
+    return;
+  }
+  el.dataset.counted = "1";
+  const walker = document.createTreeWalker(el, 4);
+  const nodes = [];
+  while (walker.nextNode()) {
+    if (/\d/.test(walker.currentNode.nodeValue)) {
+      nodes.push(walker.currentNode);
+    }
+  }
+  if (!nodes.length) {
+    return;
+  }
+  const finals = nodes.map((n) => n.nodeValue);
+  const duration = 1200;
+  const start = performance.now();
+  const step = (now) => {
+    if (reduceMotion.matches) {
+      nodes.forEach((n, i) => {
+        n.nodeValue = finals[i];
+      });
+      return;
+    }
+    const t = Math.min(1, (now - start) / duration);
+    const eased = t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
+    nodes.forEach((n, i) => {
+      n.nodeValue = finals[i].replace(NUM_RE, (m) => formatLike(m, Number(m.replace(/,/g, "")) * eased));
+    });
+    if (t < 1) {
+      requestAnimationFrame(step);
+    } else {
+      nodes.forEach((n, i) => {
+        n.nodeValue = finals[i];
+      });
+    }
+  };
+  requestAnimationFrame(step);
+}
+
+function setupMotion() {
   for (const list of document.querySelectorAll("[data-stagger]")) {
     let index = 0;
     for (const child of list.children) {
@@ -331,85 +426,189 @@ function setupStagger() {
       index += 1;
     }
   }
-}
 
-// Subtle GPU-composited scroll parallax on transparent panda artwork.
-function setupParallax() {
-  if (reduceMotion.matches) {
-    return;
-  }
-  const scenes = [...document.querySelectorAll(".hero-art, .section-art")];
-  if (!scenes.length) {
-    return;
-  }
-  let frame = 0;
-  const update = () => {
-    frame = 0;
-    const vh = window.innerHeight || 1;
-    for (const scene of scenes) {
-      const box = scene.getBoundingClientRect();
-      if (box.bottom < -80 || box.top > vh + 80) {
-        continue;
-      }
-      const center = (box.top + box.height / 2) / vh - 0.5;
-      const shift = Math.max(-14, Math.min(14, center * -24));
-      scene.style.setProperty("--parallax-y", `${shift.toFixed(1)}px`);
-    }
-  };
-  const onScroll = () => {
-    if (!frame) {
-      frame = requestAnimationFrame(update);
-    }
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  update();
-}
+  const revealItems = [...document.querySelectorAll("[data-reveal]")];
+  const animateItems = [...document.querySelectorAll("[data-animate]")];
+  const loopItems = [...document.querySelectorAll("[data-loop]")];
+  const countItems = [...document.querySelectorAll(".big-num, .tile-num, [data-count]")];
 
-// Sections rise into view once. Content that is already on the screen shows
-// at once, and nothing hides when the visitor prefers reduced motion.
-function setupReveal() {
-  setupStagger();
-  const items = [...document.querySelectorAll("[data-reveal]")];
-  const reveal = (item) => {
+  const markReveal = (item) => {
     item.classList.add("is-revealed");
     item.dispatchEvent(new CustomEvent("reveal"));
-    for (const counter of item.querySelectorAll("[data-count]")) {
-      animateCount(counter);
-    }
-    if (item.hasAttribute("data-count")) {
-      animateCount(item);
-    }
   };
+
   if (reduceMotion.matches || !("IntersectionObserver" in window)) {
-    items.forEach(reveal);
+    revealItems.forEach(markReveal);
+    animateItems.forEach((el) => {
+      el.classList.add("is-in");
+      el.dispatchEvent(new CustomEvent("animatein"));
+    });
+    loopItems.forEach((el) => el.classList.add("is-visible"));
     return;
   }
-  const observer = new IntersectionObserver(
+
+  const revealIO = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) {
-          observer.unobserve(entry.target);
-          reveal(entry.target);
+          revealIO.unobserve(entry.target);
+          markReveal(entry.target);
         }
       }
     },
-    { rootMargin: "0px 0px -6% 0px", threshold: 0.1 },
+    { rootMargin: "0px 0px -6% 0px", threshold: 0.05 },
   );
-  for (const item of items) {
+  for (const item of revealItems) {
     const box = item.getBoundingClientRect();
     if (box.top < innerHeight * 0.94 && box.bottom > 0) {
       item.classList.add("is-revealed", "is-instant");
-      requestAnimationFrame(() => {
-        item.dispatchEvent(new CustomEvent("reveal"));
-        for (const counter of item.querySelectorAll("[data-count]")) {
-          animateCount(counter);
-        }
-      });
+      requestAnimationFrame(() => item.dispatchEvent(new CustomEvent("reveal")));
     } else {
-      observer.observe(item);
+      revealIO.observe(item);
     }
   }
   root.classList.add("reveal-ready");
+
+  const animIO = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          animIO.unobserve(entry.target);
+          entry.target.classList.add("is-in");
+          entry.target.dispatchEvent(new CustomEvent("animatein"));
+        }
+      }
+    },
+    { threshold: 0.2 },
+  );
+  animateItems.forEach((el) => animIO.observe(el));
+
+  const loopIO = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        entry.target.classList.toggle("is-visible", entry.isIntersecting);
+      }
+    },
+    { threshold: 0.05 },
+  );
+  loopItems.forEach((el) => loopIO.observe(el));
+
+  const countIO = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          countIO.unobserve(entry.target);
+          runCount(entry.target);
+        }
+      }
+    },
+    { threshold: 0.5 },
+  );
+  countItems.forEach((el) => countIO.observe(el));
+
+  reduceMotion.addEventListener("change", () => {
+    if (!reduceMotion.matches) {
+      return;
+    }
+    revealIO.disconnect();
+    animIO.disconnect();
+    loopIO.disconnect();
+    countIO.disconnect();
+    revealItems.forEach(markReveal);
+    animateItems.forEach((el) => {
+      el.classList.add("is-in");
+      el.dispatchEvent(new CustomEvent("animatein"));
+    });
+    loopItems.forEach((el) => el.classList.add("is-visible"));
+  });
+}
+
+function setupPandaAndHeroMotion() {
+  const glow = document.querySelector(".hero-glow");
+  const pandas = [...document.querySelectorAll(".panda-scene")];
+  if (!glow && !pandas.length) {
+    return;
+  }
+  const visible = new Set();
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => (e.isIntersecting ? visible.add(e.target) : visible.delete(e.target)));
+      },
+      { rootMargin: "160px 0px" },
+    );
+    pandas.forEach((p) => io.observe(p));
+  }
+  let lastY = window.scrollY;
+  let tilt = 0;
+  let raf = 0;
+  const reset = () => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    tilt = 0;
+    lastY = window.scrollY;
+    if (glow) {
+      glow.style.transform = "";
+      glow.style.opacity = "";
+    }
+    pandas.forEach((p) => {
+      p.style.removeProperty("--py");
+      p.style.removeProperty("--pr");
+    });
+  };
+  const frame = () => {
+    raf = 0;
+    if (reduceMotion.matches) {
+      reset();
+      return;
+    }
+    const y = window.scrollY;
+    if (glow) {
+      const clamped = Math.min(y, 900);
+      glow.style.transform = `translate3d(0, ${(clamped * 0.18).toFixed(1)}px, 0)`;
+      glow.style.opacity = String(Math.max(0, 1 - clamped / 900));
+    }
+    const v = y - lastY;
+    lastY = y;
+    tilt += (Math.max(-5, Math.min(5, v * 0.25)) - tilt) * 0.16;
+    const vh = window.innerHeight || 1;
+    visible.forEach((p) => {
+      const perched = p.classList.contains("panda--peek") || p.classList.contains("panda--dropin") || Boolean(p.closest(".peek"));
+      if (!perched) {
+        const r = p.getBoundingClientRect();
+        const off = Math.max(-1, Math.min(1, (r.top + r.height / 2 - vh / 2) / vh));
+        p.style.setProperty("--py", `${(off * -16).toFixed(1)}px`);
+      }
+      p.style.setProperty("--pr", `${(-tilt).toFixed(2)}deg`);
+    });
+    if (Math.abs(tilt) > 0.04 || v !== 0) {
+      raf = requestAnimationFrame(frame);
+    }
+  };
+  const kick = () => {
+    if (reduceMotion.matches) {
+      reset();
+      return;
+    }
+    if (!raf) {
+      raf = requestAnimationFrame(frame);
+    }
+  };
+  window.addEventListener("scroll", kick, { passive: true });
+  window.addEventListener("resize", kick, { passive: true });
+  reduceMotion.addEventListener("change", () => {
+    if (reduceMotion.matches) {
+      reset();
+    } else {
+      lastY = window.scrollY;
+      kick();
+    }
+  });
+  if (!reduceMotion.matches) {
+    kick();
+  }
 }
 
 setupTheme();
@@ -418,5 +617,6 @@ setupTabs();
 setupCopy();
 setupCodeBlocks();
 setupCharts();
-setupReveal();
-setupParallax();
+setupFaq();
+setupMotion();
+setupPandaAndHeroMotion();

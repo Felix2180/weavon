@@ -160,89 +160,33 @@ INSTALL_MORE = [
 INDEX = {
     "title": "Weavon, Pandoc 3.13 compatible document converter in Rust",
     "description": "Weavon is a clean-room document converter in Rust that matches Pandoc 3.13. Same formats, same options, byte-equal output, and native workflows.",
-    "h1": 'The Pandoc command line, <span class="accent">rebuilt in Rust</span>',
-    "lede": "Same commands, filters, and output bytes as Pandoc 3.13, in one 9.38 MB binary.",
-    "body": f"""<section class="strip" aria-label="Weavon in numbers">
-<div class="wrap">
-{_tiles([
-    ("layers", "[[formats_total]]", "Input and output formats", 'data-count="[[formats_total]]"'),
-    ("filter", "[[lua_equal]]", "Lua 5.4 APIs match", 'data-count="[[lua_equal]]"'),
-    ("book", "[[corpus_total]]", "Real documents equal", 'data-count="[[corpus_total]]"'),
-    ("equal-ok", "[[corpus_pct]]", "Valid corpus parity", 'data-count="100" data-suffix="%"'),
-])}
+    "h1": "The fast document <br>toolchain in&nbsp;Rust.",
+    "lede": "Pandoc 3.13 parity up to 46x faster, plus Word diffs, lint, chunks, diagrams, and PDF without TeX.",
+    "body": """<!--race-->
+<!--workflows-->
+<!--swap-->
+<section class="band" id="speed" aria-labelledby="speed-title">
+<div class="container">
+<div class="weaver-head" data-reveal>
+<h2 class="band-title" id="speed-title">Faster than Pandoc and every alternative</h2>
+<!--panda-speed-fx-->
 </div>
-</section>
-<section class="section" id="drop-in" aria-labelledby="drop-in-title">
-<div class="wrap">
-<div class="section-head" data-reveal>
-<h2 id="drop-in-title">Keep every script you already have</h2>
-<p>Link <code>pandoc</code> to Weavon, or call <code>weavon</code> directly for native workflows.</p>
+<div class="stat-row speed-stats" data-reveal>
+<figure class="big-stat"><div class="big-num">11 / 11</div><figcaption class="big-cap">Cases fastest, byte-equal</figcaption></figure>
+<figure class="big-stat"><div class="big-num">16.8x to 46.1x</div><figcaption class="big-cap">Faster than Pandoc 3.13</figcaption></figure>
+<figure class="big-stat"><div class="big-num">4.2x to 17.5x</div><figcaption class="big-cap">Less peak memory</figcaption></figure>
 </div>
-<!--dropin-->
-<p class="section-link"><a class="text-link" href="./pandoc-replacement.html">Read the migration guide<!--icon-arrow--></a></p>
-</div>
-</section>
-<section class="section" id="speed" aria-labelledby="speed-title">
-<div class="wrap">
-<div class="art-head">
-<div class="section-head" data-reveal>
-<h2 id="speed-title">Fast, and still the same bytes</h2>
-<p>[[speed_span]] faster than Pandoc 3.13 on a quiet Apple M1, beating Carta and ferrodoc in every case.</p>
-</div>
-<div class="section-art art-speed"><!--panda-speed--></div>
-</div>
+<div class="card speed-panel" data-reveal>
+<p class="speed-note">Weavon is [[speed_span]] faster than Pandoc 3.13 overall (16.8 to 46.1 times on conversions). It beats Carta 0.0.16 in all [[cases]] cases and ferrodoc 1.0.1 in its [[ferrodoc_ran]] supported cases, matching Pandoc bytes in all [[weavon_equal]].</p>
 <!--compare-short-->
-<p class="section-link"><a class="text-link" href="./benchmarks.html">See all benchmarks and charts<!--icon-arrow--></a></p>
+</div>
+<div class="band-cta" data-reveal>
+<a class="btn btn-soft" href="./benchmarks.html"><span>All benchmarks</span><!--icon-arrow--></a>
+</div>
 </div>
 </section>
-<section class="section" id="compatibility" aria-labelledby="compatibility-title">
-<div class="wrap split">
-<div class="section-head" data-reveal>
-<h2 id="compatibility-title">The output you already expect</h2>
-<p>Every test compares output bytes, warnings, and exit codes against Pandoc 3.13.</p>
-<p><a class="text-link" href="./dashboard.html">Explore the compatibility report<!--icon-arrow--></a></p>
-<div class="section-art"><!--panda-docs--></div>
-</div>
-<!--rings-->
-</div>
-</section>
-<section class="section" id="native" aria-labelledby="native-title">
-<div class="wrap">
-<div class="art-head">
-<div class="section-head" data-reveal>
-<h2 id="native-title">More power when you call it weavon</h2>
-<p>Call it <code>pandoc</code>, and native extras switch off so existing output never shifts.</p>
-</div>
-<div class="section-art"><!--panda-diff--></div>
-</div>
-{_cards([
-    ("diff", "Semantic diff", "weavon diff old.docx new.docx", "Writes Word tracked changes, CriticMarkup, HTML, or PDF redlines.", "./docx-diff-tracked-changes.html"),
-    ("pdf", "PDF without TeX", "--pdf-engine=embedded", "Writes tagged PDF 1.7 in pure Rust with bookmarks and links.", "./markdown-to-pdf-without-latex.html"),
-    ("layers", "Clean input for LLMs", "weavon chunk page.md", "Writes JSON Lines chunks with heading paths and token estimates.", "./llm-rag-pipeline.html"),
-    ("folders", "Parallel batch builds", "weavon build -j 8", "Converts whole folders in parallel from one `weavon.yaml` file.", "./better-pandoc.html#workflows"),
-    ("shield", "Lint in CI", "weavon lint docs/*.md", "Checks 10 accessibility and DocOps rules and writes SARIF 2.1.0.", "./better-pandoc.html#quality"),
-    ("diagram", "Diagrams in pure Rust", "-f markdown+x_diagrams", "Draws Mermaid, Graphviz DOT, and D2 as SVG with no browser.", "./better-pandoc.html#quality"),
-], "features bento")}
-</div>
-</section>
-<section class="section band" id="browser" aria-labelledby="browser-title">
-<div class="wrap" data-reveal>
-<div class="section-head">
-<h2 id="browser-title">Run it where your code runs</h2>
-<p>One Rust core powers the CLI, server, Python, Node.js, and the browser playground.</p>
-</div>
-<ul class="runs">
-<li><!--icon-terminal-->Command line</li>
-<li><!--icon-package-->Rust</li>
-<li><!--icon-code-->C ABI</li>
-<li><!--icon-code-->Python</li>
-<li><!--icon-code-->Node.js</li>
-<li><!--icon-globe-->Browser</li>
-<li><!--icon-server-->Server</li>
-</ul>
-<a class="button" href="./playground.html"><!--icon-play--><span>Open the playground</span></a>
-</div>
-</section>""",
+<!--checked-->
+<!--feature-matrix-->""",
     "faqs": [
         ("What is Weavon?", "Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. It is free under the MIT licence or Apache License 2.0, and is not affiliated with the Pandoc project."),
         ("Can Weavon replace Pandoc in existing scripts?", "Yes. Run it as `pandoc` or pass `--compat=pandoc-3.13`, and [[units_pass]] of [[units_total]] conformance units match Pandoc 3.13 output, warnings, and exit codes."),

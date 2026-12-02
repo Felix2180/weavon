@@ -7,8 +7,8 @@
 <meta name="description" content="Convert Markdown, HTML, JSON, and PDF right in the browser with weavon-wasm. Zero npm dependencies, 1.86 MiB gzipped core, 2.04 MiB with PDF, and sandboxed execution.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f7f9fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e0f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="https://weavon.github.io/weavon/pandoc-wasm-browser.html">
 <link rel="alternate" type="text/markdown" href="https://weavon.github.io/weavon/llms.txt" title="LLMs.txt">
 <link rel="alternate" type="text/markdown" href="https://weavon.github.io/weavon/llms-full.txt" title="LLMs full reference">
@@ -26,13 +26,13 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The Weavon panda, a minimalist black and white panda head, beside the headline The Pandoc command line, rebuilt in Rust.">
+<meta property="og:image:alt" content="The Weavon panda, a minimalist black and white panda head on warm off-white, beside the headline Drop-in Pandoc 3.13 in Rust.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Run Pandoc in the browser with WebAssembly using Weavon">
 <meta name="twitter:description" content="Convert Markdown, HTML, JSON, and PDF right in the browser with weavon-wasm. Zero npm dependencies, 1.86 MiB gzipped core, 2.04 MiB with PDF, and sandboxed execution.">
 <meta name="twitter:image" content="https://weavon.github.io/weavon/assets/og-card.png">
-<meta name="twitter:image:alt" content="The Weavon panda, a minimalist black and white panda head, beside the headline The Pandoc command line, rebuilt in Rust.">
+<meta name="twitter:image:alt" content="The Weavon panda, a minimalist black and white panda head on warm off-white, beside the headline Drop-in Pandoc 3.13 in Rust.">
 <script>(function(){var t=null;try{t=localStorage.getItem("weavon-theme")}catch(e){}if(t!=="light"&&t!=="dark"){t=window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"}var r=document.documentElement;r.setAttribute("data-theme",t);r.classList.add("js")})();</script>
 <script type="application/ld+json">
 {
@@ -172,19 +172,19 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header">
+<div class="page-loader" aria-hidden="true"></div>
 <div class="scroll-progress" aria-hidden="true"></div>
-<div class="wrap header-bar">
-<a class="brand" href="./"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><g transform="scale(0.125)"><g fill="var(--panda-rim)" stroke="var(--panda-rim)" stroke-width="8.4"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="20.2"/></g><g fill="var(--panda-ink)"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/></g><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" fill="var(--panda-face)" stroke="var(--panda-ink)" stroke-width="11.8"/><g fill="var(--panda-ink)"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/><path d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/></g></g></svg><span>weavon</span></a>
-<nav class="site-nav" aria-label="Main"><a href="./" class="nav-home">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a></nav>
-<div class="header-tools">
-<a class="icon-button" href="https://github.com/weavon/weavon" aria-label="Weavon source code on GitHub"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4.3-5.2 3.4-10.4 6.9"/></svg></a>
-<button class="icon-button theme-switch" type="button" role="switch" aria-checked="true" aria-label="Dark theme is on" data-theme-switch><svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg></button>
+<header class="topbar site-header">
+<div class="topbar-inner">
+<a class="brand" href="./" aria-label="Weavon home"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="0.75" y="0.75" width="30.5" height="30.5" rx="8.5" fill="var(--panda-bg)" stroke="var(--panda-border)" stroke-width="1"/><g transform="translate(3.2 3.2) scale(0.1)"><g fill="var(--panda-ink)"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/></g><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" fill="var(--panda-face)" stroke="var(--panda-ink)" stroke-width="12.74"/><g fill="var(--panda-ink)"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/><path d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/></g></g></svg><span>Weavon</span></a>
+<nav class="nav site-nav" aria-label="Main"><a href="./" class="opt-overview">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a></nav>
+<div class="topbar-actions">
+<a class="icon-btn" href="https://github.com/weavon/weavon" aria-label="Weavon source code on GitHub"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg></a>
+<button class="theme-toggle theme-switch" type="button" role="switch" aria-checked="true" aria-label="Dark theme is on" data-theme-switch><span class="theme-knob" aria-hidden="true"></span><svg class="icon theme-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></svg><svg class="icon theme-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg></button>
 </div>
 </div>
 </header>
 <main id="main">
-<div class="weave-field" aria-hidden="true"></div>
 <div class="wrap">
 <header class="page-head has-art">
 <div class="page-head-copy">
@@ -223,25 +223,29 @@ console.log(weavon.convert({ input: "*Ready*", to: "html" }));</code></pre></li>
 </ol>
 </section>
 <section class="related" id="related" aria-labelledby="related-title"><h2 id="related-title">Related guides</h2><ul class="related-grid" data-stagger><li style="--i:0" data-reveal><a class="related-card" href="./playground.html"><span class="related-title">Live playground<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">Run weavon-wasm right now on your own files.</span></a></li><li style="--i:1" data-reveal><a class="related-card" href="./pandoc-python-node-bindings.html"><span class="related-title">Python and Node bindings<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">Use the same WASM bundle in Node.js, Vite, and Rollup.</span></a></li><li style="--i:2" data-reveal><a class="related-card" href="./markdown-to-pdf-without-latex.html"><span class="related-title">PDF without LaTeX<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">See what the embedded PDF 1.7 engine supports.</span></a></li></ul></section>
-<section id="faq" aria-labelledby="faq-title">
-<h2 id="faq-title">Questions and answers</h2>
-<div class="faq">
-<details><summary>How big is the Weavon WebAssembly bundle?</summary><p>The dist core bundle is 1.86 MiB gzipped (4.21 MiB raw), and adding <code>--features pdf</code> gives 2.04 MiB gzipped (4.67 MiB raw). The <code>dist-wasm</code> profile shrinks core to 1.72 MiB gzipped.</p></details>
-<details><summary>Does it send user files to a server?</summary><p>No. Every conversion, diff, chunk, and lint operation executes locally inside WebAssembly linear memory.</p></details>
-<details><summary>Does the browser module need npm or wasm-bindgen?</summary><p>No. <code>weavon.mjs</code> is a standalone ES module with zero npm dependencies.</p></details>
-<details><summary>Which formats does weavon-wasm support?</summary><p>It reads Markdown, CommonMark, GFM, HTML, JSON, and born-digital PDF, and writes those formats plus plain text and PDF 1.7.</p></details>
+<section class="band" id="faq" aria-labelledby="faq-title">
+<h2 class="band-title" id="faq-title" data-reveal>Common questions</h2>
+<div class="faq-list faq" data-stagger>
+<details class="faq-item"><summary>How big is the Weavon WebAssembly bundle?</summary><div class="faq-answer"><div class="faq-inner"><p>The dist core bundle is 1.86 MiB gzipped (4.21 MiB raw), and adding <code>--features pdf</code> gives 2.04 MiB gzipped (4.67 MiB raw). The <code>dist-wasm</code> profile shrinks core to 1.72 MiB gzipped.</p></div></div></details>
+<details class="faq-item"><summary>Does it send user files to a server?</summary><div class="faq-answer"><div class="faq-inner"><p>No. Every conversion, diff, chunk, and lint operation executes locally inside WebAssembly linear memory.</p></div></div></details>
+<details class="faq-item"><summary>Does the browser module need npm or wasm-bindgen?</summary><div class="faq-answer"><div class="faq-inner"><p>No. <code>weavon.mjs</code> is a standalone ES module with zero npm dependencies.</p></div></div></details>
+<details class="faq-item"><summary>Which formats does weavon-wasm support?</summary><div class="faq-answer"><div class="faq-inner"><p>It reads Markdown, CommonMark, GFM, HTML, JSON, and born-digital PDF, and writes those formats plus plain text and PDF 1.7.</p></div></div></details>
 </div>
 </section>
 </div>
 </div>
 </main>
-<footer class="site-footer">
-<div class="wrap footer-grid">
-<div class="footer-brand">
-<p class="brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><g transform="scale(0.125)"><g fill="var(--panda-rim)" stroke="var(--panda-rim)" stroke-width="8.4"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="20.2"/></g><g fill="var(--panda-ink)"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/></g><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" fill="var(--panda-face)" stroke="var(--panda-ink)" stroke-width="11.8"/><g fill="var(--panda-ink)"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/><path d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/></g></g></svg><span>weavon</span></p>
-<p>Weavon 0.1.0. MIT or Apache-2.0. Not affiliated with the Pandoc project.</p>
+<footer class="footer site-footer">
+<div class="container footer-inner">
+<p class="brand brand-sm"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="0.75" y="0.75" width="30.5" height="30.5" rx="8.5" fill="var(--panda-bg)" stroke="var(--panda-border)" stroke-width="1"/><g transform="translate(3.2 3.2) scale(0.1)"><g fill="var(--panda-ink)"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/></g><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" fill="var(--panda-face)" stroke="var(--panda-ink)" stroke-width="12.74"/><g fill="var(--panda-ink)"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/><path d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/></g></g></svg><span>Weavon</span></p>
+<nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
+<details class="footer-more fold">
+<summary>Guides and feeds</summary>
+<nav class="footer-more-nav" aria-label="Guides and feeds"><a href="./pandoc-replacement.html">Migration guide</a><a href="./faster-pandoc.html">Performance deep dive</a><a href="./better-pandoc.html">Native workflows</a><a href="./pandoc-vs-weavon.html">Compare tools</a><a href="./best-pandoc-alternative.html">Alternatives</a><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a><a href="./embedded-pdf.html">Embedded PDF</a><a href="./llm-rag-pipeline.html">LLM and RAG</a><a href="./pandoc-lua-filters-rust.html">Lua filters</a><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a><a href="./pandoc-server-rust.html">HTTP server</a><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a><a href="./pandoc-python-node-bindings.html">Python and Node</a><a href="./llms.txt">LLMs.txt</a><a href="./feed.xml">Atom feed</a></nav>
+</details>
 </div>
-<nav class="footer-cols" aria-label="Site map"><div class="footer-col footer-col-product"><h2 class="footer-heading">Product</h2><ul class="footer-links"><li><a href="./">Overview</a></li><li><a href="./playground.html">Playground</a></li><li><a href="./benchmarks.html">Benchmarks</a></li><li><a href="./dashboard.html">Compatibility</a></li><li><a href="./install.html">Install</a></li></ul></div><div class="footer-col footer-col-guides"><h2 class="footer-heading">Guides</h2><ul class="footer-links"><li><a href="./pandoc-replacement.html">Migration guide</a></li><li><a href="./faster-pandoc.html">Performance deep dive</a></li><li><a href="./better-pandoc.html">Native workflows</a></li><li><a href="./pandoc-vs-weavon.html">Compare tools</a></li><li><a href="./best-pandoc-alternative.html">Alternatives</a></li><li><a href="./markdown-to-pdf-without-latex.html">PDF without LaTeX</a></li><li><a href="./embedded-pdf.html">Embedded PDF</a></li><li><a href="./llm-rag-pipeline.html">LLM and RAG</a></li><li><a href="./pandoc-lua-filters-rust.html">Lua filters</a></li><li><a href="./docx-diff-tracked-changes.html">Word DOCX diff</a></li><li><a href="./pandoc-server-rust.html">HTTP server</a></li><li><a href="./pandoc-wasm-browser.html">Browser WebAssembly</a></li><li><a href="./pandoc-python-node-bindings.html">Python and Node</a></li></ul></div><div class="footer-col footer-col-resources"><h2 class="footer-heading">Resources</h2><ul class="footer-links"><li><a href="https://github.com/weavon/weavon">GitHub</a></li><li><a href="https://github.com/weavon/weavon/releases">Releases</a></li><li><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></li><li><a href="./llms.txt">LLMs.txt</a></li><li><a href="./feed.xml">Atom feed</a></li></ul></div></nav>
+<div class="container footer-legal">
+<span>Weavon 0.1.0. MIT or Apache-2.0. Not affiliated with the Pandoc project.</span>
 </div>
 </footer>
 </body>

@@ -189,6 +189,10 @@ let downloadUrl = null;
 function setStatus(text, state) {
   ui.status.textContent = text;
   ui.status.dataset.state = state;
+  const outputPane = $("pg-pane-output");
+  if (outputPane) {
+    outputPane.classList.toggle("is-loading", state === "loading");
+  }
 }
 
 function selectedMode() {

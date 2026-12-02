@@ -43,7 +43,7 @@ REPO = D.REPO_URL
 RELEASES = f"{REPO}/releases"
 INTEGRATIONS = f"{REPO}/blob/main/docs/INTEGRATIONS.md"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
-OG_ALT = "The Weavon panda, a minimalist black and white panda head, beside the headline The Pandoc command line, rebuilt in Rust."
+OG_ALT = "The Weavon panda, a minimalist black and white panda head on warm off-white, beside the headline Drop-in Pandoc 3.13 in Rust."
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 INDEXNOW_KEY = "a8d3f6c2e9417b50d4f8c1e3a6b9072d"
 GSC_FILE = "google2f74e80c9b2d96cd.html"
@@ -61,48 +61,36 @@ NAV = [
 # that `curl -fsSL https://weavon.github.io/weavon/install.sh | sh` works.
 INSTALLERS = ["install.sh", "install.ps1"]
 
-FOOTER_COLUMNS = [
-    (
-        "Product",
-        [
-            ("./", "Overview"),
-            ("./playground.html", "Playground"),
-            ("./benchmarks.html", "Benchmarks"),
-            ("./dashboard.html", "Compatibility"),
-            ("./install.html", "Install"),
-        ],
-    ),
-    (
-        "Guides",
-        [
-            ("./pandoc-replacement.html", "Migration guide"),
-            ("./faster-pandoc.html", "Performance deep dive"),
-            ("./better-pandoc.html", "Native workflows"),
-            ("./pandoc-vs-weavon.html", "Compare tools"),
-            ("./best-pandoc-alternative.html", "Alternatives"),
-            ("./markdown-to-pdf-without-latex.html", "PDF without LaTeX"),
-            ("./embedded-pdf.html", "Embedded PDF"),
-            ("./llm-rag-pipeline.html", "LLM and RAG"),
-            ("./pandoc-lua-filters-rust.html", "Lua filters"),
-            ("./docx-diff-tracked-changes.html", "Word DOCX diff"),
-            ("./pandoc-server-rust.html", "HTTP server"),
-            ("./pandoc-wasm-browser.html", "Browser WebAssembly"),
-            ("./pandoc-python-node-bindings.html", "Python and Node"),
-        ],
-    ),
-    (
-        "Resources",
-        [
-            (REPO, "GitHub"),
-            (RELEASES, "Releases"),
-            (INTEGRATIONS, "Integrations"),
-            ("./llms.txt", "LLMs.txt"),
-            ("./feed.xml", "Atom feed"),
-        ],
-    ),
+FOOTER_PRIMARY = [
+    ("./", "Overview"),
+    ("./playground.html", "Playground"),
+    ("./benchmarks.html", "Benchmarks"),
+    ("./dashboard.html", "Compatibility"),
+    ("./install.html", "Install"),
+    (REPO, "GitHub"),
+    (RELEASES, "Releases"),
+    (INTEGRATIONS, "Integrations"),
 ]
 
-FOOTER = [link for _, items in FOOTER_COLUMNS for link in items]
+FOOTER_MORE = [
+    ("./pandoc-replacement.html", "Migration guide"),
+    ("./faster-pandoc.html", "Performance deep dive"),
+    ("./better-pandoc.html", "Native workflows"),
+    ("./pandoc-vs-weavon.html", "Compare tools"),
+    ("./best-pandoc-alternative.html", "Alternatives"),
+    ("./markdown-to-pdf-without-latex.html", "PDF without LaTeX"),
+    ("./embedded-pdf.html", "Embedded PDF"),
+    ("./llm-rag-pipeline.html", "LLM and RAG"),
+    ("./pandoc-lua-filters-rust.html", "Lua filters"),
+    ("./docx-diff-tracked-changes.html", "Word DOCX diff"),
+    ("./pandoc-server-rust.html", "HTTP server"),
+    ("./pandoc-wasm-browser.html", "Browser WebAssembly"),
+    ("./pandoc-python-node-bindings.html", "Python and Node"),
+    ("./llms.txt", "LLMs.txt"),
+    ("./feed.xml", "Atom feed"),
+]
+
+FOOTER = FOOTER_PRIMARY + FOOTER_MORE
 
 # --------------------------------------------------------------------------
 # Numbers derived from the receipts
@@ -205,6 +193,12 @@ def fill(text: str) -> str:
         "<!--svg-speedup-->": workload_speedup_svg,
         "<!--rings-->": parity_rings,
         "<!--dropin-->": dropin_html,
+        "<!--swap-->": swap_html,
+        "<!--race-->": race_html,
+        "<!--workflows-->": workflows_html,
+        "<!--checked-->": checked_html,
+        "<!--feature-matrix-->": feature_matrix_html,
+        "<!--panda-speed-fx-->": lambda: panda_fx("speed", "panda--fast", PANDA_SPEED_FX),
         "<!--install-more-->": install_more,
     }
     for marker, make in blocks.items():
@@ -223,6 +217,40 @@ def fill(text: str) -> str:
 # Components
 
 
+PANDA_CODING_FX = (
+    '<svg class="panda-fx" viewBox="0 0 512 512" aria-hidden="true" focusable="false">'
+    '<text class="pfx-glyph" x="442" y="192" style="--d:0s">{ }</text>'
+    '<text class="pfx-glyph" x="462" y="114" style="--d:1.3s">&lt;/&gt;</text>'
+    '<text class="pfx-glyph" x="500" y="218" style="--d:2.6s">#</text>'
+    '<g transform="translate(64 78)"><path class="pfx-spark" style="--d:0.8s" d="M0-24C2.4-7 7-2.4 24 0C7 2.4 2.4 7 0 24C-2.4 7-7 2.4-24 0C-7-2.4-2.4-7 0-24Z"/></g>'
+    "</svg>"
+)
+
+PANDA_SWAP_FX = (
+    '<svg class="panda-fx" viewBox="0 0 512 512" aria-hidden="true" focusable="false">'
+    '<g transform="translate(68 88)"><path class="pfx-spark" style="--d:0.3s" d="M0-22C2.2-6.5 6.5-2.2 22 0C6.5 2.2 2.2 6.5 0 22C-2.2 6.5-6.5 2.2-22 0C-6.5-2.2-2.2-6.5 0-22Z"/></g>'
+    '<g transform="translate(442 114)"><path class="pfx-spark" style="--d:1.5s" d="M0-22C2.2-6.5 6.5-2.2 22 0C6.5 2.2 2.2 6.5 0 22C-2.2 6.5-6.5 2.2-22 0C-6.5-2.2-2.2-6.5 0-22Z"/></g>'
+    "</svg>"
+)
+
+PANDA_DOCS_FX = (
+    '<svg class="panda-fx" viewBox="0 0 512 512" aria-hidden="true" focusable="false">'
+    '<circle class="pfx-ring" cx="412" cy="410" r="46"/>'
+    '<circle class="pfx-ring" cx="412" cy="410" r="46" style="--d:1.4s"/>'
+    '<g transform="translate(76 92)"><path class="pfx-spark" style="--d:0.7s" d="M0-22C2.2-6.5 6.5-2.2 22 0C6.5 2.2 2.2 6.5 0 22C-2.2 6.5-6.5 2.2-22 0C-6.5-2.2-2.2-6.5 0-22Z"/></g>'
+    "</svg>"
+)
+
+PANDA_SPEED_FX = (
+    '<svg class="panda-fx" viewBox="0 0 512 512" aria-hidden="true" focusable="false">'
+    '<line class="pfx-streak" x1="-64" y1="186" x2="54" y2="186" style="--d:0s"/>'
+    '<line class="pfx-streak" x1="-92" y1="286" x2="36" y2="286" style="--d:0.55s"/>'
+    '<line class="pfx-streak" x1="-48" y1="378" x2="66" y2="378" style="--d:1.1s"/>'
+    '<g transform="translate(328 54)"><path class="pfx-spark" style="--d:0.4s" d="M0-22C2.2-6.5 6.5-2.2 22 0C6.5 2.2 2.2 6.5 0 22C-2.2 6.5-6.5 2.2-22 0C-6.5-2.2-2.2-6.5 0-22Z"/></g>'
+    "</svg>"
+)
+
+
 def panda(name: str, extra: str = "") -> str:
     """Returns a transparent panda scene. CSS shows the light or the dark image for the theme.
 
@@ -236,9 +264,397 @@ def panda(name: str, extra: str = "") -> str:
     return f'<span class="{klass}" aria-hidden="true"><span class="panda-motion">{images}</span></span>'
 
 
+def panda_fx(name: str, extra: str, fx_svg: str) -> str:
+    """Returns a transparent panda scene paired with subtle theme-colored SVG accents."""
+    images = "".join(
+        f'<img class="panda-{tone}" src="./assets/panda-{name}{suffix}.png" alt="" width="512" height="512" loading="lazy" decoding="async">'
+        for tone, suffix in (("light", ""), ("dark", "-dark"))
+    )
+    klass = f"panda-scene panda-{name}" + (f" {extra}" if extra else "")
+    return f'<span class="{klass}" aria-hidden="true"><span class="panda-motion">{images}</span>{fx_svg}</span>'
+
+
 def peek() -> str:
     """The terminal panda, cut at the top edge of its own window, so it peeks over a card."""
     return f'<span class="peek" aria-hidden="true">{panda("terminal")}</span>'
+
+
+def swap_html() -> str:
+    """The animated drop-in diagram modeled on Wefti: unchanged files, rolling command, checked features."""
+    tools = ["52 readers", "77 writers", "Lua 5.4", "Embedded PDF"]
+    tool_items = "".join(
+        f'<li class="swap-tool" style="--k:{idx}">'
+        '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path class="draw-path" pathLength="1" d="M5 10.5l3.2 3.2L15 6.5"/></svg>'
+        f"<span>{label}</span></li>"
+        for idx, label in enumerate(tools)
+    )
+    return f"""<section class="band swap-band" id="drop-in" aria-labelledby="swap-title">
+<div class="container">
+<h2 class="band-title" id="swap-title" data-reveal>Drop-in when you already use Pandoc</h2>
+<figure class="swap" id="swap-widget" data-animate data-loop data-reveal aria-label="The same Markdown and Lua files run unchanged when pandoc becomes weavon. Readers, writers, Lua 5.4, and embedded PDF keep working.">
+<div class="swap-files" aria-hidden="true">
+<div class="swap-file">
+<div class="swap-file-head"><span>paper.md</span><span class="swap-diff">+0 -0</span></div>
+<pre class="swap-code"><b>---</b>
+<b>title</b>: Field Notes
+<b>bibliography</b>: refs.bib
+<b>---</b></pre>
+</div>
+<div class="swap-file">
+<div class="swap-file-head"><span>filter.lua</span><span class="swap-diff">+0 -0</span></div>
+<pre class="swap-code"><b>function</b> Header(el)
+  <b>return</b> pandoc.Strong(el.content)
+<b>end</b></pre>
+</div>
+</div>
+<svg class="swap-link" viewBox="0 0 72 16" style="--d:0s" aria-hidden="true"><line x1="6" y1="8" x2="66" y2="8"/><circle cx="8" cy="8" r="3"/></svg>
+<div class="swap-core" aria-hidden="true">
+{panda_fx("terminal", "panda--dropin", PANDA_SWAP_FX)}
+<div class="swap-cmd"><span class="term-prompt">$ </span><span class="swap-word"><span class="swap-roll"><span class="is-pandoc">pandoc</span><span class="is-weavon">weavon</span></span></span> paper.md --citeproc -o paper.html</div>
+</div>
+<svg class="swap-link" viewBox="0 0 72 16" style="--d:1.6s" aria-hidden="true"><line x1="6" y1="8" x2="66" y2="8"/><circle cx="8" cy="8" r="3"/></svg>
+<ul class="swap-tools" aria-hidden="true">{tool_items}</ul>
+</figure>
+</div>
+</section>"""
+
+
+def race_html() -> str:
+    """Dual-terminal comparison window comparing Pandoc 3.13 and Weavon using quiet Apple M1 receipts."""
+    by_slug = {slug: (label, size, cells) for slug, label, size, cells in D.COMPETITOR_CASES}
+    modes = [
+        ("md-html", "Markdown to HTML", "doc.md -t html -o doc.html"),
+        ("latex-json", "LaTeX to JSON", "paper.tex -t json -o paper.json"),
+        ("docx-json", "DOCX to JSON", "report.docx -t json -o report.json"),
+    ]
+    payload = {}
+    for slug, label, args in modes:
+        _, size, cells = by_slug[slug]
+        w_ms, w_rss, _ = cells["weavon"]
+        p_ms, p_rss, _ = cells["pandoc"]
+        c_ms = cells["carta"][0]
+        f_cell = cells["ferrodoc"]
+        if f_cell[0] == D.UNSUPPORTED:
+            comp_note = f"Carta 0.0.16 takes {c_ms:.1f} ms (output differs), and ferrodoc 1.0.1 has no LaTeX reader."
+        else:
+            comp_note = f"Carta 0.0.16 takes {c_ms:.1f} ms (output differs) and ferrodoc 1.0.1 takes {f_cell[0]:.1f} ms (output differs)."
+        caption = f"{size} {label}, byte-equal to Pandoc 3.13. {comp_note}"
+        speedup = p_ms / w_ms
+        payload[slug] = {
+            "label": label,
+            "size": size,
+            "pandocCmd": f"pandoc {args}",
+            "weavonCmd": f"weavon --compat=pandoc-3.13 {args}",
+            "pandocMs": round(p_ms, 1),
+            "weavonMs": round(w_ms, 1),
+            "pandocRss": p_rss,
+            "weavonRss": w_rss,
+            "speedup": round(speedup, 1),
+            "caption": caption,
+        }
+    first = payload["md-html"]
+    ratio = round(first["weavonMs"] / first["pandocMs"], 4)
+    buttons = "".join(
+        f'<button type="button" aria-pressed="{"true" if idx == 0 else "false"}" data-race-mode="{slug}">{escape(label)}</button>'
+        for idx, (slug, label, _) in enumerate(modes)
+    )
+    data_attr = escape(json.dumps(payload, separators=(",", ":")))
+    return f"""<section class="showcase" aria-label="Pandoc 3.13 and Weavon on the same document">
+<div class="container">
+<figure class="race window" id="race-widget" data-animate data-reveal data-race="{data_attr}" aria-label="Wall-time comparison between Pandoc 3.13 and Weavon on the same document.">
+<div class="window-bar">
+<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+<div class="seg" role="group" aria-label="Comparison modes" id="race-modes">{buttons}</div>
+<button type="button" class="icon-btn" id="race-replay" aria-label="Replay comparison">{icons.icon("replay", "icon")}</button>
+</div>
+<div class="race-lanes">
+<div class="race-lane">
+<div class="race-lane-head">pandoc {D.PANDOC_VERSION}</div>
+<div class="race-lane-cmd" id="race-cmd-pandoc"><span class="term-prompt">$ </span>{escape(first["pandocCmd"])}</div>
+<ol class="race-lines" id="race-lines-pandoc">
+<li style="--line-idx:0"># {escape(first["size"])} input, quiet Apple M1</li>
+<li style="--line-idx:1"># Peak RSS {first["pandocRss"]:.1f} MiB</li>
+<li style="--line-idx:2"># Reference output written</li>
+</ol>
+<div class="race-bar-wrap" id="race-bar-pandoc">
+<div class="bar-track"><div class="bar-fill is-pandoc" style="--v:1"></div></div>
+<div class="race-bar-meta"><span class="dim">pandoc {D.PANDOC_VERSION}</span><span class="dim" data-race-ms="pandoc">{first["pandocMs"]:,.1f} ms</span></div>
+</div>
+</div>
+<div class="race-lane is-weavon">
+<div class="race-lane-head">weavon {D.WEAVON_VERSION}</div>
+<div class="race-lane-cmd" id="race-cmd-weavon"><span class="term-prompt">$ </span>{escape(first["weavonCmd"])}</div>
+<ol class="race-lines" id="race-lines-weavon">
+<li style="--line-idx:0"># {escape(first["size"])} input, quiet Apple M1</li>
+<li style="--line-idx:1"># Peak RSS {first["weavonRss"]:.1f} MiB</li>
+<li style="--line-idx:2"># Byte-equal output written<span class="race-cursor" aria-hidden="true"></span></li>
+</ol>
+<div class="race-bar-wrap" id="race-bar-weavon">
+<div class="bar-track"><div class="bar-fill is-weavon" style="--v:{ratio:.4f}"></div></div>
+<div class="race-bar-meta"><span class="muted">weavon</span><span class="st-pass" data-race-ms="weavon">{first["weavonMs"]:,.1f} ms ({first["speedup"]:.1f}x faster)</span></div>
+</div>
+</div>
+</div>
+<p class="race-foot" id="race-caption">{escape(first["caption"])}</p>
+</figure>
+</div>
+</section>"""
+
+
+def workflows_html() -> str:
+    """Interactive terminal showcase of native Weavon workflows that go beyond Pandoc."""
+    items = [
+        (
+            "pdf",
+            "PDF without TeX",
+            "weavon report.md --pdf-engine=embedded -o report.pdf",
+            [
+                "Writes PDF 1.7 directly in Rust with no TeX Live installation.",
+                "Supports reproducible bytes with SOURCE_DATE_EPOCH for WinAnsi Latin text.",
+            ],
+            "Embedded PDF guide",
+            "./embedded-pdf.html",
+        ),
+        (
+            "diff",
+            "Word diff",
+            'weavon diff contract-v1.docx contract-v2.docx --author "Legal" -o redline.docx',
+            [
+                "Compares documents semantically across paragraphs, tables, and lists.",
+                "Exports native Word tracked changes, CriticMarkup, HTML, JSON, or PDF redlines.",
+            ],
+            "DOCX tracked changes guide",
+            "./docx-diff-tracked-changes.html",
+        ),
+        (
+            "chunk",
+            "RAG chunks",
+            "weavon chunk handbook.docx --max-tokens 512 -o chunks.jsonl",
+            [
+                "Splits documents along heading structure into newline-delimited JSON.",
+                "Includes heading_path, markdown, token_estimate, char_count, and block bounds.",
+            ],
+            "LLM and RAG pipeline guide",
+            "./llm-rag-pipeline.html",
+        ),
+        (
+            "build",
+            "Parallel build",
+            "weavon build docs/ --output-dir dist -j 8",
+            [
+                "Converts folders in parallel into an output directory with a shared bibliography cache.",
+                "Pair with weavon.yaml profiles or weavon watch for live rebuilds when inputs change.",
+            ],
+            "Native workflows guide",
+            "./better-pandoc.html#workflows",
+        ),
+        (
+            "lint",
+            "Lint and format",
+            "weavon lint docs/*.md --diagnostics=sarif > lint.sarif",
+            [
+                "Checks 10 accessibility and DocOps rules and outputs text, JSON, or SARIF 2.1.0.",
+                "Use weavon fmt to normalize Markdown while refusing any change to the document tree.",
+            ],
+            "Quality checks guide",
+            "./better-pandoc.html#quality",
+        ),
+        (
+            "diagrams",
+            "Diagrams",
+            "weavon spec.md -f markdown+x_diagrams -o spec.html",
+            [
+                "Renders Mermaid flowcharts and sequence diagrams, Graphviz DOT, and D2 as inline SVG.",
+                "Runs in pure Rust with no headless browser, Node runtime, or external binary.",
+            ],
+            "Authoring tools guide",
+            "./better-pandoc.html#quality",
+        ),
+    ]
+    buttons = []
+    panels = []
+    for idx, (key, label, cmd, notes, link_label, href) in enumerate(items):
+        selected = "true" if idx == 0 else "false"
+        buttons.append(
+            f'<button type="button" role="tab" id="wf-tab-{key}" aria-controls="wf-panel-{key}" aria-selected="{selected}">'
+            f"{escape(label)}</button>"
+        )
+        note_lines = "".join(
+            f'<li style="--line-idx:{n}"># {escape(line)}</li>'
+            for n, line in enumerate(notes)
+        )
+        panels.append(
+            f'<div role="tabpanel" class="wf-panel" id="wf-panel-{key}" aria-labelledby="wf-tab-{key}">'
+            f'<p class="panel-label">{escape(label)}</p>'
+            f'<div class="command wf-cmd"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">$ </span><code>{escape(cmd, quote=False)}</code></pre>'
+            f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>'
+            f'<ol class="wf-lines">{note_lines}</ol>'
+            f'<div class="wf-foot"><a class="text-link" href="{href}"><span>{escape(link_label)}</span>{icons.icon("arrow", "icon")}</a></div>'
+            "</div>"
+        )
+    return f"""<section class="band" id="workflows" aria-labelledby="workflows-title">
+<div class="container">
+<div class="band-head-row" data-reveal>
+<h2 class="band-title" id="workflows-title">More than a converter</h2>
+<a class="text-link" href="./better-pandoc.html"><span>All native workflows</span>{icons.icon("arrow", "icon")}</a>
+</div>
+<div class="window wf-window" id="workflows-widget" data-reveal>
+<div class="window-bar">
+<span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+<div class="seg tab-list" role="tablist" aria-label="Native workflows">{"".join(buttons)}</div>
+</div>
+<div class="wf-body">{"".join(panels)}</div>
+</div>
+</div>
+</section>"""
+
+
+def checked_html() -> str:
+    """Wefti-style verification snapshot driven by live repository receipts."""
+    caps = capabilities_summary()
+    corpus = load_json("spec/corpus.json")["totals"]
+    suite = load_json("spec/pandoc-testsuite.json")["totals"]
+    c_pass, c_total = D.CONFORMANCE["passing"], D.CONFORMANCE["total"]
+    c_pct = f"{100 * c_pass / c_total:.2f}%"
+    in_p, in_t = caps["inputFormats"]["passing"], caps["inputFormats"]["total"]
+    out_p, out_t = caps["outputFormats"]["passing"], caps["outputFormats"]["total"]
+    hl = D.HIGHLIGHT_LANGUAGES
+    formats_total = in_t + out_t
+    weavon_mb = f"{D.BINARY_SIZES[0][1] / 1e6:.2f} MB"
+    strips = [
+        ("Input formats", f"{in_p} of {in_t} pass", in_p / in_t, "2 partial, 0 fail"),
+        ("Output formats", f"{out_p} of {out_t} pass", out_p / out_t, "1 partial, 0 fail"),
+        ("Highlight languages", f"{hl} of {hl} pass", 1.0, "0 replay diffs"),
+    ]
+    strip_html = "".join(
+        f'<figure class="os-strip" aria-label="{name}, {label}, {detail}.">'
+        f'<div class="os-head"><span class="os-name">{name}<span class="os-arch">{detail}</span></span>'
+        f'<span class="os-val"><span>{label}</span><span class="st st-pass">{icons.icon("check", "icon")}</span></span></div>'
+        f'<div class="bar-track" aria-hidden="true"><div class="bar-fill is-pass" style="--v:{ratio:.4f}"></div></div></figure>'
+        for name, label, ratio, detail in strips
+    )
+    tiles = [
+        (f'{fmt_int(corpus["pass"])}<span class="tile-total"> / {fmt_int(corpus["units"])}</span>', "Real documents", "230 files, 3 targets"),
+        (f'{fmt_int(D.LUA["equal"])}<span class="tile-total"> / {fmt_int(D.LUA["total"])}</span>', "Lua 5.4 APIs", "plus LPeg 1.1.0"),
+        (f'{fmt_int(D.SERVER["matrixEqual"])}<span class="tile-total"> / {fmt_int(D.SERVER["matrixTotal"])}</span>', "Server matrix", "15 deliberate"),
+        (f'{fmt_int(suite["pass"])}<span class="tile-total"> / {fmt_int(suite["run"])}</span>', "Pandoc test suite", "3 GPL completions"),
+    ]
+    tile_html = "".join(
+        f'<figure class="tile">'
+        f'<div class="tile-num">{num}</div>'
+        f'<figcaption class="tile-label">{label}</figcaption>'
+        f'<div class="tile-foot"><span class="st st-pass">{icons.icon("check", "icon")}<span>{foot}</span></span></div>'
+        "</figure>"
+        for num, label, foot in tiles
+    )
+    return f"""<section class="band" id="checked" aria-labelledby="checked-title">
+<div class="container">
+<div class="weaver-head" data-reveal>
+<h2 class="band-title" id="checked-title">Checked against Pandoc {D.PANDOC_VERSION}</h2>
+{panda_fx("docs", "panda--verified", PANDA_DOCS_FX)}
+</div>
+<div class="card verify" data-animate data-reveal>
+<div class="verify-os">
+<div class="big-stat"><div class="big-num">{fmt_int(c_pass)} / {fmt_int(c_total)}</div><div class="big-cap">Conformance units equal, {c_pct}</div></div>
+<div class="os-strips">{strip_html}</div>
+</div>
+<div class="tiles">{tile_html}</div>
+</div>
+<div class="stat-row" data-reveal>
+<figure class="big-stat"><div class="big-num">{formats_total}</div><figcaption class="big-cap">Input and output formats</figcaption></figure>
+<figure class="big-stat"><div class="big-num">{weavon_mb}</div><figcaption class="big-cap">Stripped ARM64 binary</figcaption></figure>
+<figure class="big-stat"><div class="big-num">0</div><figcaption class="big-cap">Regressions</figcaption></figure>
+</div>
+<div class="band-cta" data-reveal>
+<a class="btn btn-soft" href="./dashboard.html"><span>Full compatibility report</span>{icons.icon("arrow", "icon")}</a>
+</div>
+</div>
+</section>"""
+
+
+def feature_matrix_html() -> str:
+    """Wefti-style filterable comparison table plus native subcommands and ecosystem cards."""
+    check = f'<span class="st-pass">{icons.icon("check", "icon")}<span class="visually-hidden">yes</span></span>'
+    gap = f'<span class="dim">{icons.icon("minus", "icon")}<span class="visually-hidden">not available</span></span>'
+    rows = [
+        ("same", True, "52 input and 77 output formats", check, check),
+        ("same", True, "Lua 5.4 filters, LPeg, and custom writers", check, check),
+        ("same", False, "Citations with <code>--citeproc</code> and CSL 1.0.2", check, check),
+        ("same", False, "All 194 built-in syntax highlighting languages", check, check),
+        ("same", False, "HTTP and CGI server (<code>pandoc-server</code>)", check, check),
+        ("weavon-only", True, "Embedded PDF 1.7 engine with no TeX", "<code>--pdf-engine=embedded</code>", gap),
+        ("weavon-only", True, "Semantic diff with Word tracked changes", "<code>weavon diff</code>", gap),
+        ("weavon-only", True, "JSON Lines chunks for RAG pipelines", "<code>weavon chunk</code>", gap),
+        ("weavon-only", True, "Parallel project builds and watch mode", "<code>weavon build</code>, <code>watch</code>", gap),
+        ("weavon-only", False, "Linter with SARIF 2.1.0 and safe Markdown formatter", "<code>lint</code>, <code>fmt</code>", gap),
+        ("weavon-only", False, "Mermaid, Graphviz DOT, and D2 diagrams as SVG", "<code>+x_diagrams</code>", gap),
+        ("weavon-only", True, "WebAssembly, C ABI, Python, and Node.js bindings", "1.86 MiB gzipped core WASM", gap),
+        ("different", False, "Single release binary size (ARM64)", "9.38 MB stripped", '<span class="muted">195.4 MB</span>'),
+        ("different", False, "Written in", "Rust", '<span class="muted">Haskell</span>'),
+    ]
+    tr_html = "".join(
+        f'<tr data-group="{group}"{" data-hl" if hl else ""}>'
+        f'<th scope="row">{feat}</th><td class="cmp-cell">{weav}</td><td class="cmp-cell">{pand}</td></tr>'
+        for group, hl, feat, weav, pand in rows
+    )
+    subcommands = [
+        ("weavon convert", "./pandoc-replacement.html"),
+        ("weavon diff", "./docx-diff-tracked-changes.html"),
+        ("weavon chunk", "./llm-rag-pipeline.html"),
+        ("weavon build", "./better-pandoc.html#workflows"),
+        ("weavon watch", "./better-pandoc.html#workflows"),
+        ("weavon lint", "./better-pandoc.html#quality"),
+        ("weavon fmt", "./better-pandoc.html#quality"),
+        ("weavon server", "./pandoc-server-rust.html"),
+        ("weavon lua", "./pandoc-lua-filters-rust.html"),
+        ("weavon doctor", "./install.html"),
+    ]
+    ecosystems = [
+        ("Markdown and CommonMark", "./index.html#drop-in"),
+        ("LaTeX and BibTeX", "./pandoc-vs-weavon.html"),
+        ("Word DOCX and ODT", "./docx-diff-tracked-changes.html"),
+        ("Embedded PDF 1.7", "./embedded-pdf.html"),
+        ("EPUB and HTML", "./better-pandoc.html"),
+        ("Python ctypes", "./pandoc-python-node-bindings.html"),
+        ("Node.js 22", "./pandoc-python-node-bindings.html"),
+        ("Browser WebAssembly", "./pandoc-wasm-browser.html"),
+        ("C ABI", "./install.html"),
+        ("Docker and GitHub Actions", "./install.html"),
+    ]
+    sub_links = "".join(f'<li><a href="{href}"><code>{label}</code></a></li>' for label, href in subcommands)
+    eco_links = "".join(f'<li><a href="{href}">{label}</a></li>' for label, href in ecosystems)
+    return f"""<section class="band" id="compare" aria-labelledby="compare-title">
+<div class="container">
+<div class="band-head-row" data-reveal>
+<div class="weaver-inline">
+<h2 class="band-title" id="compare-title">Same commands, more tools</h2>
+{panda("diff", "panda--inline")}
+</div>
+<div class="seg" role="group" aria-label="Filter comparison rows" id="cmp-filter">
+<button type="button" aria-pressed="true" data-cmp-group="highlights">Highlights</button>
+<button type="button" aria-pressed="false" data-cmp-group="all">All</button>
+<button type="button" aria-pressed="false" data-cmp-group="weavon-only">Weavon only</button>
+<button type="button" aria-pressed="false" data-cmp-group="same">Same as Pandoc</button>
+</div>
+</div>
+<div class="card table-card" id="cmp-panel" data-filter="highlights" data-reveal>
+<table class="cmp-table">
+<thead><tr><th scope="col">Feature</th><th scope="col" class="cmp-col">Weavon</th><th scope="col" class="cmp-col">Pandoc {D.PANDOC_VERSION}</th></tr></thead>
+<tbody>{tr_html}</tbody>
+</table>
+</div>
+<div class="gl-grid" data-reveal>
+<div class="card gl-card">
+<h3 class="card-title">Native subcommands</h3>
+<ul class="gl-list" aria-label="Native subcommands">{sub_links}</ul>
+</div>
+<div class="card gl-card">
+<h3 class="card-title">Formats and ecosystems</h3>
+<ul class="gl-list" aria-label="Formats and ecosystems">{eco_links}</ul>
+</div>
+</div>
+</div>
+</section>"""
 
 
 def compare_value(metric: str, cell: tuple) -> float:
@@ -368,7 +784,7 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
     )
     return (
         f'<figure class="compare" id="{chart_id}" data-compare data-reveal>'
-        f'<div class="compare-head"><div class="tab-list compare-tabs" role="tablist" aria-label="Metric">{"".join(tabs)}</div>'
+        f'<div class="compare-head"><div class="seg tab-list compare-tabs" role="tablist" aria-label="Metric">{"".join(tabs)}</div>'
         f'<label class="field compare-case"><span>Conversion</span><select data-compare-case>{options}</select></label></div>'
         f'<ul class="compare-legend">{legend}</ul>'
         f'{"".join(panels)}'
@@ -760,7 +1176,7 @@ def install_more() -> str:
         f'<div role="tabpanel" class="install-group" id="more-{key}" aria-labelledby="more-tab-{key}"><p class="panel-label">{label}</p>{body}</div>'
         for key, label, _, body, _ in groups
     )
-    return f'<div class="install-more"><div class="tab-list" role="tablist" aria-label="Install group">{tabs}</div>{panels}</div>'
+    return f'<div class="install-more"><div class="seg tab-list" role="tablist" aria-label="Install group">{tabs}</div>{panels}</div>'
 
 
 # --------------------------------------------------------------------------
@@ -1106,25 +1522,27 @@ def field_svg(strand: str, accent: str) -> str:
 
 
 def og_svg() -> str:
-    # A plain weave fills the right half of the card, under the panda.
-    h, v = weave_paths(8, 42, 84, 0, 672, 16)
-    font = "ui-sans-serif, system-ui, -apple-system, Helvetica, Arial, sans-serif"
+    font = "-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
     mark = brand.head_body(brand.DARK)
-    panda = brand.mascot_body(brand.DARK)
+    panda_badge = brand.mascot_badge_body(brand.DARK)
+    grid_v = "".join(f'<line x1="{x}" y1="0" x2="{x}" y2="630"/>' for x in range(48, 1200, 48))
+    grid_h = "".join(f'<line x1="0" y1="{y}" x2="1200" y2="{y}"/>' for y in range(48, 630, 48))
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-<title>Weavon, the Pandoc command line rebuilt in Rust</title>
-<defs><radialGradient id="og-halo" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#1ec2b3" stop-opacity="0.22"/><stop offset="1" stop-color="#1ec2b3" stop-opacity="0"/></radialGradient>
-<linearGradient id="og-fade" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#0b0f14"/><stop offset="0.35" stop-color="#0b0f14" stop-opacity="0"/></linearGradient></defs>
-<rect width="1200" height="630" fill="#0b0f14"/>
-<g transform="translate(560 -21)" fill="none" stroke-width="18" opacity="0.10"><path d="{h}" stroke="#eef2f6"/><path d="{v}" stroke="#1ec2b3"/></g>
-<rect x="560" width="640" height="630" fill="url(#og-fade)"/>
-<circle cx="900" cy="315" r="270" fill="url(#og-halo)"/>
-<g transform="translate(708 123) scale(1.5)">{panda}</g>
-<g transform="translate(80 78) scale(1.75)">{mark}</g>
-<text x="152" y="120" fill="#eef2f6" font-family="{font}" font-size="50" font-weight="800" letter-spacing="-2">weavon</text>
-<text font-family="{font}" font-size="64" font-weight="800" letter-spacing="-2.4" fill="#eef2f6"><tspan x="76" y="262">The Pandoc</tspan><tspan x="76" y="336">command line,</tspan><tspan x="76" y="410" fill="#1ec2b3">rebuilt in Rust</tspan></text>
-<text x="80" y="520" fill="#c3ccd7" font-family="{font}" font-size="29" font-weight="600">42x faster Markdown to HTML · 9.38 MB binary</text>
-<text x="80" y="562" fill="#96a3b3" font-family="{font}" font-size="24">MIT or Apache-2.0 · Pandoc 3.13 compatible · weavon.github.io/weavon</text>
+<title>Weavon, the fast document toolchain in Rust</title>
+<defs>
+<radialGradient id="og-glow-a" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#22c3b2" stop-opacity="0.22"/><stop offset="1" stop-color="#22c3b2" stop-opacity="0"/></radialGradient>
+<radialGradient id="og-glow-b" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#d99b43" stop-opacity="0.14"/><stop offset="1" stop-color="#d99b43" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1200" height="630" fill="#0e0e0f"/>
+<g stroke="#f4f1ea" stroke-opacity="0.045" stroke-width="1">{grid_v}{grid_h}</g>
+<circle cx="905" cy="315" r="300" fill="url(#og-glow-a)"/>
+<circle cx="340" cy="180" r="260" fill="url(#og-glow-b)"/>
+<g transform="translate(756 167) scale(1.16)">{panda_badge}</g>
+<g transform="translate(80 76) scale(1.65)">{mark}</g>
+<text x="148" y="118" fill="#f4f1ea" font-family="{font}" font-size="44" font-weight="700" letter-spacing="-1.6">Weavon</text>
+<text font-family="{font}" font-size="64" font-weight="700" letter-spacing="-2.4" fill="#f4f1ea"><tspan x="76" y="274">The fast document</tspan><tspan x="76" y="348">toolchain <tspan fill="#22c3b2">in Rust.</tspan></tspan></text>
+<text x="80" y="454" fill="#aeaba4" font-family="{font}" font-size="27" font-weight="500">Up to 46x faster than Pandoc · PDF, diff, lint, chunks</text>
+<text x="80" y="544" fill="#9f9c95" font-family="{font}" font-size="23">MIT or Apache-2.0 · 9.38 MB binary · weavon.github.io/weavon</text>
 </svg>
 """
 
@@ -1178,9 +1596,9 @@ THEME_SCRIPT = (
     "var r=document.documentElement;r.setAttribute(\"data-theme\",t);r.classList.add(\"js\")})();</script>"
 )
 
-ICON_REPO = icons.icon("repo")
-ICON_MOON = icons.icon("moon", "icon icon-moon")
-ICON_SUN = icons.icon("sun", "icon icon-sun")
+ICON_REPO = icons.icon("github")
+ICON_MOON = icons.icon("moon", "icon theme-moon")
+ICON_SUN = icons.icon("sun", "icon theme-sun")
 ICON_COPY = icons.icon("copy", "icon icon-copy")
 ICON_CHECK = icons.icon("check", "icon icon-check")
 
@@ -1188,7 +1606,7 @@ ICON_CHECK = icons.icon("check", "icon icon-check")
 INSTALL_ICONS = {"unix": "terminal", "pandoc": "link", "windows": "windows", "cargo": "package", "brew": "package"}
 
 
-def install_widget(widget_id: str, tabs: list[tuple]) -> str:
+def install_widget(widget_id: str, tabs: list[tuple], *, hero_peek: bool = False) -> str:
     """Returns the tabbed install commands. `index.js` selects the tab of the visitor's system."""
     buttons, panels = [], []
     for index, (key, label, code, note, system) in enumerate(tabs):
@@ -1196,19 +1614,23 @@ def install_widget(widget_id: str, tabs: list[tuple]) -> str:
         os_attr = f' data-os="{system}"' if system else ""
         buttons.append(
             f'<button type="button" role="tab" id="{widget_id}-tab-{key}" aria-controls="{widget_id}-{key}" aria-selected="{selected}"{os_attr}>'
-            f'{icons.icon(INSTALL_ICONS.get(key, "terminal"))}<span>{escape(label)}</span></button>'
+            f'{escape(label)}</button>'
         )
-        note_html = f'<p class="panel-note">{inline(note)}</p>' if note else ""
+        note_html = f'<p class="panel-note">{inline(note)}</p>' if note and not hero_peek else ""
+        prompt = "PS&gt; " if key == "windows" else "$ "
         panels.append(
-            f'<div role="tabpanel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}">'
+            f'<div role="tabpanel" class="install-panel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}">'
             f'<p class="panel-label">{escape(label)}</p>'
-            f'<div class="command">{code_block(code)}'
-            f'<button type="button" class="copy-button" data-copy aria-label="Copy the {escape(label)} command">{ICON_COPY}{ICON_CHECK}<span class="copy-label">Copy</span></button></div>'
+            f'<div class="command install-cmd"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">{prompt}</span><code>{escape(code.strip(), quote=False)}</code></pre>'
+            f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>'
             f"{note_html}</div>"
         )
+    peek_art = panda_fx("coding", "panda--peek", PANDA_CODING_FX) if hero_peek else ""
+    klass = "install-widget install" if hero_peek else "install-widget"
     return (
-        f'<div class="install-widget" id="{widget_id}" data-install>'
-        f'<div class="tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div>'
+        f'<div class="{klass}" id="{widget_id}" data-install>'
+        f'{peek_art}'
+        f'<div class="seg tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div>'
         f'{"".join(panels)}</div>'
     )
 
@@ -1217,39 +1639,37 @@ def header(page: str) -> str:
     links = []
     for href, label, target in NAV:
         current = ' aria-current="page"' if target == page else ""
-        extra = ' class="nav-home"' if target == "index.html" else ""
+        extra = ' class="opt-overview"' if target == "index.html" else ""
         links.append(f'<a href="{href}"{extra}{current}>{label}</a>')
     return f"""<a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header">
+<div class="page-loader" aria-hidden="true"></div>
 <div class="scroll-progress" aria-hidden="true"></div>
-<div class="wrap header-bar">
-<a class="brand" href="./">{INLINE_MARK}<span>weavon</span></a>
-<nav class="site-nav" aria-label="Main">{"".join(links)}</nav>
-<div class="header-tools">
-<a class="icon-button" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
-<button class="icon-button theme-switch" type="button" role="switch" aria-checked="true" aria-label="Dark theme is on" data-theme-switch>{ICON_MOON}{ICON_SUN}</button>
+<header class="topbar site-header">
+<div class="topbar-inner">
+<a class="brand" href="./" aria-label="Weavon home">{INLINE_MARK}<span>Weavon</span></a>
+<nav class="nav site-nav" aria-label="Main">{"".join(links)}</nav>
+<div class="topbar-actions">
+<a class="icon-btn" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
+<button class="theme-toggle theme-switch" type="button" role="switch" aria-checked="true" aria-label="Dark theme is on" data-theme-switch><span class="theme-knob" aria-hidden="true"></span>{ICON_MOON}{ICON_SUN}</button>
 </div>
 </div>
 </header>"""
 
 
 def footer() -> str:
-    cols = []
-    for title, links in FOOTER_COLUMNS:
-        slug = title.lower()
-        items = "".join(f'<li><a href="{escape(href)}">{escape(label)}</a></li>' for href, label in links)
-        cols.append(
-            f'<div class="footer-col footer-col-{slug}">'
-            f'<h2 class="footer-heading">{escape(title)}</h2>'
-            f'<ul class="footer-links">{items}</ul></div>'
-        )
-    return f"""<footer class="site-footer">
-<div class="wrap footer-grid">
-<div class="footer-brand">
-<p class="brand">{INLINE_MARK}<span>weavon</span></p>
-<p>Weavon {D.WEAVON_VERSION}. MIT or Apache-2.0. Not affiliated with the Pandoc project.</p>
+    primary = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRIMARY)
+    more = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_MORE)
+    return f"""<footer class="footer site-footer">
+<div class="container footer-inner">
+<p class="brand brand-sm">{INLINE_MARK}<span>Weavon</span></p>
+<nav class="footer-nav" aria-label="Footer">{primary}</nav>
+<details class="footer-more fold">
+<summary>Guides and feeds</summary>
+<nav class="footer-more-nav" aria-label="Guides and feeds">{more}</nav>
+</details>
 </div>
-<nav class="footer-cols" aria-label="Site map">{"".join(cols)}</nav>
+<div class="container footer-legal">
+<span>Weavon {D.WEAVON_VERSION}. MIT or Apache-2.0. Not affiliated with the Pandoc project.</span>
 </div>
 </footer>"""
 
@@ -1270,8 +1690,8 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 <meta name="description" content="{d}">
 <meta name="robots" content="{robots}">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f7f9fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e0f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
 <link rel="canonical" href="{url}">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms.txt" title="LLMs.txt">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms-full.txt" title="LLMs full reference">
@@ -1305,23 +1725,23 @@ TOOL_PAGES = {"playground.html", "dashboard.html"}
 
 
 def page_html(page: str, spec: dict, main: str, graph: list[dict]) -> str:
-    # Tool pages open into their workspace, with no decorative field.
-    field = "" if page in TOOL_PAGES else '<div class="weave-field" aria-hidden="true"></div>\n'
     return (
         head(page, spec["title"], spec["description"], spec.get("og_type", "article"), graph, spec.get("scripts", []))
         + "\n<body>\n"
         + header(page)
-        + f'\n<main id="main">\n{field}{main}\n</main>\n'
+        + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
         + "\n</body>\n</html>\n"
     )
 
 
-def faq_html(faqs: list[tuple[str, str]], title: str = "Questions and answers") -> str:
+def faq_html(faqs: list[tuple[str, str]], title: str = "Common questions") -> str:
     items = "\n".join(
-        f"<details><summary>{inline(fill(question))}</summary><p>{inline(fill(answer))}</p></details>" for question, answer in faqs
+        f'<details class="faq-item"><summary>{inline(fill(question))}</summary>'
+        f'<div class="faq-answer"><div class="faq-inner"><p>{inline(fill(answer))}</p></div></div></details>'
+        for question, answer in faqs
     )
-    return f'<section id="faq" aria-labelledby="faq-title">\n<h2 id="faq-title">{title}</h2>\n<div class="faq">\n{items}\n</div>\n</section>'
+    return f'<section class="band" id="faq" aria-labelledby="faq-title">\n<h2 class="band-title" id="faq-title" data-reveal>{title}</h2>\n<div class="faq-list faq" data-stagger>\n{items}\n</div>\n</section>'
 
 
 def steps_html(steps: list[dict]) -> str:
@@ -1862,7 +2282,7 @@ def playground_main() -> str:
 <div class="drop-zone" data-drop="pg-new"><textarea id="pg-new" class="code" spellcheck="false" aria-label="New document"></textarea></div>
 </div>
 </section>
-<section class="pane" aria-labelledby="pg-output-title">
+<section class="pane" id="pg-pane-output" aria-labelledby="pg-output-title">
 <div class="pane-head"><h2 id="pg-output-title">Output</h2>
 <div class="tab-list" role="tablist" id="pg-views" aria-label="Output view" hidden><button type="button" role="tab" id="pg-view-source" aria-controls="pg-out-source" aria-selected="true">Source</button><button type="button" role="tab" id="pg-view-preview" aria-controls="pg-out-preview" aria-selected="false">Preview</button></div>
 <div class="pane-actions">
@@ -1886,23 +2306,20 @@ def playground_main() -> str:
 
 
 def index_main(spec: dict) -> str:
-    return f"""<section class="hero wrap" aria-labelledby="hero-title">
-<div class="hero-grid">
-<div class="hero-copy">
-<h1 id="hero-title">{spec["h1"]}</h1>
-<p class="hero-lede">{inline(fill(spec["lede"]))}</p>
-{install_widget("install", site_copy.INSTALL_TABS)}
+    return f"""<section class="hero" aria-labelledby="hero-title">
+<div class="hero-glow" aria-hidden="true"><span class="glow-a"></span><span class="glow-b"></span></div>
+<div class="container hero-inner">
+<h1 class="hero-title" id="hero-title">{spec["h1"]}</h1>
+<p class="hero-sub">{inline(fill(spec["lede"]))}</p>
 <div class="hero-actions">
-<a class="button" href="./playground.html">{icons.icon("play")}<span>Try in browser</span></a>
-<a class="text-link" href="./dashboard.html">Compatibility{icons.icon("arrow")}</a>
+<a class="btn btn-primary" href="./playground.html">{icons.icon("play", "icon")}<span>Try in browser</span></a>
 </div>
-</div>
-<div class="hero-art">{panda("coding")}</div>
-</div>
+{install_widget("install", site_copy.INSTALL_TABS, hero_peek=True)}
 <noscript><p class="noscript-note">Each install method is shown in full. JavaScript only adds the tabs and the copy buttons.</p></noscript>
+</div>
 </section>
 {fill(spec["body"])}
-<div class="wrap section">
+<div class="container narrow">
 {faq_html(spec["faqs"])}
 </div>"""
 
@@ -1980,19 +2397,19 @@ def render_embedded_pdf() -> str:
 
 
 def render_404() -> str:
-    links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_COLUMNS[0][1] + FOOTER_COLUMNS[1][1][:6])
+    links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_PRIMARY[:5] + FOOTER_MORE[:6])
     copy = site_copy.NOT_FOUND
-    main = f"""<div class="wrap not-found">
+    main = f"""<div class="container not-found">
 <div class="not-found-art">{panda("404")}</div>
 <h1>{copy["h1"]}</h1>
 <p>{copy["text"]}</p>
-<ul>{links}</ul>
+<ul class="gl-list">{links}</ul>
 </div>"""
     return (
         head("404.html", copy["title"], copy["description"], "website", None, [], robots="noindex,follow", base="/weavon/")
         + "\n<body>\n"
         + header("404.html")
-        + f'\n<main id="main">\n<div class="weave-field" aria-hidden="true"></div>\n{main}\n</main>\n'
+        + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
         + "\n</body>\n</html>\n"
     )
@@ -2103,8 +2520,8 @@ def manifest() -> str:
             "start_url": "./",
             "scope": "./",
             "display": "standalone",
-            "background_color": "#0b0f14",
-            "theme_color": "#0b0f14",
+            "background_color": "#0e0e0f",
+            "theme_color": "#0e0e0f",
             "icons": [
                 {"src": "./assets/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
                 {"src": "./assets/weavon-avatar.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
@@ -2150,8 +2567,8 @@ def outputs() -> dict[str, str | bytes]:
             "assets/weavon-mark.svg": brand.head_svg(brand.LIGHT),
             "assets/weavon-mark-dark.svg": brand.head_svg(brand.DARK),
             "assets/weavon-mascot.svg": brand.themed_mascot_svg(),
-            "assets/weave-field.svg": field_svg("#eef2f6", "#1ec2b3"),
-            "assets/weave-field-light.svg": field_svg("#0f172a", "#0b8075"),
+            "assets/weave-field.svg": field_svg("#f4f1ea", "#22c3b2"),
+            "assets/weave-field-light.svg": field_svg("#141416", "#0c7a6e"),
             "assets/og-card.svg": og_svg(),
             "wasm/weavon.mjs": (ROOT / "crates/weavon-wasm/js/weavon.mjs").read_bytes(),
         }

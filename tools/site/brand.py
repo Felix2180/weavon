@@ -7,8 +7,9 @@ the social card cannot drift apart.
 The panda is a minimalist head: an outline of uniform weight, two round
 ears, two tilted eye patches and a rounded nose. The shapes are a trace of
 the reference drawing that the owner chose. The trace is in a 256 by 256
-box and is symmetric about x = 128. `head_body` draws the same shapes in a
-32 by 32 box for the favicon and the header.
+box and is symmetric about x = 128. Each mark sets the panda on a warm
+off-white backdrop (`#f3efe6`) so the charcoal ears and ivory face read
+clearly on both dark and light surfaces.
 
 A `Palette` gives the colors. Its values can be hex colors or CSS `var()`
 references, so an inline SVG follows the theme of the page.
@@ -24,19 +25,27 @@ from dataclasses import dataclass
 class Palette:
     ink: str  # the outline, the ears, the eye patches and the nose
     face: str  # the face inside the outline
-    rim: str | None  # a light edge around the silhouette, so that the ears show on a dark background
+    bg: str  # the warm off-white backdrop behind the panda
+    border: str | None  # subtle border around the rounded badge
+    rim: str | None = None  # optional outer edge if rendered without a badge
 
 
-LIGHT = Palette(ink="#0b0f14", face="#ffffff", rim=None)
-DARK = Palette(ink="#0b0f14", face="#f8fafc", rim="#f8fafc")
-THEMED = Palette(ink="var(--panda-ink)", face="var(--panda-face)", rim="var(--panda-rim)")
+OFF_WHITE = "#f3efe6"
+LIGHT = Palette(ink="#13171d", face="#fcfbf8", bg=OFF_WHITE, border="#ddd5c7")
+DARK = Palette(ink="#13171d", face="#fcfbf8", bg=OFF_WHITE, border="#ebe6da")
+THEMED = Palette(
+    ink="var(--panda-ink)",
+    face="var(--panda-face)",
+    bg="var(--panda-bg)",
+    border="var(--panda-border)",
+)
 
 # --------------------------------------------------------------------------
 # The geometry, in the 256 by 256 box.
 
 AXIS = 128
 STROKE = 11.8  # the weight of the outline
-RIM = 4.2  # the width of the light edge outside the silhouette
+RIM = 4.2  # the width of an optional light edge outside the silhouette
 
 EAR_DX, EAR_Y, EAR_R = 81.25, 50.9, 36.35
 
@@ -138,20 +147,33 @@ def mascot_body(p: Palette, weight: float = 1.0) -> str:
     )
 
 
+def mascot_badge_body(p: Palette, weight: float = 1.0) -> str:
+    """Returns the panda head centered on a warm off-white rounded tile in the 256 box."""
+    stroke_attr = f' stroke="{p.border}" stroke-width="3"' if p.border else ""
+    return (
+        f'<rect x="2" y="2" width="252" height="252" rx="56" fill="{p.bg}"{stroke_attr}/>'
+        f'<g transform="translate(25.6 25.6) scale(0.8)">{mascot_body(p, weight)}</g>'
+    )
+
+
 def mascot_svg(p: Palette, title: str = "Weavon panda", size: int | None = 256) -> str:
     dims = f' width="{size}" height="{size}"' if size else ""
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"{dims} role="img">'
-        f"<title>{title}</title>{mascot_body(p)}</svg>\n"
+        f"<title>{title}</title>{mascot_badge_body(p)}</svg>\n"
     )
 
 
-def head_body(p: Palette, weight: float = 1.0) -> str:
-    """Returns the panda head in the 32 by 32 box."""
-    return f'<g transform="scale(0.125)">{mascot_body(p, weight)}</g>'
+def head_body(p: Palette, weight: float = 1.08) -> str:
+    """Returns the panda head on a warm off-white rounded tile in the 32 by 32 box."""
+    stroke_attr = f' stroke="{p.border}" stroke-width="1"' if p.border else ""
+    return (
+        f'<rect x="0.75" y="0.75" width="30.5" height="30.5" rx="8.5" fill="{p.bg}"{stroke_attr}/>'
+        f'<g transform="translate(3.2 3.2) scale(0.1)">{mascot_body(p, weight)}</g>'
+    )
 
 
-def head_svg(p: Palette, size: int = 32, weight: float = 1.0) -> str:
+def head_svg(p: Palette, size: int = 32, weight: float = 1.08) -> str:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="{size}" height="{size}">'
         f"<title>Weavon</title>{head_body(p, weight)}</svg>\n"
@@ -159,8 +181,8 @@ def head_svg(p: Palette, size: int = 32, weight: float = 1.0) -> str:
 
 
 THEME_STYLE = (
-    "<style>svg{--panda-ink:#0b0f14;--panda-face:#ffffff;--panda-rim:transparent}"
-    "@media (prefers-color-scheme: dark){svg{--panda-face:#f8fafc;--panda-rim:#f8fafc}}</style>"
+    "<style>svg{--panda-ink:#13171d;--panda-face:#fcfbf8;--panda-bg:#f3efe6;--panda-border:#ddd5c7}"
+    "@media (prefers-color-scheme: dark){svg{--panda-border:#ebe6da}}</style>"
 )
 
 
@@ -168,12 +190,12 @@ def themed_mascot_svg() -> str:
     """Returns the mascot file that follows the light or dark setting of the viewer."""
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img">'
-        f"<title>Weavon panda</title>{THEME_STYLE}{mascot_body(THEMED)}</svg>\n"
+        f"<title>Weavon panda</title>{THEME_STYLE}{mascot_badge_body(THEMED)}</svg>\n"
     )
 
 
 def avatar_svg() -> str:
-    """Returns the 512 by 512 avatar: the panda on off-white.
+    """Returns the 512 by 512 avatar: the panda on warm off-white.
 
     The far edge of each ear is at 81% of the radius of the inscribed circle,
     so a round crop of the avatar keeps the ears.
@@ -182,6 +204,6 @@ def avatar_svg() -> str:
     offset = 256 - 128 * scale
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img">'
-        '<title>Weavon</title><rect width="512" height="512" fill="#f8fafc"/>'
+        f'<title>Weavon</title><rect width="512" height="512" fill="{OFF_WHITE}"/>'
         f'<g transform="translate({_n(offset)} {_n(offset)}) scale({scale:g})">{mascot_body(LIGHT)}</g></svg>\n'
     )
