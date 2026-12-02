@@ -105,6 +105,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$install_dir" ] || fail "no install folder. Set HOME or use --dir DIR."
+# Match a literal leading tilde from --dir or WEAVON_INSTALL_DIR.
+# shellcheck disable=SC2088
 case "$install_dir" in
   "~") install_dir="${HOME:-}" ;;
   "~/"*) install_dir="${HOME:-}/${install_dir#"~/"}" ;;
