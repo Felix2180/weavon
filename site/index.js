@@ -1,6 +1,7 @@
 // Homepage and install page interactions: OS-aware install tabs, the press
 // desk specimens and the press panda, the benchmark ledger on a real-time
-// stopwatch, the threads of the format atlas, and the scroll-linked panda.
+// stopwatch with a workload menu, the threads of the format atlas, and the
+// scroll-linked speed panda.
 
 import { selectTab } from "./app.js";
 
@@ -60,7 +61,7 @@ function initInstall() {
 }
 
 // The press desk. Each tab replays the specimen of its workflow, and the
-// press panda dips its stamp with a burst of registration sparks.
+// press panda gives one gentle stamp. The first stamp waits until the desk is in view.
 function initDesk() {
   const desk = document.getElementById("desk");
   if (!desk) {
@@ -81,13 +82,18 @@ function initDesk() {
       list.scrollTo({ left, behavior: reduceMotion.matches ? "auto" : "smooth" });
     }
   });
-  for (const button of document.querySelectorAll(".hero [data-copy]")) {
-    button.addEventListener("click", stamp);
-  }
-  if (!reduceMotion.matches) {
-    setTimeout(() => {
-      stamp();
-    }, 380);
+  if ("IntersectionObserver" in window && !reduceMotion.matches) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          io.disconnect();
+          play(current());
+          setTimeout(stamp, 420);
+        }
+      },
+      { threshold: 0.4 },
+    );
+    io.observe(desk);
   }
 }
 
@@ -114,7 +120,7 @@ function initLedger() {
   const speedEl = document.getElementById("lg-speed");
   const footEl = document.getElementById("lg-foot");
   const watchEl = document.getElementById("lg-watch");
-  const caseGroup = document.getElementById("lg-case");
+  const caseSelect = document.getElementById("lg-case-select");
   const panda = ledger.querySelector(".panda--speed");
   let raf = 0;
 
@@ -172,12 +178,7 @@ function initLedger() {
     const m = model();
     claimEl.textContent = m.claim;
     footEl.textContent = m.foot;
-    const sizeMode = state.metric === "size";
-    caseGroup.setAttribute("aria-disabled", String(sizeMode));
-    for (const r of caseGroup.querySelectorAll('[role="radio"]')) {
-      r.disabled = sizeMode;
-      r.setAttribute("aria-disabled", String(sizeMode));
-    }
+    caseSelect.disabled = state.metric === "size";
     const max = Math.max(0, ...m.rows.map((r) => Math.max(r.ext || 0, r.v || 0)));
     const items = m.rows.map((r) => rowElement(r, max));
     rowsEl.replaceChildren(...items);
@@ -247,19 +248,11 @@ function initLedger() {
       onPick(radio.getAttribute(attr));
     };
     for (const radio of radios) {
-      radio.addEventListener("click", () => {
-        if (group.getAttribute("aria-disabled") === "true" || radio.disabled) {
-          return;
-        }
-        pick(radio, false);
-      });
+      radio.addEventListener("click", () => pick(radio, false));
     }
     group.addEventListener("keydown", (event) => {
-      if (group.getAttribute("aria-disabled") === "true") {
-        return;
-      }
       const index = radios.indexOf(document.activeElement);
-      if (index < 0 || radios[index].disabled) {
+      if (index < 0) {
         return;
       }
       const moves = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
@@ -282,8 +275,9 @@ function initLedger() {
     state.metric = value;
     render(true);
   });
-  radioGroup(caseGroup, "data-case", (value) => {
-    state.kase = value;
+  caseSelect.value = state.kase;
+  caseSelect.addEventListener("change", () => {
+    state.kase = caseSelect.value;
     render(true);
   });
   document.getElementById("lg-replay").addEventListener("click", () => {
@@ -322,7 +316,7 @@ function initLedger() {
       }
       // The track runs from the panda's seat toward the left, so it never leaves the page edge.
       const p = Math.min(1, Math.max(0, (vh - box.top) / (vh + box.height)));
-      const reach = narrow.matches ? 48 : 120;
+      const reach = narrow.matches ? 40 : 96;
       panda.style.setProperty("--sx", `${(p * -reach).toFixed(1)}px`);
       panda.style.setProperty("--sy", `${((p - 0.5) * reach * 0.5).toFixed(1)}px`);
     };

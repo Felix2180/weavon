@@ -1356,17 +1356,22 @@ class SiteSeoTests(unittest.TestCase):
             self.assertIn(escape_html(needle) if "<" in needle else needle, re.sub(r"</?span[^>]*>", "", raw), needle)
         self.assertGreaterEqual(raw.count("data-count"), 6, "animated counters")
         self.assertGreaterEqual(raw.count("data-draw-rule"), 4, "press rules draw on scroll")
-        self.assertEqual(raw.count('data-node="in"'), 8)
-        self.assertEqual(raw.count('data-node="out"'), 8)
-        self.assertEqual(raw.count('data-node="wf"'), 8)
+        self.assertEqual(raw.count('data-node="in"'), 6)
+        self.assertEqual(raw.count('data-node="out"'), 6)
+        self.assertEqual(raw.count('data-node="wf"'), 6)
         workflows = re.findall(r'<li data-node="wf"[^>]*><a href="([^"]+)"', raw)
-        self.assertEqual(len(workflows), 8)
+        self.assertEqual(len(workflows), 6)
         self.assertTrue(all(href.startswith("./") and href.split("#")[0].endswith(".html") for href in workflows))
         hero = re.search(r'<section class="hero".*?</section>', raw, re.DOTALL).group(0)
         self.assertEqual(hero.count('class="btn btn-primary'), 1, "one primary action in the hero")
         self.assertIn('href="./playground.html"', hero)
-        for label in ("macOS and Linux", "Drop-in Pandoc", "Windows", "Homebrew", "pip", "npm", "Cargo"):
+        for label in ("macOS and Linux", "Drop-in Pandoc", "Windows", "Cargo"):
             self.assertIn(f">{label}</button>", hero)
+        self.assertNotIn('id="desk"', hero, "the press desk is a chapter of its own")
+        chapters = re.search(r'<nav class="chapter-nav" aria-label="On this page">.*?</nav>', raw, re.DOTALL).group(0)
+        self.assertEqual(re.findall(r'href="#([a-z-]+)"', chapters), ["workflows", "formats", "benchmarks", "checked", "faq"])
+        order = [raw.index(f'id="{slug}"') for slug in ("workflows", "formats", "benchmarks", "checked", "faq")]
+        self.assertEqual(order, sorted(order), "the chapters follow the order of the chapter bar")
         for page in GUIDE_PAGES:
             guide_raw = (SITE / page).read_text(encoding="utf-8")
             self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
@@ -1390,7 +1395,9 @@ class SiteSeoTests(unittest.TestCase):
         )
         for command in commands:
             self.assertIn(escape_html(command), raw, command)
-        self.assertEqual(raw.count('role="tabpanel" class="install-group"'), 4)
+        self.assertEqual(raw.count('class="install-group"'), 3)
+        chapters = re.search(r'<nav class="chapter-nav" aria-label="On this page">.*?</nav>', raw, re.DOTALL).group(0)
+        self.assertEqual(re.findall(r'href="#([a-z-]+)"', chapters), ["steps", "packages", "ci", "bindings"])
         self.assertIn('class="peek"', raw)
 
     def test_icons_and_motion(self) -> None:

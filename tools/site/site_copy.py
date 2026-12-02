@@ -132,35 +132,27 @@ INSTALL_TABS = [
     ("cargo", "Cargo", CARGO_BINSTALL, "Downloads the prebuilt binary through `cargo-binstall`.", None),
 ]
 
-# The install bar of the homepage: the four main paths plus the package managers.
-HERO_INSTALL_TABS = [
-    *INSTALL_TABS[:3],
-    ("brew", "Homebrew", BREW_INSTALL, None, None),
-    ("pip", "pip", PYTHON_INSTALL, None, None),
-    ("npm", "npm", NODE_INSTALL, None, None),
-    INSTALL_TABS[3],
-]
+# The install bar of the homepage: the four main paths. The install page has the rest.
+HERO_INSTALL_TABS = INSTALL_TABS
 
-# The other install paths on the install page: group key, group label, group
-# icon, and cards of (id, icon, title, text, command).
+# The other install paths on the install page: section id, section title, and
+# cards of (id, icon, title, text, command).
 INSTALL_MORE = [
-    ("packages", "Package managers", "package", [
+    ("packages", "Package managers", [
         ("homebrew", "package", "Homebrew", "Installs from the Weavon tap with bash, zsh, and fish completions.", BREW_INSTALL),
         ("scoop", "windows", "Scoop", "Add the Weavon bucket once, then install on Windows.", SCOOP_INSTALL),
         ("cargo", "package", "Cargo", "Downloads the prebuilt binary. Use `cargo install --locked` to build from source.", CARGO_BINSTALL),
     ]),
-    ("automation", "CI and containers", "workflow", [
+    ("ci", "CI and editors", [
         ("github-action", "actions", "GitHub Actions", "Installs Weavon on each runner. `as-pandoc: true` routes Pandoc steps to it.", ACTION_STEP),
         ("docker", "container", "Docker", "Writes PDF with no TeX. Mount your folder at `/data`.", DOCKER_RUN),
         ("pre-commit", "commit", "pre-commit", "Runs `weavon` from PATH with no Python or Node setup.", PRE_COMMIT),
-    ]),
-    ("languages", "Languages", "python", [
-        ("python", "python", "Python", "Installs prebuilt wheels with bundled `libweavon_c` and a `pypandoc` compat module.", PYTHON_INSTALL),
-        ("node", "node", "Node.js", "Installs bundled WebAssembly with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
-    ]),
-    ("editors", "Editors", "editor", [
         ("vscode", "editor", "VS Code", "Converts files, exports PDF with no TeX, and reports lint findings in Problems.", VSCODE_INSTALL),
         ("neovim", "editor", "Neovim", "Adds `:WeavonConvert`, `:WeavonPdf`, `:WeavonLint`, and `:WeavonDiff` via lazy.nvim.", NEOVIM_SPEC),
+    ]),
+    ("bindings", "Bindings", [
+        ("python", "python", "Python", "Installs prebuilt wheels with bundled `libweavon_c` and a `pypandoc` compat module.", PYTHON_INSTALL),
+        ("node", "node", "Node.js", "Installs bundled WebAssembly with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
     ]),
 ]
 
@@ -170,8 +162,8 @@ INSTALL_MORE = [
 INDEX = {
     "title": "Weavon, Pandoc 3.13 compatible document converter in Rust",
     "description": "Weavon is a clean-room document converter in Rust that matches Pandoc 3.13. Same formats, same options, byte-equal output, and native workflows.",
-    "h1": "Typeset, convert,<br>and diff at Rust speed.",
-    "lede": "One clean-room Rust binary that reads [[in_total]] formats and writes [[out_total]], with Pandoc 3.13 output.",
+    "h1": "Every document.<br>One Rust binary.",
+    "lede": "Pandoc 3.13 output up to [[speed_max]] faster, with native PDF, diffs, and chunks.",
     "faqs": [
         ("What is Weavon?", "Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. It is free under the MIT licence or Apache License 2.0, and is not affiliated with the Pandoc project."),
         ("Can Weavon replace Pandoc in existing scripts?", "Yes. Run it as `pandoc` or pass `--compat=pandoc-3.13`, and [[units_pass]] of [[units_total]] conformance units match Pandoc 3.13 output, warnings, and exit codes."),
@@ -1041,13 +1033,10 @@ INSTALL = {
     "scripts": ["index.js"],
     "answer": "Run one line to install v0.1.0, and add `--as-pandoc` to link the `pandoc` command.",
     "body": f"""<section id="steps" aria-labelledby="steps-title">
-<h2 id="steps-title">Install the command line</h2>
+<h2 id="steps-title">Command line</h2>
 <!--steps-->
 </section>
-<section id="more" aria-labelledby="more-title">
-<h2 id="more-title">Package managers, CI, and editors</h2>
 <!--install-more-->
-</section>
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 {_checks(["macOS on arm64 and x86_64", "Linux on x86_64 and arm64", "Windows on x86_64", "SHA-256 verification before install"])}

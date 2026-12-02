@@ -1,6 +1,7 @@
 // Shared behavior of each Weavon page: the masthead scroll state and reading
-// progress, sliding-pill segmented controls, copy buttons, smooth FAQ
-// accordions, scroll reveals and press rules, count-up numbers, and panda motion.
+// progress, the sticky chapter bar and its scroll-spy, sliding-pill segmented
+// controls, copy buttons, smooth FAQ accordions, scroll reveals and press
+// rules, count-up numbers, and panda motion.
 // The site has one light theme, so there is no theme switch.
 
 const root = document.documentElement;
@@ -31,6 +32,89 @@ function setupHeader() {
   };
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onScroll, { passive: true });
+  update();
+}
+
+// The chapter bar sticks under the masthead. The two heights go to CSS, so the
+// bar sits flush under the masthead and a jump to a chapter clears both bars.
+function setupChapters() {
+  const header = document.querySelector(".topbar");
+  const bar = document.querySelector(".chapter-nav");
+  // On a narrow screen the masthead scrolls away, so the chapter bar sits at the top.
+  const measure = () => {
+    const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
+    root.style.setProperty("--topbar-real", `${top}px`);
+    root.style.setProperty("--sticky-h", `${top + (bar ? bar.offsetHeight : 0)}px`);
+  };
+  measure();
+  if ("ResizeObserver" in window) {
+    const ro = new ResizeObserver(measure);
+    [header, bar].forEach((el) => el && ro.observe(el));
+  }
+  window.addEventListener("resize", measure, { passive: true });
+  if (!bar) {
+    return;
+  }
+  const strip = bar.querySelector(".chapter-links");
+  const links = [...strip.querySelectorAll('a[href^="#"]')];
+  const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));
+  // Track every section in reading order so scrolling past the last linked chapter clears the mark.
+  const sections = [...document.querySelectorAll("main section[id]")].map((section) => ({
+    el: section.querySelector(".press-rule, h2") ?? section,
+    link: byId.get(section.id) ?? null,
+  }));
+  const ink = document.createElement("span");
+  ink.className = "chapter-ink";
+  ink.setAttribute("aria-hidden", "true");
+  strip.append(ink);
+  let active = null;
+  let frame = 0;
+
+  const placeInk = () => {
+    if (!active) {
+      ink.style.opacity = "0";
+      return;
+    }
+    ink.style.opacity = "1";
+    ink.style.setProperty("--x", `${active.offsetLeft}px`);
+    ink.style.setProperty("--y", `${active.offsetTop + active.offsetHeight}px`);
+    ink.style.setProperty("--w", `${active.offsetWidth}px`);
+  };
+  const setActive = (link) => {
+    if (link === active) {
+      return;
+    }
+    active?.removeAttribute("aria-current");
+    active = link;
+    active?.setAttribute("aria-current", "true");
+    bar.classList.toggle("has-active", Boolean(active));
+    placeInk();
+  };
+  const update = () => {
+    frame = 0;
+    const line = bar.getBoundingClientRect().bottom + 48;
+    let current = null;
+    for (const item of sections) {
+      if (item.el.getBoundingClientRect().top <= line) {
+        current = item.link;
+      }
+    }
+    const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    const lastSection = sections[sections.length - 1];
+    setActive(atEnd && lastSection?.link ? lastSection.link : current);
+  };
+  const kick = () => {
+    if (!frame) {
+      frame = requestAnimationFrame(update);
+    }
+  };
+  window.addEventListener("scroll", kick, { passive: true });
+  window.addEventListener("resize", () => {
+    placeInk();
+    kick();
+  }, { passive: true });
+  document.fonts?.ready.then(placeInk);
+  requestAnimationFrame(() => ink.classList.add("is-live"));
   update();
 }
 
@@ -558,6 +642,7 @@ function setupPandaMotion() {
 }
 
 setupHeader();
+setupChapters();
 setupTabs();
 setupCopy();
 setupCodeBlocks();
