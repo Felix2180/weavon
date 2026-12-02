@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 
 use weavon_ast::walk::{Visitor, Walkable};
-use weavon_ast::{Attr, Block, Format, Inline, MathType, Pandoc, QuoteType, Target};
+use weavon_ast::{Attr, Block, Format, Inline, MathType, Pandoc, QuoteType, Target, Text};
 use weavon_core::{Extension, Result, shared};
 
 use super::{State, attrs};
@@ -269,7 +269,7 @@ impl State<'_> {
             } else if ch == '<'
                 && let Some((url, length)) = angle_link(tail)
             {
-                output.push(Inline::Link(
+                output.push(Inline::link(
                     Attr::default(),
                     vec![Inline::Str(url.into())],
                     Target::new(url, ""),
@@ -291,7 +291,7 @@ impl State<'_> {
                 let (id, label) = value.split_once(',').unwrap_or((value, value));
                 let label = self.inlines(label, depth + 1)?;
                 self.define_label(id, label);
-                output.push(Inline::Span(Attr::new(id, vec![], vec![]), vec![]));
+                output.push(Inline::span(Attr::new(id, vec![], vec![]), vec![]));
                 i = close + 1;
                 continue;
             } else if let Some((next, inline)) = self.inline_macro(text, index, i, end, depth)? {
@@ -336,7 +336,7 @@ impl State<'_> {
                     .next()
                     .unwrap_or(tail)
                     .trim_end_matches([',', '.', ';', ':', ')', '!', '?']);
-                output.push(Inline::Link(
+                output.push(Inline::link(
                     Attr::default(),
                     vec![Inline::Str(url.into())],
                     Target::new(url, ""),
@@ -347,7 +347,7 @@ impl State<'_> {
                 && before.is_none_or(|ch| !email_char(ch))
                 && let Some(email) = email(tail)
             {
-                output.push(Inline::Link(
+                output.push(Inline::link(
                     Attr::default(),
                     vec![Inline::Str(email.into())],
                     Target::new(email, ""),
@@ -459,7 +459,7 @@ impl State<'_> {
                 let mut parsed = attrs::Attributes::default();
                 parsed.parse(&text[start + 1..close]);
                 if !parsed.style().is_empty() {
-                    parsed.attr.classes.insert(0, parsed.style().to_owned());
+                    parsed.attr.classes.insert(0, parsed.style().into());
                 }
                 parsed.finish()
             });
@@ -489,7 +489,7 @@ impl State<'_> {
                         "^" => Inline::Superscript(contents),
                         "`\"" => Inline::Quoted(QuoteType::DoubleQuote, contents),
                         "`'" => Inline::Quoted(QuoteType::SingleQuote, contents),
-                        _ => Inline::Span(
+                        _ => Inline::span(
                             attributes
                                 .unwrap_or_else(|| Attr::new("", vec!["mark".into()], vec![])),
                             contents,
@@ -499,7 +499,7 @@ impl State<'_> {
             };
             let mut nodes = if let Some(mut wrapper) = wrapper {
                 wrapper.attributes.insert(0, ("wrapper".into(), "1".into()));
-                vec![Inline::Span(wrapper, nodes)]
+                vec![Inline::span(wrapper, nodes)]
             } else {
                 nodes
             };
@@ -563,7 +563,7 @@ impl State<'_> {
                     let cost = inline_cost(&note);
                     self.notes.entry(key.into()).or_insert((note, cost));
                 }
-                Inline::RawInline(Format(NOTE.into()), key.into())
+                Inline::raw_inline(Format(NOTE.into()), key.into())
             }
             "latexmath:" | "asciimath:" | "stem:" => {
                 Inline::Math(MathType::InlineMath, value.into())
@@ -594,7 +594,7 @@ impl State<'_> {
                 let mut parsed = attrs::Attributes::default();
                 parsed.parse(value);
                 parsed.attr.classes.push("icon".into());
-                Inline::Image(
+                Inline::image(
                     parsed.attr,
                     vec![],
                     Target::new(format!("./images/icons/{url}.png"), ""),
@@ -606,7 +606,7 @@ impl State<'_> {
                 }
                 let mut attr = Attr::default();
                 let label = if value.is_empty() {
-                    vec![Inline::Str(url.clone())]
+                    vec![Inline::Str(url.as_str().into())]
                 } else if value.starts_with('"')
                     && let Some((label, options)) = value[1..].split_once('"')
                 {
@@ -617,7 +617,7 @@ impl State<'_> {
                 } else {
                     self.inline_range(text, index, open + 1, close, depth + 1, false)?
                 };
-                Inline::Link(attr, label, Target::new(url, ""))
+                Inline::link(attr, label, Target::new(url, ""))
             }
         };
         Ok(Some((close + 1, vec![inline])))
@@ -649,17 +649,16 @@ impl State<'_> {
                     let number =
                         value.trim_end_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
                     if !number.is_empty() {
-                        attr.attributes.push((key.into(), format!("{number}px")));
+                        attr.attributes
+                            .push((key.into(), format!("{number}px").into()));
                     }
                 }
-                "role" => attr
-                    .classes
-                    .extend(value.split_whitespace().map(str::to_owned)),
+                "role" => attr.classes.extend(value.split_whitespace().map(Text::new)),
                 _ if !key.is_empty() => attr.attributes.push((key.into(), value.into())),
                 _ => {}
             }
         }
-        Ok(Inline::Image(
+        Ok(Inline::image(
             attr,
             label
                 .split_whitespace()
@@ -677,7 +676,7 @@ impl State<'_> {
 
     fn xref(&mut self, key: &str, label: &str, depth: usize) -> Result<Inline> {
         if label.is_empty() {
-            return Ok(Inline::RawInline(Format(REFERENCE.into()), key.into()));
+            return Ok(Inline::raw_inline(Format(REFERENCE.into()), key.into()));
         }
         Ok(link(key, self.inlines(label.trim(), depth)?))
     }
@@ -715,17 +714,18 @@ impl State<'_> {
             };
         }
         weavon_ast::walk::walk_blocks_mut(document, |block| {
-            if let Block::Header(_, attr, title) = block
-                && let Some(index) = attr
-                    .id
-                    .strip_prefix('\0')
-                    .and_then(|index| index.parse::<usize>().ok())
+            if let Block::Header(b) = block
+                && let Some(index) =
+                    b.1.id
+                        .strip_prefix('\0')
+                        .and_then(|index| index.parse::<usize>().ok())
                 && let Some(id) = ids.get_mut(index)
             {
+                let (_, attr, title) = &mut **b;
                 if !id.is_empty() {
                     self.define_label(id, title.clone());
                 }
-                attr.id = std::mem::take(id);
+                attr.id = std::mem::take(id).into();
             }
         });
         let mut result = Ok(());
@@ -739,9 +739,10 @@ impl State<'_> {
 
     fn resolve_inline(&mut self, inline: &mut Inline, depth: usize) -> Result<()> {
         self.depth(depth)?;
-        let Inline::RawInline(format, key) = inline else {
+        let Inline::RawInline(b) = inline else {
             return Ok(());
         };
+        let (format, key) = &mut **b;
         if format.0 == REFERENCE {
             let key = std::mem::take(key);
             let label = if let Some((label, cost)) = self.labels.remove(&key) {
@@ -802,7 +803,7 @@ impl State<'_> {
 }
 
 fn link(key: &str, label: Vec<Inline>) -> Inline {
-    Inline::Link(
+    Inline::link(
         Attr::new("", vec!["cross-reference".into()], vec![]),
         label,
         Target::new(format!("#{key}"), ""),
@@ -813,7 +814,9 @@ fn push_char(output: &mut Vec<Inline>, ch: char) {
     if let Some(Inline::Str(text)) = output.last_mut() {
         text.push(ch);
     } else {
-        output.push(Inline::Str(ch.to_string()));
+        let mut text = Text::default();
+        text.push(ch);
+        output.push(Inline::Str(text));
     }
 }
 
@@ -822,7 +825,10 @@ fn html_inlines(blocks: Vec<Block>) -> Vec<Inline> {
         .into_iter()
         .flat_map(|block| match block {
             Block::Plain(inlines) | Block::Para(inlines) => inlines,
-            Block::RawBlock(format, text) => vec![Inline::RawInline(format, text)],
+            Block::RawBlock(b) => {
+                let (format, text) = *b;
+                vec![Inline::raw_inline(format, text)]
+            }
             _ => Vec::new(),
         })
         .collect()
@@ -862,9 +868,9 @@ fn wide(ch: char) -> bool {
 }
 
 fn strong_span(class: &str, text: String) -> Inline {
-    Inline::Span(
+    Inline::span(
         Attr::new("", vec![class.into()], vec![]),
-        vec![Inline::Strong(vec![Inline::Str(text)])],
+        vec![Inline::Strong(vec![Inline::Str(text.into())])],
     )
 }
 
@@ -884,14 +890,20 @@ fn angle_link(text: &str) -> Option<(&str, usize)> {
 pub(super) fn monospace(mut inlines: Vec<Inline>) -> Vec<Inline> {
     for inline in &mut inlines {
         match inline {
-            Inline::Str(text) => *inline = Inline::Code(Attr::default(), std::mem::take(text)),
+            Inline::Str(text) => *inline = Inline::code(Attr::default(), std::mem::take(text)),
             Inline::Strong(children)
             | Inline::Emph(children)
-            | Inline::Link(_, children, _)
-            | Inline::Span(_, children)
             | Inline::Superscript(children)
             | Inline::Subscript(children)
             | Inline::Quoted(_, children) => *children = monospace(std::mem::take(children)),
+            Inline::Link(b) => {
+                let (_, children, _) = &mut **b;
+                *children = monospace(std::mem::take(children))
+            }
+            Inline::Span(b) => {
+                let (_, children) = &mut **b;
+                *children = monospace(std::mem::take(children))
+            }
             _ => {}
         }
     }
@@ -944,13 +956,21 @@ fn clone_cost(nodes: &[impl Walkable]) -> u64 {
             self.add(size_of::<Inline>());
             match inline {
                 Inline::Str(text) | Inline::Math(_, text) => self.add(text.len()),
-                Inline::RawInline(format, text) => self.add(format.0.len() + text.len()),
-                Inline::Code(attr, text) => {
+                Inline::RawInline(b) => {
+                    let (format, text) = &**b;
+                    self.add(format.0.len() + text.len())
+                }
+                Inline::Code(b) => {
+                    let (attr, text) = &**b;
                     self.attr(attr);
                     self.add(text.len());
                 }
-                Inline::Span(attr, _) => self.attr(attr),
-                Inline::Link(attr, _, target) | Inline::Image(attr, _, target) => {
+                Inline::Span(b) => {
+                    let (attr, _) = &**b;
+                    self.attr(attr)
+                }
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (attr, _, target) = &**b;
                     self.attr(attr);
                     self.add(target.url.len() + target.title.len());
                 }
@@ -961,12 +981,25 @@ fn clone_cost(nodes: &[impl Walkable]) -> u64 {
         fn block(&mut self, block: &Block) {
             self.add(size_of::<Block>());
             match block {
-                Block::CodeBlock(attr, text) => {
+                Block::CodeBlock(b) => {
+                    let (attr, text) = &**b;
                     self.attr(attr);
                     self.add(text.len());
                 }
-                Block::RawBlock(format, text) => self.add(format.0.len() + text.len()),
-                Block::Header(_, attr, _) | Block::Figure(attr, ..) | Block::Div(attr, _) => {
+                Block::RawBlock(b) => {
+                    let (format, text) = &**b;
+                    self.add(format.0.len() + text.len())
+                }
+                Block::Header(b) => {
+                    let (_, attr, _) = &**b;
+                    self.attr(attr);
+                }
+                Block::Figure(b) => {
+                    let (attr, ..) = &**b;
+                    self.attr(attr);
+                }
+                Block::Div(b) => {
+                    let (attr, _) = &**b;
                     self.attr(attr);
                 }
                 Block::Table(table) => {

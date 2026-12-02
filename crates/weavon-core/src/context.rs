@@ -658,16 +658,17 @@ impl Context {
         self.report_missing_translation();
         let key = term.key();
         let Some(translations) = &self.state.translations else {
-            return weavon_data::terms::term_table("en")
-                .and_then(|table| table.iter().find(|(name, _)| *name == key))
-                .map_or(key, |(_, value)| value)
-                .to_owned();
+            return weavon_ast::Text::new(
+                weavon_data::terms::term_table("en")
+                    .and_then(|table| table.iter().find(|(name, _)| *name == key))
+                    .map_or(key, |(_, value)| value),
+            );
         };
         if let Some(value) = translations.get(key) {
             return value.clone();
         }
-        self.report(LogMessage::NoTranslation(key.to_owned()));
-        Text::new()
+        self.report(LogMessage::NoTranslation(weavon_ast::Text::new(key)));
+        Text::default()
     }
 
     /// Sets the table for a new translation phase. Uses English if the table is absent.
@@ -890,7 +891,7 @@ impl Context {
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
         self.host
             .read_file(path)
-            .map_err(|error| Error::Io(format!("{path}: {error}")))
+            .map_err(|error| Error::Io(format!("{path}: {error}").into()))
     }
 
     /// Reads a file of at most `max_bytes` bytes, as
@@ -899,6 +900,6 @@ impl Context {
     pub fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
         self.host
             .read_file_limited(path, max_bytes)
-            .map_err(|error| Error::Io(format!("{path}: {error}")))
+            .map_err(|error| Error::Io(format!("{path}: {error}").into()))
     }
 }

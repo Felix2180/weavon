@@ -1,0 +1,25 @@
+# Hooks for https://pre-commit.com. Each hook runs the weavon program that is
+# already on the PATH, so pre-commit installs no Python or Node environment.
+- id: weavon-lint
+  name: weavon lint
+  description: Check documents for heading order, alternative text, links, anchors and front matter
+  entry: weavon lint
+  language: system
+  files: \.(md|markdown|rst|org|html?|tex|latex)$
+  types: [text]
+
+- id: weavon-fmt
+  name: weavon fmt check
+  description: Fail when a Markdown file is not in the canonical Weavon format
+  entry: weavon fmt --check
+  language: system
+  files: \.(md|markdown)$
+  types: [text]
+
+- id: weavon-fmt-write
+  name: weavon fmt write
+  description: Format Markdown files in place in the canonical Weavon format
+  entry: weavon fmt --write
+  language: system
+  files: \.(md|markdown)$
+  types: [text]

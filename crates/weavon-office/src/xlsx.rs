@@ -57,7 +57,7 @@ impl BinaryReader for XlsxReader {
                 .ok_or_else(|| package.error("Missing sheet relationship"))?;
             let path = target(&package, &workbook, rel, native)?;
             let xml = package.xml(&path)?;
-            blocks.push(Block::Header(
+            blocks.push(Block::header(
                 2,
                 Attr::new(format!("sheet-{}", index + 1), vec![], vec![]),
                 text_inlines(sheet.attr_unqualified("name").unwrap_or_default()),
@@ -98,7 +98,7 @@ fn target(package: &Package<'_>, owner: &str, rel: &Relationship, native: bool) 
         let path = if dir.is_empty() {
             rel.target.clone()
         } else {
-            format!("{dir}/{}", rel.target)
+            format!("{dir}/{}", rel.target).into()
         };
         return Err(package.error(format_args!("Entry not found: {path}")));
     }
@@ -114,7 +114,7 @@ fn target(package: &Package<'_>, owner: &str, rel: &Relationship, native: bool) 
 /// does.
 fn shared_text(element: &XmlElement, ns: &str, native: bool) -> String {
     if let Some(text) = element.child(ns, "t") {
-        return text.text();
+        return (text.text()).into_string();
     }
     if native {
         return element
@@ -291,7 +291,9 @@ fn read_value(
             Ok(Vec::new())
         }
     } else if let Some(number) = read_double(value) {
-        Ok(vec![Inline::Str(show_double(number))])
+        Ok(vec![Inline::Str(weavon_ast::Text::from(show_double(
+            number,
+        )))])
     } else {
         Ok(text_inlines(value))
     }

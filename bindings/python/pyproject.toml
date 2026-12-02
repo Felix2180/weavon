@@ -5,23 +5,59 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "weavon"
 version = "0.1.0"
-description = "Document conversion, semantic diff, RAG chunking and linting in the process, with no subprocess"
+description = "Pandoc 3.13 compatible document converter in Rust for Python. Convert 129 formats, diff Word DOCX files, export PDF without TeX, chunk for RAG, and run typed AST filters in process."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["pandoc", "markdown", "docx", "pdf", "conversion", "ast", "rag"]
+keywords = [
+    "pandoc",
+    "pypandoc",
+    "markdown",
+    "docx",
+    "pdf",
+    "latex",
+    "epub",
+    "html",
+    "rust",
+    "converter",
+    "ast",
+    "rag",
+    "document",
+    "diff",
+]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Operating System :: Microsoft :: Windows",
+    "Topic :: Documentation",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing :: Markup",
+    "Topic :: Text Processing :: Markup :: HTML",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+    "Topic :: Text Processing :: Markup :: Markdown",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://weavon.github.io/weavon/"
+Repository = "https://github.com/weavon/weavon"
+Documentation = "https://weavon.github.io/weavon/pandoc-python-node-bindings.html"
+Changelog = "https://github.com/weavon/weavon/blob/main/CHANGELOG.md"
+Issues = "https://github.com/weavon/weavon/issues"
 
 [tool.setuptools]
 packages = ["weavon"]
 
 [tool.setuptools.package-data]
-weavon = ["py.typed", "*.dylib", "*.so", "*.dll"]
+weavon = ["py.typed", "*.dylib", "*.so", "*.dll", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"]

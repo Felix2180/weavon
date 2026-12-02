@@ -221,7 +221,7 @@ fn writer_uses_typst_math_and_highlight_options() -> Result<()> {
                 MathType::InlineMath,
                 "\\frac{a}{b}".into(),
             )]),
-            Block::CodeBlock(
+            Block::code_block(
                 Attr::new("", vec!["rust".into()], vec![]),
                 "let x = 2;".into(),
             ),
@@ -248,9 +248,12 @@ fn writer_preserves_fragment_line_endings() -> Result<()> {
         (vec![], ""),
         (vec![paragraph()], "x\n"),
         (vec![Block::Plain(vec![Inline::Str("x".into())])], "x"),
-        (vec![Block::RawBlock(Format::new("typst"), "x".into())], "x"),
         (
-            vec![Block::Div(
+            vec![Block::raw_block(Format::new("typst"), "x".into())],
+            "x",
+        ),
+        (
+            vec![Block::div(
                 Attr::new("id", vec![], vec![]),
                 vec![paragraph()],
             )],
@@ -258,12 +261,12 @@ fn writer_preserves_fragment_line_endings() -> Result<()> {
         ),
         (
             vec![
-                Block::Header(
+                Block::header(
                     1,
                     Attr::new("id", vec![], vec![]),
                     vec![Inline::Str("x".into())],
                 ),
-                Block::RawBlock(Format::new("html"), "ignored".into()),
+                Block::raw_block(Format::new("html"), "ignored".into()),
             ],
             "= x\n<id>",
         ),
@@ -280,7 +283,7 @@ fn writer_preserves_fragment_line_endings() -> Result<()> {
 
 fn read_text(input: &str) -> Result<String> {
     let doc = read(input, &options(), &mut Context::pure())?;
-    Ok(weavon_core::shared::stringify_blocks(&doc.blocks))
+    Ok((weavon_core::shared::stringify_blocks(&doc.blocks)).into_string())
 }
 
 #[test]
@@ -388,12 +391,12 @@ fn reader_iterates_strings_and_dictionaries() -> Result<()> {
 #[test]
 fn reader_links_to_labels_after_crlf_headings() -> Result<()> {
     let doc = read("= H\r\n<x>\r\nsee @x", &options(), &mut Context::pure())?;
-    assert!(matches!(doc.blocks.first(), Some(Block::Header(_, attr, _)) if attr.id == "x"));
+    assert!(matches!(doc.blocks.first(), Some(Block::Header(b)) if b.1.id == "x"));
     assert!(matches!(doc.blocks.last(), Some(Block::Para(xs))
-        if matches!(xs.last(), Some(Inline::Link(attr, text, target))
-            if attr.has_class("ref")
-                && text == &[Inline::Str("[x]".into())]
-                && target.url == "#x")));
+        if matches!(xs.last(), Some(Inline::Link(b))
+            if b.0.has_class("ref")
+                && b.1 == [Inline::Str("[x]".into())]
+                && b.2.url == "#x")));
     Ok(())
 }
 
@@ -561,7 +564,7 @@ fn write_blocks(blocks: Vec<Block>) -> Result<String> {
 fn write_equation(id: &str) -> Result<String> {
     write_blocks(vec![Block::Para(vec![Inline::Math(
         MathType::DisplayMath,
-        format!("\\begin{{equation}}\n\\label{{{id}}} z = 4\n\\end{{equation}}"),
+        format!("\\begin{{equation}}\n\\label{{{id}}} z = 4\n\\end{{equation}}").into(),
     )])])
 }
 
@@ -613,7 +616,7 @@ fn div_typst_label_replaces_the_identifier() -> Result<()> {
     );
     let body = Block::Para(vec![Inline::Str("Summary".into())]);
     assert_eq!(
-        write_blocks(vec![Block::Div(attr, vec![body])])?,
+        write_blocks(vec![Block::div(attr, vec![body])])?,
         "#block[\nSummary\n\n] <summary>"
     );
     Ok(())
@@ -626,7 +629,7 @@ fn heading_typst_label_replaces_the_identifier() -> Result<()> {
         vec![],
         vec![("typst-label".into(), "details".into())],
     );
-    let heading = Block::Header(1, attr, vec![Inline::Str("Details".into())]);
+    let heading = Block::header(1, attr, vec![Inline::Str("Details".into())]);
     assert_eq!(write_blocks(vec![heading])?, "= Details\n<details>");
     Ok(())
 }
@@ -645,7 +648,7 @@ fn parentheses_are_escaped_at_an_adjacent_inline_boundary() -> Result<()> {
 
 #[test]
 fn empty_bibliography_entry_has_one_blank_line() -> Result<()> {
-    let entry = Block::Div(
+    let entry = Block::div(
         Attr::new("ref-patent", vec!["csl-entry".into()], Vec::new()),
         vec![Block::Para(Vec::new())],
     );
@@ -655,7 +658,7 @@ fn empty_bibliography_entry_has_one_blank_line() -> Result<()> {
 
 #[test]
 fn period_is_escaped_at_the_start_of_a_text_run() -> Result<()> {
-    let link = Inline::Link(
+    let link = Inline::link(
         Attr::default(),
         vec![Inline::Str("Library".into())],
         Target::new("https://example.org", ""),
@@ -684,7 +687,7 @@ fn punctuation_is_escaped_only_at_the_matching_positions() -> Result<()> {
 
 #[test]
 fn fragment_link_decodes_a_label_before_rendering() -> Result<()> {
-    let link = Inline::Link(
+    let link = Inline::link(
         Attr::default(),
         vec![Inline::Str("Anchor".into())],
         Target::new("#a%20caf%C3%A9+%zz", ""),
@@ -740,7 +743,8 @@ fn image_paths_use_the_directory_of_each_source() -> Result<()> {
     )?;
     let mut paths = Vec::new();
     weavon_ast::walk::query_inlines(&doc, |inline| {
-        if let Inline::Image(_, _, target) = inline {
+        if let Inline::Image(b) = inline {
+            let (_, _, target) = &**b;
             paths.push(target.url.clone());
         }
     });
@@ -756,11 +760,11 @@ fn rotate_wraps_figures_and_inline_content() -> Result<()> {
         &mut Context::pure(),
     )?;
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::Div(div, blocks), Block::Para(inlines)]
-        if div.has_class("rotate") && div.get("angle") == Some("-45.0")
-            && matches!(blocks.as_slice(), [Block::Figure(_, caption, _)] if !caption.long.is_empty())
-            && matches!(inlines.as_slice(), [Inline::Span(span, _)]
-                if span.has_class("rotate") && span.get("angle") == Some("57.29577951308232")))
+        matches!(doc.blocks.as_slice(), [Block::Div(b), Block::Para(inlines)]
+        if b.0.has_class("rotate") && b.0.get("angle") == Some("-45.0")
+            && matches!(b.1.as_slice(), [Block::Figure(f)] if !f.1.long.is_empty())
+            && matches!(inlines.as_slice(), [Inline::Span(s)]
+                if s.0.has_class("rotate") && s.0.get("angle") == Some("57.29577951308232")))
     );
     Ok(())
 }
@@ -779,7 +783,7 @@ fn rotate_without_a_body_keeps_an_empty_span() -> Result<()> {
     );
     assert_eq!(
         doc.blocks,
-        vec![Block::Para(vec![Inline::Span(attr, vec![])]); 3]
+        vec![Block::Para(vec![Inline::span(attr, vec![])]); 3]
     );
     Ok(())
 }

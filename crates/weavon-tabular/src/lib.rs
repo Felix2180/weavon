@@ -265,7 +265,7 @@ impl<'a> Scanner<'a> {
             message.push_str("\nexpecting ");
             message.push_str(expected);
         }
-        Error::Parse(message)
+        Error::Parse(message.into())
     }
 }
 

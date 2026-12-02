@@ -179,15 +179,43 @@ def without_rust_comments(source: str) -> str:
 
 
 def no_oracle_call(_gate: Gate, log: Path) -> str | None:
-    files = measure.git("ls-files", "-z", "--", "crates").split("\0")
+    tracked = [entry for entry in measure.git("ls-files", "-z", "--", "crates").split("\0") if entry]
+    deleted: set[str] = set()
+    untracked: list[str] = []
+    if (ROOT / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "--deleted", "-z", "--", "crates"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            deleted = {entry for entry in proc.stdout.split("\0") if entry}
+        proc_untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "crates"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if proc_untracked.returncode == 0:
+            untracked = [entry for entry in proc_untracked.stdout.split("\0") if entry]
+    files = list(dict.fromkeys(tracked + untracked))
     matches = []
     for name in files:
+        if not name:
+            continue
         path = Path(name)
-        if path.suffix != ".rs" or any(part in {"weavon-harness", "tests", "fuzz", "benches"}
-                                       for part in path.parts):
+        if (
+            path.suffix != ".rs"
+            or path.name.startswith("._")
+            or any(part in {"weavon-harness", "tests", "fuzz", "benches"} for part in path.parts)
+        ):
+            continue
+        full_path = ROOT / path
+        if name in deleted and not full_path.is_file():
             continue
         try:
-            source = (ROOT / path).read_text(encoding="utf-8")
+            source = full_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
             return f"cannot read {name}: {error}"
         code = without_rust_comments(source)

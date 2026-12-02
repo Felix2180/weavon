@@ -60,7 +60,7 @@ impl Renderer<'_, '_> {
                 Some(out)
             }
             Err(err) => {
-                self.ctx.report(LogMessage::CouldNotHighlight(err));
+                self.ctx.report(LogMessage::CouldNotHighlight(err.into()));
                 None
             }
         }
@@ -78,7 +78,7 @@ impl Renderer<'_, '_> {
                     .iter()
                     .map(|file| (file.path.as_str(), file.bytes.as_ref())),
             ) {
-                self.ctx.report(LogMessage::CouldNotHighlight(err));
+                self.ctx.report(LogMessage::CouldNotHighlight(err.into()));
             }
             self.syntax = Some(registry);
         }

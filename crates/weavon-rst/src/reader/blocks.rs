@@ -266,16 +266,16 @@ impl Parser<'_> {
                     let base = auto_identifier(&label, self.options.extensions);
                     self.ids.unique(&base)
                 } else {
-                    String::new()
+                    weavon_ast::Text::default()
                 };
                 let target = TargetDef::Url(format!("#{auto}"));
                 self.targets.insert(key(title.text), target.clone());
                 self.targets.insert(key(&stringify(&label)), target);
                 let id = targets.pop().unwrap_or(auto);
                 for earlier in targets.drain(..) {
-                    label.push(Inline::Span(attr(earlier, &[]), Vec::new()));
+                    label.push(Inline::span(attr(earlier, &[]), Vec::new()));
                 }
-                Block::Header(level as i64 + 1, attr(id, &[]), label)
+                Block::header(level as i64 + 1, attr(id, &[]), label)
             } else if adornment(text).is_some_and(|(_, n)| n >= 4)
                 && input.get(i + 1).is_none_or(|l| l.blank())
             {
@@ -317,7 +317,7 @@ impl Parser<'_> {
                     .map(|l| l.text.get(1 + margin..).unwrap_or_default())
                     .collect::<Vec<_>>()
                     .join("\n");
-                Block::CodeBlock(attr("", &["haskell", "literate"]), body)
+                Block::code_block(attr("", &["haskell", "literate"]), body.into())
             } else if text == "|" || text.starts_with("| ") {
                 let mut rows = Vec::new();
                 while let Some(&row) = input.get(i) {
@@ -363,7 +363,7 @@ impl Parser<'_> {
                     i = skip_blanks(input, end);
                 }
                 if self.options.standalone && out.iter().all(|b| matches!(b, Block::Header(..))) {
-                    Block::Div(
+                    Block::div(
                         attr("", &["\0rst-fields"]),
                         vec![Block::DefinitionList(fields)],
                     )
@@ -383,7 +383,7 @@ impl Parser<'_> {
                         if !description.is_empty() {
                             body.insert(0, line.with(description));
                         }
-                        (vec![Inline::Code(Attr::default(), name.into())], body)
+                        (vec![Inline::code(Attr::default(), name.into())], body)
                     } else {
                         (self.inlines(line.text, &line.pos()), body)
                     };
@@ -456,9 +456,13 @@ impl Parser<'_> {
                             depth,
                         )?);
                     }
-                    Block::CodeBlock(
-                        Attr::new("", self.highlight.iter().cloned().collect(), Vec::new()),
-                        code,
+                    Block::code_block(
+                        Attr::new(
+                            "",
+                            self.highlight.iter().map(|s| s.as_str().into()).collect(),
+                            Vec::new(),
+                        ),
+                        code.into(),
                     )
                 } else {
                     Block::Para(inlines)
@@ -525,11 +529,14 @@ impl Parser<'_> {
         }
         let block = first.attrs.map_or_else(
             || Block::BulletList(Vec::new()),
-            |attrs| Block::OrderedList(attrs, Vec::new()),
+            |attrs| Block::ordered_list(attrs, Vec::new()),
         );
         Ok((
             match block {
-                Block::OrderedList(attrs, _) => Block::OrderedList(attrs, items),
+                Block::OrderedList(b) => {
+                    let (attrs, _) = *b;
+                    Block::ordered_list(attrs, items)
+                }
                 _ => Block::BulletList(items),
             },
             i,
@@ -577,22 +584,23 @@ impl Parser<'_> {
     fn apply_pending(
         &self,
         mut block: Block,
-        targets: &mut Vec<String>,
-        classes: &mut Vec<String>,
+        targets: &mut Vec<weavon_ast::Text>,
+        classes: &mut Vec<weavon_ast::Text>,
         depth: usize,
     ) -> Result<Block> {
         let class_div =
             !classes.is_empty() && (!targets.is_empty() || !matches!(block, Block::Header(..)));
         self.check_depth(depth + targets.len() + usize::from(class_div))?;
         for id in targets.drain(..).rev() {
-            block = Block::Div(attr(id, &[]), vec![block]);
+            block = Block::div(attr(id, &[]), vec![block]);
         }
         if !classes.is_empty() {
             let classes = std::mem::take(classes);
-            if let Block::Header(_, attr, _) = &mut block {
+            if let Block::Header(b) = &mut block {
+                let (_, attr, _) = &mut **b;
                 attr.classes.extend(classes);
             } else {
-                block = Block::Div(Attr::new("", classes, Vec::new()), vec![block]);
+                block = Block::div(Attr::new("", classes, Vec::new()), vec![block]);
             }
         }
         Ok(block)

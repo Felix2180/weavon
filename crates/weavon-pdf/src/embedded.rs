@@ -182,8 +182,11 @@ impl DocInfo {
 fn meta_texts(meta: &Meta, name: &str) -> Vec<String> {
     let texts = match meta.0.get(name) {
         None | Some(MetaValue::MetaBool(_)) => Vec::new(),
-        Some(MetaValue::MetaList(items)) => items.iter().map(stringify_meta).collect(),
-        Some(value) => vec![stringify_meta(value)],
+        Some(MetaValue::MetaList(items)) => items
+            .iter()
+            .map(|item| stringify_meta(item).into_string())
+            .collect(),
+        Some(value) => vec![stringify_meta(value).into_string()],
     };
     clean_texts(texts)
 }
@@ -352,7 +355,7 @@ fn render(
 }
 
 fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
-    let invalid = |message: &str| Err(Error::Pdf(message.to_owned()));
+    let invalid = |message: &str| Err(Error::Pdf(message.into()));
     let (width, height) = options.page_size.dimensions();
     let in_range =
         |value: f64, low: f64, high: f64| value.is_finite() && (low..=high).contains(&value);

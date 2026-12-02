@@ -31,19 +31,20 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     let (cited, all) = cited_ids(&mut doc);
     let mut result = Vec::new();
     for reference in &references {
-        if !reference.id.is_empty() && (all || cited.contains(&reference.id)) {
+        if !reference.id.is_empty() && (all || cited.contains(reference.id.as_str())) {
             result.push(push_reference(cx, reference)?);
         }
     }
     Ok(vec![push::list_of(cx.lua, "List", result)?])
 }
 
-fn cited_ids(doc: &mut Pandoc) -> (HashSet<String>, bool) {
+fn cited_ids(doc: &mut Pandoc) -> (HashSet<weavon_ast::Text>, bool) {
     let mut cited = HashSet::new();
     let mut all = false;
     if let Some(mut nocite) = doc.meta.0.remove("nocite") {
         walk_inlines_mut(&mut nocite, |inline| {
-            if let Inline::Cite(citations, _) = inline {
+            if let Inline::Cite(b) = inline {
+                let (citations, _) = &**b;
                 for item in citations {
                     all |= item.id == "*";
                     cited.insert(item.id.clone());
@@ -53,7 +54,8 @@ fn cited_ids(doc: &mut Pandoc) -> (HashSet<String>, bool) {
         doc.meta.insert("nocite", nocite);
     }
     walk_inlines_mut(doc, |inline| {
-        if let Inline::Cite(citations, _) = inline {
+        if let Inline::Cite(b) = inline {
+            let (citations, _) = &**b;
             cited.extend(citations.iter().map(|c| c.id.clone()));
         }
     });

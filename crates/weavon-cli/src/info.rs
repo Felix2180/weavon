@@ -1,118 +1,227 @@
 //! The information commands: `--help`, `--version`, the lists and the
 //! printing of the default files.
 
-use weavon::{CompatMode, Error, FORMAT_EXTENSIONS, Result};
+use weavon::{CompatMode, Error, Result, format_extensions};
 
 use crate::cli::{HIGHLIGHT_STYLES, InfoCommand, Shell};
 use crate::subsystem;
 
-/// The input formats of Pandoc 3.13, as `--list-input-formats` prints them.
-#[rustfmt::skip]
-pub const INPUT_FORMATS: [&str; 52] = [
-    "asciidoc", "biblatex", "bibtex", "bits", "commonmark", "commonmark_x", "creole", "csljson",
-    "csv", "djot", "docbook", "docx", "dokuwiki", "endnotexml", "epub", "fb2", "fodt", "gfm",
-    "haddock", "html", "ipynb", "jats", "jira", "json", "latex", "man", "markdown",
-    "markdown_github", "markdown_mmd", "markdown_phpextra", "markdown_strict", "mdoc",
-    "mediawiki", "muse", "native", "odt", "opml", "org", "pod", "pptx", "ris", "rst", "rtf",
-    "t2t", "textile", "tikiwiki", "tsv", "twiki", "typst", "vimwiki", "xlsx", "xml",
-];
+/// The input formats of Pandoc 3.13, one per line, as `--list-input-formats` prints them.
+const INPUT_FORMATS_TEXT: &str = concat!(
+    "asciidoc\nbiblatex\nbibtex\nbits\ncommonmark\ncommonmark_x\ncreole\ncsljson\n",
+    "csv\ndjot\ndocbook\ndocx\ndokuwiki\nendnotexml\nepub\nfb2\nfodt\ngfm\n",
+    "haddock\nhtml\nipynb\njats\njira\njson\nlatex\nman\nmarkdown\n",
+    "markdown_github\nmarkdown_mmd\nmarkdown_phpextra\nmarkdown_strict\nmdoc\n",
+    "mediawiki\nmuse\nnative\nodt\nopml\norg\npod\npptx\nris\nrst\nrtf\n",
+    "t2t\ntextile\ntikiwiki\ntsv\ntwiki\ntypst\nvimwiki\nxlsx\nxml\n",
+);
 
-/// The output formats of Pandoc 3.13, as `--list-output-formats` prints them.
-#[rustfmt::skip]
-pub const OUTPUT_FORMATS: [&str; 77] = [
-    "ansi", "asciidoc", "asciidoc_legacy", "asciidoctor", "bbcode", "bbcode_fluxbb",
-    "bbcode_hubzilla", "bbcode_phpbb", "bbcode_steam", "bbcode_xenforo", "beamer", "biblatex",
-    "bibtex", "chunkedhtml", "commonmark", "commonmark_x", "context", "csljson", "djot",
-    "docbook", "docbook4", "docbook5", "docx", "dokuwiki", "dzslides", "epub", "epub2", "epub3",
-    "fb2", "fodt", "gfm", "haddock", "html", "html4", "html5", "icml", "ipynb", "jats",
-    "jats_archiving", "jats_articleauthoring", "jats_publishing", "jira", "json", "latex",
-    "man", "markdown", "markdown_github", "markdown_mmd", "markdown_phpextra",
-    "markdown_strict", "markua", "mediawiki", "ms", "muse", "native", "odt", "opendocument",
-    "opml", "org", "pdf", "plain", "pptx", "revealjs", "rst", "rtf", "s5", "slideous", "slidy",
-    "t2t", "tei", "texinfo", "textile", "typst", "vimdoc", "xml", "xwiki", "zimwiki",
-];
+/// The output formats of Pandoc 3.13, one per line, as `--list-output-formats` prints them.
+const OUTPUT_FORMATS_TEXT: &str = concat!(
+    "ansi\nasciidoc\nasciidoc_legacy\nasciidoctor\nbbcode\nbbcode_fluxbb\n",
+    "bbcode_hubzilla\nbbcode_phpbb\nbbcode_steam\nbbcode_xenforo\nbeamer\nbiblatex\n",
+    "bibtex\nchunkedhtml\ncommonmark\ncommonmark_x\ncontext\ncsljson\ndjot\n",
+    "docbook\ndocbook4\ndocbook5\ndocx\ndokuwiki\ndzslides\nepub\nepub2\nepub3\n",
+    "fb2\nfodt\ngfm\nhaddock\nhtml\nhtml4\nhtml5\nicml\nipynb\njats\n",
+    "jats_archiving\njats_articleauthoring\njats_publishing\njira\njson\nlatex\n",
+    "man\nmarkdown\nmarkdown_github\nmarkdown_mmd\nmarkdown_phpextra\n",
+    "markdown_strict\nmarkua\nmediawiki\nms\nmuse\nnative\nodt\nopendocument\n",
+    "opml\norg\npdf\nplain\npptx\nrevealjs\nrst\nrtf\ns5\nslideous\nslidy\n",
+    "t2t\ntei\ntexinfo\ntextile\ntypst\nvimdoc\nxml\nxwiki\nzimwiki\n",
+);
 
-/// The languages that `--list-highlight-languages` prints.
-#[rustfmt::skip]
-pub const HIGHLIGHT_LANGUAGES: [&str; 194] = [
-    "abc", "abnf", "actionscript", "ada", "agda", "apache", "asciidoc", "asn1", "asp", "ats",
-    "awk", "bash", "bibtex", "boo", "c", "cabal", "changelog", "clojure", "cmake", "cobol",
-    "coffee", "coldfusion", "comments", "commonlisp", "context", "cpp", "crystal", "cs", "css",
-    "csv", "curry", "d", "dart", "debiancontrol", "default", "desktop", "diff",
-    "djangotemplate", "dockerfile", "dosbat", "dot", "doxygen", "doxygenlua", "dtd", "eiffel",
-    "elixir", "elixireex", "elixirheex", "elm", "email", "erlang", "fasm", "fortranfixed",
-    "fortranfree", "fsharp", "gap", "gcc", "gdscript", "gleam", "glsl", "gnuassembler", "go",
-    "gpr", "graphql", "groovy", "haml", "hamlet", "haskell", "haxe", "html", "idl", "idris",
-    "ini", "isocpp", "j", "java", "javadoc", "javascript", "javascriptreact", "jinja", "jira",
-    "json", "jsp", "julia", "k", "kotlin", "latex", "lex", "lilypond", "literatecurry",
-    "literatehaskell", "llvm", "logfile", "lua", "m4", "makefile", "mandoc", "markdown",
-    "mathematica", "matlab", "maxima", "mediawiki", "mermaid", "meson", "metafont", "mips",
-    "modelines", "modula2", "modula3", "monobasic", "mustache", "nasm", "nginx", "nim", "ninja",
-    "nix", "noweb", "objectivec", "objectivecpp", "ocaml", "ocamllex", "ocamlyacc", "octave",
-    "odin", "opencl", "orgmode", "pascal", "perl", "php", "pike", "postscript", "povray",
-    "powershell", "prolog", "protobuf", "pure", "purebasic", "purescript", "python", "q", "qml",
-    "quarto", "r", "racket", "raku", "rdoc", "relaxng", "relaxngcompact", "rest", "rhtml",
-    "rmarkdown", "roff", "rtf", "ruby", "rust", "sas", "sass", "scala", "scheme", "sci", "scss",
-    "sed", "sgml", "sml", "sparql", "spdxcomments", "sql", "sqlmysql", "sqlpostgresql", "stan",
-    "stata", "swift", "systemverilog", "tcl", "tcsh", "terraform", "texinfo", "textile",
-    "tlaplus", "todo", "toml", "typescript", "typst", "verilog", "vhdl", "vue", "xml", "xorg",
-    "xslt", "xul", "yacc", "yaml", "zig", "zsh",
-];
+/// Returns the input format names of Pandoc 3.13.
+pub fn input_formats() -> std::str::Lines<'static> {
+    INPUT_FORMATS_TEXT.lines()
+}
+
+/// Returns the output format names of Pandoc 3.13.
+pub fn output_formats() -> std::str::Lines<'static> {
+    OUTPUT_FORMATS_TEXT.lines()
+}
+
+/// The languages that `--list-highlight-languages` prints, one per line.
+const HIGHLIGHT_LANGUAGES_TEXT: &str = concat!(
+    "abc\nabnf\nactionscript\nada\nagda\napache\nasciidoc\nasn1\nasp\nats\nawk\nbash\n",
+    "bibtex\nboo\nc\ncabal\nchangelog\nclojure\ncmake\ncobol\ncoffee\ncoldfusion\ncomments\n",
+    "commonlisp\ncontext\ncpp\ncrystal\ncs\ncss\ncsv\ncurry\nd\ndart\ndebiancontrol\n",
+    "default\ndesktop\ndiff\ndjangotemplate\ndockerfile\ndosbat\ndot\ndoxygen\ndoxygenlua\n",
+    "dtd\neiffel\nelixir\nelixireex\nelixirheex\nelm\nemail\nerlang\nfasm\nfortranfixed\n",
+    "fortranfree\nfsharp\ngap\ngcc\ngdscript\ngleam\nglsl\ngnuassembler\ngo\ngpr\ngraphql\n",
+    "groovy\nhaml\nhamlet\nhaskell\nhaxe\nhtml\nidl\nidris\nini\nisocpp\nj\njava\njavadoc\n",
+    "javascript\njavascriptreact\njinja\njira\njson\njsp\njulia\nk\nkotlin\nlatex\nlex\n",
+    "lilypond\nliteratecurry\nliteratehaskell\nllvm\nlogfile\nlua\nm4\nmakefile\nmandoc\n",
+    "markdown\nmathematica\nmatlab\nmaxima\nmediawiki\nmermaid\nmeson\nmetafont\nmips\n",
+    "modelines\nmodula2\nmodula3\nmonobasic\nmustache\nnasm\nnginx\nnim\nninja\nnix\nnoweb\n",
+    "objectivec\nobjectivecpp\nocaml\nocamllex\nocamlyacc\noctave\nodin\nopencl\norgmode\n",
+    "pascal\nperl\nphp\npike\npostscript\npovray\npowershell\nprolog\nprotobuf\npure\n",
+    "purebasic\npurescript\npython\nq\nqml\nquarto\nr\nracket\nraku\nrdoc\nrelaxng\n",
+    "relaxngcompact\nrest\nrhtml\nrmarkdown\nroff\nrtf\nruby\nrust\nsas\nsass\nscala\n",
+    "scheme\nsci\nscss\nsed\nsgml\nsml\nsparql\nspdxcomments\nsql\nsqlmysql\nsqlpostgresql\n",
+    "stan\nstata\nswift\nsystemverilog\ntcl\ntcsh\nterraform\ntexinfo\ntextile\ntlaplus\n",
+    "todo\ntoml\ntypescript\ntypst\nverilog\nvhdl\nvue\nxml\nxorg\nxslt\nxul\nyacc\nyaml\n",
+    "zig\nzsh\n",
+);
+
+/// A string of `EXTENSION_ORDER_TEXT`: its start and end byte offsets.
+type Span = (u16, u16);
+
+fn extension_order_text((start, end): Span) -> &'static str {
+    EXTENSION_ORDER_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+/// The text of `EXTENSION_ORDER`.
+const EXTENSION_ORDER_TEXT: &str = concat!(
+    "lists_without_preceding_blanklinewikilinks_title_before_pipeimplicit_header_referenceswi",
+    "kilinks_title_after_pipetex_math_double_backslashtex_math_single_backslashangle_brackets",
+    "_escapableshortcut_reference_linksblank_before_blockquotemarkdown_in_html_blockseast_asi",
+    "an_line_breaksfenced_code_attributesinline_code_attributesmmd_header_identifiersspaced_r",
+    "eference_linksall_symbols_escapableintraword_underscoresrebase_relative_pathsshort_subsu",
+    "perscriptsbacktick_code_blocksgfm_auto_identifiersblank_before_headerescaped_line_breaks",
+    "mmd_link_attributesspace_in_atx_headeryaml_metadata_blockautolink_bare_urisfenced_code_b",
+    "locksignore_line_breaksmarkdown_attributepandoc_title_blockascii_identifierselement_cita",
+    "tionsheader_attributesdefinition_listsempty_paragraphshard_line_breaksimplicit_figuresli",
+    "terate_haskellmultiline_tablesnative_numberingtable_attributestex_math_dollarsbracketed_",
+    "spansfour_space_rulemmd_title_blockspecial_stringsepub_html_extstable_captionsabbreviati",
+    "onsexample_listsraw_attributesimple_tablesinline_noteslatex_macrosnative_spansraw_markdo",
+    "wnsmart_quotestex_math_gfmxrefs_numberfancy_listsfenced_divsgrid_tablesline_blocksnative",
+    "_divspipe_tablesold_dashestask_listsxrefs_namefootnotesgutenbergsourceposstrikeoutsubscr",
+    "iptraw_htmlstartnumraw_textaggingalertsstylesamuseemojintb",
+);
 
 /// The extensions in the order of `--list-extensions`: the order of the
 /// extension type of Pandoc, which is not alphabetical.
-#[rustfmt::skip]
-const EXTENSION_ORDER: [&str; 90] = [
-    "abbreviations", "alerts", "all_symbols_escapable", "amuse", "angle_brackets_escapable",
-    "ascii_identifiers", "attributes", "auto_identifiers", "autolink_bare_uris",
-    "backtick_code_blocks", "blank_before_blockquote", "blank_before_header", "bracketed_spans",
-    "citations", "definition_lists", "east_asian_line_breaks", "element_citations", "emoji",
-    "empty_paragraphs", "epub_html_exts", "escaped_line_breaks", "example_lists", "fancy_lists",
-    "fenced_code_attributes", "fenced_code_blocks", "fenced_divs", "footnotes",
-    "four_space_rule", "gfm_auto_identifiers", "grid_tables", "gutenberg", "hard_line_breaks",
-    "header_attributes", "native_numbering", "ntb", "styles", "table_attributes",
-    "ignore_line_breaks", "implicit_figures", "implicit_header_references",
-    "inline_code_attributes", "inline_notes", "intraword_underscores", "latex_macros",
-    "line_blocks", "link_attributes", "lists_without_preceding_blankline", "literate_haskell",
-    "mark", "markdown_attribute", "markdown_in_html_blocks", "mmd_header_identifiers",
-    "mmd_link_attributes", "mmd_title_block", "multiline_tables", "native_divs", "native_spans",
-    "old_dashes", "pandoc_title_block", "pipe_tables", "raw_attribute", "raw_html", "raw_tex",
-    "raw_markdown", "rebase_relative_paths", "short_subsuperscripts",
-    "shortcut_reference_links", "simple_tables", "smart", "smart_quotes", "sourcepos",
-    "space_in_atx_header", "spaced_reference_links", "special_strings", "startnum", "strikeout",
-    "subscript", "superscript", "tagging", "task_lists", "table_captions", "tex_math_dollars",
-    "tex_math_double_backslash", "tex_math_gfm", "tex_math_single_backslash",
-    "wikilinks_title_after_pipe", "wikilinks_title_before_pipe", "xrefs_name", "xrefs_number",
-    "yaml_metadata_block",
+static EXTENSION_ORDER: [Span; 90] = [
+    (958, 971),
+    (1265, 1271),
+    (366, 387),
+    (1277, 1282),
+    (162, 186),
+    (675, 692),
+    (290, 300),
+    (474, 490),
+    (585, 603),
+    (450, 470),
+    (210, 233),
+    (490, 509),
+    (870, 885),
+    (700, 709),
+    (726, 742),
+    (256, 278),
+    (692, 709),
+    (1282, 1287),
+    (742, 758),
+    (930, 944),
+    (509, 528),
+    (971, 984),
+    (1094, 1105),
+    (278, 300),
+    (603, 621),
+    (1105, 1116),
+    (1190, 1199),
+    (885, 900),
+    (470, 490),
+    (1116, 1127),
+    (1199, 1208),
+    (758, 774),
+    (709, 726),
+    (822, 838),
+    (1287, 1290),
+    (1271, 1277),
+    (838, 854),
+    (621, 639),
+    (774, 790),
+    (60, 86),
+    (300, 322),
+    (1010, 1022),
+    (387, 408),
+    (1022, 1034),
+    (1127, 1138),
+    (532, 547),
+    (0, 33),
+    (790, 806),
+    (233, 237),
+    (639, 657),
+    (233, 256),
+    (322, 344),
+    (528, 547),
+    (900, 915),
+    (806, 822),
+    (1138, 1149),
+    (1034, 1046),
+    (1160, 1170),
+    (657, 675),
+    (1149, 1160),
+    (984, 997),
+    (1235, 1243),
+    (1251, 1258),
+    (1046, 1058),
+    (408, 429),
+    (429, 450),
+    (186, 210),
+    (997, 1010),
+    (1058, 1063),
+    (1058, 1070),
+    (1208, 1217),
+    (547, 566),
+    (344, 366),
+    (915, 930),
+    (1243, 1251),
+    (1217, 1226),
+    (1226, 1235),
+    (438, 449),
+    (1258, 1265),
+    (1170, 1180),
+    (944, 958),
+    (854, 870),
+    (112, 137),
+    (1070, 1082),
+    (137, 162),
+    (86, 112),
+    (33, 60),
+    (1180, 1190),
+    (1082, 1094),
+    (566, 585),
 ];
 
 const COPYRIGHT: &str = "Copyright (C) 2026 The Weavon contributors.\n\
 This is free software; licensed under MIT OR Apache-2.0. There is no\n\
 warranty, not even for merchantability or fitness for a particular purpose.\n";
 
-/// Returns the first two lines of `--version`.
+/// Appends the first two lines of `--version` without formatting overhead.
 ///
 /// The first line names Pandoc when the program name is `pandoc`, so that
 /// tools that check the version keep working. The second line names Weavon.
-fn version_head(program: &str) -> String {
-    let weavon_line = format!(
-        "Weavon {} (compatible with Pandoc {})",
-        weavon::WEAVON_VERSION,
-        weavon::PANDOC_VERSION
-    );
+fn push_version_head(buf: &mut String, program: &str) {
     if program == "pandoc" {
-        format!("pandoc {}\n{weavon_line}\n", weavon::PANDOC_VERSION)
+        buf.push_str("pandoc ");
+        buf.push_str(weavon::PANDOC_VERSION);
     } else {
-        format!("weavon {}\n{weavon_line}\n", weavon::WEAVON_VERSION)
+        buf.push_str("weavon ");
+        buf.push_str(weavon::WEAVON_VERSION);
     }
+    buf.push_str("\nWeavon ");
+    buf.push_str(weavon::WEAVON_VERSION);
+    buf.push_str(" (compatible with Pandoc ");
+    buf.push_str(weavon::PANDOC_VERSION);
+    buf.push_str(")\n");
 }
 
 /// Returns the text of `--version` or `-v` as a separate argument.
 pub fn version_text(program: &str, user_data_dir: &str) -> String {
-    format!(
-        "{}Features: {SERVER_FEATURE} {LUA_FEATURE}\nUser data directory: {user_data_dir}\n{COPYRIGHT}",
-        version_head(program)
-    )
+    let mut text = String::with_capacity(256 + user_data_dir.len());
+    push_version_head(&mut text, program);
+    text.push_str("Features: ");
+    text.push_str(SERVER_FEATURE);
+    text.push(' ');
+    text.push_str(LUA_FEATURE);
+    text.push_str("\nUser data directory: ");
+    text.push_str(user_data_dir);
+    text.push('\n');
+    text.push_str(COPYRIGHT);
+    text
 }
 
 const SERVER_FEATURE: &str = if cfg!(feature = "server") {
@@ -129,10 +238,13 @@ const LUA_FEATURE: &str = if cfg!(feature = "lua") {
 
 /// Returns the text of a version option that the parser finds, for example `-sv`.
 pub fn short_version_text(program: &str, user_data_dir: &str) -> String {
-    format!(
-        "{}User data directory: {user_data_dir}\n{COPYRIGHT}",
-        version_head(program)
-    )
+    let mut text = String::with_capacity(240 + user_data_dir.len());
+    push_version_head(&mut text, program);
+    text.push_str("User data directory: ");
+    text.push_str(user_data_dir);
+    text.push('\n');
+    text.push_str(COPYRIGHT);
+    text
 }
 
 fn lines<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
@@ -145,8 +257,8 @@ fn lines<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// Returns the lines of two lists of names, sorted.
-fn sorted_lines(first: &[&str], second: &[&str]) -> String {
-    let mut names: Vec<&str> = first.iter().chain(second).copied().collect();
+fn sorted_lines<'a>(first: impl IntoIterator<Item = &'a str>, second: &[&'a str]) -> String {
+    let mut names: Vec<&str> = first.into_iter().chain(second.iter().copied()).collect();
     names.sort_unstable();
     names.dedup();
     lines(names)
@@ -169,26 +281,31 @@ fn native_extensions(format: &str) -> String {
 
 /// Sorts extension names in the order of the extension type of Pandoc.
 pub fn sort_extensions(names: &mut [&str]) {
-    names.sort_by_key(|name| EXTENSION_ORDER.iter().position(|n| n == name));
+    names.sort_by_key(|name| {
+        EXTENSION_ORDER
+            .iter()
+            .position(|&span| extension_order_text(span) == *name)
+    });
 }
 
 /// Returns the output of `--list-extensions` for a format.
 pub fn list_extensions(format: &str) -> Result<String> {
     // PDF output goes through another writer, so Pandoc has no extensions for `pdf`.
-    let entry = FORMAT_EXTENSIONS
-        .iter()
-        .find(|entry| entry.format == format && format != "pdf")
+    let (default, supported) = (format != "pdf")
+        .then(|| format_extensions(format))
+        .flatten()
         .ok_or_else(|| {
-            Error::Option(format!(
-                "{format} is not a recognized reader or writer format"
-            ))
+            Error::Option(format!("{format} is not a recognized reader or writer format").into())
         })?;
-    let mut names: Vec<(&str, bool)> = entry
-        .supported
+    let mut names: Vec<(&str, bool)> = supported
         .iter()
-        .map(|ext| (ext.name(), entry.default.contains(ext)))
+        .map(|ext| (ext.name(), default.contains(ext)))
         .collect();
-    names.sort_by_key(|(name, _)| EXTENSION_ORDER.iter().position(|n| n == name));
+    names.sort_by_key(|(name, _)| {
+        EXTENSION_ORDER
+            .iter()
+            .position(|&span| extension_order_text(span) == *name)
+    });
     let mut text = String::new();
     for (name, enabled) in names {
         text.push(if enabled { '+' } else { '-' });
@@ -228,8 +345,8 @@ pub fn completion_script(shell: Shell) -> String {
     let mut longs = Vec::new();
     let mut shorts = Vec::new();
     for def in crate::opts::OPTIONS {
-        longs.extend(def.long.iter().map(|name| format!("--{name}")));
-        shorts.extend(def.short.chars().map(|c| format!("-{c}")));
+        longs.extend(def.long_names().map(|name| format!("--{name}")));
+        shorts.extend(def.short().chars().map(|c| format!("-{c}")));
     }
     match shell {
         Shell::Bash => format!(
@@ -266,13 +383,13 @@ pub fn completion_script(shell: Shell) -> String {
             );
             for def in crate::opts::OPTIONS {
                 text.push_str("complete -c pandoc");
-                for c in def.short.chars() {
+                for c in def.short().chars() {
                     text.push_str(&format!(" -s {c}"));
                 }
-                for name in def.long {
+                for name in def.long_names() {
                     text.push_str(&format!(" -l {name}"));
                 }
-                if matches!(def.arg, crate::opts::Arg::Required(_)) {
+                if matches!(def.arg(), crate::opts::Arg::Required(_)) {
                     text.push_str(" -r");
                 }
                 text.push('\n');
@@ -295,8 +412,10 @@ Quick start:
   weavon notes.md -o notes.html
   # Make a PDF with the built-in engine. TeX is not necessary.
   weavon notes.md -o notes.pdf --pdf-engine=embedded
+  # Start a project with a weavon.yaml file and its profiles.
+  weavon init
   # Use Weavon as a drop-in pandoc. The name pandoc selects Pandoc 3.13 mode.
-  ln -s \"$(command -v weavon)\" ~/.local/bin/pandoc
+  weavon setup --as-pandoc
 
 Commands:
 ";
@@ -370,13 +489,13 @@ pub fn run(
         InfoCommand::Help => crate::opts::help_text(),
         InfoCommand::Version => short_version_text(program, user_data_dir),
         InfoCommand::ListInputFormats if native => {
-            sorted_lines(&INPUT_FORMATS, weavon::formats::native_reader_names())
+            sorted_lines(input_formats(), weavon::formats::native_reader_names())
         }
-        InfoCommand::ListInputFormats => lines(INPUT_FORMATS),
+        InfoCommand::ListInputFormats => INPUT_FORMATS_TEXT.to_owned(),
         InfoCommand::ListOutputFormats if native => {
-            sorted_lines(&OUTPUT_FORMATS, weavon::formats::native_writer_names())
+            sorted_lines(output_formats(), weavon::formats::native_writer_names())
         }
-        InfoCommand::ListOutputFormats => lines(OUTPUT_FORMATS),
+        InfoCommand::ListOutputFormats => OUTPUT_FORMATS_TEXT.to_owned(),
         InfoCommand::ListExtensions(format) => {
             let format = format.as_deref().unwrap_or("markdown");
             let mut text = list_extensions(format)?;
@@ -385,10 +504,15 @@ pub fn run(
             }
             text
         }
-        InfoCommand::ListHighlightLanguages => lines(HIGHLIGHT_LANGUAGES),
+        InfoCommand::ListHighlightLanguages => HIGHLIGHT_LANGUAGES_TEXT.to_owned(),
         InfoCommand::ListHighlightStyles => lines(HIGHLIGHT_STYLES),
         InfoCommand::Completion(shell) => completion_script(*shell),
         InfoCommand::PrintDefaultTemplate(format) => {
+            let format = if native {
+                crate::template::default_template_format(format)
+            } else {
+                format.as_str()
+            };
             return subsystem::default_data_file(&template_name(format));
         }
         InfoCommand::PrintDefaultDataFile(name) => return subsystem::default_data_file(name),
@@ -521,13 +645,13 @@ mod tests {
         assert!(inputs.lines().any(|line| line == "obsidian"));
         assert_eq!(
             text(InfoCommand::ListInputFormats, CompatMode::Pandoc3_13),
-            lines(INPUT_FORMATS)
+            INPUT_FORMATS_TEXT
         );
         let outputs = text(InfoCommand::ListOutputFormats, CompatMode::Native);
         assert!(outputs.lines().any(|line| line == "llm-markdown"));
         assert_eq!(
             text(InfoCommand::ListOutputFormats, CompatMode::Pandoc3_13),
-            lines(OUTPUT_FORMATS)
+            OUTPUT_FORMATS_TEXT
         );
         let compat = text(InfoCommand::ListExtensions(None), CompatMode::Pandoc3_13);
         let native = text(InfoCommand::ListExtensions(None), CompatMode::Native);
@@ -543,5 +667,42 @@ mod tests {
         assert!(list_extensions("markdown+smart").is_err());
         assert_eq!(template_name("html"), "templates/default.html5");
         assert_eq!(template_name("json"), "templates/default.json");
+    }
+
+    #[test]
+    fn highlight_languages_and_extension_order_match_pre_pack_fingerprints() {
+        assert_eq!(HIGHLIGHT_LANGUAGES_TEXT.lines().count(), 194);
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for lang in HIGHLIGHT_LANGUAGES_TEXT.lines() {
+            for byte in lang.bytes().chain([0xFF]) {
+                fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(fp, 0xc01e_7ec8_9366_7429);
+        assert!(HIGHLIGHT_LANGUAGES_TEXT.ends_with('\n'));
+        let mut efp: u64 = 0xcbf2_9ce4_8422_2325;
+        for &span in &EXTENSION_ORDER {
+            let name = EXTENSION_ORDER_TEXT
+                .get(usize::from(span.0)..usize::from(span.1))
+                .expect("valid span");
+            for byte in name.bytes().chain([0xFF]) {
+                efp = (efp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(efp, 0x1035_43e6_79ce_b4a9);
+
+        let hash_lines = |text: &str| {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for item in text.lines() {
+                for byte in item.bytes().chain([0xFF]) {
+                    h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            h
+        };
+        assert_eq!(input_formats().count(), 52);
+        assert_eq!(hash_lines(INPUT_FORMATS_TEXT), 0x993a_dcb9_dc7a_fe42);
+        assert_eq!(output_formats().count(), 77);
+        assert_eq!(hash_lines(OUTPUT_FORMATS_TEXT), 0xc997_6759_cc72_97ae);
     }
 }

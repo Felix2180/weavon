@@ -322,9 +322,9 @@ impl Cx<'_> {
         let read = || match value {
             Value::Boolean(flag) => Ok(MetaValue::MetaBool(*flag)),
             Value::String(text) => Ok(MetaValue::MetaString(text.text())),
-            Value::Integer(number) => Ok(MetaValue::MetaString(number.to_string())),
-            Value::Number(number) => Ok(MetaValue::MetaString(weavon_ast::json::show_double(
-                *number,
+            Value::Integer(number) => Ok(MetaValue::MetaString(number.to_string().into())),
+            Value::Number(number) => Ok(MetaValue::MetaString(weavon_ast::Text::from(
+                weavon_ast::json::show_double(*number),
             ))),
             Value::UserData(_) => or_else(
                 self.inline(value).map(|x| MetaValue::MetaInlines(vec![x])),

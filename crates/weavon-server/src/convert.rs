@@ -31,7 +31,7 @@ pub(crate) struct Conversion {
 impl Conversion {
     pub fn encoded(self) -> (String, bool, Vec<Message>) {
         let (text, binary) = match self.output {
-            Output::Text(text) => (text, false),
+            Output::Text(text) => (text.into_string(), false),
             Output::Binary(bytes) => (base64_encode(&bytes), true),
         };
         (text, binary, self.messages)
@@ -72,7 +72,7 @@ pub(crate) fn convert(
         formats::reader(&from.name).ok_or_else(|| Error::UnknownReader(from.name.clone()))?;
     let writer = formats::writer(&to.name).ok_or_else(|| {
         if to.name == "pdf" {
-            Error::App(format!("Unknown output format 'pdf'{PDF_HINT}"))
+            Error::App(format!("Unknown output format 'pdf'{PDF_HINT}").into())
         } else {
             Error::UnknownWriter(to.name.clone())
         }
@@ -99,7 +99,7 @@ pub(crate) fn convert(
     context.set_cancel_token(cancel.cloned());
     context.check_deadline()?;
     if let Some(path) = params.resource_path {
-        context.state.resource_path = path;
+        context.state.resource_path = path.into_iter().map(Into::into).collect();
     }
 
     if let Some(path) = params.abbreviations {
@@ -107,7 +107,7 @@ pub(crate) fn convert(
             .ok_or_else(|| Error::ResourceNotFound(path.into()))?;
         let bytes = context.read_file_limited(&path, MAX_FILE_BYTES)?;
         let text = utf8(bytes)?;
-        params.reader.abbreviations = text.lines().map(str::to_owned).collect();
+        params.reader.abbreviations = text.lines().map(Into::into).collect();
     }
     if params.reader.standalone && (params.template.is_some() || writer.renders_template()) {
         params.writer.template =
@@ -161,7 +161,9 @@ pub(crate) fn convert(
     if markdown_reader(&from.name) {
         image_extension(&mut doc, &params.reader.default_image_extension);
     }
-    doc.meta.0.extend(params.metadata);
+    doc.meta
+        .0
+        .extend(params.metadata.into_iter().map(|(k, v)| (k.into(), v)));
     if params.citeproc {
         crate::citations::apply(&mut doc, &params.reader, &mut context)?;
     }
@@ -175,7 +177,7 @@ pub(crate) fn convert(
         )
         && let Output::Text(text) = output
     {
-        output = Output::Text(weavon_embed::embed_resources(&text, &mut context)?);
+        output = Output::Text(weavon_embed::embed_resources(&text, &mut context)?.into());
     }
     if params.writer.template.is_none()
         && fragment_has_final_line(&to.name)
@@ -222,7 +224,7 @@ fn message(message: &LogMessage) -> Message {
             LogMessage::CouldNotFetchResource(path, _) => {
                 format!("Could not fetch resource {path}")
             }
-            other => other.text(),
+            other => other.text().into_string(),
         },
     }
 }
@@ -279,7 +281,7 @@ pub(crate) fn compile_template(
         .map(Some)
         .map_err(|error| match error {
             CompileError::Partial(error) => error,
-            other => Error::Template(format!("'{}'", other)),
+            other => Error::Template(format!("'{}'", other).into()),
         })
 }
 
@@ -364,7 +366,9 @@ fn configure_highlighting(
         });
         return Ok(());
     }
-    Err(Error::Option(format!("Unknown highlight-style {style}")))
+    Err(Error::Option(
+        format!("Unknown highlight-style {style}").into(),
+    ))
 }
 
 fn markdown_reader(format: &str) -> bool {
@@ -395,14 +399,16 @@ fn image_extension(doc: &mut Pandoc, extension: &str) {
         return;
     }
     weavon_ast::walk::walk_inlines_mut(doc, |inline| {
-        if let Inline::Image(_, _, target) = inline
-            && !target.url.starts_with("data:")
-            && !target
+        if let Inline::Image(b) = inline
+            && !b.2.url.starts_with("data:")
+            && !b
+                .2
                 .url
                 .rsplit('/')
                 .next()
                 .is_some_and(|name| name.contains('.'))
         {
+            let (_, _, target) = &mut **b;
             if !extension.starts_with('.') {
                 target.url.push('.');
             }

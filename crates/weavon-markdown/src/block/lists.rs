@@ -148,13 +148,13 @@ impl Parser {
             Some(rest) if fancy => (true, rest),
             _ => (false, t),
         };
-        let token: Text = body
-            .chars()
-            .take_while(|c| {
-                c.is_ascii_alphanumeric() || *c == '#' || *c == '@' || *c == '_' || *c == '-'
-            })
-            .collect();
-        let token_len = token.len();
+        // The token has ASCII characters only, so its byte count is its
+        // character count.
+        let token_len = body
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'#' | b'@' | b'_' | b'-'))
+            .count();
+        let token = body.get(..token_len)?;
         let delim_char = body.get(token_len..)?.chars().next()?;
         let delim = match (paren, delim_char) {
             (true, ')') => ListNumberDelim::TwoParens,
@@ -164,7 +164,8 @@ impl Parser {
         };
         let width = usize::from(paren) + token_len + 1;
         use ListNumberStyle::*;
-        let mut candidates: Vec<(ListNumberStyle, i64, Option<Text>)> = Vec::new();
+        // At most two styles fit one token (a roman numeral and a letter).
+        let mut candidates = Candidates::default();
         if !token.is_empty() && token.chars().all(|c| c.is_ascii_digit()) {
             // Pandoc reads the number as a machine integer, which wraps.
             let n = token.bytes().fold(0i64, |acc, b| {
@@ -193,14 +194,14 @@ impl Parser {
                     acc.wrapping_mul(10).wrapping_add(i64::from(b - b'0'))
                 })
             };
-            candidates.push((Example, n, Some(label.to_string())));
+            candidates.push((Example, n, Some(Text::new(label))));
         } else {
             let mut chars = token.chars();
             let single = match (chars.next(), chars.next()) {
                 (Some(c), None) => Some(c),
                 _ => None,
             };
-            if let Some(v) = parse_roman_numeral(&token) {
+            if let Some(v) = parse_roman_numeral(token) {
                 let v = i64::try_from(v).unwrap_or(i64::MAX);
                 if token.chars().all(|c| c.is_ascii_lowercase()) {
                     candidates.push((LowerRoman, v, None));
@@ -232,9 +233,9 @@ impl Parser {
         };
         let chosen = match expected {
             Some(kind) => candidates
-                .into_iter()
+                .into_items()
                 .find(|(style, _, _)| same_list(style_of(*style), kind))?,
-            None => candidates.into_iter().next()?,
+            None => candidates.into_items().next()?,
         };
         let (style, start, label) = chosen;
         let kind = style_of(style);
@@ -283,8 +284,15 @@ impl Parser {
             },
         };
         let mut items: Vec<Vec<Block>> = Vec::new();
+        let is_example = matches!(kind, ListKind::Ordered(ListNumberStyle::Example, _));
         let mut raw_items: Vec<(Vec<Ln>, Option<u32>)> = Vec::new();
-        let mut fences = FenceMemo::default();
+        let mut item_buf = if is_example {
+            Vec::new()
+        } else {
+            self.take_ln_buf()
+        };
+        // A fence check needs the memo only rarely, so it starts empty.
+        let mut fences: Option<FenceMemo> = None;
         let mut j = 0;
         let mut current = Some(marker);
         let mut first_example = None;
@@ -325,9 +333,18 @@ impl Parser {
                 .get(j)
                 .and_then(|l| l.t().get(m.rest_from..))
                 .unwrap_or("");
-            let mut item = match lines.get(j) {
-                Some(line) => vec![line.tail(item_text, start_line)],
-                None => vec![Ln::new(item_text, start_line)],
+            let first_entry = match lines.get(j) {
+                Some(line) => line.tail(item_text, start_line),
+                None => Ln::new(item_text, start_line),
+            };
+            let mut item_owned = Vec::new();
+            let item: &mut Vec<Ln> = if is_example {
+                item_owned.push(first_entry);
+                &mut item_owned
+            } else {
+                item_buf.clear();
+                item_buf.push(first_entry);
+                &mut item_buf
             };
             j += 1;
             let mut prev_blank = false;
@@ -335,7 +352,7 @@ impl Parser {
             while let Some(line) = lines.get(j) {
                 crate::step(1);
                 if line.is_blank() {
-                    item.push(Ln::new("", line.n));
+                    item.push(line.as_empty());
                     prev_blank = true;
                     had_blank = true;
                     j += 1;
@@ -376,7 +393,7 @@ impl Parser {
                         .fenced_code(
                             lines.get(j..).unwrap_or(&[]),
                             j,
-                            &mut fences,
+                            fences.get_or_insert_with(FenceMemo::default),
                             &mut Vec::new(),
                         )
                         .is_some()
@@ -391,19 +408,40 @@ impl Parser {
                 j += 1;
             }
             // An unclosed div of the item closes at the line after it.
-            raw_items.push((item, lines.get(j).map(|l| l.n)));
+            let next_line = lines.get(j).map(|l| l.n);
+            if is_example {
+                raw_items.push((item_owned, next_line));
+            } else {
+                let saved = std::mem::replace(&mut self.in_list, true);
+                let end_line = self.end_line;
+                self.end_line = next_line.unwrap_or(end_line);
+                let blocks = self.blocks(&item_buf);
+                self.in_list = saved;
+                self.end_line = end_line;
+                match blocks {
+                    Ok(blocks) => items.push(blocks),
+                    Err(err) => {
+                        self.put_ln_buf(item_buf);
+                        return Err(err);
+                    }
+                }
+            }
             if current.is_none() {
                 break;
             }
         }
-        for (item, next_line) in raw_items {
-            let saved = std::mem::replace(&mut self.in_list, true);
-            let end_line = self.end_line;
-            self.end_line = next_line.unwrap_or(end_line);
-            let blocks = self.blocks(&item);
-            self.in_list = saved;
-            self.end_line = end_line;
-            items.push(blocks?);
+        if !is_example {
+            self.put_ln_buf(item_buf);
+        } else {
+            for (item, next_line) in raw_items {
+                let saved = std::mem::replace(&mut self.in_list, true);
+                let end_line = self.end_line;
+                self.end_line = next_line.unwrap_or(end_line);
+                let blocks = self.blocks(&item);
+                self.in_list = saved;
+                self.end_line = end_line;
+                items.push(blocks?);
+            }
         }
         // Oracle probes: only a paragraph that a blank line ends makes the
         // list loose, not a blank line after a raw HTML block, a nested list
@@ -431,7 +469,7 @@ impl Parser {
         compactify(&mut items);
         out.push(match kind {
             ListKind::Bullet => Block::BulletList(items),
-            ListKind::Ordered(..) => Block::OrderedList(attrs, items),
+            ListKind::Ordered(..) => Block::ordered_list(attrs, items),
         });
         Ok(Some(j))
     }
@@ -497,7 +535,7 @@ impl Parser {
         for (kind, attrs) in levels.into_iter().rev() {
             blocks = vec![match kind {
                 ListKind::Bullet => Block::BulletList(vec![blocks]),
-                ListKind::Ordered(..) => Block::OrderedList(attrs, vec![blocks]),
+                ListKind::Ordered(..) => Block::ordered_list(attrs, vec![blocks]),
             }];
         }
         out.extend(blocks);
@@ -514,10 +552,11 @@ impl Parser {
         let Some(Block::Plain(xs) | Block::Para(xs)) = blocks.first_mut() else {
             return;
         };
-        let [Inline::RawInline(format, text)] = xs.as_slice() else {
+        let [Inline::RawInline(b)] = xs.as_slice() else {
             return;
         };
-        if !format.as_str().starts_with(PLACEHOLDER) {
+        let (format, text) = &**b;
+        if !is_placeholder_format(format) {
             return;
         }
         let format = format.clone();
@@ -535,15 +574,15 @@ impl Parser {
             return;
         }
         let rest = rest.trim_start_matches(SPACE);
-        let mut inlines = vec![Inline::Str(symbol.to_string())];
+        let mut inlines = vec![Inline::Str(Text::new(symbol))];
         if !rest.is_empty() {
             inlines.push(Inline::Space);
-            inlines.push(Inline::RawInline(format, rest.into()));
+            inlines.push(Inline::raw_inline(format, rest.into()));
         }
         *xs = inlines;
     }
 
-    pub(super) fn def_marker(&self, s: &str) -> Option<Text> {
+    pub(super) fn def_marker<'a>(&self, s: &'a str) -> Option<Cow<'a, str>> {
         let ind = indent(s);
         if ind > 3 {
             return None;
@@ -556,9 +595,9 @@ impl Parser {
         let spaces = indent(rest);
         let text = rest.get(spaces..)?;
         if spaces >= 5 && !text.is_empty() {
-            return Some(format!("{}{}", " ".repeat(spaces - 1), text));
+            return Some(Cow::Owned(format!("{}{}", " ".repeat(spaces - 1), text)));
         }
-        Some(text.to_string())
+        Some(Cow::Borrowed(text))
     }
 
     pub(super) fn definition_list(
@@ -570,7 +609,8 @@ impl Parser {
             return Ok(None);
         }
         let mut items = Vec::new();
-        let mut fences = FenceMemo::default();
+        // A fence check needs the memo only rarely, so it starts empty.
+        let mut fences: Option<FenceMemo> = None;
         let mut j = 0;
         while let Some(term) = lines.get(j) {
             if term.is_blank() {
@@ -600,8 +640,9 @@ impl Parser {
             }
             let mut defs = Vec::new();
             while let Some(first) = lines.get(k).and_then(|l| self.def_marker(l.t())) {
-                let n = lines.get(k).map_or(0, |l| l.n);
-                let col = lines.get(k).map_or(4, |l| {
+                let first_ln = lines.get(k);
+                let n = first_ln.map_or(0, |l| l.n);
+                let col = first_ln.map_or(4, |l| {
                     let ind = l.indent();
                     let after = l.t().get(ind + 1..).unwrap_or("");
                     let spaces = indent(after);
@@ -611,13 +652,18 @@ impl Parser {
                         ind + 1 + spaces
                     }
                 });
-                let mut inner = vec![Ln::new(first, n)];
+                let first_entry = match (first_ln, first) {
+                    (Some(l), Cow::Borrowed(s)) => l.tail(s, n),
+                    (_, first) => Ln::new(first, n),
+                };
+                let mut inner = self.take_ln_buf();
+                inner.push(first_entry);
                 k += 1;
                 let mut prev_blank = false;
                 let mut had_blank = false;
                 while let Some(line) = lines.get(k) {
                     if line.is_blank() {
-                        inner.push(Ln::new("", line.n));
+                        inner.push(line.as_empty());
                         prev_blank = true;
                         had_blank = true;
                         k += 1;
@@ -641,7 +687,7 @@ impl Parser {
                                 .fenced_code(
                                     lines.get(k..).unwrap_or(&[]),
                                     k,
-                                    &mut fences,
+                                    fences.get_or_insert_with(FenceMemo::default),
                                     &mut Vec::new(),
                                 )
                                 .is_some()
@@ -666,6 +712,7 @@ impl Parser {
                 let saved = std::mem::replace(&mut self.in_list, true);
                 let blocks = self.blocks(&inner);
                 self.in_list = saved;
+                self.put_ln_buf(inner);
                 let mut blocks = blocks?;
                 if !loose {
                     for block in &mut blocks {
@@ -689,7 +736,8 @@ impl Parser {
                     }
                 }
             }
-            items.push((vec![self.placeholder(term.t().trim_matches(SPACE))], defs));
+            let term_inlines = self.inline_or_placeholder(term.t().trim_matches(SPACE));
+            items.push((term_inlines, defs));
             j = k;
         }
         if items.is_empty() {
@@ -742,4 +790,31 @@ fn same_list(a: ListKind, b: ListKind) -> bool {
         || matches!((a, b),
             (ListKind::Ordered(ListNumberStyle::DefaultStyle, a_delim),
              ListKind::Ordered(_, b_delim)) if a_delim == b_delim)
+}
+
+/// The styles that an ordered list marker can have, in order of choice,
+/// without an allocation.
+#[derive(Default)]
+struct Candidates {
+    items: [Option<(ListNumberStyle, i64, Option<Text>)>; 2],
+    len: usize,
+}
+
+impl Candidates {
+    fn push(&mut self, item: (ListNumberStyle, i64, Option<Text>)) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = Some(item);
+            self.len += 1;
+        }
+    }
+
+    fn reverse(&mut self) {
+        if let Some(items) = self.items.get_mut(..self.len) {
+            items.reverse();
+        }
+    }
+
+    fn into_items(self) -> impl Iterator<Item = (ListNumberStyle, i64, Option<Text>)> {
+        self.items.into_iter().flatten()
+    }
 }

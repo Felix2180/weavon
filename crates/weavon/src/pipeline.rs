@@ -147,8 +147,8 @@ pub fn convert_bytes(
     context.check_deadline()?;
     // The error names the format without extensions and in lowercase, as
     // Pandoc 3.13 does. So `-f PDF` and `-f pdf+smart` both give `pdf`.
-    let reader =
-        formats::reader_with_mode(&from, mode).ok_or_else(|| Error::UnknownReader(from.clone()))?;
+    let reader = formats::reader_with_mode(&from, mode)
+        .ok_or_else(|| Error::UnknownReader(from.as_str().into()))?;
     let mut reader_options = options.reader_options.clone();
     if reader_options.extensions.is_empty() {
         reader_options.extensions = from_spec.extensions_with_mode(mode)?;
@@ -160,8 +160,8 @@ pub fn convert_bytes(
         Reader::Binary(reader) => reader.read(bytes, &reader_options, context)?,
         Reader::Text(reader) => {
             let sources = Sources(vec![Source {
-                name: name.to_owned(),
-                text: decode(bytes, name)?,
+                name: name.into(),
+                text: decode(bytes, name)?.into(),
             }]);
             if mode.is_native() && context.source_map().is_empty() {
                 *context.source_map_mut() = SourceMap::from_sources(&sources);
@@ -220,7 +220,7 @@ pub fn convert_bytes(
         context.report_progress(&ProgressEvent::new(Stage::Write));
         context.check_deadline()?;
         let writer = formats::writer_with_mode(&to_spec.name, mode)
-            .ok_or_else(|| Error::UnknownWriter(options.to.clone()))?;
+            .ok_or_else(|| Error::UnknownWriter(options.to.as_str().into()))?;
         let mut writer_options = options.writer_options.clone();
         if writer_options.extensions.is_empty() {
             writer_options.extensions = to_spec.extensions_with_mode(mode)?;
@@ -287,8 +287,8 @@ pub fn read_bytes(
         Reader::Text(reader) => {
             let text = decode(bytes, source_name)?;
             let sources = Sources(vec![Source {
-                name: source_name.to_owned(),
-                text: text.clone(),
+                name: source_name.into(),
+                text: text.as_str().into(),
             }]);
             *context.source_map_mut() = SourceMap::from_sources(&sources);
             let document = if main_content && spec.name == "html" {
@@ -320,7 +320,7 @@ fn decode(bytes: &[u8], name: &str) -> Result<String> {
         Err(error) => {
             let offset = error.valid_up_to();
             Err(Error::Utf8Decoding {
-                source: name.to_owned(),
+                source: name.into(),
                 offset: offset as u64,
                 byte: bytes.get(offset).copied().unwrap_or_default(),
             })

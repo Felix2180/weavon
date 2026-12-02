@@ -2,110 +2,149 @@
   "schema": 1,
   "weavonVersion": "0.1.0",
   "pandocVersion": "3.13",
-  "siteCommit": "121d2fd32da6b5ae88cb16a29abb38758828fc16",
+  "siteCommit": "d771237",
   "source": "docs/BENCHMARKS.md",
   "wallTime": {
     "method": {
-      "date": "2026-12-01",
-      "machine": "MacBookPro17,1, Apple M1, 16 GiB memory, external exFAT drive",
+      "date": "2026-12-02",
+      "machine": "MacBookPro17,1, Apple M1, 16 GiB memory, quiet machine (load average 3.15 to 2.25)",
       "os": "macOS 27.0.1 (arm64)",
-      "weavonBuild": "dist profile: opt-level z, fat LTO, codegen-units 1, stripped, panic unwind. The crates on the benchmark paths keep opt-level 3.",
+      "weavonBuild": "Weavon uses the stripped dist profile (9.38 MB stripped, 9.43 MB shipped before strip) with opt-level z default, opt-level s on 11 hot crates, opt-level 3 on zlib-rs, fat LTO, one codegen unit, macOS 12.0 deployment target, and panic abort (exit code 62 on internal error, also used by the published container image). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built Docker images, while Node bindings run the dist WebAssembly module.",
       "pandoc": "pandoc 3.13, the official arm64 macOS release binary, run with env -u GHCRTS",
-      "runs": "2 warm-up runs, then 15 timed runs that alternate between the programs. Peak RSS is the median of 5 runs under /usr/bin/time -l.",
-      "binaryLocation": "A copy in /tmp (APFS). The inputs are on the exFAT drive.",
-      "output": "The --compat=pandoc-3.13 output is byte-equal to Pandoc 3.13 in each case."
+      "runs": "2 warm-up runs, then 21 interleaved timed runs through posix_spawn rotating tool order each round (3 timed runs for Pandoc 3.13). Peak RSS and instructions retired come from `/usr/bin/time -l`, with 5-run interleaved medians confirming the 3 tightest memory cases.",
+      "binaryLocation": "Each stripped binary ran from `/tmp` on APFS with inputs staged locally.",
+      "output": "The `--compat=pandoc-3.13` output is byte-equal to Pandoc 3.13 in all 11 conversion cases."
     },
     "unit": "ms",
     "rows": [
       {
         "name": "Startup (--version)",
-        "weavonMs": 4.4,
-        "pandocMs": 34.7,
-        "weavonPeakRssMiB": 3.7,
-        "pandocPeakRssMiB": 36.6,
-        "speedup": 7.9
+        "weavonMs": 2.65,
+        "pandocMs": 29.94,
+        "weavonPeakRssMiB": 2.5,
+        "pandocPeakRssMiB": 36.7,
+        "speedup": 11.3
       },
       {
         "name": "CommonMark to JSON",
-        "weavonMs": 36.4,
-        "pandocMs": 597.5,
-        "weavonPeakRssMiB": 82.1,
+        "weavonMs": 23.88,
+        "pandocMs": 718.29,
+        "weavonPeakRssMiB": 36.9,
         "pandocPeakRssMiB": 229.3,
-        "speedup": 16.4
+        "speedup": 30.1
       },
       {
         "name": "HTML to JSON",
-        "weavonMs": 32.3,
-        "pandocMs": 739.8,
-        "weavonPeakRssMiB": 58.4,
-        "pandocPeakRssMiB": 383.2,
-        "speedup": 22.9
+        "weavonMs": 18.16,
+        "pandocMs": 721.39,
+        "weavonPeakRssMiB": 21.3,
+        "pandocPeakRssMiB": 373.2,
+        "speedup": 39.7
+      },
+      {
+        "name": "JSON to JSON",
+        "weavonMs": 6.01,
+        "pandocMs": 122.21,
+        "weavonPeakRssMiB": 10.1,
+        "pandocPeakRssMiB": 141.4,
+        "speedup": 20.3
       },
       {
         "name": "JSON to HTML",
-        "weavonMs": 22.2,
-        "pandocMs": 242.6,
-        "weavonPeakRssMiB": 30.4,
+        "weavonMs": 10.06,
+        "pandocMs": 232.91,
+        "weavonPeakRssMiB": 10.8,
         "pandocPeakRssMiB": 155.0,
-        "speedup": 10.9
+        "speedup": 23.2
+      },
+      {
+        "name": "JSON to HTML, no highlighting",
+        "weavonMs": 7.88,
+        "pandocMs": 188.37,
+        "weavonPeakRssMiB": 10.0,
+        "pandocPeakRssMiB": 149.3,
+        "speedup": 23.9
       },
       {
         "name": "JSON to LaTeX",
-        "weavonMs": 20.6,
-        "pandocMs": 225.8,
-        "weavonPeakRssMiB": 28.7,
+        "weavonMs": 12.54,
+        "pandocMs": 211.19,
+        "weavonPeakRssMiB": 10.8,
         "pandocPeakRssMiB": 153.7,
-        "speedup": 11.0
+        "speedup": 16.8
+      },
+      {
+        "name": "JSON to LaTeX, no highlighting",
+        "weavonMs": 10.39,
+        "pandocMs": 190.91,
+        "weavonPeakRssMiB": 10.2,
+        "pandocPeakRssMiB": 151.9,
+        "speedup": 18.4
       },
       {
         "name": "Markdown to HTML",
-        "weavonMs": 136.2,
-        "pandocMs": 2235.4,
-        "weavonPeakRssMiB": 131.1,
-        "pandocPeakRssMiB": 263.2,
-        "speedup": 16.4
+        "weavonMs": 53.6,
+        "pandocMs": 2264.41,
+        "weavonPeakRssMiB": 29.2,
+        "pandocPeakRssMiB": 262.2,
+        "speedup": 42.2
       },
       {
         "name": "Markdown to HTML, no highlighting",
-        "weavonMs": 116.9,
-        "pandocMs": 2029.2,
-        "weavonPeakRssMiB": 127.4,
-        "pandocPeakRssMiB": 251.5,
-        "speedup": 17.4
+        "weavonMs": 44.72,
+        "pandocMs": 2063.54,
+        "weavonPeakRssMiB": 28.2,
+        "pandocPeakRssMiB": 249.5,
+        "speedup": 46.1
       },
       {
         "name": "LaTeX to JSON",
-        "weavonMs": 88.6,
-        "pandocMs": 566.4,
-        "weavonPeakRssMiB": 102.8,
+        "weavonMs": 22.02,
+        "pandocMs": 559.54,
+        "weavonPeakRssMiB": 36.4,
         "pandocPeakRssMiB": 152.5,
-        "speedup": 6.4
+        "speedup": 25.4
       },
       {
-        "name": "DOCX (108,533 bytes) to JSON",
-        "weavonMs": 224.2,
-        "pandocMs": 1752.6,
-        "weavonPeakRssMiB": 231.9,
-        "pandocPeakRssMiB": 463.3,
-        "speedup": 7.8
+        "name": "DOCX (106 KB) to JSON",
+        "weavonMs": 51.27,
+        "pandocMs": 1747.23,
+        "weavonPeakRssMiB": 32.9,
+        "pandocPeakRssMiB": 463.2,
+        "speedup": 34.1
       }
     ]
   },
   "binarySize": [
     {
-      "name": "Weavon v0.1.0 (dist)",
-      "bytes": 13360368,
-      "mib": 12.74
+      "name": "Weavon v0.1.0 (dist, stripped ARM64, 9.43 MB before strip)",
+      "bytes": 9377504,
+      "mib": 8.94
     },
     {
-      "name": "Weavon before the size work (dist)",
-      "bytes": 20328976,
-      "mib": 19.39
+      "name": "Carta 0.0.16 (binary only)",
+      "bytes": 11523152,
+      "mib": 10.99
+    },
+    {
+      "name": "Carta 0.0.16 (binary plus syntax directory)",
+      "bytes": 16372808,
+      "mib": 15.61
+    },
+    {
+      "name": "ferrodoc 1.0.1 (narrower scope)",
+      "bytes": 4915952,
+      "mib": 4.69
+    },
+    {
+      "name": "Weavon earlier dist build (panic unwind)",
+      "bytes": 13299456,
+      "mib": 12.68
     },
     {
       "name": "Pandoc 3.13 release binary",
-      "bytes": 195370176,
-      "mib": 186.32
+      "bytes": 195352064,
+      "mib": 186.3
     }
   ],
   "inProcess": [
@@ -132,14 +171,19 @@
   ],
   "wasm": [
     {
-      "name": "Core (Markdown and HTML)",
-      "rawBytes": 5079730,
-      "gzipBytes": 2053977
+      "name": "Core (Markdown and HTML, dist)",
+      "rawBytes": 4415781,
+      "gzipBytes": 1952445
     },
     {
-      "name": "Core with the pdf feature (PDF writer and reader)",
-      "rawBytes": 5595198,
-      "gzipBytes": 2240817
+      "name": "Core plus PDF (dist, --features pdf)",
+      "rawBytes": 4899614,
+      "gzipBytes": 2133909
+    },
+    {
+      "name": "Core (Markdown and HTML, dist-wasm)",
+      "rawBytes": 3995659,
+      "gzipBytes": 1798658
     }
   ],
   "release": {
@@ -528,7 +572,7 @@
     ],
     "notes": [
       "startup-version prints the name and the licence of Weavon. This difference is deliberate.",
-      "md-to-docx compares word/document.xml. The two files are equal after the removal of the whitespace between tags. The other DOCX parts come from the reference document of Weavon, which does not copy the GPL reference document of Pandoc."
+      "md-to-docx compares `word/document.xml`. The two files are equal after the removal of the whitespace between tags. The other DOCX parts come from the reference document of Weavon, which does not copy the GPL reference document of Pandoc."
     ],
     "corpus": [
       {
@@ -574,29 +618,405 @@
     ],
     "corpusNote": "Both programs stop with the same parse error (exit code 64) on 15 LaTeX documents in each of the 3 formats. These 45 conversions do not count as equal outputs in this table. All 645 other conversions give the same bytes. The corpus suite counts the 45 equal errors as passes and gives 690 of 690."
   },
-  "reference": {
-    "note": "The Carta numbers are published reference numbers. Carta was not installed and not run on the test machine. ferrodoc was not installed, and this page has no ferrodoc number.",
-    "rows": [
+  "competitors": {
+    "method": {
+      "date": "2026-12-02",
+      "machine": "MacBookPro17,1, Apple M1, 16 GiB memory",
+      "os": "macOS 27.0.1 (arm64)",
+      "runner": "A C posix_spawn and wait4 runner with 2 warm-up runs and 21 interleaved timed runs rotating tool order each round (3 timed runs for Pandoc 3.13).",
+      "metric": "Minimum wall time across the 21 interleaved runs (medians match the same rankings), plus peak RSS and instructions retired from /usr/bin/time -l.",
+      "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
+      "binaries": "Stripped ARM64 binaries of Weavon 0.1.0 (dist, 9.38 MB stripped, 9.43 MB shipped before strip), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB).",
+      "load": "Measured on a quiet machine with load average 3.15 at start and 2.25 at end."
+    },
+    "unit": "ms",
+    "tools": [
       {
-        "name": "CommonMark to JSON",
-        "weavonMs": 36.4,
-        "cartaMs": 46.0
+        "key": "weavon",
+        "name": "Weavon",
+        "version": "0.1.0",
+        "programBytes": 9377504
       },
       {
-        "name": "HTML to JSON",
-        "weavonMs": 32.3,
-        "cartaMs": 69.0
+        "key": "carta",
+        "name": "Carta",
+        "version": "0.0.16",
+        "programBytes": 11523152
       },
       {
-        "name": "JSON to HTML",
-        "weavonMs": 22.2,
-        "cartaMs": 6.6
+        "key": "ferrodoc",
+        "name": "ferrodoc",
+        "version": "1.0.1",
+        "programBytes": 4915952
       },
       {
-        "name": "JSON to LaTeX",
-        "weavonMs": 20.6,
-        "cartaMs": 7.3
+        "key": "pandoc",
+        "name": "Pandoc",
+        "version": "3.13",
+        "programBytes": 195352064
       }
+    ],
+    "cases": [
+      {
+        "key": "cm-json",
+        "name": "CommonMark to JSON",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 23.88,
+            "peakRssMiB": 36.9,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 32.5,
+            "peakRssMiB": 49.6,
+            "byteEqual": true
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 37.5,
+            "peakRssMiB": 47.2,
+            "byteEqual": false,
+            "difference": "Only the pandoc-api-version header differs."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 718.29,
+            "peakRssMiB": 229.3,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "html-json",
+        "name": "HTML to JSON",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 18.16,
+            "peakRssMiB": 21.3,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 23.39,
+            "peakRssMiB": 39.7,
+            "byteEqual": false,
+            "difference": "A code block gets its classes twice."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 42.99,
+            "peakRssMiB": 38.1,
+            "byteEqual": false,
+            "difference": "Only the pandoc-api-version header differs."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 721.39,
+            "peakRssMiB": 373.2,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "json-json",
+        "name": "JSON to JSON",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 6.01,
+            "peakRssMiB": 10.1,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 8.45,
+            "peakRssMiB": 11.3,
+            "byteEqual": true
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 10.74,
+            "peakRssMiB": 11.2,
+            "byteEqual": true
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 122.21,
+            "peakRssMiB": 141.4,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "json-html",
+        "name": "JSON to HTML",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 10.06,
+            "peakRssMiB": 10.8,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 16.51,
+            "peakRssMiB": 15.4,
+            "byteEqual": false,
+            "difference": "Math comes out as spans by default, and Pandoc 3.13 writes MathML. With --mathml the bytes are equal, and Weavon is 1.22x to 1.67x faster."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 31.39,
+            "peakRssMiB": 14.9,
+            "byteEqual": false,
+            "difference": "Math comes out as spans, and ferrodoc has no MathML option."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 232.91,
+            "peakRssMiB": 155.0,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "json-html-plain",
+        "name": "JSON to HTML, no highlighting",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 7.88,
+            "peakRssMiB": 10.0,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 9.58,
+            "peakRssMiB": 11.7,
+            "byteEqual": false,
+            "difference": "Math comes out as spans by default, and Pandoc 3.13 writes MathML. With --mathml the bytes are equal, and Weavon is 1.22x to 1.67x faster."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 28.01,
+            "peakRssMiB": 14.6,
+            "byteEqual": false,
+            "difference": "Math comes out as spans, and ferrodoc has no MathML option."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 188.37,
+            "peakRssMiB": 149.3,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "json-latex",
+        "name": "JSON to LaTeX",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 12.54,
+            "peakRssMiB": 10.8,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 18.85,
+            "peakRssMiB": 15.7,
+            "byteEqual": true
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 15.04,
+            "peakRssMiB": 11.2,
+            "byteEqual": true
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 211.19,
+            "peakRssMiB": 153.7,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "json-latex-plain",
+        "name": "JSON to LaTeX, no highlighting",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 10.39,
+            "peakRssMiB": 10.2,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 11.74,
+            "peakRssMiB": 12.2,
+            "byteEqual": true
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 14.5,
+            "peakRssMiB": 10.9,
+            "byteEqual": true
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 190.91,
+            "peakRssMiB": 151.9,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "md-html",
+        "name": "Markdown to HTML",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 53.6,
+            "peakRssMiB": 29.2,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 77.72,
+            "peakRssMiB": 54.6,
+            "byteEqual": false,
+            "difference": "A footnote reference becomes a link."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 192.67,
+            "peakRssMiB": 82.9,
+            "byteEqual": false,
+            "difference": "Math differs, and citations stay as plain text."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 2264.41,
+            "peakRssMiB": 262.2,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "md-html-plain",
+        "name": "Markdown to HTML, no highlighting",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 44.72,
+            "peakRssMiB": 28.2,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 60.36,
+            "peakRssMiB": 51.2,
+            "byteEqual": false,
+            "difference": "A footnote reference becomes a link."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 170.85,
+            "peakRssMiB": 84.5,
+            "byteEqual": false,
+            "difference": "Math differs, and citations stay as plain text."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 2063.54,
+            "peakRssMiB": 249.5,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "latex-json",
+        "name": "LaTeX to JSON",
+        "inputSize": "1 MB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 22.02,
+            "peakRssMiB": 36.4,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 38.6,
+            "peakRssMiB": 38.0,
+            "byteEqual": false,
+            "difference": "The text ^count-1 loses its caret."
+          },
+          "ferrodoc": {
+            "supported": false,
+            "note": "ferrodoc has no LaTeX reader."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 559.54,
+            "peakRssMiB": 152.5,
+            "byteEqual": true
+          }
+        }
+      },
+      {
+        "key": "docx-json",
+        "name": "DOCX to JSON",
+        "inputSize": "106 KB",
+        "results": {
+          "weavon": {
+            "supported": true,
+            "fastestWallMs": 51.27,
+            "peakRssMiB": 32.9,
+            "byteEqual": true
+          },
+          "carta": {
+            "supported": true,
+            "fastestWallMs": 90.5,
+            "peakRssMiB": 120.3,
+            "byteEqual": false,
+            "difference": "A link loses its title."
+          },
+          "ferrodoc": {
+            "supported": true,
+            "fastestWallMs": 115.09,
+            "peakRssMiB": 55.7,
+            "byteEqual": false,
+            "difference": "The API version header and a link title differ."
+          },
+          "pandoc": {
+            "supported": true,
+            "fastestWallMs": 1747.23,
+            "peakRssMiB": 463.2,
+            "byteEqual": true
+          }
+        }
+      }
+    ],
+    "notes": [
+      "All three Rust programs ran syntax highlighting (Carta staged with its 4.85 MB syntax directory), and their highlighted code blocks matched Pandoc 3.13 byte for byte in each case.",
+      "With --mathml, Carta writes the same JSON to HTML bytes as Pandoc 3.13 and Weavon is 1.67x faster with highlighting on and 1.22x faster with highlighting off.",
+      "Weavon wins all 11 cases in minimum wall time, median wall time, peak RSS, and instructions retired against both Carta 0.0.16 and Pandoc 3.13, and wins all 10 supported cases against ferrodoc 1.0.1.",
+      "On the three tightest memory cases, 5 interleaved `/usr/bin/time -l` runs confirm the peak RSS medians with zero overlap (JSON to LaTeX 10.83 vs 11.22 and 15.69 MiB, JSON to LaTeX no highlighting 10.16 vs 10.88 and 12.20 MiB, LaTeX to JSON 36.39 vs 37.97 MiB).",
+      "On cold start (--version), Weavon takes 2.65 ms and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB), while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and the HTTP server."
     ]
   }
 }

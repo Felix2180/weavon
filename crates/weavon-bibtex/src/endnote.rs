@@ -1,5 +1,5 @@
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions};
-use weavon_ast::{Inline, MetaValue, Pandoc};
+use weavon_ast::{Inline, MetaValue, Pandoc, Text};
 use weavon_core::{Context, Error, ReaderOptions, Result, Sources};
 
 use crate::{Fields, charge, document, names, string};
@@ -77,20 +77,20 @@ fn drop_nodes(mut nodes: Vec<XmlNode>) {
     }
 }
 
-fn invalid_xml(message: String) -> Error {
+fn invalid_xml(message: Text) -> Error {
     Error::Xml {
         file: "'EndNote references'".into(),
         message,
     }
 }
 
-fn xml_message(error: &XmlError) -> String {
+fn xml_message(error: &XmlError) -> Text {
     if let XmlError::Syntax { detail, .. } = error
         && let Some(name) = detail
             .strip_prefix("unclosed element <")
             .and_then(|rest| rest.strip_suffix('>'))
     {
-        return format!("Missing close tag for {name}");
+        return format!("Missing close tag for {name}").into();
     }
     error.format_pandoc()
 }

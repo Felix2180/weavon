@@ -33,22 +33,22 @@ fn para(text: &str) -> Block {
 }
 
 fn header(level: i64, id: &str, text: &str) -> Block {
-    Block::Header(level, Attr::new(id, vec![], vec![]), words(text))
+    Block::header(level, Attr::new(id, vec![], vec![]), words(text))
 }
 
 fn link(url: &str, text: &str) -> Inline {
-    Inline::Link(Attr::default(), words(text), Target::new(url, ""))
+    Inline::link(Attr::default(), words(text), Target::new(url, ""))
 }
 
 fn span(class: &str, text: &str) -> Inline {
-    Inline::Span(Attr::new("", vec![class.into()], vec![]), words(text))
+    Inline::span(Attr::new("", vec![class.into()], vec![]), words(text))
 }
 
 fn doc(meta: &[(&str, MetaValue)], blocks: Vec<Block>) -> Pandoc {
     Pandoc {
         meta: Meta(
             meta.iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .map(|(key, value)| ((*key).into(), value.clone()))
                 .collect(),
         ),
         blocks,
@@ -196,7 +196,7 @@ fn page_count(pdf: &[u8]) -> usize {
 }
 
 fn rich_document() -> Pandoc {
-    let callout = Block::Div(
+    let callout = Block::div(
         Attr::new(
             "",
             vec!["callout".into()],
@@ -253,7 +253,7 @@ fn rich_document() -> Pandoc {
         Inline::Space,
         Inline::Emph(words("italic")),
         Inline::Space,
-        Inline::Code(Attr::default(), "let x = 1;".into()),
+        Inline::code(Attr::default(), "let x = 1;".into()),
         Inline::Space,
         Inline::Strikeout(words("gone")),
         Inline::Space,
@@ -281,7 +281,7 @@ fn rich_document() -> Pandoc {
                 vec![Block::Plain(words("first"))],
                 vec![
                     Block::Plain(words("second")),
-                    Block::OrderedList(
+                    Block::ordered_list(
                         ListAttributes {
                             start: 3,
                             style: ListNumberStyle::LowerRoman,
@@ -292,7 +292,7 @@ fn rich_document() -> Pandoc {
                 ],
             ]),
             header(3, "deep", "Deep dive"),
-            Block::CodeBlock(
+            Block::code_block(
                 Attr::default(),
                 "fn main() {\n\tprintln!(\"hi\");\n}".into(),
             ),
@@ -541,13 +541,13 @@ fn warns_about_unsupported_raw_latex() {
         &[],
         vec![
             para("Before."),
-            Block::RawBlock(
+            Block::raw_block(
                 Format::new("latex"),
                 "\\usepackage{tikz}\n\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}"
                     .into(),
             ),
-            Block::RawBlock(Format::new("tex"), "\\newpage".into()),
-            Block::RawBlock(Format::new("html"), "<b>skipped</b>".into()),
+            Block::raw_block(Format::new("tex"), "\\newpage".into()),
+            Block::raw_block(Format::new("html"), "<b>skipped</b>".into()),
             para("After."),
         ],
     );
@@ -694,7 +694,7 @@ fn splits_overlong_words_and_code_lines() {
         &[],
         vec![
             para(&long),
-            Block::CodeBlock(Attr::default(), "y".repeat(2000)),
+            Block::code_block(Attr::default(), "y".repeat(2000).into()),
         ],
     );
     let pdf = render(&document);
@@ -852,7 +852,10 @@ fn scans_large_raw_latex_in_linear_time() {
         count += 1;
     }
     assert!(count > 20_000, "{count} distinct commands");
-    let document = doc(&[], vec![Block::RawBlock(Format::new("latex"), raw)]);
+    let document = doc(
+        &[],
+        vec![Block::raw_block(Format::new("latex"), raw.into())],
+    );
     let mut context = Context::pure();
     let started = Instant::now();
     write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
@@ -945,7 +948,7 @@ fn table_rows_stay_above_the_bottom_margin() {
         if index > 0 {
             tall.push(Inline::LineBreak);
         }
-        tall.push(Inline::Str(format!("h{index}")));
+        tall.push(Inline::Str(format!("h{index}").into()));
     }
     let table = Table {
         attr: Attr::default(),
@@ -1155,7 +1158,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn image(url: &str, alt: &str, attributes: &[(&str, &str)]) -> Inline {
-    Inline::Image(
+    Inline::image(
         Attr::new(
             "",
             vec![],
@@ -1697,7 +1700,7 @@ fn writes_a_tagged_structure_tree_for_pdf_ua() {
         "A photo of a test card",
         &[("width", "2in")],
     )]));
-    document.blocks.push(Block::Figure(
+    document.blocks.push(Block::figure(
         Attr::new("fig", vec![], vec![]),
         Caption {
             short: None,

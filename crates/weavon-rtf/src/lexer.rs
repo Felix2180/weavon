@@ -162,10 +162,13 @@ fn parse_error(input: &str, pos: usize) -> Error {
         || "end of input".to_owned(),
         |character| format!("{character:?}"),
     );
-    Error::Parse(format!(
-        "Error at (line {line}, column {column}):\nunexpected {unexpected}\n{source}\n{}^",
-        " ".repeat(column - 1)
-    ))
+    Error::Parse(
+        format!(
+            "Error at (line {line}, column {column}):\nunexpected {unexpected}\n{source}\n{}^",
+            " ".repeat(column - 1)
+        )
+        .into(),
+    )
 }
 
 #[derive(Clone, Copy, Default)]

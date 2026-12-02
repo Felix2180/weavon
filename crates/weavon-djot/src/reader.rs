@@ -65,7 +65,7 @@ pub(crate) fn read(
     if size > context.limits.max_input_size {
         return Err(size_error());
     }
-    let source = expand_tabs(sources.concat(), options.tab_stop);
+    let source = expand_tabs((sources.concat()).into_string(), options.tab_stop);
     let lines = source
         .split_inclusive('\n')
         .enumerate()
@@ -179,11 +179,25 @@ impl NoteReferences {
                 return Err(depth_error());
             }
             match block {
-                Block::Plain(nodes) | Block::Para(nodes) | Block::Header(_, _, nodes) => {
+                Block::Plain(nodes) | Block::Para(nodes) => {
                     self.inlines(nodes, depth)?;
                 }
-                Block::Div(_, blocks) | Block::BlockQuote(blocks) => self.blocks(blocks, next)?,
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::Header(b) => {
+                    let (_, _, nodes) = &**b;
+                    self.inlines(nodes, depth)?;
+                }
+                Block::BlockQuote(blocks) => self.blocks(blocks, next)?,
+                Block::Div(b) => {
+                    let (_, blocks) = &**b;
+                    self.blocks(blocks, next)?
+                }
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.blocks(item, next)?;
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     for item in items {
                         self.blocks(item, next)?;
                     }
@@ -220,17 +234,22 @@ impl NoteReferences {
                 return Err(depth_error());
             }
             match node {
-                Inline::RawInline(format, key) if format.0 == inlines::NOTE => {
-                    self.items.push((key.clone(), depth + 1));
+                Inline::RawInline(b) if b.0.0 == inlines::NOTE => {
+                    self.items.push((b.1.to_string(), depth + 1));
                 }
                 Inline::Emph(nodes)
                 | Inline::Strong(nodes)
                 | Inline::Subscript(nodes)
                 | Inline::Superscript(nodes)
-                | Inline::Span(_, nodes)
-                | Inline::Link(_, nodes, _)
-                | Inline::Image(_, nodes, _)
                 | Inline::Quoted(_, nodes) => self.inlines(nodes, depth + 1)?,
+                Inline::Span(b) => {
+                    let (_, nodes) = &**b;
+                    self.inlines(nodes, depth + 1)?
+                }
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, nodes, _) = &**b;
+                    self.inlines(nodes, depth + 1)?
+                }
                 _ => {}
             }
         }
@@ -337,7 +356,8 @@ impl<'s> State<'_, 's> {
                 std::mem::take(&mut frame.pending),
             )?;
             cursor = next;
-            if let (Block::Header(level, _, title), Some(attr)) = (&node.block, node.heading) {
+            if let (Block::Header(b), Some(attr)) = (&node.block, node.heading) {
+                let (level, _, title) = &**b;
                 let level = *level;
                 let text = stringify(title);
                 self.close_sections(&mut frame.sections, &mut frame.blocks, level)?;
@@ -345,7 +365,7 @@ impl<'s> State<'_, 's> {
                 frame.sections.push(Section {
                     level,
                     attr,
-                    title: text,
+                    title: text.into_string(),
                     first: node.first,
                     last: node.last,
                     blocks: vec![node.block],
@@ -374,7 +394,7 @@ impl<'s> State<'_, 's> {
             if self.sourcepos {
                 set_pos(&mut attr, first, last);
             }
-            parent.append(Block::Div(attr, frame.blocks), last);
+            parent.append(Block::div(attr, frame.blocks), last);
         }
         Ok(())
     }
@@ -395,19 +415,19 @@ impl<'s> State<'_, 's> {
             if section.attr.id.is_empty() {
                 let id = identifier(&section.title);
                 section.attr.id = if self.ids.insert(id.clone()) {
-                    id
+                    id.into()
                 } else {
                     let next = self.suffixes.entry(id.clone()).or_insert(1);
                     loop {
                         let unique = format!("{id}-{next}");
                         *next += 1;
                         if self.ids.insert(unique.clone()) {
-                            break unique;
+                            break unique.into();
                         }
                     }
                 };
             } else {
-                self.ids.insert(section.attr.id.clone());
+                self.ids.insert(section.attr.id.to_string());
             }
             if !section.attr.has_class("section") {
                 section.attr.classes.push("section".into());
@@ -416,11 +436,12 @@ impl<'s> State<'_, 's> {
                 &mut self.budget,
                 section.title.len().saturating_add(section.attr.id.len()),
             )?;
-            self.headings.insert(section.title, section.attr.id.clone());
+            self.headings
+                .insert(section.title, section.attr.id.to_string());
             if self.sourcepos {
                 set_pos(&mut section.attr, section.first, section.last);
             }
-            let block = Block::Div(section.attr, section.blocks);
+            let block = Block::div(section.attr, section.blocks);
             if let Some(parent) = sections.last_mut() {
                 parent.last = section.last;
                 parent.blocks.push(block);
@@ -459,14 +480,14 @@ impl<'s> State<'_, 's> {
                 cursor += 1;
             }
             if let Some(format) = info.strip_prefix('=') {
-                Block::RawBlock(Format(format.into()), payload)
+                Block::raw_block(Format(format.into()), payload.into())
             } else {
                 let classes = if info.is_empty() {
                     vec![]
                 } else {
                     vec![info.into()]
                 };
-                Block::CodeBlock(Attr::new("", classes, vec![]), payload)
+                Block::code_block(Attr::new("", classes, vec![]), payload.into())
             }
         } else if let Some((level, text)) = headline(line.text) {
             let mut parts = vec![line.tail(line.text.len() - text.len())];
@@ -479,7 +500,7 @@ impl<'s> State<'_, 's> {
                 cursor += 1;
             }
             heading = Some(std::mem::take(&mut attr));
-            Block::Header(level, Attr::default(), self.inline_lines(&parts, depth)?)
+            Block::header(level, Attr::default(), self.inline_lines(&parts, depth)?)
         } else if horizontal(line.text) {
             Block::HorizontalRule
         } else if let Some(offset) = quote(line.text) {
@@ -994,7 +1015,7 @@ impl<'s> State<'_, 's> {
         }
         impl VisitorMut for Resolve<'_, '_, '_> {
             fn inline(&mut self, node: &mut Inline) {
-                if matches!(node, Inline::RawInline(format, _) if format.0 == inlines::NOTE) {
+                if matches!(node, Inline::RawInline(b) if b.0.0 == inlines::NOTE) {
                     if let Some(Some(blocks)) = self.notes.next() {
                         *node = Inline::Note(blocks);
                     }
@@ -1004,7 +1025,8 @@ impl<'s> State<'_, 's> {
             }
 
             fn inlines(&mut self, nodes: &mut Vec<Inline>) {
-                nodes.retain(|node| !matches!(node, Inline::RawInline(format, _) if format.0 == inlines::NOTE));
+                nodes
+                    .retain(|node| !matches!(node, Inline::RawInline(b) if b.0.0 == inlines::NOTE));
             }
         }
         let mut visitor = Resolve {
@@ -1020,18 +1042,19 @@ impl<'s> State<'_, 's> {
 
     fn resolve_link(&mut self, node: &mut Inline) -> Result<()> {
         match node {
-            Inline::Link(attr, _, target) | Inline::Image(attr, _, target) => {
+            Inline::Link(b) | Inline::Image(b) => {
+                let (attr, _, target) = &mut **b;
                 if let Some(index) = attr
                     .attributes
                     .iter()
                     .position(|(key, _)| key == inlines::REFERENCE)
                 {
                     let (_, label) = attr.attributes.remove(index);
-                    if let Some((ref_attr, url)) = self.references.get(&label) {
+                    if let Some((ref_attr, url)) = self.references.get(label.as_str()) {
                         let size = url
                             .len()
                             .saturating_add(ref_attr.id.len())
-                            .saturating_add(ref_attr.classes.iter().map(String::len).sum::<usize>())
+                            .saturating_add(ref_attr.classes.iter().map(|c| c.len()).sum::<usize>())
                             .saturating_add(
                                 ref_attr
                                     .attributes
@@ -1041,13 +1064,13 @@ impl<'s> State<'_, 's> {
                             );
                         charge(&mut self.budget, size.saturating_add(EXPANSION_OVERHEAD))?;
                         attrs::merge(attr, ref_attr.clone());
-                        *target = Target::new(url.clone(), "");
-                    } else if let Some(id) = self.headings.get(&label) {
+                        *target = Target::new(url.as_str(), "");
+                    } else if let Some(id) = self.headings.get(label.as_str()) {
                         charge(
                             &mut self.budget,
                             id.len().saturating_add(1 + EXPANSION_OVERHEAD),
                         )?;
-                        target.url = format!("#{id}");
+                        target.url = format!("#{id}").into();
                     } else {
                         self.context.report(LogMessage::ReferenceNotFound(
                             label,
@@ -1089,7 +1112,7 @@ fn line_boundary(line: Line<'_>) -> (usize, usize) {
 fn set_pos(attr: &mut Attr, first: (usize, usize), last: (usize, usize)) {
     attr.attributes.push((
         "data-pos".into(),
-        format!("{}:{}-{}:{}", first.0, first.1, last.0, last.1),
+        format!("{}:{}-{}:{}", first.0, first.1, last.0, last.1).into(),
     ));
 }
 
@@ -1190,7 +1213,7 @@ impl Marker {
 
 fn list_block(marker: Marker, items: Vec<Vec<Block>>) -> Block {
     if let Some(attr) = marker.ordered {
-        Block::OrderedList(attr, items)
+        Block::ordered_list(attr, items)
     } else {
         Block::BulletList(items)
     }
@@ -1340,12 +1363,12 @@ fn alignment(text: &str) -> Option<Alignment> {
 }
 
 fn unposition(node: &Inline) -> &Inline {
-    if let Inline::Span(attr, nodes) = node
-        && attr.get("wrapper") == Some("1")
-        && attr.get("data-pos").is_some()
-        && let [node] = nodes.as_slice()
+    if let Inline::Span(b) = node
+        && b.0.get("wrapper") == Some("1")
+        && b.0.get("data-pos").is_some()
+        && let [inner] = b.1.as_slice()
     {
-        node
+        inner
     } else {
         node
     }

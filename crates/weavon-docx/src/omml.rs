@@ -3,15 +3,16 @@
 //! Converts `m:oMath` elements into TeX strings matching Pandoc / texmath's
 //! TeX formatting conventions.
 
-use weavon_archive::xml::XmlElement;
+use weavon_ast::Text;
 
 use crate::ns::DocxNs;
+use crate::xml::ElemRef;
 
 /// Converts an `m:oMath` element into a TeX string.
-pub fn omml_to_tex(el: &XmlElement, ns: &DocxNs, max_depth: usize) -> String {
+pub fn omml_to_tex(el: ElemRef<'_>, ns: &DocxNs, max_depth: usize) -> Text {
     let ctx = OmmlCtx { ns, max_depth };
     let tokens = ctx.parse_children(el, 0);
-    render_tokens(&tokens)
+    Text::new(render_tokens(&tokens))
 }
 
 #[derive(Debug, Clone)]
@@ -44,7 +45,7 @@ struct OmmlCtx<'a> {
 }
 
 impl<'a> OmmlCtx<'a> {
-    fn parse_children(&self, parent: &XmlElement, depth: usize) -> Vec<Tok> {
+    fn parse_children(&self, parent: ElemRef<'_>, depth: usize) -> Vec<Tok> {
         if depth > self.max_depth {
             return Vec::new();
         }
@@ -55,7 +56,7 @@ impl<'a> OmmlCtx<'a> {
         out
     }
 
-    fn parse_node(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_node(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         if depth > self.max_depth {
             return;
         }
@@ -73,7 +74,7 @@ impl<'a> OmmlCtx<'a> {
             return;
         }
 
-        match el.name.local.as_str() {
+        match el.local() {
             "r" => self.parse_run(el, out),
             "f" => self.parse_frac(el, depth, out),
             "sSup" => self.parse_sup(el, depth, out),
@@ -115,15 +116,17 @@ impl<'a> OmmlCtx<'a> {
         }
     }
 
-    fn is_math_el(&self, el: &XmlElement) -> bool {
-        self.ns.is_m(el, &el.name.local)
+    fn is_math_el(&self, el: ElemRef<'_>) -> bool {
+        self.ns.in_m(el)
     }
 
-    fn parse_run(&self, el: &XmlElement, out: &mut Vec<Tok>) {
+    fn parse_run(&self, el: ElemRef<'_>, out: &mut Vec<Tok>) {
         let mut text = String::new();
         for c in el.elements() {
             if self.ns.is_m(c, "t") || self.ns.is_w(c, "t") {
-                text.push_str(&c.text());
+                for chunk in c.text_chunks() {
+                    text.push_str(chunk);
+                }
             }
         }
         if text.is_empty() {
@@ -183,7 +186,7 @@ impl<'a> OmmlCtx<'a> {
         tokenize_math_text(&text, out);
     }
 
-    fn parse_frac(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_frac(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let num = self
             .ns
             .m_child(el, "num")
@@ -208,7 +211,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(tex));
     }
 
-    fn parse_sup(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_sup(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -223,7 +226,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{base_str}^{{{sup}}}")));
     }
 
-    fn parse_sub(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_sub(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -238,7 +241,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{base_str}_{{{sub}}}")));
     }
 
-    fn parse_subsup(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_subsup(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -258,7 +261,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{base_str}_{{{sub}}}^{{{sup}}}")));
     }
 
-    fn parse_pre(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_pre(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -285,7 +288,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(s));
     }
 
-    fn parse_rad(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_rad(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let deg_hide = self
             .ns
             .m_child(el, "radPr")
@@ -315,7 +318,7 @@ impl<'a> OmmlCtx<'a> {
         }
     }
 
-    fn parse_nary(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_nary(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let pr = self.ns.m_child(el, "naryPr");
         let chr = pr
             .and_then(|p| self.ns.m_child(p, "chr"))
@@ -380,7 +383,7 @@ impl<'a> OmmlCtx<'a> {
         }
     }
 
-    fn parse_delim(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_delim(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let pr = self.ns.m_child(el, "dPr");
         let beg = pr
             .and_then(|p| self.ns.m_child(p, "begChr"))
@@ -397,7 +400,7 @@ impl<'a> OmmlCtx<'a> {
 
         let parts: Vec<String> = el
             .elements()
-            .filter(|c| self.ns.is_m(c, "e"))
+            .filter(|&c| self.ns.is_m(c, "e"))
             .map(|c| render_tokens(&self.parse_children(c, depth + 1)))
             .collect();
         let body = parts.join(&format!(" {sep} "));
@@ -418,7 +421,7 @@ impl<'a> OmmlCtx<'a> {
         )));
     }
 
-    fn parse_func(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_func(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         if let Some(fname) = self.ns.m_child(el, "fName") {
             let name_toks = self.parse_children(fname, depth + 1);
             let raw = render_tokens(&name_toks);
@@ -434,7 +437,7 @@ impl<'a> OmmlCtx<'a> {
         }
     }
 
-    fn parse_acc(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_acc(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let chr = self
             .ns
             .m_child(el, "accPr")
@@ -463,7 +466,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{cmd}{{{body}}}")));
     }
 
-    fn parse_bar(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_bar(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let pos = self
             .ns
             .m_child(el, "barPr")
@@ -483,7 +486,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{cmd}{{{body}}}")));
     }
 
-    fn parse_group_chr(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_group_chr(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let pr = self.ns.m_child(el, "groupChrPr");
         let pos = pr
             .and_then(|p| self.ns.m_child(p, "pos"))
@@ -502,7 +505,7 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("{cmd}{{{body}}}")));
     }
 
-    fn parse_lim_low(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_lim_low(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -520,7 +523,7 @@ impl<'a> OmmlCtx<'a> {
         }
     }
 
-    fn parse_lim_upp(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_lim_upp(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let base = self
             .ns
             .m_child(el, "e")
@@ -534,12 +537,12 @@ impl<'a> OmmlCtx<'a> {
         out.push(Tok::Raw(format!("\\overset{{{lim}}}{{{base}}}")));
     }
 
-    fn parse_matrix(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_matrix(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let mut rows = Vec::new();
-        for mr in el.elements().filter(|c| self.ns.is_m(c, "mr")) {
+        for mr in el.elements().filter(|&c| self.ns.is_m(c, "mr")) {
             let cells: Vec<String> = mr
                 .elements()
-                .filter(|c| self.ns.is_m(c, "e"))
+                .filter(|&c| self.ns.is_m(c, "e"))
                 .map(|c| render_tokens(&self.parse_children(c, depth + 1)))
                 .collect();
             rows.push(cells.join(" & "));
@@ -550,10 +553,10 @@ impl<'a> OmmlCtx<'a> {
         )));
     }
 
-    fn parse_eq_arr(&self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+    fn parse_eq_arr(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {
         let rows: Vec<String> = el
             .elements()
-            .filter(|c| self.ns.is_m(c, "e"))
+            .filter(|&c| self.ns.is_m(c, "e"))
             .map(|c| render_tokens(&self.parse_children(c, depth + 1)))
             .collect();
         out.push(Tok::Raw(format!(

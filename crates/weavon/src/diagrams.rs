@@ -472,9 +472,10 @@ pub fn expand_diagrams(
         if failure.is_some() {
             return;
         }
-        let Block::CodeBlock(attr, text) = block else {
+        let Block::CodeBlock(b) = block else {
             return;
         };
+        let (attr, text) = &**b;
         let Some(kind) = attr
             .classes
             .iter()
@@ -541,7 +542,7 @@ fn words(text: &str) -> Vec<Inline> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.to_owned()));
+        out.push(Inline::Str(word.into()));
     }
     out
 }
@@ -564,14 +565,14 @@ fn diagram_block(
 ) -> Block {
     let url = match output {
         DiagramOutput::InlineSvg => {
-            let raw = Block::RawBlock(Format("html".to_owned()), svg);
+            let raw = Block::raw_block(Format("html".into()), svg.into());
             if attr.id.is_empty() {
                 return raw;
             }
-            return Block::Div(
+            return Block::div(
                 Attr {
                     id: attr.id.clone(),
-                    classes: vec!["diagram".to_owned()],
+                    classes: vec!["diagram".into()],
                     attributes: Vec::new(),
                 },
                 vec![raw],
@@ -596,8 +597,8 @@ fn diagram_block(
         .attributes
         .iter()
         .find(|(key, _)| key == "alt")
-        .map_or_else(|| format!("{kind} diagram"), |(_, value)| value.clone());
-    Block::Para(vec![Inline::Image(
+        .map_or_else(|| format!("{kind} diagram"), |(_, value)| value.to_string());
+    Block::Para(vec![Inline::image(
         Attr {
             id: attr.id.clone(),
             classes: Vec::new(),
@@ -605,8 +606,8 @@ fn diagram_block(
         },
         words(&alt),
         Target {
-            url,
-            title: String::new(),
+            url: url.into(),
+            title: Default::default(),
         },
     )])
 }

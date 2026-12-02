@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Union
 
-from . import ast
+from . import ast, compat
 from ._ffi import (
     CompatMode,
     WeavonClient,
@@ -45,6 +45,7 @@ __all__ = [
     "Target",
     "ast",
     "chunk",
+    "compat",
     "convert",
     "convert_bytes",
     "default_client",

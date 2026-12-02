@@ -38,7 +38,7 @@ fn system_probe(mode: Mode, code: &str, context: &mut Context) -> String {
     let mut doc = Pandoc::default();
     apply_filter(&mut doc, &filter, &environment, context).unwrap();
     match doc.meta.0.get("r") {
-        Some(MetaValue::MetaString(text)) => text.clone(),
+        Some(MetaValue::MetaString(text)) => text.to_string(),
         other => panic!("no result: {other:?}"),
     }
 }
@@ -77,8 +77,10 @@ fn full_mode_system_functions_do_not_use_the_host_of_the_conversion() {
     let file = folder.join("in.txt");
     std::fs::write(&file, "on disk").unwrap();
     let mut host = weavon_core::PureHost::default();
-    host.files
-        .insert(file.display().to_string(), b"in the context".to_vec());
+    host.files.insert(
+        file.display().to_string().into(),
+        b"in the context".to_vec(),
+    );
     let mut context = Context::new(Box::new(host));
     let code = format!("pandoc.system.read_file({:?})", file.display().to_string());
     assert_eq!(system_probe(Mode::Full, &code, &mut context), "on disk");
@@ -550,7 +552,7 @@ fn convert_probe(mode: Mode, code: &str) -> (Vec<String>, String) {
     let mut context = Context::new(Box::new(host));
     apply_filter(&mut doc, &filter, &environment, &mut context).unwrap();
     let result = match doc.meta.0.get("r") {
-        Some(MetaValue::MetaString(text)) => text.clone(),
+        Some(MetaValue::MetaString(text)) => text.to_string(),
         other => panic!("no result: {other:?}"),
     };
     let calls = calls.lock().unwrap().clone();

@@ -261,18 +261,20 @@ pub(super) fn copy_real_file(from: &str, to: &str) -> io::Result<()> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let (temporary, mut file) = new_copy_file(folder)?;
+    let (temporary, file) = new_copy_file(folder)?;
     let copied = (|| {
-        let mut input = std::fs::File::open(from)?;
-        let metadata = input.metadata()?;
-        if metadata.is_dir() {
-            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        {
+            let mut file = file;
+            let mut input = std::fs::File::open(from)?;
+            let metadata = input.metadata()?;
+            if metadata.is_dir() {
+                return Err(io::Error::from(io::ErrorKind::IsADirectory));
+            }
+            io::copy(&mut input, &mut file)?;
+            // A file system without permissions (exFAT) refuses the change;
+            // the copy is still correct.
+            let _ = file.set_permissions(metadata.permissions());
         }
-        io::copy(&mut input, &mut file)?;
-        // A file system without permissions (exFAT) refuses the change;
-        // the copy is still correct.
-        let _ = file.set_permissions(metadata.permissions());
-        drop(file);
         std::fs::rename(&temporary, to)
     })();
     if copied.is_err() {
@@ -327,7 +329,7 @@ pub(super) fn list_real_directory(path: &str) -> io::Result<Vec<Text>> {
     std::fs::read_dir(path)?
         .map(|entry| {
             let name = entry?.file_name();
-            name.into_string().map_err(|name| {
+            name.into_string().map(Text::from).map_err(|name| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{}: the name is not UTF-8", name.display()),
@@ -390,8 +392,8 @@ impl PureHost {
     fn directory_entries<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a str> {
         let prefix = match path.trim_end_matches('/') {
             "" if path.starts_with('/') => Text::from("/"),
-            "" | "." => Text::new(),
-            directory => format!("{directory}/"),
+            "" | "." => Text::default(),
+            directory => format!("{directory}/").into(),
         };
         self.files
             .range::<str, _>((

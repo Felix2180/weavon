@@ -386,7 +386,7 @@ impl Parser {
                 .ids
                 .unique(if base.is_empty() { "section" } else { &base });
         }
-        Ok(Block::Header(level, attr, items))
+        Ok(Block::header(level, attr, items))
     }
 
     fn rule(&self, line: &str) -> bool {
@@ -416,12 +416,15 @@ impl Parser {
                         *at = stop;
                         let mut attr = attrs(options);
                         if let Some(lang) = attr.get("colors") {
-                            attr.classes.push(lang.to_owned());
+                            attr.classes.push(lang.into());
                         }
                         if !options.is_empty() && attr.get("ln") != Some("0") {
                             attr.classes.push("numberLines".into());
                         }
-                        return Ok(Some(Block::CodeBlock(attr, source.text[start..end].into())));
+                        return Ok(Some(Block::code_block(
+                            attr,
+                            source.text[start..end].into(),
+                        )));
                     }
                 }
                 if let Some(body) = tiki_table_start(line) {
@@ -437,9 +440,9 @@ impl Parser {
                 }
                 if line.starts_with("::") && line.ends_with("::") && line.len() > 4 {
                     *at += 1;
-                    let mut items = vec![Inline::Str(format!(
-                        " NOT SUPPORTED: :: (centered) BEGIN: {line} :END "
-                    ))];
+                    let mut items = vec![Inline::Str(
+                        format!(" NOT SUPPORTED: :: (centered) BEGIN: {line} :END ").into(),
+                    )];
                     let next_line = source.line(*at);
                     let next = if next_line.trim().is_empty() || self.block_start(next_line) {
                         Vec::new()
@@ -474,7 +477,7 @@ impl Parser {
                         }
                     }
                     let code = source.text[start..finish].trim_matches(['\r', '\n']);
-                    return Ok(Some(Block::CodeBlock(attrs(info), code.into())));
+                    return Ok(Some(Block::code_block(attrs(info), code.into())));
                 }
                 let info = if self.dialect == Dialect::TWiki {
                     trimmed
@@ -515,7 +518,7 @@ impl Parser {
                             *at = stop - 1;
                         }
                     }
-                    return Ok(Some(Block::CodeBlock(attr, body.into())));
+                    return Ok(Some(Block::code_block(attr, body.into())));
                 }
                 if self.dialect == Dialect::Vim
                     && let Some(info) = trimmed.strip_prefix("{{$")
@@ -542,7 +545,7 @@ impl Parser {
                     };
                     return Ok(Some(Block::Para(vec![Inline::Math(
                         MathType::DisplayMath,
-                        body,
+                        body.into(),
                     )])));
                 }
                 if pipe_line(line) {
@@ -641,7 +644,7 @@ impl Parser {
             let cells = (0..width)
                 .map(|_| Cell {
                     content: if tiki {
-                        vec![Block::Plain(vec![Inline::Str(String::new())])]
+                        vec![Block::Plain(vec![Inline::Str(Default::default())])]
                     } else {
                         Vec::new()
                     },
@@ -656,7 +659,7 @@ impl Parser {
         table.bodies.push(body);
         let block = Block::Table(Box::new(table));
         Ok(if centered {
-            Block::Div(class("center"), vec![block])
+            Block::div(class("center"), vec![block])
         } else {
             block
         })
@@ -1019,7 +1022,7 @@ struct ListFrame {
 impl ListFrame {
     fn block(self) -> Block {
         if let Some(style) = self.kind {
-            Block::OrderedList(
+            Block::ordered_list(
                 ListAttributes {
                     style,
                     ..ListAttributes::default()
@@ -1067,7 +1070,7 @@ fn todo(text: &str) -> (Option<Inline>, &str) {
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             return (
-                Some(Inline::Span(class(class_name), Vec::new())),
+                Some(Inline::span(class(class_name), Vec::new())),
                 rest.trim_start(),
             );
         }

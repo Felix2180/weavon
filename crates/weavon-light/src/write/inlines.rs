@@ -144,26 +144,29 @@ impl<'a, 'd> State<'a, 'd> {
                 };
                 self.enclose(xs, quotes)?
             }
-            Inline::Code(attr, s) => literal(match f {
-                Vimdoc if vim_help(s).is_some() => format!("|{}|", vim_help(s).unwrap_or("")),
-                Textile => format!("@{s}@"),
-                Muse => {
-                    if s.contains('=')
-                        || s.starts_with(char::is_whitespace)
-                        || s.ends_with(char::is_whitespace)
-                    {
-                        format!("<code>{s}</code>")
-                    } else {
-                        format!("={s}=")
+            Inline::Code(b) => {
+                let (attr, s) = &**b;
+                literal(match f {
+                    Vimdoc if vim_help(s).is_some() => format!("|{}|", vim_help(s).unwrap_or("")),
+                    Textile => format!("@{s}@"),
+                    Muse => {
+                        if s.contains('=')
+                            || s.starts_with(char::is_whitespace)
+                            || s.ends_with(char::is_whitespace)
+                        {
+                            format!("<code>{s}</code>")
+                        } else {
+                            format!("={s}=")
+                        }
                     }
-                }
-                T2t => format!("``{s}``"),
-                Haddock if attr.has_class("identifier") => format!("'{s}'"),
-                Haddock if attr.has_class("module") => format!("\"{s}\""),
-                Haddock => format!("@{}@", escape(f, s)),
-                Vimdoc => format!("`{s}`"),
-                _ => s.clone(),
-            }),
+                    T2t => format!("``{s}``"),
+                    Haddock if attr.has_class("identifier") => format!("'{s}'"),
+                    Haddock if attr.has_class("module") => format!("\"{s}\""),
+                    Haddock => format!("@{}@", escape(f, s)),
+                    Vimdoc => format!("`{s}`"),
+                    _ => s.to_string(),
+                })
+            }
             Inline::Math(kind, s) if f == Muse => self.math(*kind, s)?,
             Inline::Math(kind, s) => literal(match f {
                 Textile => format!(
@@ -180,9 +183,10 @@ impl<'a, 'd> State<'a, 'd> {
                 Vimdoc => format!("`${s}$`"),
                 T2t if *kind == MathType::DisplayMath => format!("$${s}$$"),
                 T2t => format!("${s}$"),
-                _ => s.clone(),
+                _ => s.to_string(),
             }),
-            Inline::RawInline(format, s) => {
+            Inline::RawInline(b) => {
+                let (format, s) = &**b;
                 if f == Muse && format.as_str() != "muse" {
                     literal(format!(
                         "<literal style=\"{}\">{s}</literal>",
@@ -196,8 +200,14 @@ impl<'a, 'd> State<'a, 'd> {
                     Doc::default()
                 }
             }
-            Inline::Link(attr, xs, target) => self.link(attr, xs, target)?,
-            Inline::Image(attr, xs, target) => self.image(attr, xs, target)?,
+            Inline::Link(b) => {
+                let (attr, xs, target) = &**b;
+                self.link(attr, xs, target)?
+            }
+            Inline::Image(b) => {
+                let (attr, xs, target) = &**b;
+                self.image(attr, xs, target)?
+            }
             Inline::Note(blocks) => {
                 if f == T2t {
                     literal("(") + layout::chomp(self.blocks(blocks)?) + literal(")")
@@ -214,10 +224,12 @@ impl<'a, 'd> State<'a, 'd> {
                     })
                 }
             }
-            Inline::Span(attr, xs) if f == Textile && attr.has_class("underline") => {
+            Inline::Span(b) if f == Textile && b.0.has_class("underline") => {
+                let (_, xs) = &**b;
                 self.enclose(xs, ("+", "+"))?
             }
-            Inline::Span(attr, xs) if f == Muse && !attr.is_empty() => {
+            Inline::Span(b) if f == Muse && !b.0.is_empty() => {
+                let (attr, xs) = &**b;
                 let mut span = Doc::default();
                 if !attr.id.is_empty() {
                     span += literal(format!("#{}", attr.id));
@@ -234,14 +246,23 @@ impl<'a, 'd> State<'a, 'd> {
                 }
                 span
             }
-            Inline::Span(attr, xs) if f == Vimdoc && attr.has_class("smallcaps") => {
+            Inline::Span(b) if f == Vimdoc && b.0.has_class("smallcaps") => {
+                let (_, xs) = &**b;
                 let doc = self.inlines(xs)?;
                 literal(self.render_unwrapped(&doc)?.to_uppercase())
             }
-            Inline::Span(attr, xs) if f == Haddock && !attr.id.is_empty() && xs.is_empty() => {
+            Inline::Span(b) if f == Haddock && !b.0.id.is_empty() && b.1.is_empty() => {
+                let (attr, _) = &**b;
                 literal(format!("#{}#", attr.id))
             }
-            Inline::Span(_, xs) | Inline::Cite(_, xs) => self.inlines(xs)?,
+            Inline::Span(b) => {
+                let (_, xs) = &**b;
+                self.inlines(xs)?
+            }
+            Inline::Cite(b) => {
+                let (_, xs) = &**b;
+                self.inlines(xs)?
+            }
         };
         Ok(doc)
     }
@@ -323,7 +344,8 @@ impl<'a, 'd> State<'a, 'd> {
         let label = if self.format == Format::Haddock {
             let mut label = Doc::default();
             for x in xs {
-                if let Inline::Image(_, alt, _) = x {
+                if let Inline::Image(b) = x {
+                    let (_, alt, _) = &**b;
                     label += literal(stringify(alt));
                 } else {
                     label += self.inline(x)?;
@@ -394,17 +416,17 @@ impl<'a, 'd> State<'a, 'd> {
     fn image(&mut self, attr: &Attr, xs: &'d [Inline], target: &Target) -> Result<Doc> {
         let url = &target.url;
         let alt = if self.format == Format::Haddock {
-            stringify(xs)
+            stringify(xs).into_string()
         } else {
             let doc = self.inlines(xs)?;
             self.render_unwrapped(&doc)?
         };
-        let title = if target.title.is_empty() || self.format == Format::Haddock && !alt.is_empty()
-        {
-            &alt
-        } else {
-            &target.title
-        };
+        let title: &str =
+            if target.title.is_empty() || self.format == Format::Haddock && !alt.is_empty() {
+                &alt
+            } else {
+                &target.title
+            };
         let dimension = |name| {
             attr.get(name)
                 .and_then(weavon_html::shared::Dimension::parse)

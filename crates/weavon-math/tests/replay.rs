@@ -100,7 +100,8 @@ fn html(inlines: &[Inline], out: &mut String) {
                 out.push('\n');
                 continue;
             }
-            Inline::Code(_, text) => {
+            Inline::Code(b) => {
+                let (_, text) = &**b;
                 out.push_str("<code>");
                 escape(text, out);
                 out.push_str("</code>");

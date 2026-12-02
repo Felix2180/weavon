@@ -2,7 +2,7 @@ mod entities;
 mod index;
 
 use weavon_ast::{
-    Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target,
+    Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target, Text,
 };
 use weavon_core::{Error, Extension, Result};
 
@@ -30,7 +30,7 @@ impl Parser<'_> {
         let text = text.trim_matches(char::is_whitespace);
         let index = Index::new(text, following);
         let mut output = Vec::new();
-        let mut plain = String::new();
+        let mut plain = Text::default();
         let mut cursor = 0;
         let mut seen_pre = false;
         let mut script_end = None;
@@ -78,7 +78,8 @@ impl Parser<'_> {
                 }
                 match item {
                     TokenItem::Inline(Inline::Str(s)) => plain.push_str(&s),
-                    TokenItem::Inline(Inline::Span(attr, expanded)) if attr.is_empty() => {
+                    TokenItem::Inline(Inline::Span(b)) if b.0.is_empty() => {
+                        let (_, expanded) = *b;
                         for inline in expanded {
                             if let Inline::Str(text) = inline {
                                 plain.push_str(&text);
@@ -169,7 +170,10 @@ impl Parser<'_> {
             };
             return Ok(token(
                 close + 1,
-                Inline::Code(attr, text[one..close].replace('\n', " ")),
+                Inline::code(
+                    attr,
+                    weavon_ast::Text::from(text[one..close].replace('\n', " ")),
+                ),
             ));
         }
         if "*/_+".contains(c)
@@ -215,7 +219,7 @@ impl Parser<'_> {
             if valid_target(target) {
                 return Ok(token(
                     text.len() - text[close + 2..].trim_start_matches([' ', '\t']).len(),
-                    Inline::Span(Attr::new(target, vec![], vec![]), vec![]),
+                    Inline::span(Attr::new(target, vec![], vec![]), vec![]),
                 ));
             }
         }
@@ -237,7 +241,7 @@ impl Parser<'_> {
         {
             let expression = &text[pos + 3..end];
             if let Some(result) = self.expand(expression, depth)? {
-                return Ok(token(end + 3, Inline::Span(Attr::default(), result)));
+                return Ok(token(end + 3, Inline::span(Attr::default(), result)));
             }
             return Ok(token(end + 3, Inline::Str(text[pos..end + 3].into())));
         }
@@ -248,7 +252,7 @@ impl Parser<'_> {
             if standard_uri(url) && !url.chars().any(|c| c.is_whitespace() || c == '<') {
                 return Ok(token(
                     end + 1,
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![Inline::Str(url.into())],
                         Target::new(url, ""),
@@ -274,7 +278,7 @@ impl Parser<'_> {
         {
             return Ok(token(
                 pos + url.len(),
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     vec![Inline::Str(url.into())],
                     Target::new(url.replace('[', "%5B").replace(']', "%5D"), ""),
@@ -284,7 +288,7 @@ impl Parser<'_> {
         if let Some((end, format, raw)) = raw_inline(text, index, pos) {
             return Ok(token(
                 end,
-                Inline::RawInline(Format::new(format), raw.into()),
+                Inline::raw_inline(Format::new(format), raw.into()),
             ));
         }
         if c == '$'
@@ -375,7 +379,7 @@ impl Parser<'_> {
                 Some(desc) => self.link_description(desc, depth)?,
                 None => vec![Inline::Str(raw.into())],
             };
-            return Ok(Inline::Span(
+            return Ok(Inline::span(
                 Attr::new(
                     "",
                     vec!["spurious-link".into()],
@@ -390,7 +394,7 @@ impl Parser<'_> {
             url.insert_str(0, "file:///");
         }
         if description.is_none() && image_path(&url) {
-            return Ok(Inline::Image(Attr::default(), vec![], Target::new(url, "")));
+            return Ok(Inline::image(Attr::default(), vec![], Target::new(url, "")));
         }
         let content = if let Some(desc) = description {
             if (desc.starts_with("file:")
@@ -407,7 +411,7 @@ impl Parser<'_> {
         } else {
             vec![Inline::Str(raw.into())]
         };
-        Ok(Inline::Link(Attr::default(), content, Target::new(url, "")))
+        Ok(Inline::link(Attr::default(), content, Target::new(url, "")))
     }
 
     fn link_description(&mut self, desc: &str, depth: usize) -> Result<Vec<Inline>> {
@@ -605,7 +609,7 @@ impl Parser<'_> {
             last.suffix.push(Inline::Space);
             last.suffix.extend(self.inlines(common_suffix, depth + 1)?);
         }
-        Ok(Some(Inline::Cite(citations, plain_words(raw))))
+        Ok(Some(Inline::cite(citations, plain_words(raw))))
     }
 
     fn expand(&mut self, expression: &str, depth: usize) -> Result<Option<Vec<Inline>>> {
@@ -786,9 +790,9 @@ impl Parser<'_> {
             let item = match name {
                 "textbf" => Inline::Strong(vec![number]),
                 "textit" => Inline::Emph(vec![number]),
-                "texttt" => Inline::Code(Attr::default(), command[..digits].into()),
+                "texttt" => Inline::code(Attr::default(), command[..digits].into()),
                 "textrm" => number,
-                _ => Inline::RawInline(Format::new("latex"), raw.into()),
+                _ => Inline::raw_inline(Format::new("latex"), raw.into()),
             };
             return token(close, item);
         }
@@ -798,11 +802,11 @@ impl Parser<'_> {
         let item = match (name, literal) {
             ("textbf", Some(body)) => Inline::Strong(vec![Inline::Str(body.into())]),
             ("textit", Some(body)) => Inline::Emph(vec![Inline::Str(body.into())]),
-            ("texttt", Some(body)) => Inline::Code(Attr::default(), body.into()),
+            ("texttt", Some(body)) => Inline::code(Attr::default(), body.into()),
             ("LaTeX" | "TeX", Some("")) => {
-                Inline::RawInline(Format::new("latex"), text[pos..end].into())
+                Inline::raw_inline(Format::new("latex"), text[pos..end].into())
             }
-            _ => Inline::RawInline(Format::new("latex"), raw.into()),
+            _ => Inline::raw_inline(Format::new("latex"), raw.into()),
         };
         token(close, item)
     }
@@ -824,7 +828,7 @@ impl Parser<'_> {
             // An environment that starts a paragraph keeps its text.
             return token(
                 end,
-                Inline::RawInline(Format::new("latex"), text[..end].into()),
+                Inline::raw_inline(Format::new("latex"), text[..end].into()),
             );
         }
         // Inside a paragraph, the indentation of each line becomes one space.
@@ -839,7 +843,7 @@ impl Parser<'_> {
             }
             raw.push_str(content);
         }
-        token(end, Inline::RawInline(Format::new("latex"), raw))
+        token(end, Inline::raw_inline(Format::new("latex"), raw.into()))
     }
 }
 
@@ -928,7 +932,7 @@ fn inline_source(text: &str, index: &Index, pos: usize) -> Option<(usize, TokenI
     if matches!(attr.get("exports"), Some("none" | "results")) {
         return Some((end, TokenItem::Skip));
     }
-    Some((end, TokenItem::Inline(Inline::Code(attr, body.into()))))
+    Some((end, TokenItem::Inline(Inline::code(attr, body.into()))))
 }
 
 /// Reads an org-ref citation link such as `cite:&key1,key2`.
@@ -979,7 +983,7 @@ fn org_ref_citation(tail: &str) -> Option<(usize, Inline)> {
     (!citations.is_empty()).then(|| {
         (
             end,
-            Inline::Cite(citations, vec![Inline::Str(tail[..end].into())]),
+            Inline::cite(citations, vec![Inline::Str(tail[..end].into())]),
         )
     })
 }
@@ -988,7 +992,7 @@ fn next(text: &str, pos: usize) -> Option<char> {
     text.get(pos..)?.chars().next()
 }
 
-fn flush(plain: &mut String, output: &mut Vec<Inline>) {
+fn flush(plain: &mut Text, output: &mut Vec<Inline>) {
     if !plain.is_empty() {
         output.push(Inline::Str(std::mem::take(plain)));
     }

@@ -12,11 +12,6 @@ use mlua::{Function, Lua, Table, Value};
 
 use crate::runtime::Mode;
 
-/// The text of `re.lua`. Pandoc loads it as a string chunk, so its chunk
-/// name is the text itself, and an error of `re` starts with
-/// `[string "--..."]:LINE:`.
-const RE_SOURCE: &str = include_str!("../lpeg-1.1.0/re.lua");
-
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C-unwind" {
@@ -74,8 +69,12 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
 }
 
 /// Loads `re.lua` as a function that returns the module.
+///
+/// Pandoc loads `re.lua` as a string chunk, so its chunk name is the text
+/// itself, and an error of `re` starts with `[string "--..."]:LINE:`.
 fn re_loader(lua: &Lua) -> mlua::Result<Function> {
-    lua.load(RE_SOURCE).set_name(RE_SOURCE).into_function()
+    let source = crate::chunks::re();
+    lua.load(source).set_name(source).into_function()
 }
 
 /// Loads `re` without `require`, which restricted mode does not have: the
@@ -89,8 +88,9 @@ fn restricted_re(lua: &Lua, lpeg: Table) -> mlua::Result<Table> {
     let meta = lua.create_table()?;
     meta.set("__index", lua.globals())?;
     environment.set_metatable(Some(meta))?;
-    lua.load(RE_SOURCE)
-        .set_name(RE_SOURCE)
+    let source = crate::chunks::re();
+    lua.load(source)
+        .set_name(source)
         .set_environment(environment)
         .call("re")
 }

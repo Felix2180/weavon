@@ -16,7 +16,11 @@ pub(crate) fn stringify(inlines: &[Inline]) -> String {
 fn push_inlines(out: &mut String, inlines: &[Inline]) {
     for inline in inlines {
         match inline {
-            Inline::Str(text) | Inline::Code(_, text) | Inline::Math(_, text) => {
+            Inline::Str(text) | Inline::Math(_, text) => {
+                out.push_str(text);
+            }
+            Inline::Code(b) => {
+                let (_, text) = &**b;
                 out.push_str(text);
             }
             Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
@@ -26,11 +30,19 @@ fn push_inlines(out: &mut String, inlines: &[Inline]) {
             | Inline::Strikeout(children)
             | Inline::Superscript(children)
             | Inline::Subscript(children)
-            | Inline::SmallCaps(children)
-            | Inline::Cite(_, children)
-            | Inline::Link(_, children, _)
-            | Inline::Image(_, children, _)
-            | Inline::Span(_, children) => push_inlines(out, children),
+            | Inline::SmallCaps(children) => push_inlines(out, children),
+            Inline::Cite(b) => {
+                let (_, children) = &**b;
+                push_inlines(out, children)
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, children, _) = &**b;
+                push_inlines(out, children)
+            }
+            Inline::Span(b) => {
+                let (_, children) = &**b;
+                push_inlines(out, children)
+            }
             Inline::Quoted(quote, children) => {
                 let mark = match quote {
                     weavon_ast::QuoteType::SingleQuote => '\'',
@@ -40,7 +52,7 @@ fn push_inlines(out: &mut String, inlines: &[Inline]) {
                 push_inlines(out, children);
                 out.push(mark);
             }
-            Inline::RawInline(_, _) | Inline::Note(_) => {}
+            Inline::RawInline(_) | Inline::Note(_) => {}
         }
     }
 }
@@ -50,7 +62,9 @@ pub(crate) fn stringify_blocks(blocks: &[Block]) -> String {
     let mut parts = Vec::new();
     for block in blocks {
         let text = match block {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+            Block::Plain(inlines) | Block::Para(inlines) => stringify(inlines),
+            Block::Header(b) => {
+                let (_, _, inlines) = &**b;
                 stringify(inlines)
             }
             Block::LineBlock(lines) => lines
@@ -58,15 +72,32 @@ pub(crate) fn stringify_blocks(blocks: &[Block]) -> String {
                 .map(|line| stringify(line))
                 .collect::<Vec<_>>()
                 .join(" "),
-            Block::CodeBlock(_, text) => text.clone(),
-            Block::BlockQuote(children)
-            | Block::Div(_, children)
-            | Block::Figure(_, _, children) => stringify_blocks(children),
-            Block::OrderedList(_, items) | Block::BulletList(items) => items
+            Block::CodeBlock(b) => {
+                let (_, text) = &**b;
+                text.to_string()
+            }
+            Block::BlockQuote(children) => stringify_blocks(children),
+            Block::Div(b) => {
+                let (_, children) = &**b;
+                stringify_blocks(children)
+            }
+            Block::Figure(b) => {
+                let (_, _, children) = &**b;
+                stringify_blocks(children)
+            }
+            Block::BulletList(items) => items
                 .iter()
                 .map(|item| stringify_blocks(item))
                 .collect::<Vec<_>>()
                 .join(" "),
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
+                items
+                    .iter()
+                    .map(|item| stringify_blocks(item))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
             Block::DefinitionList(items) => items
                 .iter()
                 .map(|(term, defs)| {
@@ -79,7 +110,7 @@ pub(crate) fn stringify_blocks(blocks: &[Block]) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(" "),
-            Block::Table(_) | Block::RawBlock(_, _) | Block::HorizontalRule => String::new(),
+            Block::Table(_) | Block::RawBlock(_) | Block::HorizontalRule => String::new(),
         };
         if !text.is_empty() {
             parts.push(text);
@@ -91,7 +122,7 @@ pub(crate) fn stringify_blocks(blocks: &[Block]) -> String {
 /// Returns the plain text of a metadata value, or `None` for a map.
 pub(crate) fn meta_text(value: &MetaValue) -> Option<String> {
     match value {
-        MetaValue::MetaString(text) => Some(text.clone()),
+        MetaValue::MetaString(text) => Some(text.to_string()),
         MetaValue::MetaBool(flag) => Some(flag.to_string()),
         MetaValue::MetaInlines(inlines) => Some(stringify(inlines)),
         MetaValue::MetaBlocks(blocks) => Some(stringify_blocks(blocks)),
@@ -106,9 +137,20 @@ pub(crate) fn meta_text(value: &MetaValue) -> Option<String> {
 /// Returns each list of blocks directly inside a block, for a change.
 pub(crate) fn child_block_lists_mut(block: &mut Block) -> Vec<&mut Vec<Block>> {
     match block {
-        Block::BlockQuote(children) | Block::Div(_, children) => vec![children],
-        Block::Figure(_, caption, children) => vec![&mut caption.long, children],
-        Block::OrderedList(_, items) | Block::BulletList(items) => items.iter_mut().collect(),
+        Block::BlockQuote(children) => vec![children],
+        Block::Div(b) => {
+            let (_, children) = &mut **b;
+            vec![children]
+        }
+        Block::Figure(b) => {
+            let (_, caption, children) = &mut **b;
+            vec![&mut caption.long, children]
+        }
+        Block::BulletList(items) => items.iter_mut().collect(),
+        Block::OrderedList(b) => {
+            let (_, items) = &mut **b;
+            items.iter_mut().collect()
+        }
         Block::DefinitionList(items) => items
             .iter_mut()
             .flat_map(|(_, defs)| defs.iter_mut())
@@ -136,9 +178,9 @@ pub(crate) fn child_block_lists_mut(block: &mut Block) -> Vec<&mut Vec<Block>> {
         Block::Plain(_)
         | Block::Para(_)
         | Block::LineBlock(_)
-        | Block::CodeBlock(_, _)
-        | Block::RawBlock(_, _)
-        | Block::Header(_, _, _)
+        | Block::CodeBlock(_)
+        | Block::RawBlock(_)
+        | Block::Header(_)
         | Block::HorizontalRule => Vec::new(),
     }
 }

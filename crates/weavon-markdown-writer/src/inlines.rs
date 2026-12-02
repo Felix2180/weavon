@@ -51,7 +51,11 @@ fn continues_reference(rest: &[Inline]) -> bool {
     fn opens_bracket(inline: &Inline) -> bool {
         match inline {
             Inline::Link(..) | Inline::Cite(..) => true,
-            Inline::Str(text) | Inline::RawInline(_, text) => text.starts_with('['),
+            Inline::Str(text) => text.starts_with('['),
+            Inline::RawInline(b) => {
+                let (_, text) = &**b;
+                text.starts_with('[')
+            }
             _ => false,
         }
     }
@@ -61,14 +65,15 @@ fn continues_reference(rest: &[Inline]) -> bool {
             next,
             ..,
         ] => opens_bracket(next),
-        [Inline::Str(text) | Inline::RawInline(_, text), ..] => text.starts_with(['[', '(', ':']),
+        [Inline::Str(text), ..] => text.starts_with(['[', '(', ':']),
+        [Inline::RawInline(b), ..] => b.1.starts_with(['[', '(', ':']),
         [next, ..] => opens_bracket(next),
         [] => false,
     }
 }
 
 /// Returns the parts of the brace form of attributes: `#id`, `.class`, `key="value"`.
-fn attr_parts(attr: &Attr) -> Vec<Text> {
+fn attr_parts(attr: &Attr) -> Vec<String> {
     let mut parts = Vec::new();
     if !attr.id.is_empty() {
         parts.push(format!("#{}", attr.id));
@@ -87,7 +92,7 @@ fn attr_parts(attr: &Attr) -> Vec<Text> {
 
 /// Returns the attributes in the brace form `{#id .class key="value"}`.
 pub(crate) fn attr_text(attr: &Attr) -> Text {
-    format!("{{{}}}", attr_parts(attr).join(" "))
+    format!("{{{}}}", attr_parts(attr).join(" ")).into()
 }
 
 /// The brace form of attributes, with a line break permitted between parts.
@@ -268,7 +273,7 @@ impl W<'_> {
             } else {
                 self.messages
                     .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
-                        &Inline::RawInline(Format::new("html"), "<!-- -->".into()),
+                        &Inline::raw_inline(Format::new("html"), "<!-- -->".into()),
                         self.max_depth,
                     )));
                 doc
@@ -323,7 +328,10 @@ impl W<'_> {
             // An entry of the table of contents has no notes and no links.
             match inline {
                 Inline::Note(_) => return Ok(empty()),
-                Inline::Link(_, content, _) => return self.inline_list(content, false),
+                Inline::Link(b) => {
+                    let (_, content, _) = &**b;
+                    return self.inline_list(content, false);
+                }
                 _ => {}
             }
         }
@@ -381,10 +389,17 @@ impl W<'_> {
                 };
                 literal(open) + inner + literal(close)
             }
-            Inline::Cite(citations, fallback) => self.cite(citations, fallback)?,
-            Inline::Code(attr, text) => self.code(attr, text),
+            Inline::Cite(b) => {
+                let (citations, fallback) = &**b;
+                self.cite(citations, fallback)?
+            }
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
+                self.code(attr, text)
+            }
             Inline::Math(kind, text) => self.math(*kind, text)?,
-            Inline::RawInline(format, text) => {
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
                 let name = format.as_str().to_lowercase();
                 self.raw_inline(&name, text).unwrap_or_else(|| {
                     self.messages
@@ -395,11 +410,15 @@ impl W<'_> {
                     empty()
                 })
             }
-            Inline::Link(attr, content, target) => {
+            Inline::Link(b) => {
+                let (attr, content, target) = &**b;
                 let collapsed = !self.shortcut_references() || continues_reference(rest);
                 self.link(attr, content, target, collapsed)?
             }
-            Inline::Image(attr, content, target) => self.image(attr, content, target)?,
+            Inline::Image(b) => {
+                let (attr, content, target) = &**b;
+                self.image(attr, content, target)?
+            }
             Inline::Note(blocks) => {
                 let key = crate::note_key(inline);
                 let body = if self.note_keys.contains(&key) {
@@ -433,7 +452,10 @@ impl W<'_> {
                     literal(format!("[{}{number}]", self.opts.identifier_prefix))
                 }
             }
-            Inline::Span(attr, content) => self.span(attr, content)?,
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                self.span(attr, content)?
+            }
         })
     }
 
@@ -600,7 +622,7 @@ impl W<'_> {
             return std::borrow::Cow::Borrowed(attr);
         }
         let mut out = attr.clone();
-        out.id = format!("{}{}", self.opts.identifier_prefix, attr.id);
+        out.id = format!("{}{}", self.opts.identifier_prefix, attr.id).into();
         std::borrow::Cow::Owned(out)
     }
 
@@ -701,9 +723,11 @@ impl W<'_> {
                     .collect::<Option<Text>>()
                     .map(Inline::Str),
                 Inline::Space | Inline::SoftBreak | Inline::LineBreak => Some(inline.clone()),
-                Inline::Span(attr, inner) => self
-                    .unicode_script(inner, map, depth + 1)
-                    .map(|inner| Inline::Span(attr.clone(), inner)),
+                Inline::Span(b) => {
+                    let (attr, inner) = &**b;
+                    self.unicode_script(inner, map, depth + 1)
+                        .map(|inner| Inline::span(attr.clone(), inner))
+                }
                 _ => None,
             })
             .collect()
@@ -787,10 +811,10 @@ impl W<'_> {
             Err(error) => {
                 self.messages.push(LogMessage::CouldNotConvertTexMath(
                     Text::from(tex),
-                    error.detail(tex),
+                    error.detail(tex).into(),
                 ));
                 let delimiter = if display { "$$" } else { "$" };
-                vec![Inline::Str(format!("{delimiter}{tex}{delimiter}"))]
+                vec![Inline::Str(format!("{delimiter}{tex}{delimiter}").into())]
             }
         };
         let body = self.inline_list(&inlines, false)?;
@@ -918,7 +942,7 @@ impl W<'_> {
                     let attrs = if self.link_attributes() {
                         attr_text(&self.prefixed(attr))
                     } else {
-                        Text::new()
+                        Text::default()
                     };
                     self.add_reference(&label, false, target, attr, &attrs);
                 }
@@ -983,7 +1007,7 @@ impl W<'_> {
         for (key, value) in &attr.attributes {
             parts.push(format!("{key}: {value}"));
         }
-        (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")))
+        (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")).into())
     }
 
     fn markua_link(&self, attr: &Attr, inner: Doc, target: &Target) -> Doc {
@@ -1043,7 +1067,7 @@ impl W<'_> {
         let attrs = if !attr.is_empty() && self.link_attributes() {
             attr_text(attr)
         } else {
-            Text::new()
+            Text::default()
         };
         if self.opts.reference_links {
             let label_text = inner.render(None);
@@ -1081,7 +1105,7 @@ impl W<'_> {
         attrs: &str,
     ) -> Text {
         let attr_key = if attr.is_empty() {
-            Text::new()
+            Text::default()
         } else {
             attr_text(attr)
         };
@@ -1097,32 +1121,32 @@ impl W<'_> {
             .get(&normalized)
             .filter(|_| text_label)
             .map(|targets| targets.get(&key).copied());
-        let label = match known {
-            Some(Some(0)) => text.to_owned(),
-            Some(Some(number)) => format!("{text}{number}"),
+        let label: Text = match known {
+            Some(Some(0)) => Text::new(text),
+            Some(Some(number)) => format!("{text}{number}").into(),
             Some(None) => {
                 let number = self.next_free_number();
                 self.ref_index
                     .entry(normalized)
                     .or_default()
                     .insert(key.clone(), number);
-                number.to_string()
+                number.to_string().into()
             }
             None if text_label => {
                 self.ref_index
                     .entry(normalized)
                     .or_default()
                     .insert(key.clone(), 0);
-                text.to_owned()
+                Text::new(text)
             }
             // Numbered labels are not in the index: Pandoc can give a later
             // text the same label.
-            None => self.next_free_number().to_string(),
+            None => self.next_free_number().to_string().into(),
         };
         self.refs.push(LinkRef {
             label: label.clone(),
             target: target.clone(),
-            attrs: attrs.to_owned(),
+            attrs: Text::new(attrs),
         });
         self.pending_targets.insert(key, label.clone());
         label
@@ -1132,7 +1156,7 @@ impl W<'_> {
     fn next_free_number(&mut self) -> u64 {
         while self
             .ref_index
-            .contains_key(&self.next_ref_number.to_string())
+            .contains_key(self.next_ref_number.to_string().as_str())
         {
             self.next_ref_number += 1;
         }
@@ -1149,7 +1173,7 @@ impl W<'_> {
         let attrs = if !attr.is_empty() && self.link_attributes() {
             attr_text(attr)
         } else {
-            Text::new()
+            Text::default()
         };
         if self.opts.reference_links {
             let label_text = inner.render(None);
@@ -1191,7 +1215,7 @@ impl W<'_> {
         if !attr.is_empty() && !self.link_attributes() && self.has(Extension::RawHtml) {
             // The HTML writer uses only the text of the description.
             let alt = alt_inlines(stringify(content), content);
-            let image = Inline::Image(attr.clone(), alt, target.clone());
+            let image = Inline::image(attr.clone(), alt, target.clone());
             return self.html_blocks(&[weavon_ast::Block::Plain(vec![image])]);
         }
         let inner = if matches!(content, [Inline::Str(text)] if *text == target.url) {
@@ -1290,7 +1314,7 @@ impl W<'_> {
     }
 
     pub(crate) fn span(&mut self, attr: &Attr, content: &[Inline]) -> Result<Doc> {
-        let before = match attr.classes.first().map(String::as_str) {
+        let before = match attr.classes.first().map(Text::as_str) {
             Some("csl-block" | "csl-left-margin" | "csl-indent") if attr.classes.len() == 1 => cr(),
             _ => empty(),
         };
@@ -1364,7 +1388,7 @@ fn critic_marks(kind: &str) -> (&'static str, &'static str) {
 /// Returns the content of a span of the CriticMarkup kind `kind`.
 fn critic_content<'i>(inline: Option<&'i Inline>, kind: &str) -> Option<&'i [Inline]> {
     match inline {
-        Some(Inline::Span(attr, content)) if critic_kind(attr) == Some(kind) => Some(content),
+        Some(Inline::Span(b)) if critic_kind(&b.0) == Some(kind) => Some(&b.1),
         _ => None,
     }
 }
@@ -1383,6 +1407,7 @@ pub(crate) fn reference_key(label: &str) -> Text {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+        .into()
 }
 
 /// The white space of Haskell's `isSpace`.
@@ -1466,7 +1491,7 @@ mod tests {
                         4 => Inline::Strong(inner),
                         5 => Inline::Strikeout(inner),
                         6 => Inline::Underline(inner),
-                        _ => Inline::Span(Attr::default(), inner),
+                        _ => Inline::span(Attr::default(), inner),
                     }
                 }
             });
@@ -1483,14 +1508,15 @@ mod tests {
             out.push(&list[start..=end]);
         }
         for inline in list {
-            if let Inline::Emph(inner)
-            | Inline::Strong(inner)
-            | Inline::Strikeout(inner)
-            | Inline::Underline(inner)
-            | Inline::Span(_, inner) = inline
-            {
-                lists(inner, out);
-            }
+            let inner = match inline {
+                Inline::Emph(inner)
+                | Inline::Strong(inner)
+                | Inline::Strikeout(inner)
+                | Inline::Underline(inner) => inner,
+                Inline::Span(b) => &b.1,
+                _ => continue,
+            };
+            lists(inner, out);
         }
     }
 

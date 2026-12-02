@@ -21,20 +21,20 @@ fn doc(blocks: Vec<Block>) -> Pandoc {
 }
 
 fn span(class: &str, text: &str) -> Inline {
-    Inline::Span(
+    Inline::span(
         Attr::new("", vec![class.into()], Vec::new()),
         vec![str(text)],
     )
 }
 
 fn callout(pairs: &[(&str, &str)], body: Vec<Block>) -> Block {
-    Block::Div(
+    Block::div(
         Attr::new(
             "",
             vec!["callout".into()],
             pairs
                 .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .map(|(key, value)| ((*key).into(), (*value).into()))
                 .collect(),
         ),
         body,
@@ -77,11 +77,11 @@ fn mdx_safe_escapes_braces_and_angle_brackets_in_text_only() {
         para(vec![
             str("a{b}<c>"),
             Inline::Space,
-            Inline::Code(Attr::default(), "{x} <y>".into()),
+            Inline::code(Attr::default(), "{x} <y>".into()),
             Inline::Space,
             Inline::Math(MathType::InlineMath, "\\frac{a}{b}".into()),
         ]),
-        Block::CodeBlock(Attr::default(), "fn f() { 1 < 2 }".into()),
+        Block::code_block(Attr::default(), "fn f() { 1 < 2 }".into()),
         para(vec![Inline::Math(MathType::DisplayMath, "x^{2}".into())]),
     ];
     let mut extensions = gfm_with(Extension::XMdxSafe);
@@ -106,12 +106,12 @@ fn mdx_safe_escapes_braces_and_angle_brackets_in_text_only() {
 #[test]
 fn mdx_safe_writes_no_autolinks_and_no_html_comments() {
     let url = "https://example.com";
-    let link = Inline::Link(
+    let link = Inline::link(
         Attr::default(),
         vec![str(url)],
         Target {
             url: url.into(),
-            title: Text::new(),
+            title: Text::default(),
         },
     );
     let out = write_with(
@@ -130,7 +130,7 @@ fn mdx_safe_writes_no_autolinks_and_no_html_comments() {
 }
 
 fn raw_html(text: &str) -> Inline {
-    Inline::RawInline(Format("html".into()), text.into())
+    Inline::raw_inline(Format("html".into()), text.into())
 }
 
 /// Raw HTML with the MDX problems of M7, inline and as blocks.
@@ -145,11 +145,11 @@ fn mdx_problem_blocks() -> Vec<Block> {
             Inline::Space,
             raw_html("<img src=\"a.png\">"),
         ]),
-        Block::RawBlock(
+        Block::raw_block(
             Format("html".into()),
             "<div class=\"box\">\n<label for=\"x\">x</label><hr>\n</div>".into(),
         ),
-        Block::RawBlock(Format("html".into()), "<!-- comment -->".into()),
+        Block::raw_block(Format("html".into()), "<!-- comment -->".into()),
     ]
 }
 
@@ -270,31 +270,31 @@ fn criticmarkup_pairs_only_a_deletion_directly_before_an_insertion() {
 fn llm_markdown_has_no_attributes_raw_html_or_fenced_divs() {
     let id_attr = Attr::new("intro", vec!["lead".into()], vec![("k".into(), "v".into())]);
     let blocks = vec![
-        Block::Header(1, id_attr.clone(), vec![str("Title")]),
-        Block::Div(
+        Block::header(1, id_attr.clone(), vec![str("Title")]),
+        Block::div(
             id_attr.clone(),
             vec![para(vec![
-                Inline::Span(id_attr.clone(), vec![str("span")]),
+                Inline::span(id_attr.clone(), vec![str("span")]),
                 Inline::Space,
                 str("text"),
                 Inline::SoftBreak,
                 str("more"),
                 Inline::Space,
-                Inline::RawInline(Format("html".into()), "<b>".into()),
+                Inline::raw_inline(Format("html".into()), "<b>".into()),
             ])],
         ),
-        Block::RawBlock(Format("html".into()), "<div>raw</div>".into()),
-        Block::CodeBlock(
+        Block::raw_block(Format("html".into()), "<div>raw</div>".into()),
+        Block::code_block(
             Attr::new("c", vec!["rust".into()], Vec::new()),
             "let x = 1;".into(),
         ),
-        Block::CodeBlock(Attr::default(), "plain".into()),
-        para(vec![Inline::Image(
+        Block::code_block(Attr::default(), "plain".into()),
+        para(vec![Inline::image(
             id_attr,
             vec![str("alt")],
             Target {
                 url: "a.png".into(),
-                title: Text::new(),
+                title: Text::default(),
             },
         )]),
         callout(
@@ -344,6 +344,90 @@ fn llm_markdown_writes_simple_tables_as_pipe_tables() {
     }));
     let out = write_llm_markdown(&doc(vec![table]), &options, &mut Context::pure()).unwrap();
     assert_eq!(out, "| A   | B   |\n|-----|-----|\n| 1   | 2   |\n");
+}
+
+#[test]
+fn llm_markdown_standalone_renders_frontmatter_and_body_and_honors_empty_template() {
+    let mut no_partials =
+        |_: &str| -> Result<String, std::convert::Infallible> { Ok(String::new()) };
+    let commonmark_source = weavon_data::default_template("commonmark").unwrap();
+    let default_tpl = weavon_templates::Template::compile(
+        "templates/default.commonmark",
+        commonmark_source,
+        32,
+        &mut no_partials,
+    )
+    .unwrap();
+
+    let mut options = WriterOptions::default();
+    options.template = Some(default_tpl);
+
+    let body = vec![
+        Block::header(1, Attr::default(), vec![str("Heading")]),
+        para(vec![str("Hello"), Inline::Space, str("world.")]),
+    ];
+
+    // With metadata: emits YAML front matter followed by the rendered body.
+    let out_with_meta =
+        write_llm_markdown(&with_meta(body.clone()), &options, &mut Context::pure()).unwrap();
+    assert_eq!(
+        crate::without_final_line(out_with_meta),
+        "---\ntitle: Page\n---\n\n# Heading\n\nHello world."
+    );
+
+    // Without metadata: still renders the full body (never empty).
+    let out_no_meta =
+        write_llm_markdown(&doc(body.clone()), &options, &mut Context::pure()).unwrap();
+    assert_eq!(
+        crate::without_final_line(out_no_meta),
+        "# Heading\n\nHello world."
+    );
+
+    // Explicit custom template still overrides the default standalone template.
+    let custom_tpl =
+        weavon_templates::Template::compile("custom.md", "CUSTOM:\n$body$", 32, &mut no_partials)
+            .unwrap();
+    let mut custom_options = WriterOptions::default();
+    custom_options.template = Some(custom_tpl);
+    let out_custom =
+        write_llm_markdown(&doc(body.clone()), &custom_options, &mut Context::pure()).unwrap();
+    assert_eq!(
+        crate::without_final_line(out_custom),
+        "CUSTOM:\n# Heading\n\nHello world."
+    );
+
+    // SSG dialects with the CommonMark standalone template also render front matter and body.
+    let out_ssg = write_ssg_markdown(
+        &with_meta(vec![untitled()]),
+        SsgDialect::DocusaurusMdx,
+        &options,
+        &mut Context::pure(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::without_final_line(out_ssg),
+        "---\ntitle: Page\n---\n\n:::warning\n\nBody\n\n:::"
+    );
+
+    // Explicit zero-byte template renders empty output honestly for both LLM and SSG dialects.
+    let empty_tpl =
+        weavon_templates::Template::compile("empty.md", "", 32, &mut no_partials).unwrap();
+    let mut empty_options = WriterOptions::default();
+    empty_options.template = Some(empty_tpl);
+    assert_eq!(
+        write_llm_markdown(&with_meta(body), &empty_options, &mut Context::pure()).unwrap(),
+        ""
+    );
+    assert_eq!(
+        write_ssg_markdown(
+            &with_meta(vec![untitled()]),
+            SsgDialect::DocusaurusMdx,
+            &empty_options,
+            &mut Context::pure(),
+        )
+        .unwrap(),
+        ""
+    );
 }
 
 fn titled() -> Block {
@@ -498,7 +582,7 @@ fn myst_writes_directives() {
     );
     let code = callout(
         &[("kind", "note")],
-        vec![Block::CodeBlock(
+        vec![Block::code_block(
             Attr::new("", vec!["py".into()], Vec::new()),
             "x = 1".into(),
         )],
@@ -534,7 +618,7 @@ fn dialect_names_parse() {
 fn dialects_write_dollar_math_and_fenced_code() {
     let blocks = vec![
         para(vec![Inline::Math(MathType::InlineMath, "x".into())]),
-        Block::CodeBlock(Attr::default(), "code".into()),
+        Block::code_block(Attr::default(), "code".into()),
     ];
     for dialect in [
         SsgDialect::DocusaurusMdx,

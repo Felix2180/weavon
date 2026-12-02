@@ -30,7 +30,7 @@ pub fn writer(format: &str) -> Option<Writer> {
 }
 
 fn limit(kind: &str) -> Error {
-    Error::Parse(format!("AsciiDoc {kind} limit exceeded"))
+    Error::Parse(format!("AsciiDoc {kind} limit exceeded").into())
 }
 
 #[cfg(test)]

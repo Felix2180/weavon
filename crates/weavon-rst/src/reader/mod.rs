@@ -142,15 +142,15 @@ fn key(text: &str) -> String {
         .to_lowercase()
 }
 
-fn attr(id: impl Into<String>, classes: &[&str]) -> weavon_ast::Attr {
+fn attr(id: impl Into<weavon_ast::Text>, classes: &[&str]) -> weavon_ast::Attr {
     weavon_ast::Attr::new(
         id,
-        classes.iter().map(ToString::to_string).collect(),
+        classes.iter().map(|&c| weavon_ast::Text::new(c)).collect(),
         Vec::new(),
     )
 }
 
-fn str_inline(text: impl Into<String>) -> Inline {
+fn str_inline(text: impl Into<weavon_ast::Text>) -> Inline {
     Inline::Str(text.into())
 }
 
@@ -176,7 +176,7 @@ impl Parser<'_> {
         let index = self.references.len();
         self.references
             .push((Some(reference), self.end_pos.clone()));
-        Inline::Span(attr(index.to_string(), &["\0rst-reference"]), Vec::new())
+        Inline::span(attr(index.to_string(), &["\0rst-reference"]), Vec::new())
     }
 }
 

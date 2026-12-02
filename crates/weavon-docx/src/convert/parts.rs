@@ -1,10 +1,9 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use weavon_archive::media::image_size_and_mime;
-use weavon_archive::opc::{
-    Relationship, media_name, parse_relationships, rels_part_for, resolve_target,
-};
-use weavon_archive::xml::{XmlDoc, XmlElement, XmlLimits, XmlNode};
+use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_target};
+use weavon_archive::xml::XmlLimits;
 use weavon_archive::zip::{Archive, ArchiveError};
 use weavon_ast::{Attr, Block, Inline, Target, Text};
 use weavon_core::{Error, MediaItem, Result, TrackChanges};
@@ -14,16 +13,45 @@ use super::document::trim_all_block_edges;
 use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
 use super::{BodyItem, Converter, map_read_error, parse_xml_optional};
-use crate::ns::{DocxNs, is_a, is_mc, is_pic, is_v, is_wp, is_wps};
+use crate::ns::DocxNs;
+use crate::xml::{CompactDoc, ElemId, ElemRef};
 
 pub(super) type RelsMap = HashMap<Text, Relationship>;
+
+pub(super) fn parse_relationships(doc: &CompactDoc) -> Vec<Relationship> {
+    let mut out = Vec::new();
+    for el in doc.root().elements() {
+        if el.local() != "Relationship" {
+            continue;
+        }
+        let Some(id) = el.attr_local("Id") else {
+            continue;
+        };
+        let Some(kind) = el.attr_local("Type") else {
+            continue;
+        };
+        let Some(target) = el.attr_local("Target") else {
+            continue;
+        };
+        let external = el
+            .attr_local("TargetMode")
+            .is_some_and(|m| m.eq_ignore_ascii_case("External"));
+        out.push(Relationship {
+            id: Text::from(id),
+            kind: Text::from(kind),
+            target: Text::from(target),
+            external,
+        });
+    }
+    out
+}
 
 pub(super) fn load_part_rels(archive: &mut Archive<'_>, part: &str, limits: &XmlLimits) -> RelsMap {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
         return HashMap::new();
     };
-    let Some(doc) = parse_xml_optional(&bytes, limits) else {
+    let Some(doc) = parse_xml_optional(bytes, limits) else {
         return HashMap::new();
     };
     parse_relationships(&doc)
@@ -44,31 +72,24 @@ pub(super) fn load_optional_part(
     rels: &RelsMap,
     kind_suffix: &str,
     limits: &XmlLimits,
-) -> Option<XmlDoc> {
+) -> Option<CompactDoc> {
     let path = find_rel_target(parent_part, rels, kind_suffix)?;
     let bytes = archive.read(&path).ok()??;
-    parse_xml_optional(&bytes, limits)
+    parse_xml_optional(bytes, limits)
 }
 
+#[derive(Default)]
 pub(super) struct NotesPart {
     part_path: String,
     rels: RelsMap,
     ns: DocxNs,
-    notes: HashMap<Text, XmlElement>,
+    doc: Option<CompactDoc>,
+    notes: HashMap<Text, ElemId>,
 }
 
-impl Default for NotesPart {
-    fn default() -> Self {
-        Self {
-            part_path: String::new(),
-            rels: HashMap::new(),
-            ns: DocxNs {
-                w_uri: None,
-                r_uri: None,
-                m_uri: None,
-            },
-            notes: HashMap::new(),
-        }
+impl NotesPart {
+    pub(super) fn has_tables(&self) -> bool {
+        self.doc.as_ref().is_some_and(|doc| doc.has_local("tbl"))
     }
 }
 
@@ -86,13 +107,12 @@ pub(super) fn load_notes_part(
     let Ok(Some(bytes)) = archive.read(&part_path) else {
         return NotesPart::default();
     };
-    let Some(doc) = parse_xml_optional(&bytes, limits) else {
+    let Some(doc) = parse_xml_optional(bytes, limits) else {
         return NotesPart::default();
     };
-    let ns = DocxNs::from_root(&doc.root);
-    let rels = load_part_rels(archive, &part_path, limits);
+    let ns = DocxNs::from_doc(&doc);
     let mut notes = HashMap::new();
-    for el in ns.w_children(&doc.root, elem_local) {
+    for el in ns.w_children(doc.root(), elem_local) {
         if let Some(ty) = ns.w_attr(el, "type")
             && matches!(
                 ty,
@@ -102,13 +122,18 @@ pub(super) fn load_notes_part(
             continue;
         }
         if let Some(id) = ns.w_attr(el, "id") {
-            notes.insert(Text::from(id), el.clone());
+            notes.insert(Text::from(id), el.id());
         }
     }
+    if notes.is_empty() {
+        return NotesPart::default();
+    }
+    let rels = load_part_rels(archive, &part_path, limits);
     NotesPart {
         part_path,
         rels,
         ns,
+        doc: Some(doc),
         notes,
     }
 }
@@ -116,28 +141,21 @@ pub(super) fn load_notes_part(
 pub(super) struct CommentDef {
     pub(super) author: Text,
     pub(super) date: Text,
-    element: XmlElement,
+    element: ElemId,
 }
 
+#[derive(Default)]
 pub(super) struct CommentsPart {
     part_path: String,
     rels: RelsMap,
     ns: DocxNs,
+    doc: Option<CompactDoc>,
     pub(super) comments: HashMap<Text, CommentDef>,
 }
 
-impl Default for CommentsPart {
-    fn default() -> Self {
-        Self {
-            part_path: String::new(),
-            rels: HashMap::new(),
-            ns: DocxNs {
-                w_uri: None,
-                r_uri: None,
-                m_uri: None,
-            },
-            comments: HashMap::new(),
-        }
+impl CommentsPart {
+    pub(super) fn has_tables(&self) -> bool {
+        self.doc.as_ref().is_some_and(|doc| doc.has_local("tbl"))
     }
 }
 
@@ -153,31 +171,35 @@ pub(super) fn load_comments_part(
     let Ok(Some(bytes)) = archive.read(&part_path) else {
         return CommentsPart::default();
     };
-    let Some(doc) = parse_xml_optional(&bytes, limits) else {
+    let Some(doc) = parse_xml_optional(bytes, limits) else {
         return CommentsPart::default();
     };
-    let ns = DocxNs::from_root(&doc.root);
-    let rels = load_part_rels(archive, &part_path, limits);
+    let ns = DocxNs::from_doc(&doc);
     let mut comments = HashMap::new();
-    for el in ns.w_children(&doc.root, "comment") {
+    for el in ns.w_children(doc.root(), "comment") {
         let Some(id) = ns.w_attr(el, "id") else {
             continue;
         };
-        let author = ns.w_attr(el, "author").unwrap_or("").to_owned();
-        let date = ns.w_attr(el, "date").unwrap_or("").to_owned();
+        let author = Text::new(ns.w_attr(el, "author").unwrap_or(""));
+        let date = Text::new(ns.w_attr(el, "date").unwrap_or(""));
         comments.insert(
             Text::from(id),
             CommentDef {
                 author,
                 date,
-                element: el.clone(),
+                element: el.id(),
             },
         );
     }
+    if comments.is_empty() {
+        return CommentsPart::default();
+    }
+    let rels = load_part_rels(archive, &part_path, limits);
     CommentsPart {
         part_path,
         rels,
         ns,
+        doc: Some(doc),
         comments,
     }
 }
@@ -196,30 +218,34 @@ impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn charge_expanded_node(&mut self) -> Result<()> {
         self.expanded_nodes_used = self.expanded_nodes_used.saturating_add(1);
         if self.expanded_nodes_used > self.max_expanded_nodes {
-            return Err(Error::Parse(format!(
-                "DOCX note/comment expansion exceeded limit of {} nodes",
-                self.max_expanded_nodes
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "DOCX note/comment expansion exceeded limit of {} nodes",
+                    self.max_expanded_nodes
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
-    pub(super) fn run_text(&mut self, element: &XmlElement) -> Result<Text> {
+    pub(super) fn run_text<'d>(&mut self, element: ElemRef<'d>) -> Result<Cow<'d, str>> {
         if self.in_expanded_note_or_comment() {
-            for node in &element.children {
-                if let XmlNode::Text(text) = node {
-                    self.expanded_text_bytes_used = self
-                        .expanded_text_bytes_used
-                        .saturating_add(text.len() as u64);
-                    if self.expanded_text_bytes_used > self.max_expanded_text_bytes {
-                        return Err(Error::Parse(format!(
+            for text in element.text_chunks() {
+                self.expanded_text_bytes_used = self
+                    .expanded_text_bytes_used
+                    .saturating_add(text.len() as u64);
+                if self.expanded_text_bytes_used > self.max_expanded_text_bytes {
+                    return Err(Error::Parse(
+                        format!(
                             "DOCX note/comment expansion exceeded limit of {} text bytes",
                             self.max_expanded_text_bytes
-                        )));
-                    }
+                        )
+                        .into(),
+                    ));
                 }
             }
         }
-        Ok(element.text())
+        Ok(element.text_cow())
     }
 
     pub(super) fn expand_note(&mut self, kind: NoteKind, id: &str) -> Result<Inline> {
@@ -232,22 +258,29 @@ impl<'a, 'b> Converter<'a, 'b> {
         if active.contains(id) {
             return Ok(Inline::Note(Vec::new()));
         }
-        let Some(note) = part.notes.get(id) else {
+        let Some(&note_id) = part.notes.get(id) else {
+            return Ok(Inline::Note(Vec::new()));
+        };
+        let Some(doc) = part.doc.as_ref() else {
             return Ok(Inline::Note(Vec::new()));
         };
 
         active.insert(Text::from(id));
-        let parsed = self.parse_body_children(note, &part.ns, &part.part_path, &part.rels);
+        let parsed =
+            self.parse_body_children(doc.elem(note_id), &part.ns, &part.part_path, &part.rels);
         self.active_notes[kind as usize].remove(id);
         let mut blocks = self.build_blocks(parsed?, false, false)?;
         trim_all_block_edges(&mut blocks);
+        if !blocks.is_empty() {
+            self.has_notes = true;
+        }
         Ok(Inline::Note(blocks))
     }
 
     /// Returns the `comment-start` span of a `w:commentRangeStart`, with the
     /// comment text. Only `--track-changes=all` keeps comments, and only a
     /// comment that `word/comments.xml` has gives a span.
-    pub(super) fn comment_start(&mut self, el: &XmlElement, ns: &DocxNs) -> Result<Option<Inline>> {
+    pub(super) fn comment_start(&mut self, el: ElemRef<'_>, ns: &DocxNs) -> Result<Option<Inline>> {
         let Some(id) = ns.w_attr(el, "id") else {
             return Ok(None);
         };
@@ -267,7 +300,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         if !date.is_empty() {
             pairs.push(("date".into(), date));
         }
-        Ok(Some(Inline::Span(
+        Ok(Some(Inline::span(
             Attr::new("", vec!["comment-start".into()], pairs),
             content,
         )))
@@ -275,12 +308,12 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     /// Returns the empty `comment-end` span of a `w:commentRangeEnd`, with
     /// the rules of [`Converter::comment_start`].
-    pub(super) fn comment_end(&self, el: &XmlElement, ns: &DocxNs) -> Option<Inline> {
+    pub(super) fn comment_end(&self, el: ElemRef<'_>, ns: &DocxNs) -> Option<Inline> {
         let id = ns.w_attr(el, "id")?;
         (self.options.track_changes == TrackChanges::AllChanges
             && self.comments.comments.contains_key(id))
         .then(|| {
-            Inline::Span(
+            Inline::span(
                 Attr::new(
                     "",
                     vec!["comment-end".into()],
@@ -300,10 +333,13 @@ impl<'a, 'b> Converter<'a, 'b> {
         let Some(comment) = comments.comments.get(id) else {
             return Ok(Vec::new());
         };
+        let Some(doc) = comments.doc.as_ref() else {
+            return Ok(Vec::new());
+        };
 
         self.active_comments.insert(Text::from(id));
         let res = self.parse_body_children(
-            &comment.element,
+            doc.elem(comment.element),
             &comments.ns,
             &comments.part_path,
             &comments.rels,
@@ -329,7 +365,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_drawing(
         &mut self,
-        drawing: &XmlElement,
+        drawing: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
@@ -338,12 +374,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         caption_blocks: &mut Vec<Block>,
     ) -> Result<()> {
         for container in drawing.elements() {
-            if !is_wp(container, "inline") && !is_wp(container, "anchor") {
+            if !ns.is_wp(container, "inline") && !ns.is_wp(container, "anchor") {
                 continue;
             }
             let (width, height) = container
                 .elements()
-                .find(|c| is_wp(c, "extent"))
+                .find(|&c| ns.is_wp(c, "extent"))
                 .map(|ext| {
                     let cx = ext
                         .attr_local("cx")
@@ -359,11 +395,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                 })
                 .unwrap_or((None, None));
 
-            let doc_pr = container.elements().find(|c| is_wp(c, "docPr"));
+            let doc_pr = container.elements().find(|&c| ns.is_wp(c, "docPr"));
             let descr = doc_pr.and_then(|d| d.attr_local("descr")).unwrap_or("");
             let title = doc_pr.and_then(|d| d.attr_local("title")).unwrap_or("");
             let link_rid = doc_pr
-                .and_then(|d| d.elements().find(|c| is_a(c, "hlinkClick")))
+                .and_then(|d| d.elements().find(|&c| ns.is_a(c, "hlinkClick")))
                 .and_then(|h| ns.r_attr(h, "id"));
 
             let blip_rid = find_blip_rid(container, ns);
@@ -374,7 +410,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let wrapped = if let Some(lrid) = link_rid
                     && let Some(rel) = rels.get(lrid)
                 {
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![img],
                         Target::new(rel.target.clone(), ""),
@@ -382,7 +418,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 } else {
                     img
                 };
-                atoms.push(RunAtom::Inline(wrapped));
+                atoms.push(RunAtom::Inline(Box::new(wrapped)));
                 continue;
             }
 
@@ -405,7 +441,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_vml_pict(
         &mut self,
-        pict: &XmlElement,
+        pict: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
@@ -415,13 +451,13 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<()> {
         let mut stack = vec![pict];
         while let Some(el) = stack.pop() {
-            if is_v(el, "imagedata") {
+            if ns.is_v(el, "imagedata") {
                 if let Some(rid) = ns.r_attr(el, "id") {
                     let title = el.attr_local("title").unwrap_or("");
                     if let Some(img) =
                         self.load_image(rid, part_path, rels, None, None, "", title)?
                     {
-                        atoms.push(RunAtom::Inline(img));
+                        atoms.push(RunAtom::Inline(Box::new(img)));
                     }
                 }
                 continue;
@@ -439,9 +475,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
                 continue;
             }
-            for child in el.elements().collect::<Vec<_>>().into_iter().rev() {
-                stack.push(child);
-            }
+            let start = stack.len();
+            stack.extend(el.elements());
+            stack[start..].reverse();
         }
         Ok(())
     }
@@ -452,8 +488,8 @@ impl<'a, 'b> Converter<'a, 'b> {
         rid: &str,
         part_path: &str,
         rels: &RelsMap,
-        width: Option<String>,
-        height: Option<String>,
+        width: Option<Text>,
+        height: Option<Text>,
         descr: &str,
         title: &str,
     ) -> Result<Option<Inline>> {
@@ -470,7 +506,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let alt = tokenize_plain_inlines(descr);
 
         if rel.external {
-            return Ok(Some(Inline::Image(
+            return Ok(Some(Inline::image(
                 Attr::new("", vec![], kvs),
                 alt,
                 Target::new(rel.target.clone(), title),
@@ -482,7 +518,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         };
         if let Some(cached) = self.media_cache.get(&resolved) {
             return Ok(cached.as_ref().map(|key| {
-                Inline::Image(
+                Inline::image(
                     Attr::new("", vec![], kvs),
                     alt,
                     Target::new(key.clone(), title),
@@ -511,7 +547,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             },
         );
         self.media_cache.insert(resolved, Some(key.clone()));
-        Ok(Some(Inline::Image(
+        Ok(Some(Inline::image(
             Attr::new("", vec![], kvs),
             alt,
             Target::new(key, title),
@@ -522,69 +558,65 @@ impl<'a, 'b> Converter<'a, 'b> {
 /// Returns `true` for the paragraph that Pandoc writes for a horizontal rule:
 /// no paragraph properties, and one run that holds one `w:pict` with one
 /// `v:rect`.
-pub(super) fn is_vml_rule(el: &XmlElement, ns: &DocxNs) -> bool {
+pub(super) fn is_vml_rule(el: ElemRef<'_>, ns: &DocxNs) -> bool {
     only_element(el)
-        .filter(|run| ns.is_w(run, "r"))
+        .filter(|&run| ns.is_w(run, "r"))
         .and_then(only_element)
-        .filter(|pict| ns.is_w(pict, "pict"))
+        .filter(|&pict| ns.is_w(pict, "pict"))
         .and_then(only_element)
-        .is_some_and(|rect| is_v(rect, "rect"))
+        .is_some_and(|rect| ns.is_v(rect, "rect"))
 }
 
-fn only_element(el: &XmlElement) -> Option<&XmlElement> {
+fn only_element(el: ElemRef<'_>) -> Option<ElemRef<'_>> {
     let mut elements = el.elements();
     elements.next().filter(|_| elements.next().is_none())
 }
 
-pub(super) fn choose_alternate_content(el: &XmlElement) -> Option<&XmlElement> {
+pub(super) fn choose_alternate_content<'a>(el: ElemRef<'a>, ns: &DocxNs) -> Option<ElemRef<'a>> {
     el.elements()
-        .find(|c| is_mc(c, "Choice"))
-        .or_else(|| el.elements().find(|c| is_mc(c, "Fallback")))
+        .find(|&c| ns.is_mc(c, "Choice"))
+        .or_else(|| el.elements().find(|&c| ns.is_mc(c, "Fallback")))
 }
 
-fn find_blip_rid<'a>(el: &'a XmlElement, ns: &DocxNs) -> Option<&'a str> {
+fn find_blip_rid<'a>(el: ElemRef<'a>, ns: &DocxNs) -> Option<&'a str> {
     let mut stack = vec![el];
     while let Some(cur) = stack.pop() {
-        if is_a(cur, "blip")
+        if ns.is_a(cur, "blip")
             && let Some(rid) = ns.r_attr(cur, "embed").or_else(|| ns.r_attr(cur, "link"))
         {
             return Some(rid);
         }
-        for c in cur.elements().collect::<Vec<_>>().into_iter().rev() {
-            if !is_wps(c, "txbx") {
-                stack.push(c);
-            }
-        }
+        let start = stack.len();
+        stack.extend(cur.elements().filter(|&c| !ns.is_wps(c, "txbx")));
+        stack[start..].reverse();
     }
     None
 }
 
-fn find_txbx_content<'a>(el: &'a XmlElement, ns: &DocxNs) -> Option<&'a XmlElement> {
+fn find_txbx_content<'a>(el: ElemRef<'a>, ns: &DocxNs) -> Option<ElemRef<'a>> {
     let mut stack = vec![el];
     while let Some(cur) = stack.pop() {
         if ns.is_w(cur, "txbxContent") {
             return Some(cur);
         }
-        if is_pic(cur, "pic") {
+        if ns.is_pic(cur, "pic") {
             continue;
         }
-        for c in cur.elements().collect::<Vec<_>>().into_iter().rev() {
-            stack.push(c);
-        }
+        let start = stack.len();
+        stack.extend(cur.elements());
+        stack[start..].reverse();
     }
     None
 }
 
-fn emu_to_inches(emu: f64) -> String {
+fn emu_to_inches(emu: f64) -> Text {
+    use std::fmt::Write;
     let inches = emu / 914_400.0;
-    format!("{}in", format_haskell_double(inches))
-}
-
-fn format_haskell_double(v: f64) -> String {
-    let s = format!("{v}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        format!("{s}.0")
-    } else {
-        s
+    let mut out = Text::default();
+    let _ = write!(out, "{inches}");
+    if !out.contains('.') && !out.contains('e') && !out.contains('E') {
+        out.push_str(".0");
     }
+    out.push_str("in");
+    out
 }

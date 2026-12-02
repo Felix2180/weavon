@@ -142,7 +142,7 @@ fn extension_names(loaded: &Loaded) -> Vec<&'static str> {
 }
 
 fn meta_keys(doc: &Pandoc) -> Vec<String> {
-    doc.meta.0.keys().cloned().collect()
+    doc.meta.0.keys().map(ToString::to_string).collect()
 }
 
 fn counts(doc: &Pandoc) -> Counts {
@@ -262,8 +262,9 @@ fn headings(doc: &Pandoc) -> Vec<(i64, String)> {
     struct Headings(Vec<(i64, String)>);
     impl Visitor for Headings {
         fn block(&mut self, block: &Block) {
-            if let Block::Header(level, _, inlines) = block {
-                self.0.push((*level, stringify(inlines)));
+            if let Block::Header(b) = block {
+                let (level, _, inlines) = &**b;
+                self.0.push((*level, stringify(inlines).into_string()));
             }
         }
     }
@@ -285,13 +286,24 @@ fn block_kind(block: &Block) -> String {
 /// Returns the blocks inside a block.
 fn children(block: &Block) -> Vec<&Block> {
     match block {
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) => blocks.iter().collect(),
-        Block::BulletList(items) | Block::OrderedList(_, items) => items.iter().flatten().collect(),
+        Block::BlockQuote(blocks) => blocks.iter().collect(),
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
+            blocks.iter().collect()
+        }
+        Block::BulletList(items) => items.iter().flatten().collect(),
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
+            items.iter().flatten().collect()
+        }
         Block::DefinitionList(items) => items
             .iter()
             .flat_map(|(_, definitions)| definitions.iter().flatten())
             .collect(),
-        Block::Figure(_, _, blocks) => blocks.iter().collect(),
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
+            blocks.iter().collect()
+        }
         _ => Vec::new(),
     }
 }

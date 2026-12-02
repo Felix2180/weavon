@@ -24,7 +24,7 @@ impl Blocks {
     fn close_list(&mut self) {
         if let Some(list) = self.lists.pop() {
             let block = match list.key.ordered {
-                Some(attrs) => Block::OrderedList(attrs, list.items),
+                Some(attrs) => Block::ordered_list(attrs, list.items),
                 None => Block::BulletList(list.items),
             };
             self.push(block);

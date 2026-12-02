@@ -1,4 +1,4 @@
-use weavon_ast::{Inline, MetaValue};
+use weavon_ast::{Inline, MetaValue, Text};
 use weavon_citeproc::case_transform::add_text_case;
 use weavon_citeproc::csljson::reference_to_meta;
 use weavon_citeproc::reference::{Date, DateParts, Reference, Val, Variable, raw_date_edtf};
@@ -70,11 +70,11 @@ impl<'a> Record<'a> {
         };
         if text.contains("\\bibstring") {
             weavon_ast::walk::walk_inlines_mut(&mut parts, |item| {
-                if let Inline::RawInline(_, raw) = item
-                    && let Some(key) = raw
-                        .strip_prefix("\\bibstring")
-                        .and_then(|arg| arg.trim_start().strip_prefix('{'))
-                        .and_then(|arg| arg.strip_suffix('}'))
+                if let Inline::RawInline(b) = item
+                    && let Some(key) =
+                        b.1.strip_prefix("\\bibstring")
+                            .and_then(|arg| arg.trim_start().strip_prefix('{'))
+                            .and_then(|arg| arg.strip_suffix('}'))
                 {
                     *item = Inline::Str(bibstring(key).into());
                 }
@@ -118,12 +118,12 @@ impl<'a> Record<'a> {
         }
         if sentence_case && self.english {
             weavon_ast::walk::walk_inlines_mut(&mut parts, |item| {
-                if let Inline::Span(attr, body) = item
-                    && attr.classes.is_empty()
-                    && body.iter().any(|item| matches!(item, Inline::Str(text)
+                if let Inline::Span(b) = item
+                    && b.0.classes.is_empty()
+                    && b.1.iter().any(|item| matches!(item, Inline::Str(text)
                         if text.split(|c: char| !c.is_alphanumeric()).any(|word| word.starts_with(char::is_lowercase))))
                 {
-                    attr.classes.push("nocase".into());
+                    b.0.classes.push("nocase".into());
                 }
             });
             protect_spans(&mut parts, true);
@@ -289,7 +289,7 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
                 _ => "th",
             };
             vec![
-                Inline::Str(format!("{number}{suffix}")),
+                Inline::Str(format!("{number}{suffix}").into()),
                 Inline::Space,
                 Inline::Str("series".into()),
             ]
@@ -316,7 +316,7 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         let mut parts = record.field(pages, false)?;
         weavon_ast::walk::walk_inlines_mut(&mut parts, |item| {
             if let Inline::Str(text) = item {
-                *text = text.replace('–', "-");
+                *text = text.replace('–', "-").into();
             }
         });
         insert(&mut map, "page", parts);
@@ -490,7 +490,7 @@ fn before_colon(title: &[Inline]) -> Vec<Inline> {
             && let Some((left, _)) = s.split_once(':')
         {
             if !left.is_empty() {
-                prefix.push(Inline::Str(left.to_owned()));
+                prefix.push(Inline::Str(left.into()));
             }
             return prefix;
         }
@@ -501,7 +501,8 @@ fn before_colon(title: &[Inline]) -> Vec<Inline> {
 
 fn clear_nocase(parts: &mut Vec<Inline>) {
     weavon_ast::walk::walk_inlines_mut(parts, |item| {
-        if let Inline::Span(attr, _) = item {
+        if let Inline::Span(b) = item {
+            let (attr, _) = &mut **b;
             attr.classes.retain(|class| class != "nocase");
         }
     });
@@ -510,7 +511,8 @@ fn clear_nocase(parts: &mut Vec<Inline>) {
 fn protect_spans(parts: &mut [Inline], protect: bool) {
     for part in parts {
         match part {
-            Inline::Span(attr, _) => {
+            Inline::Span(b) => {
+                let (attr, _) = &mut **b;
                 if protect && !attr.classes.iter().any(|c| c == "nocase") {
                     attr.classes.push("bibtex-protected".into());
                     attr.classes.push("nocase".into());
@@ -523,9 +525,11 @@ fn protect_spans(parts: &mut [Inline], protect: bool) {
             | Inline::Strong(parts)
             | Inline::Underline(parts)
             | Inline::Strikeout(parts)
-            | Inline::Quoted(_, parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Image(_, parts, _) => protect_spans(parts, protect),
+            | Inline::Quoted(_, parts) => protect_spans(parts, protect),
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, parts, _) = &mut **b;
+                protect_spans(parts, protect)
+            }
             _ => {}
         }
     }
@@ -544,18 +548,18 @@ fn join(out: &mut Vec<Inline>, next: Vec<Inline>, separator: &str) {
     if !out.is_empty() {
         match out.last_mut() {
             Some(Inline::Str(text)) => text.push_str(separator),
-            _ => out.push(Inline::Str(separator.to_owned())),
+            _ => out.push(Inline::Str(separator.into())),
         }
         out.push(Inline::Space);
     }
     out.extend(next);
 }
 
-fn date_string(value: &str) -> Option<String> {
+fn date_string(value: &str) -> Option<Text> {
     date_metadata(raw_date_edtf(value)?)
 }
 
-fn date_metadata(date: Date) -> Option<String> {
+fn date_metadata(date: Date) -> Option<Text> {
     let key = Variable::new("issued");
     let mut reference = Reference::default();
     reference.variables.insert(key, Val::Date(date));
@@ -572,7 +576,7 @@ pub(crate) const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
-fn year_month_day(record: &Record<'_>) -> Option<String> {
+fn year_month_day(record: &Record<'_>) -> Option<Text> {
     let year = record.get("year")?;
     if let Ok(number) = year.parse::<i64>() {
         let mut parts = vec![number];

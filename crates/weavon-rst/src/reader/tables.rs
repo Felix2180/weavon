@@ -557,7 +557,7 @@ impl Parser<'_> {
         let text = if let Some(file) = field(fields, "file") {
             (_, external) = self
                 .load(file, None)?
-                .ok_or_else(|| Error::ResourceNotFound(file.to_owned()))?;
+                .ok_or_else(|| Error::ResourceNotFound(weavon_ast::Text::new(file)))?;
             external.as_ref()
         } else {
             inline = joined(body);

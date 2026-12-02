@@ -131,7 +131,7 @@ fn eval(runtime: &LuaRuntime, code: &str) -> String {
 
 fn error_text(result: Result<(), Error>) -> String {
     match result {
-        Err(Error::Lua(message)) => message,
+        Err(Error::Lua(message)) => message.into_string(),
         other => panic!("expected a Lua error, got {other:?}"),
     }
 }
@@ -463,7 +463,7 @@ fn restricted_load_keeps_a_mode_without_text() {
 fn filter_in_mode(mode: Mode, source: &str) -> Result<Pandoc, Error> {
     let mut doc = Pandoc {
         meta: Default::default(),
-        blocks: vec![Block::Div(
+        blocks: vec![Block::div(
             Attr::default(),
             vec![Block::Para(vec![Inline::Str("a".into())])],
         )],

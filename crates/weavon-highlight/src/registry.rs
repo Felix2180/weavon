@@ -18,8 +18,11 @@ static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntax-defini
 #[derive(Debug)]
 struct XmlMetadata {
     path: &'static str,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used by registry metadata consistency tests.")
+    )]
     name: &'static str,
-    extensions: &'static str,
     /// The place of the stream in [`EMBEDDED`].
     range: std::ops::Range<usize>,
     /// The length of the definition text.
@@ -27,6 +30,35 @@ struct XmlMetadata {
 }
 
 const XML_INDEX: &[XmlMetadata] = &include!(concat!(env!("OUT_DIR"), "/syntax-index.rs"));
+
+#[derive(Debug, Clone, Copy)]
+enum BuiltinSource {
+    Xml(usize),
+    Clean(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BuiltinMeta {
+    name: &'static str,
+    short_name: &'static str,
+    extensions: &'static [&'static str],
+    source: BuiltinSource,
+}
+
+/// All built-in syntax definitions (XML + clean-room), sorted strictly by full
+/// name in `build.rs`.
+const BUILTIN_INDEX: &[BuiltinMeta] = &include!(concat!(env!("OUT_DIR"), "/builtin-index.rs"));
+
+/// Global lazy cache for unmodified built-in syntaxes in [`Registry::embedded`].
+/// Each slot is a single `OnceLock<Option<Box<Syntax>>>` (16 bytes in `.bss`),
+/// so startup and cold lookups incur zero upfront heap allocation.
+static EMBEDDED_SLOTS: [OnceLock<Option<Box<Syntax>>>; BUILTIN_INDEX.len()] =
+    [const { OnceLock::new() }; BUILTIN_INDEX.len()];
+
+static EMBEDDED_REGISTRY: Registry = Registry {
+    builtin: Some(BuiltinSlots::Static(&EMBEDDED_SLOTS)),
+    overlays: BTreeMap::new(),
+};
 
 /// The result of [`Registry::highlight_classes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,13 +73,39 @@ pub struct HighlightedCode {
 /// A set of syntax definitions, keyed by the full syntax name.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
-    syntaxes: BTreeMap<String, Entry>,
+    /// Lazy cache for built-in definitions when this registry includes them.
+    builtin: Option<BuiltinSlots>,
+    /// User-added syntax definitions keyed by full syntax name. Empty for
+    /// [`Registry::embedded`] and [`Registry::new`].
+    overlays: BTreeMap<String, OverlayEntry>,
 }
 
-/// A definition and its keyword lists as this registry resolves them.
+/// Storage for lazily resolved built-in syntaxes, indexed by [`BUILTIN_INDEX`].
 #[derive(Debug, Clone)]
-struct Entry {
-    definition: Definition,
+enum BuiltinSlots {
+    Static(&'static [OnceLock<Option<Box<Syntax>>>]),
+    Owned(Arc<[OnceLock<Option<Box<Syntax>>>]>),
+}
+
+impl BuiltinSlots {
+    fn new_owned() -> Self {
+        let slots: Vec<OnceLock<Option<Box<Syntax>>>> =
+            (0..BUILTIN_INDEX.len()).map(|_| OnceLock::new()).collect();
+        Self::Owned(Arc::from(slots))
+    }
+
+    fn as_slice(&self) -> &[OnceLock<Option<Box<Syntax>>>] {
+        match self {
+            Self::Static(slots) => slots,
+            Self::Owned(slots) => slots,
+        }
+    }
+}
+
+/// A user-added definition and its keyword lists as this registry resolves them.
+#[derive(Debug, Clone)]
+struct OverlayEntry {
+    definition: Arc<Syntax>,
     /// The definition with its keyword lists resolved against the lists of
     /// the whole registry. Clones of a registry share the lock while they
     /// hold the same definitions. [`Registry::insert_all`] gives each entry
@@ -56,81 +114,14 @@ struct Entry {
     resolved: Arc<OnceLock<Option<Syntax>>>,
 }
 
-/// A definition with its keyword lists not resolved.
-#[derive(Debug, Clone)]
-enum Definition {
-    Owned(Arc<Syntax>),
-    /// An embedded definition. Each registry shares it, because the parse
-    /// depends only on the source.
-    Embedded(Arc<EmbeddedDefinition>),
-}
-
-#[derive(Debug)]
-struct EmbeddedDefinition {
-    short_name: String,
-    extensions: Vec<String>,
-    source: Source,
-    parsed: OnceLock<Option<Syntax>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Source {
-    Xml(&'static XmlMetadata),
-    Clean(fn() -> Syntax),
-}
-
-impl Definition {
-    fn embedded(short_name: String, extensions: Vec<String>, source: Source) -> Self {
-        Self::Embedded(Arc::new(EmbeddedDefinition {
-            short_name,
-            extensions,
-            source,
-            parsed: OnceLock::new(),
-        }))
-    }
-
-    fn short_name(&self) -> &str {
-        match self {
-            Self::Owned(syntax) => &syntax.short_name,
-            Self::Embedded(definition) => &definition.short_name,
-        }
-    }
-
-    fn extensions(&self) -> &[String] {
-        match self {
-            Self::Owned(syntax) => &syntax.extensions,
-            Self::Embedded(definition) => &definition.extensions,
-        }
-    }
-
-    fn parsed(&self) -> Option<&Syntax> {
-        match self {
-            Self::Owned(syntax) => Some(syntax),
-            Self::Embedded(definition) => definition
-                .parsed
-                .get_or_init(|| match definition.source {
-                    Source::Xml(metadata) => {
-                        let stream = EMBEDDED.get(metadata.range.clone())?;
-                        let text = crate::inflate(stream, metadata.len)?;
-                        parse_definition(metadata.path, &text).ok()
-                    }
-                    Source::Clean(build) => Some(build()),
-                })
-                .as_ref(),
-        }
-    }
-}
-
-impl Entry {
-    fn new(definition: Definition) -> Self {
+impl OverlayEntry {
+    fn new(syntax: Syntax) -> Self {
         Self {
-            definition,
+            definition: Arc::new(syntax),
             resolved: Arc::default(),
         }
     }
 
-    /// The definition with its keyword lists resolved against the lists of
-    /// `registry`, which must hold this entry.
     fn resolved(&self, registry: &Registry) -> Option<&Syntax> {
         self.resolved
             .get_or_init(|| {
@@ -141,20 +132,148 @@ impl Entry {
     }
 
     fn resolve(&self, registry: &Registry, budget: &mut usize) -> Option<Syntax> {
-        debug_assert!(
-            registry
-                .syntaxes
-                .values()
-                .any(|entry| Arc::ptr_eq(&entry.resolved, &self.resolved)),
-            "an entry resolves only against its own registry"
-        );
-        let mut syntax = self.definition.parsed()?.clone();
+        let mut syntax = (*self.definition).clone();
         syntax::resolve_syntax_keywords(
             &mut syntax,
-            |name, list| registry.keyword_list(name, list),
+            |name, list| registry.keyword_list(name, list, &Inflight::Empty),
             budget,
         );
         Some(syntax)
+    }
+}
+
+/// Stack-allocated chain of built-in syntaxes currently being resolved, so a
+/// cyclic cross-syntax keyword list `<include>` reads lists without recursion
+/// or locks.
+enum Inflight<'a> {
+    Empty,
+    Cons {
+        name: &'a str,
+        lists: &'a BTreeMap<String, Vec<syntax::ListItem>>,
+        prev: &'a Inflight<'a>,
+    },
+}
+
+impl<'a> Inflight<'a> {
+    fn get(&self, target: &str) -> Option<&'a BTreeMap<String, Vec<syntax::ListItem>>> {
+        let mut cur = self;
+        loop {
+            match cur {
+                Self::Empty => return None,
+                Self::Cons { name, lists, prev } => {
+                    if *name == target {
+                        return Some(lists);
+                    }
+                    cur = prev;
+                }
+            }
+        }
+    }
+}
+
+fn parse_builtin(source: BuiltinSource) -> Option<Syntax> {
+    match source {
+        BuiltinSource::Xml(idx) => {
+            let metadata = XML_INDEX.get(idx)?;
+            let stream = EMBEDDED.get(metadata.range.clone())?;
+            let text = crate::inflate(stream, metadata.len)?;
+            parse_definition(metadata.path, &text).ok()
+        }
+        BuiltinSource::Clean(idx) => {
+            let metadata = clean::DEFINITIONS.get(idx)?;
+            clean::load(metadata)
+        }
+    }
+}
+
+enum MergedRef<'a> {
+    Builtin(usize, &'static BuiltinMeta),
+    Overlay(&'a str, &'a OverlayEntry),
+}
+
+impl<'a> MergedRef<'a> {
+    fn name(&self) -> &'a str {
+        match self {
+            Self::Builtin(_, meta) => meta.name,
+            Self::Overlay(name, _) => name,
+        }
+    }
+
+    fn short_name(&self) -> &'a str {
+        match self {
+            Self::Builtin(_, meta) => meta.short_name,
+            Self::Overlay(_, entry) => &entry.definition.short_name,
+        }
+    }
+
+    fn matches_extension(&self, file: &str) -> bool {
+        match self {
+            Self::Builtin(_, meta) => meta.extensions.iter().any(|glob| match_glob(glob, file)),
+            Self::Overlay(_, entry) => entry
+                .definition
+                .extensions
+                .iter()
+                .any(|glob| match_glob(glob, file)),
+        }
+    }
+
+    fn resolved(&self, registry: &'a Registry) -> Option<&'a Syntax> {
+        match self {
+            Self::Builtin(idx, _) => registry.resolve_builtin(*idx),
+            Self::Overlay(_, entry) => entry.resolved(registry),
+        }
+    }
+}
+
+struct MergedEntries<'a> {
+    builtin_idx: usize,
+    builtin_len: usize,
+    overlays: std::iter::Peekable<std::collections::btree_map::Iter<'a, String, OverlayEntry>>,
+}
+
+impl<'a> Iterator for MergedEntries<'a> {
+    type Item = MergedRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let builtin = (self.builtin_idx < self.builtin_len)
+            .then(|| BUILTIN_INDEX.get(self.builtin_idx))
+            .flatten();
+        match (builtin, self.overlays.peek()) {
+            (Some(b), Some(&(o_name, _))) => match b.name.cmp(o_name.as_str()) {
+                std::cmp::Ordering::Less => {
+                    let idx = self.builtin_idx;
+                    self.builtin_idx += 1;
+                    Some(MergedRef::Builtin(idx, b))
+                }
+                std::cmp::Ordering::Equal => {
+                    self.builtin_idx += 1;
+                    let (name, entry) = self.overlays.next()?;
+                    Some(MergedRef::Overlay(name.as_str(), entry))
+                }
+                std::cmp::Ordering::Greater => {
+                    let (name, entry) = self.overlays.next()?;
+                    Some(MergedRef::Overlay(name.as_str(), entry))
+                }
+            },
+            (Some(b), None) => {
+                let idx = self.builtin_idx;
+                self.builtin_idx += 1;
+                Some(MergedRef::Builtin(idx, b))
+            }
+            (None, Some(_)) => {
+                let (name, entry) = self.overlays.next()?;
+                Some(MergedRef::Overlay(name.as_str(), entry))
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b || a.to_lowercase() == b.to_lowercase()
     }
 }
 
@@ -210,42 +329,86 @@ impl Registry {
     /// assert_eq!(registry.lookup("js").map(|s| s.name()), Some("JavaScript"));
     /// ```
     pub fn embedded() -> &'static Registry {
-        static EMBEDDED_REGISTRY: OnceLock<Registry> = OnceLock::new();
-        EMBEDDED_REGISTRY.get_or_init(Self::index_embedded)
+        &EMBEDDED_REGISTRY
     }
 
+    #[cfg(test)]
     fn index_embedded() -> Self {
-        let xml = XML_INDEX.iter().map(|metadata| {
-            let definition = Definition::embedded(
-                syntax::short_name(metadata.path),
-                syntax::extensions(metadata.extensions),
-                Source::Xml(metadata),
-            );
-            (metadata.name, definition)
-        });
-        let clean = clean::DEFINITIONS.iter().map(|&(language, build)| {
-            let extensions = language.extensions.iter().map(|word| (*word).to_string());
-            let definition = Definition::embedded(
-                language.short_name.to_string(),
-                extensions.collect(),
-                Source::Clean(build),
-            );
-            (language.name, definition)
-        });
-        // A clean-room definition replaces an XML definition of the same name.
-        let syntaxes = xml
-            .chain(clean)
-            .map(|(name, definition)| (name.to_string(), Entry::new(definition)))
-            .collect();
-        Registry { syntaxes }
+        Registry {
+            builtin: Some(BuiltinSlots::new_owned()),
+            overlays: BTreeMap::new(),
+        }
     }
 
-    fn keyword_list(&self, name: &str, list: &str) -> Option<&[syntax::ListItem]> {
-        self.syntaxes
-            .get(name)
-            .and_then(|entry| entry.definition.parsed())
-            .and_then(|syntax| syntax.lists.get(list))
-            .map(Vec::as_slice)
+    fn merged_entries(&self) -> MergedEntries<'_> {
+        MergedEntries {
+            builtin_idx: 0,
+            builtin_len: if self.builtin.is_some() {
+                BUILTIN_INDEX.len()
+            } else {
+                0
+            },
+            overlays: self.overlays.iter().peekable(),
+        }
+    }
+
+    fn resolve_builtin(&self, idx: usize) -> Option<&Syntax> {
+        self.resolve_builtin_with_inflight(idx, &Inflight::Empty)
+    }
+
+    fn resolve_builtin_with_inflight(
+        &self,
+        idx: usize,
+        inflight: &Inflight<'_>,
+    ) -> Option<&Syntax> {
+        let slots = self.builtin.as_ref()?.as_slice();
+        let slot = slots.get(idx)?;
+        if let Some(cached) = slot.get() {
+            return cached.as_deref();
+        }
+        let meta = BUILTIN_INDEX.get(idx)?;
+        let resolved = parse_builtin(meta.source).map(|mut syntax| {
+            let mut budget = syntax::MAX_RESOLVED_BYTES;
+            let next_inflight = Inflight::Cons {
+                name: &syntax.name,
+                lists: &syntax.lists,
+                prev: inflight,
+            };
+            syntax::resolve_syntax_keywords_parts(
+                &syntax.name,
+                &syntax.lists,
+                &mut syntax.contexts,
+                |name, list| self.keyword_list(name, list, &next_inflight),
+                &mut budget,
+            );
+            Box::new(syntax)
+        });
+        let _ = slot.set(resolved);
+        slot.get()?.as_deref()
+    }
+
+    fn keyword_list<'a>(
+        &'a self,
+        name: &str,
+        list: &str,
+        inflight: &Inflight<'a>,
+    ) -> Option<&'a [syntax::ListItem]> {
+        if let Some(entry) = self.overlays.get(name) {
+            return entry.definition.lists.get(list).map(Vec::as_slice);
+        }
+        if let Some(lists) = inflight.get(name) {
+            return lists.get(list).map(Vec::as_slice);
+        }
+        if self.builtin.is_some()
+            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name)
+        {
+            return self
+                .resolve_builtin_with_inflight(idx, inflight)?
+                .lists
+                .get(list)
+                .map(Vec::as_slice);
+        }
+        None
     }
 
     /// Adds one definition from the text of its XML file. A definition with
@@ -369,18 +532,18 @@ impl Registry {
     fn insert_all(&mut self, parsed: Vec<Syntax>) {
         for syntax in parsed {
             let name = syntax.name.clone();
-            let entry = Entry::new(Definition::Owned(Arc::new(syntax)));
-            self.syntaxes.insert(name, entry);
+            self.overlays.insert(name, OverlayEntry::new(syntax));
         }
-        for entry in self.syntaxes.values_mut() {
+        for entry in self.overlays.values_mut() {
             entry.resolved = Arc::default();
         }
+        if self.builtin.is_some() {
+            self.builtin = Some(BuiltinSlots::new_owned());
+        }
         let mut budget = syntax::MAX_RESOLVED_BYTES;
-        for entry in self.syntaxes.values() {
-            if let Definition::Owned(_) = entry.definition {
-                let syntax = entry.resolve(self, &mut budget);
-                let _ = entry.resolved.set(syntax);
-            }
+        for entry in self.overlays.values() {
+            let syntax = entry.resolve(self, &mut budget);
+            let _ = entry.resolved.set(syntax);
         }
     }
 
@@ -400,40 +563,42 @@ impl Registry {
             "fortran" => return self.lookup("for"),
             _ => {}
         }
-        let lower = lang.to_lowercase();
-        let same = |name: &str| {
-            if name.is_ascii() && lang.is_ascii() {
-                name.eq_ignore_ascii_case(lang)
-            } else {
-                name.to_lowercase() == lower
-            }
+        if self.builtin.is_none() && self.overlays.is_empty() {
+            return None;
+        }
+        // Two names are the same when their lower case is the same; for
+        // ASCII names that is a comparison without case.
+        if let Some(syntax) = self.get(lang) {
+            return Some(syntax);
+        }
+        if let Some(syntax) = self
+            .merged_entries()
+            .filter(|entry| eq_ignore_case(entry.name(), lang))
+            .find_map(|entry| entry.resolved(self))
+        {
+            return Some(syntax);
+        }
+        if let Some(syntax) = self
+            .merged_entries()
+            .filter(|entry| eq_ignore_case(entry.short_name(), lang))
+            .find_map(|entry| entry.resolved(self))
+        {
+            return Some(syntax);
+        }
+        let mut stack_buf = [0u8; 64];
+        let owned;
+        let file = if lang.len() + 2 <= stack_buf.len() {
+            stack_buf[0] = b'*';
+            stack_buf[1] = b'.';
+            stack_buf[2..2 + lang.len()].copy_from_slice(lang.as_bytes());
+            std::str::from_utf8(&stack_buf[..2 + lang.len()]).unwrap_or_default()
+        } else {
+            owned = format!("*.{lang}");
+            owned.as_str()
         };
-        self.get(lang)
-            .or_else(|| {
-                self.syntaxes
-                    .iter()
-                    .filter(|(name, _)| same(name))
-                    .find_map(|(_, entry)| entry.resolved(self))
-            })
-            .or_else(|| {
-                self.syntaxes
-                    .values()
-                    .filter(|entry| same(entry.definition.short_name()))
-                    .find_map(|entry| entry.resolved(self))
-            })
-            .or_else(|| {
-                let file = format!("*.{lang}");
-                self.syntaxes
-                    .values()
-                    .filter(|entry| {
-                        entry
-                            .definition
-                            .extensions()
-                            .iter()
-                            .any(|glob| match_glob(glob, &file))
-                    })
-                    .find_map(|entry| entry.resolved(self))
-            })
+        self.merged_entries()
+            .filter(|entry| entry.matches_extension(file))
+            .find_map(|entry| entry.resolved(self))
     }
 
     /// Finds the syntax of the first class that names a language, as
@@ -444,8 +609,8 @@ impl Registry {
     /// let classes = ["numberLines".to_string(), "zig".to_string()];
     /// assert_eq!(registry.lookup_classes(&classes).map(|s| s.name()), Some("Zig"));
     /// ```
-    pub fn lookup_classes(&self, classes: &[String]) -> Option<&Syntax> {
-        classes.iter().find_map(|c| self.lookup(c))
+    pub fn lookup_classes<S: AsRef<str>>(&self, classes: &[S]) -> Option<&Syntax> {
+        classes.iter().find_map(|c| self.lookup(c.as_ref()))
     }
 
     /// Highlights the code of a `CodeBlock` or `Code` element with the
@@ -479,9 +644,9 @@ impl Registry {
     /// The inner result is the error of [`highlight`](crate::highlight).
     /// Pandoc then reports `Could not highlight code block` and gives plain
     /// code.
-    pub fn highlight_classes(
+    pub fn highlight_classes<S: AsRef<str>>(
         &self,
-        classes: &[String],
+        classes: &[S],
         code: &str,
         max_depth: usize,
     ) -> Option<Result<HighlightedCode, String>> {
@@ -506,9 +671,9 @@ impl Registry {
     ///
     /// The inner result is the error of
     /// [`highlight_with_deadline`](crate::highlight_with_deadline).
-    pub fn highlight_classes_with_deadline(
+    pub fn highlight_classes_with_deadline<S: AsRef<str>>(
         &self,
-        classes: &[String],
+        classes: &[S],
         code: &str,
         max_depth: usize,
         deadline: Option<Instant>,
@@ -524,7 +689,7 @@ impl Registry {
             ),
             None if classes
                 .iter()
-                .any(|class| class == "numberLines" || class == "number-lines") =>
+                .any(|class| matches!(class.as_ref(), "numberLines" | "number-lines")) =>
             {
                 Some(Ok(HighlightedCode {
                     language: String::new(),
@@ -550,9 +715,8 @@ impl Registry {
     /// ```
     pub fn language_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
-            .syntaxes
-            .values()
-            .map(|entry| entry.definition.short_name().to_lowercase())
+            .merged_entries()
+            .map(|entry| entry.short_name().to_lowercase())
             .filter(|name| name != "alert")
             .collect();
         names.sort();
@@ -562,13 +726,20 @@ impl Registry {
 
     /// Each syntax, in the order of the full names.
     pub fn syntaxes(&self) -> impl Iterator<Item = &Syntax> {
-        self.syntaxes
-            .values()
+        self.merged_entries()
             .filter_map(|entry| entry.resolved(self))
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Syntax> {
-        self.syntaxes.get(name)?.resolved(self)
+        if let Some(entry) = self.overlays.get(name) {
+            return entry.resolved(self);
+        }
+        if self.builtin.is_some()
+            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name)
+        {
+            return self.resolve_builtin(idx);
+        }
+        None
     }
 }
 
@@ -601,17 +772,17 @@ fn parse_definition(path: &str, text: &str) -> Result<Syntax, String> {
 
 /// Matches a file name with a glob that has `*` wildcards.
 fn match_glob(glob: &str, name: &str) -> bool {
-    let parts: Vec<&str> = glob.split('*').collect();
-    let Some((first, rest)) = parts.split_first() else {
+    let mut parts = glob.split('*');
+    let Some(first) = parts.next() else {
         return name.is_empty();
     };
     let Some(mut remaining) = name.strip_prefix(first) else {
         return false;
     };
-    let Some((last, middle)) = rest.split_last() else {
+    let Some(last) = parts.next_back() else {
         return remaining.is_empty();
     };
-    for part in middle {
+    for part in parts {
         match remaining.find(part) {
             Some(i) => remaining = &remaining[i + part.len()..],
             None => return false,
@@ -705,17 +876,15 @@ mod tests {
 
     /// The full names of the XML definitions that `registry` has parsed.
     fn parsed_xml(registry: &Registry) -> Vec<&str> {
-        registry
-            .syntaxes
+        let Some(slots) = registry.builtin.as_ref().map(BuiltinSlots::as_slice) else {
+            return Vec::new();
+        };
+        BUILTIN_INDEX
             .iter()
-            .filter_map(|(name, entry)| match &entry.definition {
-                Definition::Embedded(definition)
-                    if matches!(definition.source, Source::Xml(_))
-                        && definition.parsed.get().is_some() =>
-                {
-                    Some(name.as_str())
-                }
-                _ => None,
+            .zip(slots)
+            .filter_map(|(meta, slot)| {
+                (matches!(meta.source, BuiltinSource::Xml(_)) && slot.get().is_some())
+                    .then_some(meta.name)
             })
             .collect()
     }
@@ -820,7 +989,7 @@ mod tests {
         let xml: std::collections::BTreeSet<&str> = XML_INDEX.iter().map(|m| m.name).collect();
         let both: Vec<&str> = clean::DEFINITIONS
             .iter()
-            .map(|(language, _)| language.name)
+            .map(|metadata| metadata.name)
             .filter(|name| xml.contains(name))
             .collect();
         assert_eq!(both, Vec::<&str>::new());
@@ -830,16 +999,15 @@ mod tests {
     fn embedded_definitions_match_eager_resolution() {
         let registry = Registry::embedded();
         assert_eq!(
-            registry.syntaxes.len(),
+            BUILTIN_INDEX.len(),
             XML_INDEX.len() + clean::DEFINITIONS.len()
         );
-        let mut parsed: Vec<_> = registry
-            .syntaxes
-            .values()
-            .filter_map(|entry| entry.definition.parsed())
-            .cloned()
+        assert!(BUILTIN_INDEX.windows(2).all(|w| w[0].name < w[1].name));
+        let mut parsed: Vec<_> = BUILTIN_INDEX
+            .iter()
+            .filter_map(|meta| parse_builtin(meta.source))
             .collect();
-        assert_eq!(parsed.len(), registry.syntaxes.len());
+        assert_eq!(parsed.len(), BUILTIN_INDEX.len());
         syntax::resolve_keywords(&mut parsed);
         for (lazy, eager) in registry.syntaxes().zip(&parsed) {
             assert!(
@@ -848,11 +1016,11 @@ mod tests {
                 lazy.name()
             );
         }
-        for (name, entry) in &registry.syntaxes {
-            let syntax = entry.definition.parsed().unwrap();
-            assert_eq!(name, syntax.name());
-            assert_eq!(entry.definition.short_name(), syntax.short_name());
-            assert_eq!(entry.definition.extensions(), syntax.extensions());
+        for (meta, syntax) in BUILTIN_INDEX.iter().zip(&parsed) {
+            assert_eq!(meta.name, syntax.name());
+            assert_eq!(meta.short_name, syntax.short_name());
+            let expected_exts: Vec<&str> = syntax.extensions().iter().map(String::as_str).collect();
+            assert_eq!(meta.extensions, expected_exts.as_slice());
         }
     }
 
@@ -877,7 +1045,14 @@ mod tests {
                 });
             }
         });
-        assert!(registry.syntaxes["Haskell"].resolved.get().is_some());
+        let haskell_idx = BUILTIN_INDEX
+            .binary_search_by_key(&"Haskell", |m| m.name)
+            .unwrap();
+        assert!(
+            registry.builtin.as_ref().unwrap().as_slice()[haskell_idx]
+                .get()
+                .is_some()
+        );
         assert!(!parsed_xml(registry).contains(&"Cabal"));
     }
 

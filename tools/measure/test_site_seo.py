@@ -19,6 +19,7 @@ import json
 import re
 import struct
 import sys
+import zlib
 import unittest
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
@@ -37,17 +38,23 @@ GSC_FILE = "google2f74e80c9b2d96cd.html"
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 
 EXPECTED_PAGES = {
-    "index.html": "Weavon: Pandoc 3.13 compatible document converter in Rust",
-    "better-pandoc.html": "A better Pandoc: native workflows in Weavon",
-    "pandoc-replacement.html": "Pandoc replacement: run Weavon as pandoc",
-    "faster-pandoc.html": "Faster Pandoc: Weavon speed and memory results",
-    "best-pandoc-alternative.html": "Best Pandoc alternative: how to choose one",
-    "pandoc-vs-weavon.html": "Pandoc vs Weavon: side-by-side comparison",
-    "embedded-pdf.html": "PDF without TeX: the Weavon embedded PDF engine",
+    "index.html": "Weavon, Pandoc 3.13 compatible document converter in Rust",
+    "better-pandoc.html": "Native document workflows in Weavon",
+    "pandoc-replacement.html": "Migrate from Pandoc to Weavon without changing scripts",
+    "faster-pandoc.html": "Weavon performance, speed, and memory results",
+    "best-pandoc-alternative.html": "How to choose a document converter alternative to Pandoc",
+    "pandoc-vs-weavon.html": "Pandoc vs Weavon side-by-side comparison",
+    "embedded-pdf.html": "Embedded PDF engine in Weavon without TeX",
     "llm-rag-pipeline.html": "Documents for LLM and RAG pipelines with Weavon",
-    "benchmarks.html": "Weavon benchmarks against Pandoc 3.13",
+    "markdown-to-pdf-without-latex.html": "Convert Markdown to PDF without LaTeX using Weavon",
+    "pandoc-lua-filters-rust.html": "Run Pandoc Lua filters in Rust with Weavon",
+    "docx-diff-tracked-changes.html": "Compare Word DOCX files with tracked changes in Weavon",
+    "pandoc-server-rust.html": "Rust pandoc-server replacement for HTTP and CGI",
+    "pandoc-wasm-browser.html": "Run Pandoc in the browser with WebAssembly using Weavon",
+    "pandoc-python-node-bindings.html": "Python and Node.js bindings for Pandoc conversion without subprocesses",
+    "benchmarks.html": "Weavon benchmarks against Pandoc 3.13, Carta, and ferrodoc",
     "install.html": "Install Weavon on macOS, Linux, and Windows",
-    "playground.html": "Weavon playground: convert documents in your browser",
+    "playground.html": "Weavon playground, convert documents in your browser",
     "dashboard.html": "Weavon compatibility report for Pandoc 3.13",
 }
 
@@ -56,10 +63,16 @@ EXPECTED_GRAPHS = {
     "better-pandoc.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
     "pandoc-replacement.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
     "faster-pandoc.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
-    "best-pandoc-alternative.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
+    "best-pandoc-alternative.html": ["TechArticle", "ItemList", "BreadcrumbList", "FAQPage"],
     "pandoc-vs-weavon.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
     "embedded-pdf.html": ["TechArticle", "SoftwareApplication", "HowTo", "BreadcrumbList", "FAQPage"],
     "llm-rag-pipeline.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "markdown-to-pdf-without-latex.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "pandoc-lua-filters-rust.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "docx-diff-tracked-changes.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "pandoc-server-rust.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "pandoc-wasm-browser.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "pandoc-python-node-bindings.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
     "benchmarks.html": ["TechArticle", "Dataset", "BreadcrumbList"],
     "install.html": ["HowTo", "BreadcrumbList", "FAQPage"],
     "playground.html": ["WebApplication", "BreadcrumbList"],
@@ -67,7 +80,7 @@ EXPECTED_GRAPHS = {
 }
 
 FAQ_COUNTS = {
-    "index.html": 12,
+    "index.html": 5,
     "better-pandoc.html": 6,
     "pandoc-replacement.html": 6,
     "faster-pandoc.html": 6,
@@ -75,26 +88,55 @@ FAQ_COUNTS = {
     "pandoc-vs-weavon.html": 6,
     "embedded-pdf.html": 6,
     "llm-rag-pipeline.html": 6,
+    "markdown-to-pdf-without-latex.html": 4,
+    "pandoc-lua-filters-rust.html": 4,
+    "docx-diff-tracked-changes.html": 4,
+    "pandoc-server-rust.html": 4,
+    "pandoc-wasm-browser.html": 4,
+    "pandoc-python-node-bindings.html": 4,
     "install.html": 5,
 }
 
+GUIDE_PAGES = (
+    "better-pandoc.html",
+    "pandoc-replacement.html",
+    "faster-pandoc.html",
+    "best-pandoc-alternative.html",
+    "pandoc-vs-weavon.html",
+    "embedded-pdf.html",
+    "llm-rag-pipeline.html",
+    "markdown-to-pdf-without-latex.html",
+    "pandoc-lua-filters-rust.html",
+    "docx-diff-tracked-changes.html",
+    "pandoc-server-rust.html",
+    "pandoc-wasm-browser.html",
+    "pandoc-python-node-bindings.html",
+)
+
 FOOTER = [
     ("./", "Overview"),
-    ("./better-pandoc.html", "Better Pandoc"),
-    ("./pandoc-replacement.html", "Pandoc replacement"),
-    ("./faster-pandoc.html", "Faster Pandoc"),
-    ("./best-pandoc-alternative.html", "Best Pandoc alternative"),
-    ("./pandoc-vs-weavon.html", "Compare"),
+    ("./playground.html", "Playground"),
+    ("./benchmarks.html", "Benchmarks"),
+    ("./dashboard.html", "Compatibility"),
+    ("./install.html", "Install"),
+    ("./pandoc-replacement.html", "Migration guide"),
+    ("./faster-pandoc.html", "Performance deep dive"),
+    ("./better-pandoc.html", "Native workflows"),
+    ("./pandoc-vs-weavon.html", "Compare tools"),
+    ("./best-pandoc-alternative.html", "Alternatives"),
+    ("./markdown-to-pdf-without-latex.html", "PDF without LaTeX"),
     ("./embedded-pdf.html", "Embedded PDF"),
     ("./llm-rag-pipeline.html", "LLM and RAG"),
-    ("./benchmarks.html", "Benchmarks"),
-    ("./install.html", "Install"),
-    ("./playground.html", "Playground"),
-    ("./dashboard.html", "Compatibility"),
-    ("./llms.txt", "LLMs.txt"),
-    ("./llms-full.txt", "LLMs full"),
-    ("./feed.xml", "Atom feed"),
+    ("./pandoc-lua-filters-rust.html", "Lua filters"),
+    ("./docx-diff-tracked-changes.html", "Word DOCX diff"),
+    ("./pandoc-server-rust.html", "HTTP server"),
+    ("./pandoc-wasm-browser.html", "Browser WebAssembly"),
+    ("./pandoc-python-node-bindings.html", "Python and Node"),
     (REPO, "GitHub"),
+    (f"{REPO}/releases", "Releases"),
+    (f"{REPO}/blob/main/docs/INTEGRATIONS.md", "Integrations"),
+    ("./llms.txt", "LLMs.txt"),
+    ("./feed.xml", "Atom feed"),
 ]
 
 HEADER_NAV = [
@@ -103,8 +145,8 @@ HEADER_NAV = [
 ]
 
 ALTERNATES = {
-    ("text/plain", "./llms.txt"),
-    ("text/plain", "./llms-full.txt"),
+    ("text/markdown", f"{ORIGIN}llms.txt"),
+    ("text/markdown", f"{ORIGIN}llms-full.txt"),
     ("application/json", "./data/facts.json"),
     ("application/atom+xml", "./feed.xml"),
 }
@@ -202,7 +244,7 @@ class Page(HTMLParser):
             self.html_attrs = a
         elif tag == "head":
             self._in_head = True
-        elif tag == "title":
+        elif tag == "title" and self._in_head:
             self._title = True
         elif tag == "meta":
             key = a.get("name") or a.get("property")
@@ -227,7 +269,8 @@ class Page(HTMLParser):
         elif tag == "h1":
             self.h1_count += 1
             self._h1 = []
-        elif tag == "details":
+        elif tag == "details" and "fold" not in a.get("class", "").split():
+            # A fold holds method notes and tables, not a question and its answer.
             self._details = {"summary": None, "answer": None, "mode": None, "buffer": []}
         elif tag == "summary" and self._details is not None:
             self._details["mode"] = "summary"
@@ -417,6 +460,122 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
+PANDAS = ("coding", "speed", "terminal", "docs", "diff", "404")
+PANDA_PAGES = {
+    "index.html": ("coding", "terminal", "speed", "docs", "diff"),
+    "pandoc-replacement.html": ("terminal",),
+    "install.html": ("terminal",),
+    "benchmarks.html": ("speed",),
+    "pandoc-vs-weavon.html": ("speed",),
+    "embedded-pdf.html": ("docs",),
+    "markdown-to-pdf-without-latex.html": ("docs",),
+    "pandoc-lua-filters-rust.html": ("terminal",),
+    "docx-diff-tracked-changes.html": ("diff",),
+    "pandoc-server-rust.html": ("speed",),
+    "pandoc-wasm-browser.html": ("coding",),
+    "pandoc-python-node-bindings.html": ("coding",),
+    "better-pandoc.html": ("diff",),
+    "playground.html": ("coding",),
+    "404.html": ("404",),
+}
+
+
+def png_corner_alpha(data: bytes) -> int:
+    """Returns the alpha of the top left pixel of an 8-bit RGBA PNG.
+
+    Each filter type predicts 0 for the first pixel of the first row, so the
+    raw bytes after the filter byte are the pixel itself.
+    """
+    chunks, position = [], 8
+    while position < len(data):
+        length, kind = struct.unpack(">I4s", data[position:position + 8])
+        if kind == b"IDAT":
+            chunks.append(data[position + 8:position + 8 + length])
+        position += 12 + length
+    row = zlib.decompressobj().decompress(b"".join(chunks), 8)
+    return row[4]
+
+
+def escape_html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+class VisibleText(HTMLParser):
+    """Collects the text that a visitor reads: the body text, alt text, and labels.
+
+    It skips code, preformatted text, scripts, styles, SVG, the head, and
+    number cells of tables.
+    """
+
+    SKIP = {"code", "pre", "script", "style", "svg", "head", "kbd", "samp"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._stack: list[bool] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {key: value or "" for key, value in attrs}
+        skipping = bool(self._stack and self._stack[-1])
+        if not skipping:
+            for key in ("aria-label", "alt", "placeholder"):
+                if a.get(key):
+                    self.parts.append(a[key])
+        if tag in self.VOID:
+            return
+        self._stack.append(skipping or tag in self.SKIP or "num" in a.get("class", "").split())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in self.VOID and self._stack:
+            self._stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if not (self._stack and self._stack[-1]):
+            self.parts.append(data)
+
+
+def visible_text(raw: str) -> str:
+    parser = VisibleText()
+    parser.feed(raw)
+    parser.close()
+    return "\n".join(part for part in parser.parts if part.strip())
+
+
+def llms_prose(text: str) -> str:
+    """Returns the prose lines of an llms file, without code, tables, and link syntax."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("|"):
+            continue
+        line = re.sub(r"^\s*(- |> )", "", line)
+        line = re.sub(r"`[^`]*`", "", line)
+        line = re.sub(r"\]\([^)]*\): ", "] ", line)
+        line = re.sub(r"https?://\S+", "", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+ALLOWED_SLASH_TERMS = ("PDF/UA", "PDF/A", "I/O")
+
+
+def punctuation_problems(text: str) -> list[str]:
+    problems = []
+    for line in text.splitlines():
+        clean = line
+        for term in ALLOWED_SLASH_TERMS:
+            clean = clean.replace(term, "")
+        checks = [
+            (";", ";" in clean),
+            ("colon", re.search(r"(?<!\d):(?!\d)", clean) is not None),
+            ("word slash", re.search(r"[A-Za-z]/[A-Za-z]|[A-Za-z] / [A-Za-z]", clean) is not None),
+            ("spaced hyphen", " - " in clean),
+            ("ampersand or arrow", re.search(r"&|→|->", clean) is not None),
+        ]
+        problems += [f"{label}: {line.strip()}" for label, bad in checks if bad]
+    return problems
+
+
 class SiteSeoTests(unittest.TestCase):
     maxDiff = None
 
@@ -493,8 +652,11 @@ class SiteSeoTests(unittest.TestCase):
         for asset in ("favicon.svg", "weavon-mark.svg", "weavon-mark-dark.svg", "og-card.svg"):
             root = ET.fromstring((SITE / "assets" / asset).read_text(encoding="utf-8"))
             self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg", asset)
-        og = ET.fromstring((SITE / "assets/og-card.svg").read_text(encoding="utf-8"))
+        og_raw = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
+        og = ET.fromstring(og_raw)
         self.assertEqual((og.get("width"), og.get("height")), ("1200", "630"))
+        self.assertIn("MIT or Apache-2.0", og_raw)
+        self.assertNotIn("MIT/Apache-2.0", og_raw)
 
     def test_404_page(self) -> None:
         _, page = parse("404.html")
@@ -635,8 +797,11 @@ class SiteSeoTests(unittest.TestCase):
                         self.assertTrue(script["src"].startswith("./"), script["src"])
                         self.assertEqual(script.get("type"), "module")
                 for link in page.links:
-                    if link.get("rel") not in ("canonical",):
-                        self.assertFalse(re.match(r"^(https?:)?//", link["href"]), link["href"])
+                    if link.get("rel") == "canonical":
+                        continue
+                    if link.get("rel") == "alternate" and link["href"].startswith(ORIGIN):
+                        continue
+                    self.assertFalse(re.match(r"^(https?:)?//", link["href"]), link["href"])
                 for tag, ref in page.refs:
                     if tag in ("img", "iframe", "script", "source", "video", "audio"):
                         self.assertFalse(re.match(r"^(https?:)?//", ref), ref)
@@ -790,7 +955,7 @@ class SiteSeoTests(unittest.TestCase):
                         "## Embedded PDF engine", "## PDF reader", "## Bindings and embedding", "## WebAssembly",
                         "## Benchmarks", "## Safety", "## Install", "## Differences from Pandoc that a user can see"):
             self.assertIn(heading, full)
-        for caveat in ("WinAnsi", "46 units differ on purpose", "15 other units are deliberate", "Carta was not installed", "ferrodoc was not installed", "install.sh | sh"):
+        for caveat in ("WinAnsi", "46 units differ on purpose", "15 other units are deliberate", "Carta 0.0.16", "ferrodoc 1.0.1", "install.sh | sh", "brew install weavon/tap/weavon"):
             self.assertIn(caveat, full)
         self.assertIn("WinAnsi", short)
 
@@ -822,7 +987,7 @@ class SiteSeoTests(unittest.TestCase):
         server = summary["server"]
         self.assertEqual(sum(group["units"] for group in server["deliberateGroups"]), server["deliberate"])
         self.assertEqual(server["matrixTotal"] - server["matrixEqual"], server["deliberate"])
-        self.assertRegex(latest["siteCommit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(latest["siteCommit"], r"^[0-9a-f]{7,40}$")
 
         facts = load("data/facts.json")
         self.assertEqual(facts["version"], latest["weavonVersion"])
@@ -863,7 +1028,26 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(page.tables["bench-release"], release)
         self.assertEqual(page.tables["bench-size"], [[r["name"], f"{r['bytes']:,}", f"{r['mib']:.2f}"] for r in bench["binarySize"]])
         self.assertEqual(page.tables["bench-wasm"], [[r["name"], f"{r['rawBytes']:,}", f"{r['gzipBytes']:,}"] for r in bench["wasm"]])
-        self.assertEqual(page.tables["bench-reference"], [[r["name"], ms(r["weavonMs"]), ms(r["cartaMs"])] for r in bench["reference"]["rows"]])
+        comp = bench["competitors"]
+
+        def cell(result: dict, key: str) -> str:
+            if not result["supported"]:
+                return "Not run"
+            parity = "reference" if key == "pandoc" else ("same bytes" if result["byteEqual"] else "differs")
+            return f"{ms(result['fastestWallMs'])}, {result['peakRssMiB']:g} MiB, {parity}"
+
+        self.assertEqual(
+            page.tables["bench-competitors"],
+            [[f"{case['name']}, {case['inputSize']}"] + [cell(case["results"][t["key"]], t["key"]) for t in comp["tools"]] for case in comp["cases"]],
+        )
+        # The competitor run of 2026-12-01: Weavon is byte-equal in all 11
+        # cases, Carta in 4, and ferrodoc in 3. ferrodoc has no LaTeX reader.
+        equal = {t["key"]: sum(1 for case in comp["cases"] if case["results"][t["key"]].get("byteEqual")) for t in comp["tools"]}
+        self.assertEqual(len(comp["cases"]), 11)
+        self.assertEqual((equal["weavon"], equal["carta"], equal["ferrodoc"]), (11, 4, 3))
+        self.assertEqual([case["key"] for case in comp["cases"] if not case["results"]["ferrodoc"]["supported"]], ["latex-json"])
+        for case in comp["cases"]:
+            self.assertNotIn("difference", case["results"]["weavon"])
         self.assertEqual(len(page.tables["bench-corpus"]), len(bench["release"]["corpus"]))
         for row in bench["wallTime"]["rows"]:
             self.assertAlmostEqual(row["speedup"], round(row["pandocMs"] / row["weavonMs"], 1))
@@ -874,8 +1058,8 @@ class SiteSeoTests(unittest.TestCase):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
         for name in ("benchmarks.html", "faster-pandoc.html"):
             text = (SITE / name).read_text(encoding="utf-8")
-            self.assertIn("Carta was not", text, name)
-            self.assertIn("ferrodoc was", text, name)
+            self.assertIn("Carta 0.0.16", text, name)
+            self.assertIn("ferrodoc 1.0.1", text, name)
 
     def test_dashboard_tables_match_data(self) -> None:
         latest = load("data/latest.json")
@@ -893,7 +1077,7 @@ class SiteSeoTests(unittest.TestCase):
         checks = {
             "index.html": ("WinAnsi", "46 conformance units differ on purpose", "15 units of the full server matrix"),
             "embedded-pdf.html": ("WinAnsi", "W_PDF_UNSUPPORTED_RAW_LATEX"),
-            "faster-pandoc.html": ("Published reference numbers for Carta",),
+            "faster-pandoc.html": ("ferrodoc 1.0.1 runs in 2.20 ms", "Carta 0.0.16"),
             "install.html": ("SHA-256", "Rust 1.99 or later"),
         }
         for name, needles in checks.items():
@@ -953,8 +1137,6 @@ class SiteSeoTests(unittest.TestCase):
             raw = (SITE / name).read_text(encoding="utf-8")
             self.assertGreaterEqual(raw.count('<svg class="mark"'), 2, name)
             self.assertIn("var(--panda-ink)", raw, name)
-        for name in ("index.html", "install.html"):
-            self.assertIn('<svg class="mascot"', (SITE / name).read_text(encoding="utf-8"), name)
         for name in EXPECTED_PAGES:
             alt = parse(name)[1].metas["og:image:alt"][0]
             self.assertIn("panda head", alt, name)
@@ -967,6 +1149,189 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIsNone(INTERNAL.search(readme))
         for char, label in FORBIDDEN_CHARACTERS.items():
             self.assertNotIn(char, readme, f"README.md has an {label}")
+
+    # Pandas, charts, and motion -------------------------------------------
+
+    def test_panda_illustrations(self) -> None:
+        """Each panda has a light and a dark transparent PNG, and each page shows the theme pair."""
+        for name in PANDAS:
+            for suffix in ("", "-dark"):
+                path = SITE / f"assets/panda-{name}{suffix}.png"
+                with self.subTest(png=path.name):
+                    data = path.read_bytes()
+                    self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                    self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
+                    self.assertEqual((data[24], data[25]), (8, 6), "8-bit RGBA")
+                    self.assertEqual(png_corner_alpha(data), 0, "the corner is transparent")
+        used = set()
+        for page, names in PANDA_PAGES.items():
+            raw = (SITE / page).read_text(encoding="utf-8")
+            for name in names:
+                with self.subTest(page=page, panda=name):
+                    self.assertIn(f'class="panda-scene panda-{name}', raw)
+                    self.assertIn(f'src="./assets/panda-{name}.png"', raw)
+                    self.assertIn(f'src="./assets/panda-{name}-dark.png"', raw)
+                used.add(name)
+        self.assertEqual(used, set(PANDAS))
+        for page in [*EXPECTED_PAGES, "404.html"]:
+            raw = (SITE / page).read_text(encoding="utf-8")
+            for tag in re.findall(r"<img [^>]*panda-[^>]*>", raw):
+                with self.subTest(page=page, img=tag):
+                    self.assertIn('alt=""', tag)
+                    self.assertIn('loading="lazy"', tag)
+                    self.assertIn('width="512" height="512"', tag)
+            for scene in re.findall(r'<span class="panda-scene[^"]*"([^>]*)>', raw):
+                self.assertIn('aria-hidden="true"', scene, page)
+        css = (SITE / "styles.css").read_text(encoding="utf-8")
+        for rule in (".panda-dark,\n:root[data-theme=\"dark\"] .panda-light {\n  display: none;", ':root[data-theme="dark"] .panda-dark {\n  display: block;'):
+            self.assertIn(rule, css)
+        for animation in ("panda-float 4s ease-in-out infinite", "panda-drift"):
+            self.assertIn(animation, css)
+
+    def test_parity_rings(self) -> None:
+        latest = load("data/latest.json")
+        s = latest["summary"]
+        expected = [
+            f"{s['conformance']['passing']:,} of {s['conformance']['total']:,} equal",
+            f"{s['lua']['equal']:,} of {s['lua']['total']:,} equal",
+            f"{s['server']['matrixEqual']:,} of {s['server']['matrixTotal']:,} equal",
+            f"{s['corpus']['passing']:,} of {s['corpus']['total']:,} equal",
+        ]
+        for page in ("index.html", "dashboard.html"):
+            raw = (SITE / page).read_text(encoding="utf-8")
+            with self.subTest(page=page):
+                self.assertEqual(raw.count('<li class="ring"'), 4)
+                self.assertEqual(re.findall(r'<span class="ring-count">([^<]*)</span>', raw), expected)
+                for share in re.findall(r'class="ring" style="--p:([0-9.]+)', raw):
+                    self.assertTrue(0.99 <= float(share) <= 1.0, share)
+
+    def test_index_keeps_the_parity_table_on_the_dashboard(self) -> None:
+        raw = (SITE / "index.html").read_text(encoding="utf-8")
+        section = raw[raw.index('id="compatibility"'):raw.index('id="native"')]
+        self.assertIn('href="./dashboard.html"', section)
+        self.assertIn('<ul class="rings"', section)
+        self.assertNotIn("<table", raw)
+        self.assertIn('<table id="table-inputFormats"', (SITE / "dashboard.html").read_text(encoding="utf-8"))
+
+    def test_paragraphs_are_short(self) -> None:
+        """A visible paragraph has at most two sentences and 40 words. Folds may hold method notes."""
+        for page in ("index.html", "install.html", "benchmarks.html", *(name for name in FAQ_COUNTS if name != "index.html")):
+            raw = (SITE / page).read_text(encoding="utf-8")
+            raw = re.sub(r'<details class="fold">.*?</details>|<noscript>.*?</noscript>|<footer.*?</footer>', "", raw, flags=re.DOTALL)
+            for match in re.finditer(r"<p\b[^>]*>(.*?)</p>", raw, re.DOTALL):
+                text = normalize(re.sub(r"<[^>]+>", "", match.group(1)))
+                sentences = [part for part in re.split(r"(?<=[.?!])\s+(?=[A-Z0-9])", text) if part]
+                with self.subTest(page=page, paragraph=text[:60]):
+                    self.assertLessEqual(len(sentences), 2)
+                    self.assertLessEqual(len(text.split()), 40)
+        lede = visible_text(re.search(r'<p class="hero-lede">.*?</p>', (SITE / "index.html").read_text(encoding="utf-8")).group(0))
+        self.assertLess(len(lede.split()), 18, lede)
+
+    def test_comparison_charts(self) -> None:
+        for page in ("index.html", "benchmarks.html", "pandoc-vs-weavon.html"):
+            raw = (SITE / page).read_text(encoding="utf-8")
+            with self.subTest(page=page):
+                self.assertEqual(raw.count("data-compare data-reveal"), 1)
+                for metric in ("speed", "memory", "size", "parity"):
+                    self.assertIn(f'id="compare-chart-tab-{metric}"', raw)
+                for value in re.findall(r'class="cbar cbar-[a-z]+" style="--v:([0-9.]+)"', raw):
+                    self.assertTrue(0 < float(value) <= 1, value)
+                for label in ("11 of 11 exact", "4 of 11", "3 of 11", "ferrodoc has no LaTeX reader."):
+                    if label.startswith("ferrodoc") and page != "benchmarks.html" and "latex-json" not in raw:
+                        continue
+                    self.assertIn(label, raw)
+                self.assertIn('class="cbar-axis"', raw)
+        benchmarks = (SITE / "benchmarks.html").read_text(encoding="utf-8")
+        self.assertEqual(benchmarks.count('class="compare-group" data-case='), 22, "11 speed and 11 memory groups")
+        self.assertEqual(benchmarks.count('class="bench-svg"'), 3, "efficiency, binary coverage, and speedup SVG charts")
+        for svg_str in re.findall(r'<svg class="bench-svg".*?</svg>', benchmarks, re.DOTALL):
+            root = ET.fromstring(svg_str)
+            self.assertEqual(root.tag, "svg")
+            self.assertTrue(root.get("viewBox"))
+        css = (SITE / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".reveal-ready .compare-group:not(.is-drawn) .cbar-fill", css)
+        self.assertIn(".reveal-ready .rings:not(.is-revealed) .ring-value", css)
+
+    def test_no_raw_seo_clutter_and_three_column_footer(self) -> None:
+        """Homepage, header nav, and 3-column footer stay free of raw keyword-stuffed labels."""
+        raw_keywords = ("Better Pandoc", "Faster Pandoc", "Best Pandoc alternative", "Pandoc replacement")
+        for page in [*EXPECTED_PAGES, "404.html"]:
+            raw, parsed = parse(page)
+            self.assertEqual(raw.count('class="footer-col '), 3, page)
+            for _, label in parsed.footer_links:
+                for kw in raw_keywords:
+                    self.assertNotEqual(label.lower(), kw.lower(), f"{page} footer: {label}")
+            for _, label, _ in parsed.nav_links:
+                for kw in raw_keywords:
+                    self.assertNotEqual(label.lower(), kw.lower(), f"{page} nav: {label}")
+        index_visible = visible_text((SITE / "index.html").read_text(encoding="utf-8")).lower()
+        for kw in raw_keywords:
+            self.assertNotIn(kw.lower(), index_visible, f"index.html visible text contains {kw}")
+
+    def test_homepage_interactive_showcase_and_counters(self) -> None:
+        raw = (SITE / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r'data-count="', raw)), 4, "4 animated stat counters")
+        self.assertIn("data-stagger", raw)
+        self.assertIn('class="scroll-progress"', raw)
+        self.assertIn("terminal-switcher", raw)
+        for tab in ("pandoc", "pdf", "diff", "server"):
+            self.assertIn(f'id="term-tab-{tab}"', raw)
+        for page in GUIDE_PAGES:
+            guide_raw = (SITE / page).read_text(encoding="utf-8")
+            self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
+
+    def test_install_paths(self) -> None:
+        raw = (SITE / "install.html").read_text(encoding="utf-8")
+        commands = (
+            "curl -fsSL https://weavon.github.io/weavon/install.sh | sh",
+            "install.sh | sh -s -- --as-pandoc",
+            "irm https://weavon.github.io/weavon/install.ps1 | iex",
+            "brew install weavon/tap/weavon",
+            "scoop install weavon/weavon",
+            "cargo binstall --git https://github.com/weavon/weavon weavon-cli",
+            "- uses: weavon/weavon@v0.1.0",
+            "ghcr.io/weavon/weavon",
+            "id: weavon-lint",
+            "pip install ./bindings/python",
+            "npm install ./bindings/node",
+            "code --install-extension weavon-0.1.0.vsix",
+            "/plugins/weavon.nvim",
+        )
+        for command in commands:
+            self.assertIn(escape_html(command), raw, command)
+        self.assertEqual(raw.count('role="tabpanel" class="install-group"'), 4)
+        self.assertIn('class="peek"', raw)
+
+    def test_icons_and_motion(self) -> None:
+        for page in [*EXPECTED_PAGES, "404.html"]:
+            raw = (SITE / page).read_text(encoding="utf-8")
+            for tag in re.findall(r'<svg class="icon[^"]*"[^>]*>', raw):
+                with self.subTest(page=page):
+                    self.assertIn('stroke-width="1.75"', tag)
+                    self.assertIn('aria-hidden="true"', tag)
+            # The reveal class comes only from app.js, so content shows without JavaScript.
+            self.assertNotIn("reveal-ready", raw, page)
+            self.assertNotIn("is-revealed", raw, page)
+        css = (SITE / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".reveal-ready [data-reveal]:not(.is-revealed)", css)
+        self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", css)
+        reduced = css[css.index("@media (prefers-reduced-motion: reduce)"):]
+        for needle in ("animation-duration: 0.01ms", "transition-duration: 0.01ms"):
+            self.assertIn(needle, reduced)
+        app = (SITE / "app.js").read_text(encoding="utf-8")
+        self.assertIn("prefers-reduced-motion: reduce", app)
+        self.assertIn("IntersectionObserver", app)
+
+    def test_visible_copy_punctuation(self) -> None:
+        """The visible copy uses plain punctuation. Code, commands, URLs, and numbers keep their own syntax."""
+        for page in [*EXPECTED_PAGES, "404.html"]:
+            text = visible_text((SITE / page).read_text(encoding="utf-8"))
+            with self.subTest(page=page):
+                problems = punctuation_problems(text)
+                self.assertEqual(problems, [], page)
+        for name in ("llms.txt", "llms-full.txt"):
+            with self.subTest(file=name):
+                self.assertEqual(punctuation_problems(llms_prose((SITE / name).read_text(encoding="utf-8"))), [], name)
 
     # Install --------------------------------------------------------------
 

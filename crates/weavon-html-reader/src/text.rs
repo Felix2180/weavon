@@ -1,35 +1,79 @@
 //! Helpers below the tree rules: the inline list with the join rules of
 //! `pandoc-types`, the conversion of a text token to inlines, attributes and URLs.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, Text};
 use weavon_core::{Extension, Extensions};
+use weavon_tagsoup::BorrowedAttr;
 
 /// A list of inlines that joins neighbours as the `Inlines` monoid of
 /// `pandoc-types` 1.23.1 does (`Text.Pandoc.Builder`, BSD-3-Clause).
+///
+/// A new list takes a free buffer of the parse, and a dropped list gives
+/// its buffer back, so that lists do not grow from no capacity again and
+/// again. The items leave a list only through `into_exact`, a copy without
+/// free capacity: `Drop` does not let other code move the buffer out.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Inlines(pub(crate) Vec<Inline>);
 
+thread_local! {
+    /// The free buffers of the lists of the parse on this thread.
+    static BUFFERS: RefCell<Vec<Vec<Inline>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The largest number of free buffers that the parse keeps.
+const MAX_BUFFERS: usize = 32;
+
+/// Frees the buffers of the lists when the parse of a document ends.
+pub(crate) struct ReleaseBuffers;
+
+impl Drop for ReleaseBuffers {
+    fn drop(&mut self) {
+        let buffers = BUFFERS
+            .try_with(|buffers| {
+                buffers
+                    .try_borrow_mut()
+                    .map(|mut b| std::mem::take(&mut *b))
+            })
+            .ok()
+            .and_then(Result::ok);
+        drop(buffers);
+    }
+}
+
+impl Drop for Inlines {
+    fn drop(&mut self) {
+        if self.0.capacity() < 16 {
+            return;
+        }
+        let mut buffer = std::mem::take(&mut self.0);
+        buffer.clear();
+        let _ = BUFFERS.try_with(|buffers| {
+            if let Ok(mut buffers) = buffers.try_borrow_mut()
+                && buffers.len() < MAX_BUFFERS
+            {
+                buffers.push(buffer);
+            }
+        });
+    }
+}
+
 impl Inlines {
     pub(crate) fn new() -> Self {
-        Inlines(Vec::new())
+        let buffer = BUFFERS
+            .try_with(|buffers| buffers.try_borrow_mut().ok().and_then(|mut b| b.pop()))
+            .ok()
+            .flatten();
+        Inlines(buffer.unwrap_or_default())
     }
 
-    /// Returns the list with no free capacity, for a block that the
-    /// document keeps. A shrink in place of a small list can keep its block
-    /// of memory, so a small list is a copy. A large list shrinks in place.
-    pub(crate) fn into_exact(self) -> Vec<Inline> {
-        let mut list = self.0;
-        if list.capacity() == list.len() {
-            return list;
-        }
-        if list.len() > 512 {
-            list.shrink_to_fit();
-            return list;
-        }
-        let mut exact = Vec::with_capacity(list.len());
-        exact.extend(list);
+    /// Returns the items in a vector without free capacity, for the
+    /// document. The buffer stays free for the next list.
+    pub(crate) fn into_exact(mut self) -> Vec<Inline> {
+        let mut exact = Vec::with_capacity(self.0.len());
+        exact.append(&mut self.0);
         exact
     }
 
@@ -63,8 +107,8 @@ impl Inlines {
     }
 
     /// Appends a list. Only the two inlines at the border can join.
-    pub(crate) fn append(&mut self, other: Inlines) {
-        let mut rest = other.0.into_iter();
+    pub(crate) fn append(&mut self, mut other: Inlines) {
+        let mut rest = other.0.drain(..);
         if let Some(first) = rest.next() {
             self.push(first);
             self.0.extend(rest);
@@ -85,9 +129,10 @@ impl Inlines {
         self
     }
 
-    /// Moves the space at each end out of an element, as Pandoc does for
-    /// emphasis and links: `<b> x </b>` is a space, `Strong [x]` and a space.
-    pub(crate) fn wrap_extracting_spaces(self, wrap: impl FnOnce(Vec<Inline>) -> Inline) -> Self {
+    /// Moves the space at each end out of an element and appends directly to
+    /// `out`, as Pandoc does for emphasis and links: `<b> x </b>` is a space,
+    /// `Strong [x]` and a space.
+    pub(crate) fn push_wrapped(self, out: &mut Inlines, wrap: impl FnOnce(Vec<Inline>) -> Inline) {
         let edge = |inline: Option<&Inline>| match inline {
             Some(Inline::Space) => Some(Inline::Space),
             Some(Inline::SoftBreak) => Some(Inline::SoftBreak),
@@ -95,14 +140,21 @@ impl Inlines {
         };
         let left = edge(self.0.first());
         let right = edge(self.0.last());
-        let mut out = Inlines::new();
         if let Some(left) = left {
             out.push(left);
         }
-        out.push(wrap(self.trimmed().0));
+        out.push(wrap(self.trimmed().into_exact()));
         if let Some(right) = right {
             out.push(right);
         }
+    }
+
+    /// Moves the space at each end out of an element, as Pandoc does for
+    /// emphasis and links: `<b> x </b>` is a space, `Strong [x]` and a space.
+    #[cfg(test)]
+    pub(crate) fn wrap_extracting_spaces(self, wrap: impl FnOnce(Vec<Inline>) -> Inline) -> Self {
+        let mut out = Inlines::new();
+        self.push_wrapped(&mut out, wrap);
         out
     }
 }
@@ -153,6 +205,19 @@ pub(crate) fn quoted_text_inlines(
     convert(&chars, mode, &mut special, 0, out);
 }
 
+/// The bytes that can make a text special for `plain_words`.
+const MAYBE_SPECIAL: [bool; 256] = {
+    let mut table = [false; 256];
+    let bytes = *b"$\\-.'\"";
+    let mut i = 0;
+    while i < bytes.len() {
+        table[bytes[i] as usize] = true;
+        i += 1;
+    }
+    table[0xC2] = true;
+    table
+};
+
 /// Converts a text with no special character and no character that
 /// `legacy_character` changes, as `convert` does, without a character list.
 /// Returns false and appends nothing for another text.
@@ -165,7 +230,7 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
     let legacy = mode != TextMode::Attribute;
     let bytes = text.as_bytes();
     // U+0080 to U+009F are the bytes C2 80 to C2 9F in UTF-8.
-    let special = bytes.iter().enumerate().any(|(i, b)| match b {
+    let special = |i: usize, b: u8| match b {
         b'$' => dollars,
         b'\\' => backslash,
         b'-' | b'.' | b'\'' | b'"' => smart,
@@ -176,9 +241,20 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                     .is_some_and(|next| (0x80..=0x9F).contains(next))
         }
         _ => false,
-    });
-    if special {
-        return false;
+    };
+    // A table finds the few bytes that can be special; `special` decides.
+    let mut from = 0;
+    while let Some(offset) = bytes
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .position(|&b| MAYBE_SPECIAL[usize::from(b)])
+    {
+        let at = from + offset;
+        if special(at, bytes[at]) {
+            return false;
+        }
+        from = at + 1;
     }
     // The white space characters are ASCII, so each run ends at a character boundary.
     let white = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
@@ -195,7 +271,9 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
             n
         } else {
             let n = rest.bytes().position(|b| white(&b)).unwrap_or(rest.len());
-            out.push(Inline::Str(rest.get(..n).unwrap_or("").to_owned()));
+            out.push(Inline::Str(weavon_ast::Text::new(
+                rest.get(..n).unwrap_or(""),
+            )));
             n
         };
         rest = rest.get(n..).unwrap_or("");
@@ -233,8 +311,8 @@ fn convert(chars: &[char], mode: TextMode, special: &mut Special, depth: usize, 
         }
     };
     let mut index = 0;
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut Inlines| {
+    let mut word = Text::default();
+    let flush = |word: &mut Text, out: &mut Inlines| {
         if !word.is_empty() {
             out.push(Inline::Str(std::mem::take(word)));
         }
@@ -471,7 +549,7 @@ impl Special {
         start: usize,
         closer: &[char],
         kind: usize,
-    ) -> Option<(String, usize)> {
+    ) -> Option<(Text, usize)> {
         if self
             .math_failed_until
             .get(kind)
@@ -522,7 +600,7 @@ impl Special {
         } else {
             return None;
         };
-        let raw = Inline::RawInline(Format::new("tex"), collect(chars, index, end));
+        let raw = Inline::raw_inline(Format::new("tex"), collect(chars, index, end));
         Some((raw, end))
     }
 
@@ -801,7 +879,9 @@ impl Special {
         depth: usize,
     ) -> Option<(Inline, usize)> {
         let at = |offset: usize| chars.get(index + offset).copied();
-        let text = |text: &str, length: usize| Some((Inline::Str(text.to_owned()), index + length));
+        let text = |text: &str, length: usize| {
+            Some((Inline::Str(weavon_ast::Text::new(text)), index + length))
+        };
         match at(0)? {
             '-' if at(1) == Some('-') && at(2) == Some('-') => text("\u{2014}", 3),
             '-' if at(1) == Some('-') => text("\u{2013}", 2),
@@ -867,7 +947,7 @@ impl Special {
                 special.next = Some(quote);
                 special.mode = self.mode;
                 convert(body, self.mode, &mut special, depth + 1, &mut inner);
-                return Some((Inline::Quoted(kind, inner.0), end + 1));
+                return Some((Inline::Quoted(kind, inner.into_exact()), end + 1));
             }
         }
         let mark = match (quote, opens) {
@@ -875,7 +955,7 @@ impl Special {
             ('"', false) => "\u{201d}",
             _ => "\u{2019}",
         };
-        Some((Inline::Str(mark.to_owned()), index + 1))
+        Some((Inline::Str(weavon_ast::Text::new(mark)), index + 1))
     }
 }
 
@@ -1154,7 +1234,7 @@ fn count_tex_step() {
 
 /// Removes the white space at both ends of math content. A space that a
 /// backslash escapes stays.
-fn trim_math(body: &str) -> String {
+fn trim_math(body: &str) -> Text {
     let body = body.trim_start();
     let mut end = body.len();
     while let Some(c) = body[..end].chars().next_back() {
@@ -1164,11 +1244,16 @@ fn trim_math(body: &str) -> String {
         }
         end -= c.len_utf8();
     }
-    body[..end].to_owned()
+    Text::new(&body[..end])
 }
 
-fn collect(chars: &[char], from: usize, to: usize) -> String {
-    chars.get(from..to).unwrap_or_default().iter().collect()
+fn collect(chars: &[char], from: usize, to: usize) -> Text {
+    chars
+        .get(from..to)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .collect()
 }
 
 /// The attribute names of HTML that keep a `data-` prefix: Pandoc removes the
@@ -1201,52 +1286,174 @@ const HTML_ATTRIBUTES: &[&str] = &[
     "width", "wrap",
 ];
 
+/// Cleaned attribute `(name, value)` pairs borrowed from the token stream.
+///
+/// Up to four attributes live inline on the stack with zero heap allocations.
+pub(crate) enum CleanAttrs<'a> {
+    Inline {
+        items: [(&'a str, &'a str); 4],
+        len: usize,
+    },
+    Heap(Vec<(&'a str, &'a str)>),
+}
+
+impl<'a> CleanAttrs<'a> {
+    #[inline]
+    fn new() -> Self {
+        Self::Inline {
+            items: [("", ""); 4],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[(&'a str, &'a str)] {
+        match self {
+            Self::Inline { items, len } => items.get(..*len).unwrap_or_default(),
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, item: (&'a str, &'a str)) {
+        match self {
+            Self::Inline { items, len } => {
+                if let Some(slot) = items.get_mut(*len) {
+                    *slot = item;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(8);
+                    vec.extend_from_slice(&items[..*len]);
+                    vec.push(item);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(item),
+        }
+    }
+}
+
+impl<'a> std::ops::Deref for CleanAttrs<'a> {
+    type Target = [(&'a str, &'a str)];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
 /// Maps the attribute names as Pandoc does and keeps the first of each name.
-pub(crate) fn clean_attributes(raw: &[(Text, Text)]) -> Vec<(Text, Text)> {
-    let mut out: Vec<(Text, Text)> = Vec::with_capacity(raw.len());
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+pub(crate) fn clean_attributes<'a>(raw: &'a [BorrowedAttr<'a>]) -> CleanAttrs<'a> {
+    clean_attributes_iter(raw.iter().map(|(k, v)| (k.as_ref(), v.as_ref())))
+}
+
+/// Maps attribute names from an iterator as Pandoc does and keeps the first of each name.
+pub(crate) fn clean_attributes_iter<'a>(
+    raw: impl Iterator<Item = (&'a str, &'a str)>,
+) -> CleanAttrs<'a> {
+    let mut out = CleanAttrs::new();
+    let mut seen: Option<std::collections::HashSet<&'a str>> = None;
     for (key, value) in raw {
-        let name: &str = match key.strip_prefix("data-") {
+        let name: &'a str = match key.strip_prefix("data-") {
             Some(rest) if HTML_ATTRIBUTES.binary_search(&rest).is_err() => rest,
             _ if key == "xml:lang" => "lang",
             _ => key,
         };
-        if seen.insert(name) {
-            out.push((name.to_owned(), value.clone()));
+        let is_new = match &mut seen {
+            Some(set) => set.insert(name),
+            None => {
+                let slice = out.as_slice();
+                if slice.iter().any(|(existing, _)| *existing == name) {
+                    false
+                } else {
+                    if slice.len() >= 8 {
+                        let mut set = std::collections::HashSet::with_capacity(16);
+                        for &(existing, _) in slice {
+                            set.insert(existing);
+                        }
+                        set.insert(name);
+                        seen = Some(set);
+                    }
+                    true
+                }
+            }
+        };
+        if is_new {
+            out.push((name, value));
         }
     }
     out
 }
 
+/// Key/value access for raw or cleaned attribute slices.
+pub(crate) trait AttrPair {
+    fn key(&self) -> &str;
+    fn value(&self) -> &str;
+}
+
+impl AttrPair for BorrowedAttr<'_> {
+    #[inline]
+    fn key(&self) -> &str {
+        self.0.as_ref()
+    }
+
+    #[inline]
+    fn value(&self) -> &str {
+        self.1.as_ref()
+    }
+}
+
+impl AttrPair for (&str, &str) {
+    #[inline]
+    fn key(&self) -> &str {
+        self.0
+    }
+
+    #[inline]
+    fn value(&self) -> &str {
+        self.1
+    }
+}
+
 /// Returns the value of an attribute.
-pub(crate) fn attribute<'a>(attributes: &'a [(Text, Text)], name: &str) -> Option<&'a str> {
+pub(crate) fn attribute<'a, P: AttrPair>(attributes: &'a [P], name: &str) -> Option<&'a str> {
     attributes
         .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.as_str())
+        .find(|pair| pair.key() == name)
+        .map(AttrPair::value)
 }
 
 /// Makes the attributes of a tree element from cleaned attributes.
-pub(crate) fn to_attr(attributes: &[(Text, Text)]) -> Attr {
-    let id = attribute(attributes, "id").unwrap_or_default().to_owned();
-    let mut classes: Vec<Text> = attribute(attributes, "class")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    if let Some(types) = attribute(attributes, "epub:type") {
-        classes.extend(types.split_whitespace().map(str::to_owned));
+pub(crate) fn to_attr(attributes: &[(&str, &str)]) -> Attr {
+    to_attr_excluding(attributes, &[])
+}
+
+/// Makes the attributes of a tree element from cleaned attributes, skipping any
+/// key listed in `exclude` without allocating or cloning it.
+pub(crate) fn to_attr_excluding(attributes: &[(&str, &str)], exclude: &[&str]) -> Attr {
+    if attributes.is_empty() {
+        return Attr::default();
     }
-    let rest = attributes
-        .iter()
-        .filter(|(key, _)| key != "id" && key != "class")
-        .cloned()
-        .collect();
+    let id = Text::new(attribute(attributes, "id").unwrap_or_default());
+    let mut classes: Vec<Text> = match attribute(attributes, "class") {
+        Some(class) if !class.is_empty() => class.split_whitespace().map(Text::new).collect(),
+        _ => Vec::new(),
+    };
+    if let Some(types) = attribute(attributes, "epub:type") {
+        classes.extend(types.split_whitespace().map(Text::new));
+    }
+    let mut rest = Vec::new();
+    for &(key, value) in attributes {
+        if key != "id" && key != "class" && !exclude.contains(&key) {
+            rest.push((Text::new(key), Text::new(value)));
+        }
+    }
     Attr::new(id, classes, rest)
 }
 
 /// Escapes the characters that Pandoc escapes in a URL.
 pub(crate) fn escape_uri(url: &str) -> Text {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = Text::with_capacity(url.len());
     for c in url.chars() {
         if is_haskell_space(c)
@@ -1255,7 +1462,8 @@ pub(crate) fn escape_uri(url: &str) -> Text {
             let mut buffer = [0u8; 4];
             for byte in c.encode_utf8(&mut buffer).bytes() {
                 out.push('%');
-                out.push_str(&format!("{byte:02X}"));
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0x0F)]));
             }
         } else {
             out.push(c);
@@ -1353,7 +1561,7 @@ pub(crate) fn read_decimal(text: &str) -> Option<f64> {
 pub(crate) fn style_property(style: &str, property: &str) -> Option<Text> {
     style.split(';').find_map(|declaration| {
         let (name, value) = declaration.split_once(':')?;
-        (name.trim().eq_ignore_ascii_case(property)).then(|| value.trim().to_owned())
+        (name.trim().eq_ignore_ascii_case(property)).then(|| Text::new(value.trim()))
     })
 }
 
@@ -1369,18 +1577,18 @@ mod tests {
             Extensions::from_list(extensions),
             &mut out,
         );
-        out.0
+        out.into_exact()
     }
 
     fn word(text: &str) -> Inline {
-        Inline::Str(text.to_owned())
+        Inline::Str(weavon_ast::Text::new(text))
     }
 
     // Pandoc 3.13 with `html+raw_tex`: the raw TeX part of `\ref` with a
     // number argument, and of `\refname`, which takes no argument.
     #[test]
     fn a_reference_takes_a_number_that_is_a_whole_word() {
-        let raw = |text: &str| Inline::RawInline(Format::new("tex"), text.to_owned());
+        let raw = |text: &str| Inline::raw_inline(Format::new("tex"), weavon_ast::Text::new(text));
         for (input, tex, rest) in [
             ("\\ref1", "\\ref1", ""),
             ("\\ref12x", "\\ref", "12x"),
@@ -1551,7 +1759,7 @@ mod tests {
         special.plain = plain;
         let mut out = Inlines::new();
         convert(&chars, TextMode::Normal, &mut special, 0, &mut out);
-        out.0
+        out.into_exact()
     }
 
     fn tex_steps(text: &str, plain: bool) -> u64 {
@@ -1631,7 +1839,7 @@ mod tests {
 
     #[test]
     fn reads_math_with_the_extensions() {
-        let math = |kind, text: &str| Inline::Math(kind, text.to_owned());
+        let math = |kind, text: &str| Inline::Math(kind, weavon_ast::Text::new(text));
         assert_eq!(
             inlines("$x^2$ $$y$$ $ no $ $5", &[Extension::TexMathDollars]),
             vec![
@@ -1664,7 +1872,7 @@ mod tests {
 
     #[test]
     fn cleans_attributes() {
-        let raw: Vec<(Text, Text)> = [
+        let raw: Vec<BorrowedAttr<'_>> = [
             ("data-foo", "1"),
             ("data-id", "2"),
             ("xml:lang", "en"),
@@ -1674,7 +1882,12 @@ mod tests {
             ("class", " x  y "),
         ]
         .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .map(|&(key, value)| {
+            (
+                std::borrow::Cow::Borrowed(key),
+                std::borrow::Cow::Borrowed(value),
+            )
+        })
         .collect();
         let clean = clean_attributes(&raw);
         let attr = to_attr(&clean);
@@ -1683,9 +1896,9 @@ mod tests {
         assert_eq!(
             attr.attributes,
             vec![
-                ("foo".to_owned(), "1".to_owned()),
-                ("data-id".to_owned(), "2".to_owned()),
-                ("lang".to_owned(), "en".to_owned()),
+                (Text::new("foo"), Text::new("1")),
+                (Text::new("data-id"), Text::new("2")),
+                (Text::new("lang"), Text::new("en")),
             ]
         );
     }

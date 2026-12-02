@@ -78,10 +78,10 @@ impl SlideReader<'_, '_> {
             .map(body_text)
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| format!("Slide {number}"));
-        output.push(Block::Header(
+        output.push(Block::header(
             2,
             Attr::new(format!("slide-{number}"), vec![], vec![]),
-            vec![Inline::Str(title)],
+            vec![Inline::Str(title.into())],
         ));
         self.shapes(path, &rels, tree, output)
     }
@@ -171,15 +171,15 @@ impl SlideReader<'_, '_> {
                     contents,
                 },
             );
-            self.media.insert(part, name.clone());
-            name
+            self.media.insert(part, name.to_string());
+            name.into_string()
         };
         let title = shape
             .child(P, "nvPicPr")
             .and_then(|props| props.child(P, "cNvPr"))
             .and_then(|props| props.attr_unqualified("name"))
             .unwrap_or_default();
-        Ok(Some(Inline::Image(
+        Ok(Some(Inline::image(
             Attr::default(),
             Vec::new(),
             Target::new(url, title),
@@ -295,7 +295,7 @@ impl SlideReader<'_, '_> {
             }
             if let Some(title) = text.get(id) {
                 blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
-                    title.clone(),
+                    title.clone().into(),
                 )])]));
             }
             let items: Vec<_> = children
@@ -306,18 +306,20 @@ impl SlideReader<'_, '_> {
                     if !seen.insert(*id) {
                         return None;
                     }
-                    Some(vec![Block::Plain(vec![Inline::Str(text.get(id)?.clone())])])
+                    Some(vec![Block::Plain(vec![Inline::Str(
+                        weavon_ast::Text::from(text.get(id)?.clone()),
+                    )])])
                 })
                 .collect();
             if !items.is_empty() {
                 blocks.push(Block::BulletList(items));
             }
         }
-        Ok(Some(Block::Div(
+        Ok(Some(Block::div(
             Attr::new(
                 "",
-                vec!["smartart".into(), layout.clone()],
-                vec![("layout".into(), layout)],
+                vec!["smartart".into(), layout.clone().into()],
+                vec![("layout".into(), layout.into())],
             ),
             blocks,
         )))
@@ -326,7 +328,7 @@ impl SlideReader<'_, '_> {
 
 fn plain_cell(text: String) -> Cell {
     Cell {
-        content: vec![Block::Plain(vec![Inline::Str(text)])],
+        content: vec![Block::Plain(vec![Inline::Str(text.into())])],
         ..Cell::default()
     }
 }
@@ -369,7 +371,7 @@ fn shape_text(shape: &XmlElement, output: &mut Vec<Block>) {
             flush_bullets(&mut bullets, output);
         }
         previous_level = level;
-        let content = vec![Inline::Str(paragraph_text(para))];
+        let content = vec![Inline::Str(weavon_ast::Text::from(paragraph_text(para)))];
         if level.is_some() {
             bullets.push(vec![Block::Plain(content)]);
         } else {

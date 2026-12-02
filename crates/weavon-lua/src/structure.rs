@@ -130,7 +130,7 @@ fn split(call: &Call) -> Peek<Value> {
         ))
     })? {
         if let Some(template) = template {
-            path = template;
+            path = template.into_string();
         }
         options = ChunkOptions {
             level,
@@ -153,7 +153,7 @@ fn split(call: &Call) -> Peek<Value> {
         };
         if !title.is_empty() {
             let id = weavon_core::shared::auto_identifier(&title, Extensions::empty());
-            intro.chunk.id = format!("{id}-1");
+            intro.chunk.id = format!("{id}-1").into();
             let heading = weavon_core::shared::stringify(&title);
             let mut parts = options.path_template.split('%');
             let mut path = parts.next().unwrap_or_default().to_owned();
@@ -171,7 +171,7 @@ fn split(call: &Call) -> Peek<Value> {
                 }
                 path.push_str(&part[1..]);
             }
-            intro.chunk.path = path;
+            intro.chunk.path = path.into();
             intro.chunk.title = title;
         }
     }
@@ -220,8 +220,8 @@ fn table_of_contents(call: &Call) -> Peek<Value> {
     } else {
         let sections = make_sections(blocks, options.number_sections, None, cx.max_depth)
             .map_err(core_error)?;
-        let entries =
-            toc_entries(&sections, &|id| format!("#{id}"), cx.max_depth).map_err(core_error)?;
+        let entries = toc_entries(&sections, &|id| format!("#{id}").into(), cx.max_depth)
+            .map_err(core_error)?;
         toc_list(&entries, filter)
     };
     check_blocks(cx, std::slice::from_ref(&list))?;

@@ -233,9 +233,9 @@ fn bibliography_paragraphs_have_spacing_and_hanging_indent() {
         ],
     );
     let entry = Attr::new("entry", vec!["csl-entry".into()], Vec::new());
-    let xml = write_blocks(vec![Block::Div(
+    let xml = write_blocks(vec![Block::div(
         bibliography,
-        vec![Block::Div(
+        vec![Block::div(
             entry,
             vec![Block::Para(vec![Inline::Str("Entry".into())])],
         )],
@@ -290,9 +290,9 @@ fn figures_in_lists_and_divs_fit_on_a_two_mib_stack() {
         let levels = (Context::pure().limits.max_nesting_depth - 2) / 3;
         let mut block = Block::Plain(vec![Inline::Str("Innermost figure".into())]);
         for _ in 0..levels {
-            block = Block::Div(
+            block = Block::div(
                 Attr::default(),
-                vec![Block::BulletList(vec![vec![Block::Figure(
+                vec![Block::BulletList(vec![vec![Block::figure(
                     Attr::default(),
                     Caption::default(),
                     vec![block],
@@ -314,7 +314,7 @@ fn deep_display_math_fits_on_a_two_mib_stack() {
         let formula = format!("{}x{}", "x^{".repeat(groups), "}".repeat(groups));
         let xml = write_blocks(vec![Block::Para(vec![Inline::Math(
             MathType::DisplayMath,
-            formula,
+            formula.into(),
         )])]);
         assert!(xml.contains("<m:oMathPara>"));
         assert_eq!(xml.matches("<m:sSup>").count(), groups);
@@ -359,7 +359,7 @@ fn allocates_unique_comment_ids_for_explicit_and_generated_ids() {
     let mut spans = Vec::new();
     for key in ["", "9", "11", "", "9"] {
         for class in ["comment-start", "comment-end"] {
-            spans.push(Inline::Span(
+            spans.push(Inline::span(
                 Attr {
                     id: key.into(),
                     classes: vec![class.into()],
@@ -399,7 +399,7 @@ fn writes_custom_style_ids_and_code_background() {
     use weavon_ast::{Attr, Block, Inline};
 
     let doc = Pandoc {
-        blocks: vec![Block::Div(
+        blocks: vec![Block::div(
             Attr {
                 attributes: vec![("custom-style".into(), "My Style!".into())],
                 ..Attr::default()
@@ -424,7 +424,7 @@ fn template_rendering_uses_the_remaining_byte_budget() {
     use weavon_templates::Template;
 
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Str("x".repeat(40_000))])],
+        blocks: vec![Block::Para(vec![Inline::Str("x".repeat(40_000).into())])],
         ..Pandoc::default()
     };
     let mut context = Context::pure();
@@ -457,7 +457,7 @@ fn open_paragraphs(xml: &str, at: usize) -> usize {
 fn code_block_bookmark_surrounds_the_paragraph_at_body_level() {
     use weavon_ast::{Attr, Block, Inline};
 
-    let code = |id: &str| Block::CodeBlock(Attr::new(id, vec![], vec![]), "x = 1".into());
+    let code = |id: &str| Block::code_block(Attr::new(id, vec![], vec![]), "x = 1".into());
     let xml = write_blocks(vec![
         code("top"),
         Block::BulletList(vec![vec![
@@ -579,12 +579,12 @@ fn reports_each_local_image_once_as_a_loaded_resource() {
 
     const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x01\x44\x00\x3b";
     let image = |url: &str| {
-        Inline::Image(
+        Inline::image(
             Attr::default(),
             vec![Inline::Str("alt".into())],
             Target {
                 url: url.into(),
-                title: String::new(),
+                title: weavon_ast::Text::default(),
             },
         )
     };

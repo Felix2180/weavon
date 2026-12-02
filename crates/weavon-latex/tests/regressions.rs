@@ -24,7 +24,7 @@ fn render(input: &str, format: &str, set: impl FnOnce(&mut WriterOptions)) -> St
     if text.ends_with('\n') {
         text.pop();
     }
-    text
+    text.into_string()
 }
 
 #[test]

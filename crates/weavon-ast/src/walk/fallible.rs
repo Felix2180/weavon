@@ -217,22 +217,21 @@ impl Node for Block {
         walker: &mut Walker<'_, V>,
     ) -> Result<(), WalkError<V::Error>> {
         match self {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
-                walker.list(inlines)
-            }
+            Block::Plain(inlines) | Block::Para(inlines) => walker.list(inlines),
+            Block::Header(b) => walker.list(&mut b.2),
             Block::LineBlock(lines) => lines.iter_mut().try_for_each(|line| walker.list(line)),
-            Block::BlockQuote(blocks) | Block::Div(_, blocks) => walker.list(blocks),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
-                items.iter_mut().try_for_each(|item| walker.list(item))
-            }
+            Block::BlockQuote(blocks) => walker.list(blocks),
+            Block::Div(b) => walker.list(&mut b.1),
+            Block::OrderedList(b) => b.1.iter_mut().try_for_each(|item| walker.list(item)),
+            Block::BulletList(items) => items.iter_mut().try_for_each(|item| walker.list(item)),
             Block::DefinitionList(items) => items.iter_mut().try_for_each(|(term, defs)| {
                 walker.list(term)?;
                 defs.iter_mut().try_for_each(|d| walker.list(d))
             }),
             Block::Table(table) => walker.table(table),
-            Block::Figure(_, caption, blocks) => {
-                walker.caption(caption)?;
-                walker.list(blocks)
+            Block::Figure(b) => {
+                walker.caption(&mut b.1)?;
+                walker.list(&mut b.2)
             }
             Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => Ok(()),
         }
@@ -260,13 +259,12 @@ impl Node for Inline {
             | Inline::Superscript(inlines)
             | Inline::Subscript(inlines)
             | Inline::SmallCaps(inlines)
-            | Inline::Quoted(_, inlines)
-            | Inline::Link(_, inlines, _)
-            | Inline::Image(_, inlines, _)
-            | Inline::Span(_, inlines) => walker.list(inlines),
-            Inline::Cite(citations, inlines) => {
-                walker.citations(citations)?;
-                walker.list(inlines)
+            | Inline::Quoted(_, inlines) => walker.list(inlines),
+            Inline::Link(b) | Inline::Image(b) => walker.list(&mut b.1),
+            Inline::Span(b) => walker.list(&mut b.1),
+            Inline::Cite(b) => {
+                walker.citations(&mut b.0)?;
+                walker.list(&mut b.1)
             }
             Inline::Note(blocks) => walker.list(blocks),
             Inline::Str(_)
@@ -450,7 +448,7 @@ mod tests {
             "map",
             MetaValue::MetaMap(
                 [(
-                    "list".to_string(),
+                    "list".into(),
                     MetaValue::MetaList(vec![
                         MetaValue::MetaInlines(vec![s("metainl")]),
                         MetaValue::MetaBlocks(vec![plain("metablk"), Block::HorizontalRule]),
@@ -462,12 +460,12 @@ mod tests {
         doc.blocks = vec![
             Block::Para(vec![
                 Inline::Emph(vec![s("emph")]),
-                Inline::Link(Attr::default(), vec![s("link")], Target::new("u", "")),
-                Inline::Image(Attr::default(), vec![s("image")], Target::new("u", "")),
-                Inline::Span(Attr::default(), vec![s("span")]),
+                Inline::link(Attr::default(), vec![s("link")], Target::new("u", "")),
+                Inline::image(Attr::default(), vec![s("image")], Target::new("u", "")),
+                Inline::span(Attr::default(), vec![s("span")]),
                 Inline::Quoted(crate::QuoteType::DoubleQuote, vec![s("quoted")]),
                 Inline::Note(vec![plain("note"), Block::HorizontalRule]),
-                Inline::Cite(
+                Inline::cite(
                     vec![Citation {
                         id: "k".into(),
                         prefix: vec![s("pre")],
@@ -479,19 +477,19 @@ mod tests {
                     vec![s("cite")],
                 ),
             ]),
-            Block::Header(1, Attr::default(), vec![s("header")]),
+            Block::header(1, Attr::default(), vec![s("header")]),
             Block::LineBlock(vec![vec![s("line")]]),
             Block::DefinitionList(vec![(
                 vec![s("term")],
                 vec![vec![plain("def"), Block::HorizontalRule]],
             )]),
             Block::BulletList(vec![vec![plain("bullet"), Block::HorizontalRule]]),
-            Block::OrderedList(
+            Block::ordered_list(
                 crate::ListAttributes::default(),
                 vec![vec![plain("ordered"), Block::HorizontalRule]],
             ),
             Block::Table(Box::new(table)),
-            Block::Figure(
+            Block::figure(
                 Attr::default(),
                 Caption {
                     short: None,
@@ -499,7 +497,7 @@ mod tests {
                 },
                 vec![plain("fig"), Block::HorizontalRule],
             ),
-            Block::Div(
+            Block::div(
                 Attr::default(),
                 vec![Block::BlockQuote(vec![
                     plain("quote"),
@@ -515,7 +513,7 @@ mod tests {
         let mut found = Vec::new();
         query_inlines(doc, |inline| {
             if let Inline::Str(text) = inline {
-                found.push(text.clone());
+                found.push(text.to_string());
             }
         });
         found
@@ -582,8 +580,8 @@ mod tests {
     impl TryVisitorMut for Record {
         type Error = ();
         fn enter_block(&mut self, block: &mut Block) -> Result<VisitAction, ()> {
-            if let (Block::Div(attr, _), Some(class)) = (&*block, self.skip_class)
-                && attr.has_class(class)
+            if let (Block::Div(b), Some(class)) = (&*block, self.skip_class)
+                && b.0.has_class(class)
             {
                 return Ok(VisitAction::SkipChildren);
             }
@@ -600,7 +598,7 @@ mod tests {
         }
         fn visit_inline(&mut self, inline: Inline) -> Result<Vec<Inline>, ()> {
             self.events.push(match &inline {
-                Inline::Str(text) => text.clone(),
+                Inline::Str(text) => text.to_string(),
                 Inline::Emph(_) => "Emph".into(),
                 _ => "Inline".into(),
             });
@@ -621,11 +619,11 @@ mod tests {
         doc.meta
             .insert("m", MetaValue::MetaInlines(vec![s("meta")]));
         doc.blocks = vec![
-            Block::Div(
+            Block::div(
                 Attr::default(),
                 vec![Block::Para(vec![Inline::Emph(vec![s("a")])])],
             ),
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["skip".into()], vec![]),
                 vec![Block::Para(vec![s("hidden")])],
             ),
@@ -680,7 +678,7 @@ mod tests {
         type Error = ();
         fn visit_block(&mut self, block: Block) -> Result<Vec<Block>, ()> {
             Ok(match block {
-                Block::Div(_, children) => children,
+                Block::Div(b) => b.1,
                 other => vec![other],
             })
         }
@@ -694,9 +692,9 @@ mod tests {
 
     #[test]
     fn top_down_walks_the_children_of_the_replacement_nodes() {
-        let mut blocks = vec![Block::Div(
+        let mut blocks = vec![Block::div(
             Attr::default(),
-            vec![plain("x"), Block::Div(Attr::default(), vec![plain("y")])],
+            vec![plain("x"), Block::div(Attr::default(), vec![plain("y")])],
         )];
         let config = WalkConfig {
             order: WalkOrder::TopDown,
@@ -707,11 +705,11 @@ mod tests {
         // but the walk goes into its children.
         assert_eq!(
             blocks,
-            [plain("X"), Block::Div(Attr::default(), vec![plain("Y")])]
+            [plain("X"), Block::div(Attr::default(), vec![plain("Y")])]
         );
-        let mut blocks = vec![Block::Div(
+        let mut blocks = vec![Block::div(
             Attr::default(),
-            vec![plain("x"), Block::Div(Attr::default(), vec![plain("y")])],
+            vec![plain("x"), Block::div(Attr::default(), vec![plain("y")])],
         )];
         try_walk_blocks(&mut blocks, &mut Unwrap, WalkConfig::default()).unwrap();
         assert_eq!(blocks, [plain("X"), plain("Y")]);
@@ -726,7 +724,7 @@ mod tests {
                 Ok(match &inline {
                     Inline::Str(text) => {
                         let n: usize = text.parse().unwrap();
-                        (0..n).map(|i| Inline::Str(i.to_string())).collect()
+                        (0..n).map(|i| Inline::Str(i.to_string().into())).collect()
                     }
                     _ => vec![inline],
                 })
@@ -752,16 +750,18 @@ mod tests {
         type Error = Bad;
         fn enter_inline(&mut self, inline: &mut Inline) -> Result<VisitAction, Bad> {
             match inline {
-                Inline::Str(text) if self.in_enter && text == self.text => Err(Bad(text.clone())),
+                Inline::Str(text) if self.in_enter && text == self.text => {
+                    Err(Bad(text.to_string()))
+                }
                 _ => Ok(VisitAction::Continue),
             }
         }
         fn visit_inline(&mut self, inline: Inline) -> Result<Vec<Inline>, Bad> {
             if let Inline::Str(text) = &inline {
                 if !self.in_enter && text == self.text {
-                    return Err(Bad(text.clone()));
+                    return Err(Bad(text.to_string()));
                 }
-                self.seen.push(text.clone());
+                self.seen.push(text.to_string());
             }
             Ok(vec![inline])
         }

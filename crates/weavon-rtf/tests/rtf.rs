@@ -81,7 +81,7 @@ fn code_blocks_omit_one_final_newline() {
     ];
     for (input, body) in cases {
         let doc = Pandoc {
-            blocks: vec![Block::CodeBlock(Attr::default(), input.into())],
+            blocks: vec![Block::code_block(Attr::default(), input.into())],
             ..Pandoc::default()
         };
         let expected =
@@ -174,7 +174,7 @@ fn renders_embedded_png_with_dimensions() {
         },
     );
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::new("", vec![], vec![("width".into(), "2in".into())]),
             vec![],
             Target::new("p.png", ""),
@@ -239,7 +239,7 @@ fn finds_images_in_resource_paths_and_bounds_file_reads() {
     ctx.state.resource_path = vec!["images".into()];
     ctx.limits.max_resource_size = size;
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![],
             Target::new("p.png", ""),
@@ -286,9 +286,9 @@ fn empty_table_of_contents_adds_no_line_before_an_include() {
 #[test]
 fn includes_div_headings_in_the_table_of_contents() {
     let doc = Pandoc {
-        blocks: vec![Block::Div(
+        blocks: vec![Block::div(
             Attr::default(),
-            vec![Block::Header(
+            vec![Block::header(
                 1,
                 Attr::new("test", vec![], vec![]),
                 vec![Inline::Str("Heading".into())],
@@ -414,7 +414,7 @@ fn writes_markers_for_empty_items_and_first_paragraphs() {
         vec![Block::BulletList(vec![
             vec![],
             vec![Block::BlockQuote(vec![
-                Block::Header(2, Attr::default(), vec![text("A")]),
+                Block::header(2, Attr::default(), vec![text("A")]),
                 para("B"),
             ])],
         ])],
@@ -481,7 +481,7 @@ fn reads_field_targets_and_preserves_result_run_spaces() {
             read(&rtf, &mut context).unwrap().blocks,
             [Block::Para(vec![
                 text("X"),
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     vec![Inline::Space, text("label"), Inline::Space],
                     Target::new(target, ""),
@@ -513,9 +513,10 @@ fn reads_selected_picture_bytes_and_final_dimensions() {
         let [Block::Para(inlines)] = &doc.blocks[..] else {
             panic!("Expected a picture paragraph");
         };
-        let [Inline::Image(attr, _, target)] = &inlines[..] else {
+        let [Inline::Image(bx)] = &inlines[..] else {
             panic!("Expected a picture");
         };
+        let (attr, _, target) = &**bx;
         assert_eq!(
             attr.attributes,
             [
@@ -659,7 +660,7 @@ fn skips_hidden_footnotes_before_reading_the_body() {
 fn escapes_literal_tabs_and_aligns_the_error_caret() {
     let rtf = fragment(
         vec![
-            Block::CodeBlock(Attr::default(), "A\tB".into()),
+            Block::code_block(Attr::default(), "A\tB".into()),
             para("C\tD"),
         ],
         &mut Context::pure(),

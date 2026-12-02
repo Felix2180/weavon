@@ -2,38 +2,48 @@
 
 ## Report a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/weavon/weavon/security/advisories/new).
+Report a vulnerability through
+[GitHub private vulnerability reporting](https://github.com/weavon/weavon/security/advisories/new).
 Include the Weavon version, the operating system, the affected command or
-API, and the steps necessary to reproduce the problem. Remove credentials
-and private data from attachments. Keep the report private while the
-maintainers assess it.
+API, and the steps that reproduce the problem. Remove credentials and private
+data from attachments. Keep the report private while the maintainers assess
+it.
 
 ## Security boundaries
 
-- Weavon treats document input as untrusted. Conversion limits bound nesting,
-  table size, input size, and archive expansion. The server uses
-  `Limits::restricted()` for stricter limits on network input.
-- The `--sandbox` option restricts file and network access during conversion. Filters
-  and external PDF engines can run outside that boundary. Use only trusted
-  filters and engines. Use operating system isolation for a public service.
-- Generated HTML can contain scripts, event attributes, and active URLs from
-  the input. Sanitize the HTML before serving it to other users, or display
-  it in an isolated origin. Serve a public conversion API with request limits
-  and a policy for which conversion options clients can use.
-- Weavon forbids Rust `unsafe` code except at the audited Lua C foreign
-  function interface in `weavon-lua`. See ADRs 11 and 19 in the
-  [architecture decisions](docs/ADR.md).
+Weavon treats document input as untrusted. Conversion limits bound nesting,
+table size, input size and archive expansion, and the server uses
+`Limits::restricted()` for stricter limits on network input.
+
+The `--sandbox` option restricts file and network access during conversion.
+Filters and external PDF engines can run outside that boundary, so use only
+filters and engines that you trust. For a public service, also isolate
+Weavon at the operating system level, for example in a container.
+
+Generated HTML can contain scripts, event attributes and active URLs from the
+input. Sanitize the HTML before you serve it to other users, or show it in an
+isolated origin. A public conversion API needs request limits and a policy for
+the conversion options that clients can use.
+
+Weavon forbids Rust `unsafe` code outside two crates. The `weavon-lua` crate
+permits it at the audited Lua C foreign function interface, and ADRs 11 and 19
+in the [architecture decisions](docs/ADR.md) describe that interface. The C
+ABI crate, `weavon-c`, permits audited `unsafe` code only where it reads and
+writes C pointers.
 
 ## Planned multi-tenant hardening
 
-Target 1.0 security work in [ADR 30](docs/ADR.md#adr-30-sandboxed-lua-virtual-filesystem-and-multi-tenant-resource-caps)
-and [`docs/VISION.md`](docs/VISION.md) extends these boundaries for untrusted
-multi-tenant services, edge workers, and browser WebAssembly tabs:
+The security work for version 1.0 extends these boundaries to untrusted
+multi-tenant services, edge workers and browser WebAssembly tabs.
+[ADR 30](docs/ADR.md#adr-30-sandboxed-lua-virtual-filesystem-and-multi-tenant-resource-caps)
+and [`docs/VISION.md`](docs/VISION.md) describe this work, which has three
+parts.
 
-- Route Lua 5.4 and `lpeg` file, media, and OS operations (`io.open`,
-  `io.lines`, `mediabag`, `os`, `package`) through the `Host` virtual
-  filesystem with default-deny host file and network access.
+- Route the Lua 5.4 and `lpeg` file, media and operating system operations
+  (`io.open`, `io.lines`, `mediabag`, `os`, `package`) through the `Host`
+  virtual filesystem, with host file and network access denied by default.
 - Enforce configurable Lua CPU instruction caps and custom allocator memory
-  limits per conversion.
-- Enforce bounded step limits on LaTeX macro expansion and filter loops so
-  malicious macros cannot loop indefinitely and break linear-time conversion.
+  limits for each conversion.
+- Enforce bounded step limits on LaTeX macro expansion and filter loops, so
+  that malicious macros cannot loop without end and break linear-time
+  conversion.

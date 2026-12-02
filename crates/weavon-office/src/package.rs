@@ -21,7 +21,7 @@ pub(crate) struct Package<'a> {
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8], limits: &Limits, format: &'static str) -> Result<Self> {
         Self::open_with_error(bytes, limits, format, |error| {
-            Error::Parse(format!("Failed to parse {format}: {error}"))
+            Error::Parse(format!("Failed to parse {format}: {error}").into())
         })
     }
 
@@ -40,7 +40,7 @@ impl<'a> Package<'a> {
     }
 
     pub fn error(&self, message: impl std::fmt::Display) -> Error {
-        Error::Parse(format!("Failed to parse {}: {message}", self.format))
+        Error::Parse(format!("Failed to parse {}: {message}", self.format).into())
     }
 
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
@@ -115,7 +115,7 @@ impl Drop for PartXml {
 pub(crate) fn rel_index(relationships: Vec<Relationship>) -> HashMap<String, Relationship> {
     relationships
         .into_iter()
-        .map(|rel| (rel.id.clone(), rel))
+        .map(|rel| (rel.id.to_string(), rel))
         .collect()
 }
 

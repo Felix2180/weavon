@@ -1,4 +1,4 @@
-use weavon_ast::MetaValue;
+use weavon_ast::{MetaValue, Text};
 use weavon_core::shared::stringify;
 use weavon_core::{Limits, Result};
 use weavon_latex_reader::FieldOptions;
@@ -45,7 +45,7 @@ pub(crate) fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn plain(text: &str, limits: &Limits) -> Result<Option<String>> {
+fn plain(text: &str, limits: &Limits) -> Result<Option<Text>> {
     Ok(parse_field(text, FieldOptions::default(), limits)?.map(|parts| stringify(&parts)))
 }
 
@@ -213,8 +213,8 @@ pub(crate) fn ris(text: &str) -> MetaValue {
     MetaValue::MetaMap(name)
 }
 
-fn space_initials(text: &str) -> String {
-    let mut out = String::new();
+fn space_initials(text: &str) -> Text {
+    let mut out = Text::default();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         out.push(c);

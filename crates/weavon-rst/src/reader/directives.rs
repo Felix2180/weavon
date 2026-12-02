@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use std::rc::Rc;
 
-use weavon_ast::{Attr, Block, Caption, Format, Inline, MathType, Target};
+use weavon_ast::{Attr, Block, Caption, Format, Inline, MathType, Target, Text};
 use weavon_core::{Error, LogMessage, Result, SourcePos};
 
 use super::blocks::{indented, joined, plain_first, skip_blanks};
@@ -79,13 +79,13 @@ fn attributes(kind: Option<&str>, fields: &Options) -> Attr {
                 .unwrap_or_default()
                 .split_whitespace(),
         )
-        .map(str::to_owned)
+        .map(Text::new)
         .collect();
     let id = field(fields, "name").unwrap_or_default();
     let rest = fields
         .iter()
         .filter(|(k, _)| k != "class" && k != "name")
-        .cloned()
+        .map(|(k, v)| (Text::new(k), Text::new(v)))
         .collect();
     Attr::new(id, classes, rest)
 }
@@ -94,7 +94,7 @@ fn code(arg: &str, fields: &Options, body: String) -> Block {
     let mut attr = attributes(None, fields);
     let mut classes = Vec::new();
     if !arg.is_empty() {
-        classes.push(arg.to_owned());
+        classes.push(Text::new(arg));
     }
     if field(fields, "number-lines").is_some() {
         classes.push("numberLines".into());
@@ -103,9 +103,9 @@ fn code(arg: &str, fields: &Options, body: String) -> Block {
     attr.classes = classes;
     attr.attributes.retain(|(key, _)| key != "number-lines");
     if let Some(start) = field(fields, "number-lines").filter(|text| !text.is_empty()) {
-        attr.attributes.push(("startFrom".into(), start.to_owned()));
+        attr.attributes.push(("startFrom".into(), Text::new(start)));
     }
-    Block::CodeBlock(attr, body)
+    Block::code_block(attr, body.into())
 }
 
 fn unicode(arg: &str) -> String {
@@ -127,12 +127,12 @@ fn unicode(arg: &str) -> String {
         .join(" ")
 }
 
-fn alignment_classes(class: &str, fields: &Options) -> impl Iterator<Item = String> {
+fn alignment_classes(class: &str, fields: &Options) -> impl Iterator<Item = Text> {
     let value = field(fields, "align")
         .map_or_else(|| class.to_owned(), |align| format!("{class}align-{align}"));
     value
         .split_whitespace()
-        .map(str::to_owned)
+        .map(Text::new)
         .collect::<Vec<_>>()
         .into_iter()
 }
@@ -147,7 +147,7 @@ fn code_body(body: &[Line<'_>]) -> String {
 
 fn image(arg: &str, fields: &Options, alt: Vec<Inline>, figure: bool) -> Inline {
     let class = field(fields, "class").unwrap_or_default();
-    let mut classes: Vec<_> = class.split_whitespace().map(str::to_owned).collect();
+    let mut classes: Vec<Text> = class.split_whitespace().map(Text::new).collect();
     if !figure {
         classes.extend(alignment_classes(class, fields));
     }
@@ -160,15 +160,20 @@ fn image(arg: &str, fields: &Options, alt: Vec<Inline>, figure: bool) -> Inline 
     });
     let sizes = ["width", "height"]
         .into_iter()
-        .filter_map(|k| Some((k.to_owned(), image_size(field(fields, k)?, scale)?)))
+        .filter_map(|k| {
+            Some((
+                Text::new(k),
+                Text::from(image_size(field(fields, k)?, scale)?),
+            ))
+        })
         .collect();
-    let img = Inline::Image(
+    let img = Inline::image(
         Attr::new(field(fields, "name").unwrap_or_default(), classes, sizes),
         alt,
         Target::new(arg.replace(' ', "%20").replace('\n', "%0A"), ""),
     );
     match field(fields, "target") {
-        Some(url) => Inline::Link(Attr::default(), vec![img], Target::new(url, "")),
+        Some(url) => Inline::link(Attr::default(), vec![img], Target::new(url, "")),
         None => img,
     }
 }
@@ -241,8 +246,8 @@ impl Parser<'_> {
         input: &[Line<'_>],
         i: usize,
         depth: usize,
-        targets: &mut Vec<String>,
-        classes: &mut Vec<String>,
+        targets: &mut Vec<Text>,
+        classes: &mut Vec<Text>,
     ) -> Result<(Vec<Block>, usize)> {
         let line = input[i];
         let text = line
@@ -266,7 +271,7 @@ impl Parser<'_> {
             if name == "_" {
                 self.anonymous.push_back(target(&value));
             } else if value.is_empty() {
-                targets.push(name.to_owned());
+                targets.push(name.as_str().into());
                 self.ids.register(&name);
                 self.targets
                     .insert(key(&name), TargetDef::Url(format!("#{name}")));
@@ -377,11 +382,11 @@ impl Parser<'_> {
             &adjusted
         };
         if kind == "class" {
-            let names = arg.split_whitespace().map(str::to_owned);
+            let names = arg.split_whitespace().map(Text::new);
             if !body.is_empty() {
                 let blocks = self.blocks(body, depth + 1)?;
                 return Ok((
-                    vec![Block::Div(
+                    vec![Block::div(
                         Attr::new("", names.collect(), Vec::new()),
                         blocks,
                     )],
@@ -455,8 +460,8 @@ impl Parser<'_> {
                 self.highlight = (!arg.is_empty()).then(|| arg.into());
                 return Ok(Vec::new());
             }
-            "bibliography" => Block::Div(super::attr("refs", &[]), Vec::new()),
-            "raw" => Block::RawBlock(Format::new(arg), joined(body)),
+            "bibliography" => Block::div(super::attr("refs", &[]), Vec::new()),
+            "raw" => Block::raw_block(Format::new(arg), weavon_ast::Text::from(joined(body))),
             "image" | "figure" => {
                 let mut caption = if kind == "figure" {
                     self.blocks(body, depth)?
@@ -484,16 +489,16 @@ impl Parser<'_> {
                 };
                 let inline = image(arg, fields, alt, kind == "figure");
                 if kind == "figure" {
-                    let mut classes: Vec<String> = field(fields, "figclass")
+                    let mut classes: Vec<Text> = field(fields, "figclass")
                         .unwrap_or_default()
                         .split_whitespace()
-                        .map(str::to_owned)
+                        .map(Text::new)
                         .collect();
                     classes.extend(alignment_classes(
                         field(fields, "class").unwrap_or_default(),
                         fields,
                     ));
-                    Block::Figure(
+                    Block::figure(
                         Attr::new("", classes, Vec::new()),
                         Caption {
                             short: None,
@@ -536,14 +541,14 @@ impl Parser<'_> {
                         } else {
                             eq
                         };
-                        Inline::Math(MathType::DisplayMath, text)
+                        Inline::Math(MathType::DisplayMath, text.into())
                     })
                     .collect();
                 let a = attributes(None, fields);
                 Block::Para(if a.is_empty() {
                     inlines
                 } else {
-                    vec![Inline::Span(a, inlines)]
+                    vec![Inline::span(a, inlines)]
                 })
             }
             "role" => {
@@ -594,14 +599,14 @@ impl Parser<'_> {
                 if ADMONITIONS.contains(&kind) {
                     let mut title = kind.to_owned();
                     title[..1].make_ascii_uppercase();
-                    content.push(Block::Div(
+                    content.push(Block::div(
                         super::attr("", &["title"]),
                         vec![Block::Para(vec![str_inline(title)])],
                     ));
                 }
                 if kind == "container" {
                     attr.classes
-                        .splice(1..1, arg.split_whitespace().map(str::to_owned));
+                        .splice(1..1, arg.split_whitespace().map(Text::new));
                 } else if !arg.is_empty() {
                     let title = if kind == "sidebar" {
                         field(fields, "subtitle")
@@ -617,7 +622,7 @@ impl Parser<'_> {
                     }));
                 }
                 content.extend(self.blocks(body, depth)?);
-                Block::Div(attr, content)
+                Block::div(attr, content)
             }
         };
         Ok(vec![single])
@@ -810,12 +815,15 @@ impl Parser<'_> {
 }
 
 fn include_loop(source: &str, pos: &SourcePos) -> Error {
-    Error::Parse(format!(
-        "Include file loop at {} (line {}, column {})",
-        weavon_ast::json::show_string(source),
-        pos.line,
-        pos.column
-    ))
+    Error::Parse(
+        format!(
+            "Include file loop at {} (line {}, column {})",
+            weavon_ast::json::show_string(source),
+            pos.line,
+            pos.column
+        )
+        .into(),
+    )
 }
 
 fn normalize_path(path: &Path) -> PathBuf {

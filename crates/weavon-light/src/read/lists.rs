@@ -10,27 +10,27 @@ impl State<'_> {
     pub(super) fn haddock_code(&mut self, line: &str, depth: usize) -> Result<Vec<Inline>> {
         let xs = self.inline.parse(line, depth + 1)?;
         let mut out = Vec::new();
-        let mut text = String::new();
+        let mut text = weavon_ast::Text::default();
         for x in xs {
             match x {
                 Inline::Str(s) => text.push_str(&s),
                 Inline::Space => text.push(' '),
                 Inline::Emph(xs) => {
-                    out.push(Inline::Code(Attr::default(), std::mem::take(&mut text)));
-                    out.push(Inline::Emph(vec![Inline::Code(
+                    out.push(Inline::code(Attr::default(), std::mem::take(&mut text)));
+                    out.push(Inline::Emph(vec![Inline::code(
                         Attr::default(),
                         weavon_core::shared::stringify(&xs),
                     )]));
                 }
                 other => {
                     if !text.is_empty() {
-                        out.push(Inline::Code(Attr::default(), std::mem::take(&mut text)));
+                        out.push(Inline::code(Attr::default(), std::mem::take(&mut text)));
                     }
                     out.push(other);
                 }
             }
         }
-        out.push(Inline::Code(Attr::default(), text));
+        out.push(Inline::code(Attr::default(), text));
         Ok(out)
     }
 
@@ -290,9 +290,9 @@ impl State<'_> {
                 let Some(end) = end else { break };
                 self.finish_item(&mut frames, depth)?;
                 if let Some(frame) = frames.last_mut() {
-                    frame.current.push(Block::CodeBlock(
+                    frame.current.push(Block::code_block(
                         Attr::default(),
-                        expand_tabs(code.trim_matches('\n'), self.inline.options.tab_stop),
+                        expand_tabs(code.trim_matches('\n'), self.inline.options.tab_stop).into(),
                     ));
                 }
                 i = end;
@@ -339,7 +339,7 @@ impl State<'_> {
         };
         for ordered in lists.into_iter().rev() {
             item = vec![if ordered {
-                Block::OrderedList(ListAttributes::default(), vec![item])
+                Block::ordered_list(ListAttributes::default(), vec![item])
             } else {
                 Block::BulletList(vec![item])
             }];
@@ -395,7 +395,7 @@ impl State<'_> {
                     attr.style = frame.style;
                     attr.delim = ListNumberDelim::Period;
                 }
-                Block::OrderedList(attr, frame.items)
+                Block::ordered_list(attr, frame.items)
             } else {
                 Block::BulletList(frame.items)
             };

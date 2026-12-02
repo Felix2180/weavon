@@ -154,7 +154,7 @@ pub(super) fn document_language(meta: &Meta, context: &mut Context) -> Option<La
     match parse_lang(&value) {
         Ok(lang) => Some(lang),
         Err(_) => {
-            context.report(LogMessage::InvalidLang(value));
+            context.report(LogMessage::InvalidLang(value.into()));
             None
         }
     }
@@ -165,7 +165,7 @@ fn localize_styles(element: &mut xml::XmlElement, lang: &Lang) {
         for (name, value) in &mut element.attrs {
             if name.ns.as_deref() == Some(ns::FO) {
                 match name.local.as_str() {
-                    "language" => value.clone_from(&lang.language),
+                    "language" => value.replace_range(.., &lang.language),
                     "country" => value.replace_range(.., lang.region.as_deref().unwrap_or("")),
                     _ => {}
                 }
@@ -190,7 +190,7 @@ pub(super) fn styles_xml(
         .transpose()
         .map_err(|error| Error::Xml {
             file: "'styles.xml'".into(),
-            message: error.to_string(),
+            message: error.to_string().into(),
         })?;
     let additions = extra_styles(options);
     if let Some(reference) = reference {
@@ -501,10 +501,12 @@ fn keyword_text(value: &MetaValue) -> String {
 
 pub(super) fn meta_text(value: &MetaValue) -> Option<String> {
     match value {
-        MetaValue::MetaString(value) => Some(value.clone()),
+        MetaValue::MetaString(value) => Some(value.to_string()),
         MetaValue::MetaBool(value) => Some(value.to_string()),
-        MetaValue::MetaInlines(value) => Some(stringify(value)),
-        MetaValue::MetaBlocks(value) => Some(weavon_core::shared::stringify_blocks(value)),
+        MetaValue::MetaInlines(value) => Some((stringify(value)).into_string()),
+        MetaValue::MetaBlocks(value) => {
+            Some((weavon_core::shared::stringify_blocks(value)).into_string())
+        }
         _ => None,
     }
 }

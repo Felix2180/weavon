@@ -25,7 +25,8 @@ fn mediawiki_keeps_unique_heading_ids_before_replacing_hyphens() {
         .blocks
         .iter()
         .filter_map(|block| {
-            if let Block::Header(_, attr, _) = block {
+            if let Block::Header(b) = block {
+                let (_, attr, _) = &**b;
                 Some(attr.id.as_str())
             } else {
                 None
@@ -104,13 +105,13 @@ fn mediawiki_cell_markers_split_code_and_comments() {
     assert!(rows[0].cells[0].content.is_empty());
     assert!(matches!(
         rows[0].cells[1].content.as_slice(),
-        [Block::Para(items), Block::RawBlock(_, close), Block::Para(_)]
-            if close == "</syntaxhighlight>"
-                && matches!(&items[2], Inline::RawInline(_, tag) if tag == "<abbr>")
+        [Block::Para(items), Block::RawBlock(b), Block::Para(_)]
+            if (&b.1) == "</syntaxhighlight>"
+                && matches!(&items[2], Inline::RawInline(b) if (&b.1) == "<abbr>")
     ));
     assert!(matches!(
         rows[1].cells[0].content.first(),
-        Some(Block::CodeBlock(_, code)) if code == "visible"
+        Some(Block::CodeBlock(b)) if (&b.1) == "visible"
     ));
 }
 
@@ -125,8 +126,8 @@ fn mediawiki_bare_links_encode_internal_pipes() {
     assert!(matches!(
         doc.blocks.as_slice(),
         [Block::Para(items)] if matches!(items.as_slice(),
-            [Inline::Link(_, _, first), Inline::Space, Inline::Link(_, _, second), Inline::Str(pipe), Inline::Link(..)]
-                if first.url == "File:image.png%7Ccaption" && second.url == "http://example.org" && pipe == "|")
+            [Inline::Link(first), Inline::Space, Inline::Link(second), Inline::Str(pipe), Inline::Link(..)]
+                if first.2.url == "File:image.png%7Ccaption" && second.2.url == "http://example.org" && pipe == "|")
     ));
 }
 
@@ -207,7 +208,7 @@ fn limits_use_bytes_and_include_nested_inline_and_block_content() {
     assert!(read("mediawiki", "* text<ref><sup>x</sup></ref>", &mut context).is_err());
     let template = format!("{}<!-- c -->{}", "{{a|".repeat(200), "}}".repeat(200));
     let doc = read("mediawiki", &template, &mut context).unwrap();
-    assert!(matches!(doc.blocks.as_slice(), [Block::RawBlock(_, _)]));
+    assert!(matches!(doc.blocks.as_slice(), [Block::RawBlock(_)]));
     assert!(
         read(
             "jira",
@@ -258,13 +259,13 @@ fn writer_templates_render_the_body_and_includes() {
 #[test]
 fn jira_writes_div_anchors_before_the_content() {
     let paragraph = || Block::Para(vec![Inline::Str("Text".into())]);
-    let div = |id, children| Block::Div(Attr::new(id, vec![], vec![]), children);
-    let code = || Block::CodeBlock(Attr::default(), "Code".into());
-    let panel = Block::Div(
+    let div = |id, children| Block::div(Attr::new(id, vec![], vec![]), children);
+    let code = || Block::code_block(Attr::default(), "Code".into());
+    let panel = Block::div(
         Attr::new("panel", vec![], vec![("color".into(), "red".into())]),
         vec![paragraph()],
     );
-    let code_panel = Block::Div(
+    let code_panel = Block::div(
         Attr::new("code", vec!["panel".into()], vec![]),
         vec![code()],
     );
@@ -287,7 +288,7 @@ fn jira_writes_div_anchors_before_the_content() {
         (
             div(
                 "raw",
-                vec![Block::RawBlock(Format("jira".into()), "Raw\n".into())],
+                vec![Block::raw_block(Format("jira".into()), "Raw\n".into())],
             ),
             "{anchor:raw}Raw\n\n\n",
         ),
@@ -344,9 +345,9 @@ fn jira_escapes_text_and_code_with_the_same_boundaries() {
         blocks: vec![Block::Para(vec![
             Inline::Str(text.into()),
             Inline::Space,
-            Inline::Code(Attr::default(), "]".into()),
+            Inline::code(Attr::default(), "]".into()),
             Inline::Space,
-            Inline::Code(Attr::default(), "(x)[a]".into()),
+            Inline::code(Attr::default(), "(x)[a]".into()),
         ])],
         ..Pandoc::default()
     };
@@ -363,17 +364,17 @@ fn jira_escapes_text_and_code_with_the_same_boundaries() {
 #[test]
 fn fragment_preserves_the_final_block_terminator() {
     let paragraph = || Block::Para(vec![Inline::Str("x".into())]);
-    let code = || Block::CodeBlock(Attr::default(), "x".into());
+    let code = || Block::code_block(Attr::default(), "x".into());
     let cases = [
         ("jira", vec![paragraph()], "x\n"),
         (
             "jira",
-            vec![Block::Div(Attr::new("id", vec![], vec![]), vec![code()])],
+            vec![Block::div(Attr::new("id", vec![], vec![]), vec![code()])],
             "{anchor:id}\n\n{noformat}\nx{noformat}",
         ),
         (
             "jira",
-            vec![Block::Div(
+            vec![Block::div(
                 Attr::new("", vec!["panel".into()], vec![]),
                 vec![paragraph()],
             )],
@@ -381,7 +382,7 @@ fn fragment_preserves_the_final_block_terminator() {
         ),
         (
             "jira",
-            vec![Block::RawBlock(Format::new("jira"), "x\n\n".into())],
+            vec![Block::raw_block(Format::new("jira"), "x\n\n".into())],
             "x\n\n\n",
         ),
         ("mediawiki", vec![code()], "<pre>x</pre>"),
@@ -402,7 +403,7 @@ fn fragment_preserves_the_final_block_terminator() {
         ("zimwiki", vec![], ""),
         (
             "zimwiki",
-            vec![Block::RawBlock(Format::new("zimwiki"), "x\n\n".into())],
+            vec![Block::raw_block(Format::new("zimwiki"), "x\n\n".into())],
             "x\n\n",
         ),
     ];
@@ -563,7 +564,7 @@ fn deep_inputs_and_asts_fit_a_two_mib_stack() {
 fn mediawiki_thumbnail_duplication_respects_the_output_limit() {
     let mut block = Block::Plain(vec![Inline::Str("x".into())]);
     for _ in 0..40 {
-        block = Block::Plain(vec![Inline::Image(
+        block = Block::Plain(vec![Inline::image(
             Attr::default(),
             vec![Inline::Note(vec![block])],
             Target::new("a.png", "fig:"),
@@ -611,8 +612,8 @@ fn mediawiki_image_options_preserve_captions_and_fall_back_to_links() {
         assert!(matches!(
             doc.blocks.as_slice(),
             [Block::Para(items)] if matches!(
-                items.last(), Some(Inline::Link(attr, _, target))
-                    if attr.has_class("wikilink") && target.title == field
+                items.last(), Some(Inline::Link(b))
+                    if b.0.has_class("wikilink") && b.2.title == field
             )
         ));
     }
@@ -625,10 +626,10 @@ fn mediawiki_image_options_preserve_captions_and_fall_back_to_links() {
     assert!(matches!(
         doc.blocks.as_slice(),
         [Block::Para(items)] if matches!(
-            items.last(), Some(Inline::Image(_, alt, target))
-                if alt.first() == Some(&Inline::Space)
-                    && alt.last() == Some(&Inline::Space)
-                    && target.title == " thumb|Cap "
+            items.last(), Some(Inline::Image(b))
+                if b.1.first() == Some(&Inline::Space)
+                    && b.1.last() == Some(&Inline::Space)
+                    && b.2.title == " thumb|Cap "
         )
     ));
 }
@@ -650,10 +651,10 @@ fn mediawiki_links_can_extend_over_line_breaks() {
     else {
         panic!("expected four paragraphs");
     };
-    assert!(matches!(external.as_slice(), [Inline::Link(_, items, _)]
-        if items.contains(&Inline::SoftBreak)));
-    assert!(matches!(wiki.as_slice(), [Inline::Link(_, _, target)]
-        if target.url == "a_b"));
+    assert!(matches!(external.as_slice(), [Inline::Link(b)]
+        if b.1.contains(&Inline::SoftBreak)));
+    assert!(matches!(wiki.as_slice(), [Inline::Link(b)]
+        if b.2.url == "a_b"));
     assert_eq!(first, &[Inline::Str("[[x|a".into())]);
     assert_eq!(last, &[Inline::Str("b]]".into())]);
 }
@@ -691,12 +692,14 @@ fn jira_code_macros_end_at_the_first_literal_closer() {
     )
     .unwrap();
     let [
-        Block::CodeBlock(code_attr, code),
-        Block::CodeBlock(literal_attr, literal),
+        Block::CodeBlock(code_block),
+        Block::CodeBlock(literal_block),
     ] = doc.blocks.as_slice()
     else {
         panic!("expected two code blocks");
     };
+    let (code_attr, code) = &**code_block;
+    let (literal_attr, literal) = &**literal_block;
     assert!(code_attr.has_class("python"));
     assert_eq!(code, "{code:java}\n{color:red}[x]{color}\n");
     assert!(literal_attr.is_empty());

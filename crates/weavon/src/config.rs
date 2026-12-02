@@ -378,11 +378,11 @@ pub fn load_project_config(
 ) -> Result<ResolvedConfig> {
     let bytes = host
         .read_file_limited(path, MAX_CONFIG_BYTES)
-        .map_err(|error| Error::Option(format!("{path}: {error}")))?;
+        .map_err(|error| Error::Option(format!("{path}: {error}").into()))?;
     let text = String::from_utf8(bytes)
-        .map_err(|_| Error::Option(format!("{path}: the file is not valid UTF-8")))?;
+        .map_err(|_| Error::Option(format!("{path}: the file is not valid UTF-8").into()))?;
     let root = weavon_yaml::parse_single(&text, weavon_yaml::Limits::default())
-        .map_err(|error| Error::Option(format!("{path}: {error}")))?;
+        .map_err(|error| Error::Option(format!("{path}: {error}").into()))?;
     let mut config = ResolvedConfig {
         config_path: Some(path.to_owned()),
         ..ResolvedConfig::default()
@@ -391,9 +391,9 @@ pub fn load_project_config(
         Kind::Mapping(entries) => entries,
         Kind::Scalar { text, .. } if text.trim().is_empty() => &[],
         _ => {
-            return Err(Error::Option(format!(
-                "{path}: the project file must be a YAML mapping"
-            )));
+            return Err(Error::Option(
+                format!("{path}: the project file must be a YAML mapping").into(),
+            ));
         }
     };
     let origin = ConfigOrigin::ProjectFile(path.to_owned());
@@ -423,7 +423,7 @@ pub fn load_project_config(
                     config.available_profiles.join(", ")
                 ));
             }
-            return Err(Error::Option(message));
+            return Err(Error::Option(message.into()));
         };
         let origin = ConfigOrigin::Profile {
             file: path.to_owned(),
@@ -497,10 +497,13 @@ fn is_url(value: &str) -> bool {
 }
 
 fn type_error(path: &str, key: &str, node: &Node, expected: &str) -> Error {
-    Error::Option(format!(
-        "{path}: line {}: `{key}` must be {expected}",
-        node.mark.line
-    ))
+    Error::Option(
+        format!(
+            "{path}: line {}: `{key}` must be {expected}",
+            node.mark.line
+        )
+        .into(),
+    )
 }
 
 fn text(path: &str, key: &str, node: &Node) -> Result<String> {
@@ -649,7 +652,7 @@ fn apply(
             return Err(Error::Option(format!(
                 "{path}: line {}: `compat` is not permitted in a project file. The program selects the mode before it reads the file, so use --compat or WEAVON_COMPAT.",
                 node.mark.line
-            )));
+            ).into()));
         }
         "jobs" => {
             config.jobs = Some(count(path, key, node)?);

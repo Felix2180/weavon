@@ -21,8 +21,9 @@ fn resolve(text: &str, options: CrossrefOptions) -> (Pandoc, Context, CrossrefSt
 fn links(doc: &Pandoc) -> Vec<(String, String)> {
     let mut out = Vec::new();
     query_inlines(doc, |inline| {
-        if let Inline::Link(_, children, target) = inline {
-            out.push((stringify(children), target.url.clone()));
+        if let Inline::Link(b) = inline {
+            let (_, children, target) = &**b;
+            out.push((stringify(children), target.url.to_string()));
         }
     });
     out
@@ -31,8 +32,9 @@ fn links(doc: &Pandoc) -> Vec<(String, String)> {
 fn cites(doc: &Pandoc) -> Vec<String> {
     let mut out = Vec::new();
     query_inlines(doc, |inline| {
-        if let Inline::Cite(citations, _) = inline {
-            out.extend(citations.iter().map(|c| c.id.clone()));
+        if let Inline::Cite(b) = inline {
+            let (citations, _) = &**b;
+            out.extend(citations.iter().map(|c| c.id.to_string()));
         }
     });
     out
@@ -48,9 +50,10 @@ fn figures_get_numbers_captions_and_links() {
     );
     assert_eq!(stats.figures, 2);
     assert_eq!(stats.resolved, 3);
-    let Block::Figure(attr, caption, _) = &doc.blocks[1] else {
+    let Block::Figure(bx) = &doc.blocks[1] else {
         panic!("{:?}", doc.blocks[1]);
     };
+    let (attr, caption, _) = &**bx;
     assert_eq!(attr.id, "fig:b");
     assert_eq!(
         crate::util::stringify_blocks(&caption.long),
@@ -86,7 +89,7 @@ Use @tbl:v, @lst:main and @eq:energy.\n";
     assert_eq!(
         doc.blocks[1],
         Block::Para(vec![
-            Inline::Str(format!("Listing{NBSP}1:")),
+            Inline::Str(format!("Listing{NBSP}1:").into()),
             Inline::Space,
             Inline::Str("Entry point".into()),
         ])
@@ -96,7 +99,7 @@ Use @tbl:v, @lst:main and @eq:energy.\n";
     };
     assert_eq!(
         inlines[0],
-        Inline::Span(
+        Inline::span(
             Attr::new("eq:energy", vec![], vec![]),
             vec![Inline::Math(
                 MathType::DisplayMath,
@@ -209,7 +212,8 @@ fn a_wrong_kind_does_not_resolve() {
 fn cite_texts(doc: &Pandoc) -> Vec<String> {
     let mut out = Vec::new();
     query_inlines(doc, |inline| {
-        if let Inline::Cite(_, content) = inline {
+        if let Inline::Cite(b) = inline {
+            let (_, content) = &**b;
             out.push(stringify(content));
         }
     });

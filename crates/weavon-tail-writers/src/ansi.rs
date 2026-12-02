@@ -115,7 +115,8 @@ pub(super) fn write(
 }
 
 fn ends_with_line_break(mut blocks: &[Block]) -> bool {
-    while let Some(Block::Div(_, children)) = blocks.last() {
+    while let Some(Block::Div(b)) = blocks.last() {
+        let (_, children) = &**b;
         blocks = children;
     }
     matches!(
@@ -220,7 +221,8 @@ impl Renderer<'_> {
                     lines.iter().map(|line| self.inlines(line) + literal("\n")),
                 )) + blankline()
             }
-            Block::Header(level, attr, items) => {
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
                 let title = self.inlines(items);
                 let style = if *level <= 2 { bold } else { italic };
                 let title = if *level == 1 {
@@ -236,11 +238,17 @@ impl Renderer<'_> {
                 };
                 number + style(title) + blankline()
             }
-            Block::CodeBlock(attr, code) => self.code_block(attr, code),
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code_block(attr, code)
+            }
             Block::BlockQuote(blocks) => prefixed("│ ", chomp(self.blocks(blocks))) + blankline(),
             Block::HorizontalRule => text("────────────────────") + blankline(),
             Block::BulletList(items) => self.list(None, items),
-            Block::OrderedList(attrs, items) => self.list(Some(attrs), items),
+            Block::OrderedList(b) => {
+                let (attrs, items) = &**b;
+                self.list(Some(attrs), items)
+            }
             Block::DefinitionList(items) => {
                 let terms: Vec<_> = items
                     .iter()
@@ -252,8 +260,12 @@ impl Renderer<'_> {
                     hang(width + 1, rblock(width, term) + space(), defs) + blankline()
                 }))
             }
-            Block::Div(_, blocks) => self.blocks(blocks),
-            Block::Figure(_, caption, content) => {
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
+                self.blocks(blocks)
+            }
+            Block::Figure(b) => {
+                let (_, caption, content) = &**b;
                 let body = if matches!(content.as_slice(), [Block::Para(items) | Block::Plain(items)]
                     if matches!(items.as_slice(), [Inline::Image(..)]))
                 {
@@ -264,7 +276,7 @@ impl Renderer<'_> {
                 body + blankline() + nest(2, chomp(self.blocks(&caption.long))) + blankline()
             }
             Block::Table(table) => self.table(table),
-            Block::RawBlock(format, raw) if format == "ansi" => literal(raw) + blankline(),
+            Block::RawBlock(b) if b.0 == "ansi" => literal(&b.1) + blankline(),
             Block::RawBlock(..) => Doc::default(),
         }
     }
@@ -276,7 +288,7 @@ impl Renderer<'_> {
             let registry = self.registry.get_or_insert_with(|| {
                 super::highlight::registry(self.options).unwrap_or_else(|error| {
                     self.context
-                        .report(LogMessage::CouldNotHighlight(error.to_string()));
+                        .report(LogMessage::CouldNotHighlight(error.to_string().into()));
                     Cow::Borrowed(weavon_highlight::Registry::embedded())
                 })
             });
@@ -290,7 +302,9 @@ impl Renderer<'_> {
                 Some(Ok(result)) => {
                     return nest(4, literal(highlighted(&result.lines, attr))) + blankline();
                 }
-                Some(Err(error)) => self.context.report(LogMessage::CouldNotHighlight(error)),
+                Some(Err(error)) => self
+                    .context
+                    .report(LogMessage::CouldNotHighlight(error.into())),
                 None if attr.has_class("html") => {
                     return nest(4, literal(highlighted(&super::highlight::html(code), attr)))
                         + blankline();
@@ -486,7 +500,13 @@ impl Renderer<'_> {
                     .collect();
                 translated.map_or_else(|| text("(") + self.inlines(items) + text(")"), text)
             }
-            Inline::SmallCaps(items) | Inline::Span(_, items) | Inline::Cite(_, items) => {
+            Inline::SmallCaps(items) => self.inlines(items),
+            Inline::Span(b) => {
+                let (_, items) = &**b;
+                self.inlines(items)
+            }
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
                 self.inlines(items)
             }
             Inline::Quoted(kind, items) => {
@@ -497,16 +517,23 @@ impl Renderer<'_> {
                 };
                 text(left) + self.inlines(items) + text(right)
             }
-            Inline::Code(_, code) => bg(
-                Color::White,
-                fg(Color::Red, nowrap(text(format!(" {code} ")))),
-            ),
-            Inline::Link(_, items, target) => {
+            Inline::Code(b) => {
+                let (_, code) = &**b;
+                bg(
+                    Color::White,
+                    fg(Color::Red, nowrap(text(format!(" {code} ")))),
+                )
+            }
+            Inline::Link(b) => {
+                let (_, items, target) = &**b;
                 let label = self.inlines(items);
                 link(&target.url, fg(Color::Cyan, underlined(label)))
             }
-            Inline::Image(_, items, _) if items.is_empty() => text("[image]"),
-            Inline::Image(_, items, _) => text("[image: ") + self.inlines(items) + text("]"),
+            Inline::Image(b) if b.1.is_empty() => text("[image]"),
+            Inline::Image(b) => {
+                let (_, items, _) = &**b;
+                text("[image: ") + self.inlines(items) + text("]")
+            }
             Inline::Math(kind, tex) => {
                 let body = match weavon_math::to_inlines(
                     *kind,
@@ -517,7 +544,7 @@ impl Renderer<'_> {
                     Err(error) => {
                         self.context.report(LogMessage::CouldNotConvertTexMath(
                             tex.clone(),
-                            error.detail(tex),
+                            error.detail(tex).into(),
                         ));
                         let delimiter = if *kind == MathType::DisplayMath {
                             "$$"
@@ -543,7 +570,7 @@ impl Renderer<'_> {
                 let label = (index + 1).to_string();
                 text(script(&label, true).unwrap_or(label))
             }
-            Inline::RawInline(format, raw) if format == "ansi" => literal(raw),
+            Inline::RawInline(b) if b.0 == "ansi" => literal(&b.1),
             Inline::RawInline(..) => Doc::default(),
         }
     }

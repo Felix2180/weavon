@@ -1,7 +1,8 @@
 //! The LaTeX and Beamer writers of Weavon.
 //!
-//! The writer builds a [`weavon_layout::Doc`] from the document tree and
-//! renders it at the line width of the options, as Pandoc does. With a
+//! The writer records the layout of the document tree in flat parts
+//! (`frag.rs`) and renders it at the line width of the options with the
+//! streaming layout engine of `weavon_layout`, as Pandoc does. With a
 //! template in the options, the writer renders the template with the
 //! context of `standalone.rs`.
 
@@ -10,6 +11,7 @@
 mod beamer;
 mod blocks;
 mod escape;
+mod frag;
 mod inlines;
 mod lang;
 mod md5;
@@ -24,12 +26,12 @@ mod wave9_tests;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use frag::Doc;
 use weavon_ast::{Block, Inline, Pandoc, Text};
 use weavon_core::{
     CiteMethod, Context, Error, Extension, LogMessage, Result, TemplateWriter, TopLevelDivision,
     WrapOption, Writer, WriterOptions,
 };
-use weavon_layout::Doc;
 
 pub use escape::{StringContext, escape_uri, string_to_latex, to_label};
 
@@ -55,13 +57,15 @@ pub fn inlines_to_doc(
     inlines: &[Inline],
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<Doc> {
+) -> Result<weavon_layout::Doc> {
     let mut writer = LatexWriter::new(options, context.limits.max_nesting_depth, false)?;
-    let doc = writer.inlines(inlines)?;
+    let doc = writer.inlines(inlines);
+    let doc = doc.map(|doc| doc.to_layout());
+    frag::release_pool();
     for warning in writer.warnings {
         context.report(warning);
     }
-    Ok(doc)
+    doc
 }
 
 /// Renders a document as Beamer slides: a fragment, or the template of the options.
@@ -70,6 +74,17 @@ pub fn write_beamer(doc: &Pandoc, options: &WriterOptions, context: &mut Context
 }
 
 fn write(
+    doc: &Pandoc,
+    options: &WriterOptions,
+    context: &mut Context,
+    beamer: bool,
+) -> Result<Text> {
+    let result = write_parts(doc, options, context, beamer);
+    frag::release_pool();
+    result
+}
+
+fn write_parts(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
@@ -88,7 +103,7 @@ fn write(
         if weavon_citeproc::parse_lang(&lang).is_err() {
             writer.warnings.push(LogMessage::InvalidLang(lang));
         } else {
-            writer.citation_lang = Some(lang);
+            writer.citation_lang = Some(lang.into_string());
         }
     }
     if options.variables.get("csquotes").is_none() {
@@ -103,26 +118,89 @@ fn write(
         None => None,
     };
     let blocks = body_blocks(&doc.blocks, options.cite_method);
-    let body = if beamer {
-        writer.slides(&blocks)?
-    } else {
-        writer.blocks_after(Vec::new(), blocks)?
-    };
     let width = match options.wrap_text {
         WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
         WrapOption::WrapNone | WrapOption::WrapPreserve => None,
     };
     let text = match (&options.template, fields.as_mut()) {
         (Some(template), Some(fields)) => {
+            let body = if beamer {
+                frag::vsep(writer.slides(&blocks)?)
+            } else {
+                writer.blocks_after(Vec::new(), blocks)?
+            };
             writer.add_writer_fields(fields, doc, body, context)?;
             context.render_template(template, fields, width)?
         }
-        _ => body.render(width),
+        _ => {
+            // Each top-level part goes to the layout as soon as it is
+            // complete, so the body is never one part.
+            let mut body = Body::new(width);
+            if beamer {
+                for part in writer.slides(&blocks)? {
+                    body.add(part);
+                }
+            } else {
+                for block in blocks {
+                    body.add(writer.block_with_notes(block)?);
+                }
+            }
+            body.finish()
+        }
     };
     for warning in writer.warnings {
         context.report(warning);
     }
-    Ok(text)
+    Ok(text.into())
+}
+
+/// The body of a fragment: the top-level parts with a blank line between
+/// them, as `vsep` joins them, laid out as they arrive.
+struct Body {
+    sink: weavon_layout::Sink,
+    wrote: bool,
+    /// The parts, for the differential check of the test builds.
+    #[cfg(test)]
+    parts: Vec<Doc>,
+    #[cfg(test)]
+    width: Option<usize>,
+}
+
+impl Body {
+    fn new(width: Option<usize>) -> Body {
+        Body {
+            sink: weavon_layout::Sink::new(width, usize::MAX),
+            wrote: false,
+            #[cfg(test)]
+            parts: Vec::new(),
+            #[cfg(test)]
+            width,
+        }
+    }
+
+    fn add(&mut self, part: Doc) {
+        if part.is_empty() {
+            return;
+        }
+        if self.wrote {
+            self.sink.blankline();
+        }
+        self.wrote = true;
+        part.write_to(&mut self.sink);
+        #[cfg(test)]
+        self.parts.push(part);
+    }
+
+    fn finish(self) -> String {
+        let text = self.sink.finish().unwrap_or_default();
+        #[cfg(test)]
+        {
+            let body = frag::vsep(self.parts);
+            assert_eq!(body.render(self.width), text, "the streamed body differs");
+            body.check_layout(self.width, &text);
+        }
+        text
+    }
 }
 
 /// Adds the syntax definition files of the options to the embedded
@@ -140,7 +218,7 @@ fn load_registry(options: &WriterOptions) -> Result<Option<weavon_highlight::Reg
                 .iter()
                 .map(|file| (file.path.as_str(), &*file.bytes)),
         )
-        .map_err(Error::SyntaxMap)?;
+        .map_err(|e| Error::SyntaxMap(e.into()))?;
     Ok(Some(registry))
 }
 
@@ -153,8 +231,8 @@ fn body_blocks(blocks: &[Block], cite_method: CiteMethod) -> Vec<&Block> {
     if cite_method == CiteMethod::Citeproc {
         return kept;
     }
-    kept.retain(|block| !matches!(block, Block::Div(attr, _) if attr.id == "refs"));
-    if let Some(Block::Header(1, _, _)) = kept.last() {
+    kept.retain(|block| !matches!(block, Block::Div(b) if b.0.id == "refs"));
+    if matches!(kept.last(), Some(Block::Header(b)) if b.0 == 1) {
         kept.pop();
     }
     kept
@@ -163,7 +241,7 @@ fn body_blocks(blocks: &[Block], cite_method: CiteMethod) -> Vec<&Block> {
 /// The `\footnotetext` commands for notes that have marks. Several texts go
 /// back to the number of the first mark and count up again.
 pub(crate) fn footnote_texts(notes: Vec<Doc>) -> Doc {
-    use weavon_layout::literal;
+    use frag::literal;
     let count = notes.len();
     let mut out = Doc::default();
     for (index, note) in notes.into_iter().enumerate() {

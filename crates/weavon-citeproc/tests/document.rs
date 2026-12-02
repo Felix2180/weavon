@@ -404,7 +404,7 @@ fn wave10_documents_match_the_oracle() {
             let MetaValue::MetaString(contents) = value else {
                 panic!("Invalid fixture file");
             };
-            host.files.insert(name, contents.into_bytes());
+            host.files.insert(name, contents.into_string().into_bytes());
         }
         host.files.insert("s.csl".into(), style.as_bytes().to_vec());
         host.files.insert(

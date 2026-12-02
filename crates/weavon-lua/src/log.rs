@@ -118,7 +118,7 @@ fn fields(lua: &Lua, message: &LogMessage) -> mlua::Result<mlua::Table> {
         },
     )?;
     fields.raw_set("verbosity", message.level().label())?;
-    fields.raw_set("pretty", message.text())?;
+    fields.raw_set("pretty", message.text().as_str())?;
     match message {
         ScriptingInfo(text, position) | ScriptingWarning(text, position) => {
             fields.raw_set("message", text.as_str())?;

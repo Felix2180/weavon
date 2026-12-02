@@ -320,7 +320,7 @@ pub(super) fn parse(
                 continue;
             }
             if tail.starts_with("TODO:") {
-                frame.items.push(Inline::Span(
+                frame.items.push(Inline::span(
                     class("todo"),
                     vec![Inline::Str("TODO:".into())],
                 ));
@@ -390,7 +390,7 @@ pub(super) fn parse(
                     } else {
                         (Attr::default(), content)
                     };
-                    let code = Inline::Code(attr, code.into());
+                    let code = Inline::code(attr, code.into());
                     Some(if open == "==" {
                         Inline::Strong(vec![code])
                     } else {
@@ -427,7 +427,7 @@ pub(super) fn parse(
                     let attr = attrs(content);
                     attr.get("src").map(|src| {
                         let label = attr.get("alt").unwrap_or(src);
-                        Inline::Image(
+                        Inline::image(
                             attr.clone(),
                             vec![Inline::Str(label.into())],
                             Target::new(src, src),
@@ -494,7 +494,7 @@ fn flush(items: &mut Vec<Inline>, plain: &mut String, dialect: Dialect, smart: b
                 .replace("--", "–")
                 .replace('\'', "’");
         }
-        push_inline(items, Inline::Str(value), dialect);
+        push_inline(items, Inline::Str(value.into()), dialect);
     }
 }
 
@@ -523,7 +523,7 @@ fn finish(
                     *copied = copied.checked_sub(id.len() as u64).ok_or_else(|| {
                         weavon_core::Error::Parse("Wiki inline output limit exceeded".into())
                     })?;
-                    parent.items.push(Inline::Span(
+                    parent.items.push(Inline::span(
                         Attr {
                             id,
                             ..Attr::default()
@@ -551,11 +551,11 @@ fn finish(
         }
         Wrapper::Image(attr, target, implicit_label) => {
             let items = if implicit_label {
-                vec![Inline::Str(String::new())]
+                vec![Inline::Str(Default::default())]
             } else {
                 items
             };
-            Inline::Image(attr, items, Target::new(vim_target(target), ""))
+            Inline::image(attr, items, Target::new(vim_target(target), ""))
         }
         Wrapper::Root => return Ok(()),
     };
@@ -713,14 +713,14 @@ fn tag_inlines(text: &str, tag_at_end: bool) -> Option<(usize, Vec<Inline>)> {
         if !items.is_empty() {
             items.push(Inline::Space);
         }
-        items.push(Inline::Span(
+        items.push(Inline::span(
             Attr {
-                id: format!("-{tag}"),
+                id: format!("-{tag}").into(),
                 ..Attr::default()
             },
-            vec![Inline::Str(String::new())],
+            vec![Inline::Str(Default::default())],
         ));
-        items.push(Inline::Span(
+        items.push(Inline::span(
             Attr {
                 id: tag.into(),
                 ..class("tag")
@@ -804,10 +804,13 @@ impl MacroIndex {
         let mut attr = class("twiki-macro");
         attr.classes.push(tail[1..end].into());
         let (len, content) = match body {
-            Some((close, body)) => (close + 2, vec![Inline::Str(macro_args(body, &mut attr))]),
+            Some((close, body)) => (
+                close + 2,
+                vec![Inline::Str(macro_args(body, &mut attr).into())],
+            ),
             None => (end + 1, Vec::new()),
         };
-        Some((len, Inline::Span(attr, content)))
+        Some((len, Inline::span(attr, content)))
     }
 }
 

@@ -49,7 +49,7 @@ fn metadata_values_are_booleans_or_strings() {
     assert_eq!(metadata_value(Some("FALSE")), MetaValue::MetaBool(false));
     assert_eq!(
         metadata_value(Some("yes")),
-        MetaValue::MetaString("yes".to_owned())
+        MetaValue::MetaString("yes".into())
     );
 }
 
@@ -57,7 +57,7 @@ fn metadata_values_are_booleans_or_strings() {
 fn math_methods_take_an_optional_url() {
     assert_eq!(
         math_method("mathjax:u").ok(),
-        Some(HtmlMathMethod::MathJax("u".to_owned()))
+        Some(HtmlMathMethod::MathJax("u".into()))
     );
     // Pandoc 3.13 rejects `PLAIN` and `MathML`.
     assert!(math_method("MathML").is_err());
@@ -389,12 +389,12 @@ fn each_enumerated_value_selects_its_variant() {
     assert_eq!(
         math_method("webtex").ok(),
         Some(HtmlMathMethod::WebTex(
-            "https://latex.codecogs.com/png.latex?".to_owned()
+            "https://latex.codecogs.com/png.latex?".into()
         ))
     );
     assert_eq!(
         math_method("katex:").ok(),
-        Some(HtmlMathMethod::KaTex(String::new()))
+        Some(HtmlMathMethod::KaTex(Default::default()))
     );
     assert_eq!(s(Opt::Wrap, "auto").wrap, WrapOption::WrapAuto);
     assert_eq!(s(Opt::Wrap, "none").wrap, WrapOption::WrapNone);
@@ -468,11 +468,11 @@ fn each_enumerated_value_selects_its_variant() {
     // Pandoc 3.13: `--mathjax` gives the default script, `--mathjax=` an empty one.
     assert_eq!(
         run(Opt::Mathjax, None).1.html_math_method,
-        HtmlMathMethod::MathJax("https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js".to_owned())
+        HtmlMathMethod::MathJax("https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js".into())
     );
     assert_eq!(
         run(Opt::Katex, Some("")).1.html_math_method,
-        HtmlMathMethod::KaTex(String::new())
+        HtmlMathMethod::KaTex(Default::default())
     );
     assert_eq!(
         run(Opt::Gladtex, None).1.html_math_method,
@@ -480,15 +480,15 @@ fn each_enumerated_value_selects_its_variant() {
     );
     assert_eq!(
         run(Opt::Katex, Some("u")).1.html_math_method,
-        HtmlMathMethod::KaTex("u".to_owned())
+        HtmlMathMethod::KaTex("u".into())
     );
     assert_eq!(
         run(Opt::Mathjax, Some("u")).1.html_math_method,
-        HtmlMathMethod::MathJax("u".to_owned())
+        HtmlMathMethod::MathJax("u".into())
     );
     assert_eq!(
         run(Opt::Webtex, Some("u")).1.html_math_method,
-        HtmlMathMethod::WebTex("u".to_owned())
+        HtmlMathMethod::WebTex("u".into())
     );
     assert_eq!(run(Opt::Verbose, None).1.verbosity, Verbosity::Info);
     assert_eq!(s(Opt::TocDepth, "6").toc_depth, 6);

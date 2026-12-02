@@ -61,7 +61,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     self.list_next_by_id.insert(id.to_owned(), next_num);
                 }
                 self.last_list_next.insert(level, next_num);
-                Ok(Block::OrderedList(
+                Ok(Block::ordered_list(
                     ListAttributes {
                         start,
                         style,
@@ -87,7 +87,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     self.list_next_by_id.insert(id.to_owned(), next_num);
                 }
                 self.last_list_next.insert(level, next_num);
-                Ok(Block::OrderedList(
+                Ok(Block::ordered_list(
                     ListAttributes {
                         start,
                         style: ListNumberStyle::DefaultStyle,
@@ -266,10 +266,13 @@ impl<'a, 'b> Converter<'a, 'b> {
         let row_repeat = usize::try_from(table_count(row_el, "number-rows-repeated").max(1))
             .unwrap_or(usize::MAX);
         if row_repeat > self.context.limits.max_table_cells {
-            return Err(Error::Parse(format!(
-                "ODT table row repeat {row_repeat} exceeds limit of {}",
-                self.context.limits.max_table_cells
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "ODT table row repeat {row_repeat} exceeds limit of {}",
+                    self.context.limits.max_table_cells
+                )
+                .into(),
+            ));
         }
 
         let (row, row_cols) = self.with_repeat(row_repeat, |converter| {

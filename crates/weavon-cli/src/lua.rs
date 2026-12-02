@@ -33,18 +33,18 @@ fn find(path: &str, data_dir: &str) -> String {
 /// line has no header of that exact name. Names are compared with their case
 /// (oracle probes of cli-R9-18).
 #[cfg(feature = "lua")]
-fn request_headers(settings: &Settings) -> Vec<(String, String)> {
+fn request_headers(settings: &Settings) -> Vec<(weavon::ast::Text, weavon::ast::Text)> {
     let mut seen = std::collections::HashSet::new();
-    let mut headers: Vec<(String, String)> = settings
+    let mut headers: Vec<(weavon::ast::Text, weavon::ast::Text)> = settings
         .request_headers
         .iter()
         .filter(|(name, _)| seen.insert(name.as_str()))
-        .cloned()
+        .map(|(name, value)| (name.as_str().into(), value.as_str().into()))
         .collect();
     if !seen.contains("User-Agent") {
         headers.push((
-            "User-Agent".to_owned(),
-            format!("pandoc/{}", weavon::PANDOC_VERSION),
+            "User-Agent".into(),
+            format!("pandoc/{}", weavon::PANDOC_VERSION).into(),
         ));
     }
     headers
@@ -109,24 +109,28 @@ fn environment(
     environment.sandbox = settings.sandbox;
     // Standard input is the input file `-`.
     environment.input_files = if context.state.input_files.is_empty() {
-        vec!["-".to_owned()]
+        vec!["-".into()]
     } else {
         context.state.input_files.clone()
     };
-    environment.output_file = settings.output_file.clone();
-    environment.resource_path = settings.resource_path.iter().cloned().collect();
+    environment.output_file = settings.output_file.as_deref().map(Into::into);
+    environment.resource_path = settings
+        .resource_path
+        .iter()
+        .map(|s| s.as_str().into())
+        .collect();
     // A user data folder that the command line does not name counts only
     // when it exists.
-    environment.user_data_dir = settings.data_dir.clone().or_else(|| {
+    environment.user_data_dir = settings.data_dir.as_deref().map(Into::into).or_else(|| {
         matches!(
             NativeHost.path_kind(data_dir, true),
             Ok(weavon::PathKind::Directory)
         )
-        .then(|| data_dir.to_owned())
+        .then(|| data_dir.into())
     });
     environment.request_headers = request_headers(settings);
     environment.trace = settings.trace;
-    environment.verbosity = settings.verbosity.label().to_owned();
+    environment.verbosity = settings.verbosity.label().into();
     environment.reader_options = options.reader.clone();
     environment.writer_options = options.writer.clone();
     environment
@@ -145,12 +149,15 @@ pub fn run(
     context: &mut Context,
 ) -> Result<()> {
     let label = find(path, data_dir);
-    crate::filter::report_progress(context, LogMessage::RunningFilter(label.clone()));
+    crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let environment = environment(format, settings, data_dir, options, context);
     weavon_lua::apply_filter_files(doc, &[label.as_str()], &environment, context)?;
     let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    crate::filter::report_progress(context, LogMessage::FilterCompleted(label, milliseconds));
+    crate::filter::report_progress(
+        context,
+        LogMessage::FilterCompleted(label.into(), milliseconds),
+    );
     Ok(())
 }
 
@@ -226,13 +233,16 @@ impl CustomScript {
     pub fn extensions(
         &self,
         spec: &weavon::FormatSpec,
-    ) -> Result<(Vec<String>, weavon::Extensions)> {
+    ) -> Result<(Vec<weavon::ast::Text>, weavon::Extensions)> {
         self.0.extensions(&spec.changes, &spec.name)
     }
 
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
-        self.0.template(context)
+        Ok(self
+            .0
+            .template(context)?
+            .map(weavon::ast::Text::into_string))
     }
 
     /// Reads text sources with `Reader`.
@@ -240,7 +250,7 @@ impl CustomScript {
         &mut self,
         sources: &weavon::Sources,
         options: &ReaderOptions,
-        extensions: &[String],
+        extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
         self.0.read_text(sources, options, extensions, context)
@@ -251,7 +261,7 @@ impl CustomScript {
         &mut self,
         bytes: &[u8],
         options: &ReaderOptions,
-        extensions: &[String],
+        extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
         self.0.read_binary(bytes, options, extensions, context)
@@ -263,7 +273,7 @@ impl CustomScript {
         kind: ScriptKind,
         doc: &Pandoc,
         options: &WriterOptions,
-        extensions: &[String],
+        extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Output> {
         self.0.write(kind, doc, options, extensions, context)
@@ -290,11 +300,11 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
                 &mut std::io::Read::take(std::io::stdin(), limit),
                 &mut bytes,
             )
-            .map_err(|error| weavon::Error::Io(format!("<stdin>: {error}")))?;
+            .map_err(|error| weavon::Error::Io(format!("<stdin>: {error}").into()))?;
             if bytes.len() > max_bytes {
-                return Err(weavon::Error::Lua(format!(
-                    "cannot read stdin: the file is larger than {max_bytes} bytes"
-                )));
+                return Err(weavon::Error::Lua(
+                    format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),
+                ));
             }
             ("stdin".to_owned(), bytes)
         }
@@ -311,7 +321,7 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
     };
     let settings = Settings::default();
     let data_dir = crate::default_user_data_dir();
-    context.state.user_data_dir = Some(data_dir.clone());
+    context.state.user_data_dir = Some(data_dir.as_str().into());
     let reader = ReaderOptions::default();
     let writer = WriterOptions::default();
     let options = Options {
@@ -381,7 +391,7 @@ impl CustomScript {
     pub fn extensions(
         &self,
         _spec: &weavon::FormatSpec,
-    ) -> Result<(Vec<String>, weavon::Extensions)> {
+    ) -> Result<(Vec<weavon::ast::Text>, weavon::Extensions)> {
         match *self {}
     }
 
@@ -395,7 +405,7 @@ impl CustomScript {
         &mut self,
         _sources: &weavon::Sources,
         _options: &ReaderOptions,
-        _extensions: &[String],
+        _extensions: &[weavon::ast::Text],
         _context: &mut Context,
     ) -> Result<Pandoc> {
         match *self {}
@@ -406,7 +416,7 @@ impl CustomScript {
         &mut self,
         _bytes: &[u8],
         _options: &ReaderOptions,
-        _extensions: &[String],
+        _extensions: &[weavon::ast::Text],
         _context: &mut Context,
     ) -> Result<Pandoc> {
         match *self {}
@@ -418,7 +428,7 @@ impl CustomScript {
         _kind: ScriptKind,
         _doc: &Pandoc,
         _options: &WriterOptions,
-        _extensions: &[String],
+        _extensions: &[weavon::ast::Text],
         _context: &mut Context,
     ) -> Result<Output> {
         match *self {}
@@ -444,14 +454,14 @@ mod tests {
         assert_eq!(
             request_headers(&settings),
             [
-                ("A".to_owned(), "b".to_owned()),
-                ("User-Agent".to_owned(), "pandoc/3.13".to_owned())
+                ("A".into(), "b".into()),
+                ("User-Agent".into(), "pandoc/3.13".into())
             ]
         );
         settings.request_headers = vec![("User-Agent".to_owned(), "me".to_owned())];
         assert_eq!(
             request_headers(&settings),
-            [("User-Agent".to_owned(), "me".to_owned())]
+            [("User-Agent".into(), "me".into())]
         );
     }
 

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Component, Path};
 
-use weavon_ast::{Attr, Block, Format, Inline, MetaValue};
+use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
 use weavon_core::{Error, LogMessage, Result, SourcePos};
 
 use super::blocks::{
@@ -63,9 +63,9 @@ pub(super) fn words(mut input: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-pub(super) fn attributes(input: &str) -> Vec<(String, String)> {
+pub(super) fn attributes(input: &str) -> Vec<(Text, Text)> {
     let mut pairs = Vec::new();
-    let mut current = None::<(String, String)>;
+    let mut current = None::<(Text, Text)>;
     for word in words(input) {
         if let Some(key) = word.strip_prefix(':').filter(|key| !key.is_empty()) {
             if let Some((key, value)) = current.take() {
@@ -78,7 +78,7 @@ pub(super) fn attributes(input: &str) -> Vec<(String, String)> {
                     },
                 ));
             }
-            current = Some((key.into(), String::new()));
+            current = Some((key.into(), Text::default()));
         } else if let Some((_, value)) = &mut current {
             if !value.is_empty() {
                 value.push(' ');
@@ -101,7 +101,7 @@ pub(super) fn attributes(input: &str) -> Vec<(String, String)> {
 
 /// Reads the parameters of a block start line: Org `:key value` pairs, or
 /// Python `key=value` pairs, or else one `parameters` attribute with the text.
-pub(super) fn block_parameters(args: &str) -> Vec<(String, String)> {
+pub(super) fn block_parameters(args: &str) -> Vec<(Text, Text)> {
     let args = args.trim();
     if args.is_empty() {
         return Vec::new();
@@ -142,7 +142,7 @@ fn parameter_words(mut input: &str) -> Option<Vec<(&str, bool)>> {
     }
 }
 
-fn org_parameters(args: &str) -> Option<Vec<(String, String)>> {
+fn org_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
     let words = parameter_words(args)?;
     let mut pairs = Vec::new();
     let mut index = 0;
@@ -151,10 +151,10 @@ fn org_parameters(args: &str) -> Option<Vec<(String, String)>> {
             .strip_prefix(':')
             .filter(|key| !quoted && parameter_name(key))?;
         index += 1;
-        let value = match words.get(index) {
+        let value: Text = match words.get(index) {
             Some(&(value, true)) => {
                 index += 1;
-                value.to_owned()
+                value.into()
             }
             Some(_) => {
                 let mut parts = Vec::new();
@@ -168,16 +168,16 @@ fn org_parameters(args: &str) -> Option<Vec<(String, String)>> {
                     parts.push(part);
                     index += 1;
                 }
-                parts.join(" ")
+                parts.join(" ").into()
             }
             None => return None,
         };
-        pairs.push((key.to_owned(), value));
+        pairs.push((key.into(), value));
     }
     Some(pairs)
 }
 
-fn python_parameters(args: &str) -> Option<Vec<(String, String)>> {
+fn python_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
     args.split_whitespace()
         .map(|word| {
             let (key, value) = word.split_once('=')?;
@@ -190,7 +190,7 @@ fn python_parameters(args: &str) -> Option<Vec<(String, String)>> {
 pub(super) struct Affiliated<'a> {
     pub id: &'a str,
     pub caption: String,
-    pub html: Vec<(String, String)>,
+    pub html: Vec<(Text, Text)>,
 }
 
 impl<'a> Affiliated<'a> {
@@ -356,9 +356,9 @@ impl Parser<'_> {
                 "tags" | "todo" | "arch" | "d" | "p" | "H" | "author" | "email" | "^" | "*"
                 | "'" | "-" | "e" | "f" | "tex" | "\\n" | "toc" | "pri" | "c" | "stat"
                 | "title" | "num" | "creator" | "date" | "inline" | "timestamp" | "prop" | "<" => {}
-                _ if global => self
-                    .context
-                    .report(LogMessage::UnknownOrgExportOption(format!("{key}:{value}"))),
+                _ if global => self.context.report(LogMessage::UnknownOrgExportOption(
+                    format!("{key}:{value}").into(),
+                )),
                 _ => {}
             }
         }
@@ -406,7 +406,8 @@ impl Parser<'_> {
                 if name != "author" || self.setting("author", "t") != "nil" {
                     let content = self.inlines(value, depth + 1)?;
                     if matches!(name.as_str(), "title" | "author")
-                        && let Some(MetaValue::MetaInlines(previous)) = self.meta.0.get_mut(&name)
+                        && let Some(MetaValue::MetaInlines(previous)) =
+                            self.meta.0.get_mut(name.as_str())
                     {
                         previous.push(Inline::SoftBreak);
                         previous.extend(content);
@@ -437,18 +438,18 @@ impl Parser<'_> {
                 };
                 self.append_meta(
                     "header-includes",
-                    MetaValue::MetaInlines(vec![Inline::RawInline(
+                    MetaValue::MetaInlines(vec![Inline::raw_inline(
                         Format::new(format),
                         value.into(),
                     )]),
                 );
             }
             "html" | "latex" | "texinfo" | "beamer" => {
-                return Ok(vec![Block::RawBlock(Format::new(name), value.into())]);
+                return Ok(vec![Block::raw_block(Format::new(name), value.into())]);
             }
             "include" => return self.include(line, value, depth, number),
             _ => {
-                return Ok(vec![Block::RawBlock(
+                return Ok(vec![Block::raw_block(
                     Format::new("org"),
                     line.trim_start().into(),
                 )]);
@@ -476,7 +477,7 @@ impl Parser<'_> {
         number: usize,
     ) -> Result<Vec<Block>> {
         let raw = || {
-            vec![Block::RawBlock(
+            vec![Block::raw_block(
                 Format::new("org"),
                 line.trim_start().into(),
             )]
@@ -516,13 +517,13 @@ impl Parser<'_> {
         }
         let literal = |body: String| match kind {
             "src" if !lang.is_empty() => {
-                vec![Block::CodeBlock(
+                vec![Block::code_block(
                     Attr::new("", vec![lang.into()], vec![]),
-                    body,
+                    body.into(),
                 )]
             }
-            "src" | "example" => vec![Block::CodeBlock(Attr::default(), body)],
-            "export" => vec![Block::RawBlock(Format::new(lang), body)],
+            "src" | "example" => vec![Block::code_block(Attr::default(), body.into())],
+            "export" => vec![Block::raw_block(Format::new(lang), body.into())],
             _ => Vec::new(),
         };
         let resource = Path::new(file);
@@ -579,7 +580,9 @@ impl Parser<'_> {
                 {
                     continue;
                 }
-                Err(error) => return Err(Error::App(format!("{}: {error}", path.display()))),
+                Err(error) => {
+                    return Err(Error::App(format!("{}: {error}", path.display()).into()));
+                }
             };
             self.charge(bytes.len() as u64)?;
             let Ok(source) = std::str::from_utf8(&bytes) else {

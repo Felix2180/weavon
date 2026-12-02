@@ -84,9 +84,11 @@ impl ScopedNativeHost {
         match &self.working_dir {
             Some(directory) if !path.is_empty() && Path::new(path).is_relative() => {
                 let joined = Path::new(directory).join(path);
-                joined.to_str().map_or_else(|| path.to_owned(), Text::from)
+                joined
+                    .to_str()
+                    .map_or_else(|| weavon_ast::Text::new(path), Text::from)
             }
-            _ => path.to_owned(),
+            _ => weavon_ast::Text::new(path),
         }
     }
 }
@@ -252,7 +254,7 @@ impl Host for ScopedNativeHost {
         let program = if request.program.contains(['/', '\\']) {
             self.resolve(request.program)
         } else {
-            request.program.to_owned()
+            weavon_ast::Text::new(request.program)
         };
         let mut command = Command::new(program);
         command
@@ -486,7 +488,7 @@ mod tests {
                     .into_iter()
                     .filter(|(name, _)| name == NAME)
                     .collect::<Vec<_>>();
-                assert_eq!(listed, [(NAME.to_owned(), label.to_owned())]);
+                assert_eq!(listed, [(Text::from(NAME), Text::from(label))]);
                 std::fs::remove_dir_all(&dir).unwrap();
             })
         };
@@ -554,8 +556,8 @@ mod tests {
         host.set_environment_variable("WEAVON_SCOPED_CHILD", Some("v"))
             .unwrap();
         let arguments = [
-            "-c".to_owned(),
-            "pwd; printf %s \"$WEAVON_SCOPED_CHILD\"".to_owned(),
+            Text::from("-c"),
+            Text::from("pwd; printf %s \"$WEAVON_SCOPED_CHILD\""),
         ];
         let output = host.run_process("sh", &arguments, b"").unwrap();
         assert_eq!(output.exit_code, 0);
@@ -575,7 +577,7 @@ mod tests {
             ScopedNativeHost::new().with_deadline(Instant::now() + Duration::from_millis(500));
         let start = Instant::now();
         let script = format!("sleep 30 & echo $! > '{pid_file}'; sleep 30");
-        let arguments = ["-c".to_owned(), script];
+        let arguments = [Text::from("-c"), Text::from(script)];
         let error = host.run_process("sh", &arguments, b"").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(
@@ -601,7 +603,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // Without a deadline, a short process ends normally.
         host.set_deadline(None);
-        let output = host.run_process("sh", &["-c".to_owned(), "echo x".to_owned()], b"");
+        let output = host.run_process("sh", &["-c".into(), "echo x".into()], b"");
         assert_eq!(output.unwrap().stdout, b"x\n");
     }
 
@@ -609,7 +611,7 @@ mod tests {
     #[test]
     fn an_output_limit_stops_the_process() {
         let mut host = ScopedNativeHost::new();
-        let arguments = ["-c".to_owned(), "yes".to_owned()];
+        let arguments = [Text::from("-c"), Text::from("yes")];
         let error = host
             .run_process_with(&ProcessRequest {
                 program: "sh",

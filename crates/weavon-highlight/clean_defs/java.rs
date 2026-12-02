@@ -18,9 +18,7 @@ macro_rules! tags {
 
 #[cold]
 pub(crate) fn syntax() -> Syntax {
-    // The build compresses the class list.
-    let classes = include_bytes!(concat!(env!("OUT_DIR"), "/java-classes.zlib"));
-    let classes = crate::inflate(classes, 0).unwrap_or_default();
+    let classes = include_str!("java_classes.txt");
     Lang::new(super::JAVA)
         .list(
             "classes",

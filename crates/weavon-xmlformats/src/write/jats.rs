@@ -81,7 +81,11 @@ pub(super) fn date_parts(value: &MetaValue) -> Option<Vec<String>> {
                 let MetaValue::MetaList(parts) = dates.first()? else {
                     return None;
                 };
-                parts.iter().take(3).map(stringify_meta).collect()
+                parts
+                    .iter()
+                    .take(3)
+                    .map(|v| stringify_meta(v).into_string())
+                    .collect()
             } else {
                 return date_parts(date.get("raw").or_else(|| date.get("literal"))?);
             }
@@ -176,11 +180,13 @@ impl Write<'_> {
         }
         for reference in children {
             match reference {
-                Block::Div(a, blocks) if refs.is_empty() => {
+                Block::Div(b) if refs.is_empty() => {
+                    let (a, blocks) = &**b;
                     let citation = tagged("mixed-citation", "", self.caption(blocks)?);
                     mixed.push(container("ref", &self.id(&a.id), citation));
                 }
-                Block::Header(_, _, inlines) => {
+                Block::Header(b) => {
+                    let (_, _, inlines) = &**b;
                     heading = Some(tagged("title", "", self.inlines(inlines)?));
                 }
                 _ => {}
@@ -340,16 +346,17 @@ impl Write<'_> {
     }
 }
 
-pub(super) type Fields = std::collections::BTreeMap<String, MetaValue>;
+pub(super) type Fields = std::collections::BTreeMap<weavon_ast::Text, MetaValue>;
 
 /// Returns the cited references with their identifiers, in metadata order.
-pub(super) fn reference_index(doc: &Pandoc) -> Vec<(String, &Fields)> {
+pub(super) fn reference_index(doc: &Pandoc) -> Vec<(weavon_ast::Text, &Fields)> {
     let Some(MetaValue::MetaList(references)) = doc.meta.get("references") else {
         return Vec::new();
     };
     let mut cited = std::collections::HashSet::new();
     weavon_ast::walk::query_inlines(doc, |inline| {
-        if let Inline::Cite(citations, _) = inline {
+        if let Inline::Cite(b) = inline {
+            let (citations, _) = &**b;
             cited.extend(citations.iter().map(|citation| citation.id.clone()));
         }
     });

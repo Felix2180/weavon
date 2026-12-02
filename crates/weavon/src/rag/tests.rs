@@ -57,23 +57,23 @@ Text with [a [span]{.x} link](rel/page.html){.btn} and `code`{.rust}.\n\n\
 ::: {.callout kind=\"tip\" title=\"Hint\"}\nKeep me.\n:::\n",
     );
     doc.blocks
-        .push(Block::RawBlock(Format::new("html"), "<script/>".into()));
+        .push(Block::raw_block(Format::new("html"), "<script/>".into()));
     clean_ast_for_llm(&mut doc, Some("https://example.com/docs/"));
     assert_eq!(
         doc.blocks[0],
-        Block::Header(1, Attr::default(), vec![Inline::Str("Title".into())])
+        Block::header(1, Attr::default(), vec![Inline::Str("Title".into())])
     );
     let Block::Para(inlines) = &doc.blocks[1] else {
         panic!("{:?}", doc.blocks[1]);
     };
     assert!(inlines.iter().any(|inline| matches!(
         inline,
-        Inline::Link(attr, children, target)
-            if attr.is_empty()
-                && stringify(children) == "a span link"
-                && target.url == "https://example.com/docs/rel/page.html"
+        Inline::Link(b)
+            if b.0.is_empty()
+                && stringify(&b.1) == "a span link"
+                && b.2.url == "https://example.com/docs/rel/page.html"
     )));
-    assert!(inlines.contains(&Inline::Code(Attr::default(), "code".into())));
+    assert!(inlines.contains(&Inline::code(Attr::default(), "code".into())));
     assert!(
         !inlines
             .iter()
@@ -84,11 +84,11 @@ Text with [a [span]{.x} link](rel/page.html){.btn} and `code`{.rust}.\n\n\
     };
     assert!(matches!(
         image.as_slice(),
-        [Inline::Image(_, _, target)] if target.url == "https://example.com/docs/img/logo.png"
+        [Inline::Image(b)] if b.2.url == "https://example.com/docs/img/logo.png"
     ));
     assert_eq!(
         doc.blocks[3],
-        Block::CodeBlock(
+        Block::code_block(
             Attr::new("", vec!["python".into()], vec![]),
             "print(1)".into()
         )
@@ -103,7 +103,7 @@ fn the_cleaner_keeps_tracked_changes_and_drops_raw_inlines() {
     let mut doc = Pandoc {
         meta: Meta::default(),
         blocks: vec![Block::Para(vec![
-            Inline::Span(
+            Inline::span(
                 Attr::new(
                     "",
                     vec!["insertion".into()],
@@ -111,8 +111,8 @@ fn the_cleaner_keeps_tracked_changes_and_drops_raw_inlines() {
                 ),
                 vec![Inline::Str("new".into())],
             ),
-            Inline::RawInline(Format::new("html"), "<br>".into()),
-            Inline::Span(Attr::default(), vec![]),
+            Inline::raw_inline(Format::new("html"), "<br>".into()),
+            Inline::span(Attr::default(), vec![]),
         ])],
     };
     clean_ast_for_llm(&mut doc, None);
@@ -120,7 +120,7 @@ fn the_cleaner_keeps_tracked_changes_and_drops_raw_inlines() {
         panic!();
     };
     assert_eq!(inlines.len(), 1);
-    assert!(matches!(&inlines[0], Inline::Span(attr, _) if attr.has_class("insertion")));
+    assert!(matches!(&inlines[0], Inline::Span(b) if b.0.has_class("insertion")));
 }
 
 #[test]
@@ -358,11 +358,11 @@ fn chunking_stops_at_the_output_limit_with_large_metadata() {
     // chunks need 1 GB.
     let mut meta = Meta::default();
     meta.0.insert(
-        "title".to_owned(),
-        MetaValue::MetaString("t".repeat(200_000)),
+        "title".into(),
+        MetaValue::MetaString("t".repeat(200_000).into()),
     );
     let blocks: Vec<Block> = (0..5_000)
-        .map(|index| Block::Para(vec![Inline::Str(format!("w{index}"))]))
+        .map(|index| Block::Para(vec![Inline::Str(format!("w{index}").into())]))
         .collect();
     let options = ChunkOptions {
         max_tokens: 1,
@@ -383,9 +383,6 @@ fn chunking_stops_at_the_output_limit_with_large_metadata() {
     let error = chunk_document(&many, &options, &mut context).unwrap_err();
     assert_eq!(
         error,
-        Error::App(format!(
-            "The chunks exceed the output limit of {} bytes.",
-            4 << 20
-        ))
+        Error::App(format!("The chunks exceed the output limit of {} bytes.", 4 << 20).into())
     );
 }

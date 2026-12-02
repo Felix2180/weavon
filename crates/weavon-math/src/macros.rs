@@ -238,7 +238,7 @@ impl<'a> Reader<'a> {
 /// text with each macro use expanded.
 pub(crate) fn expand(tex: &str) -> Vec<char> {
     let chars: Vec<char> = tex.chars().collect();
-    if !tex.contains("command") && !tex.contains("\\DeclareMathOperator") {
+    if !tex.contains('\\') || (!tex.contains("command") && !tex.contains("\\DeclareMathOperator")) {
         return chars;
     }
     let mut macros: HashMap<Vec<char>, Macro> = HashMap::new();

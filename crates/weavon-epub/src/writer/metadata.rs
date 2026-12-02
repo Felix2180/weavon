@@ -69,7 +69,7 @@ impl Metadata {
             .or_else(|| {
                 meta.get("lang")
                     .or_else(|| meta.get("language"))
-                    .map(stringify_meta)
+                    .map(|value| stringify_meta(value).into_string())
             })
             .unwrap_or_else(|| {
                 context.host().environment_variable("LANG").map_or_else(
@@ -158,7 +158,7 @@ impl Metadata {
                     if matches!(value, MetaValue::MetaList(_)) {
                         String::new()
                     } else {
-                        stringify_meta(plain_value(value))
+                        stringify_meta(plain_value(value)).into_string()
                     }
                 })
             });
@@ -235,7 +235,7 @@ impl Metadata {
 
 pub(super) fn text(meta: &Meta, key: &str) -> Option<String> {
     meta.get(key)
-        .map(stringify_meta)
+        .map(|value| stringify_meta(value).into_string())
         .filter(|value| !value.is_empty())
 }
 
@@ -249,7 +249,9 @@ fn values(value: &MetaValue) -> impl Iterator<Item = &MetaValue> {
 
 fn field(value: &MetaValue, key: &str) -> Option<String> {
     match value {
-        MetaValue::MetaMap(map) => map.get(key).map(stringify_meta),
+        MetaValue::MetaMap(map) => map
+            .get(key)
+            .map(|value| stringify_meta(value).into_string()),
         _ => None,
     }
 }
@@ -269,7 +271,7 @@ struct Entry {
 impl Entry {
     fn from_meta(value: &MetaValue, fields: &[&'static str]) -> Self {
         Self {
-            text: stringify_meta(plain_value(value)),
+            text: stringify_meta(plain_value(value)).into_string(),
             fields: fields
                 .iter()
                 .filter_map(|&name| {
@@ -302,7 +304,7 @@ impl Entry {
                 .filter_map(|&name| {
                     element.attrs.iter().find_map(|(attr, value)| {
                         (attr.prefix.as_deref() == Some("opf") && attr.local == input_field(name))
-                            .then(|| (name, value.clone()))
+                            .then(|| (name, value.to_string()))
                     })
                 })
                 .collect(),
@@ -444,7 +446,7 @@ fn extra_metadata(
             && element.name.prefix.as_deref() == Some("dc")
         {
             entries
-                .entry(element.name.local.clone())
+                .entry(element.name.local.to_string())
                 .or_default()
                 .push(element);
         }

@@ -360,7 +360,8 @@ impl<'a> Evaluator<'a, '_> {
                     Value::Builtin(format!("{name}.{key}"))
                 }
                 Value::Content(content) if key == "body" => match content.as_slice() {
-                    [Item::Block(Block::Header(_, _, xs))] => {
+                    [Item::Block(Block::Header(b))] => {
+                        let (_, _, xs) = &**b;
                         self.spend(content.weight(), pos)?;
                         let flow = xs.iter().cloned().map(Item::Inline).collect();
                         self.new_content(flow, pos)?

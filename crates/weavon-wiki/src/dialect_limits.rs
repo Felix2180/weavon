@@ -168,10 +168,12 @@ fn writers_check_output_size_at_the_limit() {
     let doc = Pandoc {
         blocks: vec![
             Block::Para(vec![
-                Inline::Str("a".repeat(10 << 20)),
-                Inline::Str("b".repeat(9 << 20)),
+                Inline::Str("a".repeat(10 << 20).into()),
+                Inline::Str("b".repeat(9 << 20).into()),
             ]),
-            Block::BlockQuote(vec![Block::Para(vec![Inline::Str("c".repeat(1 << 20))])]),
+            Block::BlockQuote(vec![Block::Para(vec![Inline::Str(
+                "c".repeat(1 << 20).into(),
+            )])]),
         ],
         ..Pandoc::default()
     };
@@ -226,7 +228,7 @@ fn code_closers_keep_line_suffixes() {
 
     let doc = read("vimwiki", "{{{\ncode\n  }}}  \nafter", &mut context).unwrap();
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::CodeBlock(_, code), Block::Para(_)] if code == "code")
+        matches!(doc.blocks.as_slice(), [Block::CodeBlock(b), Block::Para(_)] if (&b.1) == "code")
     );
 
     let doc = read(
@@ -238,7 +240,7 @@ fn code_closers_keep_line_suffixes() {
     assert_eq!(
         doc.blocks,
         vec![
-            Block::CodeBlock(Default::default(), "code".into()),
+            Block::code_block(Default::default(), "code".into()),
             Block::Para(vec![
                 Inline::Str("tail".into()),
                 Inline::Space,
@@ -253,7 +255,7 @@ fn code_closers_keep_line_suffixes() {
     )
     .unwrap();
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::CodeBlock(_, a), Block::CodeBlock(_, b), Block::Para(_)] if a == "a" && b == "b")
+        matches!(doc.blocks.as_slice(), [Block::CodeBlock(a), Block::CodeBlock(b), Block::Para(_)] if a.1 == "a" && b.1 == "b")
     );
     let doc = read(
         "twiki",
@@ -262,14 +264,14 @@ fn code_closers_keep_line_suffixes() {
     )
     .unwrap();
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::CodeBlock(_, a), Block::Para(items)]
-        if a == "a" && items == &[Inline::Str("<verbatim>b</verbatim>".into())])
+        matches!(doc.blocks.as_slice(), [Block::CodeBlock(bx), Block::Para(items)]
+        if (&bx.1) == "a" && items == &[Inline::Str("<verbatim>b</verbatim>".into())])
     );
 
     let doc = read("vimwiki", "{{{\nfoo }}}\n}}}\nafter", &mut context).unwrap();
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::CodeBlock(_, code), Block::Para(_)]
-        if code == "foo }}}")
+        matches!(doc.blocks.as_slice(), [Block::CodeBlock(b), Block::Para(_)]
+        if (&b.1) == "foo }}}")
     );
 }
 
@@ -281,9 +283,9 @@ fn twiki_macros_use_the_current_frame() {
         panic!("Expected a paragraph");
     };
     assert!(
-        matches!(items.as_slice(), [Inline::Link(_, label, _), Inline::Space, Inline::Span(attr, body)]
-        if label == &[Inline::Str("*%A{x".into())] && attr.classes == ["twiki-macro", "B"]
-            && body == &[Inline::Str("y".into())])
+        matches!(items.as_slice(), [Inline::Link(l), Inline::Space, Inline::Span(s)]
+        if l.1 == [Inline::Str("*%A{x".into())] && s.0.classes == ["twiki-macro", "B"]
+            && s.1 == [Inline::Str("y".into())])
     );
 
     for marker in ["_", "*", "__"] {
@@ -293,9 +295,9 @@ fn twiki_macros_use_the_current_frame() {
             panic!("Expected a paragraph");
         };
         assert!(
-            matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(attr, body)]
-            if prefix == marker && attr.classes == ["twiki-macro", "A"]
-                && body == &[Inline::Str(format!("x{marker} %B{{y"))])
+            matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(b)]
+            if prefix == marker && b.0.classes == ["twiki-macro", "A"]
+                && b.1 == [Inline::Str(format!("x{marker} %B{{y").into())])
         );
     }
     let doc = read("twiki", "_%A_x_%", &mut context).unwrap();
@@ -303,8 +305,8 @@ fn twiki_macros_use_the_current_frame() {
         panic!("Expected a paragraph");
     };
     assert!(
-        matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(attr, body)]
-        if prefix == "_" && attr.classes == ["twiki-macro", "A_x_"] && body.is_empty())
+        matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(b)]
+        if prefix == "_" && b.0.classes == ["twiki-macro", "A_x_"] && b.1.is_empty())
     );
 }
 
@@ -325,7 +327,7 @@ fn vimwiki_images_keep_single_classes() {
                 panic!("Expected a paragraph");
             };
             assert!(
-                matches!(items.as_slice(), [Inline::Image(attr, _, _)] if attr.classes == expected),
+                matches!(items.as_slice(), [Inline::Image(b)] if b.0.classes == expected),
                 "{input}"
             );
         }
@@ -344,8 +346,8 @@ fn vimwiki_local_targets_keep_wikilink_class() {
         panic!("Expected a paragraph");
     };
     assert!(
-        matches!(items.as_slice(), [Inline::Link(local, _, a), Inline::Space, Inline::Link(file, _, b)]
-        if local.classes == ["wikilink"] && file.classes.is_empty() && a.url == "file:f.txt" && a == b)
+        matches!(items.as_slice(), [Inline::Link(local), Inline::Space, Inline::Link(file)]
+        if local.0.classes == ["wikilink"] && file.0.classes.is_empty() && local.2.url == "file:f.txt" && local.2 == file.2)
     );
 }
 
@@ -367,8 +369,8 @@ fn vimwiki_inner_style_uses_closing_marker_first() {
         panic!("Expected a paragraph");
     };
     assert!(
-        matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(attr, empty), Inline::Strong(body), Inline::Space, Inline::Str(suffix)]
-        if prefix == "*a" && attr.id == "b" && empty.is_empty() && body == &[Inline::Str("b".into())] && suffix == "c")
+        matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(bx), Inline::Strong(body), Inline::Space, Inline::Str(suffix)]
+        if prefix == "*a" && bx.0.id == "b" && bx.1.is_empty() && body == &[Inline::Str("b".into())] && suffix == "c")
     );
 
     let doc = read("vimwiki", "_a _b_ c_", &mut Context::pure()).unwrap();
@@ -438,7 +440,7 @@ fn wiki_writer_links_use_original_labels() {
     use weavon_ast::{Attr, Target};
 
     let link = |label: &str, target| {
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![Inline::Str(label.into())],
             Target::new(target, ""),

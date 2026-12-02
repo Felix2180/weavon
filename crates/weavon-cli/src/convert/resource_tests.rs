@@ -149,8 +149,7 @@ fn loads_document_translations_and_warns_for_missing_labels() {
 fn figure_label(files: &[(&str, &str)], lang: &str) -> (Text, Vec<LogMessage>) {
     let mut host = PureHost::default();
     for (name, text) in files {
-        host.files
-            .insert((*name).to_owned(), text.as_bytes().to_vec());
+        host.files.insert((*name).into(), text.as_bytes().to_vec());
     }
     let mut context = Context::new(Box::new(host));
     load_translations(Some(lang), Phase::Reader, "/u", &mut context);
@@ -237,9 +236,9 @@ fn the_sandbox_read_skips_a_folder() {
 #[test]
 fn a_template_outside_the_data_folder_gives_a_log_record() {
     let mut host = PureHost::default();
-    host.files.insert("t.json".to_owned(), b"t".to_vec());
+    host.files.insert("t.json".into(), b"t".to_vec());
     host.files
-        .insert("/u/templates/d.json".to_owned(), b"d".to_vec());
+        .insert("/u/templates/d.json".into(), b"d".to_vec());
     let mut context = Context::new(Box::new(host));
     let settings = Settings::default();
     let files = TemplateFiles::new(&settings, "/u");
@@ -293,7 +292,7 @@ fn the_citation_filter_reads_its_files_under_the_sandbox() {
             ..Settings::default()
         };
         let mut context = Context::new(Box::new(SandboxHost::new(&settings, &[], &data)));
-        context.state.user_data_dir = Some(data.clone());
+        context.state.user_data_dir = Some(data.as_str().into());
         let citation = weavon::ast::Citation {
             id: "a".into(),
             prefix: Vec::new(),
@@ -304,7 +303,7 @@ fn the_citation_filter_reads_its_files_under_the_sandbox() {
         };
         let mut doc = Pandoc {
             meta: Meta::default(),
-            blocks: vec![Block::Para(vec![Inline::Cite(vec![citation], Vec::new())])],
+            blocks: vec![Block::Para(vec![Inline::cite(vec![citation], Vec::new())])],
         };
         add_citation_metadata(&mut doc, &settings);
         run_citeproc(
@@ -606,7 +605,7 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
         meta: Meta::default(),
         blocks: vec![Block::Para(
             urls.iter()
-                .map(|u| Inline::Image(Attr::default(), vec![], Target::new(*u, "")))
+                .map(|u| Inline::image(Attr::default(), vec![], Target::new(*u, "")))
                 .collect(),
         )],
     };
@@ -623,7 +622,7 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
         ctx.media.insert(
             "media/image1.png".to_owned(),
             weavon::MediaItem {
-                mime_type: "image/png".to_owned(),
+                mime_type: "image/png".into(),
                 contents: png.to_vec(),
             },
         );
@@ -633,13 +632,14 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
         let Block::Para(inlines) = &doc.blocks[0] else {
             panic!("expected Para");
         };
-        let Inline::Image(_, _, target) = &inlines[0] else {
+        let Inline::Image(b) = &inlines[0] else {
             panic!("expected Image");
         };
+        let (_, _, target) = &**b;
         assert_eq!(target.url, expected_ast, "dir={dir}");
         assert_eq!(
             ctx.log(),
-            &[LogMessage::Extracting(expected_log.to_owned())],
+            &[LogMessage::Extracting(expected_log.into())],
             "dir={dir}"
         );
         assert_eq!(ctx.host().read_file(expected_ast).unwrap(), png);
@@ -650,7 +650,7 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     ctx.media.insert(
         "../evil/../../secret.png".to_owned(),
         weavon::MediaItem {
-            mime_type: "image/png".to_owned(),
+            mime_type: "image/png".into(),
             contents: png.to_vec(),
         },
     );
@@ -659,9 +659,10 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     let Block::Para(inlines) = &doc.blocks[0] else {
         panic!("expected Para");
     };
-    let Inline::Image(_, _, target) = &inlines[0] else {
+    let Inline::Image(bx) = &inlines[0] else {
         panic!("expected Image");
     };
+    let (_, _, target) = &**bx;
     assert!(target.url.starts_with("safe_dir/"));
     assert!(!target.url.contains(".."));
     assert!(target.url.ends_with(".png"));
@@ -678,11 +679,11 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     };
     assert!(matches!(
         &inlines[0],
-        Inline::Image(_, _, t) if t.url == "md_out/photo.png"
+        Inline::Image(b) if b.2.url == "md_out/photo.png"
     ));
     assert!(matches!(
         &inlines[1],
-        Inline::Span(attr, _) if attr.classes == vec!["image", "placeholder"]
+        Inline::Span(b) if b.0.classes == vec!["image", "placeholder"]
     ));
     assert_eq!(ctx.host().read_file("md_out/photo.png").unwrap(), png);
 
@@ -744,7 +745,7 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     ctx.media.insert(
         "media/embedded.png".to_owned(),
         weavon::MediaItem {
-            mime_type: "image/png".to_owned(),
+            mime_type: "image/png".into(),
             contents: png.to_vec(),
         },
     );
@@ -755,11 +756,11 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     };
     assert!(matches!(
         &inlines[0],
-        Inline::Image(_, _, t) if t.url == format!("{out_dir_str}/media/embedded.png")
+        Inline::Image(b) if b.2.url == format!("{out_dir_str}/media/embedded.png")
     ));
     assert!(matches!(
         &inlines[1],
-        Inline::Image(_, _, t) if t.url == "local_only.png"
+        Inline::Image(b) if b.2.url == "local_only.png"
     ));
     assert_eq!(
         std::fs::read(out_dir.join("media/embedded.png")).unwrap(),

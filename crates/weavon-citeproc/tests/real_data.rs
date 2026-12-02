@@ -81,7 +81,7 @@ fn the_locales_of_the_data_directory_parse_and_merge() {
     };
     assert!(parse_locales(&format!("{data}/csl/locales")) >= 60);
     let mut context = Context::native();
-    context.state.user_data_dir = Some(data);
+    context.state.user_data_dir = Some(data.into());
     let text = "<style xmlns=\"http://purl.org/net/xbiblio/csl\"><citation><layout><text term=\"and\"/></layout></citation></style>";
     let style = weavon_citeproc::parse_style(&mut context, text).unwrap();
     for (tag, and) in [

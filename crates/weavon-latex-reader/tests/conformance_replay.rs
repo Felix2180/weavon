@@ -24,7 +24,9 @@ mod tests {
     fn fixture_string(value: &str) -> String {
         // The fixture files use only single-line basic strings.
         // A literal tab is valid in TOML and needs an escape in JSON.
-        json::value_from_json(&value.replace('\t', "\\t")).unwrap()
+        json::value_from_json::<weavon_ast::Text>(&value.replace('\t', "\\t"))
+            .unwrap()
+            .into_string()
     }
 
     #[derive(Default)]

@@ -55,7 +55,8 @@ impl BinaryWriter for DocxWriter {
             native
                 .then(|| doc.meta.0.get("default-table-style").map(stringify_meta))
                 .flatten()
-                .filter(|name| !name.is_empty()),
+                .filter(|name| !name.is_empty())
+                .map(weavon_ast::Text::into_string),
         );
         let mut renderer = Renderer {
             options,

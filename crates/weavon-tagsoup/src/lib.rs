@@ -5,8 +5,9 @@
 mod tokens;
 
 pub use tokens::{
-    RenderOptions, Token, TokenKind, escape_into, render, render_close, render_comment,
-    render_open, show_token, tokenize,
+    AttrRange, BorrowedAttr, BorrowedToken, BorrowedTokenKind, BorrowedTokens, RenderOptions,
+    Token, TokenKind, escape_into, render, render_close, render_comment, render_open,
+    render_open_borrowed, show_borrowed_token, show_token, tokenize, tokenize_borrowed,
 };
 
 #[cfg(test)]

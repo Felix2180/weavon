@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     /// True when the group that the next token opens holds one group and
     /// spaces before it, nothing else. Pandoc reads the inner group as the
     /// argument: `\emph{{x}}` is `\emph{x}`, `\emph{{x} }` keeps a group.
@@ -12,7 +12,8 @@ impl<'c> Parser<'c> {
     /// next token: 0 after its `{` was consumed.
     pub(super) fn whole_group_after(&self, skip: usize) -> bool {
         if self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
-            let mut at = self.raw_position() + skip;
+            let base = self.raw_position();
+            let mut at = base + skip;
             while self
                 .tokens
                 .get(at)
@@ -20,9 +21,16 @@ impl<'c> Parser<'c> {
             {
                 at += 1;
             }
-            self.scanned
-                .set(self.scanned.get() + at - self.raw_position());
-            let Some(&end) = self.group_ends.get(&at) else {
+            self.scanned.set(self.scanned.get() + at - base);
+            if !self
+                .tokens
+                .get(at)
+                .is_some_and(|tok| tok.kind == Kind::Open)
+            {
+                return false;
+            }
+            let ends = self.group_ends.get_or_init(|| match_groups(&self.tokens));
+            let Some(&end) = ends.get(&at) else {
                 return false;
             };
             return self
@@ -53,23 +61,26 @@ impl<'c> Parser<'c> {
         nesting == 0 && tokens.next().is_some_and(|tok| tok.kind == Kind::Close)
     }
 
+    #[inline]
     pub(super) fn peek_kind(&mut self) -> R<Option<Kind>> {
         self.expand()?;
-        Ok(self.peek_raw().map(|tok| tok.kind.clone()))
+        Ok(self.peek_raw().map(|tok| tok.kind))
     }
 
+    #[inline]
     pub(super) fn skip_spaces(&mut self) {
         while matches!(
-            self.peek_raw().map(|tok| &tok.kind),
+            self.peek_raw().map(|tok| tok.kind),
             Some(Kind::Space | Kind::Newline | Kind::Comment)
         ) {
             self.bump();
         }
     }
 
+    #[inline]
     pub(super) fn skip_blank(&mut self) {
         while matches!(
-            self.peek_raw().map(|tok| &tok.kind),
+            self.peek_raw().map(|tok| tok.kind),
             Some(Kind::Space | Kind::Newline | Kind::Comment | Kind::Par)
         ) {
             self.bump();
@@ -77,14 +88,16 @@ impl<'c> Parser<'c> {
     }
 
     /// Skips the spaces after a control word, as TeX does.
+    #[inline]
     pub(super) fn skip_word_spaces(&mut self) {
-        while matches!(self.peek_raw().map(|tok| &tok.kind), Some(Kind::Space)) {
+        while matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Space)) {
             self.bump();
         }
     }
 
+    #[inline]
     pub(super) fn star(&mut self) -> bool {
-        if matches!(self.peek_raw().map(|tok| &tok.kind), Some(Kind::Other('*'))) {
+        if matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Other('*'))) {
             self.bump();
             true
         } else {
@@ -96,23 +109,24 @@ impl<'c> Parser<'c> {
     /// One letter of a run of letters is one token, as in TeX.
     pub(super) fn argument_tokens(&mut self) -> Option<Vec<Tok>> {
         self.skip_spaces();
-        match &self.peek_raw()?.kind {
+        let next = *self.peek_raw()?;
+        match next.kind {
             Kind::Open => {
                 self.bump();
                 Some(self.tokens_until_close())
             }
             Kind::Close | Kind::Par => None,
-            Kind::Letters(text) if text.chars().nth(1).is_some() => {
+            Kind::Letters if self.tok_text(&next).chars().nth(1).is_some() => {
                 let tok = self.bump()?;
-                let mut letters: Vec<Tok> = tok
-                    .text
-                    .chars()
+                let text = self.tok_text(&tok);
+                let mut letters: Vec<Tok> = text
+                    .char_indices()
                     .zip(tok.column..)
-                    .map(|(letter, column)| Tok {
-                        kind: Kind::Letters(letter.to_string()),
-                        text: letter.to_string(),
+                    .map(|((offset, ch), column)| Tok {
+                        kind: Kind::Letters,
+                        span: tok.span.slice(offset, ch.len_utf8()),
                         column,
-                        ..tok.clone()
+                        ..tok
                     })
                     .collect();
                 let first = letters.remove(0);
@@ -144,6 +158,21 @@ impl<'c> Parser<'c> {
         (out, false)
     }
 
+    /// Consumes tokens up to and including the matching `}`, without
+    /// allocating a `Vec<Tok>`. Returns false if input ends before `}`.
+    pub(super) fn skip_until_close_or_end(&mut self) -> bool {
+        let mut nesting = 0usize;
+        while let Some(tok) = self.bump() {
+            match tok.kind {
+                Kind::Open => nesting += 1,
+                Kind::Close if nesting == 0 => return true,
+                Kind::Close => nesting -= 1,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Skips the spaces, comments and line ends before a `[`: Pandoc
     /// reads an optional argument after them. Consumes nothing when no `[`
     /// follows.
@@ -158,6 +187,18 @@ impl<'c> Parser<'c> {
     /// The number of tokens before the `[` of an optional argument, and
     /// true when a line end is among them.
     pub(super) fn bracket_gap(&self) -> Option<(usize, bool)> {
+        let first = self.peek_raw()?;
+        match first.kind {
+            Kind::Other('[') => {
+                self.scanned.set(self.scanned.get() + 1);
+                return Some((0, false));
+            }
+            Kind::Space | Kind::Newline | Kind::Comment => {}
+            _ => {
+                self.scanned.set(self.scanned.get() + 1);
+                return None;
+            }
+        }
         let mut tokens = self.scan().peekable();
         let gap = skip_option_gap(&mut tokens, usize::MAX);
         tokens
@@ -181,10 +222,32 @@ impl<'c> Parser<'c> {
         let mut rounds = Rounds::default();
         loop {
             self.round(&mut rounds)?;
-            if self.bracket_tokens().is_none() {
+            if !self.skip_bracket_tokens() {
                 return Ok(());
             }
         }
+    }
+
+    /// Consumes a `[...]` optional argument without allocating a `Vec<Tok>`.
+    pub(super) fn skip_bracket_tokens(&mut self) -> bool {
+        self.skip_to_bracket();
+        let Some(start) = self.peek_raw() else {
+            return false;
+        };
+        if start.kind != Kind::Other('[') {
+            return false;
+        }
+        self.bump();
+        let mut nesting = 0usize;
+        while let Some(tok) = self.bump() {
+            match tok.kind {
+                Kind::Open => nesting += 1,
+                Kind::Close => nesting = nesting.saturating_sub(1),
+                Kind::Other(']') if nesting == 0 => break,
+                _ => {}
+            }
+        }
+        true
     }
 
     /// The tokens of a `[...]` argument without its brackets.
@@ -212,13 +275,107 @@ impl<'c> Parser<'c> {
     /// The source text of a required argument, without macro expansion.
     pub(super) fn argument_source_text(&mut self) -> Text {
         self.argument_tokens()
-            .map(|tokens| tokens_text(&tokens))
+            .map(|tokens| self.tokens_text(&tokens))
             .unwrap_or_default()
+    }
+
+    /// Consumes a `{...}` group or single token like `argument_tokens`,
+    /// without allocating a `Vec<Tok>`.
+    pub(super) fn skip_argument_tokens(&mut self) {
+        if !self.finished
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && self.recorders.is_empty()
+            && let Some([open, inner, close]) = self.tokens.get(self.position..self.position + 3)
+            && open.kind == Kind::Open
+            && !matches!(inner.kind, Kind::Open | Kind::Close)
+            && close.kind == Kind::Close
+        {
+            self.position += 3;
+            self.bumps += 3;
+            self.expansion_call = None;
+            return;
+        }
+        self.skip_spaces();
+        let Some(&next) = self.peek_raw() else {
+            return;
+        };
+        match next.kind {
+            Kind::Open => {
+                self.bump();
+                self.skip_until_close_or_end();
+            }
+            Kind::Close | Kind::Par => {}
+            Kind::Letters if self.tok_text(&next).chars().nth(1).is_some() => {
+                let Some(tok) = self.bump() else { return };
+                let text = self.tok_text(&tok);
+                let mut chars = text.chars();
+                if let Some(first_ch) = chars.next() {
+                    let first_len = first_ch.len_utf8();
+                    let rest = Tok {
+                        kind: Kind::Letters,
+                        span: tok.span.slice(first_len, text.len() - first_len),
+                        column: tok.column + 1,
+                        ..tok
+                    };
+                    self.pending.push(rest);
+                }
+            }
+            _ => {
+                self.bump();
+            }
+        }
     }
 
     /// The text of a required argument after macro expansion, as Pandoc
     /// reads keys, labels, paths and names.
     pub(super) fn argument_text(&mut self) -> R<Text> {
+        self.skip_spaces();
+        if !self.finished
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && self.recorders.is_empty()
+            && self
+                .tokens
+                .get(self.position)
+                .is_some_and(|tok| tok.kind == Kind::Open && tok.span.is_source())
+        {
+            // Fast path: scan contiguous source tokens until matching `}` when
+            // no macro-expandable token (`Word`, or `Symbol` with macros) appears.
+            let check_symbols =
+                !self.macros.is_empty() && self.extensions.contains(Extension::LatexMacros);
+            let mut idx = self.position + 1;
+            let mut nesting = 0usize;
+            let start_byte = self.tokens[self.position].span.byte_start()
+                + self.tokens[self.position].span.len();
+            let mut expected_byte = start_byte;
+            let mut fast_end = None;
+            while let Some(tok) = self.tokens.get(idx) {
+                if !tok.span.is_source() || tok.span.byte_start() != expected_byte {
+                    break;
+                }
+                match tok.kind {
+                    Kind::Word => break,
+                    Kind::Symbol(_) if check_symbols => break,
+                    Kind::Open => nesting += 1,
+                    Kind::Close if nesting == 0 => {
+                        fast_end = Some((idx, expected_byte));
+                        break;
+                    }
+                    Kind::Close => nesting -= 1,
+                    _ => {}
+                }
+                expected_byte += tok.span.len();
+                idx += 1;
+            }
+            if let Some((close_idx, end_byte)) = fast_end {
+                let consumed = close_idx + 1 - self.position;
+                self.position = close_idx + 1;
+                self.bumps += consumed;
+                self.expansion_call = None;
+                return Ok(weavon_ast::Text::new(&self.input[start_byte..end_byte]));
+            }
+        }
         self.argument_text_with(false, |_| true)
     }
 
@@ -233,7 +390,7 @@ impl<'c> Parser<'c> {
         }
         self.bump();
         let mut nesting = 0usize;
-        let mut text = Text::new();
+        let mut text = Text::default();
         let mut rounds = Rounds::default();
         while let Some(kind) = self.peek_kind()? {
             self.round(&mut rounds)?;
@@ -247,7 +404,7 @@ impl<'c> Parser<'c> {
                 _ => {}
             }
             if let Some(tok) = self.bump().filter(&mut keep) {
-                text.push_str(&tok.text);
+                text.push_str(self.tok_text(&tok));
             }
         }
         if required_end {
@@ -287,10 +444,7 @@ impl<'c> Parser<'c> {
             return Ok(inlines);
         }
         let tokens = self.argument_tokens().unwrap_or_default();
-        if tokens
-            .first()
-            .is_some_and(|tok| matches!(tok.kind, Kind::Word(_)))
-        {
+        if tokens.first().is_some_and(|tok| tok.kind == Kind::Word) {
             self.skip_word_spaces();
         }
         self.inlines_of(tokens)
@@ -300,7 +454,8 @@ impl<'c> Parser<'c> {
     fn skip_stream_noops(&mut self) {
         while self
             .peek_raw()
-            .is_some_and(|tok| matches!(&tok.kind, Kind::Word(name) if is_stream_noop(name)))
+            .and_then(|tok| self.tok_word(tok))
+            .is_some_and(is_stream_noop)
         {
             self.bump();
             self.skip_word_spaces();
@@ -350,7 +505,7 @@ impl<'c> Parser<'c> {
         self.skip_spaces();
         if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
             self.bump();
-            self.tokens_until_close();
+            self.skip_until_close_or_end();
         }
     }
 
@@ -369,7 +524,7 @@ impl<'c> Parser<'c> {
 
     /// The error of Pandoc for a construct that the input ends inside.
     pub(super) fn ends_inside(&self, message: &str) -> R<()> {
-        let lines = self.line_offsets.len() - usize::from(self.input.ends_with('\n'));
+        let lines = self.line_offsets().len() - usize::from(self.input.ends_with('\n'));
         let line = u32::try_from(lines + 1).unwrap_or(u32::MAX);
         self.stop_at(line, 2, message)
     }
@@ -397,9 +552,9 @@ impl<'c> Parser<'c> {
 
     pub(super) fn require_link_text(&mut self) -> R<()> {
         self.skip_spaces();
-        let paragraph_gap = self
-            .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Par && tok.text.matches('\n').count() > 1);
+        let paragraph_gap = self.peek_raw().is_some_and(|tok| {
+            tok.kind == Kind::Par && self.tok_text(tok).bytes().filter(|&b| b == b'\n').count() > 1
+        });
         self.skip_blank();
         if self.peek_raw().is_none() {
             self.ends_inside(if paragraph_gap {
@@ -412,30 +567,29 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn end_environment(&mut self) {
-        if self.peek_raw().is_some_and(|tok| tok.is_word("end")) {
+        if self.peek_raw().is_some_and(|tok| self.is_word(tok, "end")) {
             self.bump();
-            self.argument_tokens();
+            self.skip_argument_tokens();
         }
     }
 
     /// The parse error of Pandoc for the next token.
     pub(super) fn unexpected(&self) -> Stop {
         let Some(tok) = self.peek_raw() else {
-            return Stop::Unexpected(Text::new());
+            return Stop::Unexpected(Text::default());
         };
-        let shown = match &tok.kind {
-            Kind::Word(name) => {
-                let spelling = self.diagnostic_spelling(tok, self.scan().nth(1));
-                format!(
-                    "(CtrlSeq \"{name}\") {}",
-                    weavon_ast::json::show_string(&spelling)
-                )
-            }
-            _ => format!("Symbol \"{}\"", tok.text),
+        let shown = if let Some(name) = self.tok_word(tok) {
+            let spelling = self.diagnostic_spelling(tok, self.scan().nth(1));
+            format!(
+                "(CtrlSeq \"{name}\") {}",
+                weavon_ast::json::show_string(&spelling)
+            )
+        } else {
+            format!("Symbol \"{}\"", self.tok_text(tok))
         };
         let (line, column) = (tok.line, tok.column);
         let source = if self.source_name.is_empty() {
-            Text::new()
+            String::new()
         } else {
             format!("\"{}\" ", self.source_name)
         };
@@ -445,9 +599,9 @@ impl<'c> Parser<'c> {
         // Pandoc names no file and shows no source line for an error at the
         // first token of the input.
         if (line, column) == (1, 1) && self.pending.is_empty() {
-            return Stop::Unexpected(format!(
-                "Error at \"source\" (line 1, column 1):\n{message}"
-            ));
+            return Stop::Unexpected(
+                format!("Error at \"source\" (line 1, column 1):\n{message}").into(),
+            );
         }
         self.error_at(tok, &message)
     }
@@ -459,34 +613,32 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn error_at_position(&self, line: u32, column: u32, message: &str) -> Stop {
+        let offsets = self.line_offsets();
         let index = usize::try_from(line).unwrap_or(1).saturating_sub(1);
-        let source_line = self.line_offsets.get(index).map_or("", |&start| {
-            let end = self
-                .line_offsets
-                .get(index + 1)
-                .copied()
-                .unwrap_or(self.input.len());
+        let source_line = offsets.get(index).map_or("", |&start| {
+            let end = offsets.get(index + 1).copied().unwrap_or(self.input.len());
             self.input[start..end].trim_end_matches(['\r', '\n'])
         });
         let caret = " ".repeat(usize::try_from(column).unwrap_or(1).saturating_sub(1));
         let source = if self.source_name.is_empty() {
-            Text::new()
+            String::new()
         } else {
             format!("\"{}\" ", self.source_name)
         };
-        Stop::Unexpected(format!(
-            "Error at {source}(line {line}, column {column}):\n{message}\n{source_line}\n{caret}^"
-        ))
+        Stop::Unexpected(
+            format!(
+                "Error at {source}(line {line}, column {column}):\n{message}\n{source_line}\n{caret}^"
+            )
+            .into(),
+        )
     }
 
     pub(super) fn macro_not_found(&self, call: &Tok, paragraph: bool) -> Stop {
-        let name = match &call.kind {
-            Kind::Word(name) => name.as_str(),
-            _ => call.text.as_str(),
-        };
+        let call_text = self.tok_text(call);
+        let name = self.tok_word(call).unwrap_or(call_text);
         let prefix = if paragraph { "() or " } else { "" };
         let (line, column) = (call.line, call.column);
-        let spelling = weavon_ast::json::show_string(&call.text);
+        let spelling = weavon_ast::json::show_string(call_text);
         self.error_at(call, &format!(
             "unexpected {prefix}Tok (line {line}, column {column}) (CtrlSeq \"{name}\") {spelling}\nexpecting end of input\nMacro not found"
         ))
@@ -591,7 +743,7 @@ impl<'c> Parser<'c> {
             && (!grammar.spaces_only
                 || (grammar.options == ArgumentOptions::Graphics && options > 0))
         {
-            if !tok.text.contains("\n\n") && tokens.next().is_none() {
+            if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
                 return self.ends_inside("unexpected ()");
             }
             if let Some(call) = &self.expansion_call {
@@ -600,7 +752,7 @@ impl<'c> Parser<'c> {
             // Pandoc stops at the line after the first blank line.
             return self.stop_at(tok.line + 2, 1, "unexpected ()");
         }
-        let is_name = |tok: &Tok| matches!(tok.kind, Kind::Word(_) | Kind::Symbol(_));
+        let is_name = |tok: &Tok| matches!(tok.kind, Kind::Word | Kind::Symbol(_));
         match grammar.required {
             ArgumentRule::Group if tok.kind == Kind::Open => return Ok(()),
             ArgumentRule::Name if is_name(tok) => return Ok(()),
@@ -634,22 +786,23 @@ impl<'c> Parser<'c> {
         if let Some(call) = &self.expansion_call {
             return Err(self.macro_not_found(call, false));
         }
+        let tok_text = self.tok_text(tok);
         let mut shown = match tok.kind {
             Kind::Newline | Kind::Par => Text::from("\n"),
-            Kind::Comment => tok.text.trim_end_matches('\n').into(),
-            _ => tok.text.clone(),
+            Kind::Comment => tok_text.trim_end_matches('\n').into(),
+            _ => weavon_ast::Text::new(tok_text),
         };
-        if matches!(tok.kind, Kind::Word(_))
+        if tok.kind == Kind::Word
             && let Some(space) = tokens.next().filter(|next| next.kind == Kind::Space)
         {
-            shown.push_str(&space.text);
+            shown.push_str(self.tok_text(space));
         }
         Err(self.error_at(tok, &format!("unexpected {shown}")))
     }
 
     /// True when `tok` is a macro or a conditional that the parser expands.
     pub(super) fn expands(&self, tok: &Tok) -> bool {
-        let Kind::Word(word) = &tok.kind else {
+        let Some(word) = self.tok_word(tok) else {
             return false;
         };
         let macros = self.extensions.contains(Extension::LatexMacros);
@@ -659,14 +812,25 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn expands_raw_token(&self, tok: &Tok) -> bool {
-        match &tok.kind {
-            Kind::Symbol(c) => self.macros.contains_key(&c.to_string()),
-            _ => self.expands(tok) || matches!(&tok.kind, Kind::Word(name) if is_stream_noop(name)),
+        match tok.kind {
+            Kind::Symbol(c) => {
+                if self.macros.is_empty() {
+                    return false;
+                }
+                let mut buf = [0u8; 4];
+                self.macros.contains_key(c.encode_utf8(&mut buf))
+            }
+            Kind::Word => self.expands(tok) || self.tok_word(tok).is_some_and(is_stream_noop),
+            _ => false,
         }
     }
 }
 
-pub(super) fn name_in<'a>(mut tokens: impl Iterator<Item = &'a Tok>) -> Option<Text> {
+pub(super) fn name_in_cow<'a, 't>(
+    mut tokens: impl Iterator<Item = &'t Tok>,
+    input: &'a str,
+    pool: &TextPool,
+) -> Option<std::borrow::Cow<'a, str>> {
     let mut first = tokens.next()?;
     while first.kind == Kind::Space {
         first = tokens.next()?;
@@ -674,14 +838,38 @@ pub(super) fn name_in<'a>(mut tokens: impl Iterator<Item = &'a Tok>) -> Option<T
     if first.kind != Kind::Open {
         return None;
     }
-    let mut name = Text::new();
+    let second = tokens.next()?;
+    if second.kind == Kind::Close {
+        return Some(std::borrow::Cow::Borrowed(""));
+    }
+    let third = tokens.next()?;
+    if third.kind == Kind::Close {
+        if second.span.is_source() {
+            let start = second.span.byte_start();
+            return Some(std::borrow::Cow::Borrowed(
+                &input[start..start + second.span.len()],
+            ));
+        }
+        return Some(std::borrow::Cow::Owned(second.text(input, pool).to_owned()));
+    }
+    let mut name = String::new();
+    name.push_str(second.text(input, pool));
+    name.push_str(third.text(input, pool));
     for tok in tokens {
         if tok.kind == Kind::Close {
-            return Some(name);
+            return Some(std::borrow::Cow::Owned(name));
         }
-        name.push_str(&tok.text);
+        name.push_str(tok.text(input, pool));
     }
     None
+}
+
+pub(super) fn name_in<'a>(
+    tokens: impl Iterator<Item = &'a Tok>,
+    input: &str,
+    pool: &TextPool,
+) -> Option<Text> {
+    name_in_cow(tokens, input, pool).map(|name| Text::new(&name))
 }
 
 pub(super) fn without_comments() -> impl FnMut(&Tok) -> bool {
@@ -693,12 +881,20 @@ pub(super) fn without_comments() -> impl FnMut(&Tok) -> bool {
     }
 }
 
-pub(super) fn tokens_text(tokens: &[Tok]) -> Text {
-    tokens.iter().map(|tok| tok.text.as_str()).collect()
+pub(super) fn tokens_text_in(tokens: &[Tok], input: &str, pool: &TextPool) -> Text {
+    let cap: usize = tokens.iter().map(|tok| tok.span.len()).sum();
+    let mut out = Text::with_capacity(cap);
+    for tok in tokens {
+        out.push_str(tok.text(input, pool));
+    }
+    out
 }
 
 pub(super) fn unescape(text: &str) -> Text {
-    let mut out = Text::new();
+    if !text.contains('\\') {
+        return weavon_ast::Text::new(text);
+    }
+    let mut out = Text::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
@@ -710,6 +906,13 @@ pub(super) fn unescape(text: &str) -> Text {
         }
     }
     out
+}
+
+pub(super) fn unescape_owned(text: Text) -> Text {
+    if !text.contains('\\') {
+        return text;
+    }
+    unescape(&text)
 }
 
 /// What must come after a command, after its star and options.
@@ -787,12 +990,13 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
         "vref" | "nocite" | "usepackage" | "footnote" | "footnotetext" | "documentclass"
         | "title" | "author" | "thanks" | "bibliography" | "addbibresource" | "input"
         | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "si" | "num"
-        | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite" => group,
+        | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite" | "part" | "chapter"
+        | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => group,
         _ if multi_citation_mode(name).is_some() => ArgumentGrammar {
             options: Options::MultiCitation,
             ..group
         },
-        _ if citation_mode(name).is_some() || sectioning_level(name).is_some() => group,
+        _ if citation_mode(name).is_some() => group,
         _ => return None,
     })
 }

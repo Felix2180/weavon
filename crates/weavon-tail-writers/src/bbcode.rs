@@ -155,14 +155,19 @@ impl Renderer<'_> {
                     false,
                 );
             }
-            Block::Header(level, _, items) => self.dialect.heading(*level, &self.inlines(items)?),
-            Block::CodeBlock(attr, code) => {
+            Block::Header(b) => {
+                let (level, _, items) = &**b;
+                self.dialect.heading(*level, &self.inlines(items)?)
+            }
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
                 let language = attr
                     .classes
                     .first()
                     .filter(|_| self.dialect != Dialect::Fluxbb);
                 check_output(
-                    code.len().saturating_add(language.map_or(0, String::len)),
+                    code.len()
+                        .saturating_add(language.map_or(0, weavon_ast::Text::len)),
                     self.limit,
                 )?;
                 let open = language.map_or_else(|| "code".into(), |lang| format!("code={lang}"));
@@ -171,11 +176,18 @@ impl Renderer<'_> {
             }
             Block::BlockQuote(blocks) => tag("quote", &format!("\n{}\n", self.blocks(blocks)?)),
             Block::BulletList(items) => return self.list(None, items),
-            Block::OrderedList(attr, items) => return self.list(Some(attr.style), items),
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                return self.list(Some(attr.style), items);
+            }
             Block::DefinitionList(items) => return self.definitions(items),
             Block::HorizontalRule => self.dialect.rule().into(),
-            Block::Div(_, blocks) => return self.blocks(blocks),
-            Block::Figure(_, caption, blocks) => {
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
+                return self.blocks(blocks);
+            }
+            Block::Figure(b) => {
+                let (_, caption, blocks) = &**b;
                 return join_output(
                     [self.blocks(blocks), self.blocks(&caption.long)],
                     "\n",
@@ -184,9 +196,10 @@ impl Renderer<'_> {
                 );
             }
             Block::Table(table) => return self.table(table),
-            Block::RawBlock(format, text) if format == "bbcode" => {
+            Block::RawBlock(b) if b.0 == "bbcode" => {
+                let (_, text) = &**b;
                 check_output(text.len(), self.limit)?;
-                text.clone()
+                text.to_string()
             }
             Block::RawBlock(..) => String::new(),
         };
@@ -291,11 +304,17 @@ impl Renderer<'_> {
                 },
                 items,
             )?,
-            Inline::Superscript(items)
-            | Inline::Subscript(items)
-            | Inline::SmallCaps(items)
-            | Inline::Span(_, items)
-            | Inline::Cite(_, items) => return self.inlines(items),
+            Inline::Superscript(items) | Inline::Subscript(items) | Inline::SmallCaps(items) => {
+                return self.inlines(items);
+            }
+            Inline::Span(b) => {
+                let (_, items) = &**b;
+                return self.inlines(items);
+            }
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                return self.inlines(items);
+            }
             Inline::Quoted(kind, items) => {
                 let quote = if *kind == QuoteType::SingleQuote {
                     '\''
@@ -304,7 +323,8 @@ impl Renderer<'_> {
                 };
                 format!("{quote}{}{quote}", self.inlines(items)?)
             }
-            Inline::Code(_, text) => {
+            Inline::Code(b) => {
+                let (_, text) = &**b;
                 check_output(text.len(), self.limit)?;
                 self.dialect.inline_code(text)
             }
@@ -321,8 +341,14 @@ impl Renderer<'_> {
                 check_output(text.len(), self.limit)?;
                 self.dialect.inline_code(&format!("${text}$"))
             }
-            Inline::Link(_, items, target) => return self.link(items, target),
-            Inline::Image(attr, items, target) => return self.image(attr, items, target),
+            Inline::Link(b) => {
+                let (_, items, target) = &**b;
+                return self.link(items, target);
+            }
+            Inline::Image(b) => {
+                let (attr, items, target) = &**b;
+                return self.image(attr, items, target);
+            }
             Inline::Note(blocks) => {
                 let index = self.notes.len();
                 self.notes.push(String::new());
@@ -333,9 +359,10 @@ impl Renderer<'_> {
                 }
                 format!("({})", index + 1)
             }
-            Inline::RawInline(format, text) if format == "bbcode" => {
+            Inline::RawInline(b) if b.0 == "bbcode" => {
+                let (_, text) = &**b;
                 check_output(text.len(), self.limit)?;
-                text.clone()
+                text.to_string()
             }
             Inline::RawInline(..) => String::new(),
         };

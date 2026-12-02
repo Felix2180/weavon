@@ -16,15 +16,15 @@ use crate::reader::styles::StyleTable;
 pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let limits = ArchiveLimits::from_limits(&context.limits);
     let mut archive = Archive::open(bytes, limits)
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}")))?;
+        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?;
 
     let content_bytes = archive
         .read("content.xml")
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}")))?
+        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?
         .ok_or_else(|| Error::Parse("Could not find content.xml".into()))?;
     let styles_bytes = archive
         .read("styles.xml")
-        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}")))?
+        .map_err(|err| Error::Parse(format!("Could not unzip ODT: {err}").into()))?
         .ok_or_else(|| Error::Parse("Could not find styles.xml".into()))?;
 
     let content_str = decode_part(&content_bytes)?;
@@ -80,15 +80,18 @@ pub fn read_fodt(
                 ))
         });
     if size as u64 > context.limits.max_input_size {
-        return Err(Error::Parse(format!(
-            "FODT input size {} exceeds limit of {} bytes",
-            size, context.limits.max_input_size
-        )));
+        return Err(Error::Parse(
+            format!(
+                "FODT input size {} exceeds limit of {} bytes",
+                size, context.limits.max_input_size
+            )
+            .into(),
+        ));
     }
     let xml_limits = XmlLimits::from_limits(&context.limits);
     let xml_opts = XmlOptions::default();
     let doc = xml::parse(&sources.concat(), &xml_limits, xml_opts).map_err(|err| Error::Xml {
-        file: String::new(),
+        file: weavon_ast::Text::default(),
         message: err.format_pandoc(),
     })?;
 
@@ -122,7 +125,7 @@ fn decode_part(bytes: &[u8]) -> Result<&str> {
 
 fn parse_part(name: &str, text: &str, limits: &XmlLimits, opts: XmlOptions) -> Result<xml::XmlDoc> {
     xml::parse(text, limits, opts).map_err(|err| Error::Xml {
-        file: format!("'{name}'"),
+        file: format!("'{name}'").into(),
         message: err.format_pandoc(),
     })
 }
@@ -158,7 +161,7 @@ mod tests {
                 &mut Context::pure(),
             ),
             Err(Error::Xml {
-                file: String::new(),
+                file: weavon_ast::Text::default(),
                 message: "1:7 (6)-1:11 (10): Unexpected close tag a".into(),
             })
         );
@@ -252,9 +255,9 @@ mod tests {
         let doc = flat("", &code, &mut Context::pure())?;
         assert_eq!(
             doc.blocks,
-            vec![Block::CodeBlock(
+            vec![Block::code_block(
                 Default::default(),
-                format!("a{}b", " ".repeat(1_000))
+                format!("a{}b", " ".repeat(1_000)).into()
             )]
         );
         let mut context = Context::pure();
@@ -282,10 +285,13 @@ mod tests {
             &mut Context::pure(),
         )?;
         assert!(matches!(doc.blocks.as_slice(), [
-            Block::Para(text), Block::BlockQuote(quote), Block::CodeBlock(_, code),
-            Block::Header(0, _, _), Block::Header(9, _, _)
+            Block::Para(text), Block::BlockQuote(quote), Block::CodeBlock(code),
+            Block::Header(h0), Block::Header(h9)
         ] if text == &[Inline::Str("Visible".into())]
-            && quote == &[Block::Para(vec![Inline::Str("Quote".into())])] && code == "Code"));
+            && quote == &[Block::Para(vec![Inline::Str("Quote".into())])]
+            && code.1 == "Code"
+            && h0.0 == 0
+            && h9.0 == 9));
         Ok(())
     }
 
@@ -331,13 +337,14 @@ mod tests {
 </draw:frame></text:p></draw:text-box></draw:frame></text:p>"#,
             &mut context,
         )?;
-        let [Block::Figure(_, caption, body)] = doc.blocks.as_slice() else {
+        let [Block::Figure(bx)] = doc.blocks.as_slice() else {
             return Err(Error::App("Expected a figure.".into()));
         };
+        let (_, caption, body) = &**bx;
         assert_eq!(caption.long, [Block::Plain(Vec::new())]);
         assert!(matches!(body.as_slice(), [Block::Plain(inlines)]
-            if matches!(inlines.as_slice(), [Inline::Image(_, alt, target)]
-                if alt.is_empty() && target.url == "Pictures/image1.gif")));
+            if matches!(inlines.as_slice(), [Inline::Image(b)]
+                if b.1.is_empty() && b.2.url == "Pictures/image1.gif")));
         assert_eq!(context.media.len(), 1);
         assert!(context.media.get("Pictures/image1.gif").is_some());
         Ok(())
@@ -357,19 +364,19 @@ mod tests {
             r#"<office:document-styles xmlns:office="{OFFICE}"><office:styles/></office:document-styles>"#
         );
         zip.write_deflated("content.xml", content.as_bytes())
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         zip.write_deflated("styles.xml", styles.as_bytes())
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         zip.write_stored(href, b"GIF89a")
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         let mut context = Context::pure();
         let bytes = zip
             .finish()
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         let doc = read_odt(&bytes, &ReaderOptions::default(), &mut context)?;
         assert!(matches!(doc.blocks.as_slice(), [Block::Para(inlines)]
-            if matches!(inlines.as_slice(), [Inline::Image(_, _, target)]
-                if target.url == href && context.media.get(&target.url).is_some())));
+            if matches!(inlines.as_slice(), [Inline::Image(b)]
+                if b.2.url == href && context.media.get(&b.2.url).is_some())));
         Ok(())
     }
 
@@ -403,7 +410,10 @@ mod tests {
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::OrderedList(attributes, _) => Some(attributes.start),
+                Block::OrderedList(b) => {
+                    let (attributes, _) = &**b;
+                    Some(attributes.start)
+                }
                 _ => None,
             })
             .collect();
@@ -416,11 +426,11 @@ mod tests {
         let styles = r#"<style:style style:name="Preformatted_20_Text" style:family="paragraph"/><style:style style:name="Source_20_Text" style:family="text"/>"#;
         let body = r#"<text:p text:style-name="Preformatted_20_Text">a<text:tab/>b<text:line-break/>c  <text:s text:c="2"/>d</text:p><text:p>e <text:span text:style-name="Source_20_Text">f<text:line-break/>g</text:span></text:p>"#;
         let doc = flat(styles, body, &mut Context::pure())?;
-        let code = |text: &str| Inline::Code(Default::default(), text.into());
+        let code = |text: &str| Inline::code(Default::default(), text.into());
         assert_eq!(
             doc.blocks,
             vec![
-                Block::CodeBlock(Default::default(), "a b c  d".into()),
+                Block::code_block(Default::default(), "a b c  d".into()),
                 Block::Para(vec![Inline::Str("e".into()), Inline::Space, code("f g")]),
             ]
         );

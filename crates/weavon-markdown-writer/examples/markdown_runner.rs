@@ -38,7 +38,7 @@ fn options(fmt: &str, opts: &Value) -> Result<WriterOptions, String> {
         };
     }
     if let Some(prefix) = opts.get("id_prefix").and_then(Value::as_str) {
-        options.identifier_prefix = prefix.to_owned();
+        options.identifier_prefix = prefix.into();
     }
     options.prefer_ascii = flag("ascii");
     options.table_of_contents = flag("toc");
@@ -76,7 +76,7 @@ fn run(line: &str) -> Value {
     let mut context = Context::pure();
     context.limits.max_nesting_depth = 16_384;
     let output = writer.write(&doc, &options, &mut context);
-    let warnings: Vec<String> = context.log().iter().map(LogMessage::render).collect();
+    let warnings: Vec<weavon_core::Text> = context.log().iter().map(LogMessage::render).collect();
     match output {
         Ok(output) => {
             let mut text = String::from_utf8_lossy(&output.into_bytes()).into_owned();

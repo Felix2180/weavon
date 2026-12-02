@@ -2,8 +2,12 @@
 
 use std::sync::OnceLock;
 
-/// The Weavon Author–Date style in CSL XML.
-pub const DEFAULT_STYLE: &str = include_str!("../data/csl/weavon-author-date.csl");
+/// Returns the Weavon Author–Date style in CSL XML.
+///
+/// The style is compressed in the program and decompressed at the first call.
+pub fn default_style() -> &'static str {
+    crate::blob::text(crate::blob::CSL_STYLE)
+}
 
 /// The CSL terms: a header row, then one term of one locale per row.
 fn terms() -> &'static str {
@@ -258,9 +262,9 @@ mod tests {
 
     #[test]
     fn style_has_weavon_identity_and_rights() {
-        assert!(DEFAULT_STYLE.contains("<id>urn:weavon:style:author-date</id>"));
-        assert!(DEFAULT_STYLE.contains("<title>Weavon Author–Date</title>"));
-        assert!(DEFAULT_STYLE.contains(">MIT OR Apache-2.0</rights>"));
-        assert!(!DEFAULT_STYLE.to_ascii_lowercase().contains("by-sa"));
+        assert!(default_style().contains("<id>urn:weavon:style:author-date</id>"));
+        assert!(default_style().contains("<title>Weavon Author–Date</title>"));
+        assert!(default_style().contains(">MIT OR Apache-2.0</rights>"));
+        assert!(!default_style().to_ascii_lowercase().contains("by-sa"));
     }
 }

@@ -19,7 +19,7 @@ pub fn fetch_resource(
 ) -> Result<(Vec<u8>, Text)> {
     let max_bytes = max_bytes.min(context.limits.max_resource_size);
     let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let too_large = || Error::App(format!("{source}: the resource exceeds the size limit"));
+    let too_large = || Error::App(format!("{source}: the resource exceeds the size limit").into());
     if let Some(data) = data_payload(source) {
         let (header, payload) = data.split_once(',').unwrap_or((data, ""));
         let (mime, bytes) = if let Some(mime) = header.strip_suffix(";base64") {
@@ -27,7 +27,7 @@ pub fn fetch_resource(
         } else {
             (header, decode_percent_bytes(payload, limit))
         };
-        return Ok((bytes.ok_or_else(too_large)?, mime.to_owned()));
+        return Ok((bytes.ok_or_else(too_large)?, weavon_ast::Text::new(mime)));
     }
     if let Some(item) = context.media.get(source) {
         if item.contents.len() > limit {
@@ -66,7 +66,7 @@ pub fn fetch_resource(
                 .next()
                 .unwrap_or(location)
                 .replace(' ', "%20");
-            context.report(LogMessage::Fetching(url.clone()));
+            context.report(LogMessage::Fetching(url.clone().into()));
             let (bytes, mime) = context.host().fetch_url(&url, headers)?;
             if bytes.len() > limit {
                 return Err(too_large());
@@ -86,8 +86,9 @@ pub fn fetch_resource(
         Error::ResourceNotFound(name.into())
     };
     let absolute = Path::new(&path).is_absolute();
+    let path_text = Text::from(path.as_str());
     let candidates = if absolute || resource_path.is_empty() {
-        std::slice::from_ref(&path)
+        std::slice::from_ref(&path_text)
     } else {
         resource_path
     };
@@ -100,7 +101,10 @@ pub fn fetch_resource(
             };
         match context.host().read_file_limited(&candidate, limit) {
             Ok(bytes) => {
-                context.report(LogMessage::LoadedResource(path.clone(), candidate));
+                context.report(LogMessage::LoadedResource(
+                    Text::new(&path),
+                    Text::new(&candidate),
+                ));
                 let mime_path = path
                     .rsplit_once('.')
                     .filter(|(_, ext)| ext.eq_ignore_ascii_case("gz"))
@@ -134,8 +138,8 @@ pub fn media_key(source: &str, mime: &str, contents: &[u8]) -> Text {
     }
     let digest = sha1_hex(contents);
     match crate::mime::preferred_extension(mime) {
-        Some(extension) => format!("{digest}.{extension}"),
-        None => digest,
+        Some(extension) => format!("{digest}.{extension}").into(),
+        None => digest.into(),
     }
 }
 
@@ -191,7 +195,7 @@ mod tests {
             context
                 .host()
                 .write_file(path, bytes)
-                .map_err(|error| Error::Io(error.to_string()))?;
+                .map_err(|error| Error::Io(error.to_string().into()))?;
         }
         let paths = ["absent".into(), "first".into(), "second".into()];
         assert_eq!(
@@ -202,7 +206,7 @@ mod tests {
             context
                 .host()
                 .write_file(path, b"bytes")
-                .map_err(|error| Error::Io(error.to_string()))?;
+                .map_err(|error| Error::Io(error.to_string().into()))?;
             assert_eq!(
                 fetch_resource(&mut context, path, &[], &[], 8)?,
                 (b"bytes".to_vec(), mime.into())
@@ -228,7 +232,7 @@ mod tests {
             let mime = match url {
                 "https://example.com/a" => Some("text/plain".into()),
                 "https://example.com/unknown" => None,
-                _ => return Err(Error::App(format!("Unexpected test URL {url}"))),
+                _ => return Err(Error::App(format!("Unexpected test URL {url}").into())),
             };
             Ok((b"web".to_vec(), mime))
         }
@@ -250,7 +254,7 @@ mod tests {
         context.state.source_url = Some("https://example.com/document".into());
         assert_eq!(
             fetch_resource(&mut context, "//example.com/unknown", &[], &headers, 8)?,
-            (b"web".to_vec(), String::new())
+            (b"web".to_vec(), Text::default())
         );
         assert!(fetch_resource(&mut context, url, &[], &headers, 2).is_err());
         Ok(())

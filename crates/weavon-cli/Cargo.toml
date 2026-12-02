@@ -1,6 +1,6 @@
 [package]
 name = "weavon-cli"
-description = "The command-line program of Weavon"
+description = "Fast single-binary Rust replacement for Pandoc 3.13 with embedded PDF, Lua 5.4, and 194 highlight languages"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

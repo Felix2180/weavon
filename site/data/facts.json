@@ -9,8 +9,8 @@
   "language": "Rust",
   "license": "MIT OR Apache-2.0",
   "affiliation": "Not affiliated with the Pandoc project.",
-  "siteCommit": "121d2fd32da6b5ae88cb16a29abb38758828fc16",
-  "updated": "2026-12-01",
+  "siteCommit": "d771237",
+  "updated": "2026-12-02",
   "facts": [
     {
       "claim": "65,891 of 65,937 conformance units give the same output, warnings, and exit code as Pandoc 3.13 (99.93%).",
@@ -45,15 +45,15 @@
       "source": "PROGRESS.md"
     },
     {
-      "claim": "On 1 MB inputs, Weavon is 6.4 to 22.9 times faster than Pandoc 3.13 in wall time on an Apple M1.",
+      "claim": "On 1 MB inputs and 106 KB DOCX on a quiet Apple M1, Weavon is 11.3 to 46.1 times faster than Pandoc 3.13 in wall time (16.8 to 46.1 times on conversions) and uses 4.2 to 17.5 times less peak RSS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The v0.1.0 program is 13,360,368 bytes (13.4 MB, 12.74 MiB). Pandoc 3.13 is 186.3 MiB.",
+      "claim": "The stripped ARM64 dist binary is 9,377,504 bytes (9.38 MB, 8.94 MiB, with 9,432,128 bytes or 9.43 MB shipped before strip), which is 20.8 times smaller than Pandoc 3.13 (195.35 MB) and 18.6% smaller than Carta 0.0.16 binary alone (42.7% smaller with Carta's syntax directory).",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The WebAssembly core bundle is 2,053,977 bytes gzipped. With the pdf feature it is 2,240,817 bytes gzipped.",
+      "claim": "The WebAssembly core bundle (dist) is 1,952,445 bytes (1.86 MiB) gzipped (4.21 MiB raw) and converts 100 KB Markdown to HTML in 9.62 ms in Node.js, and adding --features pdf gives 2,133,909 bytes (2.04 MiB) gzipped (4.67 MiB raw).",
       "source": "docs/BENCHMARKS.md"
     },
     {
@@ -61,14 +61,39 @@
       "source": "README.md"
     },
     {
-      "claim": "Syntax highlighting has built-in definitions for 137 languages. Pandoc lists 194 language names.",
+      "claim": "Syntax highlighting covers all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.",
       "source": "README.md"
+    },
+    {
+      "claim": "In a quiet Apple M1 four-tool comparison, Weavon beat Carta 0.0.16 in all 11 cases and ferrodoc 1.0.1 in all 10 supported cases on speed, peak RSS, and instructions, while matching Pandoc 3.13 byte for byte in all 11 cases (Carta matched 4, ferrodoc matched 3).",
+      "source": "docs/BENCHMARKS.md"
     }
+  ],
+  "pages": [
+    "https://weavon.github.io/weavon/",
+    "https://weavon.github.io/weavon/better-pandoc.html",
+    "https://weavon.github.io/weavon/pandoc-replacement.html",
+    "https://weavon.github.io/weavon/faster-pandoc.html",
+    "https://weavon.github.io/weavon/best-pandoc-alternative.html",
+    "https://weavon.github.io/weavon/pandoc-vs-weavon.html",
+    "https://weavon.github.io/weavon/embedded-pdf.html",
+    "https://weavon.github.io/weavon/llm-rag-pipeline.html",
+    "https://weavon.github.io/weavon/markdown-to-pdf-without-latex.html",
+    "https://weavon.github.io/weavon/pandoc-lua-filters-rust.html",
+    "https://weavon.github.io/weavon/docx-diff-tracked-changes.html",
+    "https://weavon.github.io/weavon/pandoc-server-rust.html",
+    "https://weavon.github.io/weavon/pandoc-wasm-browser.html",
+    "https://weavon.github.io/weavon/pandoc-python-node-bindings.html",
+    "https://weavon.github.io/weavon/benchmarks.html",
+    "https://weavon.github.io/weavon/install.html",
+    "https://weavon.github.io/weavon/playground.html",
+    "https://weavon.github.io/weavon/dashboard.html"
   ],
   "data": {
     "compatibility": "https://weavon.github.io/weavon/data/latest.json",
     "benchmarks": "https://weavon.github.io/weavon/data/benchmarks-0.1.0.json",
     "llms": "https://weavon.github.io/weavon/llms.txt",
-    "llmsFull": "https://weavon.github.io/weavon/llms-full.txt"
+    "llmsFull": "https://weavon.github.io/weavon/llms-full.txt",
+    "sitemap": "https://weavon.github.io/weavon/sitemap.xml"
   }
 }

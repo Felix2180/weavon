@@ -1,0 +1,110 @@
+name: Container image
+
+# Builds ghcr.io/weavon/weavon for linux/amd64 and linux/arm64 from the archives
+# of the GitHub Release. A tag push starts the Release workflow and this
+# workflow together, so this workflow waits for the archives first.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to build, for example v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Choose the tag and the image name
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::the tag must look like v0.1.0, not '$tag'."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the Linux release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          wanted=(
+            "weavon-$TAG-x86_64-unknown-linux-gnu.tar.gz.sha256"
+            "weavon-$TAG-aarch64-unknown-linux-gnu.tar.gz.sha256"
+          )
+          for attempt in $(seq 1 180); do
+            names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            missing=0
+            for name in "${wanted[@]}"; do
+              grep -qxF "$name" <<<"$names" || missing=1
+            done
+            if [ "$missing" -eq 0 ]; then
+              echo "The release $TAG has the Linux archives."
+              exit 0
+            fi
+            echo "Attempt $attempt. The release $TAG has no Linux archives yet."
+            sleep 30
+          done
+          echo "::error::the release $TAG has no Linux archives after 90 minutes."
+          exit 1
+
+      - name: Log in to the GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # The Dockerfile runs no program of the target platform, so the build
+      # needs no QEMU emulator.
+      - name: Build and push the image
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          set -euo pipefail
+          tags=(--tag "$IMAGE:$TAG")
+          if [[ "$TAG" != *-* ]]; then
+            tags+=(--tag "$IMAGE:latest")
+          fi
+          docker buildx create --name weavon --driver docker-container --use
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg "WEAVON_VERSION=$TAG" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tags[@]}" \
+            --push \
+            .
+
+      - name: Run the pushed image
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm "$IMAGE:$TAG" --version
+          docker run --rm --entrypoint pandoc "$IMAGE:$TAG" --version
+          printf '# Hello\n' | docker run --rm -i "$IMAGE:$TAG" -f markdown -t html | grep -qF '<h1 id="hello">Hello</h1>'
+          docker image inspect "$IMAGE:$TAG" --format 'The image is {{.Size}} bytes.'

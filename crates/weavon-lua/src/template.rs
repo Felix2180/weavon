@@ -136,7 +136,10 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let render_inlines = call.argument(2);
             let table = context_table(cx.lua)?;
             for (key, value) in meta.0 {
-                table.raw_set(key, meta_value(cx, value, &render_blocks, &render_inlines)?)?;
+                table.raw_set(
+                    key.as_str(),
+                    meta_value(cx, value, &render_blocks, &render_inlines)?,
+                )?;
             }
             Ok(Value::Table(table))
         }
@@ -226,7 +229,7 @@ fn data_template(host: &mut Context, name: &str, limit: usize) -> Peek<String> {
         }
     }
     let text = builtin_template(name)
-        .ok_or_else(|| PeekError::Thrown(Error::CouldNotFindDataFile(path).to_string()))?;
+        .ok_or_else(|| PeekError::Thrown(Error::CouldNotFindDataFile(path.into()).to_string()))?;
     if text.len() > limit {
         return Err(PeekError::Thrown(
             "template source exceeded size limit".into(),
@@ -235,80 +238,15 @@ fn data_template(host: &mut Context, name: &str, limit: usize) -> Peek<String> {
     Ok(text.to_owned())
 }
 
-// Use the workspace's BSD-3-Clause templates without a second copy.
+/// Returns the embedded template `name` of `weavon-data`, for example
+/// `default.latex` or the partial `common.latex`.
 fn builtin_template(name: &str) -> Option<&'static str> {
-    macro_rules! templates {
-        ($($name:literal),* $(,)?) => {
-            match name {
-                $($name => Some(include_str!(concat!("../../weavon-data/data/templates/", $name))),)*
-                _ => None,
-            }
-        };
+    // The folder holds the licence of the templates, which is not a template.
+    if name == "LICENSE" {
+        return None;
     }
-    templates! {
-        "affiliations.jats",
-        "after-header-includes.latex",
-        "article.jats_publishing",
-        "common.latex",
-        "default.ansi",
-        "default.asciidoc",
-        "default.bbcode",
-        "default.beamer",
-        "default.biblatex",
-        "default.bibtex",
-        "default.chunkedhtml",
-        "default.commonmark",
-        "default.context",
-        "default.djot",
-        "default.docbook4",
-        "default.docbook5",
-        "default.dokuwiki",
-        "default.dzslides",
-        "default.epub2",
-        "default.epub3",
-        "default.haddock",
-        "default.html4",
-        "default.html5",
-        "default.icml",
-        "default.jats_archiving",
-        "default.jats_articleauthoring",
-        "default.jats_publishing",
-        "default.jira",
-        "default.latex",
-        "default.man",
-        "default.markdown",
-        "default.markua",
-        "default.mediawiki",
-        "default.ms",
-        "default.muse",
-        "default.opendocument",
-        "default.openxml",
-        "default.opml",
-        "default.org",
-        "default.plain",
-        "default.revealjs",
-        "default.rst",
-        "default.rtf",
-        "default.s5",
-        "default.slideous",
-        "default.slidy",
-        "default.t2t",
-        "default.tei",
-        "default.texinfo",
-        "default.textile",
-        "default.typst",
-        "default.vimdoc",
-        "default.xwiki",
-        "default.zimwiki",
-        "document-metadata.latex",
-        "font-settings.latex",
-        "fonts.latex",
-        "hypersetup.latex",
-        "passoptions.latex",
-        "styles.citations.html",
-        "styles.html",
-        "template.typst",
-    }
+    let bytes = weavon_data::data_file(&format!("templates/{name}"))?;
+    std::str::from_utf8(bytes).ok()
 }
 
 pub(crate) fn compile_userdata(call: &Call, host: &mut Context) -> Peek<Value> {
@@ -461,7 +399,7 @@ fn meta_value(cx: &Cx, value: MetaValue, blocks: &Value, inlines: &Value) -> Pee
         MetaValue::MetaMap(items) => {
             let table = context_table(cx.lua)?;
             for (key, item) in items {
-                table.raw_set(key, meta_value(cx, item, blocks, inlines)?)?;
+                table.raw_set(key.as_str(), meta_value(cx, item, blocks, inlines)?)?;
             }
             Ok(Value::Table(table))
         }

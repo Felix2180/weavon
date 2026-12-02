@@ -5,6 +5,17 @@ use super::Converter;
 use super::formatting::{normalize_inline_list, tokenize_text_preserving_edges};
 use super::runs::{RawInline, strip_hyperlink_underline};
 
+fn has_any_field(items: &[RawInline]) -> bool {
+    items.iter().any(|item| match item {
+        RawInline::FldBegin
+        | RawInline::FldSeparate
+        | RawInline::FldEnd
+        | RawInline::FldInstr(_) => true,
+        RawInline::Tracked { items, .. } | RawInline::Link { items, .. } => has_any_field(items),
+        _ => false,
+    })
+}
+
 impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn resolve_fields(
         &mut self,
@@ -23,20 +34,26 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<Vec<RawInline>> {
         let max_depth = self.context.limits.max_nesting_depth;
         if field_depth > max_depth {
-            return Err(Error::Parse(format!(
-                "DOCX field nesting exceeded limit of {max_depth} levels"
-            )));
+            return Err(Error::Parse(
+                format!("DOCX field nesting exceeded limit of {max_depth} levels").into(),
+            ));
         }
-        let mut out: Vec<RawInline> = Vec::new();
+        // Without any fields anywhere in `items` (including inside links and
+        // tracked spans), each item stays as it is.
+        if !has_any_field(&items) {
+            return Ok(items);
+        }
+        let mut out: Vec<RawInline> = Vec::with_capacity(items.len());
         let mut stack: Vec<ActiveFieldSlot> = Vec::new();
 
         for item in items {
             match item {
                 RawInline::FldBegin => {
                     if stack.len() >= max_depth {
-                        return Err(Error::Parse(format!(
-                            "DOCX field nesting exceeded limit of {max_depth} levels"
-                        )));
+                        return Err(Error::Parse(
+                            format!("DOCX field nesting exceeded limit of {max_depth} levels")
+                                .into(),
+                        ));
                     }
                     stack.push(ActiveFieldSlot {
                         instr: String::new(),
@@ -130,7 +147,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         if upper.starts_with("XE ") {
             let args = split_field_args(trimmed[3..].trim());
             if let Some(entry) = args.first() {
-                return vec![RawInline::Inline(Inline::Span(
+                return vec![RawInline::Inline(Inline::span(
                     Attr::new(
                         "",
                         vec!["indexref".into()],
@@ -157,9 +174,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         if (upper.starts_with("PAGEREF ") || upper.starts_with("REF "))
             && let Some(anchor) = parse_ref_instr(trimmed)
         {
+            let mut target = Text::default();
+            target.push('#');
+            target.push_str(&anchor);
             return vec![RawInline::Link {
-                target: format!("#{anchor}"),
-                title: Text::new(),
+                target,
+                title: Text::default(),
                 items: result,
             }];
         }
@@ -184,21 +204,27 @@ impl<'a, 'b> Converter<'a, 'b> {
         let val: serde_json::Value = serde_json::from_str(&instr[json_start..]).ok()?;
         let items = val.get("citationItems")?.as_array()?;
         let mut citations = Vec::new();
+        let i64_to_text = |n: i64| {
+            use std::fmt::Write;
+            let mut out = Text::default();
+            let _ = write!(out, "{n}");
+            out
+        };
         for item in items {
             let id = item
                 .get("id")
                 .and_then(|v| {
                     v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .map(Text::new)
+                        .or_else(|| v.as_i64().map(i64_to_text))
                 })
                 .or_else(|| {
                     item.get("itemData")
                         .and_then(|d| d.get("id"))
                         .and_then(|v| {
                             v.as_str()
-                                .map(str::to_owned)
-                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                                .map(Text::new)
+                                .or_else(|| v.as_i64().map(i64_to_text))
                         })
                 })
                 .unwrap_or_default();
@@ -209,7 +235,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let mut obj = item_data.clone();
                 if let Some(map) = obj.as_object_mut() {
                     // Pandoc keys each reference by the citationItem's `id`.
-                    map.insert("id".to_owned(), serde_json::Value::String(id.clone()));
+                    map.insert("id".to_owned(), serde_json::Value::String(id.to_string()));
                 }
                 let arr_json = serde_json::Value::Array(vec![obj]).to_string();
                 if let Ok(refs) = weavon_citeproc::csljson::read_references(
@@ -217,7 +243,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     self.context.limits.max_nesting_depth,
                 ) {
                     for r in refs {
-                        let ref_id = r.id.clone();
+                        let ref_id = Text::new(&r.id);
                         self.references
                             .insert(ref_id, weavon_citeproc::csljson::reference_to_meta(&r));
                     }
@@ -271,7 +297,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             return None;
         }
         let display_inlines = self.render_raw_inlines(result);
-        Some(Inline::Cite(citations, display_inlines))
+        Some(Inline::cite(citations, display_inlines))
     }
 }
 
@@ -312,9 +338,9 @@ pub(super) fn is_caption_label(instr: &str) -> bool {
 fn parse_hyperlink_instr(instr: &str) -> Option<(Text, Text)> {
     let rest = instr.trim()[9..].trim();
     let tokens = split_field_args(rest);
-    let mut url: Option<String> = None;
-    let mut anchor: Option<String> = None;
-    let mut tooltip: Option<String> = None;
+    let mut url: Option<Text> = None;
+    let mut anchor: Option<Text> = None;
+    let mut tooltip: Option<Text> = None;
     let mut i = 0usize;
     while i < tokens.len() {
         match tokens[i].as_str() {
@@ -338,22 +364,31 @@ fn parse_hyperlink_instr(instr: &str) -> Option<(Text, Text)> {
             }
             other => {
                 if url.is_none() {
-                    url = Some(other.to_owned());
+                    url = Some(Text::new(other));
                 }
             }
         }
         i += 1;
     }
     let target = match (url, anchor) {
-        (Some(u), Some(a)) => format!("{u}#{a}"),
+        (Some(mut u), Some(a)) => {
+            u.push('#');
+            u.push_str(&a);
+            u
+        }
         (Some(u), None) => u,
-        (None, Some(a)) => format!("#{a}"),
+        (None, Some(a)) => {
+            let mut out = Text::default();
+            out.push('#');
+            out.push_str(&a);
+            out
+        }
         (None, None) => return None,
     };
     Some((target, tooltip.unwrap_or_default()))
 }
 
-fn parse_ref_instr(instr: &str) -> Option<String> {
+fn parse_ref_instr(instr: &str) -> Option<Text> {
     let rest = instr.split_once(char::is_whitespace)?.1.trim();
     let tokens = split_field_args(rest);
     // Only emit a Link when the `\h` (create hyperlink) switch is present.
@@ -365,7 +400,7 @@ fn parse_ref_instr(instr: &str) -> Option<String> {
         .find(|t| !t.is_empty() && !t.starts_with('\\'))
 }
 
-fn split_field_args(s: &str) -> Vec<String> {
+fn split_field_args(s: &str) -> Vec<Text> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
     while let Some(&ch) = chars.peek() {
@@ -375,7 +410,7 @@ fn split_field_args(s: &str) -> Vec<String> {
         }
         if ch == '"' {
             chars.next();
-            let mut arg = String::new();
+            let mut arg = Text::default();
             while let Some(c) = chars.next() {
                 if c == '"' {
                     break;
@@ -392,7 +427,7 @@ fn split_field_args(s: &str) -> Vec<String> {
             }
             out.push(arg);
         } else {
-            let mut arg = String::new();
+            let mut arg = Text::default();
             while let Some(&c) = chars.peek() {
                 if c.is_whitespace() {
                     break;

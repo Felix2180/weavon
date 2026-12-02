@@ -6,7 +6,7 @@ mod tables;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target, Text};
 use weavon_core::{Context, Error, LogMessage, Reader, ReaderOptions, Result, SourcePos, Sources};
 
 use crate::limit;
@@ -81,8 +81,8 @@ struct State<'a> {
     context: &'a mut Context,
     options: &'a ReaderOptions,
     attributes: HashMap<String, String>,
-    labels: HashMap<String, (Vec<Inline>, u64)>,
-    notes: HashMap<String, (Vec<Inline>, u64)>,
+    labels: HashMap<Text, (Vec<Inline>, u64)>,
+    notes: HashMap<Text, (Vec<Inline>, u64)>,
     includes: HashSet<PathBuf>,
     ids: HashSet<String>,
     suffixes: HashMap<String, usize>,
@@ -142,7 +142,7 @@ impl State<'_> {
                         name.extend([
                             Inline::Space,
                             Inline::Str("(".into()),
-                            Inline::Link(
+                            Inline::link(
                                 Attr::default(),
                                 vec![Inline::Str(email.into())],
                                 Target::new(format!("mailto:{email}"), ""),
@@ -202,7 +202,7 @@ impl State<'_> {
                 if value.is_empty() {
                     MetaValue::MetaBool(true)
                 } else {
-                    MetaValue::MetaString(value)
+                    MetaValue::MetaString(value.into())
                 },
             );
         }
@@ -234,11 +234,11 @@ impl State<'_> {
         let path = parent.parent().unwrap_or(Path::new("")).join(target);
         let display = path.to_string_lossy();
         if self.context.host().is_sandboxed() {
-            return Err(Error::ResourceNotFound(display.into_owned()));
+            return Err(Error::ResourceNotFound(display.into_owned().into()));
         }
         if self.includes.contains(&include_key(&path)) {
             self.context.report(LogMessage::CouldNotLoadIncludeFile(
-                display.into_owned(),
+                display.into_owned().into(),
                 SourcePos::default(),
             ));
             return Ok(None);

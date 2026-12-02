@@ -290,7 +290,9 @@ fn remove_title_block(meta: &Meta, blocks: &mut Vec<Block>) {
         _ => String::new(),
     };
     let block_text = |block: &Block| match block {
-        Block::Para(inlines) | Block::Plain(inlines) | Block::Header(_, _, inlines) => {
+        Block::Para(inlines) | Block::Plain(inlines) => Some(text::plain(inlines)),
+        Block::Header(b) => {
+            let (_, _, inlines) = &**b;
             Some(text::plain(inlines))
         }
         _ => None,

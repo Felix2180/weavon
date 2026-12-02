@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod characters;
 mod compile;
+mod fast;
 mod match_set;
 mod search;
 #[cfg(test)]
@@ -87,6 +88,9 @@ pub(crate) struct Compiled {
     pub(crate) expression: Regex,
     groups: HashMap<usize, Regex>,
     first: Option<FirstChars>,
+    /// The backtracking matcher, for a pattern where it gives the result
+    /// of the set search.
+    fast: Option<fast::Fast>,
     ordered: bool,
     probe: bool,
 }
@@ -111,18 +115,53 @@ impl Compiled {
         {
             return None;
         }
-        Some(match_budgeted(
+        let mut fast_steps = 0;
+        let compiled_key = std::ptr::from_ref(self) as usize;
+        if let Some(fast) = &self.fast
+            && !(self.probe && dead_ends.1.contains(&compiled_key))
+        {
+            let mut slots = [None; fast::GROUPS];
+            match fast.run(input, &mut slots, max_steps) {
+                Ok((found, steps)) => {
+                    let found = found.map(|len| RegexMatch {
+                        len,
+                        captures: (0..)
+                            .zip(slots)
+                            .filter_map(|(group, slot)| Some((group, slot?)))
+                            .collect(),
+                    });
+                    return Some((found, steps));
+                }
+                Err(bail) => {
+                    fast_steps = bail.steps;
+                    if bail.budget_exhausted || fast_steps >= max_steps {
+                        return Some((None, fast_steps.min(max_steps)));
+                    }
+                    if self.probe {
+                        dead_ends.1.insert(compiled_key);
+                    }
+                }
+            }
+        }
+        let remaining_budget = max_steps.saturating_sub(fast_steps);
+        let (found, fallback_steps) = match_budgeted(
             &self.groups,
             &self.expression,
             input,
             Search {
-                max_steps,
+                max_steps: remaining_budget,
                 ordered: self.ordered,
                 probe: self.probe,
                 dead_ends,
                 base,
             },
-        ))
+        );
+        let total_steps = if fast_steps > 0 {
+            fast_steps.saturating_add(fallback_steps).min(max_steps)
+        } else {
+            fallback_steps
+        };
+        Some((found, total_steps))
     }
 
     #[cfg(test)]
@@ -144,6 +183,7 @@ pub(crate) fn compile(
     Ok(Compiled {
         groups: capturing_groups(&expression),
         first: first_chars_of_match(&expression),
+        fast: fast::Fast::new(&expression),
         ordered: ordered_search_applies(&expression),
         probe: probe_applies(&expression),
         expression,
@@ -434,12 +474,16 @@ pub(crate) struct Search<'a> {
 /// patterns of the syntax definitions, so the memory is valid for each
 /// call on the same line. A pattern that lives for one call only (a
 /// dynamic rule) needs its own empty memory.
+/// Tuple field `0` stores dead-end `(pattern_ptr, line_offset)` pairs for the
+/// probe; field `1` stores `Compiled` pointers whose fast matcher bailed on the
+/// current line so subsequent positions go directly to the memoized probe.
 #[derive(Debug, Default)]
-pub(crate) struct DeadEnds(HashSet<(usize, usize)>);
+pub(crate) struct DeadEnds(HashSet<(usize, usize)>, HashSet<usize>);
 
 impl DeadEnds {
     /// Forgets all dead ends, for a new line.
     pub(crate) fn clear(&mut self) {
         self.0.clear();
+        self.1.clear();
     }
 }

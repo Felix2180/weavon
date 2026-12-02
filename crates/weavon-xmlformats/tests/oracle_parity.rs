@@ -132,7 +132,8 @@ impl Oracle {
         let writer =
             weavon_xmlformats::writer(format).ok_or_else(|| io::Error::other("Missing writer."))?;
         let mut context = Context::native();
-        context.state.resource_path = vec![self.suite.to_string_lossy().into_owned()];
+        context.state.resource_path =
+            vec![weavon_ast::Text::new(self.suite.to_string_lossy().as_ref())];
         let (exit, actual, err) = match writer.write(doc, &options, &mut context) {
             Ok(output) => {
                 let mut text = output.into_bytes();

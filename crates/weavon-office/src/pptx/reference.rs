@@ -487,7 +487,7 @@ impl Reference {
         limits.max_input_size = limits.max_resource_size;
         let name = options.reference_doc.as_deref().unwrap_or(&path);
         let mut package = Package::open_with_error(&data, &limits, "PPTX reference", |error| {
-            Error::Parse(format!("Could not parse reference-doc {name:?}: {error}"))
+            Error::Parse(format!("Could not parse reference-doc {name:?}: {error}").into())
         })?;
         Self::import(&mut package, context)
     }
@@ -810,7 +810,7 @@ impl Reference {
                 context.report(LogMessage::PowerpointTemplateWarning(format!(
                     "Couldn't find layout named {:?} in provided reference doc. Falling back to the default included with pandoc.",
                     layout.name()
-                )));
+                ).into()));
                 layouts.insert(layout.name().into(), part);
             }
         }
@@ -1110,8 +1110,8 @@ pub(super) fn relationship(
     external: bool,
 ) -> Relationship {
     Relationship {
-        id: format!("rId{id}"),
-        kind: format!("{R}/{kind}"),
+        id: format!("rId{id}").into(),
+        kind: format!("{R}/{kind}").into(),
         target: target.into(),
         external,
     }

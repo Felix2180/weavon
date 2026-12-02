@@ -3,7 +3,19 @@
 use crate::walk::{Visitor, query};
 use crate::{
     Alignment, Attr, Block, Cell, Format, Inline, Meta, MetaValue, Pandoc, Row, Table, TableBody,
+    Text,
 };
+
+#[test]
+fn compact_node_sizes_and_inline_text_storage() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(std::mem::size_of::<Inline>(), 32);
+        assert_eq!(std::mem::size_of::<Block>(), 32);
+        assert_eq!(std::mem::size_of::<Text>(), 24);
+    }
+    assert!(!Text::new("hello").is_heap_allocated());
+}
 
 #[test]
 fn format_names_are_equal_without_regard_to_letter_case() {
@@ -30,6 +42,24 @@ fn a_format_compares_with_text_without_regard_to_letter_case() {
 }
 
 #[test]
+fn format_comparison_uses_full_unicode_case_folding() {
+    assert_eq!(Format::new("AΣ"), Format::new("aς"));
+    assert_eq!(Format::new("AΣ"), Format::new("aσ"));
+    assert_eq!(Format::new("aς"), Format::new("aσ"));
+    assert!(Format::new("AΣ") == "aς");
+    assert!(Format::new("AΣ") == *"aς");
+    assert!(Format::new("AΣ") == "aσ");
+    assert!(Format::new("aς") == "aσ");
+    assert_eq!(Format::new("STRASSE"), Format::new("straße"));
+    assert!(Format::new("STRASSE") == "straße");
+    assert_eq!(Format::new("ſ"), Format::new("s"));
+    assert!(Format::new("ſ") == "s");
+    assert_eq!(Format::new("\u{13A0}"), Format::new("\u{AB70}"));
+    assert_ne!(Format::new("\u{A7CE}"), Format::new("\u{A7CF}"));
+    assert_ne!(Format::new("straße"), Format::new("strase"));
+}
+
+#[test]
 fn query_shows_each_element_to_the_visitor() {
     #[derive(Default)]
     struct Count {
@@ -46,7 +76,7 @@ fn query_shows_each_element_to_the_visitor() {
     }
     let doc = Pandoc {
         meta: Default::default(),
-        blocks: vec![Block::Div(
+        blocks: vec![Block::div(
             Attr::default(),
             vec![Block::Para(vec![
                 Inline::Emph(vec![Inline::Str("a".into())]),

@@ -3,10 +3,10 @@
   "schema": 1,
   "weavonVersion": "0.1.0",
   "pandocVersion": "3.13",
-  "siteCommit": "121d2fd32da6b5ae88cb16a29abb38758828fc16",
+  "siteCommit": "d771237",
   "measuredRelease": "v0.1.0",
   "measuredDate": "2026-11-30",
-  "generatedDate": "2026-12-01",
+  "generatedDate": "2026-12-02",
   "sources": [
     "spec/capabilities.json",
     "spec/baseline.json",
@@ -100,7 +100,7 @@
       "equal": 468,
       "total": 468
     },
-    "highlightLanguages": 137
+    "highlightLanguages": 194
   },
   "inputFormats": [
     {

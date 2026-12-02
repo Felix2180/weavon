@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
+pub use compact_str::CompactString;
+
 /// The string type of the document model.
 ///
-/// Use this alias for each string that the tree holds.
-pub type Text = String;
+/// Use this alias for each string that the tree holds. Short strings (up to
+/// 24 bytes on 64-bit targets) are stored inline without a heap allocation.
+pub type Text = CompactString;
 
 /// The version of the document model, as `pandoc -t json` writes it.
 pub const API_VERSION: [i64; 4] = [1, 23, 1, 2];
@@ -65,27 +68,59 @@ pub enum Block {
     /// A block of lines. Each item is one line.
     LineBlock(Vec<Vec<Inline>>),
     /// A code block with attributes.
-    CodeBlock(Attr, Text),
+    CodeBlock(Box<(Attr, Text)>),
     /// A raw block in the given format.
-    RawBlock(Format, Text),
+    RawBlock(Box<(Format, Text)>),
     /// A block quote.
     BlockQuote(Vec<Block>),
     /// An ordered list: the list attributes and the items.
-    OrderedList(ListAttributes, Vec<Vec<Block>>),
+    OrderedList(Box<(ListAttributes, Vec<Vec<Block>>)>),
     /// A bullet list. Each item is a list of blocks.
     BulletList(Vec<Vec<Block>>),
     /// A definition list. Each item is a term and its definitions.
     DefinitionList(Vec<(Vec<Inline>, Vec<Vec<Block>>)>),
     /// A heading: the level, the attributes and the text.
-    Header(i64, Attr, Vec<Inline>),
+    Header(Box<(i64, Attr, Vec<Inline>)>),
     /// A horizontal rule.
     HorizontalRule,
     /// A table.
     Table(Box<Table>),
     /// A figure: the attributes, the caption and the content.
-    Figure(Attr, Caption, Vec<Block>),
+    Figure(Box<(Attr, Caption, Vec<Block>)>),
     /// A generic block container with attributes.
-    Div(Attr, Vec<Block>),
+    Div(Box<(Attr, Vec<Block>)>),
+}
+
+impl Block {
+    /// Makes a [`Block::CodeBlock`].
+    pub fn code_block(attr: Attr, text: Text) -> Self {
+        Block::CodeBlock(Box::new((attr, text)))
+    }
+
+    /// Makes a [`Block::RawBlock`].
+    pub fn raw_block(format: Format, text: Text) -> Self {
+        Block::RawBlock(Box::new((format, text)))
+    }
+
+    /// Makes a [`Block::OrderedList`].
+    pub fn ordered_list(attr: ListAttributes, items: Vec<Vec<Block>>) -> Self {
+        Block::OrderedList(Box::new((attr, items)))
+    }
+
+    /// Makes a [`Block::Header`].
+    pub fn header(level: i64, attr: Attr, inlines: Vec<Inline>) -> Self {
+        Block::Header(Box::new((level, attr, inlines)))
+    }
+
+    /// Makes a [`Block::Figure`].
+    pub fn figure(attr: Attr, caption: Caption, blocks: Vec<Block>) -> Self {
+        Block::Figure(Box::new((attr, caption, blocks)))
+    }
+
+    /// Makes a [`Block::Div`].
+    pub fn div(attr: Attr, blocks: Vec<Block>) -> Self {
+        Block::Div(Box::new((attr, blocks)))
+    }
 }
 
 /// An inline element.
@@ -110,9 +145,9 @@ pub enum Inline {
     /// Quoted text.
     Quoted(QuoteType, Vec<Inline>),
     /// A citation: the citation data and the fallback text.
-    Cite(Vec<Citation>, Vec<Inline>),
+    Cite(Box<(Vec<Citation>, Vec<Inline>)>),
     /// Inline code with attributes.
-    Code(Attr, Text),
+    Code(Box<(Attr, Text)>),
     /// A space between words.
     Space,
     /// A line break in the source that is not a line break in the output.
@@ -122,15 +157,47 @@ pub enum Inline {
     /// TeX math.
     Math(MathType, Text),
     /// Raw inline content in the given format.
-    RawInline(Format, Text),
+    RawInline(Box<(Format, Text)>),
     /// A hyperlink: the attributes, the link text and the target.
-    Link(Attr, Vec<Inline>, Target),
+    Link(Box<(Attr, Vec<Inline>, Target)>),
     /// An image: the attributes, the description and the target.
-    Image(Attr, Vec<Inline>, Target),
+    Image(Box<(Attr, Vec<Inline>, Target)>),
     /// A footnote or an endnote.
     Note(Vec<Block>),
     /// A generic inline container with attributes.
-    Span(Attr, Vec<Inline>),
+    Span(Box<(Attr, Vec<Inline>)>),
+}
+
+impl Inline {
+    /// Makes an [`Inline::Cite`].
+    pub fn cite(citations: Vec<Citation>, inlines: Vec<Inline>) -> Self {
+        Inline::Cite(Box::new((citations, inlines)))
+    }
+
+    /// Makes an [`Inline::Code`].
+    pub fn code(attr: Attr, text: Text) -> Self {
+        Inline::Code(Box::new((attr, text)))
+    }
+
+    /// Makes an [`Inline::RawInline`].
+    pub fn raw_inline(format: Format, text: Text) -> Self {
+        Inline::RawInline(Box::new((format, text)))
+    }
+
+    /// Makes an [`Inline::Link`].
+    pub fn link(attr: Attr, inlines: Vec<Inline>, target: Target) -> Self {
+        Inline::Link(Box::new((attr, inlines, target)))
+    }
+
+    /// Makes an [`Inline::Image`].
+    pub fn image(attr: Attr, inlines: Vec<Inline>, target: Target) -> Self {
+        Inline::Image(Box::new((attr, inlines, target)))
+    }
+
+    /// Makes an [`Inline::Span`].
+    pub fn span(attr: Attr, inlines: Vec<Inline>) -> Self {
+        Inline::Span(Box::new((attr, inlines)))
+    }
 }
 
 /// The attributes of an element: an identifier, classes and key-value pairs.
@@ -210,9 +277,17 @@ impl Format {
     }
 }
 
+fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b || crate::case_fold::eq_case_fold(a, b)
+    }
+}
+
 impl PartialEq for Format {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0 || self.0.to_lowercase() == other.0.to_lowercase()
+        eq_ignore_case(self.0.as_str(), other.0.as_str())
     }
 }
 
@@ -220,7 +295,7 @@ impl Eq for Format {}
 
 impl PartialEq<str> for Format {
     fn eq(&self, other: &str) -> bool {
-        self.0 == other || self.0.to_lowercase() == other.to_lowercase()
+        eq_ignore_case(self.0.as_str(), other)
     }
 }
 

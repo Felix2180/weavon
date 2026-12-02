@@ -98,7 +98,7 @@ pub(super) fn read(
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.
     for source in &sources.0 {
-        parser.source.clone_from(&source.name);
+        parser.source.replace_range(.., &source.name);
         parser.collect(&source.text.lines().collect::<Vec<_>>(), 0);
     }
     // The identifier of the title is taken before any heading gets one.
@@ -116,7 +116,7 @@ pub(super) fn read(
         .any(|source| parser.has_select_tags(&source.text.lines().collect::<Vec<_>>()));
     let mut blocks = Vec::new();
     for source in &sources.0 {
-        parser.source.clone_from(&source.name);
+        parser.source.replace_range(.., &source.name);
         blocks.extend(parser.blocks(&source.text.lines().collect::<Vec<_>>(), 0)?);
     }
     Ok(Pandoc {

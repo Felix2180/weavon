@@ -22,11 +22,13 @@ pub(super) fn load_highlight_theme(
         return Ok(None);
     }
     if !style.ends_with(".theme") {
-        return Err(Error::Option(format!("Unknown highlight-style {style}")));
+        return Err(Error::Option(
+            format!("Unknown highlight-style {style}").into(),
+        ));
     }
     let (bytes, _) = read_theme(style, read)?;
     Ok(Some(weavon::LoadedFile {
-        path: style.to_owned(),
+        path: style.into(),
         bytes: bytes.into(),
     }))
 }
@@ -49,7 +51,9 @@ fn read_theme(
     let theme = std::str::from_utf8(&bytes)
         .ok()
         .and_then(|text| weavon_highlight::Style::from_json(text).ok())
-        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {style}")))?;
+        .ok_or_else(|| {
+            Error::Option(format!("Could not read highlighting theme {style}").into())
+        })?;
     Ok((bytes, theme))
 }
 
@@ -75,8 +79,9 @@ pub(super) fn extract_media(
         struct UrlCollector<'a>(&'a mut Vec<String>);
         impl weavon::ast::walk::Visitor for UrlCollector<'_> {
             fn inline(&mut self, inline: &Inline) {
-                if let Inline::Image(_, _, target) = inline {
-                    self.0.push(target.url.clone());
+                if let Inline::Image(b) = inline {
+                    let (_, _, target) = &**b;
+                    self.0.push(target.url.to_string());
                 }
             }
         }
@@ -115,7 +120,7 @@ pub(super) fn extract_media(
                 context.media.insert(
                     key.clone(),
                     weavon::MediaItem {
-                        mime_type: mime,
+                        mime_type: mime.into(),
                         contents: bytes,
                     },
                 );
@@ -150,7 +155,7 @@ pub(super) fn extract_media(
             } else {
                 let key = weavon_archive::media::hashed_media_path(&path, &bytes);
                 if key.contains('.') {
-                    key
+                    key.into_string()
                 } else {
                     format!("{key}.so")
                 }
@@ -158,15 +163,15 @@ pub(super) fn extract_media(
             context.media.insert(
                 key.clone(),
                 weavon::MediaItem {
-                    mime_type: mime.unwrap_or("application/octet-stream").to_owned(),
+                    mime_type: mime.unwrap_or("application/octet-stream").into(),
                     contents: bytes,
                 },
             );
             url_to_key.insert(url, key);
         } else {
             context.report(LogMessage::CouldNotFetchResource(
-                url.clone(),
-                "replacing image with description".to_owned(),
+                url.as_str().into(),
+                "replacing image with description".into(),
             ));
             missing_urls.insert(url);
         }
@@ -176,7 +181,7 @@ pub(super) fn extract_media(
     let entries: Vec<(String, Vec<u8>)> = context
         .media
         .iter()
-        .map(|(k, v)| (k.clone(), v.contents.clone()))
+        .map(|(k, v)| (k.to_string(), v.contents.clone()))
         .collect();
     let clean_dir = dir.trim_end_matches(is_separator);
     let mut rewrites: BTreeMap<String, String> = BTreeMap::new();
@@ -188,17 +193,14 @@ pub(super) fn extract_media(
         } else {
             format!("{clean_dir}/{safe_key}")
         };
-        let log_target = ast_target
-            .strip_prefix("./")
-            .unwrap_or(ast_target.as_str())
-            .to_owned();
-        context.report(LogMessage::Extracting(log_target));
+        let log_target = ast_target.strip_prefix("./").unwrap_or(ast_target.as_str());
+        context.report(LogMessage::Extracting(log_target.into()));
         context
             .host()
             .write_media_file(dir, &safe_key, &bytes)
             .map_err(|err| write_error(&ast_target, "withBinaryFile", &err))?;
         rewrites.insert(key, ast_target.clone());
-        rewrites.insert(safe_key, ast_target);
+        rewrites.insert(safe_key.into_string(), ast_target);
     }
 
     for (orig_url, key) in url_to_key {
@@ -215,19 +217,20 @@ pub(super) fn extract_media(
         }
         impl weavon::ast::walk::VisitorMut for MediaRewriter<'_> {
             fn inline(&mut self, inline: &mut Inline) {
-                if let Inline::Image(_, alt, target) = inline {
+                if let Inline::Image(b) = inline {
+                    let (_, alt, target) = &mut **b;
                     if let Some(new_url) = self.rewrites.get(target.url.as_str()).or_else(|| {
                         target
                             .url
                             .strip_prefix("./")
                             .and_then(|s| self.rewrites.get(s))
                     }) {
-                        target.url = new_url.clone();
+                        target.url = new_url.as_str().into();
                     } else if self.missing.contains(target.url.as_str()) {
                         let orig_src = std::mem::take(&mut target.url);
                         let orig_title = std::mem::take(&mut target.title);
                         let alt_inlines = std::mem::take(alt);
-                        *inline = Inline::Span(
+                        *inline = Inline::span(
                             weavon::ast::Attr::new(
                                 "",
                                 vec!["image".into(), "placeholder".into()],
@@ -333,10 +336,13 @@ pub(super) fn read_syntax_definitions(
     context: &mut Context,
 ) -> Result<Vec<weavon::LoadedFile>> {
     if settings.syntax_definitions.len() > weavon_highlight::MAX_DEFINITION_FILES {
-        return Err(Error::SyntaxMap(format!(
-            "more than {} syntax definitions",
-            weavon_highlight::MAX_DEFINITION_FILES
-        )));
+        return Err(Error::SyntaxMap(
+            format!(
+                "more than {} syntax definitions",
+                weavon_highlight::MAX_DEFINITION_FILES
+            )
+            .into(),
+        ));
     }
     let mut files = Vec::with_capacity(settings.syntax_definitions.len());
     let mut total_bytes: usize = 0;
@@ -350,10 +356,13 @@ pub(super) fn read_syntax_definitions(
                 if error.kind() == std::io::ErrorKind::FileTooLarge
                     && remaining < weavon_highlight::MAX_DEFINITION_BYTES
                 {
-                    Error::SyntaxMap(format!(
-                        "syntax definitions exceed {} bytes",
-                        weavon_highlight::MAX_TOTAL_DEFINITION_BYTES
-                    ))
+                    Error::SyntaxMap(
+                        format!(
+                            "syntax definitions exceed {} bytes",
+                            weavon_highlight::MAX_TOTAL_DEFINITION_BYTES
+                        )
+                        .into(),
+                    )
                 } else if cfg!(windows)
                     && context.host().path_kind(path, true).ok()
                         == Some(weavon::PathKind::Directory)
@@ -371,16 +380,18 @@ pub(super) fn read_syntax_definitions(
         // Pandoc decodes the file before it parses it: a byte that is not
         // UTF-8, also in a comment, stops the run with exit code 1.
         if let Err(error) = std::str::from_utf8(&bytes) {
-            return Err(Error::Io(weavon_highlight::utf8_message(&bytes, &error)));
+            return Err(Error::Io(
+                weavon_highlight::utf8_message(&bytes, &error).into(),
+            ));
         }
         files.push(weavon::LoadedFile {
-            path: path.clone(),
+            path: path.as_str().into(),
             bytes: bytes.into(),
         });
     }
     weavon_highlight::Registry::new()
         .add_definitions(files.iter().map(|file| (file.path.as_str(), &*file.bytes)))
-        .map_err(Error::SyntaxMap)?;
+        .map_err(|e| Error::SyntaxMap(e.into()))?;
     Ok(files)
 }
 
@@ -394,7 +405,9 @@ pub fn print_highlight_style(
         return Ok(builtin.to_json().into_bytes());
     }
     if !style.ends_with(".theme") {
-        return Err(Error::Option(format!("Unknown highlight-style {style}")));
+        return Err(Error::Option(
+            format!("Unknown highlight-style {style}").into(),
+        ));
     }
     let (_, theme) = read_theme(style, read)?;
     Ok(theme.to_json().into_bytes())
@@ -704,12 +717,12 @@ pub(super) fn read_include(
         path.to_owned()
     } else {
         find_resource(path, settings, context)
-            .ok_or_else(|| Error::ResourceNotFound(path.to_owned()))?
+            .ok_or_else(|| Error::ResourceNotFound(path.into()))?
     };
     let bytes = context
         .host()
         .read_file(&found)
         .map_err(|error| io_error(&found, "withBinaryFile", &error))?;
-    context.report(LogMessage::LoadedResource(path.to_owned(), found));
+    context.report(LogMessage::LoadedResource(path.into(), found.into()));
     Ok(bytes)
 }

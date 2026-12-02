@@ -1,4 +1,4 @@
-use weavon_ast::Attr;
+use weavon_ast::{Attr, Text};
 
 #[derive(Default)]
 pub(super) struct Attributes<'a> {
@@ -28,7 +28,7 @@ impl Attributes<'_> {
                     "role" => self
                         .attr
                         .classes
-                        .extend(value.split_whitespace().map(str::to_owned)),
+                        .extend(value.split_whitespace().map(Text::new)),
                     "options" | "opts" => self.options.extend(value.split(',').map(str::to_owned)),
                     _ => self.attr.attributes.push((key.into(), value.into())),
                 }
@@ -66,7 +66,7 @@ impl Attributes<'_> {
         if !self.options.is_empty() {
             self.attr
                 .attributes
-                .push(("options".into(), self.options.join(",")));
+                .push(("options".into(), self.options.join(",").into()));
         }
         self.attr
     }

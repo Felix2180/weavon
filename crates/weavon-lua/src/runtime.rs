@@ -330,5 +330,5 @@ pub(crate) fn message(error: &mlua::Error) -> String {
 
 /// Converts an `mlua` error to the error of a Lua script.
 pub(crate) fn to_error(error: &mlua::Error) -> Error {
-    Error::Lua(message(error))
+    Error::Lua(weavon_ast::Text::from(message(error)))
 }

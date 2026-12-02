@@ -44,13 +44,13 @@ pub fn read_document_unpadded(text: &str, limits: &Limits) -> Result<Pandoc> {
         .max_nesting_depth
         .saturating_mul(JSON_LEVELS_PER_NODE);
     json::from_json_with_limit(text, max_depth)
-        .map_err(|error| Error::Parse(format!("JSON parse error: {error}")))
+        .map_err(|error| Error::Parse(format!("JSON parse error: {error}").into()))
 }
 
 /// Pandoc gives the JSON parser the source text with a final newline and one
 /// more newline. The text of a syntax error shows these newlines.
 fn parser_text(text: &str) -> Text {
-    let mut out = String::with_capacity(text.len() + 2);
+    let mut out = Text::with_capacity(text.len() + 2);
     out.push_str(text);
     if !text.ends_with('\n') {
         out.push('\n');
@@ -60,7 +60,7 @@ fn parser_text(text: &str) -> Text {
 }
 
 fn write(doc: &Pandoc, _: &WriterOptions, _: &mut Context) -> Result<Text> {
-    Ok(json::to_json(doc))
+    Ok(json::to_json(doc).into())
 }
 
 #[cfg(test)]

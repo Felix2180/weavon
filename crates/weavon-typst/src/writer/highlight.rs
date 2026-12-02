@@ -16,9 +16,10 @@ impl Renderer<'_> {
                         _ => self.context.read_file(name)?.into(),
                     };
                     Style::from_json(
-                        std::str::from_utf8(&bytes).map_err(|e| Error::App(e.to_string()))?,
+                        std::str::from_utf8(&bytes)
+                            .map_err(|e| Error::App(e.to_string().into()))?,
                     )
-                    .map_err(Error::App)?
+                    .map_err(|e| Error::App(e.into()))?
                 };
                 let registry = if self.options.syntax_definitions.is_empty() {
                     None
@@ -26,10 +27,10 @@ impl Renderer<'_> {
                     let mut registry = Registry::embedded().clone();
                     for file in &self.options.syntax_definitions {
                         let text = std::str::from_utf8(&file.bytes)
-                            .map_err(|e| Error::App(e.to_string()))?;
+                            .map_err(|e| Error::App(e.to_string().into()))?;
                         registry
                             .add_definition(&file.path, text)
-                            .map_err(Error::App)?;
+                            .map_err(|e| Error::App(e.into()))?;
                     }
                     Some(registry)
                 };
@@ -108,7 +109,7 @@ impl Renderer<'_> {
             let fence = "`".repeat((longest + 1).max(3));
             literal(format!(
                 "{fence}{}\n{source}\n{fence}",
-                lang.map_or("", String::as_str)
+                lang.map_or("", |s| s.as_str())
             ))
         } else if let Some(lang) = lang {
             literal(format!(

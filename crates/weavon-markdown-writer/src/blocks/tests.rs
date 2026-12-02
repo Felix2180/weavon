@@ -40,7 +40,7 @@ fn write_with(format: &str, input: &str, reference_links: bool) -> String {
     let Some(Ok(Output::Text(text))) = result else {
         unreachable!("the writer gives text for {format}")
     };
-    crate::without_final_line(text)
+    crate::without_final_line(text).into_string()
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn write_json(format: &str, blocks: &str) -> String {
     let Some(Ok(Output::Text(text))) = result else {
         unreachable!("the writer gives text for {format}")
     };
-    crate::without_final_line(text)
+    crate::without_final_line(text).into_string()
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn write_spec(format: &str, args: &[&str], blocks: &str) -> String {
     let Some(Ok(Output::Text(text))) = result else {
         unreachable!("the writer gives text for {format}")
     };
-    crate::without_final_line(text)
+    crate::without_final_line(text).into_string()
 }
 
 /// The paragraphs of a link case: each one a list of (text, URL).
@@ -955,7 +955,7 @@ fn dropped(format: &str, blocks: Vec<Block>) -> Vec<String> {
 }
 
 fn raw(format: &str, text: &str) -> Block {
-    Block::RawBlock(weavon_ast::Format::new(format), text.into())
+    Block::raw_block(weavon_ast::Format::new(format), text.into())
 }
 
 fn para(text: &str) -> Block {
@@ -973,7 +973,7 @@ fn a_dropped_raw_block_shows_the_line_end_before_a_block() {
         para("b"),
         Block::HorizontalRule,
         Block::BlockQuote(vec![para("b")]),
-        Block::CodeBlock(Default::default(), "c".into()),
+        Block::code_block(Default::default(), "c".into()),
         Block::BulletList(vec![vec![para("b")]]),
     ] {
         for format in ["plain", "gfm", "commonmark", "markdown_strict"] {

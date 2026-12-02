@@ -15,9 +15,9 @@ mod stream;
 mod tables;
 
 use arguments::{
-    name_in, parameter_count, skip_option_gap, tokens_text, unescape, without_comments,
+    name_in, name_in_cow, parameter_count, skip_option_gap, tokens_text_in, unescape,
+    unescape_owned, without_comments,
 };
-use conditionals::match_conditionals;
 pub(crate) use definitions::is_definition;
 use definitions::{dimension, is_def_word, iso_date, key_value_options};
 use document_commands::{sectioning_level, trim_number};
@@ -57,13 +57,18 @@ use weavon_core::{Context, Extension, Extensions, LogMessage, SourcePos};
 use crate::FieldOptions;
 use crate::inlines::Inlines;
 use crate::scope::Scoped;
-use crate::tokens::{Kind, Tok, listings_language, tokenize};
+use crate::tokens::{
+    Kind, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, listings_language, tokenize,
+    tokenize_for_include, tokenize_into_arena,
+};
 
 /// Why the parser stopped before the end of the input.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Stop {
     /// The input is nested deeper than the limit of the context.
     TooDeep,
+    /// The input or cumulative included/pool text exceeds the size limit.
+    InputLimit,
     /// A token that the grammar does not permit. The text is the message.
     Unexpected(Text),
     /// A nested document ends the enclosing list or table.
@@ -75,6 +80,12 @@ pub(crate) enum Stop {
     /// A parser loop made no progress, or the parser used its step budget.
     /// Both are defects of the reader. The text is the message.
     Stuck(Text),
+}
+
+impl From<SpanLimit> for Stop {
+    fn from(_: SpanLimit) -> Self {
+        Self::InputLimit
+    }
 }
 
 type R<T> = Result<T, Stop>;
@@ -137,7 +148,7 @@ struct Float {
     label: Option<Text>,
 }
 
-pub(crate) struct Parser<'c> {
+pub(crate) struct Parser<'a, 'c> {
     tokens: Vec<Tok>,
     position: usize,
     /// Tokens of macro expansions, in reverse order: the last one is next.
@@ -178,6 +189,7 @@ pub(crate) struct Parser<'c> {
     /// `\subparagraph`, and the number of each section label.
     sections: [u64; 6],
     section_numbers: HashMap<Text, Text>,
+    has_section_refs: bool,
     theorems: theorem::Theorems,
     float_counts: [u64; 2],
     note_count: u64,
@@ -187,8 +199,11 @@ pub(crate) struct Parser<'c> {
     pub(crate) meta: Meta,
     pub(crate) context: &'c mut Context,
     finished: bool,
-    input: Text,
-    line_offsets: Vec<usize>,
+    input: &'a str,
+    pool: TextPool,
+    max_input_bytes: usize,
+    included_bytes: usize,
+    line_offsets: std::cell::OnceCell<Vec<usize>>,
     /// The number of tokens consumed, a measure of the work.
     bumps: usize,
     /// The number of consumed tokens that a rule put back into the input.
@@ -206,10 +221,10 @@ pub(crate) struct Parser<'c> {
     copied: usize,
     /// The source positions of the tables that failed as tables.
     failed_tables: HashSet<(u32, u32)>,
-    /// The input positions of the `\begin` tokens that have their `\end`.
-    closed_begins: HashSet<usize>,
-    /// For each `{` of the input: the position of its `}`.
-    group_ends: HashMap<usize, usize>,
+    /// The input positions of the `\begin` tokens that have their `\end` (lazy).
+    closed_begins: std::cell::OnceCell<HashSet<usize>>,
+    /// For each `{` of the input: the position of its `}` (lazy).
+    group_ends: std::cell::OnceCell<HashMap<usize, usize>>,
     /// The last failed search for the arguments of a macro in the input:
     /// its start, the position where the search stopped, and the count of
     /// arguments that it found. A later search between the two positions
@@ -235,8 +250,8 @@ pub(crate) struct Parser<'c> {
     flags: Scoped<bool>,
     toggles: Scoped<bool>,
     /// For each word of the input that starts with `if`: the index of its
-    /// `\else` and of its `\fi`, when it has a `\fi`.
-    conditionals: HashMap<usize, (Option<usize>, usize)>,
+    /// `\else` and of its `\fi`, when it has a `\fi` (lazy).
+    conditionals: std::cell::OnceCell<HashMap<usize, (Option<usize>, usize)>>,
     /// Jumps over the branches of conditionals that are not chosen: from a
     /// position of the input to the position after the `\fi`.
     skips: HashMap<usize, usize>,
@@ -251,21 +266,29 @@ pub(crate) struct Parser<'c> {
 
 const NBSP: &str = "\u{a0}";
 
-impl<'c> Parser<'c> {
-    pub(crate) fn new(input: &str, extensions: Extensions, context: &'c mut Context) -> Self {
-        let tokens = tokenize(input, extensions.contains(Extension::LiterateHaskell));
-        let conditionals = match_conditionals(&tokens);
-        let closed_begins = match_environments(&tokens);
-        let group_ends = match_groups(&tokens);
-        let has = |name: &str| tokens.iter().any(|tok| tok.is_word(name));
-        let level_offset = if has("part") {
+impl<'a, 'c> Parser<'a, 'c> {
+    pub(crate) fn new(input: &'a str, extensions: Extensions, context: &'c mut Context) -> R<Self> {
+        let max_input_bytes = usize::try_from(context.limits.max_input_size)
+            .unwrap_or(usize::MAX)
+            .min(MAX_SPAN_BYTES);
+        if input.len() > max_input_bytes {
+            return Err(Stop::InputLimit);
+        }
+        let mut pool = TextPool::with_max_bytes(max_input_bytes);
+        let tokenized = tokenize(
+            input,
+            &mut pool,
+            extensions.contains(Extension::LiterateHaskell),
+        )?;
+        let level_offset = if tokenized.has_part {
             2
-        } else if has("chapter") {
+        } else if tokenized.has_chapter {
             1
         } else {
             0
         };
-        Parser {
+        let tokens = tokenized.tokens;
+        Ok(Parser {
             input_tokens: tokens.len(),
             tokens,
             position: 0,
@@ -291,6 +314,7 @@ impl<'c> Parser<'c> {
             identifiers: IdentifierSet::new(),
             sections: [0; 6],
             section_numbers: HashMap::new(),
+            has_section_refs: false,
             theorems: theorem::Theorems::default(),
             float_counts: [0; 2],
             note_count: 0,
@@ -300,19 +324,20 @@ impl<'c> Parser<'c> {
             meta: Meta::default(),
             context,
             finished: false,
-            input: input.to_owned(),
-            line_offsets: std::iter::once(0)
-                .chain(input.match_indices('\n').map(|(index, _)| index + 1))
-                .collect(),
+            input,
+            pool,
+            max_input_bytes,
+            included_bytes: 0,
+            line_offsets: std::cell::OnceCell::new(),
             bumps: 0,
             unread: 0,
             rounds: 0,
-            source_name: Text::new(),
+            source_name: Text::default(),
             copies: 0,
             copied: 0,
             failed_tables: HashSet::new(),
-            closed_begins,
-            group_ends,
+            closed_begins: std::cell::OnceCell::new(),
+            group_ends: std::cell::OnceCell::new(),
             failed_arguments: None,
             failed_delimiters: HashMap::new(),
             next_delimiter_id: 0,
@@ -330,8 +355,13 @@ impl<'c> Parser<'c> {
             flags: Scoped::default(),
             toggles: Scoped::default(),
             skips: HashMap::new(),
-            conditionals,
-        }
+            conditionals: std::cell::OnceCell::new(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pool_arena_len(&self) -> usize {
+        self.pool.arena_len()
     }
 
     pub(crate) fn document(&mut self) -> R<Vec<Block>> {
@@ -339,22 +369,25 @@ impl<'c> Parser<'c> {
         let mut blocks = self.blocks(End::Input)?;
         if !self.footnote_text.is_empty() {
             let mut attach = |inline: &mut Inline| {
-                if let Inline::RawInline(format, index) = inline
-                    && format == FOOTNOTE_MARK
+                if let Inline::RawInline(b) = inline
+                    && b.0 == FOOTNOTE_MARK
                 {
-                    let content = index
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| self.footnote_text.get_mut(index))
-                        .and_then(Option::take);
-                    *inline = content.map_or_else(|| Inline::Str(Text::new()), |mut content| {
-                        walk_inlines_mut(&mut content, |inline| {
-                            if matches!(inline, Inline::RawInline(format, _) if format == FOOTNOTE_MARK) {
-                                *inline = Inline::Str(Text::new());
-                            }
-                        });
-                        Inline::Note(content)
-                    });
+                    let content =
+                        b.1.parse::<usize>()
+                            .ok()
+                            .and_then(|index| self.footnote_text.get_mut(index))
+                            .and_then(Option::take);
+                    *inline = content.map_or_else(
+                        || Inline::Str(Text::default()),
+                        |mut content| {
+                            walk_inlines_mut(&mut content, |inline| {
+                                if matches!(inline, Inline::RawInline(b) if b.0 == FOOTNOTE_MARK) {
+                                    *inline = Inline::Str(Text::default());
+                                }
+                            });
+                            Inline::Note(content)
+                        },
+                    );
                 }
             };
             walk_inlines_mut(&mut blocks, &mut attach);
@@ -362,13 +395,13 @@ impl<'c> Parser<'c> {
                 walk_inlines_mut(value, &mut attach);
             }
         }
-        if !self.section_numbers.is_empty() {
+        if self.has_section_refs && !self.section_numbers.is_empty() {
             let numbers = &self.section_numbers;
             walk_inlines_mut(&mut blocks, |inline| {
-                if let Inline::Link(attr, text, _) = inline
-                    && let Some(number) = section_reference(attr, numbers)
+                if let Inline::Link(b) = inline
+                    && let Some(number) = section_reference(&b.0, numbers)
                 {
-                    *text = vec![Inline::Str(number)];
+                    b.1 = vec![Inline::Str(number)];
                 }
             });
         }

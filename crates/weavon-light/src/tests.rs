@@ -25,7 +25,7 @@ fn registry_and_templates() {
         meta.insert("title", MetaValue::MetaString("Title".into()));
         let doc = Pandoc {
             meta,
-            blocks: vec![Block::Header(
+            blocks: vec![Block::header(
                 1,
                 Attr::default(),
                 vec![Inline::Str("Section".into())],
@@ -77,7 +77,7 @@ fn opml_uses_reader_extensions_and_reports_invalid_xml() {
     let mut context = Context::pure();
     let doc = read("opml", r#"<opml><body><other><outline text="&lt;b&gt;label&lt;/b&gt;" _note="A *note*"/></other></body></opml>"#, &mut context).expect("Cannot read outline.");
     assert!(
-        matches!(doc.blocks.as_slice(), [Block::Header(1, _, label), Block::Para(_)] if matches!(label.as_slice(), [Inline::Strong(_)]))
+        matches!(doc.blocks.as_slice(), [Block::Header(b), Block::Para(_)] if b.0 == 1 && matches!(b.2.as_slice(), [Inline::Strong(_)]))
     );
     let error = read("opml", "<opml><body>", &mut context).expect_err("Expected an XML error.");
     assert_eq!(error.exit_code(), 44);
@@ -364,7 +364,10 @@ fn writer_limits_indented_blocks_and_cells() {
             bodies: vec![weavon_ast::TableBody {
                 body: vec![weavon_ast::Row {
                     cells: vec![weavon_ast::Cell {
-                        content: vec![quote(Block::CodeBlock(Attr::default(), "x\n".repeat(400)))],
+                        content: vec![quote(Block::code_block(
+                            Attr::default(),
+                            "x\n".repeat(400).into(),
+                        ))],
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -418,8 +421,8 @@ fn t2t_date_macros_use_the_host_clock() -> weavon_core::Result<()> {
                 Inline::Space,
                 Inline::Str("y".into())
             ]),
-            Block::Para(vec![Inline::Str(String::new())]),
-            Block::Para(vec![Inline::Str(String::new())]),
+            Block::Para(vec![Inline::Str(Default::default())]),
+            Block::Para(vec![Inline::Str(Default::default())]),
         ]
     );
     Ok(())

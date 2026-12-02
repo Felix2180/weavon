@@ -48,7 +48,10 @@ impl Resources {
                     Error::Http { url, message } => format!("PandocHttpError {url:?} {message:?}"),
                     _ => format!("PandocResourceNotFound {source:?}"),
                 };
-                context.report(LogMessage::CouldNotFetchResource(source.into(), reason));
+                context.report(LogMessage::CouldNotFetchResource(
+                    source.into(),
+                    reason.into(),
+                ));
                 format!("../{source}")
             }
             Err(error) => return Err(error),
@@ -73,7 +76,7 @@ impl Resources {
         self.media.push(Resource {
             id,
             href,
-            mime: item.mime_type,
+            mime: item.mime_type.into_string(),
             bytes: item.contents,
         });
         Ok(())
@@ -118,7 +121,8 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
             source.into()
         };
         let headers = context.state.request_headers.clone();
-        context.host().fetch_url(&url, &headers)?
+        let (bytes, mime) = context.host().fetch_url(&url, &headers)?;
+        (bytes, mime.map(|m| m.into_string()))
     } else {
         let decoded = path::decode(source.strip_prefix("file://").unwrap_or(source));
         (local(&decoded, context)?, None)
@@ -134,16 +138,16 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
         .or_else(|| mime_from_extension(source).map(str::to_owned))
         .unwrap_or_else(|| "application/octet-stream".into());
     Ok(MediaItem {
-        mime_type,
+        mime_type: mime_type.into(),
         contents,
     })
 }
 
 fn check_size(source: &str, size: usize, limit: u64) -> Result<()> {
     if size as u64 > limit {
-        return Err(Error::App(format!(
-            "The resource '{source}' exceeds the size limit."
-        )));
+        return Err(Error::App(
+            format!("The resource '{source}' exceeds the size limit.").into(),
+        ));
     }
     Ok(())
 }
@@ -151,7 +155,7 @@ fn check_size(source: &str, size: usize, limit: u64) -> Result<()> {
 fn local(source: &str, context: &mut Context) -> Result<Vec<u8>> {
     let mut dirs = context.state.resource_path.clone();
     if source.starts_with('/') || dirs.is_empty() {
-        dirs = vec![String::new()];
+        dirs = vec![Default::default()];
     }
     let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
     for dir in dirs {
@@ -163,7 +167,7 @@ fn local(source: &str, context: &mut Context) -> Result<Vec<u8>> {
         match context.host().read_file_limited(&full, limit) {
             Ok(bytes) => return Ok(bytes),
             Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                return Err(Error::App(error.to_string()));
+                return Err(Error::App(error.to_string().into()));
             }
             Err(_) => {}
         }
@@ -206,7 +210,7 @@ pub(super) fn styles(
                 match from_data {
                     Some(Ok(bytes)) => bytes,
                     Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {
-                        return Err(Error::App(error.to_string()));
+                        return Err(Error::App(error.to_string().into()));
                     }
                     _ => DEFAULT_CSS.as_bytes().to_vec(),
                 }
@@ -237,7 +241,7 @@ fn stylesheet(source: &str, context: &mut Context) -> Result<Vec<u8>> {
         .host()
         .read_file_limited(source, limit)
         .map_err(|error| match error.kind() {
-            ErrorKind::FileTooLarge => Error::App(error.to_string()),
+            ErrorKind::FileTooLarge => Error::App(error.to_string().into()),
             _ => io_error(source, "openBinaryFile", &error),
         })
 }

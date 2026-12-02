@@ -167,9 +167,11 @@ impl Parser {
             out.extend(blocks);
             return Ok(Some(1));
         }
-        let mut inner = vec![first.tail(text, first.n)];
+        let mut inner = self.take_ln_buf();
+        inner.push(first.tail(text, first.n));
         let saved = std::mem::replace(&mut self.in_list, false);
-        let mut fences = FenceMemo::default();
+        // A fence check needs the memo only rarely, so it starts empty.
+        let mut fences: Option<FenceMemo> = None;
         let mut j = 1;
         while let Some(line) = lines.get(j) {
             crate::step(1);
@@ -195,7 +197,7 @@ impl Parser {
                         .fenced_code(
                             lines.get(j..).unwrap_or(&[]),
                             j,
-                            &mut fences,
+                            fences.get_or_insert_with(FenceMemo::default),
                             &mut Vec::new(),
                         )
                         .is_some() =>
@@ -213,7 +215,10 @@ impl Parser {
             }
             j += 1;
         }
-        inner.push(Ln::new("", 0));
+        let trailing_empty = lines
+            .get(j - 1)
+            .map_or_else(|| Ln::new("", 0), |l| l.as_empty_with_n(0));
+        inner.push(trailing_empty);
         let callout = self.callout_header(inner.first());
         let alert = if callout.is_some() {
             None
@@ -224,12 +229,11 @@ impl Parser {
         } else {
             None
         };
-        if alert.is_some() || callout.is_some() {
-            inner.remove(0);
-        }
+        let slice_start = usize::from(alert.is_some() || callout.is_some());
         let last = lines.get(j - 1).map_or(0, |l| l.n);
-        let blocks = self.quote_blocks(&inner, last);
+        let blocks = self.quote_blocks(inner.get(slice_start..).unwrap_or(&[]), last);
         self.in_list = saved;
+        self.put_ln_buf(inner);
         let blocks = blocks?;
         if let Some(mut callout) = callout {
             callout.body = blocks;
@@ -238,12 +242,12 @@ impl Parser {
         }
         match alert {
             Some((class, title)) => {
-                let mut content = vec![Block::Div(
+                let mut content = vec![Block::div(
                     Attr::new("", vec!["title".into()], vec![]),
                     vec![Block::Para(vec![Inline::Str(title.into())])],
                 )];
                 content.extend(blocks);
-                out.push(Block::Div(
+                out.push(Block::div(
                     Attr::new("", vec![class.into(), "alert".into()], vec![]),
                     content,
                 ));
@@ -290,7 +294,7 @@ impl Parser {
             if line.t() == "|" || line.t().starts_with("| ") {
                 let text = line.t().get(1..).unwrap_or("");
                 let text = text.strip_prefix(' ').unwrap_or(text);
-                entries.push(text.to_string());
+                entries.push(Text::new(text));
             } else if line.t().starts_with(' ') && !line.is_blank() && !entries.is_empty() {
                 if let Some(last) = entries.last_mut() {
                     last.push(' ');
@@ -306,7 +310,11 @@ impl Parser {
             let spaces = indent(&entry);
             let mut inlines = Vec::new();
             if spaces > 0 {
-                inlines.push(Inline::Str("\u{a0}".repeat(spaces)));
+                let mut nbsp = Text::with_capacity(spaces * 2);
+                for _ in 0..spaces {
+                    nbsp.push('\u{a0}');
+                }
+                inlines.push(Inline::Str(nbsp));
             }
             let rest = entry.get(spaces..).unwrap_or("");
             // A line ends without a line break, so its final backslash is
@@ -344,12 +352,12 @@ impl Parser {
             match self.parse_attr(info) {
                 Some(attr) => attr,
                 None if !info.contains(char::is_whitespace) => {
-                    Attr::new("", vec![info.to_string()], vec![])
+                    Attr::new("", vec![Text::new(info)], vec![])
                 }
                 None => return Ok(None),
             }
         } else if !info.contains(char::is_whitespace) {
-            Attr::new("", vec![info.to_string()], vec![])
+            Attr::new("", vec![Text::new(info)], vec![])
         } else {
             return Ok(None);
         };
@@ -371,7 +379,7 @@ impl Parser {
             let close = self.pos(self.end_line);
             self.warn(LogMessage::UnclosedDiv(open, close));
         }
-        out.push(Block::Div(attr, blocks?));
+        out.push(Block::div(attr, blocks?));
         Ok(Some(if closed { j } else { lines.len() }))
     }
 

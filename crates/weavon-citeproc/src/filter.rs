@@ -75,7 +75,7 @@ fn evaluation_error(error: EvalError) -> Error {
 }
 
 fn meta_text(doc: &Pandoc, key: &str) -> Option<String> {
-    doc.meta.get(key).map(stringify_meta)
+    doc.meta.get(key).map(|v| stringify_meta(v).into_string())
 }
 
 /// A Boolean metadata field: `true`, or a text such as `yes`.
@@ -125,7 +125,7 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
                 // bibliography files come first.
                 for file in &bibliography {
                     if !file.starts_with('/') && (hooks.find_resource)(context, file).is_none() {
-                        return Err(Error::ResourceNotFound(file.clone()));
+                        return Err(Error::ResourceNotFound(file.clone().into()));
                     }
                     if format_of(file).is_none() {
                         return Err(unknown_format(file));
@@ -135,7 +135,7 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
                     && !file.starts_with('/')
                     && (hooks.find_resource)(context, &file).is_none()
                 {
-                    return Err(Error::ResourceNotFound(file));
+                    return Err(Error::ResourceNotFound(file.into()));
                 }
                 return Err(error);
             }
@@ -145,8 +145,8 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
         Some(text) => match parse_lang(&text) {
             Ok(lang) => Some(lang),
             Err(_) => {
-                context.report(LogMessage::InvalidLang(text.clone()));
-                context.report(LogMessage::InvalidLang(text));
+                context.report(LogMessage::InvalidLang(text.clone().into()));
+                context.report(LogMessage::InvalidLang(text.into()));
                 None
             }
         },
@@ -174,8 +174,9 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
     let mut nocite = ris_ids;
     if let Some(value) = doc.meta.get("nocite") {
         walk::query_inlines(value, |inline| {
-            if let Inline::Cite(citations, _) = inline {
-                nocite.extend(citations.iter().map(|c| c.id.clone()));
+            if let Inline::Cite(b) = inline {
+                let (citations, _) = &**b;
+                nocite.extend(citations.iter().map(|c| c.id.to_string()));
             }
         });
     }
@@ -221,7 +222,7 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
     };
     let result = citeproc_until(options, input, deadline).map_err(evaluation_error)?;
     for warning in &result.warnings {
-        context.report(LogMessage::CiteprocWarning(warning.clone()));
+        context.report(LogMessage::CiteprocWarning(warning.clone().into()));
     }
 
     let is_note = style.options.is_note_style;
@@ -240,11 +241,12 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
     let mut contents = contents.into_iter();
     visit_citations(doc, &mut |visit| {
         if let Visit::Cite {
-            inline: Inline::Cite(_, content),
+            inline: Inline::Cite(b),
             ..
         } = visit
             && let Some(new) = contents.next()
         {
+            let (_, content) = &mut **b;
             *content = new;
         }
     });
@@ -261,15 +263,14 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
             .into_iter()
             .map(|(id, inlines)| {
                 let mut inlines = clean_quotes(inlines);
-                if let [Inline::Span(left, content), Inline::Span(right, _), ..] =
-                    inlines.as_mut_slice()
-                    && left.classes == ["csl-left-margin"]
-                    && right.classes == ["csl-right-inline"]
-                    && !matches!(content.last(), Some(Inline::Space))
+                if let [Inline::Span(left), Inline::Span(right), ..] = inlines.as_mut_slice()
+                    && left.0.classes == ["csl-left-margin"]
+                    && right.0.classes == ["csl-right-inline"]
+                    && !matches!(left.1.last(), Some(Inline::Space))
                 {
-                    content.push(Inline::Space);
+                    left.1.push(Inline::Space);
                 }
-                Block::Div(
+                Block::div(
                     Attr::new(format!("ref-{id}"), vec!["csl-entry".into()], Vec::new()),
                     vec![Block::Para(inlines)],
                 )
@@ -285,23 +286,24 @@ pub fn process_citations(context: &mut Context, doc: &mut Pandoc, mut hooks: Hoo
 /// Puts the bibliography into the div `refs`, or at the end of the
 /// document after the `reference-section-title` heading.
 fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
-    let mut classes = vec!["references".to_owned(), "csl-bib-body".to_owned()];
+    let mut classes: Vec<weavon_ast::Text> = vec!["references".into(), "csl-bib-body".into()];
     if style.options.hanging_indent {
-        classes.push("hanging-indent".to_owned());
+        classes.push("hanging-indent".into());
     }
-    let mut attributes = Vec::new();
+    let mut attributes: Vec<(weavon_ast::Text, weavon_ast::Text)> = Vec::new();
     if let Some(n) = style.options.entry_spacing {
-        attributes.push(("entry-spacing".to_owned(), n.to_string()));
+        attributes.push(("entry-spacing".into(), n.to_string().into()));
     }
     if let Some(n) = style.options.line_spacing {
-        attributes.push(("line-spacing".to_owned(), n.to_string()));
+        attributes.push(("line-spacing".into(), n.to_string().into()));
     }
     // Each div `refs` gets the entries (oracle).
     let mut found = false;
     walk::walk_blocks_mut(&mut doc.blocks, |block| {
-        if let Block::Div(attr, content) = block
-            && attr.id == "refs"
+        if let Block::Div(b) = block
+            && b.0.id == "refs"
         {
+            let (attr, content) = &mut **b;
             attr.classes.extend(classes.iter().cloned());
             attr.attributes.extend(attributes.iter().cloned());
             content.extend(entries.iter().cloned());
@@ -312,10 +314,10 @@ fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
         let title = doc.meta.get("reference-section-title").cloned();
         // A final heading is the heading of the bibliography.
         if title.is_none()
-            && let Some(Block::Header(_, attr, _)) = doc.blocks.last_mut()
-            && !attr.classes.iter().any(|c| c == "unnumbered")
+            && let Some(Block::Header(b)) = doc.blocks.last_mut()
+            && !b.1.classes.iter().any(|c| c == "unnumbered")
         {
-            attr.classes.insert(0, "unnumbered".to_owned());
+            b.1.classes.insert(0, "unnumbered".into());
         }
         if let Some(title) = &title {
             let title = match title {
@@ -323,14 +325,14 @@ fn insert_bibliography(doc: &mut Pandoc, style: &Style, entries: Vec<Block>) {
                 MetaValue::MetaString(text) => vec![Inline::Str(text.clone())],
                 other => vec![Inline::Str(stringify_meta(other))],
             };
-            doc.blocks.push(Block::Header(
+            doc.blocks.push(Block::header(
                 1,
                 Attr::new("bibliography", vec!["unnumbered".into()], Vec::new()),
                 title,
             ));
         }
         doc.blocks
-            .push(Block::Div(Attr::new("refs", classes, attributes), entries));
+            .push(Block::div(Attr::new("refs", classes, attributes), entries));
     }
 }
 
@@ -428,14 +430,14 @@ mod tests {
             note_location: NoteLocation::Inside,
             author_in_text: true,
         };
-        let note = |inlines| Inline::Span(Attr::new("", vec!["csl-note".into()], vec![]), inlines);
+        let note = |inlines| Inline::span(Attr::new("", vec!["csl-note".into()], vec![]), inlines);
         let author = Inline::Str("Doe".into());
         let title = Inline::Str("Title".into());
         for (input, expected) in [
             (vec![note(vec![title.clone()])], vec![title.clone()]),
             (
                 vec![author.clone(), note(vec![])],
-                vec![author.clone(), Inline::Span(Attr::default(), vec![])],
+                vec![author.clone(), Inline::span(Attr::default(), vec![])],
             ),
             (
                 vec![author.clone(), note(vec![title.clone()])],
@@ -448,7 +450,7 @@ mod tests {
 
     #[test]
     fn superscript_citations_can_follow_punctuation() {
-        let cite = Inline::Cite(
+        let cite = Inline::cite(
             vec![],
             vec![Inline::Superscript(vec![Inline::Str("1".into())])],
         );

@@ -77,7 +77,7 @@ impl Host for Mock {
     }
 
     fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {
-        self.tmp_root = format!("{parent}/{template}-test");
+        self.tmp_root = format!("{parent}/{template}-test").into();
         Ok(self.tmp_root.clone())
     }
 
@@ -158,13 +158,14 @@ impl Host for Mock {
             self.files.insert(path.clone(), pdf);
         }
         if let Some(dir) = &self.log_dir {
-            let toc = format!("{dir}/input.toc");
+            let toc: Text = format!("{dir}/input.toc").into();
             if pass.toc {
                 self.files.insert(toc, Vec::new());
             } else {
                 self.files.remove(&toc);
             }
-            self.files.insert(format!("{dir}/input.log"), pass.log);
+            self.files
+                .insert(format!("{dir}/input.log").into(), pass.log);
         }
         Ok(ProcessOutput {
             exit_code: pass.status,
@@ -215,7 +216,7 @@ fn arguments(expected: &[&str], extra: &[&str], tail: &[&str]) -> Vec<Text> {
 
 #[test]
 fn all_engine_process_contracts() -> Result<()> {
-    let input_tex = format!("{TEX_ROOT}/input.tex");
+    let input_tex: Text = format!("{TEX_ROOT}/input.tex").into();
     for engine in PDF_ENGINES {
         let mut host = Mock::default();
         let mut cwd = CWD;
@@ -296,7 +297,7 @@ fn all_engine_process_contracts() -> Result<()> {
                     writer = "html";
                     "./toPdfViaTempFilemedia-test-0.html"
                 };
-                expected_source = Some(format!("{CWD}/{}", &source[2..]));
+                expected_source = Some(format!("{CWD}/{}", &source[2..]).into());
                 output_name = &output[2..];
                 match engine {
                     "typst" => arguments(&["compile"], &[ARG], &[source, output]),
@@ -319,13 +320,13 @@ fn all_engine_process_contracts() -> Result<()> {
                         &[source, output],
                     ),
                     "prince" | "pagedjs-cli" => arguments(&[], &[ARG], &[source, "-o", output]),
-                    _ => return Err(Error::App(format!("Uncovered engine {engine}"))),
+                    _ => return Err(Error::App(format!("Uncovered engine {engine}").into())),
                 }
             }
         };
         let pdf_on_stdout = matches!(engine, "groff" | "pdfroff");
         let output_dir = if root == LOCAL_ROOT { CWD } else { root };
-        host.pdf_path = (!pdf_on_stdout).then(|| format!("{output_dir}/{output_name}"));
+        host.pdf_path = (!pdf_on_stdout).then(|| format!("{output_dir}/{output_name}").into());
         host.passes.push_back(Pass {
             pdf: Some(PDF.to_vec()),
             stdout: if pdf_on_stdout {
@@ -361,7 +362,7 @@ fn all_engine_process_contracts() -> Result<()> {
             assert_eq!(
                 call.environment,
                 BTreeMap::from([
-                    ("TEXINPUTS".into(), Some(format!("{TEX_ROOT}:"))),
+                    ("TEXINPUTS".into(), Some(format!("{TEX_ROOT}:").into())),
                     ("TEXMFOUTPUT".into(), Some(TEX_ROOT.into())),
                 ])
             );
@@ -377,7 +378,7 @@ fn all_engine_process_contracts() -> Result<()> {
         }
         if root == LOCAL_ROOT {
             assert_eq!(
-                host.writes.get(&format!("{CWD}/{output_name}")),
+                host.writes.get(format!("{CWD}/{output_name}").as_str()),
                 Some(&Vec::new())
             );
             assert_eq!(host.removed.len(), 3, "{engine}");
@@ -402,7 +403,7 @@ fn missing_program_reports_the_original_path_and_exit_47() {
         &Pandoc::default(),
         PdfOptions::default(),
     );
-    let expected = Error::PdfProgramNotFound(format!("'{engine}'"));
+    let expected = Error::PdfProgramNotFound(format!("'{engine}'").into());
     assert_eq!(result, Err(expected.clone()));
     assert_eq!(expected.exit_code(), 47);
     assert_eq!(
@@ -483,7 +484,7 @@ fn missing_file_output_reports_exit_43() {
             &Pandoc::default(),
             PdfOptions::default(),
         );
-        assert_eq!(result, Err(Error::Pdf(Text::new())), "{engine}");
+        assert_eq!(result, Err(Error::Pdf(Text::default())), "{engine}");
     }
 }
 
@@ -626,7 +627,7 @@ fn latexmk_leaves_reruns_to_the_engine() -> Result<()> {
 
 fn tex_host(passes: impl IntoIterator<Item = Pass>) -> Mock {
     Mock {
-        pdf_path: Some(format!("{TEX_ROOT}/input.pdf")),
+        pdf_path: Some(format!("{TEX_ROOT}/input.pdf").into()),
         log_dir: Some(TEX_ROOT.into()),
         passes: passes.into_iter().collect(),
         ..Mock::default()
@@ -645,8 +646,8 @@ fn render_tex(host: &mut Mock, engine: &str) -> Result<Vec<u8>> {
 
 #[test]
 fn latex_output_override_preserves_directory_and_engine_options() -> Result<()> {
-    let directory = format!("{CWD}/my output");
-    let output = format!("{directory}/input.pdf");
+    let directory: Text = format!("{CWD}/my output").into();
+    let output: Text = format!("{directory}/input.pdf").into();
     let mut host = Mock {
         pdf_path: Some(output.clone()),
         log_dir: Some(directory),
@@ -711,7 +712,7 @@ fn tectonic_replaces_only_the_leading_outdir_pair() -> Result<()> {
                 ..PdfOptions::default()
             },
         );
-        assert_eq!(result, Err(Error::Pdf(Text::new())));
+        assert_eq!(result, Err(Error::Pdf(Text::default())));
         assert_eq!(host.calls[0].argv, expected);
         assert_eq!(
             host.reads,
@@ -905,7 +906,7 @@ fn stdout_and_stderr_have_independent_limits() {
 }
 
 fn image(url: &str) -> Inline {
-    Inline::Image(
+    Inline::image(
         Attr::default(),
         vec![Inline::Str("Description".into())],
         Target::new(url, "Title"),
@@ -922,7 +923,8 @@ fn document_with_images(urls: &[&str]) -> Pandoc {
 fn rendered_image_urls(doc: &Pandoc) -> Vec<Text> {
     let mut urls = Vec::new();
     weavon_ast::walk::query_inlines(doc, |inline| {
-        if let Inline::Image(_, _, target) = inline {
+        if let Inline::Image(b) = inline {
+            let (_, _, target) = &**b;
             urls.push(target.url.clone());
         }
     });
@@ -1076,7 +1078,7 @@ fn images_with_reserved_names_get_a_digest_prefix() -> Result<()> {
     }]);
     for name in names {
         host.files
-            .insert(format!("./{name}"), name.as_bytes().to_vec());
+            .insert(format!("./{name}").into(), name.as_bytes().to_vec());
     }
     let urls = render_image_paths(
         &mut host,
@@ -1094,7 +1096,7 @@ fn images_with_reserved_names_get_a_digest_prefix() -> Result<()> {
         assert_eq!(host.writes[url], name.as_bytes());
     }
     assert_eq!(
-        host.writes[&format!("{TEX_ROOT}/input.tex")],
+        host.writes[format!("{TEX_ROOT}/input.tex").as_str()],
         SOURCE.as_bytes()
     );
     Ok(())
@@ -1271,7 +1273,10 @@ fn typst_uses_media_paths_relative_to_the_input_file() -> Result<()> {
     assert_eq!(urls.len(), 1);
     assert!(urls[0].starts_with("./media-test/"));
     assert!(urls[0].ends_with(".png"));
-    assert_eq!(host.writes[&format!("{CWD}/{}", &urls[0][2..])], b"x");
+    assert_eq!(
+        host.writes[format!("{CWD}/{}", &urls[0][2..]).as_str()],
+        b"x"
+    );
     assert!(host.files.is_empty());
     Ok(())
 }
@@ -1316,7 +1321,7 @@ fn html_routes_embed_media_and_report_missing_images() -> Result<()> {
 
 #[test]
 fn a_preexisting_temporary_file_is_preserved() {
-    let path = format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf");
+    let path: Text = format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf").into();
     let mut host = Mock {
         files: BTreeMap::from([(path.clone(), PDF.to_vec())]),
         ..Mock::default()
@@ -1335,7 +1340,7 @@ fn a_preexisting_temporary_file_is_preserved() {
 
 #[test]
 fn a_file_created_during_temporary_file_creation_is_preserved() {
-    let path = format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf");
+    let path: Text = format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf").into();
     let mut host = Mock {
         racing_file: Some(path.clone()),
         ..Mock::default()
@@ -1403,12 +1408,12 @@ fn html_embedding_matches_the_engine_route() -> Result<()> {
             let doc = Pandoc {
                 blocks: image
                     .map(|url| {
-                        Block::Para(vec![Inline::Image(
+                        Block::Para(vec![Inline::image(
                             Attr::default(),
                             vec![],
                             Target {
                                 url: url.into(),
-                                title: Text::new(),
+                                title: Text::default(),
                             },
                         )])
                     })
@@ -1418,7 +1423,7 @@ fn html_embedding_matches_the_engine_route() -> Result<()> {
             };
             let mut host = Mock {
                 files,
-                pdf_path: Some(format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf")),
+                pdf_path: Some(format!("{CWD}/toPdfViaTempFilemedia-test-1.pdf").into()),
                 passes: VecDeque::from([Pass {
                     pdf: Some(PDF.to_vec()),
                     ..Pass::default()
@@ -1455,7 +1460,7 @@ fn html_embedding_matches_the_engine_route() -> Result<()> {
                 HTML
             };
             assert_eq!(
-                host.writes[&input_path],
+                host.writes[input_path.as_str()],
                 expected.as_bytes(),
                 "{engine}, {image:?}, {extra_media}, {sandbox}"
             );

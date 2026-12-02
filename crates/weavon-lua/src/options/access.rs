@@ -102,7 +102,7 @@ pub(super) const SPLIT_LEVEL: &str = "split_level";
 
 fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<()> {
     match key {
-        "chunk_template" => o.chunk_template = json_text(value)?,
+        "chunk_template" => o.chunk_template = weavon_ast::Text::from(json_text(value)?),
         "cite_method" => o.cite_method = named(&CITE_METHODS, "citation method:", value)?,
         "columns" => o.columns = integral(cx, value)?,
         "dpi" => o.dpi = integral(cx, value)?,
@@ -112,7 +112,7 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
         EPUB_CHAPTER_LEVEL | SPLIT_LEVEL => o.split_level = integral(cx, value)?,
         "epub_fonts" => o.epub_fonts = text_list(cx, value)?,
         "epub_metadata" => o.epub_metadata = cx.text(value).ok(),
-        "epub_subdirectory" => o.epub_subdirectory = json_text(value)?,
+        "epub_subdirectory" => o.epub_subdirectory = weavon_ast::Text::from(json_text(value)?),
         "epub_title_page" => o.epub_title_page = truthy(value),
         "extensions" => o.extensions = extensions(cx, value)?.0,
         "figure_caption_position" => {
@@ -175,7 +175,7 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
                 return Err(PeekError::Thrown(format!(
                     "failed to decode: Unknown highlighting method {}",
                     cx.text(value)
-                        .unwrap_or_else(|_| json_kind(value).to_owned())
+                        .unwrap_or_else(|_| weavon_ast::Text::new(json_kind(value)))
                 )));
             }
         },
@@ -196,7 +196,7 @@ fn extensions(cx: &Cx, value: &Value) -> Peek<(Extensions, Vec<Text>)> {
     }
     let names = crate::formats::extension_names(standard)
         .into_iter()
-        .map(str::to_owned)
+        .map(Text::new)
         .chain(custom)
         .collect();
     Ok((standard, names))
@@ -216,9 +216,9 @@ fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
         "plain" => Ok(HtmlMathMethod::PlainMath),
         "mathml" => Ok(HtmlMathMethod::MathMl),
         "gladtex" => Ok(HtmlMathMethod::GladTex),
-        "webtex" => Ok(HtmlMathMethod::WebTex(url)),
-        "mathjax" => Ok(HtmlMathMethod::MathJax(url)),
-        "katex" => Ok(HtmlMathMethod::KaTex(url)),
+        "webtex" => Ok(HtmlMathMethod::WebTex(url.into())),
+        "mathjax" => Ok(HtmlMathMethod::MathJax(url.into())),
+        "katex" => Ok(HtmlMathMethod::KaTex(url.into())),
         "mathsvg" if url.is_empty() && is_native(cx) => Ok(HtmlMathMethod::MathSvg),
         _ => Err(PeekError::Thrown(format!(
             "failed to decode: Unknown HTML math method {name}"
@@ -284,7 +284,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
     let key = if let Value::String(key) = key {
         key.text()
     } else {
-        String::new()
+        weavon_ast::Text::default()
     };
     if call.name == "set" {
         let value = call.argument(2);
@@ -323,7 +323,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 cache.raw_set(alias, Value::Nil)?;
             }
         }
-        cache.raw_set(key, value)?;
+        cache.raw_set(key.as_str(), value)?;
         return Ok(Value::Nil);
     }
     let reader = data.borrow::<LuaReaderOptions>().ok();
@@ -354,7 +354,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
             } else {
                 push_field(cx.lua, field, cx.max_depth)?
             };
-            cache.raw_set(key, value.clone())?;
+            cache.raw_set(key.as_str(), value.clone())?;
             Ok(value)
         }
         "tostring" if read_only.is_some() => Err(PeekError::Thrown(

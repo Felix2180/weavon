@@ -251,37 +251,40 @@ fn sniff_json(text: &str) -> Option<SniffedFormat> {
 // ---------------------------------------------------------------------------
 // Markup
 
-const HTML_ELEMENTS: &[&str] = &[
-    "html",
-    "head",
-    "body",
-    "div",
-    "p",
-    "article",
-    "main",
-    "table",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "section",
-    "header",
-    "nav",
-    "span",
-    "ul",
-    "ol",
-    "meta",
-    "link",
-    "title",
-    "style",
-    "script",
-    "a",
-    "img",
-    "pre",
-    "blockquote",
-];
+fn is_html_element(name: &str) -> bool {
+    matches!(
+        name,
+        "html"
+            | "head"
+            | "body"
+            | "div"
+            | "p"
+            | "article"
+            | "main"
+            | "table"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "section"
+            | "header"
+            | "nav"
+            | "span"
+            | "ul"
+            | "ol"
+            | "meta"
+            | "link"
+            | "title"
+            | "style"
+            | "script"
+            | "a"
+            | "img"
+            | "pre"
+            | "blockquote"
+    )
+}
 
 /// Returns the text after a construct that ends with `end`.
 fn skip_past<'a>(text: &'a str, end: &str) -> &'a str {
@@ -353,7 +356,7 @@ fn sniff_markup(text: &str) -> Option<SniffedFormat> {
             Some(SniffedFormat::medium("docbook", "XML article element"))
         }
         "html" => Some(SniffedFormat::high("html", "root element html")),
-        _ if HTML_ELEMENTS.contains(&local.to_ascii_lowercase().as_str()) => {
+        _ if is_html_element(&local.to_ascii_lowercase()) => {
             Some(SniffedFormat::medium("html", "leading HTML element"))
         }
         _ => None,
@@ -363,28 +366,31 @@ fn sniff_markup(text: &str) -> Option<SniffedFormat> {
 // ---------------------------------------------------------------------------
 // Line signatures
 
-const BIBTEX_TYPES: &[&str] = &[
-    "article",
-    "book",
-    "booklet",
-    "conference",
-    "inbook",
-    "incollection",
-    "inproceedings",
-    "manual",
-    "mastersthesis",
-    "misc",
-    "online",
-    "phdthesis",
-    "proceedings",
-    "report",
-    "techreport",
-    "thesis",
-    "unpublished",
-    "string",
-    "preamble",
-    "comment",
-];
+fn is_bibtex_type(name: &str) -> bool {
+    matches!(
+        name,
+        "article"
+            | "book"
+            | "booklet"
+            | "conference"
+            | "inbook"
+            | "incollection"
+            | "inproceedings"
+            | "manual"
+            | "mastersthesis"
+            | "misc"
+            | "online"
+            | "phdthesis"
+            | "proceedings"
+            | "report"
+            | "techreport"
+            | "thesis"
+            | "unpublished"
+            | "string"
+            | "preamble"
+            | "comment"
+    )
+}
 
 /// Returns `true` for a BibTeX entry start such as `@article{key,`.
 fn is_bibtex_entry(line: &str) -> bool {
@@ -395,8 +401,7 @@ fn is_bibtex_entry(line: &str) -> bool {
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(rest.len());
     let (kind, after) = rest.split_at(end);
-    BIBTEX_TYPES.contains(&kind.to_ascii_lowercase().as_str())
-        && after.trim_start().starts_with(['{', '('])
+    is_bibtex_type(&kind.to_ascii_lowercase()) && after.trim_start().starts_with(['{', '('])
 }
 
 /// Returns `true` for an Org keyword line such as `#+TITLE: x`.

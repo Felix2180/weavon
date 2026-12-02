@@ -279,7 +279,9 @@ impl<'a> Value<'a> {
             Self::Float(n) => format!("{n:?}"),
             Self::Text(text) => text.to_string(),
             Self::Label(id) => (*id).into(),
-            Self::Content(flow) => weavon_core::shared::stringify_blocks(&finish((**flow).clone())),
+            Self::Content(flow) => {
+                (weavon_core::shared::stringify_blocks(&finish((**flow).clone()))).into_string()
+            }
             Self::Builtin(name) => name.clone(),
             _ => String::new(),
         }

@@ -82,7 +82,7 @@ pub trait Environment {
     fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()>;
 }
 
-fn option_error(text: impl Into<String>) -> Error {
+fn option_error(text: impl Into<weavon::ast::Text>) -> Error {
     Error::Option(text.into())
 }
 
@@ -162,7 +162,7 @@ fn int_in(value: &str, range: std::ops::RangeInclusive<i64>, message: &str) -> R
 fn positive(opt: Opt, value: &str) -> Result<i64> {
     let message = format!(
         "Argument of --{} must be a number greater than 0",
-        opt.def().long[0]
+        opt.def().first_long()
     );
     int_in(value, 1..=i64::MAX, &message)
 }
@@ -188,17 +188,17 @@ pub fn metadata_value(value: Option<&str>) -> MetaValue {
         Some(text) => match text.to_ascii_lowercase().as_str() {
             "true" => MetaValue::MetaBool(true),
             "false" => MetaValue::MetaBool(false),
-            _ => MetaValue::MetaString(text.to_owned()),
+            _ => MetaValue::MetaString(text.into()),
         },
     }
 }
 
 /// The URL of a math method that the command line gives without a URL.
 /// An empty URL that the command line gives stays empty.
-fn default_math_url(method: &str) -> String {
+fn default_math_url(method: &str) -> weavon::ast::Text {
     HtmlMathMethod::default_url(method)
         .unwrap_or_default()
-        .to_owned()
+        .into()
 }
 
 /// The native name of [`HtmlMathMethod::MathSvg`] in `--math-method` and in
@@ -208,7 +208,7 @@ pub(crate) const MATH_SVG: &str = "mathsvg";
 /// Parses the argument of `--math-method`, for example `mathjax:URL`.
 pub fn math_method(text: &str) -> Result<HtmlMathMethod> {
     let (name, url) = match text.split_once(':') {
-        Some((name, url)) => (name, url.to_owned()),
+        Some((name, url)) => (name, url.into()),
         None => (text, default_math_url(text)),
     };
     Ok(match name {
@@ -512,7 +512,7 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
             s.citation_abbreviations_options.push(arg.to_owned());
             s.metadata.push((
                 "citation-abbreviations".to_owned(),
-                MetaValue::MetaString(arg.to_owned()),
+                MetaValue::MetaString(arg.into()),
             ));
         }
         Opt::Natbib => s.cite_method = CiteMethod::Natbib,
@@ -529,20 +529,19 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::Webtex => {
             deprecated(env, "webtex", "--math-method=webtex[:URL]");
             s.html_math_method = HtmlMathMethod::WebTex(
-                value.map_or_else(|| default_math_url("webtex"), str::to_owned),
+                value.map_or_else(|| default_math_url("webtex"), Into::into),
             );
         }
         Opt::Mathjax => {
             deprecated(env, "mathjax", "--math-method=mathjax[:URL]");
             s.html_math_method = HtmlMathMethod::MathJax(
-                value.map_or_else(|| default_math_url("mathjax"), str::to_owned),
+                value.map_or_else(|| default_math_url("mathjax"), Into::into),
             );
         }
         Opt::Katex => {
             deprecated(env, "katex", "--math-method=katex[:URL]");
-            s.html_math_method = HtmlMathMethod::KaTex(
-                value.map_or_else(|| default_math_url("katex"), str::to_owned),
-            );
+            s.html_math_method =
+                HtmlMathMethod::KaTex(value.map_or_else(|| default_math_url("katex"), Into::into));
         }
         Opt::Gladtex => {
             deprecated(env, "gladtex", "--math-method=gladtex[:URL]");
@@ -619,7 +618,7 @@ fn caption(opt: Opt, arg: &str) -> Result<CaptionPosition> {
         "below" => Ok(CaptionPosition::CaptionBelow),
         _ => Err(option_error(format!(
             "Argument of --{} must be above or below",
-            opt.def().long[0]
+            opt.def().first_long()
         ))),
     }
 }
@@ -627,7 +626,7 @@ fn caption(opt: Opt, arg: &str) -> Result<CaptionPosition> {
 fn split_level(opt: Opt, arg: &str) -> Result<i64> {
     let message = format!(
         "Argument of --{} must be a number between 1 and 6",
-        opt.def().long[0]
+        opt.def().first_long()
     );
     int_in(arg, 1..=6, &message)
 }

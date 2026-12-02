@@ -18,7 +18,15 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the Djot writer for `djot`.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "djot").then(|| Writer::Text(Arc::new(TemplateWriter(writer::write))))
+    (format == "djot").then(|| {
+        Writer::Text(Arc::new(TemplateWriter(
+            |doc: &weavon_ast::Pandoc,
+             options: &weavon_core::WriterOptions,
+             context: &mut weavon_core::Context| {
+                writer::write(doc, options, context).map(weavon_ast::Text::from)
+            },
+        )))
+    })
 }
 
 fn identifier(text: &str) -> String {

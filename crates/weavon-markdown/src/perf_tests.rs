@@ -694,3 +694,51 @@ fn consecutive_captioned_tables_grow_linearly() {
         "the consecutive table step test failed"
     );
 }
+
+#[test]
+fn pipe_table_unclosed_processing_instructions_grow_linearly() {
+    let make = |n: usize| format!("| h |\n|---|\n| {} |\n", "<?a ".repeat(n));
+    let small = read_steps(&make(200)).max(1);
+    let large = read_steps(&make(800));
+    // 4x input: linear is ~4x, quadratic would be ~16x.
+    assert!(
+        large <= small.saturating_mul(6),
+        "pipe-table unclosed <? grew faster than linear: {small} then {large}"
+    );
+
+    // An expired deadline must also stop pipe-table scanning cleanly.
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("markdown");
+    let mut context = Context::pure();
+    context.set_deadline(Some(Instant::now() - Duration::from_secs(1)));
+    let err = crate::read_markdown(&make(2000), "", &options, &mut context);
+    assert!(err.is_err(), "expected expired deadline error");
+}
+
+#[test]
+fn short_paragraphs_after_high_cardinality_backticks_stay_constant_work() {
+    let mut heavy = String::new();
+    for len in 1..=300 {
+        for _ in 0..len {
+            heavy.push('`');
+        }
+        heavy.push_str("a ");
+    }
+    heavy.push_str("\n\n");
+
+    let base = read_steps(&heavy);
+    let with_200 = read_steps(&format!("{heavy}{}", "`x`\n\n".repeat(200)));
+    let with_800 = read_steps(&format!("{heavy}{}", "`x`\n\n".repeat(800)));
+    let delta_200 = with_200.saturating_sub(base);
+    let delta_800 = with_800.saturating_sub(base);
+    // Without capping retained run-length keys, each short paragraph would iterate
+    // all 300 map entries (60,000+ steps for 200 paragraphs; 240,000+ for 800).
+    assert!(
+        delta_200 < 20_000,
+        "short paragraphs paid per-key cost from earlier backticks: delta_200={delta_200}"
+    );
+    assert!(
+        delta_800 <= delta_200.max(1).saturating_mul(6),
+        "short paragraphs did not scale linearly: delta_200={delta_200}, delta_800={delta_800}"
+    );
+}

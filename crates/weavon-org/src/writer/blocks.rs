@@ -19,25 +19,29 @@ impl Render<'_> {
         Ok(match block {
             Block::Plain(text) => self.inlines(text, depth + 1)? + cr(),
             Block::Para(text) => self.inlines(text, depth + 1)? + blankline(),
-            Block::Header(level, attr, content) => {
+            Block::Header(b) => {
+                let (level, attr, content) = &**b;
                 self.header(*level, attr, content, depth)? + cr()
             }
             Block::HorizontalRule => blankline() + literal("--------------") + blankline(),
             Block::BlockQuote(body) => {
                 blankline() + fenced("quote", &chomp(self.blocks(body, depth + 1)?)) + blankline()
             }
-            Block::CodeBlock(attr, code) => code_block(attr, code, "") + blankline(),
-            Block::RawBlock(format, text) if raw_format(format) => literal(text) + cr(),
-            Block::RawBlock(format, text) if format == "html" => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                code_block(attr, code, "") + blankline()
+            }
+            Block::RawBlock(b) if raw_format(&b.0) => literal(&b.1) + cr(),
+            Block::RawBlock(b) if b.0 == "html" => {
                 blankline()
                     + literal("#+begin_export html")
                     + cr()
-                    + nest(2, literal(text.trim_end_matches('\n')))
+                    + nest(2, literal(b.1.trim_end_matches('\n')))
                     + cr()
                     + literal("#+end_export")
                     + blankline()
             }
-            Block::RawBlock(_, _) => {
+            Block::RawBlock(_) => {
                 self.context
                     .report(LogMessage::BlockNotRendered(weavon_native::show_block(
                         block,
@@ -61,10 +65,17 @@ impl Render<'_> {
                 blankline() + literal(format!("#+begin_verse\n{body}#+end_verse")) + blankline()
             }
             Block::BulletList(items) => self.list(items, None, depth)? + blankline(),
-            Block::OrderedList(attr, items) => self.list(items, Some(*attr), depth)? + blankline(),
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.list(items, Some(*attr), depth)? + blankline()
+            }
             Block::DefinitionList(items) => self.definitions(items, depth)? + blankline(),
-            Block::Div(attr, body) => self.div(attr, body, depth)?,
-            Block::Figure(attr, caption, body) => {
+            Block::Div(b) => {
+                let (attr, body) = &**b;
+                self.div(attr, body, depth)?
+            }
+            Block::Figure(b) => {
+                let (attr, caption, body) = &**b;
                 let caption = self.caption(caption, depth)?;
                 caption + anchor(attr) + self.blocks(body, depth + 1)? + blankline()
             }
@@ -81,8 +92,8 @@ impl Render<'_> {
         }
         let mut end = content.len();
         let mut tags = Vec::new();
-        while let Some(Inline::Span(attr, _)) = end.checked_sub(1).and_then(|pos| content.get(pos))
-        {
+        while let Some(Inline::Span(b)) = end.checked_sub(1).and_then(|pos| content.get(pos)) {
+            let (attr, _) = &**b;
             let Some(tag) = attr.get("tag-name").filter(|_| attr.has_class("tag")) else {
                 break;
             };
@@ -225,16 +236,18 @@ impl Render<'_> {
         // Jupyter notebook cells: the source of a code cell and the result of its
         // execution.
         match (attr.classes.as_slice(), blocks) {
-            ([cell, code], [Block::CodeBlock(code_attr, text), rest @ ..])
-                if cell == "cell" && code == "code" && !code_attr.classes.is_empty() =>
+            ([cell, code], [Block::CodeBlock(b), rest @ ..])
+                if cell == "cell" && code == "code" && !b.0.classes.is_empty() =>
             {
+                let (code_attr, text) = &**b;
                 return Ok(code_block(code_attr, text, "jupyter-")
                     + blankline()
                     + self.blocks(rest, depth + 1)?);
             }
-            ([output, result], [Block::CodeBlock(_, text)])
+            ([output, result], [Block::CodeBlock(b)])
                 if output == "output" && result == "execute_result" =>
             {
+                let (_, text) = &**b;
                 let mut lines = String::from("#+RESULTS:");
                 for line in text.lines().filter(|line| !line.is_empty()) {
                     lines.push_str("\n: ");
@@ -273,7 +286,7 @@ impl Render<'_> {
                     "note" | "tip" | "important" | "caution" | "warning"
                 );
                 let blocks = if admonition
-                    && matches!(blocks.first(), Some(Block::Div(attr, _)) if attr.classes == ["title"])
+                    && matches!(blocks.first(), Some(Block::Div(b)) if b.0.classes == ["title"])
                 {
                     &blocks[1..]
                 } else {
@@ -307,9 +320,8 @@ impl Render<'_> {
 fn ends_with_plain(item: &[Block]) -> bool {
     match item.last() {
         None | Some(Block::Plain(_)) => true,
-        Some(Block::BulletList(items) | Block::OrderedList(_, items)) => {
-            items.last().is_none_or(|item| ends_with_plain(item))
-        }
+        Some(Block::BulletList(items)) => items.last().is_none_or(|item| ends_with_plain(item)),
+        Some(Block::OrderedList(b)) => b.1.last().is_none_or(|item| ends_with_plain(item)),
         Some(Block::DefinitionList(items)) => items
             .last()
             .and_then(|(_, definitions)| definitions.last())

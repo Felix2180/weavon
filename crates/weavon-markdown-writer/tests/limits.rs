@@ -70,16 +70,16 @@ fn inline_kinds() -> Vec<InlineKind> {
         ("smallcaps", Inline::SmallCaps),
         ("underline", Inline::Underline),
         ("quoted", |c| Inline::Quoted(QuoteType::DoubleQuote, c)),
-        ("span", |c| Inline::Span(Attr::new("i", vec![], vec![]), c)),
+        ("span", |c| Inline::span(Attr::new("i", vec![], vec![]), c)),
         ("link", |c| {
-            Inline::Link(Attr::default(), c, Target::new("u", ""))
+            Inline::link(Attr::default(), c, Target::new("u", ""))
         }),
         ("image", |c| {
-            Inline::Image(Attr::default(), c, Target::new("u", ""))
+            Inline::image(Attr::default(), c, Target::new("u", ""))
         }),
         ("note", |c| Inline::Note(vec![Block::Para(c)])),
         ("cite", |c| {
-            Inline::Cite(
+            Inline::cite(
                 vec![Citation {
                     id: "k".into(),
                     prefix: Vec::new(),
@@ -98,16 +98,16 @@ fn inline_kinds() -> Vec<InlineKind> {
 fn block_kinds() -> Vec<BlockKind> {
     vec![
         ("blockquote", Block::BlockQuote),
-        ("div", |c| Block::Div(Attr::new("d", vec![], vec![]), c)),
+        ("div", |c| Block::div(Attr::new("d", vec![], vec![]), c)),
         ("bullet", |c| Block::BulletList(vec![c])),
         ("ordered", |c| {
-            Block::OrderedList(ListAttributes::default(), vec![c])
+            Block::ordered_list(ListAttributes::default(), vec![c])
         }),
         ("definition", |c| {
             Block::DefinitionList(vec![(vec![Inline::Str("t".into())], vec![c])])
         }),
         ("figure", |c| {
-            Block::Figure(Attr::default(), Caption::default(), c)
+            Block::figure(Attr::default(), Caption::default(), c)
         }),
         ("table", table),
         ("note", |c| Block::Para(vec![Inline::Note(c)])),
@@ -234,7 +234,7 @@ fn write_text(
     });
     let writer = weavon_markdown_writer::writer(&spec.name).unwrap();
     match writer.write(doc, &options, &mut Context::pure())? {
-        weavon_core::Output::Text(text) => Ok(text),
+        weavon_core::Output::Text(text) => Ok(text.into_string()),
         _ => unreachable!("the writer gives text"),
     }
 }
@@ -252,12 +252,12 @@ fn deep_figure_alternative_text_does_not_overflow_a_small_stack() {
     // not a copy of the deep tree. Expected texts: Pandoc 3.13 for 3 levels.
     on_small_stack(|| {
         for n in [835, 10_000, 100_000] {
-            let image = Inline::Image(Attr::default(), emph(n), Target::new("i", ""));
+            let image = Inline::image(Attr::default(), emph(n), Target::new("i", ""));
             let caption = Caption {
                 short: None,
                 long: vec![Block::Plain(vec![Inline::Str("c".into())])],
             };
-            let doc = blocks(vec![Block::Figure(
+            let doc = blocks(vec![Block::figure(
                 Attr::default(),
                 caption,
                 vec![Block::Plain(vec![image])],
@@ -299,10 +299,10 @@ fn a_deep_citation_in_a_heading_does_not_overflow_the_table_of_contents() {
                 note_num: 0,
                 hash: 0,
             };
-            let doc = blocks(vec![Block::Header(
+            let doc = blocks(vec![Block::header(
                 1,
                 Attr::new("h", vec![], vec![]),
-                vec![Inline::Cite(vec![citation], emph(n))],
+                vec![Inline::cite(vec![citation], emph(n))],
             )]);
             let text = write_text(&doc, "markdown", Some("$toc$\n$body$\n"), true);
             assert_eq!(
@@ -322,7 +322,7 @@ fn rising_heading_levels_give_the_depth_error_in_the_table_of_contents() {
             let rising = blocks(
                 (0..count)
                     .map(|i| {
-                        Block::Header(i - count, Attr::default(), vec![Inline::Str("x".into())])
+                        Block::header(i - count, Attr::default(), vec![Inline::Str("x".into())])
                     })
                     .collect(),
             );
@@ -334,7 +334,7 @@ fn rising_heading_levels_give_the_depth_error_in_the_table_of_contents() {
         // Headings of one level make a flat list.
         let flat = blocks(
             (0..4_678)
-                .map(|_| Block::Header(1, Attr::default(), vec![Inline::Str("x".into())]))
+                .map(|_| Block::header(1, Attr::default(), vec![Inline::Str("x".into())]))
                 .collect(),
         );
         assert!(write_text(&flat, "markdown", Some("$toc$\n$body$\n"), true).is_ok());
@@ -355,7 +355,7 @@ fn repeated(kind: &str, n: usize) -> Pandoc {
         "links" => para(
             (0..n)
                 .map(|i| {
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![s(&format!("l{i}"))],
                         Target::new(format!("u{i}"), ""),
@@ -372,7 +372,7 @@ fn repeated(kind: &str, n: usize) -> Pandoc {
         "attributes" => para(
             (0..n)
                 .map(|i| {
-                    Inline::Span(
+                    Inline::span(
                         Attr::new(
                             format!("i{i}"),
                             vec!["c".into()],
@@ -391,7 +391,7 @@ fn repeated(kind: &str, n: usize) -> Pandoc {
         },
         "items" => Pandoc {
             meta: Default::default(),
-            blocks: vec![Block::OrderedList(
+            blocks: vec![Block::ordered_list(
                 ListAttributes::default(),
                 (0..n).map(|_| vec![Block::Plain(vec![s("i")])]).collect(),
             )],
@@ -400,7 +400,7 @@ fn repeated(kind: &str, n: usize) -> Pandoc {
             meta: Default::default(),
             blocks: (0..n)
                 .map(|i| {
-                    Block::Header(
+                    Block::header(
                         i64::try_from(i % 6 + 1).unwrap(),
                         Attr::new(format!("h{i}"), vec![], vec![]),
                         vec![s("h")],
@@ -419,7 +419,7 @@ fn repeated(kind: &str, n: usize) -> Pandoc {
                 blocks: vec![Block::Table(t)],
             }
         }
-        "divs" => nested_blocks(|c| Block::Div(Attr::default(), c), n),
+        "divs" => nested_blocks(|c| Block::div(Attr::default(), c), n),
         "quotes" => nested_blocks(Block::BlockQuote, n),
         "nested emph" => nested_inlines(Inline::Emph, n),
         "nested superscript" => nested_inlines(Inline::Superscript, n),

@@ -79,11 +79,17 @@ fn push_children<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
             | Inline::Superscript(parts)
             | Inline::Subscript(parts)
             | Inline::SmallCaps(parts)
-            | Inline::Quoted(_, parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Image(_, parts, _)
-            | Inline::Span(_, parts) => inlines(parts, out),
-            Inline::Cite(citations, parts) => {
+            | Inline::Quoted(_, parts) => inlines(parts, out),
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, parts, _) = &**b;
+                inlines(parts, out)
+            }
+            Inline::Span(b) => {
+                let (_, parts) = &**b;
+                inlines(parts, out)
+            }
+            Inline::Cite(b) => {
+                let (citations, parts) = &**b;
                 inlines(parts, out);
                 for citation in citations {
                     inlines(&citation.prefix, out);
@@ -100,12 +106,24 @@ fn push_children<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
             | Inline::RawInline(..) => {}
         },
         Node::Block(block) => match block {
-            Block::Plain(parts) | Block::Para(parts) | Block::Header(_, _, parts) => {
+            Block::Plain(parts) | Block::Para(parts) => {
+                inlines(parts, out);
+            }
+            Block::Header(b) => {
+                let (_, _, parts) = &**b;
                 inlines(parts, out);
             }
             Block::LineBlock(lines) => lines.iter().for_each(|line| inlines(line, out)),
-            Block::BlockQuote(parts) | Block::Div(_, parts) => blocks(parts, out),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(parts) => blocks(parts, out),
+            Block::Div(b) => {
+                let (_, parts) = &**b;
+                blocks(parts, out)
+            }
+            Block::BulletList(items) => {
+                items.iter().for_each(|item| blocks(item, out));
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
                 items.iter().for_each(|item| blocks(item, out));
             }
             Block::DefinitionList(items) => {
@@ -114,7 +132,8 @@ fn push_children<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
                     definitions.iter().for_each(|d| blocks(d, out));
                 }
             }
-            Block::Figure(_, caption, parts) => {
+            Block::Figure(b) => {
+                let (_, caption, parts) = &**b;
                 if let Some(short) = &caption.short {
                     inlines(short, out);
                 }
@@ -179,11 +198,17 @@ fn take_children(node: &mut Owned, out: &mut Vec<Owned>) {
             | Inline::Superscript(parts)
             | Inline::Subscript(parts)
             | Inline::SmallCaps(parts)
-            | Inline::Quoted(_, parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Image(_, parts, _)
-            | Inline::Span(_, parts) => inlines(parts, out),
-            Inline::Cite(citations, parts) => {
+            | Inline::Quoted(_, parts) => inlines(parts, out),
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, parts, _) = &mut **b;
+                inlines(parts, out)
+            }
+            Inline::Span(b) => {
+                let (_, parts) = &mut **b;
+                inlines(parts, out)
+            }
+            Inline::Cite(b) => {
+                let (citations, parts) = &mut **b;
                 inlines(parts, out);
                 for citation in citations {
                     inlines(&mut citation.prefix, out);
@@ -200,12 +225,24 @@ fn take_children(node: &mut Owned, out: &mut Vec<Owned>) {
             | Inline::RawInline(..) => {}
         },
         Owned::Block(block) => match block {
-            Block::Plain(parts) | Block::Para(parts) | Block::Header(_, _, parts) => {
+            Block::Plain(parts) | Block::Para(parts) => {
+                inlines(parts, out);
+            }
+            Block::Header(b) => {
+                let (_, _, parts) = &mut **b;
                 inlines(parts, out);
             }
             Block::LineBlock(lines) => lines.iter_mut().for_each(|line| inlines(line, out)),
-            Block::BlockQuote(parts) | Block::Div(_, parts) => blocks(parts, out),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(parts) => blocks(parts, out),
+            Block::Div(b) => {
+                let (_, parts) = &mut **b;
+                blocks(parts, out)
+            }
+            Block::BulletList(items) => {
+                items.iter_mut().for_each(|item| blocks(item, out));
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
                 items.iter_mut().for_each(|item| blocks(item, out));
             }
             Block::DefinitionList(items) => {
@@ -214,7 +251,8 @@ fn take_children(node: &mut Owned, out: &mut Vec<Owned>) {
                     definitions.iter_mut().for_each(|d| blocks(d, out));
                 }
             }
-            Block::Figure(_, caption, parts) => {
+            Block::Figure(b) => {
+                let (_, caption, parts) = &mut **b;
                 if let Some(short) = &mut caption.short {
                     inlines(short, out);
                 }

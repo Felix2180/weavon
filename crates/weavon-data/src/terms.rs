@@ -3,39 +3,36 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-type Pair = (&'static str, &'static str);
-type Tables = BTreeMap<String, Vec<Pair>>;
+use crate::blob::{TAG_COUNT, TERM_NAMES, TERM_TAGS, index_text};
 
-/// The label table: a header row, then tag, term and value.
-fn terms() -> &'static str {
-    crate::blob::text(crate::blob::TERMS)
-}
+type Pair = (&'static str, &'static str);
 
 /// The Babel aliases: a header row, then name and tag.
 fn babel_aliases() -> &'static str {
     crate::blob::text(crate::blob::BABEL_ALIASES)
 }
 
-static TABLES: OnceLock<Tables> = OnceLock::new();
 static ALIASES: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
 
 /// Returns the label table for an exact BCP 47 tag. ASCII case does not matter.
+///
+/// Each tag has its own stream, so a call decompresses only the labels of
+/// its tag, once.
 pub fn term_table(tag: &str) -> Option<&'static [Pair]> {
-    let tables = TABLES.get_or_init(|| {
-        let mut tables = Tables::new();
-        for row in terms().lines().skip(1) {
-            if let Some((tag, label)) = row.split_once('\t')
-                && let Some(pair) = label.split_once('\t')
-            {
-                tables
-                    .entry(tag.to_ascii_lowercase())
-                    .or_default()
-                    .push(pair);
-            }
-        }
-        tables
+    static TABLES: [OnceLock<Vec<Pair>>; TAG_COUNT] = [const { OnceLock::new() }; TAG_COUNT];
+    let tag = tag.to_ascii_lowercase();
+    let index = TERM_TAGS
+        .binary_search_by(|&(tag_span, _)| index_text(tag_span).cmp(tag.as_str()))
+        .ok()?;
+    let &(_, slot) = TERM_TAGS.get(index)?;
+    let table = TABLES.get(index)?.get_or_init(|| {
+        TERM_NAMES
+            .iter()
+            .map(|&span| index_text(span))
+            .zip(crate::blob::text(slot).split('\n'))
+            .collect()
     });
-    tables.get(&tag.to_ascii_lowercase()).map(Vec::as_slice)
+    Some(table.as_slice())
 }
 
 /// Returns the BCP 47 tag for an exact Babel or Polyglossia language name.
@@ -67,14 +64,48 @@ mod tests {
         assert!(term_table("unknown").is_none());
     }
 
-    #[test]
-    fn term_tables_cover_the_pandoc_tags_with_all_labels() {
-        let tags: std::collections::BTreeSet<_> = terms()
+    /// The rows of `data/terms.tsv` without the header: tag, term and value.
+    fn source_rows() -> Vec<[String; 3]> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/terms.tsv");
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        source
             .lines()
             .skip(1)
-            .filter_map(|row| row.split('\t').next())
-            .collect();
+            .map(|row| {
+                let mut cells = row.split('\t').map(str::to_owned);
+                [(); 3].map(|()| cells.next().unwrap_or_default())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn term_tables_give_each_row_of_the_source_in_order() {
+        let rows = source_rows();
+        assert_eq!(rows.len(), 107 * 26);
+        let mut tags: Vec<&str> = rows.iter().map(|[tag, ..]| tag.as_str()).collect();
+        tags.dedup();
         assert_eq!(tags.len(), 107);
+        for tag in tags {
+            let expected: Vec<(&str, &str)> = rows
+                .iter()
+                .filter(|[row_tag, ..]| row_tag == tag)
+                .map(|[_, term, value]| (term.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(
+                term_table(tag).map(<[Pair]>::to_vec),
+                Some(expected),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn term_tables_cover_the_pandoc_tags_with_all_labels() {
+        let rows = source_rows();
+        let tags: std::collections::BTreeSet<_> =
+            rows.iter().map(|[tag, ..]| tag.as_str()).collect();
+        assert_eq!(tags.len(), 107);
+        assert_eq!(TERM_TAGS.len(), 107);
         for tag in ["zh", "de-AT", "de-CH"] {
             assert!(!tags.contains(tag), "{tag}");
             assert!(term_table(tag).is_none(), "{tag}");

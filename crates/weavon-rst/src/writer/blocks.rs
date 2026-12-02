@@ -35,7 +35,8 @@ impl Writer<'_> {
         let mut prev = None;
         let mut section_levels = Vec::new();
         for block in blocks {
-            let level = if compact_headings && let Block::Header(level, _, _) = block {
+            let level = if compact_headings && let Block::Header(b) = block {
+                let (level, _, _) = &**b;
                 while section_levels.last().is_some_and(|last| last >= level) {
                     section_levels.pop();
                 }
@@ -57,7 +58,7 @@ impl Writer<'_> {
                         | Block::DefinitionList(_)
                         | Block::Table(_)
                 )
-                && !matches!(block, Block::CodeBlock(attr, _) if code_language(attr).is_some())
+                && !matches!(block, Block::CodeBlock(b) if code_language(&b.0).is_some())
             {
                 out.above(doc)
             } else {
@@ -86,7 +87,8 @@ impl Writer<'_> {
                     .map(|line| self.inlines(line, depth).map(|doc| prefixed("| ", doc)))
                     .collect::<Result<Vec<_>>>()?,
             ),
-            Block::Header(level, attr, ils) => {
+            Block::Header(b) => {
+                let (level, attr, ils) = &**b;
                 if ils.is_empty() {
                     return Ok(Doc::default());
                 }
@@ -118,8 +120,12 @@ impl Writer<'_> {
             }
             Block::HorizontalRule => literal("--------------"),
             Block::BlockQuote(blocks) => nest(3, self.blocks(blocks, depth)?),
-            Block::CodeBlock(attr, body) => self.code(attr, body),
-            Block::RawBlock(format, body) => {
+            Block::CodeBlock(b) => {
+                let (attr, body) = &**b;
+                self.code(attr, body)
+            }
+            Block::RawBlock(b) => {
+                let (format, body) = &**b;
                 if format == "rst" {
                     literal(body)
                 } else {
@@ -132,7 +138,10 @@ impl Writer<'_> {
                 }
             }
             Block::BulletList(items) => self.list(items, depth, |_| "-".into())?,
-            Block::OrderedList(a, items) => self.list(items, depth, |i| number_marker(a, i))?,
+            Block::OrderedList(b) => {
+                let (a, items) = &**b;
+                self.list(items, depth, |i| number_marker(a, i))?
+            }
             Block::DefinitionList(items) => {
                 let mut out = Doc::default();
                 let mut blank = false;
@@ -159,8 +168,14 @@ impl Writer<'_> {
                 }
                 out
             }
-            Block::Div(attr, blocks) => self.div(attr, blocks, depth)?,
-            Block::Figure(attr, cap, blocks) => self.figure(attr, cap, blocks, depth)?,
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
+                self.div(attr, blocks, depth)?
+            }
+            Block::Figure(b) => {
+                let (attr, cap, blocks) = &**b;
+                self.figure(attr, cap, blocks, depth)?
+            }
             Block::Table(table) => self.table(table, depth)?,
         })
     }
@@ -229,8 +244,8 @@ impl Writer<'_> {
             .find(|c| ADMONITIONS.contains(&c.as_str()))
         {
             if kind != "admonition"
-                && let Some((Block::Div(a, _), body)) = blocks.split_first()
-                && a.has_class("title")
+                && let Some((Block::Div(b), body)) = blocks.split_first()
+                && b.0.has_class("title")
             {
                 content = body;
             }
@@ -240,7 +255,7 @@ impl Writer<'_> {
                 .classes
                 .iter()
                 .filter(|c| *c != "container")
-                .map(String::as_str)
+                .map(weavon_ast::Text::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
             if classes.is_empty() {
@@ -263,8 +278,9 @@ impl Writer<'_> {
         depth: usize,
     ) -> Result<Doc> {
         if let [Block::Plain(ils) | Block::Para(ils)] = blocks
-            && let [Inline::Image(a, alt, target)] = ils.as_slice()
+            && let [Inline::Image(b)] = ils.as_slice()
         {
+            let (a, alt, target) = &**b;
             let alt = self.inlines(alt, depth)?;
             let title = if !alt.is_empty() {
                 Some(alt)
@@ -285,12 +301,15 @@ impl Writer<'_> {
 
 /// Returns the language of an RST code directive.
 pub(super) fn code_language(attr: &Attr) -> Option<&str> {
-    attr.classes.iter().map(String::as_str).find(|class| {
-        !matches!(
-            *class,
-            "numberLines" | "number-lines" | "number" | "literate"
-        )
-    })
+    attr.classes
+        .iter()
+        .map(weavon_ast::Text::as_str)
+        .find(|class| {
+            !matches!(
+                *class,
+                "numberLines" | "number-lines" | "number" | "literate"
+            )
+        })
 }
 
 fn takes_indent(block: &Block) -> bool {

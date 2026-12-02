@@ -4,9 +4,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   MAX_WALK_DEPTH,
@@ -34,6 +35,27 @@ import {
   walk,
 } from "../index.mjs";
 
+function findWasmPath() {
+  if (process.env.WEAVON_WASM_PATH) {
+    return process.env.WEAVON_WASM_PATH;
+  }
+  const candidates = [
+    new URL("../weavon_wasm.wasm", import.meta.url),
+    new URL("../../../target/wasm32-unknown-unknown/dist/weavon_wasm.wasm", import.meta.url),
+    new URL("../../../target/wasm32-unknown-unknown/dist-wasm/weavon_wasm.wasm", import.meta.url),
+    new URL("../../../target/wasm32-unknown-unknown/release/weavon_wasm.wasm", import.meta.url),
+    new URL("../../../target/wasm32-unknown-unknown/debug/weavon_wasm.wasm", import.meta.url),
+  ];
+  for (const candidate of candidates) {
+    const filePath = fileURLToPath(candidate);
+    if (existsSync(filePath)) {
+      return filePath;
+    }
+  }
+  throw new Error("Could not locate weavon_wasm.wasm for tests.");
+}
+
+const wasmPath = findWasmPath();
 const weavon = await loadWeavon();
 
 const RICH = `---
@@ -71,7 +93,7 @@ test("version and sniffFormat", () => {
 });
 
 test("createWeavon accepts bytes and loadWeavon reports a missing file", async () => {
-  const client = await createWeavon(readFileSync(process.env.WEAVON_WASM_PATH));
+  const client = await createWeavon(readFileSync(wasmPath));
   assert.equal(client.version().version, weavon.version().version);
   await assert.rejects(loadWeavon("/nonexistent/weavon_wasm.wasm"), (error) => {
     assert.ok(error instanceof WeavonError);
@@ -259,20 +281,44 @@ test("the core module copies match crates/weavon-wasm/js byte for byte", () => {
 
 test("the package imports only its own files and works from a copy", async () => {
   const pkg = JSON.parse(readFileSync(new URL("package.json", packageDir), "utf8"));
+  // Each relative import names a published file of the package.
   for (const file of pkg.files.filter((name) => /\.(mjs|ts)$/.test(name))) {
     const text = readFileSync(new URL(file, packageDir), "utf8");
-    assert.doesNotMatch(text, /from\s+["']\.\.\//, `${file} imports a file outside the package`);
+    for (const [, specifier] of text.matchAll(/^(?:import|export)\b[^;]*?\bfrom\s+["'](\.{1,2}\/[^"']+)["']/gm)) {
+      const target = new URL(specifier, new URL(file, packageDir)).href.slice(packageDir.href.length);
+      const published = target.replace(/\.js$/, ".d.ts");
+      assert.ok(pkg.files.includes(target) || pkg.files.includes(published), `${file} imports ${specifier}, which is not a published file`);
+    }
   }
-  // Copy the published files only, as `npm install` does, and load them.
+  // Copy the published files plus the packaged weavon_wasm.wasm, as `npm install` does,
+  // and verify `loadWeavon()` works with WEAVON_WASM_PATH unset.
   const dir = mkdtempSync(join(tmpdir(), "weavon-node-"));
+  const savedEnv = process.env.WEAVON_WASM_PATH;
   try {
     for (const file of [...pkg.files, "package.json"]) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
       cpSync(new URL(file, packageDir), join(dir, file));
     }
-    const installed = await import(join(dir, "index.mjs"));
+    const packagedWasm = join(dir, "weavon_wasm.wasm");
+    cpSync(wasmPath, packagedWasm);
+    delete process.env.WEAVON_WASM_PATH;
+    await import(pathToFileURL(join(dir, "src", "vite.mjs")).href);
+    const installed = await import(pathToFileURL(join(dir, "index.mjs")).href);
     const copy = await installed.loadWeavon();
     assert.equal(copy.convert({ input: "*x*", from: "markdown", to: "html" }).trim(), "<p><em>x</em></p>");
+    // Removing the packaged sibling wasm makes empty-env loadWeavon() fail cleanly.
+    rmSync(packagedWasm);
+    await assert.rejects(installed.loadWeavon(), (error) => {
+      assert.equal(error.name, "WeavonError");
+      assert.equal(error.code, ResultCode.INVALID_ARG);
+      return true;
+    });
   } finally {
+    if (savedEnv === undefined) {
+      delete process.env.WEAVON_WASM_PATH;
+    } else {
+      process.env.WEAVON_WASM_PATH = savedEnv;
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

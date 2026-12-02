@@ -23,15 +23,15 @@ fn explicit_targets_and_section_links_use_their_own_identifiers() {
     .expect("RST document");
     let text = |s: &str| Inline::Str(s.into());
     let link = |label: Vec<Inline>, target: &str| {
-        Inline::Link(Attr::default(), label, Target::new(target, ""))
+        Inline::link(Attr::default(), label, Target::new(target, ""))
     };
     let label = vec![text("Section"), Inline::Space, text("title")];
     let mut heading = label.clone();
-    heading.push(Inline::Span(Attr::new("first", vec![], vec![]), vec![]));
+    heading.push(Inline::span(Attr::new("first", vec![], vec![]), vec![]));
     assert_eq!(
         pandoc.blocks,
         vec![
-            Block::Header(1, Attr::new("second", vec![], vec![]), heading),
+            Block::header(1, Attr::new("second", vec![], vec![]), heading),
             Block::Para(vec![
                 link(vec![text("first")], "#first"),
                 Inline::Space,
@@ -187,7 +187,7 @@ fn para(text: &str) -> Block {
 
 #[test]
 fn internal_targets_end_before_adjacent_name_separators() {
-    let target = Inline::Span(
+    let target = Inline::span(
         Attr::new("a", vec![], vec![]),
         vec![Inline::Str("a".into())],
     );
@@ -274,7 +274,7 @@ fn missing_includes_warn_even_if_the_path_mentions_a_limit() {
     assert_eq!(
         doc.blocks,
         [
-            Block::CodeBlock(
+            Block::code_block(
                 Attr::new("", vec![], vec![("literal".into(), "".into())]),
                 "".into()
             ),
@@ -402,10 +402,8 @@ fn empty_targets_consume_depth_only_when_they_wrap_blocks() {
     );
     let with_heading = format!("{input}\nHeading\n=======");
     let doc = read(&with_heading, &mut context).expect("heading targets");
-    assert!(
-        matches!(doc.blocks.as_slice(), [Block::Header(_, attr, label)]
-        if attr.id == "target-129" && label.len() == 130)
-    );
+    assert!(matches!(doc.blocks.as_slice(), [Block::Header(b)]
+        if b.1.id == "target-129" && b.2.len() == 130));
 
     input.push_str("\nBody");
     assert!(matches!(read(&input, &mut context), Err(Error::Parse(_))));
@@ -424,7 +422,7 @@ fn the_last_definition_of_a_heading_target_wins() {
         let input = format!("{definitions}Paper_");
         let doc = read(&input, &mut Context::pure()).expect("section references");
         assert!(matches!(doc.blocks.last(), Some(Block::Para(inlines))
-            if matches!(inlines.as_slice(), [Inline::Link(_, _, reference)] if reference.url == expected)));
+            if matches!(inlines.as_slice(), [Inline::Link(b)] if b.2.url == expected)));
     }
 }
 
@@ -441,7 +439,7 @@ fn identifier_styles_require_auto_identifiers() {
             &mut Context::pure(),
         )
         .expect("heading");
-        assert!(matches!(doc.blocks.as_slice(), [Block::Header(_, attr, _)] if attr.id.is_empty()));
+        assert!(matches!(doc.blocks.as_slice(), [Block::Header(b)] if b.1.id.is_empty()));
     }
 }
 
@@ -450,7 +448,7 @@ fn write(blocks: Vec<Block>, options: &WriterOptions) -> String {
         meta: Meta::default(),
         blocks,
     };
-    super::writer::write(&doc, options, &mut Context::pure()).expect("RST output")
+    (super::writer::write(&doc, options, &mut Context::pure()).expect("RST output")).into_string()
 }
 
 #[test]
@@ -464,7 +462,7 @@ fn standalone_headings_close_gaps_in_the_section_hierarchy() {
             .expect("template"),
         );
     let headings = [("A", 2), ("B", 6), ("C", 3), ("D", 5)].map(|(title, level)| {
-        Block::Header(level, Attr::default(), vec![Inline::Str(title.into())])
+        Block::header(level, Attr::default(), vec![Inline::Str(title.into())])
     });
     assert_eq!(
         write(headings.to_vec(), &options).trim_end(),
@@ -502,7 +500,10 @@ fn image_scale_formats_percent_and_drops_invalid_dimensions() {
     ).expect("scaled images");
     let sizes = |block: &Block| match block {
         Block::Para(inlines) => match inlines.as_slice() {
-            [Inline::Image(attr, _, _)] => attr.attributes.clone(),
+            [Inline::Image(b)] => {
+                let (attr, _, _) = &**b;
+                attr.attributes.clone()
+            }
             _ => unreachable!("image"),
         },
         _ => unreachable!("paragraph"),
@@ -556,7 +557,7 @@ fn reference_link_labels_keep_their_case() {
     let mut options = WriterOptions::default();
     options.reference_links = true;
     let links = [("a", "one"), ("A", "two")].map(|(label, url)| {
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![Inline::Str(label.into())],
             Target::new(url, ""),
@@ -571,7 +572,7 @@ fn reference_link_labels_keep_their_case() {
 #[test]
 fn image_number_counts_generated_names() {
     let image = |label: &str, url| {
-        Inline::Image(
+        Inline::image(
             Attr::default(),
             (!label.is_empty())
                 .then(|| Inline::Str(label.into()))
@@ -606,7 +607,7 @@ fn substitution_and_note_loops_keep_the_placeholder() {
     .expect("circular references");
     let expected_note = Inline::Note(vec![Block::Para(vec![
         Inline::Str("note".into()),
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![Inline::Str("1".into())],
             Target::new("##NOTE##1", ""),
@@ -615,7 +616,7 @@ fn substitution_and_note_loops_keep_the_placeholder() {
     assert_eq!(
         doc.blocks,
         [
-            Block::Para(vec![Inline::Span(
+            Block::Para(vec![Inline::span(
                 Attr::default(),
                 vec![Inline::Str("|a|".into())]
             )]),
@@ -628,14 +629,14 @@ fn substitution_and_note_loops_keep_the_placeholder() {
 #[test]
 fn inline_substitutions_keep_nested_links_without_warnings() {
     let span = |text: &str, name: &str| {
-        Inline::Span(
+        Inline::span(
             Attr::default(),
             vec![
                 Inline::Str(text.into()),
                 Inline::Space,
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
-                    vec![Inline::Str(format!("|{name}|"))],
+                    vec![Inline::Str(format!("|{name}|").into())],
                     Target::new(format!("##SUBST##|{name}|"), ""),
                 ),
             ],
@@ -682,20 +683,20 @@ fn bird_tracks_require_a_blank_line_before_prose() {
     )
     .expect("literate Haskell");
     assert!(matches!(doc.blocks.as_slice(),
-        [Block::Para(text), Block::CodeBlock(attr, code), Block::Para(_)]
-        if text.contains(&Inline::SoftBreak) && attr.has_class("literate") && code == "code"));
+        [Block::Para(text), Block::CodeBlock(b), Block::Para(_)]
+        if text.contains(&Inline::SoftBreak) && b.0.has_class("literate") && b.1 == "code"));
 }
 
 #[test]
 fn a_role_and_literal_can_follow_a_backtick_delimiter() {
-    let code = |text: &str| Inline::Code(Attr::default(), text.into());
+    let code = |text: &str| Inline::code(Attr::default(), text.into());
     let input = "word``x``:doc:`a```, joined\n\nwith ``rest.";
     assert_eq!(
         read(input, &mut Context::pure()).unwrap().blocks,
         vec![Block::Para(vec![
             Inline::Str("word".into()),
             code("x"),
-            Inline::Code(
+            Inline::code(
                 Attr::new(
                     "",
                     vec!["interpreted-text".into()],
@@ -715,7 +716,7 @@ fn a_single_backtick_can_close_before_a_symbol() {
     assert_eq!(
         read(input, &mut Context::pure()).unwrap().blocks,
         vec![Block::Para(vec![
-            Inline::Span(
+            Inline::span(
                 Attr::new("", vec!["title-ref".into()], vec![]),
                 vec![
                     Inline::Str("with".into()),
@@ -759,8 +760,8 @@ fn inset_overlined_title() {
     let doc = read("=======\n  Title\n=======\n\nBody.", &mut Context::pure()).expect("RST");
     assert!(matches!(
         doc.blocks.as_slice(),
-        [Block::Header(1, attr, title), Block::Para(_)]
-            if attr.id == "title" && *title == [Inline::Str("Title".into())]
+        [Block::Header(b), Block::Para(_)]
+            if b.0 == 1 && b.1.id == "title" && b.2 == [Inline::Str("Title".into())]
     ));
 }
 
@@ -770,7 +771,7 @@ fn formatted_alt_uses_the_substitution_name() {
         vec![Block::Para(vec![
             Inline::Str("See".into()),
             Inline::Space,
-            Inline::Image(
+            Inline::image(
                 Attr::default(),
                 vec![
                     Inline::Str("alt".into()),
@@ -808,16 +809,16 @@ fn citation_role_names_and_key_spaces_follow_pandoc() {
         panic!("Expected one paragraph");
     };
     assert!(matches!(inlines.as_slice(),
-        [Inline::Code(attr, text), Inline::Space, Inline::Cite(other, _),
-            Inline::Space, Inline::Cite(citations, _)]
-        if attr.get("role").is_some_and(|role| role == "citation") && text == "a"
-            && other.len() == 1 && other[0].id == "a"
-            && citations.len() == 2 && citations[0].id == "a" && citations[1].id == " b"));
+        [Inline::Code(code_box), Inline::Space, Inline::Cite(other_box),
+            Inline::Space, Inline::Cite(cit_box)]
+        if code_box.0.get("role").is_some_and(|role| role == "citation") && code_box.1 == "a"
+            && other_box.0.len() == 1 && other_box.0[0].id == "a"
+            && cit_box.0.len() == 2 && cit_box.0[0].id == "a" && cit_box.0[1].id == " b"));
 }
 
 #[test]
 fn ascii_quotes_delimit_code_without_escaped_spaces() {
-    let code = Inline::Code(Attr::default(), "x".into());
+    let code = Inline::code(Attr::default(), "x".into());
     let output = write(
         [
             ("\"", "\""),
@@ -850,14 +851,16 @@ fn sphinx_citation_roles() {
         &mut Context::pure(),
     )
     .expect("RST");
-    let [Block::Para(nodes), Block::Div(attr, bibliography)] = doc.blocks.as_slice() else {
+    let [Block::Para(nodes), Block::Div(b)] = doc.blocks.as_slice() else {
         panic!("Expected a paragraph and bibliography");
     };
+    let (attr, bibliography) = &**b;
     assert_eq!(attr.id, "refs");
     assert!(bibliography.is_empty());
-    let Inline::Cite(citations, label) = &nodes[0] else {
+    let Inline::Cite(b) = &nodes[0] else {
         panic!("Expected a citation");
     };
+    let (citations, label) = &**b;
     assert_eq!(citations[0].id, "smith");
     assert_eq!(citations[0].mode, CitationMode::AuthorInText);
     assert_eq!(citations[0].prefix, [Inline::Str("see".into())]);
@@ -872,17 +875,17 @@ fn sphinx_citation_roles() {
     assert_eq!(citations[1].id, "jones");
     assert_eq!(citations[1].mode, CitationMode::NormalCitation);
     assert_eq!(label, &[Inline::Str("{see}smith{p. 1},jones".into())]);
-    assert!(matches!(&nodes[4], Inline::Cite(citations, _)
-        if citations[0].mode == CitationMode::NormalCitation));
+    assert!(matches!(&nodes[4], Inline::Cite(b)
+        if (&b.0)[0].mode == CitationMode::NormalCitation));
 }
 
 #[test]
 fn rst_quote_boundaries_and_citation_styles() {
-    let cite = Inline::Cite(
+    let cite = Inline::cite(
         Vec::new(),
         vec![Inline::Emph(vec![Inline::Str("book".into())])],
     );
-    let link = Inline::Link(
+    let link = Inline::link(
         Attr::default(),
         vec![Inline::Str("title".into())],
         Target::new("https://x.test", ""),

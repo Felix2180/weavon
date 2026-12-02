@@ -138,6 +138,7 @@ weavon-lua = { path = "crates/weavon-lua", version = "0.1.0" }
 mlua = { version = "=0.12.2", default-features = false, features = ["lua54"] }
 mlua-sys = { version = "=0.13.0", default-features = false, features = ["lua54", "external"] }
 cc = "=1.11.1"
+compact_str = { version = "=0.10.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -162,64 +163,77 @@ debug = false
 debug = false
 
 # Release binaries for distribution. `release` stays fast for local benchmarks.
-# Most crates are compiled for size. The crates on the paths of the speed
-# benchmarks (readers, writers, layout, JSON, highlighting, DOCX, LaTeX,
-# decompression) keep `opt-level = 3`. The program crate `weavon-cli` must
-# stay at `"z"`: fat LTO optimizes the merged code with its level.
+# Most crates are compiled with `opt-level = "z"` for size. The 11 crates on
+# the hot paths of the speed benchmarks (AST, readers, writers, layout,
+# highlighting, DOCX, LaTeX) use `opt-level = "s"` (saving ~1.5 MB over
+# `opt-level = 3` while keeping comfortable speed wins on all 11 benchmark
+# paths and lowering peak RSS), and `zlib-rs` keeps `opt-level = 3` for fast
+# decompression. The program crate `weavon-cli` must stay at `"z"`: fat LTO
+# optimizes the merged code with its level. `panic = "abort"` removes the
+# unwind tables and landing pads (about 2.2 MB). The program installs a panic
+# hook that keeps the exit code 62 of Pandoc. Lua errors do not unwind Rust
+# frames, so Lua filters work unchanged.
 [profile.dist]
 inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+panic = "abort"
+
+# The libraries for other programs: the C ABI (`weavon-c`) and the bindings.
+# A library must not stop its host, so a panic must unwind to the
+# `catch_unwind` of the C ABI. The crate levels of `dist` apply here too.
+[profile.dist-lib]
+inherits = "dist"
+panic = "unwind"
+
+# The smallest WebAssembly module. All crates use `"z"`, and the `dist` crate
+# levels do not apply. Measured on 2026-12-02 against `dist`: `gzip -9` size
+# drops from 1,952,445 to 1,798,658 bytes (-154 KB), while 100 KB of Markdown
+# to HTML in Node.js takes 1.42 times as long (10.07 to 14.28 ms median). So
+# the site still uses `dist`. `wasm32-unknown-unknown` aborts on a panic in
+# all profiles.
+[profile.dist-wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
 
 [profile.dist.package.weavon-ast]
-opt-level = 3
-
-[profile.dist.package.weavon-core]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-layout]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-highlight]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-commonmark]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-markdown]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-html-reader]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-tagsoup]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-html]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-latex]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-latex-reader]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.weavon-docx]
-opt-level = 3
-
-[profile.dist.package.weavon-archive]
-opt-level = 3
-
-[profile.dist.package.quick-xml]
-opt-level = 3
-
-[profile.dist.package.zip]
-opt-level = 3
-
-[profile.dist.package.flate2]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.zlib-rs]
 opt-level = 3

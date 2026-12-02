@@ -191,7 +191,8 @@ impl Renderer<'_> {
                 }
                 out.push_str("\\par}\n");
             }
-            Block::Header(level, _, items) => {
+            Block::Header(bx) => {
+                let (level, _, items) = &**bx;
                 paragraph_start(out, p, false);
                 let outline = level.saturating_sub(1);
                 let size = (p.size as i64 + 12).saturating_sub(level.saturating_mul(2));
@@ -199,7 +200,8 @@ impl Renderer<'_> {
                 self.inlines(out, items, nested.depth)?;
                 out.push_str("\\par}\n");
             }
-            Block::CodeBlock(_, text) => {
+            Block::CodeBlock(b) => {
+                let (_, text) = &**b;
                 paragraph_start(out, p, false);
                 let _ = write!(out, "\\f1 \\fs{} ", p.size);
                 escape(out, text.strip_suffix('\n').unwrap_or(text));
@@ -227,15 +229,19 @@ impl Renderer<'_> {
                     },
                 )?;
             }
-            Block::Div(_, items) => self.blocks(
-                out,
-                items,
-                Paragraph {
-                    list: None,
-                    ..nested
-                },
-            )?,
-            Block::Figure(_, caption, items) => {
+            Block::Div(b) => {
+                let (_, items) = &**b;
+                self.blocks(
+                    out,
+                    items,
+                    Paragraph {
+                        list: None,
+                        ..nested
+                    },
+                )?
+            }
+            Block::Figure(b) => {
+                let (_, caption, items) = &**b;
                 for block in items {
                     if let Block::Para(inlines) | Block::Plain(inlines) = block {
                         paragraph_start(out, p, true);
@@ -256,7 +262,10 @@ impl Renderer<'_> {
                 }
             }
             Block::BulletList(items) => self.list(out, items, None, nested)?,
-            Block::OrderedList(attrs, items) => self.list(out, items, Some(*attrs), nested)?,
+            Block::OrderedList(b) => {
+                let (attrs, items) = &**b;
+                self.list(out, items, Some(*attrs), nested)?
+            }
             Block::DefinitionList(items) => {
                 let start = out.len();
                 for (term, definitions) in items {
@@ -275,9 +284,7 @@ impl Renderer<'_> {
                 add_spacing(out, start);
             }
             Block::Table(table) => self.table(out, table, nested)?,
-            Block::RawBlock(format, text) if format.as_str().eq_ignore_ascii_case("rtf") => {
-                out.push_str(text)
-            }
+            Block::RawBlock(b) if b.0.as_str().eq_ignore_ascii_case("rtf") => out.push_str(&b.1),
             Block::RawBlock(..) => {}
         }
         Ok(())
@@ -538,7 +545,8 @@ impl Renderer<'_> {
                 Inline::Str(text) => escape(out, text),
                 Inline::Space | Inline::SoftBreak => out.push(' '),
                 Inline::LineBreak => out.push_str("\\line "),
-                Inline::Code(_, text) => {
+                Inline::Code(b) => {
+                    let (_, text) = &**b;
                     let _ = write!(out, "{{\\f1 \\fs{} ", self.base_paragraph().size);
                     escape(out, text);
                     out.push('}');
@@ -553,10 +561,14 @@ impl Renderer<'_> {
                     self.inlines(out, items, depth + 1)?;
                     escape(out, right);
                 }
-                Inline::Link(_, items, target) => {
+                Inline::Link(b) => {
+                    let (_, items, target) = &**b;
                     self.link(out, items, &target.url, depth + 1)?;
                 }
-                Inline::Image(attr, _, target) => self.image(out, attr, target)?,
+                Inline::Image(b) => {
+                    let (attr, _, target) = &**b;
+                    self.image(out, attr, target)?
+                }
                 Inline::Note(blocks) => {
                     out.push_str("{\\super\\chftn}{\\*\\footnote\\chftn\\~\\plain\\pard ");
                     self.blocks(
@@ -577,7 +589,7 @@ impl Renderer<'_> {
                     ) {
                         self.context.report(LogMessage::CouldNotConvertTexMath(
                             tex.clone(),
-                            String::new(),
+                            weavon_ast::Text::default(),
                         ));
                         let marker = if *kind == MathType::DisplayMath {
                             "$$"
@@ -589,10 +601,15 @@ impl Renderer<'_> {
                         out.push_str(marker);
                     }
                 }
-                Inline::RawInline(format, text) if format.as_str().eq_ignore_ascii_case("rtf") => {
-                    out.push_str(text)
+                Inline::RawInline(b) if b.0.as_str().eq_ignore_ascii_case("rtf") => {
+                    out.push_str(&b.1)
                 }
-                Inline::Span(_, items) | Inline::Cite(_, items) => {
+                Inline::Span(b) => {
+                    let (_, items) = &**b;
+                    self.inlines(out, items, depth + 1)?
+                }
+                Inline::Cite(b) => {
+                    let (_, items) = &**b;
                     self.inlines(out, items, depth + 1)?
                 }
                 _ => {}
@@ -619,14 +636,16 @@ impl Renderer<'_> {
                 containers.pop();
                 continue;
             };
-            if let Block::Div(_, children) = block {
+            if let Block::Div(b) = block {
+                let (_, children) = &**b;
                 containers.push(children.iter());
                 continue;
             }
-            if let Block::Header(level, attr, items) = block
-                && *level <= self.options.toc_depth
-                && !attr.has_class("unlisted")
+            if let Block::Header(b) = block
+                && b.0 <= self.options.toc_depth
+                && !b.1.has_class("unlisted")
             {
+                let (level, attr, items) = &**b;
                 let mut endings = 0;
                 while levels.last().is_some_and(|previous| previous > level) {
                     levels.pop();
@@ -692,7 +711,7 @@ impl Renderer<'_> {
                 Err(_) => {
                     self.context.report(LogMessage::CouldNotFetchResource(
                         url.clone(),
-                        format!("PandocResourceNotFound {url:?}"),
+                        format!("PandocResourceNotFound {url:?}").into(),
                     ));
                     image_placeholder(out, url);
                     return Ok(());

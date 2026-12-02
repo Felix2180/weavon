@@ -115,6 +115,19 @@ The walk is bottom-up. A callback gets a node with filtered children. The walk r
 
 Each node keeps the exact Pandoc JSON structure in `node.t` and `node.c`. A node type that the package does not know keeps its content, so `Document.from_json(raw).to_json()` gives the same JSON. Typed accessors give access to common fields, for example `node.text`, `node.content`, `node.attr`, `node.level` and `node.target`. The `weavon.ast` module has a constructor for each common node, for example `Str`, `Para`, `Header`, `Link`, `Div` and `Table`.
 
+## Move from pypandoc
+
+Change one import line, and your pypandoc calls run in the process with no `pandoc` program.
+
+```python
+from weavon import compat as pypandoc
+
+html = pypandoc.convert_text("# Hello", "html", format="md")
+pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
+```
+
+`convert_text`, `convert_file` and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.13. A PDF comes from the built-in engine, so it needs no TeX. The library writes the document body for text formats, so `extra_args` accepts `--pdf-engine=embedded` and, for binary formats such as DOCX, `--standalone`. Any other option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc.
+
 ## Errors
 
 Each error is a `WeavonError` with a `status` attribute.

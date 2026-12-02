@@ -9,6 +9,8 @@
 //! grouping of its output) into one pass, so that memory use is linear in the
 //! number of tokens and not in the number of characters.
 
+use std::borrow::Cow;
+
 use weavon_ast::Text;
 use weavon_core::shared::{named_entity, show_string};
 
@@ -36,6 +38,88 @@ pub struct Token {
     pub column: u32,
     /// Byte range of a markup token in the input.
     pub bytes: std::ops::Range<usize>,
+}
+
+/// A borrowed attribute key and value pair.
+pub type BorrowedAttr<'a> = (Cow<'a, str>, Cow<'a, str>);
+
+/// A contiguous range of attributes inside [`BorrowedTokens::attrs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AttrRange {
+    /// Start index in [`BorrowedTokens::attrs`].
+    pub start: u32,
+    /// Number of attributes in the range.
+    pub len: u32,
+}
+
+impl AttrRange {
+    /// Returns the attribute slice range as `Range<usize>`.
+    #[inline]
+    pub fn as_range(self) -> std::ops::Range<usize> {
+        let start = self.start as usize;
+        start..start.saturating_add(self.len as usize)
+    }
+
+    /// Returns `true` when the range has no attributes.
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the number of attributes in the range.
+    #[inline]
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+}
+
+/// One borrowed token of the input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BorrowedTokenKind<'a> {
+    /// An open tag with the range of its attributes in [`BorrowedTokens::attrs`].
+    Open(Cow<'a, str>, AttrRange),
+    /// A close tag.
+    Close(Cow<'a, str>),
+    /// Text. It is never empty.
+    Text(Cow<'a, str>),
+    /// A comment.
+    Comment(Cow<'a, str>),
+}
+
+/// A borrowed token with the position of its first character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowedToken<'a> {
+    /// The token type and its content.
+    pub kind: BorrowedTokenKind<'a>,
+    /// The 1-based line.
+    pub line: u32,
+    /// The 1-based column. A tab moves to the next multiple of 8, plus 1.
+    pub column: u32,
+    /// Byte range of a markup token in the input.
+    pub bytes: std::ops::Range<usize>,
+}
+
+/// The borrowed token stream and flat attribute table returned by [`tokenize_borrowed`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BorrowedTokens<'a> {
+    /// Tokens in source order.
+    pub tokens: Vec<BorrowedToken<'a>>,
+    /// All open-tag attributes stored contiguously in one vector.
+    pub attrs: Vec<BorrowedAttr<'a>>,
+}
+
+impl<'a> BorrowedTokens<'a> {
+    /// Returns the attribute slice for an open tag's [`AttrRange`].
+    #[inline]
+    pub fn attrs(&self, range: AttrRange) -> &[BorrowedAttr<'a>] {
+        self.attrs.get(range.as_range()).unwrap_or_default()
+    }
+
+    /// Returns a mutable attribute slice for an open tag's [`AttrRange`].
+    #[inline]
+    pub fn attrs_mut(&mut self, range: AttrRange) -> &mut [BorrowedAttr<'a>] {
+        self.attrs.get_mut(range.as_range()).unwrap_or_default()
+    }
 }
 
 /// The kind of tag that the state machine reads.
@@ -66,10 +150,104 @@ enum TagState {
     SelfClosing,
 }
 
+/// A zero-copy-first text accumulator.
+enum TextBuf {
+    Empty,
+    Slice(usize, usize),
+    Owned(String),
+}
+
+impl TextBuf {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    fn push_range(&mut self, input: &str, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::Slice(range.start, range.end),
+            Self::Slice(_, end) if *end == range.start => *end = range.end,
+            Self::Slice(start, end) => {
+                let first = input.get(*start..*end).unwrap_or("");
+                let next = input.get(range).unwrap_or("");
+                let mut owned = String::with_capacity(first.len() + next.len());
+                owned.push_str(first);
+                owned.push_str(next);
+                *self = Self::Owned(owned);
+            }
+            Self::Owned(owned) => {
+                if let Some(next) = input.get(range) {
+                    owned.push_str(next);
+                }
+            }
+        }
+    }
+
+    fn push_str(&mut self, input: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::Owned(text.to_owned()),
+            Self::Slice(start, end) => {
+                let first = input.get(*start..*end).unwrap_or("");
+                let mut owned = String::with_capacity(first.len() + text.len());
+                owned.push_str(first);
+                owned.push_str(text);
+                *self = Self::Owned(owned);
+            }
+            Self::Owned(owned) => owned.push_str(text),
+        }
+    }
+
+    fn push_char(&mut self, input: &str, c: char) {
+        match self {
+            Self::Empty => *self = Self::Owned(String::from(c)),
+            Self::Slice(start, end) => {
+                let first = input.get(*start..*end).unwrap_or("");
+                let mut owned = String::with_capacity(first.len() + c.len_utf8());
+                owned.push_str(first);
+                owned.push(c);
+                *self = Self::Owned(owned);
+            }
+            Self::Owned(owned) => owned.push(c),
+        }
+    }
+
+    #[inline]
+    fn push_char_ref(&mut self, input: &str, char_ref: CharRef) {
+        match char_ref {
+            CharRef::Verbatim(start, end) => self.push_range(input, start..end),
+            CharRef::Static(text) => self.push_str(input, text),
+            CharRef::Char(c) => self.push_char(input, c),
+        }
+    }
+
+    #[inline]
+    fn take<'a>(&mut self, input: &'a str) -> Cow<'a, str> {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => Cow::Borrowed(""),
+            Self::Slice(start, end) => Cow::Borrowed(input.get(start..end).unwrap_or("")),
+            Self::Owned(owned) => Cow::Owned(owned),
+        }
+    }
+}
+
+/// Decoded result of a character reference, avoiding heap allocations on lookup.
+enum CharRef {
+    Verbatim(usize, usize),
+    Static(&'static str),
+    Char(char),
+}
+
 /// A piece of the attribute list of one tag, in the order of the state machine.
-enum Piece {
-    Name(String),
-    Value(String),
+enum BorrowedPiece<'a> {
+    Name(&'a str),
+    Value(TextBuf),
 }
 
 /// How a tag ends.
@@ -84,30 +262,87 @@ enum TagEnd {
 
 type Position = (u32, u32, usize);
 
-struct Lexer<'a> {
+struct BorrowedLexer<'a> {
     input: &'a str,
     /// The byte offset of the current character.
     byte: usize,
     line: u32,
     column: u32,
-    tokens: Vec<Token>,
-    text: String,
+    tokens: Vec<BorrowedToken<'a>>,
+    attrs: Vec<BorrowedAttr<'a>>,
+    text: TextBuf,
     text_start: Position,
+    /// The attribute pieces of the current tag. The vector stays for the next tag.
+    pieces: Vec<BorrowedPiece<'a>>,
 }
 
-/// Splits `input` into tokens.
-pub fn tokenize(input: &str) -> Vec<Token> {
-    let mut lexer = Lexer {
+/// Splits `input` into zero-copy borrowed tokens with a flat attribute table.
+///
+/// Tag names, attribute names, plain text runs, plain comments, and attribute
+/// values without decoded entities borrow directly from `input` as
+/// [`Cow::Borrowed`].
+pub fn tokenize_borrowed(input: &str) -> BorrowedTokens<'_> {
+    // Each `<` starts at most a text token before it and a tag; a tag with
+    // `/>` gives two tokens. Counting `=` approximates attribute count.
+    let mut tags = 0usize;
+    let mut eqs = 0usize;
+    for &b in input.as_bytes() {
+        if b == b'<' {
+            tags += 1;
+        } else if b == b'=' {
+            eqs += 1;
+        }
+    }
+    let mut lexer = BorrowedLexer {
         input,
         byte: 0,
         line: 1,
         column: 1,
-        tokens: Vec::new(),
-        text: String::new(),
+        tokens: Vec::with_capacity(2 * tags + 1),
+        attrs: Vec::with_capacity(eqs),
+        text: TextBuf::Empty,
         text_start: (1, 1, 0),
+        pieces: Vec::new(),
     };
     lexer.data();
-    lexer.tokens
+    BorrowedTokens {
+        tokens: lexer.tokens,
+        attrs: lexer.attrs,
+    }
+}
+
+/// Splits `input` into tokens.
+pub fn tokenize(input: &str) -> Vec<Token> {
+    let borrowed = tokenize_borrowed(input);
+    let mut attrs = borrowed.attrs.into_iter();
+    let mut out = Vec::with_capacity(borrowed.tokens.len());
+    let cow_to_text = |c: Cow<'_, str>| match c {
+        Cow::Borrowed(s) => Text::new(s),
+        Cow::Owned(s) => Text::new(&s),
+    };
+    for token in borrowed.tokens {
+        let kind = match token.kind {
+            BorrowedTokenKind::Open(name, range) => {
+                let mut tag_attrs = Vec::with_capacity(range.len());
+                for _ in 0..range.len() {
+                    if let Some((key, value)) = attrs.next() {
+                        tag_attrs.push((cow_to_text(key), cow_to_text(value)));
+                    }
+                }
+                TokenKind::Open(cow_to_text(name), tag_attrs)
+            }
+            BorrowedTokenKind::Close(name) => TokenKind::Close(cow_to_text(name)),
+            BorrowedTokenKind::Text(text) => TokenKind::Text(cow_to_text(text)),
+            BorrowedTokenKind::Comment(text) => TokenKind::Comment(cow_to_text(text)),
+        };
+        out.push(Token {
+            kind,
+            line: token.line,
+            column: token.column,
+            bytes: token.bytes,
+        });
+    }
+    out
 }
 
 fn is_white(c: char) -> bool {
@@ -129,12 +364,14 @@ fn is_unquoted_end(c: char, xml: bool) -> bool {
     is_white(c) || matches!(c, '>' | '&') || (xml && c == '?')
 }
 
-impl<'a> Lexer<'a> {
+impl<'a> BorrowedLexer<'a> {
+    #[inline]
     fn eof(&self) -> bool {
         self.byte >= self.input.len()
     }
 
     /// The current character, or NUL at the end of the input as upstream does.
+    #[inline]
     fn head(&self) -> char {
         match self.input.as_bytes().get(self.byte) {
             Some(&b) if b.is_ascii() => char::from(b),
@@ -147,10 +384,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    #[inline]
     fn position(&self) -> Position {
         (self.line, self.column, self.byte)
     }
 
+    #[inline]
     fn advance(&mut self) {
         if self.eof() {
             return;
@@ -185,39 +424,44 @@ impl<'a> Lexer<'a> {
         true
     }
 
-    fn push_text(&mut self, c: char, start: Position) {
-        if self.text.is_empty() {
-            self.text_start = start;
-        }
-        self.text.push(c);
-    }
-
-    fn push_text_str(&mut self, text: &str, start: Position) {
-        if text.is_empty() {
+    #[inline]
+    fn push_text_range(&mut self, range: std::ops::Range<usize>, start: Position) {
+        if range.is_empty() {
             return;
         }
         if self.text.is_empty() {
             self.text_start = start;
         }
-        self.text.push_str(text);
+        self.text.push_range(self.input, range);
     }
 
+    #[inline]
+    fn push_text_char_ref(&mut self, char_ref: CharRef, start: Position) {
+        if self.text.is_empty() {
+            self.text_start = start;
+        }
+        self.text.push_char_ref(self.input, char_ref);
+    }
+
+    #[inline]
     fn flush_text(&mut self) {
         if self.text.is_empty() {
             return;
         }
         let (line, column, start) = self.text_start;
-        self.tokens.push(Token {
-            kind: TokenKind::Text(std::mem::take(&mut self.text)),
+        let text = self.text.take(self.input);
+        self.tokens.push(BorrowedToken {
+            kind: BorrowedTokenKind::Text(text),
             line,
             column,
             bytes: start..self.byte,
         });
     }
 
-    fn push_token(&mut self, kind: TokenKind, (line, column, start): Position) {
+    #[inline]
+    fn push_token(&mut self, kind: BorrowedTokenKind<'a>, (line, column, start): Position) {
         self.flush_text();
-        self.tokens.push(Token {
+        self.tokens.push(BorrowedToken {
             kind,
             line,
             column,
@@ -231,9 +475,10 @@ impl<'a> Lexer<'a> {
             let mark = self.position();
             match self.head() {
                 '&' => {
+                    let amp_start = self.byte;
                     self.advance();
-                    let text = self.char_ref(None);
-                    self.push_text_str(&text, mark);
+                    let decoded = self.char_ref(None, amp_start);
+                    self.push_text_char_ref(decoded, mark);
                 }
                 '<' => {
                     self.advance();
@@ -247,8 +492,9 @@ impl<'a> Lexer<'a> {
 
     /// Moves over text up to the next `&` or `<` and appends it.
     fn text_run(&mut self, mark: Position) {
-        let run = self.run_until(|b| matches!(b, b'&' | b'<'));
-        self.push_text_str(run, mark);
+        let start = self.byte;
+        let _ = self.run_until(|b| matches!(b, b'&' | b'<'));
+        self.push_text_range(start..self.byte, mark);
     }
 
     /// Moves over the characters before the first byte for which `stop` is
@@ -285,8 +531,9 @@ impl<'a> Lexer<'a> {
         let head = self.head();
         match head {
             '!' => {
+                let bang_byte = self.byte;
                 self.advance();
-                self.markup_declaration(mark);
+                self.markup_declaration(mark, bang_byte);
             }
             '/' => {
                 self.advance();
@@ -298,26 +545,26 @@ impl<'a> Lexer<'a> {
                 } else {
                     TagType::Normal
                 };
+                let name_start = self.byte;
                 self.advance();
-                self.tag(mark, String::from(head), tag_type, false);
+                self.tag(mark, name_start, tag_type, false);
             }
             '>' => {
                 self.advance();
-                self.push_text_str("<>", mark);
+                self.push_text_range(mark.2..self.byte, mark);
             }
             '?' => {
+                let q_byte = self.byte;
                 self.advance();
                 let next = self.head();
                 if next.is_alphabetic() {
                     self.advance();
-                    let mut name = String::from('?');
-                    name.push(next);
-                    self.tag(mark, name, TagType::Xml, false);
+                    self.tag(mark, q_byte, TagType::Xml, false);
                 } else {
-                    self.push_text_str("<?", mark);
+                    self.push_text_range(mark.2..self.byte, mark);
                 }
             }
-            _ => self.push_text('<', mark),
+            _ => self.push_text_range(mark.2..self.byte, mark),
         }
     }
 
@@ -341,20 +588,21 @@ impl<'a> Lexer<'a> {
     fn close_tag_open(&mut self, mark: Position) {
         let head = self.head();
         if head.is_alphabetic() || head == '?' || head == '!' {
+            let name_start = self.byte;
             self.advance();
-            self.tag(mark, String::from(head), TagType::Normal, true);
+            self.tag(mark, name_start, TagType::Normal, true);
         } else if head == '>' {
             self.advance();
-            self.push_text_str("</>", mark);
+            self.push_text_range(mark.2..self.byte, mark);
         } else if self.eof() {
-            self.push_text_str("</", mark);
+            self.push_text_range(mark.2..self.byte, mark);
         } else {
             self.bogus_comment(mark);
         }
     }
 
     /// The input after `<!`.
-    fn markup_declaration(&mut self, mark: Position) {
+    fn markup_declaration(&mut self, mark: Position, bang_byte: usize) {
         if self.eat("--") {
             self.comment(mark);
             return;
@@ -362,9 +610,7 @@ impl<'a> Lexer<'a> {
         let head = self.head();
         if head.is_alphabetic() {
             self.advance();
-            let mut name = String::from('!');
-            name.push(head);
-            self.tag(mark, name, TagType::Decl, false);
+            self.tag(mark, bang_byte, TagType::Decl, false);
         } else if self.eat("[CDATA[") {
             self.cdata();
         } else {
@@ -373,16 +619,14 @@ impl<'a> Lexer<'a> {
     }
 
     fn bogus_comment(&mut self, mark: Position) {
-        let mut text = String::new();
-        while !self.eof() {
-            let c = self.head();
+        let start = self.byte;
+        let _ = self.run_until(|b| b == b'>');
+        let end = self.byte;
+        if !self.eof() && self.head() == '>' {
             self.advance();
-            if c == '>' {
-                break;
-            }
-            text.push(c);
         }
-        self.push_token(TokenKind::Comment(text), mark);
+        let text = self.input.get(start..end).unwrap_or("");
+        self.push_token(BorrowedTokenKind::Comment(Cow::Borrowed(text)), mark);
     }
 
     fn cdata(&mut self) {
@@ -391,9 +635,13 @@ impl<'a> Lexer<'a> {
                 return;
             }
             let mark = self.position();
-            let c = self.head();
-            self.push_text(c, mark);
-            self.advance();
+            let start = self.byte;
+            if self.head() == ']' {
+                self.advance();
+            } else {
+                let _ = self.run_until(|b| b == b']');
+            }
+            self.push_text_range(start..self.byte, mark);
         }
     }
 
@@ -409,41 +657,47 @@ impl<'a> Lexer<'a> {
             EndBang,
             EndSpace,
         }
-        let mut text = String::new();
+        let mut text = TextBuf::Empty;
         let mut state = State::Start;
         loop {
             if self.eof() {
                 break;
             }
+            if matches!(state, State::Comment) && self.head() != '-' {
+                let start = self.byte;
+                let _ = self.run_until(|b| b == b'-');
+                text.push_range(self.input, start..self.byte);
+                continue;
+            }
+            let c_start = self.byte;
             let c = self.head();
             self.advance();
+            let c_end = self.byte;
             state = match (state, c) {
                 (State::Start, '-') => State::StartDash,
                 (State::Start | State::StartDash, '>') => break,
                 (State::Start, _) => {
-                    text.push(c);
+                    text.push_range(self.input, c_start..c_end);
                     State::Comment
                 }
                 (State::StartDash | State::EndDash, '-') => State::End,
                 (State::StartDash | State::EndDash, _) => {
-                    text.push('-');
-                    text.push(c);
+                    text.push_range(self.input, (c_start - 1)..c_end);
                     State::Comment
                 }
                 (State::Comment, '-') => State::EndDash,
                 (State::Comment, _) => {
-                    text.push(c);
+                    text.push_range(self.input, c_start..c_end);
                     State::Comment
                 }
                 (State::End | State::EndBang | State::EndSpace, '>') => break,
                 (State::End, '-') => {
-                    text.push('-');
+                    text.push_char(self.input, '-');
                     State::End
                 }
                 (State::End, '!') => State::EndBang,
                 (State::End, _) => {
-                    text.push_str("--");
-                    text.push(c);
+                    text.push_range(self.input, (c_start - 2)..c_end);
                     if is_white(c) {
                         State::EndSpace
                     } else {
@@ -451,17 +705,17 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 (State::EndBang, '-') => {
-                    text.push_str("--!");
+                    text.push_str(self.input, "--!");
                     State::EndDash
                 }
                 (State::EndBang, _) => {
-                    text.push_str("--!");
-                    text.push(c);
+                    text.push_str(self.input, "--!");
+                    text.push_range(self.input, c_start..c_end);
                     State::Comment
                 }
                 (State::EndSpace, '-') => State::EndDash,
                 (State::EndSpace, _) => {
-                    text.push(c);
+                    text.push_range(self.input, c_start..c_end);
                     if is_white(c) {
                         State::EndSpace
                     } else {
@@ -470,24 +724,24 @@ impl<'a> Lexer<'a> {
                 }
             };
         }
-        self.push_token(TokenKind::Comment(text), mark);
+        let content = text.take(self.input);
+        self.push_token(BorrowedTokenKind::Comment(content), mark);
     }
 
     /// Reads the rest of a tag after the first character of its name.
-    fn tag(&mut self, mark: Position, mut name: String, tag_type: TagType, is_close: bool) {
-        let mut pieces: Vec<Piece> = Vec::new();
-        let mut state = TagState::Name;
+    fn tag(&mut self, mark: Position, name_start: usize, tag_type: TagType, is_close: bool) {
+        let mut pieces = std::mem::take(&mut self.pieces);
         let xml = tag_type == TagType::Xml;
         let normal = tag_type == TagType::Normal;
+        let _ = self.run_until(|b| is_name_end(char::from(b), xml));
+        let name = self.input.get(name_start..self.byte).unwrap_or("");
+        let mut state = TagState::Name;
         let end = loop {
             if self.eof() {
                 break TagEnd::Eof;
             }
             let c = self.head();
             match state {
-                TagState::Name if !is_name_end(c, xml) => {
-                    name.push_str(self.run_until(|b| is_name_end(char::from(b), xml)));
-                }
                 TagState::Name => {
                     self.advance();
                     match c {
@@ -495,7 +749,7 @@ impl<'a> Lexer<'a> {
                         '/' => state = TagState::SelfClosing,
                         '>' => break TagEnd::Plain,
                         '?' if xml => state = TagState::XmlClose,
-                        _ => name.push(c),
+                        _ => state = TagState::BeforeAttName,
                     }
                 }
                 TagState::XmlClose => {
@@ -521,17 +775,14 @@ impl<'a> Lexer<'a> {
                     }
                     '\'' | '"' if !normal => state = TagState::BeforeAttValue,
                     _ => {
+                        let start = self.byte;
                         self.advance();
-                        pieces.push(Piece::Name(String::from(c)));
+                        let _ = self.run_until(|b| is_att_name_end(char::from(b), xml));
+                        let att_name = self.input.get(start..self.byte).unwrap_or("");
+                        pieces.push(BorrowedPiece::Name(att_name));
                         state = TagState::AttName;
                     }
                 },
-                TagState::AttName if !is_att_name_end(c, xml) => {
-                    let run = self.run_until(|b| is_att_name_end(char::from(b), xml));
-                    if let Some(Piece::Name(text)) = pieces.last_mut() {
-                        text.push_str(run);
-                    }
-                }
                 TagState::AttName => {
                     self.advance();
                     match c {
@@ -540,11 +791,7 @@ impl<'a> Lexer<'a> {
                         '=' => state = TagState::BeforeAttValue,
                         '>' => break TagEnd::Plain,
                         '?' if xml => state = TagState::XmlClose,
-                        _ => {
-                            if let Some(Piece::Name(text)) = pieces.last_mut() {
-                                text.push(c);
-                            }
-                        }
+                        _ => state = TagState::AfterAttName,
                     }
                 }
                 TagState::AfterAttName => match c {
@@ -566,12 +813,15 @@ impl<'a> Lexer<'a> {
                         state = TagState::XmlClose;
                     }
                     '\'' | '"' if !normal => {
-                        pieces.push(Piece::Value(String::new()));
+                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
                         state = TagState::BeforeAttValue;
                     }
                     _ => {
+                        let start = self.byte;
                         self.advance();
-                        pieces.push(Piece::Name(String::from(c)));
+                        let _ = self.run_until(|b| is_att_name_end(char::from(b), xml));
+                        let att_name = self.input.get(start..self.byte).unwrap_or("");
+                        pieces.push(BorrowedPiece::Name(att_name));
                         state = TagState::AttName;
                     }
                 },
@@ -579,11 +829,11 @@ impl<'a> Lexer<'a> {
                     _ if is_white(c) => self.advance(),
                     '"' | '\'' => {
                         self.advance();
-                        pieces.push(Piece::Value(String::new()));
+                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
                         state = TagState::AttValueQuoted(c);
                     }
                     '&' => {
-                        pieces.push(Piece::Value(String::new()));
+                        pieces.push(BorrowedPiece::Value(TextBuf::Empty));
                         state = TagState::AttValueUnquoted;
                     }
                     '>' => {
@@ -595,51 +845,56 @@ impl<'a> Lexer<'a> {
                         state = TagState::XmlClose;
                     }
                     _ => {
+                        let start = self.byte;
                         self.advance();
-                        pieces.push(Piece::Value(String::from(c)));
+                        pieces.push(BorrowedPiece::Value(TextBuf::Slice(start, self.byte)));
                         state = TagState::AttValueUnquoted;
                     }
                 },
                 TagState::AttValueQuoted(quote) if c != quote && c != '&' => {
-                    let run = self.run_until(|b| char::from(b) == quote || b == b'&');
-                    if let Some(Piece::Value(value)) = pieces.last_mut() {
-                        value.push_str(run);
+                    let start = self.byte;
+                    let _ = self.run_until(|b| char::from(b) == quote || b == b'&');
+                    if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                        value.push_range(self.input, start..self.byte);
                     }
                 }
                 TagState::AttValueQuoted(quote) => {
+                    let amp_start = self.byte;
                     self.advance();
                     if c == quote {
                         state = TagState::AfterAttValueQuoted;
                     } else if c == '&' {
-                        let text = self.char_ref(Some(quote));
-                        if let Some(Piece::Value(value)) = pieces.last_mut() {
-                            value.push_str(&text);
+                        let decoded = self.char_ref(Some(quote), amp_start);
+                        if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                            value.push_char_ref(self.input, decoded);
                         }
-                    } else if let Some(Piece::Value(value)) = pieces.last_mut() {
-                        value.push(c);
+                    } else if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                        value.push_range(self.input, amp_start..self.byte);
                     }
                 }
                 TagState::AttValueUnquoted if !is_unquoted_end(c, xml) => {
-                    let run = self.run_until(|b| is_unquoted_end(char::from(b), xml));
-                    if let Some(Piece::Value(value)) = pieces.last_mut() {
-                        value.push_str(run);
+                    let start = self.byte;
+                    let _ = self.run_until(|b| is_unquoted_end(char::from(b), xml));
+                    if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                        value.push_range(self.input, start..self.byte);
                     }
                 }
                 TagState::AttValueUnquoted => {
+                    let amp_start = self.byte;
                     self.advance();
                     match c {
                         _ if is_white(c) => state = TagState::BeforeAttName,
                         '>' => break TagEnd::Plain,
                         '?' if xml => state = TagState::XmlClose,
                         '&' => {
-                            let text = self.char_ref(None);
-                            if let Some(Piece::Value(value)) = pieces.last_mut() {
-                                value.push_str(&text);
+                            let decoded = self.char_ref(None, amp_start);
+                            if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                                value.push_char_ref(self.input, decoded);
                             }
                         }
                         _ => {
-                            if let Some(Piece::Value(value)) = pieces.last_mut() {
-                                value.push(c);
+                            if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
+                                value.push_range(self.input, amp_start..self.byte);
                             }
                         }
                     }
@@ -673,22 +928,34 @@ impl<'a> Lexer<'a> {
             }
         };
         if is_close {
-            self.push_token(TokenKind::Close(name), mark);
+            pieces.clear();
+            self.pieces = pieces;
+            self.push_token(BorrowedTokenKind::Close(Cow::Borrowed(name)), mark);
             return;
         }
-        let attributes = group_attributes(pieces);
+        let attributes = group_borrowed_attributes(self.input, &mut pieces, &mut self.attrs);
+        self.pieces = pieces;
         match end {
             TagEnd::SelfClose => {
-                self.push_token(TokenKind::Open(name.clone(), attributes), mark);
-                self.push_token(TokenKind::Close(name), mark);
+                self.push_token(
+                    BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
+                    mark,
+                );
+                self.push_token(BorrowedTokenKind::Close(Cow::Borrowed(name)), mark);
             }
             TagEnd::Plain => {
-                self.push_token(TokenKind::Open(name, attributes), mark);
+                self.push_token(
+                    BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
+                    mark,
+                );
                 if tag_type == TagType::Script {
                     self.script_body();
                 }
             }
-            TagEnd::Eof => self.push_token(TokenKind::Open(name, attributes), mark),
+            TagEnd::Eof => self.push_token(
+                BorrowedTokenKind::Open(Cow::Borrowed(name), attributes),
+                mark,
+            ),
         }
     }
 
@@ -705,22 +972,26 @@ impl<'a> Lexer<'a> {
                 }
             }
             let mark = self.position();
-            let c = self.head();
-            self.push_text(c, mark);
-            self.advance();
+            let start = self.byte;
+            if self.head() == '<' {
+                self.advance();
+            } else {
+                let _ = self.run_until(|b| b == b'<');
+            }
+            self.push_text_range(start..self.byte, mark);
         }
     }
 
-    /// Reads a character reference after `&` and returns its text.
+    /// Reads a character reference after `&` and returns its decoded form.
     ///
     /// `quote` is the quote character of an attribute value, which ends a reference.
-    fn char_ref(&mut self, quote: Option<char>) -> String {
+    fn char_ref(&mut self, quote: Option<char>, amp_start: usize) -> CharRef {
         let head = self.head();
         if self.eof()
             || matches!(head, '\t' | '\n' | '\x0c' | ' ' | '<' | '&')
             || quote == Some(head)
         {
-            return String::from('&');
+            return CharRef::Verbatim(amp_start, self.byte);
         }
         if head == '#' {
             let restart = (self.line, self.column, self.byte);
@@ -739,7 +1010,7 @@ impl<'a> Lexer<'a> {
             }
             if digits == 0 {
                 (self.line, self.column, self.byte) = restart;
-                return String::from('&');
+                return CharRef::Verbatim(amp_start, self.byte);
             }
             if self.head() == ';' && !self.eof() {
                 self.advance();
@@ -749,59 +1020,88 @@ impl<'a> Lexer<'a> {
                 0xD800..=0xDFFF => char::REPLACEMENT_CHARACTER,
                 _ => char::from_u32(value).unwrap_or('?'),
             };
-            return String::from(c);
+            return CharRef::Char(c);
         }
         if !head.is_alphabetic() {
-            return String::from('&');
+            return CharRef::Verbatim(amp_start, self.byte);
         }
-        let mut name = String::new();
+        let name_start = self.byte;
         while !self.eof() {
             let c = self.head();
             if !(c.is_alphanumeric() || matches!(c, ':' | '-' | '_')) {
                 break;
             }
-            name.push(c);
             self.advance();
         }
         if self.head() == ';' && !self.eof() {
             self.advance();
-            name.push(';');
         }
-        match named_entity(&name) {
-            Some(text) => text.to_owned(),
-            None => format!("&{name}"),
+        let name = self.input.get(name_start..self.byte).unwrap_or("");
+        match named_entity(name) {
+            Some(text) => CharRef::Static(text),
+            None => CharRef::Verbatim(amp_start, self.byte),
         }
     }
 }
 
-/// Makes the attribute list from the pieces, as the upstream function `atts` does.
-fn group_attributes(pieces: Vec<Piece>) -> Vec<(Text, Text)> {
-    let mut attributes: Vec<(Text, Text)> = Vec::new();
+/// Appends the grouped attributes of one tag into the flat `attrs` vector,
+/// as the upstream function `atts` does, and leaves `pieces` empty.
+fn group_borrowed_attributes<'a>(
+    input: &'a str,
+    pieces: &mut Vec<BorrowedPiece<'a>>,
+    attrs: &mut Vec<BorrowedAttr<'a>>,
+) -> AttrRange {
+    let start = attrs.len();
     let mut open_name = false;
-    for piece in pieces {
+    for piece in pieces.drain(..) {
         match piece {
-            Piece::Name(name) => {
-                attributes.push((name, Text::new()));
+            BorrowedPiece::Name(name) => {
+                attrs.push((Cow::Borrowed(name), Cow::Borrowed("")));
                 open_name = true;
             }
-            Piece::Value(value) => {
-                match attributes.last_mut() {
+            BorrowedPiece::Value(mut value) => {
+                let value = value.take(input);
+                match attrs.last_mut() {
                     Some(last) if open_name => last.1 = value,
-                    _ => attributes.push((Text::new(), value)),
+                    _ => attrs.push((Cow::Borrowed(""), value)),
                 }
                 open_name = false;
             }
         }
     }
-    attributes
+    let len = attrs.len() - start;
+    AttrRange {
+        start: u32::try_from(start).unwrap_or(u32::MAX),
+        len: u32::try_from(len).unwrap_or(u32::MAX),
+    }
 }
 
 /// Appends an open tag and its attributes to the output.
 pub fn render_open(name: &str, attributes: &[(Text, Text)], out: &mut String) {
-    render_open_with_end(name, attributes, "", out);
+    render_open_with_end(
+        name,
+        attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        "",
+        out,
+    );
 }
 
-fn render_open_with_end(name: &str, attributes: &[(Text, Text)], end: &str, out: &mut String) {
+/// Appends an open tag and its borrowed attributes to the output.
+pub fn render_open_borrowed(name: &str, attributes: &[BorrowedAttr<'_>], out: &mut String) {
+    render_open_with_end(
+        name,
+        attributes.iter().map(|(k, v)| (k.as_ref(), v.as_ref())),
+        "",
+        out,
+    );
+}
+
+fn render_open_with_end<'a>(
+    name: &str,
+    attributes: impl IntoIterator<Item = (&'a str, &'a str)>,
+    end: &str,
+    out: &mut String,
+) {
     out.push('<');
     out.push_str(name);
     for (key, value) in attributes {
@@ -851,7 +1151,12 @@ pub fn render(tokens: &[TokenKind], options: &RenderOptions, out: &mut String) {
                 if matches!(tokens.peek(), Some(TokenKind::Close(close)) if close == name)
                     && (options.minimize)(&lowercase)
                 {
-                    render_open_with_end(name, attributes, " /", out);
+                    render_open_with_end(
+                        name,
+                        attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                        " /",
+                        out,
+                    );
                     tokens.next();
                 } else {
                     render_open(name, attributes, out);
@@ -904,37 +1209,50 @@ pub fn escape_into(text: &str, out: &mut String) {
 /// Shows a token as the Haskell function `show` does for a `tagsoup` tag.
 /// Pandoc gives this text as its error message when it cannot read a token.
 pub fn show_token(kind: &TokenKind) -> String {
-    let mut out = String::new();
     match kind {
-        TokenKind::Open(name, attributes) => {
-            out.push_str("TagOpen ");
-            out.push_str(&show_string(name));
-            out.push_str(" [");
-            for (index, (key, value)) in attributes.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                out.push('(');
-                out.push_str(&show_string(key));
-                out.push(',');
-                out.push_str(&show_string(value));
-                out.push(')');
-            }
-            out.push(']');
-        }
-        TokenKind::Close(name) => {
-            out.push_str("TagClose ");
-            out.push_str(&show_string(name));
-        }
-        TokenKind::Text(text) => {
-            out.push_str("TagText ");
-            out.push_str(&show_string(text));
-        }
-        TokenKind::Comment(text) => {
-            out.push_str("TagComment ");
-            out.push_str(&show_string(text));
-        }
+        TokenKind::Open(name, attributes) => show_open(
+            name,
+            attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        ),
+        TokenKind::Close(name) => format!("TagClose {}", show_string(name)),
+        TokenKind::Text(text) => format!("TagText {}", show_string(text)),
+        TokenKind::Comment(text) => format!("TagComment {}", show_string(text)),
     }
+}
+
+/// Shows a borrowed token as the Haskell function `show` does for a `tagsoup` tag.
+pub fn show_borrowed_token(kind: &BorrowedTokenKind<'_>, attrs: &[BorrowedAttr<'_>]) -> String {
+    match kind {
+        BorrowedTokenKind::Open(name, range) => show_open(
+            name,
+            attrs
+                .get(range.as_range())
+                .unwrap_or_default()
+                .iter()
+                .map(|(k, v)| (k.as_ref(), v.as_ref())),
+        ),
+        BorrowedTokenKind::Close(name) => format!("TagClose {}", show_string(name)),
+        BorrowedTokenKind::Text(text) => format!("TagText {}", show_string(text)),
+        BorrowedTokenKind::Comment(text) => format!("TagComment {}", show_string(text)),
+    }
+}
+
+fn show_open<'a>(name: &str, attributes: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = String::new();
+    out.push_str("TagOpen ");
+    out.push_str(&show_string(name));
+    out.push_str(" [");
+    for (index, (key, value)) in attributes.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('(');
+        out.push_str(&show_string(key));
+        out.push(',');
+        out.push_str(&show_string(value));
+        out.push(')');
+    }
+    out.push(']');
     out
 }
 
@@ -966,20 +1284,20 @@ mod tests {
 
     fn open(name: &str, attributes: &[(&str, &str)]) -> TokenKind {
         TokenKind::Open(
-            name.to_owned(),
+            weavon_ast::Text::new(name),
             attributes
                 .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .map(|(key, value)| (Text::new(key), Text::new(value)))
                 .collect(),
         )
     }
 
     fn text(value: &str) -> TokenKind {
-        TokenKind::Text(value.to_owned())
+        TokenKind::Text(weavon_ast::Text::new(value))
     }
 
     fn close(name: &str) -> TokenKind {
-        TokenKind::Close(name.to_owned())
+        TokenKind::Close(weavon_ast::Text::new(name))
     }
 
     #[test]
@@ -1077,8 +1395,8 @@ mod tests {
         assert_eq!(
             kinds("</ f><!><!x>"),
             vec![
-                TokenKind::Comment(" f".to_owned()),
-                TokenKind::Comment(String::new()),
+                TokenKind::Comment(" f".into()),
+                TokenKind::Comment(weavon_ast::Text::default()),
                 open("!x", &[]),
             ]
         );
@@ -1086,7 +1404,7 @@ mod tests {
 
     #[test]
     fn reads_comments() {
-        let comment = |text: &str| TokenKind::Comment(text.to_owned());
+        let comment = |text: &str| TokenKind::Comment(weavon_ast::Text::new(text));
         assert_eq!(kinds("<!----->"), vec![comment("-")]);
         assert_eq!(kinds("<!--->"), vec![comment("")]);
         assert_eq!(kinds("<!-->"), vec![comment("")]);
@@ -1150,12 +1468,50 @@ mod tests {
             &[
                 ("x".into(), "a\"b".into()),
                 ("y".into(), "c'd".into()),
-                ("e".into(), String::new()),
+                ("e".into(), weavon_ast::Text::default()),
             ],
             &mut out,
         );
         render_close("b", &mut out);
         render_comment("x-->y", &mut out);
         assert_eq!(out, "<b x=\"a&quot;b\" y=\"c&#39;d\" e></b><!--x-- >y-->");
+    }
+
+    #[test]
+    fn borrowed_tokenizer_borrows_plain_html_without_owned_strings() {
+        let html = "<p class=\"lead\">Hello <a href=\"https://example.com?a=1&b=2\" title=\"T\">world</a><!-- note --></p>";
+        let borrowed = tokenize_borrowed(html);
+        for token in &borrowed.tokens {
+            match &token.kind {
+                BorrowedTokenKind::Open(name, range) => {
+                    assert!(matches!(name, Cow::Borrowed(_)), "tag {name:?} was owned");
+                    for (k, v) in borrowed.attrs(*range) {
+                        assert!(matches!(k, Cow::Borrowed(_)), "key {k:?} was owned");
+                        assert!(matches!(v, Cow::Borrowed(_)), "val {v:?} was owned");
+                    }
+                }
+                BorrowedTokenKind::Close(name) => {
+                    assert!(matches!(name, Cow::Borrowed(_)), "close {name:?} was owned");
+                }
+                BorrowedTokenKind::Text(text) => {
+                    assert!(matches!(text, Cow::Borrowed(_)), "text {text:?} was owned");
+                }
+                BorrowedTokenKind::Comment(text) => {
+                    assert!(
+                        matches!(text, Cow::Borrowed(_)),
+                        "comment {text:?} was owned"
+                    );
+                }
+            }
+        }
+        let mut rendered = String::new();
+        if let BorrowedTokenKind::Open(name, range) = &borrowed.tokens[0].kind {
+            render_open_borrowed(name, borrowed.attrs(*range), &mut rendered);
+        }
+        assert_eq!(rendered, "<p class=\"lead\">");
+        assert_eq!(
+            show_borrowed_token(&borrowed.tokens[0].kind, &borrowed.attrs),
+            r#"TagOpen "p" [("class","lead")]"#
+        );
     }
 }

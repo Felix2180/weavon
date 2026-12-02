@@ -1,7 +1,7 @@
 //! The path rule of `rebase_relative_paths`: a port of `rebasePath` and `isURI` of
 //! `Commonmark/Extensions/RebaseRelativePaths.hs` (`commonmark-extensions` 0.2.7.3).
 
-use crate::schemes::SCHEMES;
+use crate::schemes::is_scheme;
 
 /// Puts `dir` before the target of a link or an image. An empty target, a fragment,
 /// an absolute path and a URI with a known scheme stay as they are.
@@ -41,11 +41,7 @@ fn is_uri(path: &str) -> bool {
         && scheme
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    scheme_ok
-        && SCHEMES
-            .binary_search(&scheme.to_ascii_lowercase().as_str())
-            .is_ok()
-        && uri_characters(rest.as_bytes())
+    scheme_ok && is_scheme(scheme) && uri_characters(rest.as_bytes())
 }
 
 /// The length of `//`, an optional user part and an IP literal in brackets, when `rest`
@@ -187,7 +183,12 @@ mod tests {
     }
 
     #[test]
-    fn the_scheme_table_is_sorted() {
-        assert!(SCHEMES.windows(2).all(|pair| pair[0] < pair[1]));
+    fn the_scheme_table_matches_commonmark_extensions() {
+        assert!(is_scheme("http"));
+        assert!(is_scheme("HTTP"));
+        assert!(is_scheme("mailto"));
+        assert!(!is_scheme("gemini"));
+        assert!(!is_scheme("GEMINI"));
+        assert!(!is_scheme("notascheme"));
     }
 }

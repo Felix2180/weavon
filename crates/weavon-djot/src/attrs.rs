@@ -20,10 +20,26 @@ pub(crate) fn block(attr: Attr, block: Block) -> Block {
     }
     let mut block = block;
     match &mut block {
-        Block::CodeBlock(old, _)
-        | Block::Header(_, old, _)
-        | Block::Div(old, _)
-        | Block::Figure(old, _, _) => {
+        Block::CodeBlock(b) => {
+            let (old, _) = &mut **b;
+            let mut attr = attr;
+            merge(&mut attr, std::mem::take(old));
+            *old = attr;
+        }
+        Block::Header(b) => {
+            let (_, old, _) = &mut **b;
+            let mut attr = attr;
+            merge(&mut attr, std::mem::take(old));
+            *old = attr;
+        }
+        Block::Div(b) => {
+            let (old, _) = &mut **b;
+            let mut attr = attr;
+            merge(&mut attr, std::mem::take(old));
+            *old = attr;
+        }
+        Block::Figure(b) => {
+            let (old, _, _) = &mut **b;
             let mut attr = attr;
             merge(&mut attr, std::mem::take(old));
             *old = attr;
@@ -40,7 +56,7 @@ pub(crate) fn block(attr: Attr, block: Block) -> Block {
                 .unwrap_or(attr.attributes.len());
             attr.attributes
                 .insert(position, ("wrapper".into(), "1".into()));
-            block = Block::Div(attr, vec![block]);
+            block = Block::div(attr, vec![block]);
         }
     }
     block
@@ -51,10 +67,18 @@ pub(crate) fn inline(attr: Attr, mut inline: Inline) -> Inline {
         return inline;
     }
     match &mut inline {
-        Inline::Code(old, _)
-        | Inline::Image(old, _, _)
-        | Inline::Link(old, _, _)
-        | Inline::Span(old, _) => {
+        Inline::Code(b) => {
+            let (old, _) = &mut **b;
+            merge(old, attr);
+            inline
+        }
+        Inline::Image(b) | Inline::Link(b) => {
+            let (old, _, _) = &mut **b;
+            merge(old, attr);
+            inline
+        }
+        Inline::Span(b) => {
+            let (old, _) = &mut **b;
             merge(old, attr);
             inline
         }
@@ -67,7 +91,7 @@ pub(crate) fn inline(attr: Attr, mut inline: Inline) -> Inline {
                 .unwrap_or(attr.attributes.len());
             attr.attributes
                 .insert(position, ("wrapper".into(), "1".into()));
-            Inline::Span(attr, vec![inline])
+            Inline::span(attr, vec![inline])
         }
     }
 }
@@ -145,6 +169,6 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
             value = body[..end].into();
             text = &body[end..];
         }
-        attr.attributes.push((key.into(), value));
+        attr.attributes.push((key.into(), value.into()));
     }
 }

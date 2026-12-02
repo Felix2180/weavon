@@ -224,7 +224,7 @@ impl State<'_> {
                         self.ids.register(&attr.id);
                     }
                 }
-                out.push(Block::Header(level, attr, xs));
+                out.push(Block::header(level, attr, xs));
                 continue;
             }
             if format == Format::Textile {
@@ -246,9 +246,9 @@ impl State<'_> {
                     let text = joined(body, &lines[start..i]);
                     let text = text.trim_end_matches('\n');
                     let block = match name {
-                        "bc" | "pre" => Block::CodeBlock(
+                        "bc" | "pre" => Block::code_block(
                             Attr::default(),
-                            expand_tabs(text, self.inline.options.tab_stop),
+                            expand_tabs(text, self.inline.options.tab_stop).into(),
                         ),
                         "bq" => Block::BlockQuote(vec![Block::Para(
                             self.inline.parse(text, depth + 1)?,
@@ -258,7 +258,7 @@ impl State<'_> {
                             if attr.is_empty() {
                                 para
                             } else {
-                                Block::Div(attr, vec![para])
+                                Block::div(attr, vec![para])
                             }
                         }
                     };
@@ -271,13 +271,14 @@ impl State<'_> {
                     });
                     if last.is_some_and(|last| last >= i) {
                         let (text, end) = collect_delimited(lines, i, body, "</pre>");
-                        out.push(Block::CodeBlock(
+                        out.push(Block::code_block(
                             Attr::default(),
-                            expand_tabs(text.trim_matches('\n'), self.inline.options.tab_stop),
+                            expand_tabs(text.trim_matches('\n'), self.inline.options.tab_stop)
+                                .into(),
                         ));
                         i = end.unwrap_or(lines.len());
                     } else {
-                        out.push(Block::RawBlock(RawFormat::new("html"), "<pre>".into()));
+                        out.push(Block::raw_block(RawFormat::new("html"), "<pre>".into()));
                         i += 1;
                         if !body.trim().is_empty() {
                             let start = i;
@@ -290,14 +291,17 @@ impl State<'_> {
                 }
                 if let Some(body) = line.strip_prefix("<notextile>") {
                     let (text, end) = collect_delimited(lines, i, body, "</notextile>");
-                    out.push(Block::Para(vec![Inline::Str(text)]));
+                    out.push(Block::Para(vec![Inline::Str(text.into())]));
                     i = end.unwrap_or(lines.len());
                     continue;
                 }
                 if block_html(trim)
                     && let Some(end) = line.find('>')
                 {
-                    out.push(Block::RawBlock(RawFormat::new("html"), line[..=end].into()));
+                    out.push(Block::raw_block(
+                        RawFormat::new("html"),
+                        line[..=end].into(),
+                    ));
                     if !line[end + 1..].trim().is_empty() {
                         split_textile_html(self.inline.parse(&line[end + 1..], depth)?, &mut out);
                     }
@@ -313,7 +317,7 @@ impl State<'_> {
                 let text = text.trim_matches('\n');
                 let block = match region {
                     MuseRegion::Example => {
-                        Block::CodeBlock(Attr::default(), strip_shared_margin(text))
+                        Block::code_block(Attr::default(), strip_shared_margin(text).into())
                     }
                     MuseRegion::Verse => Block::LineBlock(
                         text.lines()
@@ -335,9 +339,9 @@ impl State<'_> {
             {
                 let (text, end) = collect_delimited(lines, i, first, "}}}");
                 if let Some(end) = end {
-                    out.push(Block::CodeBlock(
+                    out.push(Block::code_block(
                         Attr::default(),
-                        strip_shared_margin(text.trim_matches('\n')),
+                        strip_shared_margin(text.trim_matches('\n')).into(),
                     ));
                     i = end;
                     if let Some((_, tail)) = lines[end - 1].split_once("}}}")
@@ -354,7 +358,7 @@ impl State<'_> {
                 && let Some((raw_format, "")) = muse_literal_open(trim)
             {
                 let (text, end) = collect_delimited(lines, i, "", "</literal>");
-                out.push(Block::RawBlock(
+                out.push(Block::raw_block(
                     RawFormat::new(raw_format),
                     text.trim_matches('\n').into(),
                 ));
@@ -395,9 +399,9 @@ impl State<'_> {
                     format!("{}\n", line[4..].trim_end())
                 };
                 out.push(if raw {
-                    Block::Para(vec![Inline::Str(text)])
+                    Block::Para(vec![Inline::Str(text.into())])
                 } else {
-                    Block::CodeBlock(Attr::default(), text)
+                    Block::code_block(Attr::default(), text.into())
                 });
                 continue;
             }
@@ -434,11 +438,11 @@ impl State<'_> {
                         code.push(rest.strip_prefix(' ').unwrap_or(rest));
                         i += 1;
                     }
-                    out.push(Block::CodeBlock(Attr::default(), code.join("\n")));
+                    out.push(Block::code_block(Attr::default(), code.join("\n").into()));
                     continue;
                 }
                 if let Some(property) = trim.strip_prefix("prop>") {
-                    out.push(Block::CodeBlock(
+                    out.push(Block::code_block(
                         Attr::new("", vec!["property".into(), "haskell".into()], vec![]),
                         property.trim_start().into(),
                     ));
@@ -453,8 +457,9 @@ impl State<'_> {
                     let mut has_markup = false;
                     for line in text.lines() {
                         let contents = self.haddock_code(line, depth)?;
-                        has_markup |= !matches!(contents.as_slice(), [Inline::Code(attr, _)] if attr.is_empty());
-                        let module = matches!(contents.first(), Some(Inline::Code(attr, _)) if attr.has_class("module"));
+                        has_markup |=
+                            !matches!(contents.as_slice(), [Inline::Code(b)] if b.0.is_empty());
+                        let module = matches!(contents.first(), Some(Inline::Code(b)) if b.0.has_class("module"));
                         if !xs.is_empty() && !module {
                             xs.push(Inline::LineBreak);
                         }
@@ -463,7 +468,7 @@ impl State<'_> {
                     out.push(if has_markup {
                         Block::Para(xs)
                     } else {
-                        Block::CodeBlock(Attr::default(), format!("{text}\n"))
+                        Block::code_block(Attr::default(), format!("{text}\n").into())
                     });
                     i = end;
                     continue;
@@ -508,8 +513,8 @@ impl State<'_> {
                         .and_then(|line| list_marker(format, line))
                         .is_some()
                     || format == Format::Haddock
-                        && matches!(xs.as_slice(), [Inline::Span(attr, children)]
-                            if attr.has_class("anchor") && children.is_empty())
+                        && matches!(xs.as_slice(), [Inline::Span(b)]
+                            if b.0.has_class("anchor") && b.1.is_empty())
                 {
                     Block::Plain(xs)
                 } else {
@@ -816,16 +821,17 @@ fn block_html(line: &str) -> bool {
 fn split_textile_html(xs: Vec<Inline>, out: &mut Vec<Block>) {
     let mut para = Vec::new();
     for x in xs {
-        if let Inline::RawInline(tag, raw) = &x
-            && block_html(raw)
+        if let Inline::RawInline(b) = &x
+            && block_html(&b.1)
         {
+            let (tag, raw) = &**b;
             while matches!(para.last(), Some(Inline::Space | Inline::LineBreak)) {
                 para.pop();
             }
             if !para.is_empty() {
                 out.push(Block::Para(std::mem::take(&mut para)));
             }
-            out.push(Block::RawBlock(tag.clone(), raw.clone()));
+            out.push(Block::raw_block(tag.clone(), raw.clone()));
         } else if !para.is_empty() || !matches!(x, Inline::Space | Inline::LineBreak) {
             para.push(x);
         }
@@ -878,7 +884,7 @@ fn paragraph_ends(format: Format, line: &str) -> bool {
 }
 
 fn classed_code(classes: &[&str], text: &str) -> Inline {
-    Inline::Code(
+    Inline::code(
         Attr::new("", classes.iter().map(|s| (*s).into()).collect(), vec![]),
         text.into(),
     )

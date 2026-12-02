@@ -10,13 +10,18 @@ mod text;
 use links::cite_key;
 use links::{autolink_len, is_email, split_citations};
 pub(crate) use spans::parse_attributes;
+#[cfg(test)]
+pub(crate) use text::unescape;
 pub(crate) use text::{
-    AbbreviationEnds, decode_entities, is_comment_block, is_one_comment, join_abbreviations, merge,
-    normalize, strip_comments, unescape,
+    AbbreviationEnds, decode_entities, decode_entities_cow, is_comment_block, is_one_comment,
+    join_abbreviations, merge, normalize, strip_comments, unescape_cow,
 };
-use text::{entity_at, join_white_space, raw_content, trim_inlines};
+use text::{
+    drain_merged, entity_at, join_white_space_from, normalize_from, raw_content, trim_inlines,
+};
 
 use crate::block::SPACE;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,7 +32,7 @@ use weavon_ast::{
 use weavon_core::Extension;
 use weavon_latex_reader::{CommandClass, RawKind};
 
-use crate::block::{Parser, escape_uri, html_attr, html_tag_len, normalize_key};
+use crate::block::{Parser, escape_uri, escape_uri_cow, html_attr, html_tag_len};
 
 /// The format of a marker inline that the parser removes after merging.
 const NOTHING: &str = "\u{0}nothing";
@@ -72,8 +77,9 @@ enum Window {
 
 /// A window `lo..hi` of one text buffer. A sub-parse of a label or of span
 /// contents reads the buffer of its parent by absolute position, with no copy.
-struct Chars {
-    all: Rc<[char]>,
+#[derive(Clone, Copy)]
+struct Chars<'s> {
+    all: &'s [char],
     lo: usize,
     hi: usize,
 }
@@ -81,12 +87,12 @@ struct Chars {
 /// A position or a range in a `Chars` window.
 trait At {
     type Out: ?Sized;
-    fn at(self, chars: &Chars) -> Option<&Self::Out>;
+    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s Self::Out>;
 }
 
 impl At for usize {
     type Out = char;
-    fn at(self, chars: &Chars) -> Option<&char> {
+    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s char> {
         if self < chars.lo || self >= chars.hi {
             return None;
         }
@@ -96,7 +102,7 @@ impl At for usize {
 
 impl At for Range<usize> {
     type Out = [char];
-    fn at(self, chars: &Chars) -> Option<&[char]> {
+    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s [char]> {
         if self.start < chars.lo || self.end > chars.hi {
             return None;
         }
@@ -104,8 +110,8 @@ impl At for Range<usize> {
     }
 }
 
-impl Chars {
-    fn get<I: At>(&self, index: I) -> Option<&I::Out> {
+impl<'s> Chars<'s> {
+    fn get<I: At>(&self, index: I) -> Option<&'s I::Out> {
         index.at(self)
     }
 
@@ -115,9 +121,9 @@ impl Chars {
     }
 }
 
-struct Inl<'p> {
+struct Inl<'p, 's> {
     p: &'p mut Parser,
-    s: Chars,
+    s: Chars<'s>,
     i: usize,
     in_link: bool,
     /// The kind of text. Each kind but `Window::Text` ends at the first
@@ -212,11 +218,13 @@ struct Index {
 /// the tables give inside the window is a match of the window text too; a
 /// match past the end of the window is no match.
 #[derive(Default)]
-struct Tables {
+pub(crate) struct Tables {
     /// For each `[`, the index of its `]`, or `u32::MAX`.
-    brackets: Option<Vec<u32>>,
+    brackets: Vec<u32>,
+    brackets_ready: bool,
     /// The start of each maximal backtick run, by run length.
-    code_runs: Option<HashMap<usize, Vec<usize>>>,
+    code_runs: HashMap<usize, Vec<usize>>,
+    code_runs_ready: bool,
     /// The last query and its result for each class. The first match at or
     /// after a later start is the same while the start does not pass it.
     finds: HashMap<Find, (usize, Option<usize>)>,
@@ -229,9 +237,41 @@ struct Tables {
     /// The positions of each `\end{name}`, by name.
     env_ends: Option<HashMap<Text, Vec<usize>>>,
     /// For each `(`, the index of its `)`, or `u32::MAX`.
-    parens: Option<Vec<u32>>,
+    parens: Vec<u32>,
+    parens_ready: bool,
+    /// Reusable stack for bracket and parenthesis matching.
+    pair_stack: Vec<usize>,
     /// For each `<span>` tag, the start of its closing tag.
     spans: Option<HashMap<usize, usize>>,
+}
+
+/// Maximum number of distinct backtick run-length buckets retained across
+/// paragraph resets. Dropping larger tables keeps subsequent short paragraphs
+/// O(1) after a high-cardinality backtick paragraph.
+const MAX_RETAINED_CODE_RUN_LENGTHS: usize = 64;
+
+impl Tables {
+    /// Empties the tables for a new buffer. All collections keep their capacity,
+    /// except `code_runs` which is reset if it grew past the retained-key cap.
+    fn reset(&mut self) {
+        self.brackets_ready = false;
+        self.code_runs_ready = false;
+        if self.code_runs.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
+            self.code_runs = HashMap::new();
+        } else {
+            for runs in self.code_runs.values_mut() {
+                crate::step(1);
+                runs.clear();
+            }
+        }
+        self.finds.clear();
+        self.patterns.clear();
+        self.math_comments.clear();
+        self.math_braces.clear();
+        self.env_ends = None;
+        self.parens_ready = false;
+        self.spans = None;
+    }
 }
 
 /// A math span that `math_span` found.
@@ -261,6 +301,27 @@ fn is_space(c: Option<char>) -> bool {
     matches!(c, Some(' ' | '\t' | '\n') | None)
 }
 
+/// Bytes allowed in the fast-path ASCII plain-text inline parser.
+/// Excludes non-ASCII, control characters other than `\t` and `\n`, and all
+/// inline Markdown delimiter/trigger bytes.
+const PLAIN_SAFE: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut b = 0x20usize;
+    while b < 0x7f {
+        t[b] = true;
+        b += 1;
+    }
+    t[b'\t' as usize] = true;
+    t[b'\n' as usize] = true;
+    let special = b"*_`\\[]!^~<$&@\"'={";
+    let mut i = 0;
+    while i < special.len() {
+        t[special[i] as usize] = false;
+        i += 1;
+    }
+    t
+};
+
 impl Parser {
     /// Tells whether the text of a bracket label is a bracketed citation, as
     /// the inline parse reads it (oracle: `[see @x]` and `[\*@x]` are
@@ -273,13 +334,182 @@ impl Parser {
         let depth = self.depth;
         self.count_only(|p| {
             let empty = Chars {
-                all: Rc::from([]),
+                all: &[],
                 lo: 0,
                 hi: 0,
             };
             let mut inl = Inl::new(p, empty, Index::default(), false, depth);
-            inl.citations(&split_citations(label)).is_some()
+            let single = [label];
+            let owned;
+            let parts: &[&str] = if label.contains(';') {
+                owned = split_citations(label);
+                &owned
+            } else {
+                &single
+            };
+            let ok = inl.citations(parts).is_some();
+            inl.recycle_buffers();
+            ok
         })
+    }
+
+    /// Fast path for plain ASCII text containing no inline Markdown delimiters,
+    /// smart punctuation sequences, hard line breaks, or matching abbreviations.
+    /// Produces the exact same `Vec<Inline>` as `parse_inlines_in` with zero
+    /// temporary allocations.
+    pub(crate) fn try_parse_plain_inlines(&mut self, text: &str) -> Option<Vec<Inline>> {
+        if self.abbreviation_ends.has_empty() {
+            return None;
+        }
+        let raw_bytes = text.as_bytes();
+        // Trim leading and trailing spaces/tabs; bail if leading/trailing
+        // whitespace contains `\n` or `\r` so leading `  \n` line breaks go
+        // through the full parser.
+        let mut lo = 0usize;
+        while lo < raw_bytes.len() && matches!(raw_bytes[lo], b' ' | b'\t') {
+            lo += 1;
+        }
+        let mut hi = raw_bytes.len();
+        while hi > lo && matches!(raw_bytes[hi - 1], b' ' | b'\t') {
+            hi -= 1;
+        }
+        if lo == hi {
+            crate::step(text.len());
+            return Some(Vec::new());
+        }
+        let trimmed = text.get(lo..hi)?;
+        let bytes = trimmed.as_bytes();
+        if bytes.first() == Some(&b'\n') || bytes.last() == Some(&b'\n') {
+            return None;
+        }
+        let allow_colon = !self.ext(Extension::Emoji) && !self.ext(Extension::AutolinkBareUris);
+        let allow_hash = !self.ext(Extension::XTags);
+        let allow_newline = !self.ext(Extension::HardLineBreaks)
+            && !self.ext(Extension::IgnoreLineBreaks)
+            && !self.ext(Extension::EastAsianLineBreaks);
+        let smart = self.ext(Extension::Smart);
+        let old_dashes = smart && self.ext(Extension::OldDashes);
+
+        // Pass 1: validate every byte, check for `--`, `...`, `  \n`, and
+        // abbreviations, and count the exact number of output Inline elements.
+        let mut tokens = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let word_start = i;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if matches!(b, b' ' | b'\t' | b'\n') {
+                    break;
+                }
+                if !PLAIN_SAFE[usize::from(b)] {
+                    return None;
+                }
+                match b {
+                    b':' if !allow_colon => return None,
+                    b'#' if !allow_hash => return None,
+                    b'-' if smart => {
+                        if bytes.get(i + 1) == Some(&b'-')
+                            || (old_dashes && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+                        {
+                            return None;
+                        }
+                    }
+                    b'.' if smart
+                        && bytes.get(i + 1) == Some(&b'.')
+                        && bytes.get(i + 2) == Some(&b'.') =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let word_end = i;
+            tokens += 1;
+            if i == bytes.len() {
+                if tokens == 1 {
+                    if !self.can_read() {
+                        return None;
+                    }
+                    crate::step(text.len());
+                    return Some(vec![Inline::Str(Text::new(trimmed))]);
+                }
+                break;
+            }
+            let mut has_newline = false;
+            let mut spaces_before_nl = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b' ' | b'\t' => {
+                        if !has_newline {
+                            spaces_before_nl += 1;
+                        }
+                        i += 1;
+                    }
+                    b'\n' => {
+                        if !allow_newline || (!has_newline && spaces_before_nl >= 2) {
+                            return None;
+                        }
+                        if has_newline && i >= 2 && matches!(bytes[i - 1], b' ' | b'\t') {
+                            return None;
+                        }
+                        has_newline = true;
+                        i += 1;
+                    }
+                    _ => break,
+                }
+            }
+            tokens += 1;
+            if smart && !has_newline {
+                let last_byte = bytes[word_end - 1];
+                if self.abbreviation_ends.may_end_ascii(last_byte) {
+                    let word = &trimmed[word_start..word_end];
+                    let tail = word
+                        .rsplit(|c: char| !c.is_alphanumeric() && c != '.')
+                        .next()
+                        .unwrap_or(word);
+                    if self.abbreviations.contains(tail) {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        if !self.can_read() {
+            return None;
+        }
+        crate::step(text.len());
+
+        // Pass 2: build exact-capacity Vec<Inline>.
+        let mut out = Vec::with_capacity(tokens);
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let word_start = i;
+            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n') {
+                i += 1;
+            }
+            out.push(Inline::Str(Text::new(&trimmed[word_start..i])));
+            if i == bytes.len() {
+                break;
+            }
+            let mut has_newline = false;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b' ' | b'\t' => i += 1,
+                    b'\n' => {
+                        has_newline = true;
+                        i += 1;
+                    }
+                    _ => break,
+                }
+            }
+            out.push(if has_newline {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+        }
+        Some(out)
     }
 
     /// Parses raw Markdown text into inlines.
@@ -288,32 +518,62 @@ impl Parser {
     }
 
     fn parse_inlines_in(&mut self, text: &str, in_link: bool, depth: usize) -> Vec<Inline> {
+        if !in_link
+            && depth < self.max_depth
+            && let Some(fast) = self.try_parse_plain_inlines(text)
+        {
+            return fast;
+        }
         crate::step(text.len());
-        // A list of the exact length needs no growth before the copy.
-        let mut list = Vec::with_capacity(text.chars().count());
+        // Reuse a `Vec<char>` from the pool so no `Rc<[char]>` is allocated.
+        let mut list = self.char_buffers.pop().unwrap_or_default();
+        list.clear();
         list.extend(text.chars());
-        let all: Rc<[char]> = Rc::from(list);
-        let hi = all.len();
-        let chars = Chars { all, lo: 0, hi };
-        self.parse_window(chars, Index::default(), in_link, Window::Text, depth)
+        let chars = Chars {
+            all: &list,
+            lo: 0,
+            hi: list.len(),
+        };
+        // The tables of the last parse serve again when no window kept them.
+        let tables = match self.spare_tables.take() {
+            Some(tables) if Rc::strong_count(&tables) == 1 && Rc::weak_count(&tables) == 0 => {
+                tables.borrow_mut().reset();
+                tables
+            }
+            _ => Rc::default(),
+        };
+        let ix = Index {
+            tables: Rc::clone(&tables),
+            memo: HashMap::new(),
+        };
+        let out = self.parse_window(chars, ix, in_link, Window::Text, depth);
+        self.spare_tables = Some(tables);
+        self.char_buffers.push(list);
+        out
     }
 
     fn parse_window(
         &mut self,
-        chars: Chars,
+        chars: Chars<'_>,
         ix: Index,
         in_link: bool,
         kind: Window,
         depth: usize,
     ) -> Vec<Inline> {
+        let buffer = self.inline_buffers.pop().unwrap_or_default();
         let mut inl = Inl::new(self, chars, ix, in_link, depth);
         inl.window = kind;
-        let seq = inl.seq();
+        let mut seq = inl.seq_into(buffer);
+        inl.recycle_buffers();
         let mut out = match kind {
-            Window::Text | Window::Label => normalize(seq),
-            Window::Content | Window::Element => join_white_space(seq),
+            Window::Text | Window::Label => normalize_from(&mut seq),
+            Window::Content | Window::Element => join_white_space_from(&mut seq),
         };
-        out.retain(|x| !matches!(x, Inline::RawInline(f, _) if f.as_str() == NOTHING));
+        seq.clear();
+        self.inline_buffers.push(seq);
+        if self.ext(Extension::EastAsianLineBreaks) {
+            out.retain(|x| !matches!(x, Inline::RawInline(b) if b.0.as_str() == NOTHING));
+        }
         if self.ext(Extension::Smart) {
             let abbreviations = std::mem::take(&mut self.abbreviations);
             let out = join_abbreviations(out, &abbreviations, &self.abbreviation_ends);
@@ -324,8 +584,10 @@ impl Parser {
     }
 }
 
-impl<'p> Inl<'p> {
-    fn new(p: &'p mut Parser, s: Chars, ix: Index, in_link: bool, depth: usize) -> Self {
+impl<'p, 's> Inl<'p, 's> {
+    fn new(p: &'p mut Parser, s: Chars<'s>, ix: Index, in_link: bool, depth: usize) -> Self {
+        let buf = p.emphasis_buffers.pop().unwrap_or_default();
+        let spare = p.inline_buffers.pop().unwrap_or_default();
         Inl {
             p,
             i: s.lo,
@@ -336,10 +598,17 @@ impl<'p> Inl<'p> {
             ix,
             scripts: 0,
             quotes: 0,
-            buf: Vec::new(),
-            spare: Vec::new(),
+            buf,
+            spare,
             closing: 0,
         }
+    }
+
+    pub(super) fn recycle_buffers(mut self) {
+        self.buf.clear();
+        self.p.emphasis_buffers.push(self.buf);
+        self.spare.clear();
+        self.p.inline_buffers.push(self.spare);
     }
 
     fn memo_key(&self, at: usize, construct: Construct) -> MemoKey {
@@ -370,7 +639,7 @@ impl<'p> Inl<'p> {
     }
 }
 
-impl Inl<'_> {
+impl<'s> Inl<'_, 's> {
     fn peek(&self, k: usize) -> Option<char> {
         self.s.get(self.i + k).copied()
     }
@@ -399,6 +668,14 @@ impl Inl<'_> {
         let mut text = Text::with_capacity(chars.iter().map(|c| c.len_utf8()).sum());
         text.extend(chars);
         text
+    }
+
+    fn text_into(&self, from: usize, to: usize, out: &mut Text) {
+        crate::step(to.saturating_sub(from));
+        out.clear();
+        if let Some(chars) = self.s.get(from..to) {
+            out.extend(chars);
+        }
     }
 
     fn matches_at(&self, kind: Find, k: usize) -> bool {
@@ -488,7 +765,7 @@ impl Inl<'_> {
         tables
             .borrow_mut()
             .patterns
-            .insert(pat.to_string(), (from, result));
+            .insert(Text::new(pat), (from, result));
         result
     }
 
@@ -513,7 +790,11 @@ impl Inl<'_> {
     }
 
     fn seq(&mut self) -> Vec<Inline> {
-        let mut out = Vec::new();
+        self.seq_into(Vec::new())
+    }
+
+    /// As [`Inl::seq`], into the empty list `out`.
+    fn seq_into(&mut self, mut out: Vec<Inline>) -> Vec<Inline> {
         while self.i < self.s.len() && self.p.can_read() {
             let start = self.i;
             self.inline(InlineDestination::Result, &mut out);
@@ -637,12 +918,14 @@ impl Inl<'_> {
         crate::step(1);
         if self.at_limit() {
             self.i += 1;
-            out.push(Inline::Str(c.to_string()));
+            let mut t = Text::default();
+            t.push(c);
+            out.push(Inline::Str(t));
             return;
         }
         self.depth += 1;
         if matches!(c, '*' | '_') {
-            out.append(&mut self.enclosure(c, destination));
+            self.enclosure(c, destination, out);
         } else {
             self.inline_inner(c, out);
         }
@@ -663,67 +946,65 @@ impl Inl<'_> {
     }
 
     fn inline_inner(&mut self, c: char, out: &mut Vec<Inline>) {
-        let tried = match c {
+        let handled = match c {
             ' ' | '\t' => return self.whitespace(out),
             '\n' => return self.newline(out),
-            '\\' => return out.append(&mut self.escape()),
-            '`' => return out.append(&mut self.code()),
-            '[' => self.bracket(false),
+            '\\' => return self.escape(out),
+            '`' => return self.code(out),
+            '[' => self.bracket(false, out),
             '!' if self.peek(1) == Some('[') => {
-                if self.ext(Extension::XEmbeds)
-                    && let Some(mut embed) = self.embed()
-                {
-                    return out.append(&mut embed);
+                if self.ext(Extension::XEmbeds) && self.embed(out) {
+                    return;
                 }
-                let image = self.bracket(true);
-                if image.is_none() {
+                let ok = self.bracket(true, out);
+                if !ok {
                     self.count_label_notes(self.i + 1);
                 }
-                image
+                ok
             }
-            '^' => self.caret(),
-            '~' => self.tilde(),
-            '<' => self.angle(),
-            '$' if self.ext(Extension::TexMathDollars) => self.dollar_math(),
-            '&' => self.entity(),
+            '^' => self.caret(out),
+            '~' => self.tilde(out),
+            '<' => self.angle(out),
+            '$' if self.ext(Extension::TexMathDollars) => self.dollar_math(out),
+            '&' => self.entity(out),
             '@' if self.ext(Extension::Citations) || self.ext(Extension::ExampleLists) => {
-                self.at_sign()
+                self.at_sign(out)
             }
             '"' if self.ext(Extension::Smart) && is_alnum(self.prev()) => {
                 self.i += 1;
                 return out.push(Inline::Str("\u{201d}".into()));
             }
             '"' if self.ext(Extension::Smart) => {
-                let quoted = self.double_quoted();
-                if quoted.is_none() {
+                if !self.double_quoted(out) {
                     self.i += 1;
-                    return out.push(Inline::Str("\u{201d}".into()));
+                    out.push(Inline::Str("\u{201d}".into()));
                 }
-                quoted
+                return;
             }
-            '\'' if self.ext(Extension::Smart) => return out.append(&mut self.single_quote()),
+            '\'' if self.ext(Extension::Smart) => return self.single_quote(out),
             '-' if self.peek(1) == Some('@')
                 && self.ext(Extension::Citations)
                 && !is_alnum(self.prev()) =>
             {
-                self.suppress_cite()
+                self.suppress_cite(out)
             }
-            '-' if self.ext(Extension::Smart) => self.dash(),
+            '-' if self.ext(Extension::Smart) => self.dash(out),
             '.' if self.ext(Extension::Smart) && self.starts_with("...") => {
                 self.i += 3;
-                Some(vec![Inline::Str("\u{2026}".into())])
+                out.push(Inline::Str("\u{2026}".into()));
+                true
             }
-            '=' if self.ext(Extension::Mark) && self.starts_with("==") => self.mark(),
-            ':' if self.ext(Extension::Emoji) => self.emoji(),
-            '#' if self.ext(Extension::XTags) => self.tag(),
-            '{' if self.ext(Extension::XCriticmarkup) => self.critic(),
-            _ => None,
+            '=' if self.ext(Extension::Mark) && self.starts_with("==") => self.mark(out),
+            ':' if self.ext(Extension::Emoji) => self.emoji(out),
+            '#' if self.ext(Extension::XTags) => self.tag(out),
+            '{' if self.ext(Extension::XCriticmarkup) => self.critic(out),
+            _ => false,
         };
-        if let Some(mut tried) = tried {
-            return out.append(&mut tried);
+        if handled {
+            return;
         }
-        if let Some(mut uri) = self.bare_uri() {
-            return out.append(&mut uri);
+        if self.bare_uri(out) {
+            return;
         }
         self.str_run(out);
     }
@@ -734,15 +1015,21 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn with_inl<R>(text: &str, run: impl FnOnce(&mut Inl<'_>) -> R) -> R {
+    fn with_inl<R>(text: &str, run: impl FnOnce(&mut Inl<'_, '_>) -> R) -> R {
         let mut options = weavon_core::ReaderOptions::default();
         options.extensions = weavon_core::default_extensions("markdown");
         let mut parser = Parser::new(&options, "", 128);
-        let all: Rc<[char]> = text.chars().collect();
+        let all: Vec<char> = text.chars().collect();
         let hi = all.len();
-        let chars = Chars { all, lo: 0, hi };
+        let chars = Chars {
+            all: &all,
+            lo: 0,
+            hi,
+        };
         let mut inl = Inl::new(&mut parser, chars, Index::default(), false, 0);
-        run(&mut inl)
+        let res = run(&mut inl);
+        inl.recycle_buffers();
+        res
     }
 
     #[test]

@@ -106,11 +106,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     to = Some(DiffFormat::parse(&format).ok_or_else(|| {
                         Error::Option(format!(
                             "weavon diff: unknown output format '{format}'. The formats are criticmarkup, html, markdown, docx, json and pdf."
-                        ))
+                        ).into())
                     })?);
                 }
-                "--author" => options.author = Some(args.value(&name, value)?),
-                "--date" => options.date = Some(args.value(&name, value)?),
+                "--author" => options.author = Some(args.value(&name, value)?.into()),
+                "--date" => options.date = Some(args.value(&name, value)?.into()),
                 "--no-word-level" => {
                     args.flag(&name, value)?;
                     options.word_level = false;
@@ -133,7 +133,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let [old_path, new_path] = inputs.as_slice() else {
         return Err(Error::Option(
             "weavon diff: give two inputs, OLD and NEW.\nTry weavon diff --help for more information."
-                .to_owned(),
+                .into(),
         ));
     };
     let read = |path: &str, format: Option<String>| -> Result<Pandoc> {
@@ -156,7 +156,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     {
         return Err(Error::App(format!(
             "Cannot write {name} output to terminal.\nSpecify an output file using the -o option."
-        )));
+        ).into()));
     }
     let old = read(old_path, from_old.or_else(|| from.clone()))?;
     let new = read(new_path, from_new.or(from))?;
@@ -221,9 +221,10 @@ fn render(doc: &Pandoc, format: DiffFormat, standalone: bool) -> Result<Vec<u8>>
                 text.push('\n');
             }
             if format == DiffFormat::Html && standalone {
-                text = html_page(&text);
+                html_page(&text).into_bytes()
+            } else {
+                text.into_string().into_bytes()
             }
-            text.into_bytes()
         }
     })
 }
@@ -235,7 +236,7 @@ fn write(
     context: &mut Context,
 ) -> Result<Output> {
     formats::writer_with_mode(name, CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter(name.to_owned()))?
+        .ok_or_else(|| Error::UnknownWriter(name.into()))?
         .write(doc, options, context)
 }
 

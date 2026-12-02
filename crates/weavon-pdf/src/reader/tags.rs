@@ -472,7 +472,7 @@ fn span(value: i64) -> usize {
 }
 
 fn image(alt: &str) -> Inline {
-    Inline::Image(Attr::default(), words(alt), Target::new("", ""))
+    Inline::image(Attr::default(), words(alt), Target::new("", ""))
 }
 
 impl<'r> Builder<'r> {
@@ -552,7 +552,7 @@ impl<'r> Builder<'r> {
             return if inlines.is_empty() {
                 Vec::new()
             } else {
-                vec![Block::Header(level, Attr::default(), inlines)]
+                vec![Block::header(level, Attr::default(), inlines)]
             };
         }
         match elem.tag {
@@ -572,7 +572,7 @@ impl<'r> Builder<'r> {
                 if runs.is_empty() {
                     Vec::new()
                 } else {
-                    vec![Block::CodeBlock(Attr::default(), code_text(&runs))]
+                    vec![Block::code_block(Attr::default(), code_text(&runs).into())]
                 }
             }
             "Div" => match self.figure(elem) {
@@ -601,7 +601,7 @@ impl<'r> Builder<'r> {
         }
         let (alt, caption) = (figure?, caption?);
         let long = self.blocks(&elem_kids(caption));
-        Some(Block::Figure(
+        Some(Block::figure(
             Attr::default(),
             Caption { short: None, long },
             vec![Block::Plain(vec![image(&alt)])],
@@ -749,7 +749,7 @@ impl<'r> Builder<'r> {
             .collect();
         tighten(&mut bodies);
         vec![match attributes {
-            Some(attributes) => Block::OrderedList(attributes, bodies),
+            Some(attributes) => Block::ordered_list(attributes, bodies),
             None => Block::BulletList(bodies),
         }]
     }
@@ -955,10 +955,10 @@ fn render<'r>(
                     Wrap::Strong => out.push(Inline::Strong(content)),
                     Wrap::Emph => out.push(Inline::Emph(content)),
                     Wrap::Code => {
-                        out.push(Inline::Code(Attr::default(), text::plain(&content)));
+                        out.push(Inline::code(Attr::default(), text::plain(&content).into()));
                     }
                     Wrap::Link(uri) => {
-                        out.push(Inline::Link(
+                        out.push(Inline::link(
                             Attr::default(),
                             content,
                             Target::new(uri.as_str(), ""),

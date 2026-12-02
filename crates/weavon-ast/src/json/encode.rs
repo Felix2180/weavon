@@ -552,36 +552,34 @@ fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut String)
         Block::Plain(inlines) => with_content(stack, out, "Plain", T::Inlines(inlines)),
         Block::Para(inlines) => with_content(stack, out, "Para", T::Inlines(inlines)),
         Block::LineBlock(lines) => with_content(stack, out, "LineBlock", T::InlineLists(lines)),
-        Block::CodeBlock(attr, text) => leaf_pair(out, "CodeBlock", attr, text),
-        Block::RawBlock(format, text) => leaf_pair(out, "RawBlock", format, text),
+        Block::CodeBlock(b) => leaf_pair(out, "CodeBlock", &b.0, &b.1),
+        Block::RawBlock(b) => leaf_pair(out, "RawBlock", &b.0, &b.1),
         Block::BlockQuote(blocks) => with_content(stack, out, "BlockQuote", T::Blocks(blocks)),
-        Block::OrderedList(attrs, items) => constructor(
+        Block::OrderedList(b) => constructor(
             stack,
             out,
             "OrderedList",
-            &[T::Leaf(attrs), T::BlockLists(items)],
+            &[T::Leaf(&b.0), T::BlockLists(&b.1)],
         ),
         Block::BulletList(items) => with_content(stack, out, "BulletList", T::BlockLists(items)),
         Block::DefinitionList(items) => {
             with_content(stack, out, "DefinitionList", T::Definitions(items))
         }
-        Block::Header(level, attr, inlines) => constructor(
+        Block::Header(b) => constructor(
             stack,
             out,
             "Header",
-            &[T::Leaf(level), T::Leaf(attr), T::Inlines(inlines)],
+            &[T::Leaf(&b.0), T::Leaf(&b.1), T::Inlines(&b.2)],
         ),
         Block::HorizontalRule => tag_only(out, "HorizontalRule"),
         Block::Table(table) => with_content(stack, out, "Table", T::Table(table)),
-        Block::Figure(attr, caption, blocks) => constructor(
+        Block::Figure(b) => constructor(
             stack,
             out,
             "Figure",
-            &[T::Leaf(attr), T::Caption(caption), T::Blocks(blocks)],
+            &[T::Leaf(&b.0), T::Caption(&b.1), T::Blocks(&b.2)],
         ),
-        Block::Div(attr, blocks) => {
-            constructor(stack, out, "Div", &[T::Leaf(attr), T::Blocks(blocks)])
-        }
+        Block::Div(b) => constructor(stack, out, "Div", &[T::Leaf(&b.0), T::Blocks(&b.1)]),
     }
 }
 
@@ -605,34 +603,27 @@ fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Stri
         Inline::Quoted(kind, inlines) => {
             constructor(stack, out, "Quoted", &[T::Leaf(kind), T::Inlines(inlines)])
         }
-        Inline::Cite(citations, inlines) => constructor(
-            stack,
-            out,
-            "Cite",
-            &[T::Citations(citations), T::Inlines(inlines)],
-        ),
-        Inline::Code(attr, text) => leaf_pair(out, "Code", attr, text),
+        Inline::Cite(b) => constructor(stack, out, "Cite", &[T::Citations(&b.0), T::Inlines(&b.1)]),
+        Inline::Code(b) => leaf_pair(out, "Code", &b.0, &b.1),
         Inline::Space => out.push_str("{\"t\":\"Space\"}"),
         Inline::SoftBreak => out.push_str("{\"t\":\"SoftBreak\"}"),
         Inline::LineBreak => out.push_str("{\"t\":\"LineBreak\"}"),
         Inline::Math(kind, text) => leaf_pair(out, "Math", kind, text),
-        Inline::RawInline(format, text) => leaf_pair(out, "RawInline", format, text),
-        Inline::Link(attr, inlines, target) => constructor(
+        Inline::RawInline(b) => leaf_pair(out, "RawInline", &b.0, &b.1),
+        Inline::Link(b) => constructor(
             stack,
             out,
             "Link",
-            &[T::Leaf(attr), T::Inlines(inlines), T::Leaf(target)],
+            &[T::Leaf(&b.0), T::Inlines(&b.1), T::Leaf(&b.2)],
         ),
-        Inline::Image(attr, inlines, target) => constructor(
+        Inline::Image(b) => constructor(
             stack,
             out,
             "Image",
-            &[T::Leaf(attr), T::Inlines(inlines), T::Leaf(target)],
+            &[T::Leaf(&b.0), T::Inlines(&b.1), T::Leaf(&b.2)],
         ),
         Inline::Note(blocks) => with_content(stack, out, "Note", T::Blocks(blocks)),
-        Inline::Span(attr, inlines) => {
-            constructor(stack, out, "Span", &[T::Leaf(attr), T::Inlines(inlines)])
-        }
+        Inline::Span(b) => constructor(stack, out, "Span", &[T::Leaf(&b.0), T::Inlines(&b.1)]),
     }
 }
 

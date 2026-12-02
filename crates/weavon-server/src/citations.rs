@@ -44,7 +44,7 @@ pub(crate) fn seed(host: &mut PureHost) {
         ("default.csl", DEFAULT_STYLE),
         ("csl/locales/locales-en-US.xml", ENGLISH),
     ] {
-        let internal_path = format!("{DATA_DIR}/{path}");
+        let internal_path: weavon::ast::Text = format!("{DATA_DIR}/{path}").into();
         let bytes = host
             .files
             .get(path)
@@ -55,9 +55,14 @@ pub(crate) fn seed(host: &mut PureHost) {
     let prefix = "csl/locales/";
     let locales: Vec<_> = host
         .files
-        .range(prefix.to_owned()..)
+        .range(weavon::ast::Text::new(prefix)..)
         .take_while(|(path, _)| path.starts_with(prefix))
-        .map(|(path, bytes)| (format!("{DATA_DIR}/{path}"), bytes.clone()))
+        .map(|(path, bytes)| {
+            (
+                weavon::ast::Text::from(format!("{DATA_DIR}/{path}")),
+                bytes.clone(),
+            )
+        })
         .collect();
     for (path, bytes) in locales {
         host.files.entry(path).or_insert(bytes);

@@ -76,7 +76,7 @@ fn spine_output(re: &Regex, single_in: bool, depth: usize) -> Option<bool> {
 
 /// True when no character can start a match of both patterns, so that at
 /// most one of them matches at an offset.
-fn disjoint(a: &Regex, b: &Regex) -> bool {
+pub(super) fn disjoint(a: &Regex, b: &Regex) -> bool {
     let (Some(fa), Some(fb)) = (first_chars(a), first_chars(b)) else {
         return false;
     };

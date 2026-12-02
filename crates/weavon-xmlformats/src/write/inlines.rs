@@ -84,18 +84,26 @@ impl Write<'_> {
                     literal("\n")
                 });
             }
-            Inline::Code(_, value) => {
+            Inline::Code(b) => {
+                let (_, value) = &**b;
                 let (tag, attrs) = self.dialect.inline_code();
                 return Ok(tagged(tag, attrs, self.esc(value)));
             }
             Inline::Math(kind, value) => return self.math(*kind, value),
-            Inline::Link(a, label, target) => return self.link(a, label, target),
-            Inline::Image(a, alt, target) => return self.image(a, alt, target, false),
-            Inline::Note(blocks) => return self.note(blocks),
-            Inline::Cite(_, content) => return self.inlines(content),
-            Inline::RawInline(format, raw) if self.raw(format, true) => {
-                return Ok(literal(raw.clone()));
+            Inline::Link(b) => {
+                let (a, label, target) = &**b;
+                return self.link(a, label, target);
             }
+            Inline::Image(b) => {
+                let (a, alt, target) = &**b;
+                return self.image(a, alt, target, false);
+            }
+            Inline::Note(blocks) => return self.note(blocks),
+            Inline::Cite(b) => {
+                let (_, content) = &**b;
+                return self.inlines(content);
+            }
+            Inline::RawInline(b) if self.raw(&b.0, true) => return Ok(literal(b.1.clone())),
             Inline::RawInline(..) => return Ok(Doc::default()),
             Inline::Quoted(kind, contents) => {
                 let content = self.inlines(contents)?;
@@ -109,7 +117,8 @@ impl Write<'_> {
                     literal(left) + content + literal(right)
                 });
             }
-            Inline::Span(a, content) => {
+            Inline::Span(b) => {
+                let (a, content) = &**b;
                 let text = self.inlines(content)?;
                 return Ok(if !a.id.is_empty() && self.dialect.docbook() {
                     empty_tag("anchor", &self.id(&a.id)) + text

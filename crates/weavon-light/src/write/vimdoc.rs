@@ -152,13 +152,13 @@ pub(super) fn vim_variables(
             .map(weavon_core::shared::stringify_meta)
             .collect::<Vec<_>>()
             .join(", "),
-        _ => text("author"),
+        _ => text("author").into_string(),
     };
     let title = text("title");
     let title = if !title.is_empty() && !author.is_empty() {
         format!("{title} by {author}")
     } else {
-        title
+        title.into_string()
     };
     if !title.is_empty() {
         vars.insert(
@@ -190,7 +190,10 @@ pub(super) fn vim_variables(
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Header(level, _, _) => Some(*level),
+                Block::Header(b) => {
+                    let (level, _, _) = &**b;
+                    Some(*level)
+                }
                 _ => None,
             })
             .min()
@@ -198,9 +201,10 @@ pub(super) fn vim_variables(
         let mut sections: Vec<i64> = Vec::new();
         let mut unnumbered = None;
         for block in &doc.blocks {
-            let Block::Header(level, attr, xs) = block else {
+            let Block::Header(b) = block else {
                 continue;
             };
+            let (level, attr, xs) = &**b;
             if *level > state.options.toc_depth {
                 continue;
             }

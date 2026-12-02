@@ -17,7 +17,7 @@ fn cite(ids: &[String]) -> Inline {
     let citations = ids
         .iter()
         .map(|id| Citation {
-            id: id.clone(),
+            id: id.clone().into(),
             prefix: Vec::new(),
             suffix: Vec::new(),
             mode: CitationMode::NormalCitation,
@@ -25,7 +25,7 @@ fn cite(ids: &[String]) -> Inline {
             hash: 0,
         })
         .collect();
-    Inline::Cite(citations, vec![Inline::Str("x".into())])
+    Inline::cite(citations, vec![Inline::Str("x".into())])
 }
 
 /// Runs the filter on one paragraph of citations.

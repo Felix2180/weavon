@@ -21,7 +21,7 @@ impl Base {
             Self::Document => url.into(),
             Self::Path(dir) | Self::MediaBag(dir) if url.is_empty() => dir.clone(),
             Self::Path(dir) | Self::MediaBag(dir) => {
-                format!("{}/{url}", dir.trim_end_matches('/'))
+                format!("{}/{url}", dir.trim_end_matches('/')).into()
             }
         }
     }
@@ -33,14 +33,14 @@ fn resolve_http(base: &str, relative: &str) -> Text {
     };
     if relative.starts_with("//") {
         let scheme = scheme_parts(origin).map_or("http", |(scheme, _)| scheme);
-        return format!("{scheme}:{relative}");
+        return format!("{scheme}:{relative}").into();
     }
     let path = path_part(relative);
     if path.is_empty() {
         return if relative.is_empty() {
             base.into()
         } else {
-            format!("{origin}{}{relative}", path_part(rest))
+            format!("{origin}{}{relative}", path_part(rest)).into()
         };
     }
     let directory = path_part(rest).rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -66,7 +66,7 @@ fn resolve_http(base: &str, relative: &str) -> Text {
             segments.push("");
         }
     }
-    format!("{origin}/{}{}", segments.join("/"), &relative[path.len()..])
+    format!("{origin}/{}{}", segments.join("/"), &relative[path.len()..]).into()
 }
 
 pub(crate) fn process(
@@ -76,7 +76,7 @@ pub(crate) fn process(
     fetcher: &mut Fetcher<'_>,
 ) -> Result<(Vec<u8>, usize)> {
     let mut output = CssOutput::default();
-    let mut stack = import_key.into_iter().map(str::to_owned).collect();
+    let mut stack = import_key.into_iter().map(Text::new).collect();
     scan(bytes, base, fetcher, &mut stack, 0, &mut output)?;
     Ok((output.bytes, output.added))
 }
@@ -213,7 +213,7 @@ fn encode_url(
         return Ok(None);
     };
     if !item.mime.starts_with("text/css") {
-        return data_uri(&item.mime, &item.bytes).map(Some);
+        return data_uri(&item.mime, &item.bytes).map(|s| Some(Text::from(s)));
     }
     if stack.contains(&item.import_key) {
         fetcher.warning(url, "the CSS resources form a cycle");
@@ -225,7 +225,7 @@ fn encode_url(
     }
     let mut output = CssOutput::default();
     expand(&item, fetcher, stack, depth, &mut output)?;
-    data_uri(&item.mime, &output.bytes).map(Some)
+    data_uri(&item.mime, &output.bytes).map(|s| Some(Text::from(s)))
 }
 
 fn expand(

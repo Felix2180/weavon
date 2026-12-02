@@ -46,8 +46,8 @@ pub fn clean_ast_for_llm(doc: &mut Pandoc, base_url: Option<&str>) {
 /// `base_url`, and changes nothing else.
 pub fn resolve_relative_urls(doc: &mut Pandoc, base_url: &str) {
     weavon_ast::walk::walk_inlines_mut(doc, |inline| {
-        if let Inline::Link(_, _, target) | Inline::Image(_, _, target) = inline {
-            target.url = resolve_url(base_url, &target.url);
+        if let Inline::Link(b) | Inline::Image(b) = inline {
+            b.2.url = resolve_url(base_url, &b.2.url).into();
         }
     });
 }
@@ -59,16 +59,20 @@ fn clean_blocks(blocks: &mut Vec<Block>, base_url: Option<&str>) {
             clean_blocks(list, base_url);
         }
         match block {
-            Block::RawBlock(_, _) => {}
-            Block::Div(attr, children) => {
-                match Callout::try_from_block(Block::Div(attr, children)) {
+            Block::RawBlock(_) => {}
+            Block::Div(b) => {
+                let (attr, children) = *b;
+                match Callout::try_from_block(Block::div(attr, children)) {
                     Ok(mut callout) => {
                         callout.id.clear();
                         callout.extra_classes.clear();
                         callout.extra_attrs.clear();
                         out.push(callout.into_block());
                     }
-                    Err(Block::Div(_, children)) => out.extend(children),
+                    Err(Block::Div(b)) => {
+                        let (_, children) = *b;
+                        out.extend(children);
+                    }
                     Err(other) => out.push(other),
                 }
             }
@@ -95,7 +99,8 @@ fn is_empty_block(block: &Block) -> bool {
 fn clean_block(block: &mut Block, base_url: Option<&str>) {
     match block {
         Block::Plain(inlines) | Block::Para(inlines) => clean_inlines(inlines, base_url),
-        Block::Header(_, attr, inlines) => {
+        Block::Header(b) => {
+            let (_, attr, inlines) = &mut **b;
             *attr = Attr::default();
             clean_inlines(inlines, base_url);
         }
@@ -104,7 +109,8 @@ fn clean_block(block: &mut Block, base_url: Option<&str>) {
                 clean_inlines(line, base_url);
             }
         }
-        Block::CodeBlock(attr, _) => {
+        Block::CodeBlock(b) => {
+            let (attr, _) = &mut **b;
             let language = attr
                 .classes
                 .iter()
@@ -117,7 +123,8 @@ fn clean_block(block: &mut Block, base_url: Option<&str>) {
                 clean_inlines(term, base_url);
             }
         }
-        Block::Figure(attr, caption, _) => {
+        Block::Figure(b) => {
+            let (attr, caption, _) = &mut **b;
             *attr = Attr::default();
             if let Some(short) = &mut caption.short {
                 clean_inlines(short, base_url);
@@ -125,11 +132,11 @@ fn clean_block(block: &mut Block, base_url: Option<&str>) {
         }
         Block::Table(table) => clean_table(table, base_url),
         Block::BlockQuote(_)
-        | Block::OrderedList(_, _)
+        | Block::OrderedList(_)
         | Block::BulletList(_)
-        | Block::RawBlock(_, _)
+        | Block::RawBlock(_)
         | Block::HorizontalRule
-        | Block::Div(_, _) => {}
+        | Block::Div(_) => {}
     }
 }
 
@@ -168,44 +175,56 @@ fn clean_inlines(inlines: &mut Vec<Inline>, base_url: Option<&str>) {
             | Inline::Superscript(children)
             | Inline::Subscript(children)
             | Inline::SmallCaps(children)
-            | Inline::Quoted(_, children)
-            | Inline::Cite(_, children) => clean_inlines(children, base_url),
-            Inline::Span(_, children)
-            | Inline::Link(_, children, _)
-            | Inline::Image(_, children, _) => {
+            | Inline::Quoted(_, children) => clean_inlines(children, base_url),
+            Inline::Cite(b) => {
+                let (_, children) = &mut **b;
+                clean_inlines(children, base_url)
+            }
+            Inline::Span(b) => {
+                let (_, children) = &mut **b;
+                clean_inlines(children, base_url);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, children, _) = &mut **b;
                 clean_inlines(children, base_url);
             }
             Inline::Note(blocks) => clean_blocks(blocks, base_url),
             _ => {}
         }
         match inline {
-            Inline::RawInline(_, _) => {}
-            Inline::Span(attr, children) => {
+            Inline::RawInline(_) => {}
+            Inline::Span(b) => {
+                let (attr, children) = *b;
                 if attr
                     .classes
                     .iter()
                     .any(|class| TRACKED_CHANGE_CLASSES.contains(&class.as_str()))
                 {
-                    out.push(Inline::Span(attr, children));
+                    out.push(Inline::span(attr, children));
                 } else {
                     out.extend(children);
                 }
             }
-            Inline::Code(_, text) => out.push(Inline::Code(Attr::default(), text)),
-            Inline::Image(_, alt, target) => {
-                out.push(Inline::Image(
+            Inline::Code(b) => {
+                let (_, text) = *b;
+                out.push(Inline::code(Attr::default(), text));
+            }
+            Inline::Image(b) => {
+                let (_, alt, target) = *b;
+                out.push(Inline::image(
                     Attr::default(),
                     alt,
                     resolve_target(target, base_url),
                 ));
             }
-            Inline::Link(_, children, target) => {
+            Inline::Link(b) => {
+                let (_, children, target) = *b;
                 let target = resolve_target(target, base_url);
                 match children.as_slice() {
-                    [Inline::Image(_, _, image)] if image.url == target.url => {
+                    [Inline::Image(img)] if img.2.url == target.url => {
                         out.extend(children);
                     }
-                    _ => out.push(Inline::Link(Attr::default(), children, target)),
+                    _ => out.push(Inline::link(Attr::default(), children, target)),
                 }
             }
             other => out.push(other),
@@ -216,7 +235,7 @@ fn clean_inlines(inlines: &mut Vec<Inline>, base_url: Option<&str>) {
 
 fn resolve_target(mut target: Target, base_url: Option<&str>) -> Target {
     if let Some(base) = base_url {
-        target.url = resolve_url(base, &target.url);
+        target.url = resolve_url(base, &target.url).into();
     }
     target
 }
@@ -398,7 +417,8 @@ pub fn chunk_document(
     };
     for (top, block) in flat {
         context.check_deadline()?;
-        if let Block::Header(level, _, inlines) = block {
+        if let Block::Header(b) = block {
+            let (level, _, inlines) = &**b;
             builder.flush(false, context)?;
             let depth = usize::try_from((*level).clamp(1, 6)).unwrap_or(1);
             builder.path.truncate(depth - 1);
@@ -416,7 +436,8 @@ pub fn chunk_document(
 /// content.
 fn flatten<'a>(top: usize, block: &'a Block, out: &mut Vec<(usize, &'a Block)>) {
     match block {
-        Block::Div(_, children) if Callout::from_block(block).is_none() => {
+        Block::Div(b) if Callout::from_block(block).is_none() => {
+            let (_, children) = &**b;
             for child in children {
                 flatten(top, child, out);
             }
@@ -433,7 +454,7 @@ fn render(blocks: Vec<Block>, context: &mut Context) -> Result<String> {
     };
     let Some(Writer::Text(writer)) = formats::writer_with_mode("llm-markdown", CompatMode::Native)
     else {
-        return Err(Error::UnknownWriter("llm-markdown".to_owned()));
+        return Err(Error::UnknownWriter("llm-markdown".into()));
     };
     let text = writer.write(&doc, &WriterOptions::default(), context)?;
     Ok(text.trim_end().to_owned())
@@ -457,7 +478,7 @@ fn pieces(
     // into small parts, which fill the room at the end of a chunk.
     let limit = match block {
         Block::Table(_) if !options.preserve_tables => (max_tokens / 4).max(1),
-        Block::CodeBlock(_, _) if !options.preserve_code_blocks => (max_tokens / 4).max(1),
+        Block::CodeBlock(_) if !options.preserve_code_blocks => (max_tokens / 4).max(1),
         _ => max_tokens,
     };
     if tokens <= limit {
@@ -469,7 +490,10 @@ fn pieces(
         }]);
     }
     let parts = match block {
-        Block::CodeBlock(attr, code) => split_code(attr, code, limit, context)?,
+        Block::CodeBlock(b) => {
+            let (attr, code) = &**b;
+            split_code(attr, code, limit, context)?
+        }
         Block::Table(table) if !table.bodies.is_empty() => split_table(table, limit, context)?,
         _ => split_words(&markdown, limit),
     };
@@ -500,7 +524,7 @@ fn split_code(
         candidate.push_str(line);
         if !lines.is_empty() && estimate_tokens(&candidate) > budget {
             parts.push(render(
-                vec![Block::CodeBlock(attr.clone(), lines.join("\n"))],
+                vec![Block::code_block(attr.clone(), lines.join("\n").into())],
                 context,
             )?);
             lines.clear();
@@ -509,7 +533,7 @@ fn split_code(
     }
     if !lines.is_empty() {
         parts.push(render(
-            vec![Block::CodeBlock(attr.clone(), lines.join("\n"))],
+            vec![Block::code_block(attr.clone(), lines.join("\n").into())],
             context,
         )?);
     }
@@ -577,7 +601,7 @@ fn split_words(text: &str, max_tokens: usize) -> Vec<String> {
 fn plain_metadata(meta: &Meta) -> BTreeMap<String, String> {
     meta.0
         .iter()
-        .filter_map(|(key, value)| Some((key.clone(), meta_text(value)?)))
+        .filter_map(|(key, value)| Some((key.to_string(), meta_text(value)?)))
         .filter(|(_, value)| !value.is_empty())
         .collect()
 }
@@ -645,10 +669,13 @@ impl Builder {
             .saturating_add(self.metadata_bytes)
             .saturating_add(CHUNK_OVERHEAD);
         if self.bytes > self.limit {
-            return Err(Error::App(format!(
-                "The chunks exceed the output limit of {} bytes.",
-                self.limit
-            )));
+            return Err(Error::App(
+                format!(
+                    "The chunks exceed the output limit of {} bytes.",
+                    self.limit
+                )
+                .into(),
+            ));
         }
         let block_start = pieces.first().map_or(0, |piece| piece.top);
         let block_end = pieces.last().map_or(0, |piece| piece.top + 1);

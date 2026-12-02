@@ -142,7 +142,7 @@ pub(super) fn write_fodt(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<weavon_ast::Text> {
     let (reference, resources) = reference(options, context, false)?;
     let (content, _) = render(doc, options, context, Format::Fodt, resources)?;
     let lang = document_language(&doc.meta, context);
@@ -156,11 +156,11 @@ pub(super) fn write_fodt(
     let meta = meta_xml(&doc.meta, timestamp(context));
     let meta = parse_xml(&meta, "meta.xml", context)?.root;
     let styles = parse_xml(&styles, "styles.xml", context)?.root;
-    Ok(flat_document(content, &styles, meta))
+    Ok(flat_document(content, &styles, meta).into())
 }
 
 pub(super) fn zip_error(error: ArchiveError) -> Error {
-    Error::App(format!("Could not write ODT: {error}"))
+    Error::App(format!("Could not write ODT: {error}").into())
 }
 
 pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
@@ -170,7 +170,7 @@ pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<Xm
         XmlOptions::default(),
     )
     .map_err(|error| Error::Xml {
-        file: format!("'{name}'"),
+        file: format!("'{name}'").into(),
         message: error.format_pandoc(),
     })
 }
@@ -195,7 +195,7 @@ fn reference(
         let mut limits = ArchiveLimits::from_limits(&context.limits);
         limits.max_input = context.limits.max_resource_size;
         let mut archive = Archive::open(&input, limits).map_err(|error| {
-            Error::Parse(format!("Could not parse reference-doc {path:?}: {error}"))
+            Error::Parse(format!("Could not parse reference-doc {path:?}: {error}").into())
         })?;
         let styles = archive.read("styles.xml").map_err(zip_error)?;
         resources.layout = archive
@@ -272,7 +272,7 @@ fn reference_path(name: &str, context: &mut Context) -> Result<String> {
         {
             return Ok(path);
         }
-        return Err(Error::ResourceNotFound(name.to_owned()));
+        return Err(Error::ResourceNotFound(weavon_ast::Text::new(name)));
     }
     if Path::new(name).is_absolute() {
         return Ok(name.to_owned());
@@ -287,7 +287,7 @@ fn reference_path(name: &str, context: &mut Context) -> Result<String> {
             return Ok(path);
         }
     }
-    Err(Error::ResourceNotFound(name.to_owned()))
+    Err(Error::ResourceNotFound(weavon_ast::Text::new(name)))
 }
 
 fn reserved_part(path: &str) -> bool {

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc, Text};
-use weavon_core::ReaderOptions;
 use weavon_core::shared::{IdentifierSet, auto_identifier};
+use weavon_core::{Extension, Extensions, ReaderOptions};
 
 use super::formatting::trim_para_edges;
 
@@ -12,9 +12,10 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
     let mut consumed = 0usize;
 
     for block in blocks.iter() {
-        let Block::Div(attr, inner) = block else {
+        let Block::Div(b) = block else {
             break;
         };
+        let (attr, inner) = &**b;
         if !attr.classes.iter().any(|c| c == "__docx_meta") {
             break;
         }
@@ -47,9 +48,9 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
     blocks.drain(..consumed);
 
     for block in blocks.iter_mut() {
-        let replace = if let Block::Div(attr, inner) = block
-            && attr.classes.iter().any(|c| c == "__docx_meta")
-            && let Some(Block::Para(inls)) = inner.first()
+        let replace = if let Block::Div(b) = block
+            && b.0.classes.iter().any(|c| c == "__docx_meta")
+            && let Some(Block::Para(inls)) = b.1.first()
         {
             Some(Block::Para(trim_para_edges(inls.clone())))
         } else {
@@ -67,15 +68,30 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
 pub(super) fn trim_all_block_edges(blocks: &mut [Block]) {
     for block in blocks.iter_mut() {
         match block {
-            Block::Para(inls) | Block::Plain(inls) | Block::Header(_, _, inls) => {
+            Block::Para(inls) | Block::Plain(inls) => {
                 *inls = trim_para_edges(std::mem::take(inls));
             }
-            Block::BlockQuote(bs) | Block::Div(_, bs) => trim_all_block_edges(bs),
-            Block::Figure(_, cap, bs) => {
+            Block::Header(b) => {
+                let (_, _, inls) = &mut **b;
+                *inls = trim_para_edges(std::mem::take(inls));
+            }
+            Block::BlockQuote(bs) => trim_all_block_edges(bs),
+            Block::Div(b) => {
+                let (_, bs) = &mut **b;
+                trim_all_block_edges(bs)
+            }
+            Block::Figure(b) => {
+                let (_, cap, bs) = &mut **b;
                 trim_all_block_edges(&mut cap.long);
                 trim_all_block_edges(bs);
             }
-            Block::BulletList(items) | Block::OrderedList(_, items) => {
+            Block::BulletList(items) => {
+                for item in items {
+                    trim_all_block_edges(item);
+                }
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
                 for item in items {
                     trim_all_block_edges(item);
                 }
@@ -118,22 +134,44 @@ pub(super) fn trim_all_block_edges(blocks: &mut [Block]) {
     }
 }
 
-pub(super) fn apply_identifiers_and_bookmarks(blocks: &mut [Block], options: &ReaderOptions) {
+pub(super) fn apply_identifiers_and_bookmarks(
+    blocks: &mut [Block],
+    options: &ReaderOptions,
+    has_anchors: bool,
+    has_notes: bool,
+) {
     // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
     // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
     let auto_ids = true;
     let mut id_set = IdentifierSet::new();
     let mut retarget: HashMap<Text, Text> = HashMap::new();
 
-    assign_heading_ids(blocks, options, auto_ids, &mut id_set, &mut retarget);
+    assign_heading_ids(
+        blocks,
+        options,
+        auto_ids,
+        has_anchors,
+        has_notes,
+        &mut id_set,
+        &mut retarget,
+    );
 
-    collapse_adjacent_anchors(blocks, &mut retarget);
-
-    if !retarget.is_empty() {
-        retarget_links(blocks, &retarget);
+    if !has_anchors {
+        return;
     }
 
-    let referenced = collect_internal_link_targets(blocks);
+    // One walk collapses the anchors and collects the link fragments. A
+    // retargeted link refers to the end of its retarget chain.
+    let fragments = collapse_adjacent_anchors(blocks, &mut retarget);
+    let referenced = if retarget.is_empty() {
+        fragments
+    } else {
+        retarget_links(blocks, &retarget);
+        fragments
+            .iter()
+            .map(|frag| Text::from(retarget_chain_end(&retarget, frag)))
+            .collect()
+    };
     prune_unreferenced_anchors(blocks, &referenced);
 }
 
@@ -184,11 +222,11 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
     struct Starts(HashSet<Text>);
     impl weavon_ast::walk::Visitor for Starts {
         fn inline(&mut self, inline: &Inline) {
-            if let Inline::Span(attr, _) = inline
-                && attr.classes.as_slice() == ["comment-start"]
-                && let Some(id) = attr.get("comment-id")
+            if let Inline::Span(b) = inline
+                && b.0.classes.as_slice() == ["comment-start"]
+                && let Some(id) = b.0.get("comment-id")
             {
-                self.0.insert(id.into());
+                self.0.insert(Text::new(id));
             }
         }
     }
@@ -197,8 +235,8 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
         fn inlines(&mut self, inlines: &mut Vec<Inline>) {
             inlines.retain(|inline| {
                 !is_comment_end(inline)
-                    || matches!(inline, Inline::Span(attr, _)
-                        if attr.get("comment-id").is_some_and(|id| self.0.contains(id)))
+                    || matches!(inline, Inline::Span(b)
+                        if b.0.get("comment-id").is_some_and(|id| self.0.contains(id)))
             });
         }
     }
@@ -208,8 +246,8 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
 }
 
 fn is_comment_end(inline: &Inline) -> bool {
-    matches!(inline, Inline::Span(attr, inner)
-        if inner.is_empty() && attr.classes.as_slice() == ["comment-end"])
+    matches!(inline, Inline::Span(b)
+        if b.1.is_empty() && b.0.classes.as_slice() == ["comment-end"])
 }
 
 /// Nests the spans of `chain`, each in the one before it, and moves the
@@ -221,8 +259,8 @@ fn close_chain(chain: &mut Vec<Inline>, has_end: bool, out: &mut Vec<Inline>) {
     }
     let mut inner = None;
     while let Some(mut span) = chain.pop() {
-        if let (Inline::Span(_, children), Some(child)) = (&mut span, inner.take()) {
-            children.push(child);
+        if let (Inline::Span(b), Some(child)) = (&mut span, inner.take()) {
+            b.1.push(child);
         }
         inner = Some(span);
     }
@@ -230,12 +268,12 @@ fn close_chain(chain: &mut Vec<Inline>, has_end: bool, out: &mut Vec<Inline>) {
 }
 
 fn is_anchor_span(inl: &Inline) -> Option<&str> {
-    if let Inline::Span(attr, inner) = inl
-        && inner.is_empty()
-        && attr.classes.as_slice() == ["anchor"]
-        && !attr.id.is_empty()
+    if let Inline::Span(b) = inl
+        && b.1.is_empty()
+        && b.0.classes.as_slice() == ["anchor"]
+        && !b.0.id.is_empty()
     {
-        Some(&attr.id)
+        Some(&b.0.id)
     } else {
         None
     }
@@ -245,37 +283,519 @@ fn assign_heading_ids(
     blocks: &mut [Block],
     options: &ReaderOptions,
     auto_ids: bool,
+    has_anchors: bool,
+    has_notes: bool,
     id_set: &mut IdentifierSet,
     retarget: &mut HashMap<Text, Text>,
 ) {
+    let mut scratch = Text::default();
     for block in blocks.iter_mut() {
-        weavon_ast::walk::walk_blocks_mut(block, |b| {
-            if let Block::Header(_, attr, inlines) = b {
-                let mut found_anchors = Vec::new();
-                strip_anchors_recursive(inlines, &mut found_anchors);
-                *inlines = trim_para_edges(std::mem::take(inlines));
+        assign_heading_ids_block(
+            block,
+            options,
+            auto_ids,
+            has_anchors,
+            has_notes,
+            id_set,
+            retarget,
+            &mut scratch,
+        );
+    }
+}
 
-                if auto_ids && attr.id.is_empty() {
+#[allow(clippy::too_many_arguments)]
+fn assign_heading_ids_block(
+    block: &mut Block,
+    options: &ReaderOptions,
+    auto_ids: bool,
+    has_anchors: bool,
+    has_notes: bool,
+    id_set: &mut IdentifierSet,
+    retarget: &mut HashMap<Text, Text>,
+    scratch: &mut Text,
+) {
+    match block {
+        Block::Header(b) => {
+            let (_, attr, inlines) = &mut **b;
+            if has_notes {
+                assign_heading_ids_inlines(
+                    inlines,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            let mut found_anchors = Vec::new();
+            if has_anchors {
+                strip_anchors_recursive(inlines, &mut found_anchors);
+                if !found_anchors.is_empty() {
+                    *inlines = trim_para_edges(std::mem::take(inlines));
+                }
+            }
+
+            if auto_ids && attr.id.is_empty() {
+                if try_fast_ascii_identifier(inlines, options.extensions, scratch) {
+                    attr.id = id_set.unique(scratch);
+                } else {
                     let base = auto_identifier(inlines, options.extensions);
                     attr.id = id_set.unique(&base);
-                } else if attr.id.is_empty()
-                    && let Some(first) = found_anchors
-                        .iter()
-                        .find(|a| !a.eq_ignore_ascii_case("_GoBack"))
-                {
-                    attr.id = first.clone();
                 }
+            } else if attr.id.is_empty()
+                && let Some(first) = found_anchors
+                    .iter()
+                    .find(|a| !a.eq_ignore_ascii_case("_GoBack"))
+            {
+                attr.id = first.clone();
+            }
 
-                if !attr.id.is_empty() {
-                    for bm in found_anchors {
-                        if bm != attr.id && !bm.eq_ignore_ascii_case("_GoBack") {
-                            retarget.insert(bm, attr.id.clone());
+            if !attr.id.is_empty() {
+                for bm in found_anchors {
+                    if bm != attr.id && !bm.eq_ignore_ascii_case("_GoBack") {
+                        retarget.insert(bm, attr.id.clone());
+                    }
+                }
+            }
+        }
+        Block::Para(inls) | Block::Plain(inls) => {
+            if has_notes {
+                assign_heading_ids_inlines(
+                    inls,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+        }
+        Block::LineBlock(lines) => {
+            if has_notes {
+                for line in lines {
+                    assign_heading_ids_inlines(
+                        line,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+            }
+        }
+        Block::BlockQuote(bs) => {
+            for b in bs {
+                assign_heading_ids_block(
+                    b,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    has_notes,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+        }
+        Block::Div(bx) => {
+            let (_, bs) = &mut **bx;
+            for b in bs {
+                assign_heading_ids_block(
+                    b,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    has_notes,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+        }
+        Block::Figure(bx) => {
+            let (_, cap, bs) = &mut **bx;
+            if has_notes && let Some(short) = &mut cap.short {
+                assign_heading_ids_inlines(
+                    short,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            for b in &mut cap.long {
+                assign_heading_ids_block(
+                    b,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    has_notes,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            for b in bs {
+                assign_heading_ids_block(
+                    b,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    has_notes,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                for b in item {
+                    assign_heading_ids_block(
+                        b,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        has_notes,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+            }
+        }
+        Block::OrderedList(bx) => {
+            let (_, items) = &mut **bx;
+            for item in items {
+                for b in item {
+                    assign_heading_ids_block(
+                        b,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        has_notes,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+            }
+        }
+        Block::DefinitionList(entries) => {
+            for (term, defs) in entries {
+                if has_notes {
+                    assign_heading_ids_inlines(
+                        term,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+                for def in defs {
+                    for b in def {
+                        assign_heading_ids_block(
+                            b,
+                            options,
+                            auto_ids,
+                            has_anchors,
+                            has_notes,
+                            id_set,
+                            retarget,
+                            scratch,
+                        );
+                    }
+                }
+            }
+        }
+        Block::Table(table) => {
+            if has_notes && let Some(short) = &mut table.caption.short {
+                assign_heading_ids_inlines(
+                    short,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            for b in &mut table.caption.long {
+                assign_heading_ids_block(
+                    b,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    has_notes,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            for row in &mut table.head.rows {
+                for cell in &mut row.cells {
+                    for b in &mut cell.content {
+                        assign_heading_ids_block(
+                            b,
+                            options,
+                            auto_ids,
+                            has_anchors,
+                            has_notes,
+                            id_set,
+                            retarget,
+                            scratch,
+                        );
+                    }
+                }
+            }
+            for body in &mut table.bodies {
+                for row in body.head.iter_mut().chain(body.body.iter_mut()) {
+                    for cell in &mut row.cells {
+                        for b in &mut cell.content {
+                            assign_heading_ids_block(
+                                b,
+                                options,
+                                auto_ids,
+                                has_anchors,
+                                has_notes,
+                                id_set,
+                                retarget,
+                                scratch,
+                            );
                         }
                     }
                 }
             }
-        });
+            for row in &mut table.foot.rows {
+                for cell in &mut row.cells {
+                    for b in &mut cell.content {
+                        assign_heading_ids_block(
+                            b,
+                            options,
+                            auto_ids,
+                            has_anchors,
+                            has_notes,
+                            id_set,
+                            retarget,
+                            scratch,
+                        );
+                    }
+                }
+            }
+        }
+        Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
     }
+}
+
+fn assign_heading_ids_inlines(
+    inlines: &mut [Inline],
+    options: &ReaderOptions,
+    auto_ids: bool,
+    has_anchors: bool,
+    id_set: &mut IdentifierSet,
+    retarget: &mut HashMap<Text, Text>,
+    scratch: &mut Text,
+) {
+    for inl in inlines {
+        match inl {
+            Inline::Note(bs) => {
+                for b in bs {
+                    assign_heading_ids_block(
+                        b,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        true,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+            }
+            Inline::Emph(v)
+            | Inline::Strong(v)
+            | Inline::Underline(v)
+            | Inline::Strikeout(v)
+            | Inline::Superscript(v)
+            | Inline::Subscript(v)
+            | Inline::SmallCaps(v)
+            | Inline::Quoted(_, v) => {
+                assign_heading_ids_inlines(
+                    v,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, v, _) = &mut **b;
+                assign_heading_ids_inlines(
+                    v,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            Inline::Span(b) => {
+                let (_, v) = &mut **b;
+                assign_heading_ids_inlines(
+                    v,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            Inline::Cite(b) => {
+                let (cites, v) = &mut **b;
+                for c in cites {
+                    assign_heading_ids_inlines(
+                        &mut c.prefix,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                    assign_heading_ids_inlines(
+                        &mut c.suffix,
+                        options,
+                        auto_ids,
+                        has_anchors,
+                        id_set,
+                        retarget,
+                        scratch,
+                    );
+                }
+                assign_heading_ids_inlines(
+                    v,
+                    options,
+                    auto_ids,
+                    has_anchors,
+                    id_set,
+                    retarget,
+                    scratch,
+                );
+            }
+            Inline::Str(_)
+            | Inline::Space
+            | Inline::SoftBreak
+            | Inline::LineBreak
+            | Inline::Code(..)
+            | Inline::Math(..)
+            | Inline::RawInline(..) => {}
+        }
+    }
+}
+
+/// Fast-path Pandoc `auto_identifier` for pure-ASCII plain headings, writing
+/// directly into `out` without intermediate `String`/`Vec` allocations.
+/// Returns `false` if any non-ASCII character, `GfmAutoIdentifiers`, or
+/// complex inline requires the full Unicode implementation.
+fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &mut Text) -> bool {
+    if extensions.contains(Extension::GfmAutoIdentifiers) {
+        return false;
+    }
+    out.clear();
+    let mut in_word = false;
+    let mut need_dash = false;
+
+    fn feed_ascii(s: &str, out: &mut Text, in_word: &mut bool, need_dash: &mut bool) -> bool {
+        if !s.is_ascii() {
+            return false;
+        }
+        for &b in s.as_bytes() {
+            if matches!(b, b' ' | b'\t'..=b'\r') {
+                if *in_word {
+                    *need_dash = true;
+                    *in_word = false;
+                }
+            } else {
+                let lb = b.to_ascii_lowercase();
+                if matches!(lb, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') {
+                    if *need_dash {
+                        out.push('-');
+                        *need_dash = false;
+                    }
+                    out.push(char::from(lb));
+                    *in_word = true;
+                }
+            }
+        }
+        true
+    }
+
+    fn walk(inlines: &[Inline], out: &mut Text, in_word: &mut bool, need_dash: &mut bool) -> bool {
+        for inl in inlines {
+            match inl {
+                Inline::Str(s) => {
+                    if !feed_ascii(s, out, in_word, need_dash) {
+                        return false;
+                    }
+                }
+                Inline::Code(b) => {
+                    let (_, s) = &**b;
+                    if !feed_ascii(s, out, in_word, need_dash) {
+                        return false;
+                    }
+                }
+                Inline::Space | Inline::SoftBreak | Inline::LineBreak => {
+                    if *in_word {
+                        *need_dash = true;
+                        *in_word = false;
+                    }
+                }
+                Inline::Emph(v)
+                | Inline::Strong(v)
+                | Inline::Underline(v)
+                | Inline::Strikeout(v)
+                | Inline::SmallCaps(v)
+                | Inline::Superscript(v)
+                | Inline::Subscript(v) => {
+                    if !walk(v, out, in_word, need_dash) {
+                        return false;
+                    }
+                }
+                Inline::Link(b) => {
+                    let (_, v, _) = &**b;
+                    if !walk(v, out, in_word, need_dash) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    if !walk(inlines, out, &mut in_word, &mut need_dash) {
+        return false;
+    }
+    match out.as_bytes().iter().position(|b| b.is_ascii_lowercase()) {
+        Some(0) => {}
+        Some(start) => {
+            out.drain(..start);
+        }
+        None => out.clear(),
+    }
+    true
 }
 
 fn strip_anchors_recursive(inlines: &mut Vec<Inline>, out: &mut Vec<Text>) {
@@ -292,9 +812,17 @@ fn strip_anchors_recursive(inlines: &mut Vec<Inline>, out: &mut Vec<Text>) {
             | Inline::Superscript(v)
             | Inline::Subscript(v)
             | Inline::SmallCaps(v)
-            | Inline::Quoted(_, v)
-            | Inline::Link(_, v, _)
-            | Inline::Span(_, v) => {
+            | Inline::Quoted(_, v) => {
+                strip_anchors_recursive(v, out);
+                true
+            }
+            Inline::Link(b) => {
+                let (_, v, _) = &mut **b;
+                strip_anchors_recursive(v, out);
+                true
+            }
+            Inline::Span(b) => {
+                let (_, v) = &mut **b;
                 strip_anchors_recursive(v, out);
                 true
             }
@@ -303,9 +831,23 @@ fn strip_anchors_recursive(inlines: &mut Vec<Inline>, out: &mut Vec<Text>) {
     });
 }
 
-fn collapse_adjacent_anchors(blocks: &mut [Block], retarget: &mut HashMap<Text, Text>) {
-    struct Collapser<'a>(&'a mut HashMap<Text, Text>);
+/// Removes `_GoBack` anchors and each anchor right after another anchor,
+/// and returns the fragments of the internal links (`#fragment`).
+fn collapse_adjacent_anchors(
+    blocks: &mut [Block],
+    retarget: &mut HashMap<Text, Text>,
+) -> HashSet<Text> {
+    struct Collapser<'a>(&'a mut HashMap<Text, Text>, HashSet<Text>);
     impl weavon_ast::walk::VisitorMut for Collapser<'_> {
+        fn inline(&mut self, inline: &mut Inline) {
+            if let Inline::Link(b) = inline
+                && let Some(frag) = b.2.url.strip_prefix('#')
+                && !self.1.contains(frag)
+            {
+                self.1.insert(Text::new(frag));
+            }
+        }
+
         fn inlines(&mut self, inlines: &mut Vec<Inline>) {
             let mut prev_anchor: Option<Text> = None;
             inlines.retain(|inl| {
@@ -328,30 +870,40 @@ fn collapse_adjacent_anchors(blocks: &mut [Block], retarget: &mut HashMap<Text, 
             });
         }
     }
-    let mut visitor = Collapser(retarget);
+    let mut visitor = Collapser(retarget, HashSet::new());
     for block in blocks.iter_mut() {
         weavon_ast::walk::walk_mut(block, &mut visitor);
     }
+    visitor.1
+}
+
+/// Follows the retarget chain of `frag`, at most 17 steps.
+fn retarget_chain_end<'a>(retarget: &'a HashMap<Text, Text>, frag: &'a str) -> &'a str {
+    let mut cur = frag;
+    let mut steps = 0usize;
+    while let Some(next) = retarget.get(cur) {
+        cur = next.as_str();
+        steps += 1;
+        if steps > 16 {
+            break;
+        }
+    }
+    cur
 }
 
 fn retarget_links(blocks: &mut [Block], retarget: &HashMap<Text, Text>) {
     struct Retargeter<'a>(&'a HashMap<Text, Text>);
     impl weavon_ast::walk::VisitorMut for Retargeter<'_> {
         fn inline(&mut self, inline: &mut Inline) {
-            if let Inline::Link(_, _, target) = inline
-                && let Some(frag) = target.url.strip_prefix('#')
+            if let Inline::Link(b) = inline
+                && let Some(frag) = b.2.url.strip_prefix('#')
             {
-                let mut cur = frag;
-                let mut steps = 0usize;
-                while let Some(next) = self.0.get(cur) {
-                    cur = next.as_str();
-                    steps += 1;
-                    if steps > 16 {
-                        break;
-                    }
-                }
+                let cur = retarget_chain_end(self.0, frag);
                 if cur != frag {
-                    target.url = format!("#{cur}");
+                    let mut url = Text::default();
+                    url.push('#');
+                    url.push_str(cur);
+                    b.2.url = url;
                 }
             }
         }
@@ -360,24 +912,6 @@ fn retarget_links(blocks: &mut [Block], retarget: &HashMap<Text, Text>) {
     for block in blocks.iter_mut() {
         weavon_ast::walk::walk_mut(block, &mut visitor);
     }
-}
-
-fn collect_internal_link_targets(blocks: &mut [Block]) -> HashSet<Text> {
-    struct Collector(HashSet<Text>);
-    impl weavon_ast::walk::VisitorMut for Collector {
-        fn inline(&mut self, inline: &mut Inline) {
-            if let Inline::Link(_, _, target) = inline
-                && let Some(frag) = target.url.strip_prefix('#')
-            {
-                self.0.insert(Text::from(frag));
-            }
-        }
-    }
-    let mut collector = Collector(HashSet::new());
-    for block in blocks.iter_mut() {
-        weavon_ast::walk::walk_mut(block, &mut collector);
-    }
-    collector.0
 }
 
 fn prune_unreferenced_anchors(blocks: &mut [Block], referenced: &HashSet<Text>) {

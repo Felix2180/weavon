@@ -1,37 +1,26 @@
 use super::*;
 
 impl Html<'_> {
-    /// Renders the notes that are not yet in the output, as a notes section.
-    /// `kind` gives the class and the element. A non-empty `extra_id` is a
-    /// second `id` attribute, as Pandoc writes after a heading.
-    pub(super) fn footnote_section(
-        &mut self,
-        kind: ReferenceLocation,
-        extra_id: &str,
-    ) -> Result<Doc> {
-        let Some(pending) = self
-            .notes
-            .get(self.pending_from..)
-            .filter(|n| !n.is_empty())
-        else {
-            return Ok(empty());
-        };
-        let pending = pending.to_vec();
+    /// Writes a newline and the notes that are not yet in the output, as a
+    /// notes section, when there are such notes. `kind` gives the class and
+    /// the element. A non-empty `extra_id` is a second `id` attribute, as
+    /// Pandoc writes after a heading.
+    pub(super) fn end_notes(&mut self, kind: ReferenceLocation, extra_id: &str) -> Result<()> {
+        if self.notes.len() > self.pending_from {
+            self.out.newline();
+            self.footnote_section(kind, extra_id)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the notes that are not yet in the output, as a notes section.
+    fn footnote_section(&mut self, kind: ReferenceLocation, extra_id: &str) -> Result<()> {
+        let first = self.pending_from;
+        let count = self.notes.len() - first;
         self.pending_from = self.notes.len();
         if matches!(self.version, Version::Epub2 | Version::Epub3) {
             let modern = self.version == Version::Epub3;
-            let mut body = lit_static("<hr />");
-            self.flushed += pending.len();
-            for (number, note) in pending {
-                let mut attrs = Vec::new();
-                if modern {
-                    attrs.push(("epub:type".into(), "footnote".into()));
-                    attrs.push(("role".into(), "doc-footnote".into()));
-                }
-                attrs.push(("id".into(), self.prefixed(&format!("fn{number}"))));
-                body += cr();
-                body += self.block_element(if modern { "aside" } else { "div" }, &attrs, note);
-            }
+            self.flushed += count;
             let mut attrs = Vec::new();
             if modern {
                 attrs.push(("id".into(), self.prefixed("footnotes")));
@@ -40,29 +29,32 @@ impl Html<'_> {
             if modern {
                 attrs.push(("epub:type".into(), "footnotes".into()));
             }
-            return Ok(self.block_element(if modern { "section" } else { "div" }, &attrs, body));
+            let name = if modern { "section" } else { "div" };
+            return self.block_element(name, &attrs, |w| {
+                w.out.text("<hr />");
+                for index in first..first + count {
+                    let number = w.note_number(index);
+                    let mut attrs = Vec::new();
+                    if modern {
+                        attrs.push(("epub:type".into(), "footnote".into()));
+                        attrs.push(("role".into(), "doc-footnote".into()));
+                    }
+                    attrs.push(("id".into(), w.prefixed(&format!("fn{number}"))));
+                    w.out.cr();
+                    let name = if modern { "aside" } else { "div" };
+                    w.open(name, &attrs);
+                    w.out.newline();
+                    w.write_note(index);
+                    w.out.newline();
+                    w.close(name);
+                }
+                Ok(())
+            });
         }
         let start = self.flushed + 1;
-        self.flushed += pending.len();
+        self.flushed += count;
         self.note_groups += 1;
-        let mut items = empty();
-        for (number, note) in pending {
-            items += cr();
-            let attrs = [("id".to_owned(), self.prefixed(&format!("fn{number}")))];
-            items += self.inline_element("li", &attrs, note);
-        }
         let location = kind;
-        let mut body = empty();
-        if location != ReferenceLocation::EndOfBlock {
-            body += lit_static("<hr />");
-            body += cr();
-        }
-        let ol_attrs = if start > 1 {
-            vec![("start".to_owned(), start.to_string())]
-        } else {
-            Vec::new()
-        };
-        body += self.list("ol", &ol_attrs, items);
         let id = if self.note_groups > 1 {
             self.prefixed(&format!("footnotes-{}", self.note_groups))
         } else {
@@ -78,22 +70,65 @@ impl Html<'_> {
         } else {
             format!("footnotes footnotes-end-of-{suffix}")
         };
-        if !self.html5() {
+        let (name, attrs) = if self.html5() {
+            let mut attrs = vec![
+                ("id".to_owned(), id),
+                ("class".to_owned(), class),
+                ("role".to_owned(), role.to_owned()),
+            ];
+            if !extra_id.is_empty() {
+                attrs.push(("id".to_owned(), self.prefixed(extra_id)));
+            }
+            (name, attrs)
+        } else {
             let mut attrs = vec![("class".to_owned(), class)];
             if !extra_id.is_empty() {
                 attrs.push(("id".to_owned(), self.prefixed(extra_id)));
             }
-            return Ok(self.block_element("div", &attrs, body));
+            ("div", attrs)
+        };
+        let ol_attrs = if start > 1 {
+            vec![("start".to_owned(), start.to_string())]
+        } else {
+            Vec::new()
+        };
+        self.block_element(name, &attrs, |w| {
+            if location != ReferenceLocation::EndOfBlock {
+                w.out.text("<hr />");
+                w.out.cr();
+            }
+            w.list("ol", &ol_attrs, |w| {
+                use std::fmt::Write as _;
+                let mut id_buf = Text::default();
+                for index in first..first + count {
+                    let number = w.note_number(index);
+                    w.out.cr();
+                    id_buf.clear();
+                    let _ = write!(id_buf, "fn{number}");
+                    if w.html5() && !w.epub() && w.options.identifier_prefix.is_empty() {
+                        w.open_str("li", &[("id", id_buf.as_str())]);
+                    } else {
+                        let id = w.prefixed(&id_buf);
+                        w.open_str("li", &[("id", id.as_str())]);
+                    }
+                    w.write_note(index);
+                    w.close("li");
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn note_number(&self, index: usize) -> usize {
+        self.notes.get(index).map_or(0, |(number, _)| *number)
+    }
+
+    /// Writes the recording of a note. The note keeps its recording: a
+    /// section inside a later note can write it again.
+    fn write_note(&mut self, index: usize) {
+        if let Some((_, note)) = self.notes.get(index) {
+            self.out.append(note);
         }
-        let mut attrs = vec![
-            ("id".to_owned(), id),
-            ("class".to_owned(), class),
-            ("role".to_owned(), role.to_owned()),
-        ];
-        if !extra_id.is_empty() {
-            attrs.push(("id".to_owned(), self.prefixed(extra_id)));
-        }
-        Ok(self.block_element(name, &attrs, body))
     }
 
     /// Pandoc drops the pending notes at the end of a section that does not write them.
@@ -105,15 +140,14 @@ impl Html<'_> {
         }
     }
 
-    /// Adds the pending notes at the end of a section without subsections, as Pandoc
+    /// Writes the pending notes at the end of a section without subsections, as Pandoc
     /// does for `--reference-location=section`.
     /// The section must have a block, and no subsection.
     pub(super) fn flush_leaf_section_notes<B: Borrow<Block>>(
         &mut self,
-        doc: &mut Doc,
         children: &[B],
     ) -> Result<()> {
-        self.flush_section_notes(doc, children, |writer| {
+        self.flush_section_notes(children, |writer| {
             children
                 .iter()
                 .any(|b| writer.section_level(b.borrow()).is_some())
@@ -123,17 +157,12 @@ impl Html<'_> {
     /// As `flush_leaf_section_notes`, for a section outside the section path:
     /// there, only a div with the class `section` first, or a div that holds
     /// one, is a subsection.
-    pub(super) fn flush_loose_section_notes(
-        &mut self,
-        doc: &mut Doc,
-        children: &[Block],
-    ) -> Result<()> {
-        self.flush_section_notes(doc, children, |_| holds_a_section_div(children))
+    pub(super) fn flush_loose_section_notes(&mut self, children: &[Block]) -> Result<()> {
+        self.flush_section_notes(children, |_| holds_a_section_div(children))
     }
 
     fn flush_section_notes<B: Borrow<Block>>(
         &mut self,
-        doc: &mut Doc,
         children: &[B],
         has_subsection: impl FnOnce(&Self) -> bool,
     ) -> Result<()> {
@@ -145,80 +174,93 @@ impl Html<'_> {
             self.drop_pending_notes();
             return Ok(());
         }
-        self.flush_notes(doc, ReferenceLocation::EndOfSection, "")
+        self.flush_notes(ReferenceLocation::EndOfSection, "")
     }
 
-    /// Adds the pending notes after `doc` when the reference location is `location`.
+    /// Writes the pending notes when the reference location is `location`.
     /// Inside a note, only a section div writes the notes of the note.
     pub(super) fn flush_notes(
         &mut self,
-        doc: &mut Doc,
         location: ReferenceLocation,
         extra_id: &str,
     ) -> Result<()> {
         if self.reference_location() != location {
             return Ok(());
         }
-        let notes = self.footnote_section(location, extra_id)?;
-        if !notes.is_empty() {
-            *doc += lit_static("\n");
-            *doc += notes;
+        self.end_notes(location, extra_id)
+    }
+
+    /// Records a note and adds it to the pending notes, and writes its
+    /// reference. A note takes the number after the written and the pending
+    /// notes. The notes inside a note are pending while its content renders:
+    /// a section div there writes them. When the note ends, the pending
+    /// notes are those before the note again, also when the section div
+    /// wrote them.
+    #[inline(never)]
+    pub(super) fn note(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
+        let pending = self.notes.len();
+        let pending_from = self.pending_from;
+        let number = self.flushed + (pending - pending_from) + 1;
+        // The text of a note is not part of an obfuscated e-mail link.
+        let obfuscating = std::mem::replace(&mut self.obfuscating, false);
+        let content = self.record(|w| match w.version {
+            Version::Epub3 => w.blocks(blocks, depth),
+            Version::Epub2 => w.epub2_note_content(blocks, number, depth),
+            _ => w.note_content(blocks, number, depth),
+        });
+        self.obfuscating = obfuscating;
+        let content = content?;
+        for (_, dropped) in self.notes.drain(pending..) {
+            self.out.recycle(dropped);
+        }
+        self.pending_from = pending_from;
+        self.notes.push((number, content));
+        self.note_ref(number);
+        Ok(())
+    }
+
+    fn epub2_note_content(&mut self, blocks: &[Block], number: usize, depth: usize) -> Result<()> {
+        self.out.text("<p>");
+        self.backlink(number);
+        self.out.text(". ");
+        if let Some((Block::Para(inlines) | Block::Plain(inlines), rest)) = blocks.split_first() {
+            self.inlines(inlines, depth)?;
+            self.out.text("</p>");
+            if !rest.is_empty() {
+                self.out.cr();
+                self.blocks(rest, depth)?;
+            }
+        } else {
+            self.out.text("</p>");
+            if !blocks.is_empty() {
+                self.out.cr();
+                self.blocks(blocks, depth)?;
+            }
         }
         Ok(())
     }
 
-    /// Renders a note and adds it to the pending notes. A note takes the
-    /// number after the written and the pending notes. The notes inside a
-    /// note are pending while its content renders: a section div there
-    /// writes them. When the note ends, the pending notes are those before
-    /// the note again, also when the section div wrote them.
-    #[inline(never)]
-    pub(super) fn note(&mut self, blocks: &[Block], depth: usize) -> Result<Doc> {
-        let pending = self.notes.len();
-        let pending_from = self.pending_from;
-        let number = self.flushed + (pending - pending_from) + 1;
-        let backlink = self.backlink(number);
-        // The text of a note is not part of an obfuscated e-mail link.
-        let obfuscating = std::mem::replace(&mut self.obfuscating, false);
-        let content = match self.version {
-            Version::Epub3 => self.blocks(blocks, depth),
-            Version::Epub2 => self.epub2_note_content(blocks, backlink, depth),
-            _ => self.note_content(blocks, backlink, depth),
-        };
-        self.obfuscating = obfuscating;
-        let content = content?;
-        self.notes.truncate(pending);
-        self.pending_from = pending_from;
-        self.notes.push((number, content));
-        Ok(self.note_ref(number))
-    }
-
-    fn epub2_note_content(
-        &mut self,
-        blocks: &[Block],
-        mut label: Doc,
-        depth: usize,
-    ) -> Result<Doc> {
-        label += lit_static(". ");
-        if let Some((Block::Para(inlines) | Block::Plain(inlines), rest)) = blocks.split_first() {
-            label += self.inlines(inlines, depth)?;
-            let mut result = self.inline_element("p", &[], label);
-            if !rest.is_empty() {
-                result += cr();
-                result += self.blocks(rest, depth)?;
-            }
-            Ok(result)
-        } else {
-            let mut result = self.inline_element("p", &[], label);
-            if !blocks.is_empty() {
-                result += cr();
-                result += self.blocks(blocks, depth)?;
-            }
-            Ok(result)
+    fn backlink(&mut self, number: usize) {
+        use std::fmt::Write as _;
+        if self.html5()
+            && !self.epub()
+            && !self.revealjs()
+            && self.options.identifier_prefix.is_empty()
+        {
+            let mut href = Text::default();
+            let _ = write!(href, "#fnref{number}");
+            self.open_str(
+                "a",
+                &[
+                    ("href", href.as_str()),
+                    ("class", "footnote-back"),
+                    ("role", "doc-backlink"),
+                ],
+            );
+            self.out.text("\u{21A9}\u{FE0E}");
+            self.close("a");
+            return;
         }
-    }
-
-    fn backlink(&self, number: usize) -> Doc {
         let mut attrs = vec![
             (
                 "href".to_owned(),
@@ -234,37 +276,67 @@ impl Html<'_> {
         } else {
             "\u{21A9}\u{FE0E}".to_owned()
         };
-        self.inline_element("a", &attrs, lit(&label))
+        self.text_element("a", &attrs, &label);
     }
 
-    fn note_content(&mut self, blocks: &[Block], backlink: Doc, depth: usize) -> Result<Doc> {
-        Ok(match blocks.split_last() {
+    fn note_content(&mut self, blocks: &[Block], number: usize, depth: usize) -> Result<()> {
+        match blocks.split_last() {
             Some((Block::Para(inlines) | Block::Plain(inlines), init)) => {
-                let mut doc = self.blocks(init, depth)?;
+                self.blocks(init, depth)?;
                 if init.iter().any(|b| self.block_present(b)) {
-                    doc += lit_static("\n");
+                    self.out.newline();
                 }
-                let mut last = self.inlines(inlines, depth)?;
-                last += backlink;
-                if matches!(blocks.last(), Some(Block::Para(_))) && !self.plain_paragraphs {
-                    last = self.inline_element("p", &[], last);
+                let para = matches!(blocks.last(), Some(Block::Para(_))) && !self.plain_paragraphs;
+                if para {
+                    self.out.text("<p>");
                 }
-                doc += last;
-                doc
+                self.inlines(inlines, depth)?;
+                self.backlink(number);
+                if para {
+                    self.out.text("</p>");
+                }
             }
             Some(_) => {
-                let mut doc = self.blocks(blocks, depth)?;
+                self.blocks(blocks, depth)?;
                 if blocks.iter().any(|b| self.block_present(b)) {
-                    doc += lit_static("\n");
+                    self.out.newline();
                 }
-                doc += backlink;
-                doc
+                self.backlink(number);
             }
-            None => empty(),
-        })
+            None => {}
+        }
+        Ok(())
     }
 
-    fn note_ref(&self, number: usize) -> Doc {
+    fn note_ref(&mut self, number: usize) {
+        use std::fmt::Write as _;
+        if self.html5()
+            && !self.epub()
+            && !self.revealjs()
+            && !self.obfuscating
+            && self.options.identifier_prefix.is_empty()
+        {
+            let mut href = Text::default();
+            let _ = write!(href, "#fn{number}");
+            let mut id = Text::default();
+            let _ = write!(id, "fnref{number}");
+            let mut num = Text::default();
+            let _ = write!(num, "{number}");
+            self.open_str(
+                "a",
+                &[
+                    ("href", href.as_str()),
+                    ("class", "footnote-ref"),
+                    ("id", id.as_str()),
+                    ("role", "doc-noteref"),
+                ],
+            );
+            self.open_empty("sup");
+            self.out.text_sized(num.as_str(), num.len());
+            self.close("sup");
+            self.close("a");
+            return;
+        }
         let mut attrs = vec![
             (
                 "href".to_owned(),
@@ -289,11 +361,12 @@ impl Html<'_> {
         } else {
             number
         };
-        let body = if matches!(self.version, Version::Epub2 | Version::Epub3) {
-            lit(&number)
+        self.open("a", &attrs);
+        if matches!(self.version, Version::Epub2 | Version::Epub3) {
+            self.out.text(&number);
         } else {
-            self.inline_element("sup", &[], lit(&number))
-        };
-        self.inline_element("a", &attrs, body)
+            self.text_element("sup", &[], &number);
+        }
+        self.close("a");
     }
 }

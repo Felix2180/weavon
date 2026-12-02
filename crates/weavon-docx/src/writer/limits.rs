@@ -45,14 +45,13 @@ impl<'a> Node<'a> {
         use Inline as I;
         use MetaValue as M;
         Some(match self {
-            Self::Block(B::Plain(content) | B::Para(content) | B::Header(_, _, content)) => {
-                iter(inlines(content))
-            }
-            Self::Block(B::BlockQuote(content) | B::Div(_, content)) => iter(blocks(content)),
+            Self::Block(B::Plain(content) | B::Para(content)) => iter(inlines(content)),
+            Self::Block(B::Header(b)) => iter(inlines(&b.2)),
+            Self::Block(B::BlockQuote(content)) => iter(blocks(content)),
+            Self::Block(B::Div(b)) => iter(blocks(&b.1)),
             Self::Block(B::LineBlock(lines)) => iter(lines.iter().flat_map(|line| inlines(line))),
-            Self::Block(B::BulletList(items) | B::OrderedList(_, items)) => {
-                iter(items.iter().flat_map(|item| blocks(item)))
-            }
+            Self::Block(B::BulletList(items)) => iter(items.iter().flat_map(|item| blocks(item))),
+            Self::Block(B::OrderedList(b)) => iter(b.1.iter().flat_map(|item| blocks(item))),
             Self::Block(B::DefinitionList(items)) => {
                 iter(items.iter().flat_map(|(term, definitions)| {
                     inlines(term)
@@ -62,9 +61,7 @@ impl<'a> Node<'a> {
             Self::Block(B::Table(table)) => iter(caption(&table.caption).chain(
                 rows(table).flat_map(|row| row.cells.iter().flat_map(|cell| blocks(&cell.content))),
             )),
-            Self::Block(B::Figure(_, label, content)) => {
-                iter(caption(label).chain(blocks(content)))
-            }
+            Self::Block(B::Figure(b)) => iter(caption(&b.1).chain(blocks(&b.2))),
             Self::Inline(
                 I::Emph(content)
                 | I::Strong(content)
@@ -73,16 +70,14 @@ impl<'a> Node<'a> {
                 | I::SmallCaps(content)
                 | I::Superscript(content)
                 | I::Subscript(content)
-                | I::Quoted(_, content)
-                | I::Span(_, content)
-                | I::Link(_, content, _)
-                | I::Image(_, content, _),
+                | I::Quoted(_, content),
             ) => iter(inlines(content)),
-            Self::Inline(I::Cite(citations, content)) => iter(
-                citations
-                    .iter()
+            Self::Inline(I::Span(b)) => iter(inlines(&b.1)),
+            Self::Inline(I::Link(b) | I::Image(b)) => iter(inlines(&b.1)),
+            Self::Inline(I::Cite(b)) => iter(
+                b.0.iter()
                     .flat_map(|cite| inlines(&cite.prefix).chain(inlines(&cite.suffix)))
-                    .chain(inlines(content)),
+                    .chain(inlines(&b.1)),
             ),
             Self::Inline(I::Note(content)) => iter(blocks(content)),
             Self::Meta(M::MetaInlines(content)) => iter(inlines(content)),

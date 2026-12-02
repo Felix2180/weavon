@@ -26,12 +26,14 @@ fn render_test(
     if let Some(template) = template {
         options.template = Some(
             Template::compile("unit", template, 128, &mut |path| {
-                Err(Error::App(format!("Missing test template partial {path}.")))
+                Err(Error::App(
+                    format!("Missing test template partial {path}.").into(),
+                ))
             })
-            .map_err(|error| Error::App(error.to_string()))?,
+            .map_err(|error| Error::App(error.to_string().into()))?,
         );
     }
-    write_opendocument(&doc, &options, &mut Context::pure())
+    write_opendocument(&doc, &options, &mut Context::pure()).map(weavon_ast::Text::into_string)
 }
 
 fn cell(text: &str, row_span: i64, col_span: i64) -> Cell {
@@ -130,7 +132,7 @@ fn table_relative_width_is_the_rounded_sum_within_one_page_width() -> Result<()>
 
 #[test]
 fn document_direction_styles_the_heading_paragraph_and_quote() -> Result<()> {
-    let heading = Block::Header(2, Attr::default(), vec![Inline::Str("Heading".into())]);
+    let heading = Block::header(2, Attr::default(), vec![Inline::Str("Heading".into())]);
     let document = vec![
         heading,
         paragraph("First paragraph"),
@@ -182,9 +184,11 @@ fn direction_uses_central_kurdish_and_the_template_language() -> Result<()> {
     let mut options = WriterOptions::default();
     options.template = Some(
         Template::compile("unit", "$automatic-styles$\n$body$", 128, &mut |path| {
-            Err(Error::App(format!("Missing test template partial {path}.")))
+            Err(Error::App(
+                format!("Missing test template partial {path}.").into(),
+            ))
         })
-        .map_err(|error| Error::App(error.to_string()))?,
+        .map_err(|error| Error::App(error.to_string().into()))?,
     );
     let mut doc = Pandoc {
         blocks: vec![paragraph("Body text")],
@@ -215,11 +219,11 @@ fn direction_uses_central_kurdish_and_the_template_language() -> Result<()> {
 fn div_direction_is_local_to_its_content() -> Result<()> {
     let rtl = Attr::new("", vec![], vec![("dir".into(), "rtl".into())]);
     let ltr = Attr::new("", vec![], vec![("dir".into(), "ltr".into())]);
-    let div = Block::Div(
+    let div = Block::div(
         rtl,
         vec![
             paragraph("Leftward"),
-            Block::Div(ltr, vec![paragraph("Rightward")]),
+            Block::div(ltr, vec![paragraph("Rightward")]),
             paragraph("Leftward again"),
         ],
     );
@@ -245,12 +249,12 @@ fn div_direction_is_local_to_its_content() -> Result<()> {
 
 #[test]
 fn cross_references_render_both_number_and_name() -> Result<()> {
-    let heading = Block::Header(
+    let heading = Block::header(
         1,
         Attr::new("intro", vec![], vec![]),
         vec![Inline::Str("Introduction".into())],
     );
-    let figure = Block::Figure(
+    let figure = Block::figure(
         Attr::new("diagram", vec![], vec![]),
         Caption {
             short: None,
@@ -259,7 +263,7 @@ fn cross_references_render_both_number_and_name() -> Result<()> {
         vec![paragraph("Drawing")],
     );
     let link = |id| {
-        Block::Para(vec![Inline::Link(
+        Block::Para(vec![Inline::link(
             Attr::default(),
             vec![Inline::Str("Reference".into())],
             Target::new(format!("#{id}"), ""),
@@ -302,15 +306,15 @@ fn block_title_preserves_inline_styles_inside_one_paragraph() -> Result<()> {
 #[test]
 fn bibliography_entries_use_first_paragraph_style_once() {
     let entry = |id, body: &str| {
-        Block::Div(
+        Block::div(
             Attr::new(id, vec!["csl-entry".into()], vec![]),
             vec![Block::Para(vec![Inline::Str(body.into())])],
         )
     };
     let doc = Pandoc {
         blocks: vec![
-            Block::Header(1, Attr::default(), vec![Inline::Str("Works".into())]),
-            Block::Div(
+            Block::header(1, Attr::default(), vec![Inline::Str("Works".into())]),
+            Block::div(
                 Attr::new("refs", vec!["csl-bib-body".into()], vec![]),
                 vec![
                     entry("ref-a", "First entry"),

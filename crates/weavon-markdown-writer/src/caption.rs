@@ -114,7 +114,11 @@ impl W<'_> {
         for block in blocks {
             let line_start = if out.is_empty() { starts.0 } else { starts.1 };
             let line = match block {
-                Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+                Block::Plain(inlines) | Block::Para(inlines) => {
+                    self.caption_inlines(inlines, line_start, mode.render)?
+                }
+                Block::Header(b) => {
+                    let (_, _, inlines) = &**b;
                     self.caption_inlines(inlines, line_start, mode.render)?
                 }
                 Block::LineBlock(lines) => {
@@ -126,15 +130,17 @@ impl W<'_> {
                     let joined = self.join_lines(parts);
                     Line::new(joined.doc, joined.text, joined.empty)
                 }
-                Block::CodeBlock(attr, text) => {
+                Block::CodeBlock(b) => {
+                    let (attr, text) = &**b;
                     let doc = if mode.render {
                         self.code(attr, text)
                     } else {
                         empty()
                     };
-                    Line::new(doc, text.clone(), false)
+                    Line::new(doc, text.to_string(), false)
                 }
-                Block::RawBlock(format, text) => {
+                Block::RawBlock(b) => {
+                    let (format, text) = &**b;
                     let doc = if mode.render {
                         self.raw_inline(&format.as_str().to_lowercase(), text)
                             .unwrap_or_else(|| {
@@ -149,11 +155,26 @@ impl W<'_> {
                     Line::new(doc, String::new(), false)
                 }
                 Block::HorizontalRule => Line::new(empty(), String::new(), true),
-                Block::BlockQuote(inner) | Block::Div(_, inner) | Block::Figure(_, _, inner) => {
+                Block::BlockQuote(inner) => {
                     self.caption_blocks(inner, mode, out)?;
                     continue;
                 }
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::Div(b) => {
+                    let (_, inner) = &**b;
+                    self.caption_blocks(inner, mode, out)?;
+                    continue;
+                }
+                Block::Figure(b) => {
+                    let (_, _, inner) = &**b;
+                    self.caption_blocks(inner, mode, out)?;
+                    continue;
+                }
+                Block::BulletList(items) => {
+                    let items: Vec<&[Block]> = items.iter().map(Vec::as_slice).collect();
+                    self.caption_items(&items, line_start, mode)?
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     let items: Vec<&[Block]> = items.iter().map(Vec::as_slice).collect();
                     self.caption_items(&items, line_start, mode)?
                 }
@@ -211,7 +232,11 @@ impl W<'_> {
         } else {
             empty()
         };
-        Ok(Line::new(doc, stringify(inlines), inlines.is_empty()))
+        Ok(Line::new(
+            doc,
+            stringify(inlines).into_string(),
+            inlines.is_empty(),
+        ))
     }
 
     /// The items of a list as one line: the lines of each item joined with

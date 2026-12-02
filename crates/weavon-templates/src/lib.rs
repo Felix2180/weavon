@@ -87,7 +87,7 @@ impl Val {
         match value {
             MetaValue::MetaMap(map) => Val::Map(Context(
                 map.iter()
-                    .map(|(k, v)| (k.clone(), Val::from_meta_value(v, blocks, inlines)))
+                    .map(|(k, v)| (k.to_string(), Val::from_meta_value(v, blocks, inlines)))
                     .collect(),
             )),
             MetaValue::MetaList(items) => Val::List(
@@ -117,7 +117,7 @@ fn text_inlines(s: &str) -> Vec<Inline> {
             .unwrap_or(rest.len());
         let (run, tail) = rest.split_at(end);
         out.push(if !spacy {
-            Inline::Str(run.to_owned())
+            Inline::Str(run.into())
         } else if run.contains(['\n', '\r']) {
             Inline::SoftBreak
         } else {
@@ -176,7 +176,7 @@ impl Context {
         Context(
             meta.0
                 .iter()
-                .map(|(k, v)| (k.clone(), Val::from_meta_value(v, blocks, inlines)))
+                .map(|(k, v)| (k.to_string(), Val::from_meta_value(v, blocks, inlines)))
                 .collect(),
         )
     }

@@ -230,18 +230,17 @@ macro_rules! child_lists {
     ($list:ident, $inline:ident, $block:ident, $caption:ident, $row:ident, $($m:tt)?) => {
         fn $inline(inline: & $($m)? Inline) -> Vec<$list<'_>> {
             match inline {
-                Inline::Emph(content)
-                | Inline::Underline(content)
-                | Inline::Strong(content)
-                | Inline::Strikeout(content)
-                | Inline::Superscript(content)
-                | Inline::Subscript(content)
-                | Inline::SmallCaps(content)
-                | Inline::Quoted(_, content)
-                | Inline::Link(_, content, _)
-                | Inline::Image(_, content, _)
-                | Inline::Span(_, content) => vec![$list::Inlines(content)],
-                Inline::Cite(citations, content) => {
+                Inline::Emph(content) | Inline::Underline(content) | Inline::Strong(content) | Inline::Strikeout(content) | Inline::Superscript(content) | Inline::Subscript(content) | Inline::SmallCaps(content) | Inline::Quoted(_, content) => vec![$list::Inlines(content)],
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, content, _) = & $($m)? **b;
+                vec![$list::Inlines(content)]
+            }
+            Inline::Span(b) => {
+                let (_, content) = & $($m)? **b;
+                vec![$list::Inlines(content)]
+            }
+                Inline::Cite(b) => {
+                let (citations, content) = & $($m)? **b;
                     let mut lists = Vec::new();
                     for citation in citations {
                         lists.push($list::Inlines(& $($m)? citation.prefix));
@@ -276,12 +275,24 @@ macro_rules! child_lists {
 
         fn $block(block: & $($m)? Block) -> Vec<$list<'_>> {
             match block {
-                Block::Plain(content) | Block::Para(content) | Block::Header(_, _, content) => {
+                Block::Plain(content) | Block::Para(content) => {
+                    vec![$list::Inlines(content)]
+                },
+            Block::Header(b) => {
+                let (_, _, content) = & $($m)? **b;
                     vec![$list::Inlines(content)]
                 }
                 Block::LineBlock(lines) => lines.into_iter().map(|line| $list::Inlines(line)).collect(),
-                Block::BlockQuote(content) | Block::Div(_, content) => vec![$list::Blocks(content)],
-                Block::OrderedList(_, items) | Block::BulletList(items) => {
+                Block::BlockQuote(content) => vec![$list::Blocks(content)],
+            Block::Div(b) => {
+                let (_, content) = & $($m)? **b;
+                vec![$list::Blocks(content)]
+            }
+                Block::BulletList(items) => {
+                    items.into_iter().map(|item| $list::Blocks(item)).collect()
+                }
+            Block::OrderedList(b) => {
+                let (_, items) = & $($m)? **b;
                     items.into_iter().map(|item| $list::Blocks(item)).collect()
                 }
                 Block::DefinitionList(items) => {
@@ -312,7 +323,8 @@ macro_rules! child_lists {
                     }
                     lists
                 }
-                Block::Figure(_, caption, content) => {
+                Block::Figure(b) => {
+                    let (_, caption, content) = & $($m)? **b;
                     let mut lists = Vec::new();
                     $caption(caption, &mut lists);
                     lists.push($list::Blocks(content));
@@ -438,7 +450,7 @@ fn call(cx: &Cx, function: &Function, argument: Value) -> Peek<(Value, bool)> {
             Ok((first, descend))
         }
         _ => Err(PeekError::Thrown(match results.next() {
-            Some(Value::String(message)) => message.text(),
+            Some(Value::String(message)) => (message.text()).into_string(),
             _ => "the filter failed with an error that is not a string".to_string(),
         })),
     }

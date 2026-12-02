@@ -85,7 +85,7 @@ impl Os {
     /// The text of one variable.
     pub(crate) fn variable_text(&self, name: &str) -> Option<String> {
         self.variable(name)
-            .map(|bytes| crate::peek::text_from_bytes(&bytes))
+            .map(|bytes| crate::peek::text_from_bytes(&bytes).into_string())
     }
 
     /// Starts the environment of a `with_environment` call.
@@ -251,7 +251,7 @@ fn os_bytes(text: &OsStr) -> Vec<u8> {
 }
 
 fn os_text(text: &OsString) -> String {
-    crate::peek::text_from_bytes(&os_bytes(text))
+    (crate::peek::text_from_bytes(&os_bytes(text))).into_string()
 }
 
 #[cfg(unix)]

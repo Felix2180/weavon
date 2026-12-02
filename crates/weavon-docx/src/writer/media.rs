@@ -36,7 +36,7 @@ impl Renderer<'_> {
         let first = self.id();
         let second = self.id();
         let bookmark = self.bookmark(out, &attr.id);
-        if let Some(image) = self.media.get(&target.url) {
+        if let Some(image) = self.media.get(target.url.as_str()) {
             let (cx, cy) = dimensions(image.size, attr, self.options.dpi, self.width);
             let alt = stringify(alt);
             let id = image.id;
@@ -122,21 +122,28 @@ impl Renderer<'_> {
     }
 }
 
-fn fetch(context: &mut Context, source: &str, limit: u64) -> Option<(Vec<u8>, Option<String>)> {
+fn fetch(
+    context: &mut Context,
+    source: &str,
+    limit: u64,
+) -> Option<(Vec<u8>, Option<weavon_ast::Text>)> {
     if let Some(item) = context.media.get(source) {
         return (item.contents.len() as u64 <= limit)
             .then(|| (item.contents.clone(), Some(item.mime_type.clone())));
     }
     if source.starts_with("data:") {
         let (mime, bytes) = decode_data_uri(source, limit)?;
-        return Some((bytes, Some(mime)));
+        return Some((bytes, Some(weavon_ast::Text::new(&mime))));
     }
     if is_web_url(source) {
         return fetch_url(context, source, limit).ok();
     }
     let path = resource_path(source, context)?;
     let bytes = context.read_file_limited(&path, limit as usize).ok()?;
-    context.report(LogMessage::LoadedResource(source.to_owned(), path));
+    context.report(LogMessage::LoadedResource(
+        weavon_ast::Text::new(source),
+        weavon_ast::Text::new(&path),
+    ));
     Some((bytes, None))
 }
 
@@ -274,13 +281,13 @@ pub(super) fn fetch_url(
     context: &mut Context,
     source: &str,
     limit: u64,
-) -> Result<(Vec<u8>, Option<String>)> {
+) -> Result<(Vec<u8>, Option<weavon_ast::Text>)> {
     let headers = context.state.request_headers.clone();
     let response = context.host().fetch_url(source, &headers)?;
     if response.0.len() as u64 > limit {
         return Err(Error::Http {
-            url: source.to_owned(),
-            message: format!("The response exceeds the limit of {limit} bytes."),
+            url: weavon_ast::Text::new(source),
+            message: format!("The response exceeds the limit of {limit} bytes.").into(),
         });
     }
     Ok(response)

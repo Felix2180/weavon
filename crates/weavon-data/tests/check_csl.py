@@ -63,7 +63,7 @@ def generated_data(folder):
 fn main() -> io::Result<()> {
     let folder = Path::new("data/csl/locales");
     fs::create_dir_all(folder)?;
-    fs::write("data/default.csl", csl::DEFAULT_STYLE)?;
+    fs::write("data/default.csl", csl::default_style())?;
     for tag in csl::locale_tags() {
         let xml = csl::locale_xml(tag).ok_or_else(|| io::Error::other(*tag))?;
         let labels = csl::page_labels(tag).ok_or_else(|| io::Error::other(*tag))?;

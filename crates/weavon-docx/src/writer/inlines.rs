@@ -210,9 +210,9 @@ impl Renderer<'_> {
             } else {
                 if let Piece::Inline(inline) = piece {
                     self.inline(out, inline, run, depth + 1)?;
-                    if matches!(inline, Inline::Span(attr, _) if attr.classes == ["csl-left-margin"])
-                        && matches!(tail.first(), Some(Piece::Inline(Inline::Span(attr, _)))
-                            if attr.classes == ["csl-right-inline"])
+                    if matches!(inline, Inline::Span(b) if b.0.classes == ["csl-left-margin"])
+                        && matches!(tail.first(), Some(Piece::Inline(Inline::Span(b)))
+                            if b.0.classes == ["csl-right-inline"])
                     {
                         run.text(out, "\t");
                     }
@@ -250,7 +250,8 @@ impl Renderer<'_> {
             Inline::Str(value) => run.text(out, value),
             Inline::Space | Inline::SoftBreak => run.text(out, " "),
             Inline::LineBreak => run.markup(out, "<w:br />"),
-            Inline::RawInline(format, xml) => {
+            Inline::RawInline(b) => {
+                let (format, xml) = &**b;
                 if format.0 == "openxml" {
                     out.raw(xml);
                 }
@@ -293,17 +294,26 @@ impl Renderer<'_> {
                 pieces.push(Piece::Text(right));
                 return self.pieces(out, &pieces, run, depth);
             }
-            Inline::Cite(_, children) => return self.inlines(out, children, run, depth),
-            Inline::Span(attr, children) => return self.span(out, attr, children, run, depth),
-            Inline::Code(attr, code) => {
+            Inline::Cite(b) => {
+                let (_, children) = &**b;
+                return self.inlines(out, children, run, depth);
+            }
+            Inline::Span(b) => {
+                let (attr, children) = &**b;
+                return self.span(out, attr, children, run, depth);
+            }
+            Inline::Code(b) => {
+                let (attr, code) = &**b;
                 let bookmark = self.bookmark(out, &attr.id);
                 self.code(out, attr, code, run.with_attr(attr))?;
                 bookmark_end(out, bookmark);
             }
-            Inline::Link(attr, children, target) => {
+            Inline::Link(b) => {
+                let (attr, children, target) = &**b;
                 return self.link(out, attr, children, target, run, depth);
             }
-            Inline::Image(attr, children, target) => {
+            Inline::Image(b) => {
+                let (attr, children, target) = &**b;
                 return self.image(out, attr, children, target, run, depth);
             }
             Inline::Math(kind, tex) => self.math(out, *kind, tex, run, depth)?,
@@ -386,12 +396,12 @@ impl Renderer<'_> {
         if let Some(anchor) = target.url.strip_prefix('#') {
             let _ = write!(out, " w:anchor=\"{}\"", bookmark_name(anchor));
         } else {
-            let id = if let Some(id) = self.links.get(&target.url) {
+            let id = if let Some(id) = self.links.get(target.url.as_str()) {
                 *id
             } else {
                 let id = self.id();
                 self.relation(id, "hyperlink", &target.url, true)?;
-                self.links.insert(target.url.clone(), id);
+                self.links.insert(target.url.to_string(), id);
                 id
             };
             let _ = write!(out, " r:id=\"rId{id}\"");
@@ -441,7 +451,9 @@ impl Renderer<'_> {
                     }
                     return Ok(());
                 }
-                Err(message) => self.context.report(LogMessage::CouldNotHighlight(message)),
+                Err(message) => self
+                    .context
+                    .report(LogMessage::CouldNotHighlight(message.into())),
             }
         }
         let run = run.styled(self.styles.id(Kind::Character, "VerbatimChar"));
@@ -481,8 +493,8 @@ impl Renderer<'_> {
             }
             Err(error) => {
                 self.context.report(LogMessage::CouldNotConvertTexMath(
-                    tex.to_owned(),
-                    error.detail(tex),
+                    weavon_ast::Text::new(tex),
+                    error.detail(tex).into(),
                 ));
                 let delimiter = if kind == MathType::DisplayMath {
                     "$$"

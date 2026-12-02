@@ -1,5 +1,7 @@
 //! Resource loading for empty iframe elements.
 
+use std::fmt::Write as _;
+
 use weavon_archive::media::decode_data_uri;
 use weavon_ast::{Attr, Block, Inline, Target, Text};
 use weavon_core::{Context, Error, LogMessage, ReaderOptions, Result};
@@ -32,10 +34,9 @@ impl<'a> Iframes<'a> {
         let block = match self.content(src, options, depth, &mut logs) {
             Ok(block) => Some(block),
             Err(error) => {
-                logs.push(LogMessage::CouldNotFetchResource(
-                    src.into(),
-                    error.to_string(),
-                ));
+                let mut msg = Text::default();
+                let _ = write!(msg, "{error}");
+                logs.push(LogMessage::CouldNotFetchResource(Text::new(src), msg));
                 None
             }
         };
@@ -66,7 +67,7 @@ impl<'a> Iframes<'a> {
                     logs.push(LogMessage::Fetching(src.into()));
                     invalid_url(src, "Invalid URL")
                 })?;
-                (bytes, Some(mime))
+                (bytes, Some(Text::new(&mime)))
             } else {
                 (Vec::new(), None)
             }
@@ -117,7 +118,7 @@ impl<'a> Iframes<'a> {
             logs.extend(messages);
             doc.blocks
         } else if mime.to_ascii_lowercase().starts_with("image/") {
-            vec![Block::Plain(vec![Inline::Image(
+            vec![Block::Plain(vec![Inline::image(
                 Attr::default(),
                 Vec::new(),
                 Target::new(src, ""),
@@ -126,17 +127,25 @@ impl<'a> Iframes<'a> {
             attr.attributes.push(("src".into(), src.into()));
             Vec::new()
         };
-        Ok(Block::Div(attr, blocks))
+        Ok(Block::div(attr, blocks))
     }
 }
 
 fn invalid_url(src: &str, reason: &str) -> Error {
+    let mut message = Text::default();
+    let _ = write!(
+        message,
+        "InvalidUrlException {:?} \"{reason}\"",
+        src.trim_start()
+    );
     Error::Http {
-        url: src.into(),
-        message: format!("InvalidUrlException {:?} \"{reason}\"", src.trim_start()),
+        url: Text::new(src),
+        message,
     }
 }
 
 fn size_error(src: &str) -> Error {
-    Error::App(format!("The resource '{src}' exceeds the size limit."))
+    let mut message = Text::default();
+    let _ = write!(message, "The resource '{src}' exceeds the size limit.");
+    Error::App(message)
 }

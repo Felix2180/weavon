@@ -12,7 +12,7 @@ use weavon::{Error, Result};
 use super::Subcommand;
 use super::args::{Arg, Args};
 use super::document::write_output;
-use crate::info::{INPUT_FORMATS, OUTPUT_FORMATS};
+use crate::info::{input_formats, output_formats};
 
 pub(super) const USAGE: &str = "\
 Usage: weavon completions SHELL
@@ -49,6 +49,21 @@ const SHELLS: [(&str, Shell); 4] = [
     ("zsh", Shell::Zsh),
     ("fish", Shell::Fish),
     ("powershell", Shell::Powershell),
+];
+
+/// The command that installs the script of each shell, as [`USAGE`] shows
+/// it. `weavon setup` prints the line of the current shell.
+pub(super) const INSTALL: [(&str, &str); 4] = [
+    (
+        "bash",
+        "weavon completions bash > ~/.local/share/bash-completion/completions/weavon",
+    ),
+    ("zsh", "weavon completions zsh > \"${fpath[1]}/_weavon\""),
+    (
+        "fish",
+        "weavon completions fish > ~/.config/fish/completions/weavon.fish",
+    ),
+    ("powershell", "weavon completions powershell >> $PROFILE"),
 ];
 
 /// What an option takes after its name.
@@ -91,7 +106,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         Error::Option(
             "weavon completions: a SHELL is necessary (bash, zsh, fish or powershell).\n\
              Try weavon completions --help for more information."
-                .to_owned(),
+                .into(),
         )
     })?;
     write_output(None, script(shell, &model()).as_bytes())?;
@@ -107,12 +122,15 @@ fn parse_shell(word: &str) -> Result<Shell> {
             Error::Option(format!(
                 "weavon completions: unknown shell '{word}'. Use bash, zsh, fish or powershell.\n\
                  Try weavon completions --help for more information."
-            ))
+            ).into())
         })
 }
 
-fn sorted(first: &[&'static str], second: &[&'static str]) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = first.iter().chain(second).copied().collect();
+fn sorted(
+    first: impl IntoIterator<Item = &'static str>,
+    second: &[&'static str],
+) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = first.into_iter().chain(second.iter().copied()).collect();
     names.sort_unstable();
     names.dedup();
     names
@@ -123,19 +141,19 @@ fn value_of(long: &str, arg: Option<&'static str>) -> Value {
     match long {
         "from" => {
             return Value::Words(sorted(
-                &INPUT_FORMATS,
+                input_formats(),
                 weavon::formats::native_reader_names(),
             ));
         }
         "to" => {
             return Value::Words(sorted(
-                &OUTPUT_FORMATS,
+                output_formats(),
                 weavon::formats::native_writer_names(),
             ));
         }
         "pdf-engine" => {
             return Value::Words(sorted(
-                &weavon_pdf::PDF_ENGINES,
+                weavon_pdf::PDF_ENGINES.iter().copied(),
                 &[weavon_pdf::EMBEDDED_ENGINE],
             ));
         }
@@ -169,17 +187,17 @@ fn model() -> Model {
         value: Value::Words(vec!["native", "pandoc-3.13"]),
     }];
     for def in crate::opts::OPTIONS {
-        let arg = match def.arg {
+        let arg = match def.arg() {
             crate::opts::Arg::Required(name) => Some(name),
             crate::opts::Arg::None | crate::opts::Arg::Optional(_) => None,
         };
         let names = def
-            .short
+            .short()
             .chars()
             .map(|c| format!("-{c}"))
-            .chain(def.long.iter().map(|name| format!("--{name}")))
+            .chain(def.long_names().map(|name| format!("--{name}")))
             .collect();
-        let value = value_of(def.long.first().copied().unwrap_or_default(), arg);
+        let value = value_of(def.first_long(), arg);
         flags.push(Flag { names, value });
     }
     for def in crate::native::NATIVE_OPTIONS {
@@ -556,5 +574,16 @@ mod tests {
         }
         assert_eq!(parse_shell("zsh").ok(), Some(Shell::Zsh));
         assert!(parse_shell("tcsh").is_err());
+    }
+
+    #[test]
+    fn the_usage_shows_each_install_command() {
+        for (shell, command) in INSTALL {
+            assert!(parse_shell(shell).is_ok(), "{shell}");
+            assert!(
+                USAGE.contains(&format!("  {shell:<12}{command}\n")),
+                "{shell}"
+            );
+        }
     }
 }

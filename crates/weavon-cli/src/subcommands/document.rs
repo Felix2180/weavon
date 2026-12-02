@@ -120,8 +120,8 @@ pub(super) fn load_bytes(
         Reader::Text(reader) => {
             let content = decode(name, bytes, context);
             let sources = Sources(vec![Source {
-                name: name.to_owned(),
-                text: content.clone(),
+                name: name.into(),
+                text: content.as_str().into(),
             }]);
             text = Some(content);
             if context.source_map().is_empty() {
@@ -156,7 +156,7 @@ pub(super) fn load_bytes(
     }
     Ok(Loaded {
         doc,
-        format,
+        format: format.into_string(),
         sniffed,
         extensions: reader_options.extensions,
         text,

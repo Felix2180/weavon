@@ -10,86 +10,112 @@ mod blob;
 pub mod csl;
 pub mod terms;
 
-use blob::FILES;
+use blob::{FILES, index_text};
 
-pub use csl::{DEFAULT_STYLE, locale_tags, locale_xml, page_labels};
+pub use csl::{default_style, locale_tags, locale_xml, page_labels};
 
 /// Format name and the path of its default template.
 /// The slice is sorted by format name. A format that is not here has no
 /// default template.
-static DEFAULT_TEMPLATES: &[(&str, &str)] = &[
-    ("ansi", "templates/default.ansi"),
-    ("asciidoc", "templates/default.asciidoc"),
-    ("asciidoc_legacy", "templates/default.asciidoc"),
-    ("asciidoctor", "templates/default.asciidoc"),
-    ("bbcode", "templates/default.bbcode"),
-    ("bbcode_fluxbb", "templates/default.bbcode"),
-    ("bbcode_hubzilla", "templates/default.bbcode"),
-    ("bbcode_phpbb", "templates/default.bbcode"),
-    ("bbcode_steam", "templates/default.bbcode"),
-    ("bbcode_xenforo", "templates/default.bbcode"),
-    ("beamer", "templates/default.beamer"),
-    ("biblatex", "templates/default.biblatex"),
-    ("bibtex", "templates/default.bibtex"),
-    ("chunkedhtml", "templates/default.chunkedhtml"),
-    ("commonmark", "templates/default.commonmark"),
-    ("commonmark_x", "templates/default.commonmark"),
-    ("context", "templates/default.context"),
-    ("djot", "templates/default.djot"),
-    ("docbook", "templates/default.docbook5"),
-    ("docbook4", "templates/default.docbook4"),
-    ("docbook5", "templates/default.docbook5"),
-    ("docx", "templates/default.openxml"),
-    ("dokuwiki", "templates/default.dokuwiki"),
-    ("dzslides", "templates/default.dzslides"),
-    ("epub", "templates/default.epub3"),
-    ("epub2", "templates/default.epub2"),
-    ("epub3", "templates/default.epub3"),
-    ("fodt", "templates/default.opendocument"),
-    ("gfm", "templates/default.commonmark"),
-    ("haddock", "templates/default.haddock"),
-    ("html", "templates/default.html5"),
-    ("html4", "templates/default.html4"),
-    ("html5", "templates/default.html5"),
-    ("icml", "templates/default.icml"),
-    ("jats", "templates/default.jats_archiving"),
-    ("jats_archiving", "templates/default.jats_archiving"),
-    (
-        "jats_articleauthoring",
-        "templates/default.jats_articleauthoring",
-    ),
-    ("jats_publishing", "templates/default.jats_publishing"),
-    ("jira", "templates/default.jira"),
-    ("latex", "templates/default.latex"),
-    ("man", "templates/default.man"),
-    ("markdown", "templates/default.markdown"),
-    ("markdown_github", "templates/default.markdown"),
-    ("markdown_mmd", "templates/default.markdown"),
-    ("markdown_phpextra", "templates/default.markdown"),
-    ("markdown_strict", "templates/default.markdown"),
-    ("markua", "templates/default.markua"),
-    ("mediawiki", "templates/default.mediawiki"),
-    ("ms", "templates/default.ms"),
-    ("muse", "templates/default.muse"),
-    ("odt", "templates/default.opendocument"),
-    ("opendocument", "templates/default.opendocument"),
-    ("opml", "templates/default.opml"),
-    ("org", "templates/default.org"),
-    ("plain", "templates/default.plain"),
-    ("revealjs", "templates/default.revealjs"),
-    ("rst", "templates/default.rst"),
-    ("rtf", "templates/default.rtf"),
-    ("s5", "templates/default.s5"),
-    ("slideous", "templates/default.slideous"),
-    ("slidy", "templates/default.slidy"),
-    ("t2t", "templates/default.t2t"),
-    ("tei", "templates/default.tei"),
-    ("texinfo", "templates/default.texinfo"),
-    ("textile", "templates/default.textile"),
-    ("typst", "templates/default.typst"),
-    ("vimdoc", "templates/default.vimdoc"),
-    ("xwiki", "templates/default.xwiki"),
-    ("zimwiki", "templates/default.zimwiki"),
+/// A string of `DEFAULT_TEMPLATE_TEXT`: its start and end byte offsets.
+type Span = (u16, u16);
+
+fn template_text((start, end): Span) -> &'static str {
+    DEFAULT_TEMPLATE_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+/// The text of `DEFAULT_TEMPLATES`.
+const DEFAULT_TEMPLATE_TEXT: &str = concat!(
+    "templates/default.jats_articleauthoringtemplates/default.jats_publishingtemplates/defaul",
+    "t.jats_archivingtemplates/default.opendocumenttemplates/default.chunkedhtmltemplates/def",
+    "ault.commonmarktemplates/default.mediawikitemplates/default.asciidoctemplates/default.bi",
+    "blatextemplates/default.docbook4templates/default.docbook5templates/default.dokuwikitemp",
+    "lates/default.dzslidestemplates/default.markdowntemplates/default.revealjstemplates/defa",
+    "ult.slideoustemplates/default.contexttemplates/default.haddocktemplates/default.openxmlt",
+    "emplates/default.texinfotemplates/default.textiletemplates/default.zimwikitemplates/defa",
+    "ult.bbcodetemplates/default.beamertemplates/default.bibtextemplates/default.markuatempla",
+    "tes/default.vimdoctemplates/default.epub2templates/default.epub3templates/default.html4t",
+    "emplates/default.html5templates/default.latextemplates/default.plaintemplates/default.sl",
+    "idytemplates/default.typsttemplates/default.xwikitemplates/default.ansitemplates/default",
+    ".djottemplates/default.icmltemplates/default.jiratemplates/default.musetemplates/default",
+    ".opmltemplates/default.mantemplates/default.orgtemplates/default.rsttemplates/default.rt",
+    "ftemplates/default.t2ttemplates/default.teitemplates/default.mstemplates/default.s5markd",
+    "own_phpextraasciidoc_legacybbcode_hubzillamarkdown_githubmarkdown_strictbbcode_xenforobb",
+    "code_fluxbbbbcode_phpbbbbcode_steamcommonmark_xmarkdown_mmdasciidoctordocxfodtgfm",
+);
+
+static DEFAULT_TEMPLATES: [(Span, Span); 69] = [
+    ((947, 951), (929, 951)),
+    ((236, 244), (218, 244)),
+    ((1244, 1259), (218, 244)),
+    ((1379, 1390), (218, 244)),
+    ((620, 626), (602, 626)),
+    ((1318, 1331), (602, 626)),
+    ((1259, 1274), (602, 626)),
+    ((1331, 1343), (602, 626)),
+    ((1343, 1355), (602, 626)),
+    ((1304, 1318), (602, 626)),
+    ((644, 650), (626, 650)),
+    ((262, 270), (244, 270)),
+    ((668, 674), (650, 674)),
+    ((152, 163), (134, 163)),
+    ((181, 191), (163, 191)),
+    ((1355, 1367), (163, 191)),
+    ((470, 477), (452, 477)),
+    ((969, 973), (951, 973)),
+    ((288, 295), (296, 322)),
+    ((288, 296), (270, 296)),
+    ((314, 322), (296, 322)),
+    ((1390, 1394), (502, 527)),
+    ((340, 348), (322, 348)),
+    ((366, 374), (348, 374)),
+    ((740, 744), (745, 768)),
+    ((740, 745), (722, 745)),
+    ((763, 768), (745, 768)),
+    ((1394, 1398), (104, 134)),
+    ((1398, 1401), (163, 191)),
+    ((495, 502), (477, 502)),
+    ((159, 163), (791, 814)),
+    ((786, 791), (768, 791)),
+    ((809, 814), (791, 814)),
+    ((991, 995), (973, 995)),
+    ((18, 22), (72, 104)),
+    ((90, 104), (72, 104)),
+    ((18, 39), (0, 39)),
+    ((57, 72), (39, 72)),
+    ((1013, 1017), (995, 1017)),
+    ((265, 270), (814, 837)),
+    ((1079, 1082), (1061, 1082)),
+    ((392, 400), (374, 400)),
+    ((1274, 1289), (374, 400)),
+    ((1367, 1379), (374, 400)),
+    ((1227, 1244), (374, 400)),
+    ((1289, 1304), (374, 400)),
+    ((692, 698), (674, 698)),
+    ((209, 218), (191, 218)),
+    ((1205, 1207), (1187, 1207)),
+    ((1035, 1039), (1017, 1039)),
+    ((1395, 1398), (104, 134)),
+    ((122, 134), (104, 134)),
+    ((1057, 1061), (1039, 1061)),
+    ((1100, 1103), (1082, 1103)),
+    ((855, 860), (837, 860)),
+    ((418, 426), (400, 426)),
+    ((1121, 1124), (1103, 1124)),
+    ((1142, 1145), (1124, 1145)),
+    ((1225, 1227), (1207, 1227)),
+    ((444, 452), (426, 452)),
+    ((878, 883), (860, 883)),
+    ((1163, 1166), (1145, 1166)),
+    ((1184, 1187), (1166, 1187)),
+    ((545, 552), (527, 552)),
+    ((570, 577), (552, 577)),
+    ((901, 906), (883, 906)),
+    ((716, 722), (698, 722)),
+    ((924, 929), (906, 929)),
+    ((595, 602), (577, 602)),
 ];
 
 /// Returns the content of the embedded data file `name`.
@@ -102,7 +128,9 @@ pub fn data_file(name: &str) -> Option<&'static [u8]> {
 
 /// The text of the public data file `name`.
 fn file(name: &str) -> Option<&'static str> {
-    let index = FILES.binary_search_by_key(&name, |&(path, _)| path).ok()?;
+    let index = FILES
+        .binary_search_by(|&(path, _)| index_text(path).cmp(name))
+        .ok()?;
     FILES.get(index).map(|&(_, slot)| blob::text(slot))
 }
 
@@ -115,10 +143,10 @@ fn file(name: &str) -> Option<&'static str> {
 /// template (for example `json`) or is not known.
 pub fn default_template(format: &str) -> Option<&'static str> {
     let index = DEFAULT_TEMPLATES
-        .binary_search_by_key(&format, |&(name, _)| name)
+        .binary_search_by(|&(name, _)| template_text(name).cmp(format))
         .ok()?;
     let &(_, path) = DEFAULT_TEMPLATES.get(index)?;
-    file(path)
+    file(template_text(path))
 }
 
 #[cfg(test)]
@@ -131,13 +159,36 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_and_unique() {
-        assert!(FILES.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(DEFAULT_TEMPLATES.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(
+            FILES
+                .windows(2)
+                .all(|w| index_text(w[0].0) < index_text(w[1].0))
+        );
+        assert!(
+            DEFAULT_TEMPLATES
+                .windows(2)
+                .all(|w| template_text(w[0].0) < template_text(w[1].0))
+        );
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for &(k, v) in &DEFAULT_TEMPLATES {
+            let ks = DEFAULT_TEMPLATE_TEXT
+                .get(usize::from(k.0)..usize::from(k.1))
+                .expect("span");
+            let vs = DEFAULT_TEMPLATE_TEXT
+                .get(usize::from(v.0)..usize::from(v.1))
+                .expect("span");
+            for byte in ks.bytes().chain([0xFF]).chain(vs.bytes()).chain([0xFF]) {
+                fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(fp, 0x1916_281f_57ac_c13e);
     }
 
     #[test]
     fn each_format_maps_to_an_existing_file() {
-        for &(format, path) in DEFAULT_TEMPLATES {
+        for &(format, path) in &DEFAULT_TEMPLATES {
+            let format = template_text(format);
+            let path = template_text(path);
             assert!(data_file(path).is_some(), "{format} -> {path}");
             assert_eq!(
                 default_template(format).map(str::as_bytes),

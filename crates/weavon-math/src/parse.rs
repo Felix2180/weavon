@@ -4,6 +4,8 @@ mod commands;
 mod groups;
 mod text;
 
+use weavon_ast::Text;
+
 use self::commands::sym;
 use self::groups::{Delimiter, word_at};
 use crate::macros;
@@ -201,8 +203,16 @@ fn quoted(c: char) -> String {
     }
 }
 
-fn primes(count: usize) -> String {
-    let mut text = "\u{2057}".repeat(count / 4);
+pub(super) fn char_text(c: char) -> Text {
+    let mut buf = [0u8; 4];
+    Text::new(c.encode_utf8(&mut buf))
+}
+
+fn primes(count: usize) -> Text {
+    let mut text = Text::default();
+    for _ in 0..count / 4 {
+        text.push('\u{2057}');
+    }
     text.push_str(match count % 4 {
         1 => "\u{2032}",
         2 => "\u{2033}",
@@ -227,10 +237,10 @@ impl Parser {
         }
     }
 
-    fn text(&self, start: usize) -> String {
+    fn text(&self, start: usize) -> Text {
         self.chars
             .get(start..self.pos)
-            .map(|cs| cs.iter().collect())
+            .map(|cs| cs.iter().copied().collect())
             .unwrap_or_default()
     }
 
@@ -428,7 +438,7 @@ impl Parser {
                                 self.pos = after;
                                 return self.unknown("middle");
                             }
-                            Delimiter::Invisible => String::new(),
+                            Delimiter::Invisible => Text::default(),
                             Delimiter::Visible(text) => text,
                         };
                         items.push(Exp::Middle(delimiter));
@@ -467,9 +477,9 @@ impl Parser {
         Ok(vec![match infix.fence {
             None => frac,
             Some((open, close)) => Exp::Fenced {
-                open: Some(open.to_string()),
+                open: Some(Text::const_new(open)),
                 body: vec![frac],
-                close: Some(close.to_string()),
+                close: Some(Text::const_new(close)),
             },
         }])
     }
@@ -652,7 +662,7 @@ impl Parser {
             Some('^' | '_' | '}' | '&') => self.unexpected(),
             Some(c) if c.is_ascii_digit() => {
                 self.pos += 1;
-                Ok(Exp::Num(c.to_string()))
+                Ok(Exp::Num(char_text(c)))
             }
             // One argument is one character: `.5` is a point and a digit.
             Some('.') => {
@@ -664,7 +674,7 @@ impl Parser {
     }
 
     /// The text of a group in braces, without parsing.
-    fn raw_group(&mut self) -> Parsed<String> {
+    fn raw_group(&mut self) -> Parsed<Text> {
         self.skip_plain_space();
         if self.peek() != Some('{') {
             return self.unexpected();
@@ -715,7 +725,7 @@ impl Parser {
     }
 
     /// The name of the control sequence after its backslash.
-    fn control_name(&mut self) -> Parsed<String> {
+    fn control_name(&mut self) -> Parsed<Text> {
         let start = self.pos;
         match self.peek() {
             None => self.fail("unexpected eof"),
@@ -727,7 +737,7 @@ impl Parser {
             }
             Some(c) => {
                 self.pos += 1;
-                Ok(c.to_string())
+                Ok(char_text(c))
             }
         }
     }

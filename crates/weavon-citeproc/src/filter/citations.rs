@@ -49,9 +49,10 @@ pub(super) fn collect_citations(doc: &mut Pandoc, terms: &[(String, String)]) ->
             }
         }
         Visit::Cite {
-            inline: Inline::Cite(citations, _),
+            inline: Inline::Cite(b),
             note_location,
         } => {
+            let (citations, _) = &**b;
             let mut citation = to_citation(citations, terms);
             citation.reset_position = std::mem::take(&mut reset);
             if let Some((_, used)) = &mut outside {
@@ -98,8 +99,8 @@ pub(super) fn visit_citations(doc: &mut Pandoc, f: Visitor) {
         }
     }
     let visit_top = |block: &mut Block, f: Visitor| {
-        if let Block::Header(_, attr, _) = block
-            && attr.classes.iter().any(|c| c == "reset-citation-positions")
+        if let Block::Header(b) = block
+            && b.1.classes.iter().any(|c| c == "reset-citation-positions")
         {
             f(Visit::Reset);
         }
@@ -107,7 +108,8 @@ pub(super) fn visit_citations(doc: &mut Pandoc, f: Visitor) {
     };
     for block in &mut doc.blocks {
         match block {
-            Block::Div(_, children) => {
+            Block::Div(b) => {
+                let (_, children) = &mut **b;
                 f(Visit::EnterDiv);
                 for child in children {
                     visit_top(child, f);
@@ -152,7 +154,11 @@ fn visit_caption(caption: &mut weavon_ast::Caption, note_location: NoteLocation,
 
 fn visit_block(block: &mut Block, note_location: NoteLocation, f: Visitor) {
     match block {
-        Block::Plain(parts) | Block::Para(parts) | Block::Header(_, _, parts) => {
+        Block::Plain(parts) | Block::Para(parts) => {
+            visit_inlines(parts, note_location.without_start(), f);
+        }
+        Block::Header(b) => {
+            let (_, _, parts) = &mut **b;
             visit_inlines(parts, note_location.without_start(), f);
         }
         Block::LineBlock(lines) => {
@@ -160,8 +166,18 @@ fn visit_block(block: &mut Block, note_location: NoteLocation, f: Visitor) {
                 visit_inlines(line, note_location.without_start(), f);
             }
         }
-        Block::BlockQuote(parts) | Block::Div(_, parts) => visit_blocks(parts, note_location, f),
-        Block::OrderedList(_, items) | Block::BulletList(items) => {
+        Block::BlockQuote(parts) => visit_blocks(parts, note_location, f),
+        Block::Div(b) => {
+            let (_, parts) = &mut **b;
+            visit_blocks(parts, note_location, f)
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                visit_blocks(item, note_location, f);
+            }
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = &mut **b;
             for item in items {
                 visit_blocks(item, note_location, f);
             }
@@ -174,7 +190,8 @@ fn visit_block(block: &mut Block, note_location: NoteLocation, f: Visitor) {
                 }
             }
         }
-        Block::Figure(_, caption, parts) => {
+        Block::Figure(b) => {
+            let (_, caption, parts) = &mut **b;
             visit_caption(caption, note_location, f);
             visit_blocks(parts, note_location, f);
         }
@@ -219,10 +236,15 @@ fn visit_inlines(inlines: &mut [Inline], note_location: NoteLocation, f: Visitor
             | Inline::Superscript(parts)
             | Inline::Subscript(parts)
             | Inline::SmallCaps(parts)
-            | Inline::Quoted(_, parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Image(_, parts, _)
-            | Inline::Span(_, parts) => visit_inlines(parts, note_location.without_start(), f),
+            | Inline::Quoted(_, parts) => visit_inlines(parts, note_location.without_start(), f),
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, parts, _) = &mut **b;
+                visit_inlines(parts, note_location.without_start(), f)
+            }
+            Inline::Span(b) => {
+                let (_, parts) = &mut **b;
+                visit_inlines(parts, note_location.without_start(), f)
+            }
             Inline::Str(_)
             | Inline::Code(..)
             | Inline::Space
@@ -261,7 +283,7 @@ fn to_citation(citations: &[PandocCitation], terms: &[(String, String)]) -> Cita
             None => (None, None),
         };
         let item = CitationItem {
-            id: c.id.clone(),
+            id: c.id.to_string(),
             kind: ItemType::NormalCite,
             label,
             locator,
@@ -359,7 +381,7 @@ fn units(inlines: &[Inline]) -> Vec<Unit<'_>> {
 /// rest keeps the parts.
 fn units_to_inlines(units: &[Unit<'_>]) -> Vec<Inline> {
     let mut out = Vec::new();
-    let mut text = String::new();
+    let mut text = weavon_ast::Text::default();
     for unit in units {
         match unit {
             Unit::Char(c)
@@ -368,7 +390,7 @@ fn units_to_inlines(units: &[Unit<'_>]) -> Vec<Inline> {
                 if !text.is_empty() {
                     out.push(Inline::Str(std::mem::take(&mut text)));
                 }
-                out.push(Inline::Str(c.to_string()));
+                out.push(Inline::Str(c.to_string().into()));
             }
             Unit::Char(c) => text.push(*c),
             Unit::Space => {
@@ -397,7 +419,7 @@ fn units_text(units: &[Unit<'_>]) -> String {
         .map(|u| match u {
             Unit::Char(c) => c.to_string(),
             Unit::Space => " ".to_owned(),
-            Unit::Other(inline) => stringify(std::slice::from_ref(*inline)),
+            Unit::Other(inline) => (stringify(std::slice::from_ref(*inline))).into_string(),
         })
         .collect()
 }
@@ -622,7 +644,7 @@ fn locator_word(us: &[Unit<'_>], start: usize, roman: bool) -> Option<(String, u
             return text
                 .chars()
                 .any(|c| c.is_ascii_digit())
-                .then_some((text, start + 1));
+                .then_some((text.into_string(), start + 1));
         }
         Unit::Char(_) => {
             let mut end = start;

@@ -466,6 +466,10 @@ impl Parser<'_> {
         }
         let rest = self.line.get(self.offset..).unwrap_or("");
         if let Some(node) = self.nodes.get_mut(tip) {
+            if node.content.capacity() == 0 {
+                // Most blocks have a few lines: one allocation holds them.
+                node.content.reserve((rest.len() + to_tab + 1).max(256));
+            }
             node.content.extend(std::iter::repeat_n(' ', to_tab));
             node.content.push_str(rest);
             if !self.is_last_line {
@@ -561,7 +565,8 @@ impl Parser<'_> {
             self.line_number += 1;
             return;
         }
-        self.line = line.to_owned();
+        self.line.clear();
+        self.line.push_str(line);
         self.line_columns.clear();
         if self.config.sourcepos && (!line.is_ascii() || line.contains('\t')) {
             self.line_columns.resize(line.len() + 1, 0);

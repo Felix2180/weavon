@@ -68,12 +68,12 @@ pub fn writer(format: &str) -> Option<Writer> {
 
 fn xml_error(error: XmlError) -> Error {
     Error::Xml {
-        file: String::new(),
+        file: weavon_ast::Text::default(),
         message: error.format_pandoc(),
     }
 }
 
 // Bound recursive conversion and destruction of the XML and AST trees.
 fn limit_error(kind: &str, limit: usize) -> Error {
-    Error::App(format!("{kind} exceeds the limit of {limit}"))
+    Error::App(format!("{kind} exceeds the limit of {limit}").into())
 }

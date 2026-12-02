@@ -5,8 +5,43 @@
 //! `mlua-sys` has the feature `external`, so it links nothing. The same
 //! library holds the 6 C files of LPeg 1.1.0 without `LPEG_DEBUG`, as the
 //! reference has them (ADR 19).
+//!
+//! The build also compresses the Lua sources of the crate with zlib. The
+//! crate decompresses each source once, when a Lua state first needs it.
 
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
+/// The Lua sources that the crate embeds compressed, as paths in the crate.
+const LUA_SOURCES: [&str; 4] = [
+    "src/prelude.lua",
+    "src/docs.lua",
+    "src/cli.lua",
+    "lpeg-1.1.0/re.lua",
+];
+
+/// Writes `$OUT_DIR/NAME.zlib` for each Lua source.
+fn compress_lua_sources() -> std::io::Result<()> {
+    let out = PathBuf::from(
+        std::env::var_os("OUT_DIR").ok_or_else(|| std::io::Error::other("OUT_DIR is missing"))?,
+    );
+    for path in LUA_SOURCES {
+        println!("cargo:rerun-if-changed={path}");
+        let source = std::fs::read(path)?;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&source)?;
+        let name = Path::new(path)
+            .file_name()
+            .ok_or_else(|| std::io::Error::other(format!("{path} has no file name")))?;
+        let mut file = name.to_os_string();
+        file.push(".zlib");
+        std::fs::write(out.join(file), encoder.finish()?)?;
+    }
+    Ok(())
+}
 
 /// The C files of the Lua library: each `.c` file of the folder `src` of
 /// `lua-5.4.8.tar.gz`, without `lua.c` and `luac.c`.
@@ -55,13 +90,14 @@ const LPEG_SOURCES: [&str; 6] = [
     "lpvm.c",
 ];
 
-fn main() {
+fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    compress_lua_sources()?;
     println!("cargo:rerun-if-changed=lua-5.4.8");
     println!("cargo:rerun-if-changed=lpeg-1.1.0");
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if arch == "wasm32" {
-        return;
+        return Ok(());
     }
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let folder = Path::new("lua-5.4.8");
@@ -87,4 +123,5 @@ fn main() {
         build.file(lpeg.join(name));
     }
     build.compile("weavonlua54");
+    Ok(())
 }

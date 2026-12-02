@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn command(
         &mut self,
         name: &str,
@@ -9,52 +9,46 @@ impl<'c> Parser<'c> {
         out: &mut Inlines,
         until: Until,
     ) -> R<()> {
-        let star_is_a_mode = citation_mode(name).is_some()
-            || multi_citation_mode(name).is_some()
-            || matches!(name, "enquote" | "foreignquote" | "hyphenquote");
-        if !is_latex_unknown_command(name) && !star_is_a_mode && name != "verb" && self.star() {
-            self.skip_word_spaces();
-        }
-        let wrapper: Option<fn(Vec<Inline>) -> Inline> = match name {
-            "emph" | "textit" | "textsl" => Some(Inline::Emph),
-            "textbf" => Some(Inline::Strong),
-            "underline" | "uline" => Some(Inline::Underline),
-            "sout" => Some(Inline::Strikeout),
-            "textsc" => Some(Inline::SmallCaps),
-            "textsuperscript" => Some(Inline::Superscript),
-            "textsubscript" => Some(Inline::Subscript),
-            "textsf" => Some(|content| {
-                Inline::Span(Attr::new("", vec!["sans-serif".into()], vec![]), content)
-            }),
-            "textrm" => {
-                Some(|content| Inline::Span(Attr::new("", vec!["roman".into()], vec![]), content))
+        if self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind == Kind::Other('*'))
+        {
+            let star_is_a_mode = citation_mode(name).is_some()
+                || multi_citation_mode(name).is_some()
+                || matches!(name, "enquote" | "foreignquote" | "hyphenquote");
+            if !is_latex_unknown_command(name) && !star_is_a_mode && name != "verb" {
+                self.bump();
+                self.skip_word_spaces();
             }
-            _ => None,
-        };
-        if let Some(wrap) = wrapper {
-            self.require_text_argument()?;
-            let content = self.argument_inlines_untrimmed()?;
-            if matches!(name, "underline" | "uline") {
-                out.push(wrap(content));
-            } else {
-                push_extracting_spaces(out, content, wrap);
-            }
-            return Ok(());
-        }
-        let declaration: Option<fn(Vec<Inline>) -> Inline> = match name {
-            "em" | "it" | "itshape" | "sl" | "slshape" => Some(Inline::Emph),
-            "bf" | "bfseries" => Some(Inline::Strong),
-            "scshape" => Some(Inline::SmallCaps),
-            _ => None,
-        };
-        if let Some(wrap) = declaration {
-            return self.declaration(until, out, wrap);
         }
         match name {
-            name if is_size_or_fill(name) => self.text_command(name, source, out, until),
-            "tt" | "ttfamily" | "textup" | "textmd" | "textnormal" | "vbox" | "texttt" | "mbox"
-            | "hbox" | "LaTeX" | "TeX" | "ldots" | "dots" | "vdots" | "newline"
-            | "NeedsTeXFormat" | "nohyphens" | "textnhtt" | "nhttfamily" => {
+            "emph" | "textit" | "textsl" => self.wrapped_command(Inline::Emph, true, out),
+            "textbf" => self.wrapped_command(Inline::Strong, true, out),
+            "underline" | "uline" => self.wrapped_command(Inline::Underline, false, out),
+            "sout" => self.wrapped_command(Inline::Strikeout, true, out),
+            "textsc" => self.wrapped_command(Inline::SmallCaps, true, out),
+            "textsuperscript" => self.wrapped_command(Inline::Superscript, true, out),
+            "textsubscript" => self.wrapped_command(Inline::Subscript, true, out),
+            "textsf" => self.wrapped_command(
+                |content| Inline::span(Attr::new("", vec!["sans-serif".into()], vec![]), content),
+                true,
+                out,
+            ),
+            "textrm" => self.wrapped_command(
+                |content| Inline::span(Attr::new("", vec!["roman".into()], vec![]), content),
+                true,
+                out,
+            ),
+            "em" | "it" | "itshape" | "sl" | "slshape" => {
+                self.declaration(until, out, Inline::Emph)
+            }
+            "bf" | "bfseries" => self.declaration(until, out, Inline::Strong),
+            "scshape" => self.declaration(until, out, Inline::SmallCaps),
+            "small" | "footnotesize" | "large" | "Large" | "tiny" | "scriptsize" | "normalsize"
+            | "huge" | "LARGE" | "Huge" | "rm" | "hfill" | "vfill" | "tt" | "ttfamily"
+            | "textup" | "textmd" | "textnormal" | "vbox" | "texttt" | "mbox" | "hbox"
+            | "LaTeX" | "TeX" | "ldots" | "dots" | "vdots" | "newline" | "NeedsTeXFormat"
+            | "nohyphens" | "textnhtt" | "nhttfamily" => {
                 self.text_command(name, source, out, until)
             }
             "url" | "nolinkurl" | "hyperlink" | "hypertarget" | "hyperref" | "href" | "label"
@@ -68,7 +62,7 @@ impl<'c> Parser<'c> {
                 }
                 let text = self.argument_inlines_untrimmed()?;
                 let class = if name == "hl" { "mark" } else { name };
-                out.push(Inline::Span(
+                out.push(Inline::span(
                     Attr::new("", vec![class.into()], vec![]),
                     text,
                 ));
@@ -78,7 +72,7 @@ impl<'c> Parser<'c> {
                 self.skip_options()?;
                 let initial = self.argument_inlines_untrimmed()?;
                 let text = self.argument_inlines_untrimmed()?;
-                out.push(Inline::Span(
+                out.push(Inline::span(
                     Attr::new("", vec!["lettrine".into()], vec![]),
                     initial,
                 ));
@@ -89,19 +83,13 @@ impl<'c> Parser<'c> {
                 let mut content = self.argument_inlines_untrimmed()?;
                 if name == "passthrough" {
                     for inline in &mut content {
-                        if let Inline::Code(_, text) = inline {
+                        if let Inline::Code(b) = inline {
+                            let (_, text) = &mut **b;
                             *text = unescape(text);
                         }
                     }
                 }
                 out.append(Inlines(content));
-                Ok(())
-            }
-            name if self.field.is_none()
-                && let Some(term) = caption_term(name) =>
-            {
-                self.skip_word_spaces();
-                out.push_str(&self.context.term(term));
                 Ok(())
             }
             "faCheck" | "faClose" | "faTimes" | "faRemove" => {
@@ -123,28 +111,52 @@ impl<'c> Parser<'c> {
                 let language = babel_language(&self.argument_text()?);
                 let text = self.argument_inlines_untrimmed()?;
                 if let Some(language) = language {
-                    out.push(Inline::Span(language_attr(language), text));
+                    out.push(Inline::span(language_attr(language), text));
                 } else {
                     out.append(Inlines(text));
                 }
                 Ok(())
             }
-            name if language_command(name).is_some() => {
-                let text = self.argument_inlines_untrimmed()?;
-                out.push(Inline::Span(
-                    language_attr(language_command(name).unwrap_or_default()),
-                    text,
-                ));
-                Ok(())
-            }
-            name if acronym_form(name).is_some() => self.semantic_command(name, out),
             "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
             | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "num"
             | "ang" | "SIlist" | "SIrange" | "numlist" | "numrange" | "ensuremath" => {
                 self.semantic_command(name, out)
             }
-            _ => self.other_inline_command(name, source, depth, out),
+            _ => {
+                if self.field.is_none()
+                    && let Some(term) = caption_term(name)
+                {
+                    self.skip_word_spaces();
+                    out.push_str(&self.context.term(term));
+                    return Ok(());
+                }
+                if let Some(language) = language_command(name) {
+                    let text = self.argument_inlines_untrimmed()?;
+                    out.push(Inline::span(language_attr(language), text));
+                    return Ok(());
+                }
+                if acronym_form(name).is_some() {
+                    return self.semantic_command(name, out);
+                }
+                self.other_inline_command(name, source, depth, out)
+            }
         }
+    }
+
+    fn wrapped_command(
+        &mut self,
+        wrap: fn(Vec<Inline>) -> Inline,
+        extract_spaces: bool,
+        out: &mut Inlines,
+    ) -> R<()> {
+        self.require_text_argument()?;
+        let content = self.argument_inlines_untrimmed()?;
+        if extract_spaces {
+            push_extracting_spaces(out, content, wrap);
+        } else {
+            out.push(wrap(content));
+        }
+        Ok(())
     }
 
     pub(super) fn caption_language(&mut self) -> R<()> {
@@ -185,10 +197,10 @@ impl<'c> Parser<'c> {
                     self.start_record();
                     self.skip_word_spaces();
                     let gap = self.stop_record();
-                    out.push(Inline::RawInline(
-                        Format::new("latex"),
-                        format!("{source}{gap}"),
-                    ));
+                    let mut raw = Text::with_capacity(source.len() + gap.len());
+                    raw.push_str(source);
+                    raw.push_str(&gap);
+                    out.push(Inline::raw_inline(Format::new("latex"), raw));
                 } else {
                     self.skip_word_spaces();
                 }
@@ -210,7 +222,7 @@ impl<'c> Parser<'c> {
                     _ => "nodecor",
                 };
                 let content = self.argument_inlines_untrimmed()?;
-                out.push(Inline::Span(
+                out.push(Inline::span(
                     Attr::new("", vec![class.into()], vec![]),
                     content,
                 ));
@@ -243,7 +255,7 @@ impl<'c> Parser<'c> {
                 let mut content = self.argument_inlines_untrimmed()?;
                 walk_inlines_mut(&mut content, |inline| match inline {
                     Inline::Space | Inline::SoftBreak => *inline = Inline::Str(NBSP.into()),
-                    Inline::LineBreak => *inline = Inline::Str(Text::new()),
+                    Inline::LineBreak => *inline = Inline::Str(Text::default()),
                     _ => {}
                 });
                 out.append(Inlines(content));
@@ -271,10 +283,12 @@ impl<'c> Parser<'c> {
             "NeedsTeXFormat" => {
                 let argument = self.argument_source_text();
                 if self.raw_tex() {
-                    out.push(Inline::RawInline(
-                        Format::new("latex"),
-                        format!("{source}{{{argument}}}"),
-                    ));
+                    let mut raw = Text::with_capacity(source.len() + argument.len() + 2);
+                    raw.push_str(source);
+                    raw.push('{');
+                    raw.push_str(&argument);
+                    raw.push('}');
+                    out.push(Inline::raw_inline(Format::new("latex"), raw));
                 }
             }
             _ => return Err(self.stuck("has no text command handler")),
@@ -286,13 +300,15 @@ impl<'c> Parser<'c> {
         match name {
             "textcolor" | "colorbox" => {
                 let attr = self.color_attributes(name)?;
-                out.push(Inline::Span(attr, self.argument_inlines_untrimmed()?));
+                out.push(Inline::span(attr, self.argument_inlines_untrimmed()?));
             }
             name if acronym_form(name).is_some() => {
                 let form = acronym_form(name).unwrap_or_default();
                 let label = self.argument_text()?;
                 let display = if form.starts_with("plural") {
-                    format!("{label}s")
+                    let mut plural = label.clone();
+                    plural.push('s');
+                    plural
                 } else {
                     label.clone()
                 };
@@ -304,7 +320,7 @@ impl<'c> Parser<'c> {
                         ("acronym-form".into(), form.into()),
                     ],
                 );
-                out.push(Inline::Span(attr, vec![Inline::Str(display)]));
+                out.push(Inline::span(attr, vec![Inline::Str(display)]));
             }
             "MakeUppercase" | "uppercase" | "MakeLowercase" | "lowercase" | "MakeTitlecase" => {
                 let options = self.bracket_tokens().unwrap_or_default();
@@ -314,7 +330,7 @@ impl<'c> Parser<'c> {
                 let mut content = content?;
                 let title = name == "MakeTitlecase";
                 let all_words = title
-                    && tokens_text(&options).split(',').any(|option| {
+                    && self.tokens_text(&options).split(',').any(|option| {
                         option.split_once('=').is_some_and(|(key, value)| {
                             key.trim() == "words" && value.trim() == "all"
                         })
@@ -327,22 +343,22 @@ impl<'c> Parser<'c> {
                         if title {
                             if (first
                                 || all_words
-                                    && !self.titlecase_exclusions.contains(&text.to_lowercase()))
+                                    && !self
+                                        .titlecase_exclusions
+                                        .contains(text.as_str().to_lowercase().as_str()))
                                 && let Some((index, ch)) =
                                     text.char_indices().find(|(_, ch)| ch.is_alphabetic())
                             {
-                                text.replace_range(
-                                    index..index + ch.len_utf8(),
-                                    &ch.to_uppercase().to_string(),
-                                );
+                                let upper: Text = ch.to_uppercase().collect();
+                                text.replace_range(index..index + ch.len_utf8(), &upper);
                             }
                             if text.chars().any(char::is_alphabetic) {
                                 first = false;
                             }
                         } else if upper {
-                            *text = text.to_uppercase();
+                            *text = Text::from(text.as_str().to_uppercase());
                         } else {
-                            *text = text.to_lowercase();
+                            *text = Text::from(text.as_str().to_lowercase());
                         }
                     },
                     self.case_depth == 0,
@@ -354,8 +370,8 @@ impl<'c> Parser<'c> {
                 if self.case_depth == 0 {
                     out.append(Inlines(content));
                 } else {
-                    out.push(Inline::Span(
-                        Attr::new("", vec![], vec![(CASE_PROTECTION.into(), Text::new())]),
+                    out.push(Inline::span(
+                        Attr::new("", vec![], vec![(CASE_PROTECTION.into(), Text::default())]),
                         content,
                     ));
                 }
@@ -388,23 +404,22 @@ impl<'c> Parser<'c> {
             "footnotemark" => {
                 let key = self
                     .bracket_tokens()
-                    .map_or_else(Text::new, |tokens| tokens_text(&tokens));
+                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
                 if self.field.is_some() {
-                    out.push(Inline::Str(Text::new()));
+                    out.push(Inline::Str(Text::default()));
                 } else {
                     let index = self.footnote_text.len();
                     self.footnote_text.push(None);
                     self.footnote_marks.insert(key, index);
-                    out.push(Inline::RawInline(
-                        Format::new(FOOTNOTE_MARK),
-                        index.to_string(),
-                    ));
+                    let mut idx_text = Text::default();
+                    let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
+                    out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
                 }
             }
             "footnotetext" => {
                 let key = self
                     .bracket_tokens()
-                    .map_or_else(Text::new, |tokens| tokens_text(&tokens));
+                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
                 let content = self.argument_blocks()?;
                 if let Some(&index) = self.footnote_marks.get(&key) {
                     self.footnote_text[index] = Some(content);
@@ -414,15 +429,15 @@ impl<'c> Parser<'c> {
                 let accent = name.chars().next().unwrap_or('b');
                 self.accent(accent, out)?;
             }
-            "verb" if depth > 0 && self.expanded_verb(out) => {}
+            "verb" if depth > 0 && self.expanded_verb(out)? => {}
             "verb" => match self.peek_raw() {
                 Some(Tok {
-                    kind: Kind::Verb(_),
+                    kind: Kind::Verb { .. },
                     ..
                 }) => {}
                 Some(tok)
                     if matches!(tok.kind, Kind::Newline | Kind::Par)
-                        && tok.text.starts_with('\n') =>
+                        && self.tok_text(tok).starts_with('\n') =>
                 {
                     return Err(self.error_at(tok, "unexpected \n"));
                 }
@@ -474,10 +489,10 @@ impl<'c> Parser<'c> {
                 self.start_record();
                 self.char_code();
                 let rest = self.stop_record();
-                out.push(Inline::RawInline(
-                    Format::new("latex"),
-                    format!("{source}{rest}"),
-                ));
+                let mut raw = Text::with_capacity(source.len() + rest.len());
+                raw.push_str(source);
+                raw.push_str(&rest);
+                out.push(Inline::raw_inline(Format::new("latex"), raw));
             }
             "char" => {
                 self.skip_options()?;
@@ -494,13 +509,13 @@ impl<'c> Parser<'c> {
                         self.ends_inside("unexpected end of input")?;
                         break;
                     };
-                    raw.push_str(&tok.text);
-                    if tok.is_word("fi") {
+                    raw.push_str(self.tok_text(&tok));
+                    if self.is_word(&tok, "fi") {
                         self.skip_word_spaces();
                         break;
                     }
                 }
-                out.push(Inline::RawInline(Format::new("latex"), raw));
+                out.push(Inline::raw_inline(Format::new("latex"), raw));
             }
             "footcite" => {
                 let mut cite = Inlines::default();
@@ -546,7 +561,7 @@ impl<'c> Parser<'c> {
     /// A code with letters after it (`\char65x`) stays text.
     pub(super) fn skip_dimension(&mut self, name: &str, source: &str, out: &mut Inlines) -> R<()> {
         self.start_record();
-        let result = (|| {
+        let result: R<()> = (|| {
             if name == "kern" {
                 self.skip_options()?;
             }
@@ -554,7 +569,7 @@ impl<'c> Parser<'c> {
             if name != "kern" {
                 for keyword in ["plus", "minus"] {
                     let next = self.scan().find(|tok| tok.kind != Kind::Space);
-                    if next.is_some_and(|tok| tok.text == keyword) {
+                    if next.is_some_and(|tok| self.tok_text(tok) == keyword) {
                         self.skip_word_spaces();
                         self.bump();
                         self.tex_length()?;
@@ -566,10 +581,10 @@ impl<'c> Parser<'c> {
         let captured = self.stop_record();
         result?;
         if self.raw_tex() {
-            out.push(Inline::RawInline(
-                Format::new("latex"),
-                format!("{source}{captured}"),
-            ));
+            let mut raw = Text::with_capacity(source.len() + captured.len());
+            raw.push_str(source);
+            raw.push_str(&captured);
+            out.push(Inline::raw_inline(Format::new("latex"), raw));
         }
         Ok(())
     }
@@ -817,14 +832,9 @@ fn change_case(
     let mut out = Inlines::default();
     for mut inline in std::mem::take(inlines) {
         match &mut inline {
-            Inline::Span(attr, children)
-                if attr
-                    .attributes
-                    .iter()
-                    .any(|(key, _)| key == CASE_PROTECTION) =>
-            {
+            Inline::Span(b) if b.0.attributes.iter().any(|(key, _)| key == CASE_PROTECTION) => {
                 if remove_protection {
-                    out.append(Inlines(std::mem::take(children)));
+                    out.append(Inlines(std::mem::take(&mut b.1)));
                     continue;
                 }
             }
@@ -836,11 +846,19 @@ fn change_case(
             | Inline::Superscript(children)
             | Inline::Subscript(children)
             | Inline::SmallCaps(children)
-            | Inline::Quoted(_, children)
-            | Inline::Span(_, children)
-            | Inline::Link(_, children, _)
-            | Inline::Image(_, children, _)
-            | Inline::Cite(_, children) => {
+            | Inline::Quoted(_, children) => {
+                change_case(children, change, remove_protection);
+            }
+            Inline::Span(b) => {
+                let (_, children) = &mut **b;
+                change_case(children, change, remove_protection);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, children, _) = &mut **b;
+                change_case(children, change, remove_protection);
+            }
+            Inline::Cite(b) => {
+                let (_, children) = &mut **b;
                 change_case(children, change, remove_protection);
             }
             _ => {}
@@ -850,7 +868,11 @@ fn change_case(
     *inlines = out.0;
 }
 
+#[inline]
 fn acronym_form(name: &str) -> Option<&'static str> {
+    if !matches!(name.as_bytes().first(), Some(b'a' | b'A' | b'g' | b'G')) {
+        return None;
+    }
     Some(match name {
         "gls" | "Gls" | "ac" => "singular+short",
         "glspl" | "Glspl" | "acp" => "plural+short",

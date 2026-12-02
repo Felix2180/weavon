@@ -242,7 +242,7 @@ impl<'a> Read<'a, '_> {
                 if !date.is_empty() {
                     let parts = date
                         .into_iter()
-                        .map(|part| MetaValue::MetaString(part.to_string()))
+                        .map(|part| MetaValue::MetaString(part.to_string().into()))
                         .collect();
                     map.insert(
                         "issued".into(),
@@ -282,13 +282,13 @@ impl<'a> Read<'a, '_> {
         }
         self.meta.insert("references", MetaValue::MetaList(refs));
         if let Some(title) = el.child_local("title") {
-            out.push(Block::Header(
+            out.push(Block::header(
                 1,
                 Attr::default(),
                 self.inlines(&title.children, depth)?,
             ));
         }
-        out.push(Block::Div(
+        out.push(Block::div(
             Attr::new("refs", Vec::new(), Vec::new()),
             Vec::new(),
         ));

@@ -20,10 +20,10 @@ fn style_urls_use_the_host_and_keep_the_query() {
         fn fetch_url(
             &mut self,
             url: &str,
-            headers: &[(String, String)],
-        ) -> weavon_core::Result<(Vec<u8>, Option<String>)> {
+            headers: &[(weavon_ast::Text, weavon_ast::Text)],
+        ) -> weavon_core::Result<(Vec<u8>, Option<weavon_ast::Text>)> {
             assert_eq!(url, URL);
-            assert_eq!(headers, [("X-Version".to_owned(), "1".to_owned())]);
+            assert_eq!(headers, [("X-Version".into(), "1".into())]);
             Ok((PARENT.as_bytes().to_vec(), None))
         }
     }

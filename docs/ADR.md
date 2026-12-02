@@ -734,10 +734,12 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   tokenizer accepts. This lets Weavon use the same tokenizer for these
   rules and for the permissively licensed definitions in the crate.
 - **Licence.** `MIT OR Apache-2.0` for the clean-room definitions.
-- **Consequences.** Check token output against the oracle. In v0.1.0
-  the crate has 74 clean-room definitions. With the 63 permissive KDE
-  definitions, 137 languages highlight, and the registry has 0 unresolved
-  embedded targets. The local
+- **Consequences.** Check token output against the oracle. The crate has
+  132 clean-room Rust definitions embedded in `clean-syntaxes.zlib`. With the
+  62 KDE language definitions (plus the shared Alerts helper), all 194 of 194
+  Pandoc 3.13 built-in languages highlight, the registry has 0 unresolved
+  embedded targets, and the replay has 0 differences across 13,986 cases. The
+  local
   licence scan found zero reportable matches in the clean-room files
   against the six available index parts. A separate check against KDE
   copyleft definitions requires an index of those files.
@@ -1122,3 +1124,46 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   subcommand words, because in native mode an input file named `lint` needs
   the form `./lint`. The features land in Phases 2 to 5 of
   [`VISION.md`](VISION.md).
+
+## ADR 35: Compact AST nodes and small-string `Text` with `compact_str` 0.10.0 (2026-12-01)
+
+- **Context.** In `weavon-ast`, `Inline` was 152 bytes and `Block` was 144 bytes
+  on 64-bit targets because six variants on each enum carried `Attr`, `Target`,
+  `Caption`, `ListAttributes`, or two `Vec`/`Text` fields inline. Almost every
+  node in a document is a small variant (`Inline::Str`, `Inline::Space`,
+  `Block::Para`), so `Vec<Inline>` and `Vec<Block>` spent most of their memory
+  on unused enum padding and cache misses. In addition, `Text` was `String`, so
+  every `Inline::Str` word token made its own heap allocation even though almost
+  all word tokens fit in 24 bytes.
+- **Decision.**
+  1. Pin `compact_str = "=0.10.0"` (`default-features = false, features = ["std"]`)
+     in the workspace dependencies, re-export `CompactString` from `weavon-ast`,
+     and define `pub type Text = CompactString`.
+  2. Box the six large variants of `Inline` (`Cite`, `Code`, `RawInline`, `Link`,
+     `Image`, `Span`) and the six large variants of `Block` (`CodeBlock`,
+     `RawBlock`, `OrderedList`, `Header`, `Figure`, `Div`), matching the
+     existing `Block::Table(Box<Table>)` representation. Provide ergonomic
+     constructors (`Inline::link`, `Block::header`, and the other ten) while
+     keeping `Attr`, `Target`, `Caption`, `Format`, `Citation`, and `Table`
+     fields unchanged.
+  3. Construct `Text` directly from `&str` (`Text::new` / `Text::from`) or build
+     into a `Text` buffer on reader and JSON decoder hot paths, avoiding
+     `String -> Text` conversions (`CompactString::from(String)` adopts the
+     existing heap allocation even for short strings).
+- **Why.** Boxing the six large variants shrinks `Inline` from 152 bytes to 32
+  bytes and `Block` from 144 bytes to 32 bytes on 64-bit targets. `CompactString`
+  is 24 bytes and stores strings up to 24 bytes inline without a heap
+  allocation, keeping `Inline::Str(Text)` at 32 bytes and eliminating the vast
+  majority of per-word heap allocations during parsing and JSON decoding.
+  `compact_str` 0.10.0 is mature, widely audited, MIT-licensed, and requires no
+  `unsafe` code in the Weavon workspace.
+- **Licence.** MIT. The full upstream licence text is in
+  [`third_party/licences/compact_str.txt`](../third_party/licences/compact_str.txt)
+  and recorded in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) and
+  [`crates/weavon-ast/NOTICE.md`](../crates/weavon-ast/NOTICE.md).
+- **Consequences.** `weavon-ast/src/type_tests.rs` asserts the 64-bit sizes
+  (`size_of::<Inline>() == 32`, `size_of::<Block>() == 32`,
+  `size_of::<Text>() == 24`) and verifies inline storage for short strings. The
+  Pandoc JSON wire format and public struct field layouts do not change. Because
+  `Block` is now 32 bytes, `Callout::try_from_block` no longer triggers
+  `clippy::result_large_err`, removing the target-dependent lint expectation.

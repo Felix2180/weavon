@@ -38,8 +38,8 @@ pub use diagnostics::{
 };
 pub use error::{Error, Result};
 pub use extensions::{
-    Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, supported_extensions,
-    supported_extensions_for_mode,
+    Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, format_extensions,
+    supported_extensions, supported_extensions_for_mode,
 };
 pub use extensions_data::{ALL_EXTENSIONS, FORMAT_EXTENSIONS, FormatExtensions};
 pub use format::{

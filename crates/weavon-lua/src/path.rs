@@ -171,10 +171,11 @@ fn combine(first: &str, second: &str) -> String {
 
 /// `foldr combine ""` in linear time: the pieces are collected from the
 /// end, and a part that starts with `/` drops each part before it.
-fn join_path(parts: &[String]) -> String {
+fn join_path<S: AsRef<str>>(parts: &[S]) -> String {
     let mut pieces: Vec<&str> = Vec::new();
     let mut rest_is_empty = true;
     for part in parts.iter().rev() {
+        let part = part.as_ref();
         crate::steps::add(1);
         let rest_starts_with_slash = pieces.last().is_some_and(|piece| piece.starts_with('/'));
         if rest_starts_with_slash || part.is_empty() {

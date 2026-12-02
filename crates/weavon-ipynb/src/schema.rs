@@ -95,7 +95,7 @@ impl<'a> Iterator for Children<'a> {
 
 pub(crate) fn metadata(root: JsonValue<'_>, budget: &mut usize) -> Result<MetaValue> {
     enum Container {
-        Object(BTreeMap<String, MetaValue>),
+        Object(BTreeMap<weavon_ast::Text, MetaValue>),
         Array(Vec<MetaValue>),
     }
     let mut frames = Vec::new();
@@ -128,9 +128,9 @@ pub(crate) fn metadata(root: JsonValue<'_>, budget: &mut usize) -> Result<MetaVa
                 }
                 JsonKind::Bool(flag) => MetaValue::MetaBool(flag),
                 JsonKind::Number(source) => {
-                    MetaValue::MetaString(number(source, NumberFormat::Meta, budget)?)
+                    MetaValue::MetaString(number(source, NumberFormat::Meta, budget)?.into())
                 }
-                JsonKind::Null => MetaValue::MetaString(String::new()),
+                JsonKind::Null => MetaValue::MetaString(Default::default()),
             };
             (key, built)
         } else if let Some((key, _, container)) = frames.pop() {

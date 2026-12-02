@@ -11,8 +11,10 @@ mod diff;
 mod doctor;
 mod document;
 mod fmt;
+mod init;
 mod inspect;
 mod lint;
+mod setup;
 mod watch;
 
 use weavon::Result;
@@ -20,6 +22,8 @@ use weavon::Result;
 /// A native subcommand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subcommand {
+    /// `weavon init`: a starter `weavon.yaml`.
+    Init,
     /// `weavon build`: a parallel batch conversion.
     Build,
     /// `weavon watch`: a conversion again after each change of a dependency.
@@ -36,6 +40,8 @@ pub enum Subcommand {
     Inspect,
     /// `weavon doctor`: the environment checks.
     Doctor,
+    /// `weavon setup`: the drop-in `pandoc` link.
+    Setup,
     /// `weavon completions`: the shell completion scripts.
     Completions,
 }
@@ -46,7 +52,8 @@ pub(crate) const SERVER: (&str, &str) = ("server", "Run the HTTP conversion serv
 
 impl Subcommand {
     /// Each subcommand.
-    pub const ALL: [Subcommand; 9] = [
+    pub const ALL: [Subcommand; 11] = [
+        Subcommand::Init,
         Subcommand::Build,
         Subcommand::Watch,
         Subcommand::Chunk,
@@ -55,12 +62,15 @@ impl Subcommand {
         Subcommand::Fmt,
         Subcommand::Inspect,
         Subcommand::Doctor,
+        Subcommand::Setup,
         Subcommand::Completions,
     ];
 
     /// Returns the word of the subcommand.
     pub fn name(self) -> &'static str {
         match self {
+            Subcommand::Init => "init",
+            Subcommand::Setup => "setup",
             Subcommand::Chunk => "chunk",
             Subcommand::Diff => "diff",
             Subcommand::Lint => "lint",
@@ -77,6 +87,8 @@ impl Subcommand {
     /// completion scripts.
     pub fn summary(self) -> &'static str {
         match self {
+            Subcommand::Init => "Write a starter weavon.yaml",
+            Subcommand::Setup => "Set up drop-in mode (weavon as pandoc)",
             Subcommand::Build => "Convert many files in parallel",
             Subcommand::Watch => "Convert again after each change of a dependency",
             Subcommand::Chunk => "Split a document into JSON Lines chunks for retrieval",
@@ -96,6 +108,8 @@ impl Subcommand {
 
     fn usage(self) -> &'static str {
         match self {
+            Subcommand::Init => init::USAGE,
+            Subcommand::Setup => setup::USAGE,
             Subcommand::Chunk => chunk::USAGE,
             Subcommand::Diff => diff::USAGE,
             Subcommand::Lint => lint::USAGE,
@@ -126,6 +140,8 @@ pub fn run(command: Subcommand, arguments: &[String]) -> Result<i32> {
         return Ok(0);
     }
     match command {
+        Subcommand::Init => init::run(arguments),
+        Subcommand::Setup => setup::run(arguments),
         Subcommand::Chunk => chunk::run(arguments),
         Subcommand::Diff => diff::run(arguments),
         Subcommand::Lint => lint::run(arguments),

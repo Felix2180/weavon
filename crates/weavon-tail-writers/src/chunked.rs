@@ -53,8 +53,8 @@ impl BinaryWriter for ChunkedHtml {
         let title = doc
             .meta
             .get("title")
-            .map_or_else(String::new, stringify_meta);
-        let title_slug = auto_identifier(&[Inline::Str(title.clone())], options.extensions);
+            .map_or_else(String::new, |v| stringify_meta(v).into_string());
+        let title_slug = auto_identifier(&[Inline::Str(title.as_str().into())], options.extensions);
         // Limit the depth of recursive section and HTML processing.
         let mut chunks = split_into_chunks(
             doc,
@@ -73,7 +73,7 @@ impl BinaryWriter for ChunkedHtml {
             path_changes
                 .entry(chunk.path.clone())
                 .or_insert_with(|| path.clone());
-            chunk.path = path;
+            chunk.path = path.into();
         }
 
         let mut pages = vec![Page {
@@ -100,20 +100,22 @@ impl BinaryWriter for ChunkedHtml {
         for mut chunk in chunks {
             let page = pages.len();
             query_inlines(&chunk.blocks, |inline| {
-                if let Inline::Image(_, _, target) = inline
-                    && !target.url.contains(':')
-                    && is_safe_media_path(&target.url)
-                    && media_seen.insert(target.url.clone())
+                if let Inline::Image(b) = inline
+                    && !b.2.url.contains(':')
+                    && is_safe_media_path(&b.2.url)
+                    && media_seen.insert(b.2.url.clone())
                 {
+                    let (_, _, target) = &**b;
                     media_order.push(target.url.clone());
                 }
             });
             walk_inlines_mut(&mut chunk.blocks, |inline| {
-                if let Inline::Link(_, _, target) = inline
-                    && let Some((path, id)) = target.url.rsplit_once('#')
+                if let Inline::Link(b) = inline
+                    && let Some((path, id)) = b.2.url.rsplit_once('#')
                     && let Some(replacement) = path_changes.get(path)
                 {
-                    target.url = format!("{replacement}#{}{id}", options.identifier_prefix);
+                    let new_url = format!("{replacement}#{}{id}", options.identifier_prefix).into();
+                    b.2.url = new_url;
                 }
             });
             if chunk.level == 0 {
@@ -146,10 +148,10 @@ impl BinaryWriter for ChunkedHtml {
             let page_title = if chunk.level == 0 {
                 pages[0].title.clone()
             } else {
-                stringify(&chunk.title)
+                stringify(&chunk.title).into_string()
             };
             pages.push(Page {
-                path: chunk.path,
+                path: chunk.path.into_string(),
                 title: page_title,
                 up: parent,
                 blocks,
@@ -270,7 +272,7 @@ impl BinaryWriter for ChunkedHtml {
         }
         let result = archive
             .finish()
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         if result.len() as u64 > limits.max_archive_size {
             return Err(Error::App("The ZIP archive exceeds the size limit.".into()));
         }
@@ -294,7 +296,7 @@ fn add(
     }
     archive
         .write_deflated_with_time(path, bytes, Some(time))
-        .map_err(|error| Error::App(error.to_string()))?;
+        .map_err(|error| Error::App(error.to_string().into()))?;
     paths.insert(path.into());
     Ok(())
 }
@@ -336,7 +338,7 @@ fn safe_path(path: &str) -> String {
     if is_safe_media_path(&clean) {
         clean
     } else {
-        hashed_media_path(path, path.as_bytes())
+        hashed_media_path(path, path.as_bytes()).into_string()
     }
 }
 
@@ -350,21 +352,23 @@ fn flatten_sections(
 ) {
     let mut work: Vec<_> = blocks.into_iter().rev().collect();
     while let Some(block) = work.pop() {
-        let Block::Div(mut section, blocks) = block else {
+        let Block::Div(b) = block else {
             output.push(block);
             continue;
         };
+        let (mut section, blocks) = *b;
         let mut iter = blocks.into_iter();
         let Some(mut first) = iter.next() else {
-            output.push(Block::Div(section, vec![]));
+            output.push(Block::div(section, vec![]));
             continue;
         };
-        if let Block::Header(level, attr, inlines) = &mut first
+        if let Block::Header(b) = &mut first
             && section
                 .classes
                 .first()
                 .is_some_and(|class| class == "section")
         {
+            let (level, attr, inlines) = &mut **b;
             let level = *level;
             while ancestors.len() > 1
                 && ancestors
@@ -381,8 +385,8 @@ fn flatten_sections(
                 sections[parent].children.push(index);
             }
             sections.push(Section {
-                id: id.clone(),
-                title,
+                id: id.to_string(),
+                title: title.into_string(),
                 level,
                 number: number.clone(),
                 path: format!("{path}#{}{id}", options.identifier_prefix),
@@ -398,14 +402,16 @@ fn flatten_sections(
             }
             if let Some(number) = number {
                 attr.attributes.retain(|(key, _)| key != "number");
-                attr.attributes.insert(0, ("number".into(), number.clone()));
+                attr.attributes
+                    .insert(0, ("number".into(), number.as_str().into()));
                 if options.number_sections {
-                    let number = Inline::RawInline(
+                    let number = Inline::raw_inline(
                         weavon_ast::Format::new("html"),
                         format!(
                             "<span class=\"header-section-number\">{}</span>",
                             escape_text(&number, false)
-                        ),
+                        )
+                        .into(),
                     );
                     inlines.splice(..0, [number, Inline::Space]);
                 }
@@ -413,7 +419,7 @@ fn flatten_sections(
             output.push(first);
             work.extend(iter.rev());
         } else {
-            output.push(Block::Div(
+            output.push(Block::div(
                 section,
                 std::iter::once(first).chain(iter).collect(),
             ));
@@ -422,7 +428,7 @@ fn flatten_sections(
 }
 
 fn json_string(text: &str) -> String {
-    weavon_ast::json::value_to_json(&text.to_owned())
+    weavon_ast::json::value_to_json(&weavon_ast::Text::new(text))
 }
 
 fn sitemap(sections: &[Section]) -> String {

@@ -26,14 +26,14 @@ fn yaml_to_meta(node: &Node, options: &ReaderOptions, context: &mut Context) -> 
             let mut map = BTreeMap::new();
             for (key, value) in entries {
                 map.insert(
-                    key.as_str().unwrap_or_default().to_owned(),
+                    key.as_str().unwrap_or_default().into(),
                     yaml_to_meta(value, options, context)?,
                 );
             }
             MetaValue::MetaMap(map)
         }
         Value::Bool(b) => MetaValue::MetaBool(b),
-        Value::Null => MetaValue::MetaString(String::new()),
+        Value::Null => MetaValue::MetaString(Default::default()),
         _ => {
             let preserve = ResolveOptions {
                 preserve_scalar_lexemes: true,
@@ -104,7 +104,7 @@ fn markdown_meta(text: &str, options: &ReaderOptions, context: &mut Context) -> 
             if position > 0 {
                 inlines.push(Inline::Space);
             }
-            inlines.push(Inline::Str(word.to_owned()));
+            inlines.push(Inline::Str(word.into()));
         }
     }
     Ok(MetaValue::MetaInlines(inlines))
@@ -139,16 +139,16 @@ pub(super) fn read_metadata_file(
                 Err(error)
             }
         })
-        .map_err(|_| Error::CouldNotFindMetadataFile(path.to_owned()))?;
+        .map_err(|_| Error::CouldNotFindMetadataFile(path.into()))?;
     let entrance = Entrance::MetadataFile { name: path };
-    let text =
-        crate::node::decode_text(&bytes).map_err(|error| Error::Parse(error.report(entrance)))?;
+    let text = crate::node::decode_text(&bytes)
+        .map_err(|error| Error::Parse(error.report(entrance).into()))?;
     let limits = Limits {
         max_depth: context.limits.max_nesting_depth,
         ..Limits::default()
     };
-    let root =
-        weavon_yaml::parse(&text, limits).map_err(|error| Error::Parse(error.report(entrance)))?;
+    let root = weavon_yaml::parse(&text, limits)
+        .map_err(|error| Error::Parse(error.report(entrance).into()))?;
     let mut meta = Meta::default();
     match &root.kind {
         Kind::Mapping(entries) => {
@@ -160,10 +160,13 @@ pub(super) fn read_metadata_file(
         _ if root.is_null() => {}
         _ => {
             let mark = root.mark;
-            return Err(Error::Parse(format!(
-                "Error at \"{path}\" (line {}, column {}):\nexpected YAML object",
-                mark.line, mark.column
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "Error at \"{path}\" (line {}, column {}):\nexpected YAML object",
+                    mark.line, mark.column
+                )
+                .into(),
+            ));
         }
     }
     Ok(meta)
@@ -239,12 +242,13 @@ pub(super) fn add_citation_metadata(doc: &mut Pandoc, settings: &Settings) {
         let files = settings
             .bibliography
             .iter()
-            .map(|file| MetaValue::MetaString(file.clone()))
+            .map(|file| MetaValue::MetaString(file.as_str().into()))
             .collect();
         doc.meta.insert("bibliography", MetaValue::MetaList(files));
     }
     if let Some(csl) = &settings.csl {
-        doc.meta.insert("csl", MetaValue::MetaString(csl.clone()));
+        doc.meta
+            .insert("csl", MetaValue::MetaString(csl.as_str().into()));
     }
     // The key of a defaults file replaces the options. As for a repeated
     // `-M`, one option is a string and more options are a list.
@@ -254,7 +258,7 @@ pub(super) fn add_citation_metadata(doc: &mut Pandoc, settings: &Settings) {
     if let Some(file) = &settings.citation_abbreviations {
         doc.meta.insert(
             "citation-abbreviations",
-            MetaValue::MetaString(file.clone()),
+            MetaValue::MetaString(file.as_str().into()),
         );
     }
 }
@@ -264,7 +268,7 @@ pub(super) fn metadata_language(value: &MetaValue) -> Option<Text> {
         MetaValue::MetaString(_) | MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => {
             Some(weavon::shared::stringify_meta(value))
         }
-        MetaValue::MetaBool(value) => Some(value.to_string()),
+        MetaValue::MetaBool(value) => Some(value.to_string().into()),
         _ => None,
     }
 }
@@ -344,7 +348,7 @@ pub(super) fn load_translations(
             });
             let file = files
                 .iter()
-                .find(|file| *file != &name && file.eq_ignore_ascii_case(&name))?;
+                .find(|file| file.as_str() != name.as_str() && file.eq_ignore_ascii_case(&name))?;
             read_translation_file(&data_path(&directory, file), context)
         })
     });
@@ -361,7 +365,9 @@ pub(super) fn load_translations(
     });
     match table {
         Some(table) => context.set_translations(Some(table)),
-        None => context.set_translation_missing(full, format!("translations/{base}.yaml")),
+        None => {
+            context.set_translation_missing(full.into(), format!("translations/{base}.yaml").into())
+        }
     }
 }
 
@@ -381,9 +387,7 @@ fn read_translation_file(path: &str, context: &mut Context) -> Option<BTreeMap<T
             .into_iter()
             .filter_map(
                 |(key, value)| match (key.value().ok()?, value.value().ok()?) {
-                    (Value::String(key), Value::String(value)) => {
-                        Some((key.to_owned(), value.to_owned()))
-                    }
+                    (Value::String(key), Value::String(value)) => Some((key.into(), value.into())),
                     _ => None,
                 },
             )
@@ -458,7 +462,7 @@ fn report_citeproc_style(doc: &Pandoc, settings: &Settings, context: &mut Contex
         let found = if name.strip_prefix("./") == Some(found.as_str()) {
             name.clone()
         } else {
-            found
+            found.into()
         };
         context.report(LogMessage::LoadedResource(name, found));
     }
@@ -471,7 +475,11 @@ pub(crate) fn with_lua_citation_hooks<T>(
     run: impl FnOnce(&mut Context, weavon_citeproc::filter::Hooks<'_>) -> Result<T>,
 ) -> Result<T> {
     let options = metadata_options(&environment.reader_options, "");
-    let resource_path = environment.resource_path.iter().cloned().collect();
+    let resource_path = environment
+        .resource_path
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let bypass_sandbox = environment.sandbox && environment.mode == weavon_lua::Mode::Full;
     with_citation_hooks(&resource_path, &options, bypass_sandbox, context, run)
 }
@@ -531,8 +539,8 @@ fn yaml_references(
         ..Limits::default()
     };
     let entrance = Entrance::MetadataFile { name: path };
-    let root =
-        weavon_yaml::parse(text, limits).map_err(|error| Error::Parse(error.report(entrance)))?;
+    let root = weavon_yaml::parse(text, limits)
+        .map_err(|error| Error::Parse(error.report(entrance).into()))?;
     if let Kind::Mapping(entries) = &root.kind {
         for (key, value) in entries {
             if key.as_str() == Some("references")

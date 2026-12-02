@@ -78,7 +78,10 @@ impl Renderer<'_> {
                 literal(format!("{mark}{body}{mark}"))
             }
             Inline::SmallCaps(body) => wrap("[smallcaps]#", body, "#"),
-            Inline::Cite(_, body) => self.inlines(body, in_link, in_table),
+            Inline::Cite(b) => {
+                let (_, body) = &**b;
+                self.inlines(body, in_link, in_table)
+            }
             Inline::Quoted(kind, body) => {
                 let (open, close) = match (self.dialect == Dialect::Legacy, kind) {
                     (true, QuoteType::DoubleQuote) => ("``", "''"),
@@ -88,7 +91,8 @@ impl Renderer<'_> {
                 };
                 wrap(open, body, close)
             }
-            Inline::Code(_, code) => {
+            Inline::Code(b) => {
+                let (_, code) = &**b;
                 let value = if self.dialect == Dialect::Legacy {
                     code.replace('`', "\\'")
                 } else {
@@ -104,16 +108,21 @@ impl Renderer<'_> {
                 let value = if self.dialect == Dialect::Legacy {
                     format!("\\[{value}\\]")
                 } else {
-                    value.clone()
+                    value.to_string()
                 };
                 literal(format!("[latexmath]\n++++\n{value}\n++++"))
             }
-            Inline::RawInline(format, value) if format.0.eq_ignore_ascii_case("asciidoc") => {
+            Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
+                let (_, value) = &**b;
                 literal(value)
             }
             Inline::RawInline(..) => empty(),
-            Inline::Link(_, body, target) => self.link(body, target, in_table),
-            Inline::Image(attr, body, target) => {
+            Inline::Link(b) => {
+                let (_, body, target) = &**b;
+                self.link(body, target, in_table)
+            }
+            Inline::Image(b) => {
+                let (attr, body, target) = &**b;
                 self.image(attr, body, target, false, in_link, in_table)
             }
             Inline::Note(blocks) => match blocks.as_slice() {
@@ -121,7 +130,8 @@ impl Renderer<'_> {
                 [] => literal("footnote:[]"),
                 _ => literal("[multiblock footnote omitted]"),
             },
-            Inline::Span(attr, body) => {
+            Inline::Span(b) => {
+                let (attr, body) = &**b;
                 if attr.id.is_empty() && attr.classes.is_empty() {
                     return self.inlines(body, in_link, in_table);
                 }
@@ -243,7 +253,8 @@ fn joins_markup(inline: &Inline, before: bool) -> bool {
             };
             edge.is_some_and(char::is_alphanumeric)
         }
-        Inline::Link(_, body, target) if before => {
+        Inline::Link(b) if before => {
+            let (_, body, target) = &**b;
             matches!(body.as_slice(), [Inline::Str(label)]
                 if label == target.url.strip_prefix("mailto:").unwrap_or(&target.url))
         }

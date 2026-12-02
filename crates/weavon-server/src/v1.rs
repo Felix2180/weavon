@@ -295,7 +295,7 @@ fn writer_name(to: &str, mode: CompatMode) -> Result<String, Failure> {
     if formats::writer_with_mode(&name, mode).is_none() {
         return Err(Failure::bad(format!("Unknown output format '{name}'.")));
     }
-    Ok(name)
+    Ok(name.into_string())
 }
 
 /// Returns the media type of the output of a writer.
@@ -373,7 +373,7 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
             if !standalone && !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            (text.into_bytes(), false)
+            (text.into_string().into_bytes(), false)
         }
     };
     let mut response = reply(output_type(&writer, binary), body, scope)?;
@@ -498,8 +498,8 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let new = read(&body.new, "new", body.new_from.as_deref())?;
     context.check_deadline().map_err(fail)?;
     let options = DiffOptions {
-        author: body.author,
-        date: body.date,
+        author: body.author.map(Into::into),
+        date: body.date.map(Into::into),
         ..DiffOptions::default()
     };
     let result = diff_documents_with_check(&old, &new, &options, &mut running(scope))
@@ -533,7 +533,7 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
             if !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.into_bytes()
+            text.into_string().into_bytes()
         }
     };
     reply(content_type, body, scope)
@@ -687,7 +687,7 @@ mod tests {
                 .map(|index| {
                     let mut inlines = Vec::new();
                     for word in 0..60 {
-                        inlines.push(Inline::Str(format!("w{index}x{word}")));
+                        inlines.push(Inline::Str(format!("w{index}x{word}").into()));
                         inlines.push(Inline::Space);
                     }
                     inlines.push(Inline::Str(change.into()));

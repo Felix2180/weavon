@@ -53,7 +53,7 @@ enum Field<'a> {
     Integer(i64),
     Text(&'a str),
     Nil,
-    Texts(&'a [String]),
+    Texts(&'a [Text]),
     Integers(&'a [i64]),
     Extensions(Extensions),
     /// A set: a table from each name to `true`, without a metatable.
@@ -64,7 +64,7 @@ enum Field<'a> {
     Template(&'a Template),
 }
 
-fn optional_text(value: &Option<String>) -> Field<'_> {
+fn optional_text(value: &Option<Text>) -> Field<'_> {
     value.as_deref().map_or(Field::Nil, Field::Text)
 }
 
@@ -74,7 +74,13 @@ fn reader_fields(options: &ReaderOptions) -> Vec<(&'static str, Field<'_>)> {
     vec![
         (
             "abbreviations",
-            Field::Set(options.abbreviations.iter().map(String::as_str).collect()),
+            Field::Set(
+                options
+                    .abbreviations
+                    .iter()
+                    .map(weavon_ast::Text::as_str)
+                    .collect(),
+            ),
         ),
         ("columns", Integer(options.columns)),
         (
@@ -393,7 +399,7 @@ fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Nil | Value::Boolean(false))
 }
 
-fn text_list(cx: &Cx, value: &Value) -> Peek<Vec<String>> {
+fn text_list(cx: &Cx, value: &Value) -> Peek<Vec<Text>> {
     cx.list(value, |item| cx.text(item))
         .map_err(PeekError::thrown)
 }
@@ -401,7 +407,7 @@ fn text_list(cx: &Cx, value: &Value) -> Peek<Vec<String>> {
 /// A text field that Pandoc decodes from JSON.
 fn json_text(value: &Value) -> Peek<String> {
     match value {
-        Value::String(text) => Ok(text.text()),
+        Value::String(text) => Ok((text.text()).into_string()),
         other => Err(PeekError::Thrown(format!(
             "failed to decode: parsing Text failed, expected String, but encountered {}",
             json_kind(other)
@@ -462,12 +468,18 @@ fn show_reader(
         .collect::<Vec<_>>()
         .join(",");
     let list = |values: Vec<&str>| values.into_iter().map(quote).collect::<Vec<_>>().join(",");
-    let abbreviations = list(options.abbreviations.iter().map(String::as_str).collect());
+    let abbreviations = list(
+        options
+            .abbreviations
+            .iter()
+            .map(weavon_ast::Text::as_str)
+            .collect(),
+    );
     let classes = list(
         options
             .indented_code_classes
             .iter()
-            .map(String::as_str)
+            .map(weavon_ast::Text::as_str)
             .collect(),
     );
     let flag = |value| if value { "True" } else { "False" };

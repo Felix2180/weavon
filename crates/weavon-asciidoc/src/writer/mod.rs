@@ -2,7 +2,7 @@ mod blocks;
 mod inlines;
 mod tables;
 
-use weavon_ast::{Block, Inline, MetaValue, Pandoc};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text};
 use weavon_core::{Context, LogMessage, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, literal};
 use weavon_templates::{Context as TemplateContext, Val};
@@ -21,7 +21,7 @@ pub(super) fn write(
     options: &WriterOptions,
     context: &mut Context,
     dialect: Dialect,
-) -> Result<String> {
+) -> Result<Text> {
     let math = inspect(doc, context.limits.max_nesting_depth)?;
     let mut renderer = Renderer {
         options,
@@ -67,9 +67,10 @@ pub(super) fn write(
         let max = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
         template
             .render_limited(&variables, max, max)
+            .map(Into::into)
             .ok_or_else(|| limit("output size"))
     } else {
-        Ok(body)
+        Ok(body.into())
     };
     for message in renderer.messages {
         context.report(message);
@@ -125,22 +126,31 @@ fn inspect(doc: &Pandoc, limit_depth: usize) -> Result<bool> {
             Node::Blocks(blocks) => {
                 for block in blocks {
                     match block {
-                        Block::Plain(inlines)
-                        | Block::Para(inlines)
-                        | Block::Header(_, _, inlines) => {
+                        Block::Plain(inlines) | Block::Para(inlines) => {
+                            stack.push((next, Node::Inlines(inlines)))
+                        }
+                        Block::Header(b) => {
+                            let (_, _, inlines) = &**b;
                             stack.push((next, Node::Inlines(inlines)))
                         }
                         Block::LineBlock(lines) => {
                             stack.extend(lines.iter().map(|line| (next, Node::Inlines(line))))
                         }
-                        Block::BlockQuote(blocks) | Block::Div(_, blocks) => {
+                        Block::BlockQuote(blocks) => stack.push((next, Node::Blocks(blocks))),
+                        Block::Div(b) => {
+                            let (_, blocks) = &**b;
                             stack.push((next, Node::Blocks(blocks)))
                         }
-                        Block::Figure(_, caption, blocks) => {
+                        Block::Figure(b) => {
+                            let (_, caption, blocks) = &**b;
                             stack.push((next, Node::Blocks(&caption.long)));
                             stack.push((next, Node::Blocks(blocks)));
                         }
-                        Block::BulletList(items) | Block::OrderedList(_, items) => {
+                        Block::BulletList(items) => {
+                            stack.extend(items.iter().map(|item| (next, Node::Blocks(item))))
+                        }
+                        Block::OrderedList(b) => {
+                            let (_, items) = &**b;
                             stack.extend(items.iter().map(|item| (next, Node::Blocks(item))))
                         }
                         Block::DefinitionList(items) => {
@@ -184,11 +194,19 @@ fn inspect(doc: &Pandoc, limit_depth: usize) -> Result<bool> {
                         | Inline::Superscript(xs)
                         | Inline::Subscript(xs)
                         | Inline::SmallCaps(xs)
-                        | Inline::Quoted(_, xs)
-                        | Inline::Cite(_, xs)
-                        | Inline::Link(_, xs, _)
-                        | Inline::Image(_, xs, _)
-                        | Inline::Span(_, xs) => stack.push((next, Node::Inlines(xs))),
+                        | Inline::Quoted(_, xs) => stack.push((next, Node::Inlines(xs))),
+                        Inline::Cite(b) => {
+                            let (_, xs) = &**b;
+                            stack.push((next, Node::Inlines(xs)))
+                        }
+                        Inline::Link(b) | Inline::Image(b) => {
+                            let (_, xs, _) = &**b;
+                            stack.push((next, Node::Inlines(xs)))
+                        }
+                        Inline::Span(b) => {
+                            let (_, xs) = &**b;
+                            stack.push((next, Node::Inlines(xs)))
+                        }
                         Inline::Note(blocks) => stack.push((next, Node::Blocks(blocks))),
                         Inline::Math(..) => math = true,
                         _ => {}

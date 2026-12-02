@@ -1,5 +1,17 @@
 use super::*;
 
+fn heading_tag(level: i64) -> Option<&'static str> {
+    Some(match level {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        4 => "h4",
+        5 => "h5",
+        6 => "h6",
+        _ => return None,
+    })
+}
+
 impl Html<'_> {
     /// Returns the level of the heading at the start of a block: a heading, or a
     /// div whose first block is such a block. Such a block closes the sections
@@ -11,8 +23,12 @@ impl Html<'_> {
         let mut current = block;
         let level = loop {
             match current {
-                Block::Header(level, ..) => break Some(*level),
-                Block::Div(_, content) => {
+                Block::Header(b) => {
+                    let (level, ..) = &**b;
+                    break Some(*level);
+                }
+                Block::Div(b) => {
+                    let (_, content) = &**b;
                     let key: *const Block = current;
                     if let Some(&level) = known.get(&key) {
                         break level;
@@ -39,15 +55,20 @@ impl Html<'_> {
     /// or a lower level.
     pub(super) fn section_level(&self, block: &Block) -> Option<i64> {
         match block {
-            Block::Header(level, ..) => Some(*level),
-            Block::Div(_, content) => match content.split_first() {
-                Some((Block::Header(level, ..), rest))
-                    if !self.holds_a_second_section(*level, rest) =>
-                {
-                    Some(*level)
+            Block::Header(b) => {
+                let (level, ..) = &**b;
+                Some(*level)
+            }
+            Block::Div(b) => {
+                let (_, content) = &**b;
+                match content.split_first() {
+                    Some((Block::Header(b), rest)) if !self.holds_a_second_section(b.0, rest) => {
+                        let (level, ..) = &**b;
+                        Some(*level)
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         }
     }
@@ -86,10 +107,10 @@ impl Html<'_> {
             }
             open.push((index, level));
         }
-        ends.iter()
-            .enumerate()
-            .map(|(index, end)| end.saturating_sub(index))
-            .collect()
+        for (index, end) in ends.iter_mut().enumerate() {
+            *end = end.saturating_sub(index);
+        }
+        ends
     }
 
     /// Returns the number of units of `section_units` in a list of blocks:
@@ -108,9 +129,9 @@ impl Html<'_> {
         count
     }
 
-    /// Renders blocks and groups each heading with the blocks after it into a section.
+    /// Writes blocks and groups each heading with the blocks after it into a section.
     /// Each nested section and each nested div of this path counts as one depth level.
-    pub(crate) fn section_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Doc> {
+    pub(crate) fn section_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
         self.section_units(blocks, None, depth, "\n", &[])
     }
 
@@ -125,7 +146,7 @@ impl Html<'_> {
         depth: usize,
         separator: &str,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let depth = self.enter(depth)?;
         let computed;
         let spans = match spans {
@@ -135,13 +156,36 @@ impl Html<'_> {
                 &computed
             }
         };
-        let mut doc = empty();
         let mut first = true;
         let mut index = 0;
         while let Some(block) = blocks.get(index).map(Borrow::borrow) {
             let mut next = index + 1;
-            let (unit, section) = match block {
-                Block::Header(level, attr, inlines) => {
+            let part = match block {
+                Block::Header(..) => None,
+                Block::Div(b) => {
+                    let (attr, content) = &**b;
+                    match div_part(self, attr, content) {
+                        DivPart::Block if self.hide_slide_notes(attr) => {
+                            index = next;
+                            continue;
+                        }
+                        part => Some(part),
+                    }
+                }
+                other if self.block_present(other) => None,
+                other => {
+                    self.report_skipped_block(other);
+                    index = next;
+                    continue;
+                }
+            };
+            if !first {
+                self.out.text(separator);
+            }
+            first = false;
+            let section = match (block, part) {
+                (Block::Header(b), _) => {
+                    let (level, attr, inlines) = &**b;
                     let span = spans.get(index).copied().unwrap_or_default();
                     next = (index + span).clamp(index + 1, blocks.len());
                     let section = LooseSection {
@@ -151,52 +195,42 @@ impl Html<'_> {
                         rest: blocks.get(index + 1..next).unwrap_or_default(),
                         rest_spans: spans.get(index + 1..next),
                     };
-                    (self.header_section(&section, depth, extra)?, true)
+                    self.header_section(&section, depth, extra)?;
+                    true
                 }
-                Block::Div(attr, content) => {
-                    let Some(unit) = self.div_unit(attr, content, depth, extra)? else {
-                        index = next;
-                        continue;
-                    };
-                    unit
+                (Block::Div(b), Some(part)) => {
+                    let (attr, content) = &**b;
+                    self.div_unit(attr, content, part, depth, extra)?
                 }
-                other if self.block_present(other) => {
-                    (self.block_with(other, depth, extra.to_vec())?, false)
-                }
-                other => {
-                    self.report_skipped_block(other);
-                    index = next;
-                    continue;
+                (other, _) => {
+                    self.block_with(other, depth, extra.to_vec())?;
+                    false
                 }
             };
-            if !first {
-                doc += lit(separator);
-            }
-            first = false;
-            doc += unit;
             // Pandoc writes the pending block notes after each block at level 0
             // and after a section at level 1.
             if self.block_level == 0 || (self.block_level == 1 && section) {
-                self.flush_notes(&mut doc, ReferenceLocation::EndOfBlock, "")?;
+                self.flush_notes(ReferenceLocation::EndOfBlock, "")?;
             }
             index = next;
         }
-        Ok(doc)
+        Ok(())
     }
 
+    /// Writes a div of the section path. Returns `true` when the div is a section.
     fn div_unit(
         &mut self,
         attr: &Attr,
         content: &[Block],
+        part: DivPart<'_>,
         depth: usize,
         extra: &[(String, String)],
-    ) -> Result<Option<(Doc, bool)>> {
-        let unit = match div_part(self, attr, content) {
-            DivPart::Block if self.hide_slide_notes(attr) => return Ok(None),
-            DivPart::Block => (
-                self.div(attr, content, depth, true, extra.to_vec())?,
-                attr.has_class("section"),
-            ),
+    ) -> Result<bool> {
+        match part {
+            DivPart::Block => {
+                self.div(attr, content, depth, true, extra.to_vec())?;
+                Ok(attr.has_class("section"))
+            }
             DivPart::Heading(heading) => {
                 let section = LooseSection {
                     level: heading.level,
@@ -205,23 +239,24 @@ impl Html<'_> {
                     rest: heading.rest,
                     rest_spans: None,
                 };
-                (self.header_section(&section, depth, extra)?, true)
+                self.header_section(&section, depth, extra)?;
+                Ok(true)
             }
             DivPart::Section(own, heading) => {
-                (self.div_section(&own, &heading, depth, extra)?, true)
+                self.div_section(&own, &heading, depth, extra)?;
+                Ok(true)
             }
-        };
-        Ok(Some(unit))
+        }
     }
 
-    /// Renders a heading and the blocks of its section. Without a section
+    /// Writes a heading and the blocks of its section. Without a section
     /// element, `extra` goes to the heading and to each unit of the section.
     fn header_section<B: Borrow<Block>>(
         &mut self,
         section: &LooseSection<'_, B>,
         depth: usize,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let &LooseSection {
             level,
             heading: attr,
@@ -231,6 +266,38 @@ impl Html<'_> {
         } = section;
         let number = self.next_section_number(level, attr);
         self.open_toc_entry(level, &attr.id, &attr.classes, number.as_ref(), inlines)?;
+        let moves = attr
+            .attributes
+            .iter()
+            .any(|(key, value)| is_section_key(key, value));
+        if self.slides.is_none()
+            && !self.section_divs()
+            && !moves
+            && extra.is_empty()
+            && attr.classes.is_empty()
+            && attr.attributes.is_empty()
+            && number.is_none()
+            && self.html5()
+            && !self.epub()
+            && self.options.identifier_prefix.is_empty()
+            && let Some(tag) = heading_tag(level)
+        {
+            if attr.id.is_empty() {
+                self.open_empty(tag);
+            } else {
+                self.open_str(tag, &[("id", attr.id.as_str())]);
+            }
+            self.inlines(inlines, depth)?;
+            self.close(tag);
+            if self.block_level == 0 {
+                self.flush_notes(ReferenceLocation::EndOfBlock, &attr.id)?;
+            }
+            self.stream_section_children(children_blocks, |w| {
+                w.section_children(children_blocks, rest_spans, depth, extra)
+            })?;
+            self.toc_open.pop();
+            return self.flush_leaf_section_notes(children_blocks);
+        }
         // Pandoc moves the keys `role` and `epub:type` from a heading to its
         // section, and then writes the section element also without
         // `--section-divs`.
@@ -259,17 +326,20 @@ impl Html<'_> {
             };
             return self.slide_section(slides, &slide, &attrs, number.as_ref(), depth);
         }
-        let moves = attr
-            .attributes
-            .iter()
-            .any(|(key, value)| is_section_key(key, value));
         if self.section_divs() || moves {
             let section_attr = Attr::new(
                 attr.id.clone(),
                 self.section_classes(level, &attr.classes, &[]),
                 attr.attributes.clone(),
             );
-            let mut body = self.header(
+            let name = if self.html5() { "section" } else { "div" };
+            let added = number.as_ref().and_then(|n| n.added.as_deref());
+            // Pandoc computes the attributes of the section after its content.
+            let (mut attrs, later) = self.warn_later(|w| w.numbered_attrs(&section_attr, added));
+            attrs.extend(extra.iter().cloned());
+            self.open(name, &attrs);
+            self.out.newline();
+            self.header(
                 level,
                 &header_attr,
                 Attrs::new(),
@@ -278,21 +348,21 @@ impl Html<'_> {
                 depth,
             )?;
             if self.block_level == 0 {
-                self.flush_notes(&mut body, ReferenceLocation::EndOfBlock, "")?;
+                self.flush_notes(ReferenceLocation::EndOfBlock, "")?;
             }
-            let children = self.section_children(children_blocks, rest_spans, depth, &[])?;
+            self.stream_section_children(children_blocks, |w| {
+                w.section_children(children_blocks, rest_spans, depth, &[])
+            })?;
             self.toc_open.pop();
-            self.then_section_children(&mut body, children, children_blocks);
-            self.flush_leaf_section_notes(&mut body, children_blocks)?;
-            let name = if self.html5() { "section" } else { "div" };
-            let added = number.as_ref().and_then(|n| n.added.as_deref());
-            let mut attrs = self.numbered_attrs(&section_attr, added);
-            attrs.extend(extra.iter().cloned());
-            return Ok(self.block_element(name, &attrs, body));
+            self.flush_leaf_section_notes(children_blocks)?;
+            self.out.newline();
+            self.close(name);
+            self.report_later(later);
+            return Ok(());
         }
         let mut trailing = self.attrs(&Attr::new(attr.id.clone(), Vec::new(), Vec::new()));
         trailing.extend(extra.iter().cloned());
-        let mut header = self.header(
+        self.header(
             level,
             &header_attr,
             trailing,
@@ -301,13 +371,13 @@ impl Html<'_> {
             depth,
         )?;
         if self.block_level == 0 {
-            self.flush_notes(&mut header, ReferenceLocation::EndOfBlock, &attr.id)?;
+            self.flush_notes(ReferenceLocation::EndOfBlock, &attr.id)?;
         }
-        let children = self.section_children(children_blocks, rest_spans, depth, extra)?;
+        self.stream_section_children(children_blocks, |w| {
+            w.section_children(children_blocks, rest_spans, depth, extra)
+        })?;
         self.toc_open.pop();
-        self.then_section_children(&mut header, children, children_blocks);
-        self.flush_leaf_section_notes(&mut header, children_blocks)?;
-        Ok(header)
+        self.flush_leaf_section_notes(children_blocks)
     }
 
     pub(super) fn has_section_blocks<B: Borrow<Block>>(&self, blocks: &[B]) -> bool {
@@ -318,18 +388,44 @@ impl Html<'_> {
         }
     }
 
-    /// Adds the children on a new line. A block that gives no HTML still
-    /// ends the heading line. Slide pauses do not count as blocks.
-    pub(super) fn then_section_children<B: Borrow<Block>>(
-        &self,
-        doc: &mut Doc,
-        children: Doc,
+    /// Streams section children directly into the active sink, deferring the
+    /// leading line break until content arrives so nested sections stay O(N).
+    /// A block that produces no HTML still ends the heading line.
+    pub(super) fn stream_section_children<B: Borrow<Block>>(
+        &mut self,
         blocks: &[B],
-    ) {
+        write: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let deferred = self.out.defer_cr();
+        let result = write(self);
+        let wrote = self.out.end_deferred_cr(deferred);
+        result?;
+        if !wrote && self.has_section_blocks(blocks) {
+            self.out.newline();
+        }
+        Ok(())
+    }
+
+    /// Streams `write` directly into the active sink, emitting `cr` before its
+    /// first non-empty event without recording a tape.
+    pub(super) fn stream_then_lines(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let deferred = self.out.defer_cr();
+        let result = write(self);
+        let _ = self.out.end_deferred_cr(deferred);
+        result
+    }
+
+    /// Writes the children on a new line. A block that gives no HTML still
+    /// ends the heading line. Slide pauses do not count as blocks.
+    pub(super) fn then_section_children<B: Borrow<Block>>(&mut self, children: Tape, blocks: &[B]) {
         if children.is_empty() && self.has_section_blocks(blocks) {
-            *doc += lit_static("\n");
+            self.out.newline();
+            self.out.recycle(children);
         } else {
-            then_lines(doc, children);
+            then_lines(&mut self.out, children);
         }
     }
 
@@ -388,7 +484,7 @@ impl Html<'_> {
             if !self.html5() {
                 classes.push(Text::from("section"));
             }
-            classes.push(format!("level{level}"));
+            classes.push(format!("level{level}").into());
         }
         classes.extend(header.iter().cloned());
         classes.extend(div.iter().cloned());
@@ -424,7 +520,7 @@ impl Html<'_> {
         let generated = self.count_section(level, attr)?;
         Some(match own_number(attr) {
             Some(own) => SectionNumber {
-                shown: own.clone(),
+                shown: own.to_string(),
                 added: None,
             },
             None => SectionNumber {
@@ -441,7 +537,7 @@ impl Html<'_> {
             self.options.number_sections && !n.is_empty() && !attr.has_class("unnumbered")
         })?;
         Some(SectionNumber {
-            shown: own.clone(),
+            shown: own.to_string(),
             added: None,
         })
     }
@@ -476,12 +572,7 @@ impl Html<'_> {
         Some(parts.join("."))
     }
 
-    fn number_and_inlines(
-        &mut self,
-        number: &str,
-        inlines: &[Inline],
-        depth: usize,
-    ) -> Result<Doc> {
+    fn number_and_inlines(&mut self, number: &str, inlines: &[Inline], depth: usize) -> Result<()> {
         if number.is_empty() {
             return self.inlines(inlines, depth);
         }
@@ -489,19 +580,19 @@ impl Html<'_> {
         // Pandoc escapes the number as an attribute value (also `"` and `'`),
         // without the presentation selector of U+21A9.
         let text = escape_attribute(number, false);
-        let text = if self.wraps() {
-            words(&text)
+        self.open("span", &attrs);
+        if self.wraps() {
+            write_words(&mut self.out, &text);
         } else {
-            lit(&text)
-        };
-        let mut body = self.inline_element("span", &attrs, text);
-        body += if self.wraps() {
-            space()
+            self.out.text(&text);
+        }
+        self.close("span");
+        if self.wraps() {
+            self.out.space();
         } else {
-            lit_static(" ")
-        };
-        body += self.inlines(inlines, depth)?;
-        Ok(body)
+            self.out.text(" ");
+        }
+        self.inlines(inlines, depth)
     }
 
     /// Renders a div that is the section element of its first heading.
@@ -511,7 +602,7 @@ impl Html<'_> {
         heading: &LeadingHeading<'_>,
         depth: usize,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let &LeadingHeading {
             level,
             attr: ref header,
@@ -536,17 +627,23 @@ impl Html<'_> {
             let attrs = self.div_section_attrs(section, level, number.as_ref(), extra);
             return self.slide_section(slides, &slide, &attrs, number.as_ref(), depth);
         }
-        let mut body = self.header(level, header, Attrs::new(), number.as_ref(), inlines, depth)?;
-        if self.block_level == 0 {
-            self.flush_notes(&mut body, ReferenceLocation::EndOfBlock, "")?;
-        }
-        let children = self.section_children(rest, None, depth, &[])?;
-        self.toc_open.pop();
-        self.then_section_children(&mut body, children, rest);
-        self.flush_leaf_section_notes(&mut body, rest)?;
         let name = if self.html5() { "section" } else { "div" };
-        let attrs = self.div_section_attrs(section, level, number.as_ref(), extra);
-        Ok(self.block_element(name, &attrs, body))
+        // Pandoc computes the attributes of the section after its content.
+        let (attrs, later) =
+            self.warn_later(|w| w.div_section_attrs(section, level, number.as_ref(), extra));
+        self.open(name, &attrs);
+        self.out.newline();
+        self.header(level, header, Attrs::new(), number.as_ref(), inlines, depth)?;
+        if self.block_level == 0 {
+            self.flush_notes(ReferenceLocation::EndOfBlock, "")?;
+        }
+        self.stream_section_children(rest, |w| w.section_children(rest, None, depth, &[]))?;
+        self.toc_open.pop();
+        self.flush_leaf_section_notes(rest)?;
+        self.out.newline();
+        self.close(name);
+        self.report_later(later);
+        Ok(())
     }
 
     fn div_section_attrs(
@@ -570,16 +667,20 @@ impl Html<'_> {
     /// Returns the element and the attributes of a heading. HTML5 writes an
     /// added section number before the pairs.
     #[inline(never)]
-    fn header_attrs(&self, level: i64, attr: &Attr, added: Option<&str>) -> (String, Attrs) {
+    fn header_attrs(&self, level: i64, attr: &Attr, added: Option<&str>) -> (&'static str, Attrs) {
         let mut attrs = Attrs::new();
-        let mut classes = unique_classes(&attr.classes);
-        let name = match level {
-            1..=6 => format!("h{level}"),
-            7.. => {
+        let mut classes = if attr.classes.is_empty() {
+            Vec::new()
+        } else {
+            unique_classes(&attr.classes)
+        };
+        let name = match heading_tag(level) {
+            Some(tag) => tag,
+            None if level >= 7 => {
                 classes.insert(0, "heading".into());
-                "p".to_owned()
+                "p"
             }
-            _ => "p".to_owned(),
+            None => "p",
         };
         if !attr.id.is_empty() {
             attrs.push(("id".into(), self.prefixed(&attr.id)));
@@ -591,16 +692,14 @@ impl Html<'_> {
             if let Some(number) = added {
                 attrs.push(("data-number".into(), number.to_owned()));
             }
-            attrs.extend(self.key_values(&attr.attributes));
-        } else {
+            if !attr.attributes.is_empty() {
+                attrs.extend(self.key_values(&attr.attributes));
+            }
+        } else if !attr.attributes.is_empty() {
             let known: Vec<(Text, Text)> = attr
                 .attributes
                 .iter()
-                .filter(|(key, _)| {
-                    HTML4_HEADING_ATTRIBUTES
-                        .binary_search(&key.as_str())
-                        .is_ok()
-                })
+                .filter(|(key, _)| is_html4_heading_attribute(key.as_str()))
                 .cloned()
                 .collect();
             attrs.extend(self.key_values(&known));
@@ -608,7 +707,7 @@ impl Html<'_> {
         (name, attrs)
     }
 
-    /// Renders a heading. `trailing` are attributes after its own attributes.
+    /// Writes a heading. `trailing` are attributes after its own attributes.
     pub(super) fn header(
         &mut self,
         level: i64,
@@ -617,15 +716,14 @@ impl Html<'_> {
         number: Option<&SectionNumber>,
         inlines: &[Inline],
         depth: usize,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let added = number.and_then(|n| n.added.as_deref());
         let (name, mut attrs) = self.header_attrs(level, attr, added);
         attrs.extend(trailing);
-        let body = match number {
-            Some(number) => self.number_and_inlines(&number.shown, inlines, depth)?,
-            None => self.inlines(inlines, depth)?,
-        };
-        Ok(self.inline_element(&name, &attrs, body))
+        self.inline_element(name, &attrs, |w| match number {
+            Some(number) => w.number_and_inlines(&number.shown, inlines, depth),
+            None => w.inlines(inlines, depth),
+        })
     }
 
     /// Renders a div whose first class is `section` and whose first block is
@@ -640,7 +738,7 @@ impl Html<'_> {
         section: &LooseSection<'_>,
         depth: usize,
         extra: Attrs,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let &LooseSection {
             level,
             heading,
@@ -665,25 +763,55 @@ impl Html<'_> {
             trailing.extend(extra.iter().cloned());
             inner_extra.clone_from(&extra);
         }
-        let mut body = self.header(level, heading, trailing, number.as_ref(), inlines, depth)?;
-        let mut inner = if self.slides.is_some() && rest.iter().any(slides::is_pause) {
-            self.block_content(rest, depth, "\n", &inner_extra)?
-        } else {
-            self.lines(rest, depth, "\n", &inner_extra)?
-        };
-        self.flush_loose_section_notes(&mut inner, rest)?;
+        let name = if self.html5() { "section" } else { "div" };
+        let mut later = Vec::new();
+        if !collapses {
+            // Pandoc computes the attributes of the section after its content.
+            let (mut attrs, warnings) = self.warn_later(|w| {
+                w.attrs(&Attr::new(div.id.clone(), classes, div.attributes.clone()))
+            });
+            later = warnings;
+            attrs.extend(extra);
+            self.open(name, &attrs);
+            self.out.newline();
+        }
+        self.header(level, heading, trailing, number.as_ref(), inlines, depth)?;
         if collapses {
             if self.has_section_blocks(rest) {
-                body += lit_static("\n");
-                body += inner;
+                self.out.newline();
+                if self.slides.is_some() && rest.iter().any(slides::is_pause) {
+                    self.block_content(rest, depth, "\n", &inner_extra)?;
+                } else {
+                    self.lines(rest, depth, "\n", &inner_extra)?;
+                }
+                self.flush_loose_section_notes(rest)?;
+            } else if rest.is_empty() {
+                self.flush_loose_section_notes(rest)?;
+            } else {
+                let inner = self.record(|w| {
+                    if w.slides.is_some() && rest.iter().any(slides::is_pause) {
+                        w.block_content(rest, depth, "\n", &inner_extra)?;
+                    } else {
+                        w.lines(rest, depth, "\n", &inner_extra)?;
+                    }
+                    w.flush_loose_section_notes(rest)
+                })?;
+                self.out.recycle(inner);
             }
-            return Ok(body);
+            return Ok(());
         }
-        self.then_section_children(&mut body, inner, rest);
-        let name = if self.html5() { "section" } else { "div" };
-        let mut attrs = self.attrs(&Attr::new(div.id.clone(), classes, div.attributes.clone()));
-        attrs.extend(extra);
-        Ok(self.block_element(name, &attrs, body))
+        self.stream_section_children(rest, |w| {
+            if w.slides.is_some() && rest.iter().any(slides::is_pause) {
+                w.block_content(rest, depth, "\n", &inner_extra)?;
+            } else {
+                w.lines(rest, depth, "\n", &inner_extra)?;
+            }
+            w.flush_loose_section_notes(rest)
+        })?;
+        self.out.newline();
+        self.close(name);
+        self.report_later(later);
+        Ok(())
     }
 }
 
@@ -692,7 +820,8 @@ impl Html<'_> {
 pub(super) fn holds_a_section_div(blocks: &[Block]) -> bool {
     let mut stack: Vec<&Block> = blocks.iter().collect();
     while let Some(block) = stack.pop() {
-        if let Block::Div(attr, content) = block {
+        if let Block::Div(b) = block {
+            let (attr, content) = &**b;
             if attr.classes.first().is_some_and(|c| c == "section") {
                 return true;
             }
@@ -726,7 +855,7 @@ fn list_difference<T: Clone + Eq + std::hash::Hash>(items: &[T], remove: &[T]) -
 /// `tools/attributes.py` found these keys with the oracle.
 /// A `role` with a value that a heading permits stays on the heading.
 fn is_section_key(key: &str, value: &str) -> bool {
-    SECTION_ATTRIBUTES.contains(&key) && !(key == "role" && HEADING_ROLES.contains(&value))
+    is_section_attribute(key) && !(key == "role" && HEADING_ROLES.contains(&value))
 }
 
 /// The roles that stay on a heading, from the oracle probe of `tools/sections.py`.
@@ -809,9 +938,10 @@ pub(super) fn div_part<'a>(writer: &Html<'_>, div: &Attr, content: &'a [Block]) 
     if never_a_section(div) {
         return DivPart::Block;
     }
-    let Some((Block::Header(level, header, inlines), rest)) = content.split_first() else {
+    let Some((Block::Header(b), rest)) = content.split_first() else {
         return DivPart::Block;
     };
+    let (level, header, inlines) = &**b;
     if writer.holds_a_second_section(*level, rest) {
         return DivPart::Block;
     }
@@ -857,7 +987,7 @@ pub(super) fn div_part<'a>(writer: &Html<'_>, div: &Attr, content: &'a [Block]) 
     }
     // A heading with the identifier of the div gives it to the section only.
     let (section_id, header_id) = if div.id.is_empty() || div.id == header.id {
-        (header.id.clone(), Text::new())
+        (header.id.clone(), Text::default())
     } else {
         (div.id.clone(), header.id.clone())
     };
@@ -890,4 +1020,85 @@ pub(super) fn div_part<'a>(writer: &Html<'_>, div: &Attr, content: &'a [Block]) 
             rest,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use weavon_ast::{Attr, Block, Inline, Meta, Pandoc};
+    use weavon_core::{Context, Output, WriterOptions};
+
+    fn render_html5(doc: &Pandoc, options: &WriterOptions) -> String {
+        let writer = crate::writer("html5").expect("html5 writer");
+        let mut ctx = Context::pure();
+        match writer.write(doc, options, &mut ctx).expect("write html5") {
+            Output::Text(text) => text.into_string(),
+            other => panic!("expected text output, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deeply_nested_html_sections_stream_without_recording_tapes() {
+        const DEPTH: usize = 64;
+
+        // 64 nested `<div class="section">` sections with increasing heading levels.
+        let mut inner = vec![Block::Para(vec![Inline::Str("leaf".into())])];
+        for level in (1..=DEPTH).rev() {
+            let mut children = Vec::with_capacity(1 + inner.len());
+            children.push(Block::header(
+                level as i64,
+                Attr::new(format!("s{level}"), Vec::new(), Vec::new()),
+                vec![Inline::Str(format!("H{level}").into())],
+            ));
+            children.extend(inner);
+            inner = vec![Block::div(
+                Attr::new(format!("d{level}"), vec!["section".into()], Vec::new()),
+                children,
+            )];
+        }
+
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: inner,
+        };
+        let mut options = WriterOptions::default();
+        options.section_divs = true;
+
+        let _ = crate::html::take_record_calls();
+        let html = render_html5(&doc, &options);
+        let recordings = crate::html::take_record_calls();
+
+        assert_eq!(
+            recordings, 0,
+            "nested HTML sections should stream directly without tape recording"
+        );
+        assert_eq!(html.matches("<section ").count(), DEPTH);
+        assert_eq!(html.matches("</section>").count(), DEPTH);
+        assert!(html.contains("<p id=\"s64\" class=\"heading\">H64</p>\n<p>leaf</p>\n</section>"));
+
+        // Also test 64 nested heading levels (`1..=64`) with `--section-divs` enabled.
+        let heading_blocks: Vec<Block> = (1..=DEPTH as i64)
+            .map(|level| {
+                Block::header(
+                    level,
+                    Attr::new(format!("h{level}"), Vec::new(), Vec::new()),
+                    vec![Inline::Str(format!("L{level}").into())],
+                )
+            })
+            .chain(std::iter::once(Block::Para(vec![Inline::Str(
+                "body".into(),
+            )])))
+            .collect();
+        let heading_doc = Pandoc {
+            meta: Meta::default(),
+            blocks: heading_blocks,
+        };
+        let _ = crate::html::take_record_calls();
+        let heading_html = render_html5(&heading_doc, &options);
+        let heading_recordings = crate::html::take_record_calls();
+
+        assert_eq!(heading_recordings, 0);
+        assert_eq!(heading_html.matches("<section ").count(), DEPTH);
+        assert_eq!(heading_html.matches("</section>").count(), DEPTH);
+        assert!(heading_html.contains("<p class=\"heading\">L64</p>\n<p>body</p>\n</section>"));
+    }
 }

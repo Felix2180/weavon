@@ -60,18 +60,15 @@ impl Host for MockHost {
         state.fetched.push(url.to_owned());
         if self.sandboxed {
             return Err(Error::Http {
-                url: url.to_owned(),
-                message: "sandbox".to_owned(),
+                url: url.into(),
+                message: "sandbox".into(),
             });
         }
         match state.replies.get(url) {
-            Some(body) => Ok((
-                body.as_bytes().to_vec(),
-                Some("application/json".to_owned()),
-            )),
+            Some(body) => Ok((body.as_bytes().to_vec(), Some("application/json".into()))),
             None => Err(Error::Http {
-                url: url.to_owned(),
-                message: "404".to_owned(),
+                url: url.into(),
+                message: "404".into(),
             }),
         }
     }
@@ -439,7 +436,9 @@ fn update_mode_fetches_missing_keys_and_writes_a_stable_lockfile() {
     let ids: Vec<String> = references
         .iter()
         .filter_map(|item| match item {
-            MetaValue::MetaMap(map) => map.get("id").map(weavon_core::shared::stringify_meta),
+            MetaValue::MetaMap(map) => map
+                .get("id")
+                .map(|v| weavon_core::shared::stringify_meta(v).into_string()),
             _ => None,
         })
         .collect();

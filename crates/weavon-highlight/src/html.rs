@@ -309,13 +309,16 @@ pub fn html_inline(opts: &FormatOptions, lines: &[SourceLine]) -> HtmlInline {
         .filter(|class| seen.insert(class.as_str()))
         .cloned()
         .collect();
-    let content: Vec<String> = lines
-        .iter()
-        .map(|line| tokens_to_html(opts, line))
-        .collect();
+    let mut content = String::with_capacity(html_capacity(lines));
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            content.push('\n');
+        }
+        tokens_to_html(&mut content, opts, line);
+    }
     HtmlInline {
         attributes: code_attributes(opts, &classes),
-        content: content.join("\n"),
+        content,
     }
 }
 
@@ -349,15 +352,18 @@ pub fn html_block(opts: &FormatOptions, lines: &[SourceLine], version: HtmlVersi
     // Haskell's `[start..]` stops at the largest `Int`, and `zipWith` drops
     // the lines after it.
     let numbers = std::iter::successors(Some(opts.start_number), |n| n.checked_add(1));
-    let content: Vec<String> = numbers
-        .zip(lines)
-        .map(|(number, line)| line_to_html(opts, version, number, line))
-        .collect();
-    let code = format!(
-        "<code{}>{}</code>",
-        render_attributes(&code_attributes(opts, &opts.code_classes)),
-        content.join("\n")
-    );
+    let per_line = 64 + 2 * opts.line_id_prefix.len();
+    let mut code = String::with_capacity(html_capacity(lines) + per_line * lines.len() + 64);
+    code.push_str("<code");
+    render_attributes_into(&mut code, &code_attributes(opts, &opts.code_classes));
+    code.push('>');
+    for (i, (number, line)) in numbers.zip(lines).enumerate() {
+        if i > 0 {
+            code.push('\n');
+        }
+        line_to_html(&mut code, opts, version, number, line);
+    }
+    code.push_str("</code>");
     HtmlBlock {
         div: vec![("class".to_string(), "sourceCode".to_string())],
         pre: vec![("class".to_string(), pre_classes.join(" "))],
@@ -410,33 +416,53 @@ fn code_attributes(opts: &FormatOptions, classes: &[String]) -> HtmlAttributes {
     attributes
 }
 
+/// A first estimate of the size of the HTML text of the tokens of `lines`.
+fn html_capacity(lines: &[SourceLine]) -> usize {
+    lines
+        .iter()
+        .flatten()
+        .map(|(_, text)| text.len() + 24)
+        .sum::<usize>()
+        + lines.len()
+}
+
 fn line_to_html(
+    out: &mut String,
     opts: &FormatOptions,
     version: HtmlVersion,
     number: i64,
     line: &SourceLine,
-) -> String {
-    let id = escape_html(&format!("{}{number}", opts.line_id_prefix));
-    let mut anchor = format!("<a href=\"#{id}\"");
+) {
+    use std::fmt::Write as _;
+    let id = |out: &mut String| {
+        escape_html_into(out, &opts.line_id_prefix);
+        // A number has no character to escape.
+        let _ = write!(out, "{number}");
+    };
+    out.push_str("<span id=\"");
+    id(out);
+    out.push_str("\"><a href=\"#");
+    id(out);
+    out.push('"');
     match (version, opts.number_lines) {
         (HtmlVersion::Html4, _) => {}
-        (HtmlVersion::Html5, false) => anchor.push_str(" aria-hidden=\"true\""),
-        (HtmlVersion::Html5, true) => anchor.push_str(&format!(" aria-label=\"{number}\"")),
+        (HtmlVersion::Html5, false) => out.push_str(" aria-hidden=\"true\""),
+        (HtmlVersion::Html5, true) => {
+            let _ = write!(out, " aria-label=\"{number}\"");
+        }
     }
     if !opts.number_lines {
-        anchor.push_str(" tabindex=\"-1\"");
+        out.push_str(" tabindex=\"-1\"");
     }
-    format!(
-        "<span id=\"{id}\">{anchor}></a>{}</span>",
-        tokens_to_html(opts, line)
-    )
+    out.push_str("></a>");
+    tokens_to_html(out, opts, line);
+    out.push_str("</span>");
 }
 
-fn tokens_to_html(opts: &FormatOptions, line: &SourceLine) -> String {
-    let mut out = String::new();
+fn tokens_to_html(out: &mut String, opts: &FormatOptions, line: &SourceLine) {
     for (token_type, text) in line {
         if *token_type == TokenType::Normal {
-            out.push_str(&escape_html(text));
+            escape_html_into(out, text);
             continue;
         }
         out.push_str("<span class=\"");
@@ -448,33 +474,46 @@ fn tokens_to_html(opts: &FormatOptions, line: &SourceLine) -> String {
             out.push_str("Tok\"");
         }
         out.push('>');
-        out.push_str(&escape_html(text));
+        escape_html_into(out, text);
         out.push_str("</span>");
     }
-    out
 }
 
 fn render_attributes(attributes: &[(String, String)]) -> String {
-    attributes
-        .iter()
-        .map(|(key, value)| format!(" {key}=\"{}\"", escape_html(value)))
-        .collect()
+    let mut out = String::new();
+    render_attributes_into(&mut out, attributes);
+    out
+}
+
+fn render_attributes_into(out: &mut String, attributes: &[(String, String)]) {
+    for (key, value) in attributes {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        escape_html_into(out, value);
+        out.push('"');
+    }
 }
 
 /// Escapes text for HTML content and attribute values, as blaze-html does.
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
+fn escape_html_into(out: &mut String, text: &str) {
+    let mut plain = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let escaped = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        // The escaped characters are ASCII, so `i` is a character
+        // boundary.
+        out.push_str(text.get(plain..i).unwrap_or(""));
+        out.push_str(escaped);
+        plain = i + 1;
     }
-    out
+    out.push_str(text.get(plain..).unwrap_or(""));
 }
 
 /// The CSS of a style, equal to the `highlighting-css` template variable of

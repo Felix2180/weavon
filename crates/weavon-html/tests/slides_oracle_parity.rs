@@ -131,7 +131,7 @@ impl Oracle {
         if !actual.ends_with('\n') && !actual.is_empty() {
             actual.push('\n');
         }
-        (actual, expected)
+        (actual.into_string(), expected)
     }
 
     fn read_fixture(&self, path: &str) -> String {

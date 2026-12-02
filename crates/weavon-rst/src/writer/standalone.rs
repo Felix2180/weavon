@@ -58,8 +58,14 @@ impl Writer<'_> {
 
 fn abstract_needs_blank_line(first_block: Option<&Block>) -> bool {
     match first_block {
-        Some(Block::CodeBlock(attr, _)) => code_language(attr).is_none(),
-        Some(Block::RawBlock(format, _)) => format == "rst",
+        Some(Block::CodeBlock(b)) => {
+            let (attr, _) = &**b;
+            code_language(attr).is_none()
+        }
+        Some(Block::RawBlock(b)) => {
+            let (format, _) = &**b;
+            format == "rst"
+        }
         Some(
             Block::BulletList(_)
             | Block::OrderedList(..)

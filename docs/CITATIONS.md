@@ -1,10 +1,10 @@
 # Citations
 
-Weavon includes an author-date style and locale tables for 60 language tags.
-A locale supplies terms such as page labels and can also supply date formats
-and punctuation rules. Weavon wrote the built-in Citation Style Language
-(CSL) data under `MIT OR Apache-2.0`. You can use `--citeproc` with your
-document and bibliography immediately.
+Weavon includes an author-date citation style and locale tables for 60
+language tags, so `--citeproc` works with your document and bibliography right
+away. A locale supplies terms such as page labels, and it can also supply date
+formats and punctuation rules. The Weavon project wrote the built-in Citation
+Style Language (CSL) data itself, under `MIT OR Apache-2.0`.
 
 ```sh
 weavon paper.md --citeproc --bibliography=references.bib -o paper.html
@@ -12,16 +12,16 @@ weavon paper.md --citeproc --bibliography=references.bib -o paper.html
 
 ## Style and locale selection
 
-Weavon selects the first style in this list.
+Weavon checks these sources in order and uses the first style that it finds.
 
 1. The file from `--csl` or the document's `csl:` metadata. The command-line
    option takes precedence over the document metadata.
 2. `default.csl` in the data directory.
 3. The built-in [`weavon-author-date` style](../crates/weavon-data/data/csl/weavon-author-date.csl).
 
-Weavon uses the document language, then the style's default locale, then
-`en-US` to select a locale. In order of precedence, it uses these sources
-for locale data.
+To select a locale, Weavon takes the document language first, then the
+default locale of the style, and then `en-US`. It then reads the data of that
+locale from these sources, in order of precedence.
 
 1. Applicable `<locale>` elements in the style.
 2. `csl/locales/locales-TAG.xml` in the data directory. Weavon tries the
@@ -44,8 +44,8 @@ To use byte-exact copies of the upstream `default.csl` and the 60 locale
 XML files used with Pandoc 3.13, run the
 [CSL download script](../tools/fetch-csl-locales.sh) from the Weavon
 repository. These files use Creative Commons Attribution-ShareAlike 3.0
-(CC BY-SA 3.0). Choose a data directory outside the repository and pass
-the same directory to Weavon.
+(CC BY-SA 3.0), which is a copyleft licence. For that reason, choose a data
+directory outside the repository, and pass the same directory to Weavon.
 
 ```sh
 data_dir="$HOME/.local/share/weavon-csl"
@@ -55,8 +55,8 @@ weavon paper.md --data-dir="$data_dir" --citeproc --bibliography=references.bib 
 
 ## Built-in locales
 
-The full locales supply general citation terms, date formats, and
-punctuation rules.
+Seven of the built-in locales are full locales. They supply general citation
+terms, date formats, and punctuation rules.
 
 | Tag | Language |
 | --- | --- |
@@ -70,10 +70,10 @@ punctuation rules.
 
 All 60 tags in the [locale table](../crates/weavon-data/data/csl/locales.tsv)
 supply page labels. With `--biblatex`, Weavon uses these labels to recognize
-page references in citation suffixes so BibLaTeX can add its own label.
-An absent or invalid language tag uses `en-US`. For a valid tag, Weavon
-tries the exact tag and then the primary dialect. If both are unavailable,
-Weavon does not recognize a page label for that tag.
+page references in citation suffixes, so that BibLaTeX can add its own label.
+A document with no language tag, or with an invalid one, uses `en-US`. For a
+valid tag, Weavon tries the exact tag and then the primary dialect. If neither
+is available, Weavon does not recognize a page label for that tag.
 
 | Tag | Tag | Tag | Tag | Tag | Tag |
 | --- | --- | --- | --- | --- | --- |

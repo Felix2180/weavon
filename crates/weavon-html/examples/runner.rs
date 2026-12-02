@@ -40,7 +40,7 @@ fn options(fmt: &str, opts: &Value) -> Result<WriterOptions, String> {
         options.number_sections = true;
     }
     if let Some(prefix) = get("id_prefix").and_then(Value::as_str) {
-        options.identifier_prefix = prefix.to_owned();
+        options.identifier_prefix = prefix.into();
     }
     options.html_q_tags = get("q_tags").and_then(Value::as_bool).unwrap_or(false);
     options.prefer_ascii = get("ascii").and_then(Value::as_bool).unwrap_or(false);
@@ -57,8 +57,8 @@ fn options(fmt: &str, opts: &Value) -> Result<WriterOptions, String> {
     }
     if let Some(math) = get("math").and_then(Value::as_str) {
         options.html_math_method = match math {
-            "mathjax" => HtmlMathMethod::MathJax(String::new()),
-            "katex" => HtmlMathMethod::KaTex(String::new()),
+            "mathjax" => HtmlMathMethod::MathJax(Default::default()),
+            "katex" => HtmlMathMethod::KaTex(Default::default()),
             "gladtex" => HtmlMathMethod::GladTex,
             "plain" => HtmlMathMethod::PlainMath,
             "webtex" => HtmlMathMethod::WebTex("https://latex.codecogs.com/png.latex?".into()),
@@ -89,7 +89,7 @@ fn run(line: &str) -> Value {
     let mut context = Context::pure();
     context.limits.max_nesting_depth = 16_384;
     let output = writer.write(&doc, &options, &mut context);
-    let warnings: Vec<String> = context.log().iter().map(LogMessage::render).collect();
+    let warnings: Vec<weavon_core::Text> = context.log().iter().map(LogMessage::render).collect();
     match output {
         Ok(output) => {
             let mut text = String::from_utf8_lossy(&output.into_bytes()).into_owned();

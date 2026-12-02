@@ -34,7 +34,7 @@ impl Renderer<'_> {
                 })
         {
             self.messages
-                .push(LogMessage::BlockNotRendered(show_table(table)));
+                .push(LogMessage::BlockNotRendered(show_table(table).into()));
         }
         let width: f64 = table
             .col_specs

@@ -82,7 +82,7 @@ fn read_back(bytes: &[u8], track_changes: TrackChanges) -> Vec<Block> {
 fn texts(blocks: &[Block]) -> Vec<String> {
     blocks
         .iter()
-        .map(|block| stringify_blocks(std::slice::from_ref(block)))
+        .map(|block| stringify_blocks(std::slice::from_ref(block)).into_string())
         .collect()
 }
 
@@ -91,11 +91,11 @@ fn span_texts(blocks: &[Block], class: &str) -> Vec<String> {
     struct Spans<'a>(&'a str, Vec<String>);
     impl Visitor for Spans<'_> {
         fn inline(&mut self, inline: &Inline) {
-            if let Inline::Span(attr, children) = inline
-                && attr.has_class(self.0)
+            if let Inline::Span(b) = inline
+                && b.0.has_class(self.0)
             {
                 self.1
-                    .push(stringify_blocks(&[Block::Plain(children.clone())]));
+                    .push(stringify_blocks(&[Block::Plain(b.1.clone())]).into_string());
             }
         }
     }
@@ -141,7 +141,7 @@ fn changed(class: &str, author: Option<&str>, inlines: Vec<Inline>) -> Inline {
     let pairs = author
         .map(|author| vec![("author".into(), author.into())])
         .unwrap_or_default();
-    Inline::Span(Attr::new("", vec![class.into()], pairs), inlines)
+    Inline::span(Attr::new("", vec![class.into()], pairs), inlines)
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn diff_writes_word_redlines_that_read_back_as_tracked_changes() {
     ]);
     let new = doc(vec![
         para("a blue door"),
-        Block::Header(2, Attr::default(), words("A new heading")),
+        Block::header(2, Attr::default(), words("A new heading")),
         Block::BulletList(vec![
             vec![Block::Plain(words("kept item"))],
             vec![Block::Plain(words("new item"))],
@@ -223,7 +223,7 @@ fn change_spans_default_the_author_and_take_the_fixed_date() {
         changed(
             "deletion",
             Some("Bo"),
-            vec![Inline::Code(Attr::default(), "x".into())],
+            vec![Inline::code(Attr::default(), "x".into())],
         ),
     ])]);
     let mut context = native();
@@ -243,7 +243,7 @@ fn change_spans_default_the_author_and_take_the_fixed_date() {
 }
 
 fn dated(class: &str, date: &str) -> Inline {
-    Inline::Span(
+    Inline::span(
         Attr::new("", vec![class.into()], vec![("date".into(), date.into())]),
         words("x"),
     )
@@ -324,7 +324,7 @@ fn an_invalid_date_has_one_warning_and_no_fixed_date() {
             Inline::Space,
             dated("deletion", "yesterday"),
         ]),
-        Block::BulletList(vec![vec![Block::Div(
+        Block::BulletList(vec![vec![Block::div(
             Attr::new(
                 "",
                 vec!["insertion".into()],
@@ -349,7 +349,7 @@ fn an_invalid_date_has_one_warning_and_no_fixed_date() {
 #[test]
 fn compat_mode_keeps_dates_as_they_are() {
     let comment = |date: &str| {
-        Inline::Span(
+        Inline::span(
             Attr::new(
                 "",
                 vec!["comment-start".into()],
@@ -405,7 +405,7 @@ fn keep_me() -> Pandoc {
     doc(vec![Block::Para(vec![
         Inline::Str("Text".into()),
         Inline::Space,
-        Inline::Span(
+        Inline::span(
             Attr::new("", vec!["comment".into()], Vec::new()),
             words("keep me"),
         ),
@@ -426,7 +426,7 @@ fn comment_spans_keep_their_text_without_x_criticmarkup() {
 
 #[test]
 fn x_criticmarkup_comment_spans_write_word_comments() {
-    let comment = Inline::Span(
+    let comment = Inline::span(
         Attr::new(
             "",
             vec!["comment".into()],
@@ -480,7 +480,7 @@ fn x_criticmarkup_comment_spans_write_word_comments() {
 
 #[test]
 fn comment_start_and_end_pairs_get_new_ids_in_native_mode() {
-    let start = Inline::Span(
+    let start = Inline::span(
         Attr::new(
             "",
             vec!["comment-start".into()],
@@ -488,7 +488,7 @@ fn comment_start_and_end_pairs_get_new_ids_in_native_mode() {
         ),
         words("note"),
     );
-    let end = Inline::Span(
+    let end = Inline::span(
         Attr::new(
             "",
             vec!["comment-end".into()],
@@ -672,7 +672,7 @@ fn compat_mode_reads_source_date_epoch_as_before() {
 
 #[test]
 fn compat_mode_writes_change_spans_as_pandoc_does() {
-    let comment = Inline::Span(
+    let comment = Inline::span(
         Attr::new("", vec!["comment".into()], Vec::new()),
         words("c"),
     );
@@ -684,7 +684,7 @@ fn compat_mode_writes_change_spans_as_pandoc_does() {
             changed("insertion", None, Vec::new()),
             comment,
         ]),
-        Block::Div(
+        Block::div(
             Attr::new("", vec!["deletion".into()], Vec::new()),
             vec![para("old")],
         ),
@@ -764,11 +764,11 @@ fn comment_ids(blocks: &[Block], class: &str) -> Vec<String> {
     struct Ids<'a>(&'a str, Vec<String>);
     impl Visitor for Ids<'_> {
         fn inline(&mut self, inline: &Inline) {
-            if let Inline::Span(attr, _) = inline
-                && attr.has_class(self.0)
+            if let Inline::Span(b) = inline
+                && b.0.has_class(self.0)
             {
                 self.1
-                    .push(attr.get("comment-id").unwrap_or_default().to_owned());
+                    .push(b.0.get("comment-id").unwrap_or_default().to_owned());
             }
         }
     }

@@ -140,12 +140,12 @@ impl Config {
 
     /// Returns the text of a raw element of `format`. With `strip_comments`, Pandoc
     /// removes each closed comment from the text of each raw `html` element, in one pass.
-    pub(crate) fn raw_text(&self, format: &str, text: String) -> String {
+    pub(crate) fn raw_text(&self, format: &str, text: &str) -> weavon_ast::Text {
         if !self.strip_comments || format != "html" {
-            return text;
+            return weavon_ast::Text::new(text);
         }
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
+        let mut out = weavon_ast::Text::default();
+        let mut rest = text;
         while let Some((before, after)) = rest.split_once("<!--")
             && let Some((_, tail)) = after.split_once("-->")
         {
@@ -215,9 +215,14 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
     // The `commonmark` tokenizer normalizes the input to Unicode NFC.
     let mut joined = sources.concat();
     if config.sourcepos && joined.contains('\r') {
-        joined = joined.replace("\r\n", "\n").replace('\r', "\n");
+        joined = joined.replace("\r\n", "\n").replace('\r', "\n").into();
     }
-    let normal = weavon_core::shared::nfc(&joined);
+    // ASCII text is in NFC already; the check of the bytes is faster than the check of `nfc`.
+    let normal = if joined.is_ascii() {
+        Cow::Borrowed(joined.as_str())
+    } else {
+        weavon_core::shared::nfc(&joined)
+    };
     let text = expand_tabs(&normal, options.tab_stop);
     let mut meta = Meta::default();
     let mut body: &str = &text;
@@ -397,8 +402,9 @@ mod tests {
         let doc = read_sources(format, sources);
         let mut urls = Vec::new();
         weavon_ast::walk::query_inlines(&doc, |inline| {
-            if let Inline::Image(_, _, target) = inline {
-                urls.push(target.url.clone());
+            if let Inline::Image(b) = inline {
+                let (_, _, target) = &**b;
+                urls.push(target.url.to_string());
             }
         });
         urls

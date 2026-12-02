@@ -39,7 +39,7 @@ fn inline_layout_escapes_and_formats_text() {
         text("x"),
         Inline::Superscript(vec![text("2")]),
         Inline::Space,
-        Inline::Code(Attr::default(), "c".into()),
+        Inline::code(Attr::default(), "c".into()),
         Inline::Space,
         Inline::SmallCaps(vec![text("sc")]),
     ];
@@ -61,22 +61,22 @@ fn inline_layout_formats_quotes_math_links_and_spans() {
         Inline::Space,
         Inline::Math(MathType::DisplayMath, "y=0".into()),
         Inline::Space,
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![text("site")],
             Target::new("https://example.org/a_b#c", ""),
         ),
         Inline::Space,
-        Inline::Span(Attr::new("mark", vec![], vec![]), vec![text("span")]),
+        Inline::span(Attr::new("mark", vec![], vec![]), vec![text("span")]),
         Inline::Space,
-        Inline::Span(Attr::default(), vec![text("simple")]),
+        Inline::span(Attr::default(), vec![text("simple")]),
         Inline::Space,
-        Inline::Span(
+        Inline::span(
             Attr::new("", vec!["nocase".into()], vec![]),
             vec![text("protected")],
         ),
         Inline::Space,
-        Inline::Span(
+        Inline::span(
             Attr::new("", vec![], vec![("lang".into(), "de".into())]),
             vec![text("wort")],
         ),
@@ -466,7 +466,7 @@ fn slide_level_skips_the_div_after_a_qualifying_heading() {
 
     let doc = Pandoc {
         blocks: vec![
-            Block::Header(
+            Block::header(
                 4,
                 Attr {
                     id: "a".into(),
@@ -474,13 +474,13 @@ fn slide_level_skips_the_div_after_a_qualifying_heading() {
                 },
                 vec![text("A")],
             ),
-            Block::Div(
+            Block::div(
                 Attr {
                     classes: vec!["d".into()],
                     ..Attr::default()
                 },
                 vec![
-                    Block::Header(
+                    Block::header(
                         2,
                         Attr {
                             id: "b".into(),

@@ -1,0 +1,195 @@
+"""Tests of weavon.compat, the pypandoc replacement, against the real libweavon_c library.
+
+    WEAVON_LIB_PATH=.../libweavon_c.dylib python3 -m unittest discover -s bindings/python/tests -v
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import weavon  # noqa: E402
+from weavon import CompatMode, WeavonError  # noqa: E402
+from weavon import compat as pypandoc  # noqa: E402
+from weavon.compat import CompatError  # noqa: E402
+
+
+class CompatTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.dir = Path(self._dir.name)
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def write(self, name: str, text: str) -> Path:
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class ImportTest(unittest.TestCase):
+    def test_compat_is_an_attribute_of_the_package(self) -> None:
+        self.assertIs(weavon.compat, pypandoc)
+        self.assertIn("compat", weavon.__all__)
+
+    def test_pandoc_version_matches_the_compat_mode(self) -> None:
+        self.assertEqual(pypandoc.get_pandoc_version(), "3.13")
+        self.assertEqual(CompatMode.PANDOC_3_13.name, "PANDOC_" + pypandoc.get_pandoc_version().replace(".", "_"))
+
+    def test_errors_are_runtime_errors_like_pypandoc(self) -> None:
+        self.assertTrue(issubclass(CompatError, RuntimeError))
+        self.assertTrue(issubclass(CompatError, WeavonError))
+
+
+class ConvertTextTest(CompatTestCase):
+    def test_markdown_to_html_matches_pandoc_mode(self) -> None:
+        html = pypandoc.convert_text("# Hello\n\nSome *text*.", "html", format="markdown")
+        # The pandoc program adds the final newline, so pypandoc returns it.
+        body = weavon.convert("# Hello\n\nSome *text*.", "html", "markdown", mode=CompatMode.PANDOC_3_13)
+        self.assertEqual(html, body + "\n")
+        self.assertIn('<h1 id="hello">Hello</h1>', html)
+        self.assertIn("<em>text</em>", html)
+
+    def test_each_text_output_ends_with_one_newline_like_pandoc(self) -> None:
+        self.assertEqual(pypandoc.convert_text("", "html"), "\n")
+        self.assertEqual(pypandoc.convert_text("a\n\nb", "rst"), "a\n\nb\n")
+
+    def test_no_format_reads_markdown(self) -> None:
+        self.assertIn("<strong>b</strong>", pypandoc.convert_text("**b**", "html"))
+
+    def test_positional_arguments_follow_pypandoc(self) -> None:
+        self.assertIn("<em>a</em>", pypandoc.convert_text("*a*", "html", "md", [], "utf-8"))
+
+    def test_short_format_names_and_extensions(self) -> None:
+        self.assertEqual(pypandoc.convert_text('"q"', "rst", format="md+smart"), "“q”\n")
+        self.assertIn("\\section", pypandoc.convert_text("# A", "tex", format="md"))
+
+    def test_bytes_in_another_encoding(self) -> None:
+        html = pypandoc.convert_text("caf\xe9".encode("latin-1"), "html", format="markdown", encoding="latin-1")
+        self.assertEqual(html, "<p>café</p>\n")
+
+    def test_binary_output_needs_an_outputfile(self) -> None:
+        with self.assertRaises(RuntimeError) as ctx:
+            pypandoc.convert_text("# A", "docx", format="markdown")
+        self.assertIn("outputfile", str(ctx.exception))
+
+    def test_docx_outputfile_is_written_and_the_result_is_empty(self) -> None:
+        out = self.dir / "a.docx"
+        result = pypandoc.convert_text("# A\n\nBody text.", "docx", format="markdown", outputfile=out)
+        self.assertEqual(result, "")
+        with zipfile.ZipFile(out) as archive:
+            self.assertIn("Body text.", archive.read("word/document.xml").decode("utf-8"))
+
+    def test_text_outputfile(self) -> None:
+        out = self.dir / "a.html"
+        self.assertEqual(pypandoc.convert_text("*a*", "html", format="md", outputfile=str(out)), "")
+        self.assertEqual(out.read_text(encoding="utf-8"), "<p><em>a</em></p>\n")
+
+    def test_pdf_uses_the_built_in_engine(self) -> None:
+        out = self.dir / "a.pdf"
+        pypandoc.convert_text("# A", "pdf", format="markdown", outputfile=out, extra_args=["--pdf-engine=embedded"])
+        self.assertTrue(out.read_bytes().startswith(b"%PDF-"))
+        pypandoc.convert_text("# A", "pdf", format="markdown", outputfile=out, extra_args=["--pdf-engine", "embedded"])
+        self.assertTrue(out.read_bytes().startswith(b"%PDF-"))
+
+    def test_other_pdf_engines_are_refused(self) -> None:
+        with self.assertRaises(CompatError) as ctx:
+            pypandoc.convert_text("# A", "pdf", outputfile=self.dir / "a.pdf", extra_args=["--pdf-engine=xelatex"])
+        self.assertIn("xelatex", str(ctx.exception))
+        self.assertFalse((self.dir / "a.pdf").exists())
+
+    def test_standalone_is_refused_for_text_and_accepted_for_binary_output(self) -> None:
+        with self.assertRaises(CompatError) as ctx:
+            pypandoc.convert_text("# A", "html", extra_args=["--standalone"])
+        self.assertIn("--standalone", str(ctx.exception))
+        out = self.dir / "a.docx"
+        pypandoc.convert_text("# A", "docx", extra_args=["-s"], outputfile=out)
+        self.assertTrue(zipfile.is_zipfile(out))
+
+    def test_unsupported_options_raise_a_clear_error(self) -> None:
+        for args in (["--toc"], ["-M", "title=x"], ["--wrap=none"], ["-o", "x.html"]):
+            with self.subTest(args=args), self.assertRaises(CompatError) as ctx:
+                pypandoc.convert_text("# A", "html", extra_args=args)
+            self.assertIn(args[0], str(ctx.exception))
+            self.assertIn("--pdf-engine=embedded", str(ctx.exception))
+
+    def test_extra_args_must_be_a_list(self) -> None:
+        with self.assertRaises(CompatError):
+            pypandoc.convert_text("# A", "html", extra_args="--toc")
+
+    def test_filters_are_refused(self) -> None:
+        with self.assertRaises(CompatError) as ctx:
+            pypandoc.convert_text("# A", "html", filters=["pandoc-crossref"])
+        self.assertIn("filter", str(ctx.exception))
+
+    def test_engine_errors_become_compat_errors(self) -> None:
+        with self.assertRaises(CompatError) as ctx:
+            pypandoc.convert_text("x", "nosuch", format="markdown")
+        self.assertIn("nosuch", str(ctx.exception))
+        self.assertIsNotNone(ctx.exception.status)
+        with self.assertRaises(RuntimeError):
+            pypandoc.convert_text("x", "html", format="nosuch")
+
+
+class ConvertFileTest(CompatTestCase):
+    def test_extension_selects_the_input_format(self) -> None:
+        rst = self.write("a.rst", "Title\n=====\n\nBody.\n")
+        self.assertIn('<h1 id="title">Title</h1>', pypandoc.convert_file(rst, "html"))
+        org = self.write("b.org", "* Heading\n")
+        self.assertIn("Heading</h1>", pypandoc.convert_file(str(org), "html"))
+
+    def test_unknown_extension_reads_markdown(self) -> None:
+        path = self.write("notes.txt", "*a*\n")
+        self.assertEqual(pypandoc.convert_file(path, "html"), "<p><em>a</em></p>\n")
+
+    def test_format_argument_wins_over_the_extension(self) -> None:
+        path = self.write("page.txt", "<p><b>x</b></p>")
+        self.assertEqual(pypandoc.convert_file(path, "markdown", format="html"), "**x**\n")
+
+    def test_several_files_are_one_document(self) -> None:
+        first = self.write("1.md", "# One")
+        second = self.write("2.md", "# Two")
+        html = pypandoc.convert_file([first, second], "html")
+        self.assertIn('<h1 id="one">One</h1>', html)
+        self.assertIn('<h1 id="two">Two</h1>', html)
+
+    def test_files_with_different_formats_need_a_format(self) -> None:
+        with self.assertRaises(CompatError):
+            pypandoc.convert_file([self.write("a.md", "a"), self.write("b.rst", "b")], "html")
+
+    def test_missing_file(self) -> None:
+        with self.assertRaises(CompatError) as ctx:
+            pypandoc.convert_file(self.dir / "nope.md", "html")
+        self.assertIn("nope.md", str(ctx.exception))
+
+    def test_docx_input_round_trip(self) -> None:
+        docx = self.dir / "a.docx"
+        pypandoc.convert_text("# Title\n\nBody text.", "docx", format="markdown", outputfile=docx)
+        markdown = pypandoc.convert_file(docx, "markdown")
+        self.assertIn("Body text.", markdown)
+        self.assertIn("Title", markdown)
+
+    def test_outputfile(self) -> None:
+        out = self.dir / "out.html"
+        self.assertEqual(pypandoc.convert_file(self.write("a.md", "# A"), "html", outputfile=out), "")
+        self.assertIn('<h1 id="a">A</h1>', out.read_text(encoding="utf-8"))
+
+    def test_each_extension_names_a_known_reader(self) -> None:
+        for extension, name in sorted(pypandoc._EXTENSION_FORMATS.items()):
+            if name in pypandoc._BINARY_INPUTS:
+                continue
+            with self.subTest(extension=extension):
+                try:
+                    weavon.convert("a", "html", name, mode=CompatMode.PANDOC_3_13)
+                except WeavonError as error:
+                    self.assertNotIn("Unknown input format", str(error))
+
+
+if __name__ == "__main__":
+    unittest.main()

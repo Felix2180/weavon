@@ -12,14 +12,17 @@ pub(super) struct Highlight {
 impl Highlight {
     pub fn new(options: &WriterOptions, name: &str) -> Result<Self> {
         let decode = |bytes| {
-            std::str::from_utf8(bytes)
-                .map_err(|error| Error::App(weavon_highlight::utf8_message(bytes, &error)))
+            std::str::from_utf8(bytes).map_err(|error| {
+                Error::App(weavon_ast::Text::from(weavon_highlight::utf8_message(
+                    bytes, &error,
+                )))
+            })
         };
         let theme = if let Some(file) = &options.highlight_theme {
-            Style::from_json(decode(&file.bytes)?).map_err(Error::App)?
+            Style::from_json(decode(&file.bytes)?).map_err(|e| Error::App(e.into()))?
         } else {
             Style::builtin(name)
-                .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.")))?
+                .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.").into()))?
         };
         let mut registry = Cow::Borrowed(registry()?);
         if !options.syntax_definitions.is_empty() {
@@ -31,7 +34,7 @@ impl Highlight {
                         .iter()
                         .map(|file| (file.path.as_str(), file.bytes.as_ref())),
                 )
-                .map_err(Error::App)?;
+                .map_err(|e| Error::App(e.into()))?;
         }
         Ok(Self { registry, theme })
     }
@@ -50,7 +53,7 @@ fn registry() -> Result<&'static Registry> {
             Ok(registry)
         })
         .as_ref()
-        .map_err(|error| Error::App(error.clone()))
+        .map_err(|error| Error::App(error.clone().into()))
 }
 
 pub(super) fn style_name(options: &WriterOptions) -> Option<&str> {

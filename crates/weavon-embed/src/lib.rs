@@ -59,14 +59,13 @@ fn embed(html: &str, mut fetcher: Fetcher<'_>) -> Result<String> {
                 css::process(css.as_bytes(), &Base::Document, None, &mut fetcher)?;
             fetcher.charge(added)?;
             // Pandoc 3.13 permits closing tags in the CSS of an existing style element.
-            *css = to_text(&processed)?;
+            *css = weavon_ast::Text::from(to_text(&processed)?);
         } else if let Some(key) = match name.as_str() {
             "link" => Some("href"),
             "script" => Some("src"),
             _ => None,
         } {
-            let has_close =
-                matches!(tokens.peek(), Some(TokenKind::Close(close)) if close == &name);
+            let has_close = matches!(tokens.peek(), Some(TokenKind::Close(close)) if close == name);
             if let Some(inline) =
                 rewrite_external(&name, key, &mut attributes, has_close, &mut fetcher)?
             {
@@ -84,7 +83,7 @@ fn embed(html: &str, mut fetcher: Fetcher<'_>) -> Result<String> {
                 && item.mime == "image/svg+xml"
             {
                 let has_close =
-                    matches!(tokens.peek(), Some(TokenKind::Close(close)) if close == &name);
+                    matches!(tokens.peek(), Some(TokenKind::Close(close)) if close == name);
                 if has_close {
                     tokens.next();
                 }
@@ -115,7 +114,7 @@ fn rewrite_external(
     let item = match fetcher.fetch(url, hint)? {
         Fetched::Failed | Fetched::Unchanged => return Ok(None),
         Fetched::AlreadyData => {
-            move_first(attributes, key, url.to_owned());
+            move_first(attributes, key, weavon_ast::Text::new(url));
             return Ok(None);
         }
         Fetched::Item(item) => item,
@@ -130,7 +129,7 @@ fn rewrite_external(
             && !attribute(attributes, "media").is_some_and(|media| !media.is_empty())
         {
             fetcher.charge(text.len())?;
-            return Ok(Some(inline_tag("style", Some("text/css"), text)));
+            return Ok(Some(inline_tag("style", Some("text/css"), text.into())));
         }
         if item.mime.starts_with("text/") {
             data_uri(&item.mime, &processed)?
@@ -145,14 +144,14 @@ fn rewrite_external(
             .any(|part| part.eq_ignore_ascii_case(b"</script"))
         {
             fetcher.charge(text.len())?;
-            return Ok(Some(inline_tag("script", hint, text)));
+            return Ok(Some(inline_tag("script", hint, text.into())));
         }
         data_uri(&item.mime, &item.bytes)?
     } else {
-        encode_resource(&item, fetcher)?
+        (encode_resource(&item, fetcher)?).into_string()
     };
     fetcher.charge(uri.len())?;
-    move_first(attributes, key, uri);
+    move_first(attributes, key, uri.into());
     Ok(None)
 }
 
@@ -176,9 +175,9 @@ fn encode_resource(item: &Resource, fetcher: &mut Fetcher<'_>) -> Result<Text> {
     if item.mime.starts_with("text/css") {
         let (processed, _) =
             css::process(&item.bytes, &item.base, Some(&item.import_key), fetcher)?;
-        data_uri(&item.mime, &processed)
+        data_uri(&item.mime, &processed).map(Text::from)
     } else {
-        data_uri(&item.mime, &item.bytes)
+        data_uri(&item.mime, &item.bytes).map(Text::from)
     }
 }
 

@@ -182,21 +182,19 @@ enum MathText {
 fn math_text(doc: &mut Pandoc) -> Vec<MathText> {
     let mut texts = Vec::new();
     weavon_ast::walk::walk_inlines_mut(doc, |inline| match inline {
-        Inline::Math(_, text) => texts.push(MathText::Tex(std::mem::take(text))),
-        Inline::Span(attr, _)
-            if attr.classes == ["math"]
-                && attr.get("xmlns") == Some("http://www.w3.org/1998/Math/MathML") =>
+        Inline::Math(_, text) => texts.push(MathText::Tex(std::mem::take(text).into_string())),
+        Inline::Span(b)
+            if b.0.classes == ["math"]
+                && b.0.get("xmlns") == Some("http://www.w3.org/1998/Math/MathML") =>
         {
             texts.push(MathText::Fallback);
-            *inline = Inline::Math(MathType::InlineMath, String::new());
+            *inline = Inline::Math(MathType::InlineMath, Default::default());
         }
-        Inline::RawInline(format, text)
-            if format.as_str() == "html"
-                && text.starts_with("<math")
-                && text.contains("<mlongdiv") =>
+        Inline::RawInline(b)
+            if b.0.as_str() == "html" && b.1.starts_with("<math") && b.1.contains("<mlongdiv") =>
         {
             texts.push(MathText::RawLongDivision);
-            *inline = Inline::Math(MathType::InlineMath, String::new());
+            *inline = Inline::Math(MathType::InlineMath, Default::default());
         }
         _ => {}
     });
@@ -282,7 +280,7 @@ fn epub_writer_structure() {
         doc.meta.insert(key, MetaValue::MetaString(value.into()));
     }
     doc.blocks = vec![
-        Block::Header(
+        Block::header(
             1,
             Attr::new("1st", Vec::new(), Vec::new()),
             vec![Inline::Str("First".into())],
@@ -291,22 +289,22 @@ fn epub_writer_structure() {
             Inline::Math(MathType::InlineMath, "x^2".into()),
             Inline::Note(vec![Block::Para(vec![Inline::Str("Note".into())])]),
         ]),
-        Block::Header(
+        Block::header(
             2,
             Attr::new("sub", Vec::new(), Vec::new()),
             vec![Inline::Str("Sub".into())],
         ),
-        Block::Header(
+        Block::header(
             1,
             Attr::new("second", Vec::new(), Vec::new()),
             vec![Inline::Str("Second".into())],
         ),
-        Block::Para(vec![Inline::Link(
+        Block::Para(vec![Inline::link(
             Attr::default(),
             vec![Inline::Str("First".into())],
             Target {
                 url: "#1st".into(),
-                title: String::new(),
+                title: Default::default(),
             },
         )]),
     ];
@@ -397,7 +395,7 @@ fn epub_writer_merges_package_metadata() {
     std::fs::write(&path, metadata).unwrap();
     let meta_arg = format!("--epub-metadata={}", path.display());
     let mut doc = Pandoc::default();
-    doc.blocks.push(Block::Header(
+    doc.blocks.push(Block::header(
         1,
         Attr::new("one", Vec::new(), Vec::new()),
         vec![Inline::Str("One".into())],
@@ -489,7 +487,7 @@ fn epub_writer_orders_cover_media_and_duplicate_fonts() {
     for (path, bytes) in names.iter().zip(contents) {
         std::fs::write(path, bytes).unwrap();
         host.files
-            .insert(path.display().to_string(), bytes.to_vec());
+            .insert(path.display().to_string().into(), bytes.to_vec());
     }
     let mut context = Context::new(Box::new(host));
     let mut doc = Pandoc::default();
@@ -498,7 +496,7 @@ fn epub_writer_orders_cover_media_and_duplicate_fonts() {
     doc.meta
         .insert("author", MetaValue::MetaString("Author".into()));
     doc.blocks = vec![
-        Block::Header(
+        Block::header(
             1,
             Attr::new("one", Vec::new(), Vec::new()),
             vec![Inline::Str("One".into())],
@@ -507,7 +505,7 @@ fn epub_writer_orders_cover_media_and_duplicate_fonts() {
             names[..2]
                 .iter()
                 .map(|path| {
-                    Inline::Image(
+                    Inline::image(
                         Attr::default(),
                         Vec::new(),
                         Target::new(path.display().to_string(), ""),
@@ -523,7 +521,7 @@ fn epub_writer_orders_cover_media_and_duplicate_fonts() {
     );
     options.epub_fonts = names[3..]
         .iter()
-        .map(|path| path.display().to_string())
+        .map(|path| path.display().to_string().into())
         .collect();
     let cover = format!("--epub-cover-image={}", names[2].display());
     let first_font = format!("--epub-embed-font={}", names[3].display());
@@ -587,7 +585,7 @@ fn epub_commands() {
         let mut doc = Pandoc::default();
         doc.meta
             .insert("title", MetaValue::MetaString("Raw".into()));
-        doc.blocks.push(Block::RawBlock(
+        doc.blocks.push(Block::raw_block(
             weavon_ast::Format::new(raw_format),
             "<p>ok</p>".into(),
         ));
@@ -604,7 +602,7 @@ fn epub_commands() {
     let mut doc = Pandoc::default();
     doc.meta
         .insert("title", MetaValue::MetaString("Foo".into()));
-    doc.blocks.push(Block::Header(
+    doc.blocks.push(Block::header(
         1,
         Attr::new("hi", Vec::new(), Vec::new()),
         vec![Inline::Str("Hi".into())],

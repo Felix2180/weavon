@@ -469,7 +469,7 @@ impl<H: Host> Host for PolicyHost<H> {
 
     fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
         let mut variables = self.inner.environment()?;
-        variables.retain(|(name, _)| self.policy.allowed_env_vars.contains(name));
+        variables.retain(|(name, _)| self.policy.allowed_env_vars.contains(name.as_str()));
         Ok(variables)
     }
 

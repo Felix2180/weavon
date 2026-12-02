@@ -1,4 +1,4 @@
-use super::{End, Parser, R, Tok, tokens_text};
+use super::{End, Parser, R, Tok};
 use std::{collections::HashMap, sync::Arc};
 use weavon_ast::walk::walk_blocks_mut;
 use weavon_ast::{Attr, Block, Inline, Text};
@@ -31,7 +31,7 @@ impl Theorems {
     }
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(super) fn theorem_definition(&mut self, command: &str) -> R<()> {
         self.bump();
         self.star();
@@ -44,7 +44,9 @@ impl Parser<'_> {
             };
             return Ok(());
         }
-        let shared = self.bracket_tokens().map(|tokens| tokens_text(&tokens));
+        let shared = self
+            .bracket_tokens()
+            .map(|tokens| self.tokens_text(&tokens));
         let title = self.argument_tokens().unwrap_or_default().into();
         self.bracket_tokens();
         let counter = shared.map_or_else(
@@ -73,11 +75,14 @@ impl Parser<'_> {
         };
         let subtitle = self.bracket_inlines()?;
         self.skip_blank();
-        let label = if self.peek_raw().is_some_and(|token| token.is_word("label")) {
+        let label = if self
+            .peek_raw()
+            .is_some_and(|token| self.is_word(token, "label"))
+        {
             self.bump();
             self.argument_text()?
         } else {
-            Text::new()
+            Text::default()
         };
         let chapter = self.sections[0];
         let count = if definition.counter == "chapter" {
@@ -133,7 +138,7 @@ impl Parser<'_> {
             }
             body.insert(0, Block::Para(heading));
         }
-        blocks.push(Block::Div(
+        blocks.push(Block::div(
             Attr::new(label, vec![name.into()], vec![]),
             body,
         ));
@@ -142,9 +147,11 @@ impl Parser<'_> {
 }
 
 pub(super) fn numbered(chapter: u64, count: u64) -> Text {
+    let mut out = Text::default();
     if chapter == 0 {
-        count.to_string()
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{count}"));
     } else {
-        format!("{chapter}.{count}")
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{chapter}.{count}"));
     }
+    out
 }

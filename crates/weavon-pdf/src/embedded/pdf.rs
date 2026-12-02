@@ -157,10 +157,9 @@ impl PdfFile {
 
     fn check(&self) -> Result<()> {
         if self.buf.len() as u64 > self.limit {
-            return Err(Error::Pdf(format!(
-                "The PDF output exceeds {} bytes.",
-                self.limit
-            )));
+            return Err(Error::Pdf(
+                format!("The PDF output exceeds {} bytes.", self.limit).into(),
+            ));
         }
         Ok(())
     }
@@ -184,8 +183,9 @@ impl PdfFile {
 
     /// Writes a stream object with the data compressed by zlib.
     fn flate_stream(&mut self, id: u32, entries: &str, data: &[u8]) -> Result<()> {
-        let compressed = deflate(data)
-            .map_err(|error| Error::Pdf(format!("The stream compression failed: {error}")))?;
+        let compressed = deflate(data).map_err(|error| {
+            Error::Pdf(format!("The stream compression failed: {error}").into())
+        })?;
         self.stream(id, &format!(" /Filter /FlateDecode{entries}"), &compressed)
     }
 

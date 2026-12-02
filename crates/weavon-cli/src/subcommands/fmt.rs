@@ -55,7 +55,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                         _ => {
                             return Err(Error::Option(format!(
                                 "weavon fmt: unknown --wrap value '{value}'. The values are preserve, auto and none."
-                            )));
+                            ).into()));
                         }
                     };
                 }
@@ -71,8 +71,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut needs_change = false;
     for input in &inputs {
         let path = Some(input.as_str());
-        let source = String::from_utf8(read_bytes(path, &mut native_context())?)
-            .map_err(|_| Error::Option(format!("weavon fmt: {input} is not valid UTF-8 text")))?;
+        let source = String::from_utf8(read_bytes(path, &mut native_context())?).map_err(|_| {
+            Error::Option(format!("weavon fmt: {input} is not valid UTF-8 text").into())
+        })?;
         let result = format_markdown(&source, &options, &mut native_context())?;
         let name = if is_stdin(path) { "<stdin>" } else { input };
         if check {

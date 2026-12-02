@@ -24,6 +24,8 @@ import random
 import subprocess
 import sys
 
+from rust_pack import pack, span, write_text
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLES = os.path.join(HERE, "..", "src", "shared", "nfc_tables.rs")
 DATA = os.path.join(HERE, "..", "tests", "nfc_oracle.json")
@@ -101,6 +103,17 @@ def rust_char(code):
     return "'\\u{%X}'" % code
 
 
+def write_decompositions(out, full):
+    codes = sorted(full)
+    text, spans = pack(["".join(chr(c) for c in full[code]) for code in codes])
+    write_text(out, "DECOMPOSITIONS_TEXT", "The text of `DECOMPOSITIONS`.", text)
+    out.write("/// The full canonical decomposition of each character that has one, except Hangul syllables.\n")
+    out.write("pub(super) static DECOMPOSITIONS: [(char, Span); %d] = [\n" % len(codes))
+    for code, pair in zip(codes, spans):
+        out.write("    (%s, %s),\n" % (rust_char(code), span(pair)))
+    out.write("];\n\n")
+
+
 def write_tables(classes, decompositions, pairs):
     full = {c: full_decomposition(c, decompositions) for c in decompositions}
     unsafe = set(classes) | set(full) | {second for _, second, _ in pairs}
@@ -108,18 +121,14 @@ def write_tables(classes, decompositions, pairs):
     with open(TABLES, "w", encoding="utf-8") as out:
         out.write("//! Tables for NFC from the Unicode Character Database 18.0.0.\n")
         out.write("//! `tools/shared_nfc.py` writes this file. Do not edit it.\n\n")
+        out.write("use super::packed::Span;\n\n")
         rows = class_ranges(classes)
         out.write("/// Ranges of code points with a canonical combining class that is not zero.\n")
         out.write("pub(super) static COMBINING_CLASSES: [(u32, u32, u8); %d] = [\n" % len(rows))
         for low, high, value in rows:
             out.write("    (0x%04X, 0x%04X, %d),\n" % (low, high, value))
         out.write("];\n\n")
-        out.write("/// The full canonical decomposition of each character that has one, except Hangul syllables.\n")
-        out.write("pub(super) static DECOMPOSITIONS: [(char, &str); %d] = [\n" % len(full))
-        for code in sorted(full):
-            text = "".join("\\u{%X}" % c for c in full[code])
-            out.write('    (%s, "%s"),\n' % (rust_char(code), text))
-        out.write("];\n\n")
+        write_decompositions(out, full)
         out.write("/// The canonical compositions of two characters, without the full composition exclusions.\n")
         out.write("pub(super) static COMPOSITIONS: [(char, char, char); %d] = [\n" % len(pairs))
         for first, second, code in pairs:

@@ -34,7 +34,7 @@ fn document(blocks: Vec<Block>) -> Pandoc {
 }
 
 fn latex(blocks: Vec<Block>, options: &WriterOptions) -> String {
-    write_latex(&document(blocks), options, &mut Context::pure()).unwrap()
+    (write_latex(&document(blocks), options, &mut Context::pure()).unwrap()).into_string()
 }
 
 fn attr(id: &str, classes: &[&str], pairs: &[(&str, &str)]) -> Attr {
@@ -307,9 +307,9 @@ Second
 fn definition_labels_ignore_equals_signs_in_nested_inlines() {
     for (term, label) in [
         (Inline::Math(MathType::InlineMath, "x=1".into()), r"\(x=1\)"),
-        (Inline::Code(Attr::default(), "a=b".into()), r"\texttt{a=b}"),
+        (Inline::code(Attr::default(), "a=b".into()), r"\texttt{a=b}"),
         (
-            Inline::Link(
+            Inline::link(
                 Attr::default(),
                 vec![text("a=b")],
                 Target::new("http://a?b=c", ""),
@@ -322,7 +322,7 @@ fn definition_labels_ignore_equals_signs_in_nested_inlines() {
             "\x60\x60a=b''",
         ),
         (
-            Inline::Span(attr("", &["x"], &[]), vec![text("a=b")]),
+            Inline::span(attr("", &["x"], &[]), vec![text("a=b")]),
             "{a=b}",
         ),
     ] {
@@ -336,14 +336,14 @@ fn definition_labels_ignore_equals_signs_in_nested_inlines() {
 fn single_section_note_has_no_frame() {
     let mut options = options();
     options.slide_level = Some(2);
-    let note = Block::Div(
+    let note = Block::div(
         attr("", &["notes"], &[]),
         vec![paragraph("Check the timer.")],
     );
     let doc = document(vec![
-        Block::Header(1, attr("setup", &[], &[]), vec![text("Setup")]),
+        Block::header(1, attr("setup", &[], &[]), vec![text("Setup")]),
         note.clone(),
-        Block::Header(2, attr("run", &[], &[]), vec![text("Run")]),
+        Block::header(2, attr("run", &[], &[]), vec![text("Run")]),
         paragraph("Start."),
     ]);
     assert_eq!(
@@ -382,8 +382,8 @@ fn listings_preserve_inline_and_block_options_in_order() {
     let mut options = options();
     options.listings = true;
     let blocks = vec![
-        Block::Para(vec![Inline::Code(code_attr.clone(), "n++;".into())]),
-        Block::CodeBlock(code_attr, "n++;".into()),
+        Block::Para(vec![Inline::code(code_attr.clone(), "n++;".into())]),
+        Block::code_block(code_attr, "n++;".into()),
     ];
     assert_eq!(
         latex(blocks, &options),
@@ -410,7 +410,7 @@ fn display_math_keeps_its_environment_and_spacing() {
         let tex = format!(" \t\\begin{{{env}}}\n{body}\n  \\end{{{env}}}");
         let blocks = vec![Block::Para(vec![Inline::Math(
             MathType::DisplayMath,
-            tex.clone(),
+            tex.clone().into(),
         )])];
         assert_eq!(latex(blocks, &options()), tex);
     }
@@ -482,7 +482,7 @@ fn biblatex_groups_only_contiguous_unqualified_keys() {
             .collect();
         assert_eq!(
             latex(
-                vec![Block::Para(vec![Inline::Cite(citations, vec![])])],
+                vec![Block::Para(vec![Inline::cite(citations, vec![])])],
                 &options
             ),
             expected
@@ -508,9 +508,9 @@ fn punctuation_before_opening_quotes_gets_a_kern() {
 #[test]
 fn a_quote_at_either_edge_of_a_nested_span_gets_a_thin_space() {
     let quoted = Inline::Quoted(QuoteType::DoubleQuote, vec![text("inner")]);
-    let span = Inline::Span(
+    let span = Inline::span(
         Attr::default(),
-        vec![Inline::Span(Attr::default(), vec![quoted])],
+        vec![Inline::span(Attr::default(), vec![quoted])],
     );
     let outer = Inline::Quoted(QuoteType::SingleQuote, vec![span]);
     assert_eq!(
@@ -563,7 +563,7 @@ fn ascii_option_escapes_extended_latin_accents_and_symbols() {
         ),
         r#"\`{n} \v{A} \v{a} \v{j} \G{a} \c{e} \~{e} \`{y} \`{w} \"{w} \.{B} \d{d} \d{t} \b{d} \h{a} \f{a} \'{e} \ae\'{e} \euro{} \pounds{} \copyright{} ® ™"#
     );
-    let code = Inline::Code(Attr::default(), "ǎḍȁe\u{301}€£©".into());
+    let code = Inline::code(Attr::default(), "ǎḍȁe\u{301}€£©".into());
     assert_eq!(
         latex(vec![Block::Para(vec![code])], &options),
         "\\texttt{a\u{30c}d\u{323}a\u{30f}e\u{301}\\euro{}\\pounds{}\\copyright{}}"
@@ -572,9 +572,9 @@ fn ascii_option_escapes_extended_latin_accents_and_symbols() {
 
 #[test]
 fn highlights_in_figure_and_table_captions_get_protect() {
-    let code = Inline::Code(attr("", &["python"], &[]), "total = 8".into());
+    let code = Inline::code(attr("", &["python"], &[]), "total = 8".into());
     let caption = vec![Block::Plain(vec![code.clone()])];
-    let figure = Block::Figure(
+    let figure = Block::figure(
         Attr::default(),
         Caption {
             short: None,
@@ -598,16 +598,16 @@ fn discarded_raw_nodes_are_reported_in_render_order() {
     use weavon_ast::Format;
     use weavon_core::LogMessage;
     let blocks = vec![
-        Block::Header(
+        Block::header(
             1,
             Attr::default(),
             vec![
                 text("topic"),
-                Inline::RawInline(Format::new("html"), "<x>".into()),
+                Inline::raw_inline(Format::new("html"), "<x>".into()),
                 Inline::Note(vec![paragraph("note")]),
             ],
         ),
-        Block::RawBlock(Format::new("markdown"), "x".into()),
+        Block::raw_block(Format::new("markdown"), "x".into()),
     ];
     let mut context = Context::pure();
     write_latex(&document(blocks), &options(), &mut context).unwrap();
@@ -625,7 +625,7 @@ fn discarded_raw_nodes_are_reported_in_render_order() {
 fn a_fragment_keeps_the_final_line_of_a_verbatim_environment() {
     assert_eq!(
         latex(
-            vec![Block::CodeBlock(Attr::default(), "v".into())],
+            vec![Block::code_block(Attr::default(), "v".into())],
             &options()
         ),
         "\\begin{verbatim}\nv\n\\end{verbatim}\n"

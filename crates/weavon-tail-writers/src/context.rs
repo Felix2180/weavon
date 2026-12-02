@@ -154,14 +154,20 @@ impl Renderer<'_> {
             Block::LineBlock(lines) => {
                 vcat(lines.iter().map(|line| self.inlines(line) + text("\\crlf"))) + blankline()
             }
-            Block::Header(level, attr, items) => self.section(*level, attr, items, &[]),
-            Block::CodeBlock(attr, code) => self.code_block(attr, code),
-            Block::RawBlock(format, raw)
-                if format == "context"
-                    || format == "tex"
-                    || self.options.extensions.contains(Extension::RawTex) && format == "latex" =>
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
+                self.section(*level, attr, items, &[])
+            }
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code_block(attr, code)
+            }
+            Block::RawBlock(b)
+                if b.0 == "context"
+                    || b.0 == "tex"
+                    || self.options.extensions.contains(Extension::RawTex) && b.0 == "latex" =>
             {
-                literal(raw) + blankline()
+                literal(&b.1) + blankline()
             }
             Block::RawBlock(..) => Doc::default(),
             Block::BlockQuote(blocks) => {
@@ -172,10 +178,12 @@ impl Renderer<'_> {
                     + text("\\stopblockquote")
                     + blankline()
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 if attr.classes.first().is_some_and(|class| class == "section")
-                    && let Some((Block::Header(level, _, items), rest)) = blocks.split_first()
+                    && let Some((Block::Header(b), rest)) = blocks.split_first()
                 {
+                    let (level, _, items) = &**b;
                     return self.section(*level, attr, items, rest);
                 }
                 let body = self.blocks(blocks);
@@ -191,7 +199,10 @@ impl Renderer<'_> {
                 }
             }
             Block::HorizontalRule => text("\\thinrule") + blankline(),
-            Block::OrderedList(attrs, items) => self.list(Some(attrs), items),
+            Block::OrderedList(b) => {
+                let (attrs, items) = &**b;
+                self.list(Some(attrs), items)
+            }
             Block::BulletList(items) => self.list(None, items),
             Block::DefinitionList(items) => hcat(items.iter().map(|(term, defs)| {
                 argument("startdescription", self.inlines(term))
@@ -204,7 +215,8 @@ impl Renderer<'_> {
                     + text("\\stopdescription")
                     + blankline()
             })),
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 let title = chomp(self.blocks(&caption.long));
                 let mut args = Vec::new();
                 if !attr.id.is_empty() {
@@ -321,7 +333,7 @@ impl Renderer<'_> {
             props.push(text(",number=no,incrementnumber=no"));
         }
         props.push(text("]"));
-        let end = if matches!(blocks.last(), Some(Block::Div(attr, _)) if attr.id == "refs") {
+        let end = if matches!(blocks.last(), Some(Block::Div(b)) if b.0.id == "refs") {
             cr()
         } else {
             blankline()
@@ -629,8 +641,12 @@ impl Renderer<'_> {
                 },
                 self.inlines(items),
             ),
-            Inline::Cite(_, items) => self.inlines(items),
-            Inline::Span(attr, items) => {
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                self.inlines(items)
+            }
+            Inline::Span(b) => {
+                let (attr, items) = &**b;
                 let mut body = self.inlines(items);
                 if let Some(dir) = attr.get("dir") {
                     body = styled(direction(dir), body);
@@ -647,7 +663,8 @@ impl Renderer<'_> {
                 }
                 body
             }
-            Inline::Code(_, code) => {
+            Inline::Code(b) => {
+                let (_, code) = &**b;
                 if code.contains('}') || code.contains('{') {
                     if let Some(sep) = [
                         '"', '\'', '`', '(', ')', '-', '%', '+', '=', ',', '.', ':', ';',
@@ -685,7 +702,8 @@ impl Renderer<'_> {
                     argument("footnote", body)
                 }
             }
-            Inline::Link(_, items, target) => {
+            Inline::Link(b) => {
+                let (_, items, target) = &**b;
                 let label = self.inlines(items);
                 let url = target.url.replace('%', "\\%").replace('#', "\\#");
                 if !target.url.starts_with('#')
@@ -703,7 +721,8 @@ impl Renderer<'_> {
                     .map_or_else(|| format!("url({url})"), |id| reference(&escape(id)));
                 argument("goto", label) + text(format!("[{dest}]"))
             }
-            Inline::Image(attr, _, target) => {
+            Inline::Image(b) => {
+                let (attr, _, target) = &**b;
                 let dims: Vec<_> = ["width", "height"]
                     .into_iter()
                     .filter_map(|name| {
@@ -719,12 +738,12 @@ impl Renderer<'_> {
                 };
                 text(format!("{{\\externalfigure[{}]{suffix}}}", target.url))
             }
-            Inline::RawInline(format, raw)
-                if format == "context"
-                    || format == "tex"
-                    || self.options.extensions.contains(Extension::RawTex) && format == "latex" =>
+            Inline::RawInline(b)
+                if b.0 == "context"
+                    || b.0 == "tex"
+                    || self.options.extensions.contains(Extension::RawTex) && b.0 == "latex" =>
             {
-                literal(raw)
+                literal(&b.1)
             }
             Inline::RawInline(..) => Doc::default(),
         }

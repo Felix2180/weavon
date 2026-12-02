@@ -100,7 +100,7 @@ fn diagnostic(line: &Line, byte: usize, description: &str, expected: &str) -> Er
         "Error at {source}{location}:\nunexpected {description} {source}{location}\n{expected}{}\n{}^",
         line.text,
         " ".repeat(column - 1)
-    ))
+    ).into())
 }
 
 fn macro_error(line: &Line, byte: usize, name: &str) -> Error {
@@ -138,13 +138,13 @@ fn printed(text: &str) -> Vec<Inline> {
 }
 
 fn code(class: &str, text: String) -> Inline {
-    Inline::Code(
+    Inline::code(
         if class.is_empty() {
             Attr::default()
         } else {
             attr(class)
         },
-        text,
+        text.into(),
     )
 }
 
@@ -335,7 +335,7 @@ impl<'a> Parser<'a> {
                             .collect::<Vec<_>>()
                             .join(" ");
                     }
-                    out.push(Block::Header(
+                    out.push(Block::header(
                         if mac == "Sh" { 1 } else { 2 },
                         Attr::default(),
                         printed(
@@ -365,9 +365,9 @@ impl<'a> Parser<'a> {
                     let tokens = self.enclosure(&args(text), level)?;
                     let inlines = self.inlines(&tokens, level)?;
                     out.push(if mac == "Dl" {
-                        Block::CodeBlock(Attr::default(), weavon_core::shared::stringify(&inlines))
+                        Block::code_block(Attr::default(), weavon_core::shared::stringify(&inlines))
                     } else {
-                        Block::Div(attr("display"), vec![Block::Plain(inlines)])
+                        Block::div(attr("display"), vec![Block::Plain(inlines)])
                     });
                 }
                 "Rs" => {
@@ -404,11 +404,11 @@ impl<'a> Parser<'a> {
                         && self.section == "NAME"
                         && matches!(inline.last(), Some(Inline::Code(..)))
                     {
-                        inline.push(Inline::Str(String::new()));
+                        inline.push(Inline::Str(weavon_ast::Text::default()));
                     }
                     let split = matches!(inline.first(), Some(Inline::LineBreak));
                     if mac == "St" && inline.is_empty() && para.is_empty() {
-                        para.push(Inline::Str(String::new()));
+                        para.push(Inline::Str(weavon_ast::Text::default()));
                     } else {
                         attach(&mut para, inline, self.spacing && !joint && !glue && !split);
                     }
@@ -510,7 +510,7 @@ impl<'a> Parser<'a> {
             *index += 1;
             let mut joint = !token.quoted && delimiter(name);
             let value = if !is_macro(token) {
-                vec![Inline::Str(decode(name, false))]
+                vec![Inline::Str(weavon_ast::Text::from(decode(name, false)))]
             } else if let Some((_, left, right)) = opening(name) {
                 let close = line.closes[*index - 1].min(end);
                 let value = self.inline_range(line, index, close, level + 1)?;
@@ -671,16 +671,16 @@ impl<'a> Parser<'a> {
                 if self.author_split {
                     out.push(Inline::LineBreak);
                 }
-                out.push(Inline::Span(attr(name), words(&text)));
+                out.push(Inline::span(attr(name), words(&text)));
                 out
             }
             "Pa" if values.is_empty() => Vec::new(),
-            "Pa" | "Sx" | "Tn" => vec![Inline::Span(attr(name), words(&text))],
+            "Pa" | "Sx" | "Tn" => vec![Inline::span(attr(name), words(&text))],
             "Xr" => {
                 let label = values
                     .get(1)
                     .map_or_else(|| arg.into(), |s| format!("{arg}({s})"));
-                vec![Inline::Span(attr(name), vec![Inline::Str(label)])]
+                vec![Inline::span(attr(name), vec![Inline::Str(label.into())])]
             }
             "Lk" | "Mt" => {
                 let label = if name == "Lk" && values.len() > 1 {
@@ -693,7 +693,7 @@ impl<'a> Parser<'a> {
                 } else {
                     arg.into()
                 };
-                vec![Inline::Link(
+                vec![Inline::link(
                     Attr::default(),
                     words(&label),
                     Target::new(url, ""),
@@ -739,7 +739,9 @@ impl<'a> Parser<'a> {
                 Inline::Space,
                 Inline::Quoted(QuoteType::DoubleQuote, words(&text)),
             ],
-            "No" if text.is_empty() && !values.is_empty() => vec![Inline::Str(String::new())],
+            "No" if text.is_empty() && !values.is_empty() => {
+                vec![Inline::Str(weavon_ast::Text::default())]
+            }
             _ => words(&text),
         }
     }
@@ -785,7 +787,7 @@ impl<'a> Parser<'a> {
         Ok(if definitions {
             Block::DefinitionList(terms)
         } else if kind == "-enum" {
-            Block::OrderedList(ListAttributes::default(), items)
+            Block::ordered_list(ListAttributes::default(), items)
         } else {
             Block::BulletList(items)
         })
@@ -866,7 +868,7 @@ impl<'a> Parser<'a> {
             if self.i < self.lines.len() {
                 self.i += 1;
             }
-            return Ok(Block::Div(attr("display"), out));
+            return Ok(Block::div(attr("display"), out));
         }
         let mut text = String::new();
         let mut lines = Vec::new();
@@ -881,7 +883,7 @@ impl<'a> Parser<'a> {
                 if line.is_empty() {
                     Vec::new()
                 } else {
-                    vec![Inline::Str(line)]
+                    vec![Inline::Str(line.into())]
                 }
             } else if callable(mac) {
                 let tokens = self.macro_tokens(line, mac, args, level)?;
@@ -897,7 +899,7 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(if kind == "-literal" {
-            Block::CodeBlock(Attr::default(), text)
+            Block::code_block(Attr::default(), text.into())
         } else {
             Block::LineBlock(lines)
         })

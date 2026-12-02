@@ -79,12 +79,12 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
             for (path, mime, len, contents) in snapshot {
                 let entry = lua.create_table()?;
                 if let Some(contents) = contents {
-                    entry.raw_set(1, path)?;
-                    entry.raw_set(2, mime)?;
+                    entry.raw_set(1, path.as_str())?;
+                    entry.raw_set(2, mime.as_str())?;
                     entry.raw_set(3, lua.create_string(contents)?)?;
                 } else {
-                    entry.raw_set("path", path)?;
-                    entry.raw_set("type", mime)?;
+                    entry.raw_set("path", path.as_str())?;
+                    entry.raw_set("type", mime.as_str())?;
                     entry.raw_set("length", len)?;
                 }
                 items.push(Value::Table(entry));
@@ -159,7 +159,11 @@ fn data_uri(mime: &str, data: &[u8]) -> String {
     result
 }
 
-fn fetch_one(host: &Host, context: &mut Context, source: &str) -> Peek<(Vec<u8>, String)> {
+fn fetch_one(
+    host: &Host,
+    context: &mut Context,
+    source: &str,
+) -> Peek<(Vec<u8>, weavon_ast::Text)> {
     fetch::fetch_resource(
         context,
         source,
@@ -171,9 +175,10 @@ fn fetch_one(host: &Host, context: &mut Context, source: &str) -> Peek<(Vec<u8>,
 }
 
 fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
-    let Inline::Image(attr, alt, Target { url: source, title }) = inline else {
+    let Inline::Image(b) = inline else {
         return;
     };
+    let (attr, alt, Target { url: source, title }) = &mut **b;
     if context.media.get(source).is_some() {
         return;
     }
@@ -203,7 +208,7 @@ fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
                 ],
             );
             let attr = std::mem::take(attr);
-            *inline = Inline::Span(attr, std::mem::take(alt));
+            *inline = Inline::span(attr, std::mem::take(alt));
         }
     }
 }
@@ -215,7 +220,7 @@ fn write_items(context: &mut Context, dir: &str, selected: Option<&str>) -> Peek
                 "Resource not in mediabag: {path}"
             )));
         }
-        vec![path.to_owned()]
+        vec![weavon_ast::Text::new(path)]
     } else {
         context.media.iter().map(|(path, _)| path.clone()).collect()
     };
@@ -225,7 +230,7 @@ fn write_items(context: &mut Context, dir: &str, selected: Option<&str>) -> Peek
         };
         let safe = media::sanitize_media_path(&path, &item.contents);
         let target = Path::new(dir).join(&safe).to_string_lossy().into_owned();
-        context.report(LogMessage::Extracting(target.clone()));
+        context.report(LogMessage::Extracting(target.clone().into()));
         context
             .host()
             .write_media_file(dir, &safe, &item.contents)

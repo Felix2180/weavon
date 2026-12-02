@@ -41,7 +41,7 @@ impl Value {
     fn int(value: i64) -> Value {
         Value::Num {
             negative: value < 0,
-            digits: value.unsigned_abs().to_string(),
+            digits: value.unsigned_abs().to_string().into(),
         }
     }
 
@@ -54,7 +54,7 @@ impl Value {
             },
             None => Value::Num {
                 negative: false,
-                digits: shown,
+                digits: shown.into(),
             },
         }
     }
@@ -202,21 +202,30 @@ impl Builder {
                     .collect::<Result<_, _>>()?;
                 Value::con("LineBlock", vec![Value::List(lines)])
             }
-            Block::CodeBlock(attr, text) => Value::con(
-                "CodeBlock",
-                vec![attr_value(attr), Value::Str(text.clone())],
-            ),
-            Block::RawBlock(format, text) => Value::con(
-                "RawBlock",
-                vec![format_value(format), Value::Str(text.clone())],
-            ),
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
+                Value::con(
+                    "CodeBlock",
+                    vec![attr_value(attr), Value::Str(text.clone())],
+                )
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                Value::con(
+                    "RawBlock",
+                    vec![format_value(format), Value::Str(text.clone())],
+                )
+            }
             Block::BlockQuote(blocks) => {
                 Value::con("BlockQuote", vec![self.blocks(blocks, depth)?])
             }
-            Block::OrderedList(attrs, items) => Value::con(
-                "OrderedList",
-                vec![list_attributes(attrs), self.block_lists(items, depth)?],
-            ),
+            Block::OrderedList(b) => {
+                let (attrs, items) = &**b;
+                Value::con(
+                    "OrderedList",
+                    vec![list_attributes(attrs), self.block_lists(items, depth)?],
+                )
+            }
             Block::BulletList(items) => {
                 Value::con("BulletList", vec![self.block_lists(items, depth)?])
             }
@@ -230,25 +239,32 @@ impl Builder {
                 }
                 Value::con("DefinitionList", vec![Value::List(values)])
             }
-            Block::Header(level, attr, inlines) => Value::con(
-                "Header",
-                vec![
-                    Value::int(*level),
-                    attr_value(attr),
-                    self.inlines(inlines, depth)?,
-                ],
-            ),
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
+                Value::con(
+                    "Header",
+                    vec![
+                        Value::int(*level),
+                        attr_value(attr),
+                        self.inlines(inlines, depth)?,
+                    ],
+                )
+            }
             Block::HorizontalRule => Value::nullary("HorizontalRule"),
             Block::Table(table) => self.table(table, depth)?,
-            Block::Figure(attr, caption, blocks) => Value::con(
-                "Figure",
-                vec![
-                    attr_value(attr),
-                    self.caption(caption, depth)?,
-                    self.blocks(blocks, depth)?,
-                ],
-            ),
-            Block::Div(attr, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
+                Value::con(
+                    "Figure",
+                    vec![
+                        attr_value(attr),
+                        self.caption(caption, depth)?,
+                        self.blocks(blocks, depth)?,
+                    ],
+                )
+            }
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 Value::con("Div", vec![attr_value(attr), self.blocks(blocks, depth)?])
             }
         })
@@ -382,7 +398,8 @@ impl Builder {
                     self.inlines(inlines, depth)?,
                 ],
             ),
-            Inline::Cite(citations, inlines) => {
+            Inline::Cite(b) => {
+                let (citations, inlines) = &**b;
                 let citations = citations
                     .iter()
                     .map(|citation| self.citation(citation, depth))
@@ -392,7 +409,8 @@ impl Builder {
                     vec![Value::List(citations), self.inlines(inlines, depth)?],
                 )
             }
-            Inline::Code(attr, text) => {
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
                 Value::con("Code", vec![attr_value(attr), Value::Str(text.clone())])
             }
             Inline::Space => Value::nullary("Space"),
@@ -402,31 +420,43 @@ impl Builder {
                 "Math",
                 vec![Value::nullary(math_name(*kind)), Value::Str(text.clone())],
             ),
-            Inline::RawInline(format, text) => Value::con(
-                "RawInline",
-                vec![format_value(format), Value::Str(text.clone())],
-            ),
-            Inline::Link(attr, inlines, target) => Value::con(
-                "Link",
-                vec![
-                    attr_value(attr),
-                    self.inlines(inlines, depth)?,
-                    target_value(target),
-                ],
-            ),
-            Inline::Image(attr, inlines, target) => Value::con(
-                "Image",
-                vec![
-                    attr_value(attr),
-                    self.inlines(inlines, depth)?,
-                    target_value(target),
-                ],
-            ),
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
+                Value::con(
+                    "RawInline",
+                    vec![format_value(format), Value::Str(text.clone())],
+                )
+            }
+            Inline::Link(b) => {
+                let (attr, inlines, target) = &**b;
+                Value::con(
+                    "Link",
+                    vec![
+                        attr_value(attr),
+                        self.inlines(inlines, depth)?,
+                        target_value(target),
+                    ],
+                )
+            }
+            Inline::Image(b) => {
+                let (attr, inlines, target) = &**b;
+                Value::con(
+                    "Image",
+                    vec![
+                        attr_value(attr),
+                        self.inlines(inlines, depth)?,
+                        target_value(target),
+                    ],
+                )
+            }
             Inline::Note(blocks) => Value::con("Note", vec![self.blocks(blocks, depth)?]),
-            Inline::Span(attr, inlines) => Value::con(
-                "Span",
-                vec![attr_value(attr), self.inlines(inlines, depth)?],
-            ),
+            Inline::Span(b) => {
+                let (attr, inlines) = &**b;
+                Value::con(
+                    "Span",
+                    vec![attr_value(attr), self.inlines(inlines, depth)?],
+                )
+            }
         })
     }
 

@@ -28,11 +28,17 @@ pub(crate) fn inlines_any(
                 | Inline::Superscript(items)
                 | Inline::Subscript(items)
                 | Inline::SmallCaps(items)
-                | Inline::Quoted(_, items)
-                | Inline::Link(_, items, _)
-                | Inline::Image(_, items, _)
-                | Inline::Span(_, items) => any(items),
-                Inline::Cite(citations, items) => {
+                | Inline::Quoted(_, items) => any(items),
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, items, _) = &**b;
+                    any(items)
+                }
+                Inline::Span(b) => {
+                    let (_, items) = &**b;
+                    any(items)
+                }
+                Inline::Cite(b) => {
+                    let (citations, items) = &**b;
                     any(items)
                         || citations
                             .iter()
@@ -67,18 +73,29 @@ pub(crate) fn blocks_any(
     blocks.iter().any(|block| {
         block_test(block)
             || match block {
-                Block::Plain(items) | Block::Para(items) | Block::Header(_, _, items) => {
+                Block::Plain(items) | Block::Para(items) => inlines(items),
+                Block::Header(b) => {
+                    let (_, _, items) = &**b;
                     inlines(items)
                 }
                 Block::LineBlock(lines) => lines.iter().any(|line| inlines(line)),
-                Block::BlockQuote(items) | Block::Div(_, items) => any(items),
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::BlockQuote(items) => any(items),
+                Block::Div(b) => {
+                    let (_, items) = &**b;
+                    any(items)
+                }
+                Block::BulletList(items) => items.iter().any(|item| any(item)),
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     items.iter().any(|item| any(item))
                 }
                 Block::DefinitionList(items) => items.iter().any(|(term, definitions)| {
                     inlines(term) || definitions.iter().any(|definition| any(definition))
                 }),
-                Block::Figure(_, figure_caption, items) => caption(figure_caption) || any(items),
+                Block::Figure(b) => {
+                    let (_, figure_caption, items) = &**b;
+                    caption(figure_caption) || any(items)
+                }
                 Block::Table(table) => {
                     caption(&table.caption)
                         || rows(&table.head.rows)

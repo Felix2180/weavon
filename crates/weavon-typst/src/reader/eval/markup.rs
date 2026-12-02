@@ -56,7 +56,7 @@ impl<'a> Evaluator<'a, '_> {
     ) -> EvalResult<'a, usize> {
         match mark {
             Mark::Text(text) => self.markup_text(text, out, depth)?,
-            Mark::Escape(c) => out.push(Item::Inline(Inline::Str(c.to_string()))),
+            Mark::Escape(c) => out.push(Item::Inline(Inline::Str(c.to_string().into()))),
             Mark::Space => out.push(Item::Inline(Inline::Space)),
             Mark::Break(_) => out.push(Item::Inline(Inline::SoftBreak)),
             Mark::Paragraph(_) => out.push(Item::Paragraph),
@@ -83,7 +83,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
             }
             Mark::Label(id, _) => {
-                let anchor = Inline::Span(Attr::new(*id, vec![], vec![]), vec![]);
+                let anchor = Inline::span(Attr::new(*id, vec![], vec![]), vec![]);
                 if matches!(out.last(), Some(Item::Block(Block::Header(..)))) {
                     out.push(Item::Block(Block::Para(vec![anchor])));
                 } else {
@@ -97,7 +97,7 @@ impl<'a> Evaluator<'a, '_> {
                     lower::inlines(self.markup(body, depth - 1)?, true)
                 };
                 if body.is_empty() {
-                    body.push(Inline::Str(format!("[{id}]")));
+                    body.push(Inline::Str(format!("[{id}]").into()));
                 }
                 out.push(Item::Inline(lower::reference(id, body)));
             }
@@ -223,7 +223,7 @@ impl<'a> Evaluator<'a, '_> {
         depth: usize,
     ) -> EvalResult<'a, bool> {
         let title = self.markup(title, depth - 1)?;
-        let heading = Item::Block(Block::Header(
+        let heading = Item::Block(Block::header(
             level,
             Attr::new(id, vec![], vec![]),
             lower::inlines(title, true),
@@ -277,7 +277,7 @@ impl<'a> Evaluator<'a, '_> {
             if let Some(n) = marker.strip_suffix('.').and_then(|n| n.parse().ok()) {
                 attr.start = n;
             }
-            Block::OrderedList(attr, items)
+            Block::ordered_list(attr, items)
         };
         Ok((block, index))
     }
@@ -323,7 +323,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             math::Error::Evaluation(error) => error,
         })?;
-        Ok(Item::Inline(Inline::Math(kind, tex)))
+        Ok(Item::Inline(Inline::Math(kind, tex.into())))
     }
 
     pub(super) fn eval_content(

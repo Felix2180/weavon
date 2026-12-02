@@ -62,7 +62,7 @@ fn jats_divs_choose_the_wrapper_from_the_child_blocks() {
     let plain = || Block::Plain(vec![Inline::Str("Plain".into())]);
     let para = || Block::Para(vec![Inline::Str("Paragraph".into())]);
     let div = |id, children| {
-        Block::Div(
+        Block::div(
             Attr::new(
                 id,
                 vec!["note".into()],
@@ -193,7 +193,11 @@ fn docbook_normalizes_heading_levels() {
         blocks: [4, 2, 3]
             .into_iter()
             .map(|level| {
-                Block::Header(level, Attr::default(), vec![Inline::Str(level.to_string())])
+                Block::header(
+                    level,
+                    Attr::default(),
+                    vec![Inline::Str(level.to_string().into())],
+                )
             })
             .collect(),
         ..Pandoc::default()
@@ -214,16 +218,19 @@ fn docbook_omits_titles_and_ids_on_procedures_and_substeps() {
         </step></procedure>
         <orderedlist id="o"><title>E</title><listitem><para>F</para></listitem></orderedlist>"#;
     let doc = read("docbook", text, &mut Context::pure()).unwrap();
-    let [Block::OrderedList(_, steps), Block::Div(attrs, _)] = doc.blocks.as_slice() else {
+    let [Block::OrderedList(ol), Block::Div(div)] = doc.blocks.as_slice() else {
         panic!("expected a procedure and a titled ordered list");
     };
+    let (_, steps) = &**ol;
+    let (attrs, _) = &**div;
     assert_eq!(attrs.id, "o");
     let [step] = steps.as_slice() else {
         panic!("expected one step");
     };
-    let [Block::Para(_), Block::OrderedList(_, substeps)] = step.as_slice() else {
+    let [Block::Para(_), Block::OrderedList(bx)] = step.as_slice() else {
         panic!("expected a paragraph and a substep list");
     };
+    let (_, substeps) = &**bx;
     assert_eq!(
         substeps,
         &[vec![Block::Para(vec![Inline::Str("D".into())])]]
@@ -398,7 +405,7 @@ fn fb2_writer_budgets_decoded_resources() {
             contents: vec![1, 2],
         },
     );
-    let image = Inline::Image(Attr::default(), vec![], Target::new("image", ""));
+    let image = Inline::image(Attr::default(), vec![], Target::new("image", ""));
     let doc = Pandoc {
         blocks: vec![Block::Para(vec![image.clone(), image])],
         ..Pandoc::default()
@@ -414,8 +421,11 @@ fn bits_toc_preserves_heading_levels() {
         .blocks
         .iter()
         .map(|block| match block {
-            Block::Header(level, _, content) => (*level, weavon_core::shared::stringify(content)),
-            _ => (0, String::new()),
+            Block::Header(b) => {
+                let (level, _, content) = &**b;
+                (*level, weavon_core::shared::stringify(content))
+            }
+            _ => (0, Text::default()),
         })
         .collect();
     assert_eq!(
@@ -558,7 +568,10 @@ fn jats_back_sections_and_references() {
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Header(level, _, _) => Some(*level),
+                Block::Header(b) => {
+                    let (level, _, _) = &**b;
+                    Some(*level)
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -620,16 +633,17 @@ fn xml_link_target_fallbacks() {
         let targets = lines
             .iter()
             .filter_map(|inline| match inline {
-                Inline::Link(_, _, target) => Some(target.url.as_str()),
+                Inline::Link(b) => {
+                    let (_, _, target) = &**b;
+                    Some(target.url.as_str())
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(targets, urls);
         if format == "jats" {
-            assert!(matches!(&lines[3], Inline::Link(_, _, target) if target.title == "Z"));
-            assert!(
-                matches!(&lines[4], Inline::Link(_, label, _) if label == &[Inline::Str("#id".into())])
-            );
+            assert!(matches!(&lines[3], Inline::Link(b) if b.2.title == "Z"));
+            assert!(matches!(&lines[4], Inline::Link(b) if b.1 == [Inline::Str("#id".into())]));
         }
     }
 }
@@ -657,7 +671,10 @@ fn docbook_xref_labels() {
     let labels = lines
         .iter()
         .filter_map(|inline| match inline {
-            Inline::Link(_, label, _) => Some(label.clone()),
+            Inline::Link(b) => {
+                let (_, label, _) = &**b;
+                Some(label.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -712,7 +729,7 @@ fn docbook_block_and_emphasis_elements() {
     let doc = read("docbook", input, &mut Context::pure()).unwrap();
     let str_ = |value: &str| Inline::Str(value.into());
     let strong = |value| Inline::Strong(vec![str_(value)]);
-    let div = |class: &str, blocks| Block::Div(Attr::new("", vec![class.into()], vec![]), blocks);
+    let div = |class: &str, blocks| Block::div(Attr::new("", vec![class.into()], vec![]), blocks);
     assert_eq!(
         doc.blocks,
         vec![
@@ -788,7 +805,7 @@ fn xml_depth_uses_context_limit() {
             let sections = "<sec><title>S</title>".repeat(300) + &"</sec>".repeat(300);
             let doc = read("jats", &sections, &mut context).unwrap();
             assert_eq!(doc.blocks.len(), 300);
-            assert!(matches!(doc.blocks[299], Block::Header(300, ..)));
+            assert!(matches!(&doc.blocks[299], Block::Header(b) if b.0 == 300));
             let info = "<info>".repeat(1_000) + "<title>T</title>" + &"</info>".repeat(1_000);
             let doc = read("docbook", &info, &mut context).unwrap();
             assert_eq!(
@@ -842,7 +859,7 @@ fn tei_code_blocks_use_the_first_language_class() {
         let classes = classes.into_iter().map(Text::from).collect();
         let doc = Pandoc {
             meta: Meta::default(),
-            blocks: vec![Block::CodeBlock(
+            blocks: vec![Block::code_block(
                 Attr::new("", classes, Vec::new()),
                 "x".into(),
             )],
@@ -858,12 +875,15 @@ fn tei_code_blocks_use_the_first_language_class() {
 fn jats_element_citations_list_cited_references_in_metadata_order() {
     let reference = |id: &str| {
         let mut fields = std::collections::BTreeMap::new();
-        fields.insert("id".to_owned(), MetaValue::MetaString(id.into()));
+        fields.insert("id".into(), MetaValue::MetaString(id.into()));
         fields.insert(
-            "type".to_owned(),
+            "type".into(),
             MetaValue::MetaString("article-journal".into()),
         );
-        fields.insert("title".to_owned(), MetaValue::MetaString(id.to_uppercase()));
+        fields.insert(
+            "title".into(),
+            MetaValue::MetaString(id.to_uppercase().into()),
+        );
         MetaValue::MetaMap(fields)
     };
     let cite = |id: &str| Citation {
@@ -882,10 +902,10 @@ fn jats_element_citations_list_cited_references_in_metadata_order() {
     let doc = Pandoc {
         meta,
         blocks: vec![
-            Block::Para(vec![Inline::Cite(vec![cite("b"), cite("c")], Vec::new())]),
-            Block::Div(
+            Block::Para(vec![Inline::cite(vec![cite("b"), cite("c")], Vec::new())]),
+            Block::div(
                 Attr::new("refs", Vec::new(), Vec::new()),
-                vec![Block::Div(
+                vec![Block::div(
                     Attr::new("ref-b", Vec::new(), Vec::new()),
                     vec![para("B")],
                 )],
@@ -917,7 +937,7 @@ fn jats_element_citations_list_cited_references_in_metadata_order() {
 
 #[test]
 fn docbook_gives_the_title_only_to_inline_images() {
-    let image = Inline::Image(
+    let image = Inline::image(
         Attr::default(),
         vec![Inline::Str("Alt".into())],
         Target::new("a.jpg", "Title"),
@@ -933,7 +953,7 @@ fn docbook_gives_the_title_only_to_inline_images() {
     );
     let figure = Pandoc {
         meta: Meta::default(),
-        blocks: vec![Block::Figure(
+        blocks: vec![Block::figure(
             Attr::default(),
             Caption::default(),
             vec![Block::Plain(vec![image])],
@@ -949,7 +969,7 @@ fn docbook_gives_the_title_only_to_inline_images() {
 #[test]
 fn prefixes_ids_and_numbers_jats_sections() {
     let header = |level, id: &str, classes| {
-        Block::Header(
+        Block::header(
             level,
             Attr::new(id, classes, Vec::new()),
             vec![Inline::Str(id.into())],
@@ -959,7 +979,7 @@ fn prefixes_ids_and_numbers_jats_sections() {
         blocks: vec![
             header(1, "a", vec![]),
             header(2, "b", vec![]),
-            Block::Para(vec![Inline::Link(
+            Block::Para(vec![Inline::link(
                 Attr::default(),
                 vec![Inline::Str("Link".into())],
                 Target::new("#a", ""),
@@ -1051,7 +1071,7 @@ fn jats_places_bibliography_title_and_reference_fields_in_back() {
     let doc = Pandoc {
         meta,
         blocks: vec![
-            Block::Para(vec![Inline::Cite(
+            Block::Para(vec![Inline::cite(
                 vec![Citation {
                     id: "b".into(),
                     prefix: vec![],
@@ -1062,12 +1082,12 @@ fn jats_places_bibliography_title_and_reference_fields_in_back() {
                 }],
                 vec![Inline::Str("Citation".into())],
             )]),
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("bibliography", vec![], vec![]),
                 vec![Inline::Str("Works".into())],
             ),
-            Block::Div(Attr::new("refs", vec![], vec![]), vec![]),
+            Block::div(Attr::new("refs", vec![], vec![]), vec![]),
         ],
     };
     let mut options = WriterOptions::default();
@@ -1101,19 +1121,19 @@ fn jats_places_bibliography_title_and_reference_fields_in_back() {
 fn jats_keeps_nested_references_in_their_section() {
     let doc = Pandoc {
         blocks: vec![
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("research", vec![], vec![]),
                 vec![Inline::Str("Research".into())],
             ),
-            Block::Header(
+            Block::header(
                 2,
                 Attr::new("sources", vec![], vec![]),
                 vec![Inline::Str("Sources".into())],
             ),
-            Block::Div(
+            Block::div(
                 Attr::new("refs", vec![], vec![]),
-                vec![Block::Div(
+                vec![Block::div(
                     Attr::new("ref-a", vec![], vec![]),
                     vec![para("Entry.")],
                 )],

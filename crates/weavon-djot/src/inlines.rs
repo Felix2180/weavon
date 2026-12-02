@@ -158,7 +158,7 @@ pub(crate) fn parse(
 
 impl Scan<'_> {
     fn literal(&mut self, text: impl Into<String>) {
-        self.emit(Inline::Str(text.into()), self.cursor);
+        self.emit(Inline::Str(text.into().into()), self.cursor);
     }
 
     fn emit(&mut self, node: Inline, start: usize) {
@@ -227,7 +227,7 @@ impl Scan<'_> {
             {
                 let node = match escaped {
                     ' ' => Some(Inline::Str("\u{a0}".into())),
-                    c if c.is_ascii_punctuation() => Some(Inline::Str(c.to_string())),
+                    c if c.is_ascii_punctuation() => Some(Inline::Str(c.to_string().into())),
                     _ => None,
                 };
                 if let Some(node) = node {
@@ -278,9 +278,9 @@ impl Scan<'_> {
                     && !format.is_empty()
                 {
                     pos = self.source.len() - remainder.len();
-                    Inline::RawInline(Format(format.into()), payload.into())
+                    Inline::raw_inline(Format(format.into()), payload.into())
                 } else {
-                    Inline::Code(Attr::default(), payload.into())
+                    Inline::code(Attr::default(), payload.into())
                 };
                 self.emit(node, self.cursor);
                 continue;
@@ -303,7 +303,7 @@ impl Scan<'_> {
                 {
                     self.pop(index);
                     self.emit(
-                        Inline::RawInline(Format(NOTE.into()), label[1..].into()),
+                        Inline::raw_inline(Format(NOTE.into()), label[1..].into()),
                         opening.start,
                     );
                 } else if let Some((url, end)) = self
@@ -327,7 +327,7 @@ impl Scan<'_> {
                         } else {
                             key.into()
                         };
-                        self.link(opening, children, String::new(), Some(key));
+                        self.link(opening, children, String::new(), Some(key.into_string()));
                         pos = self.source.len() - rest.len();
                         continue;
                     }
@@ -335,7 +335,7 @@ impl Scan<'_> {
                     && attrs::parse(after).is_some()
                     && let Some((_, children)) = self.pop(index)
                 {
-                    self.emit(Inline::Span(Attr::default(), children), opening.start);
+                    self.emit(Inline::span(Attr::default(), children), opening.start);
                 } else {
                     while self.open.len() > index {
                         if let Some(item) = self.open.pop() {
@@ -429,7 +429,7 @@ impl Scan<'_> {
                         link.into()
                     };
                     self.emit(
-                        Inline::Link(
+                        Inline::link(
                             Attr::new("", vec![class.into()], vec![]),
                             vec![Inline::Str(link.into())],
                             Target::new(target, ""),
@@ -468,7 +468,7 @@ impl Scan<'_> {
                     name
                 };
                 self.emit(
-                    Inline::Span(attr, vec![Inline::Str(payload.into())]),
+                    Inline::span(attr, vec![Inline::Str(payload.into())]),
                     self.cursor,
                 );
                 self.finish(pos);
@@ -595,7 +595,7 @@ impl Scan<'_> {
             }
         }
         Token {
-            node: Inline::Str(text),
+            node: Inline::Str(text.into()),
             start: first,
             end: self.cursor,
         }
@@ -610,13 +610,13 @@ impl Scan<'_> {
     ) {
         let mut attr = Attr::default();
         if let Some(reference) = reference {
-            attr.attributes.push((REFERENCE.into(), reference));
+            attr.attributes.push((REFERENCE.into(), reference.into()));
         }
         let target = Target::new(url, "");
         let node = if opening.slot == 17 {
-            Inline::Image(attr, children, target)
+            Inline::image(attr, children, target)
         } else {
-            Inline::Link(attr, children, target)
+            Inline::link(attr, children, target)
         };
         self.emit(node, opening.start);
     }
@@ -679,7 +679,7 @@ fn delimited(marker: char, children: Vec<Inline>) -> Inline {
                 '+' => "inserted",
                 _ => "mark",
             };
-            Inline::Span(Attr::new("", vec![class.into()], vec![]), children)
+            Inline::span(Attr::new("", vec![class.into()], vec![]), children)
         }
     }
 }
@@ -763,13 +763,16 @@ fn positioned(node: Inline, positions: Option<&Positions<'_>>, start: usize, end
     let Some(positions) = positions else {
         return node;
     };
-    if matches!(&node, Inline::RawInline(format, _) if format.0 == NOTE) {
+    if matches!(&node, Inline::RawInline(b) if b.0.0 == NOTE) {
         return node;
     }
     let Some(pos) = positions.range(start, end) else {
         return node;
     };
-    attrs::inline(Attr::new("", vec![], vec![("data-pos".into(), pos)]), node)
+    attrs::inline(
+        Attr::new("", vec![], vec![("data-pos".into(), pos.into())]),
+        node,
+    )
 }
 
 fn explicit_slot(marker: usize) -> usize {

@@ -110,7 +110,8 @@ fn environment_for(case: &str) -> FilterEnvironment {
                 };
             }
             "--indented-code-classes" => {
-                reader.indented_code_classes = value.split(',').map(String::from).collect();
+                reader.indented_code_classes =
+                    value.split(',').map(weavon_ast::Text::new).collect();
             }
             "--default-image-extension" => reader.default_image_extension = value.into(),
             "-V" | "--variable" => {

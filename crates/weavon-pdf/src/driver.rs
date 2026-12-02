@@ -102,7 +102,7 @@ pub(crate) fn run(
                 .arguments
                 .extend(flags.iter().map(|&flag| flag.into()));
             if let Some(paper) = options.variables.get("papersize") {
-                invocation.arguments.push(format!("-P-p{paper}"));
+                invocation.arguments.push(format!("-P-p{paper}").into());
             }
             invocation.arguments.extend_from_slice(args);
             invocation.stdin = input;
@@ -145,7 +145,7 @@ impl Invocation<'_> {
                 "-halt-on-error".into(),
                 "-pdf".into(),
                 "-quiet".into(),
-                format!("-outdir={directory}"),
+                format!("-outdir={directory}").into(),
             ]
         } else {
             vec![
@@ -166,7 +166,7 @@ impl Invocation<'_> {
         self.environment = vec![
             (
                 "TEXINPUTS".into(),
-                Some(format!("{}{separator}{old_inputs}", staging.root)),
+                Some(format!("{}{separator}{old_inputs}", staging.root).into()),
             ),
             ("TEXMFOUTPUT".into(), Some(directory.into())),
         ];
@@ -252,7 +252,7 @@ impl Invocation<'_> {
 
             return match &self.output {
                 Some(path) => read_optional(host, path, limits.max_input_size)?
-                    .ok_or_else(|| Error::Pdf(Text::new())),
+                    .ok_or_else(|| Error::Pdf(Text::default())),
                 None => Ok(output.stdout),
             };
         }
@@ -270,9 +270,9 @@ pub(crate) fn run_process(
     let program = request.program;
     let output = host.run_process_with(request).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
-            Error::PdfProgramNotFound(format!("'{program}'"))
+            Error::PdfProgramNotFound(format!("'{program}'").into())
         } else {
-            Error::Pdf(format!("{program}: {err}"))
+            Error::Pdf(format!("{program}: {err}").into())
         }
     })?;
     check_process_output(&output, options, limits, pdf_on_stdout)?;
@@ -320,16 +320,16 @@ fn diagnostic(log: Option<&[u8]>, output: &ProcessOutput, stderr_forwarded: bool
         } else {
             &output.stdout
         };
-        return String::from_utf8_lossy(bytes).into_owned();
+        return String::from_utf8_lossy(bytes).as_ref().into();
     };
     let text = String::from_utf8_lossy(log);
     let mut lines = text
         .split_inclusive('\n')
         .skip_while(|line| !line.starts_with('!'));
     let Some(first) = lines.next() else {
-        return text.into_owned();
+        return text.as_ref().into();
     };
-    let mut excerpt = first.to_owned();
+    let mut excerpt = Text::new(first);
     for line in lines {
         excerpt.push_str(line);
         if line.starts_with("l.") {

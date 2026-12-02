@@ -1,12 +1,8 @@
-use weavon_ast::Pandoc;
+use weavon_ast::{Pandoc, Text};
 use weavon_core::{Context, Result, WriterOptions};
 
 use crate::dialect_writer::{self, Dialect};
 
-pub(crate) fn write(
-    doc: &Pandoc,
-    options: &WriterOptions,
-    context: &mut Context,
-) -> Result<String> {
+pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Text> {
     dialect_writer::write(Dialect::XWiki, doc, options, context)
 }

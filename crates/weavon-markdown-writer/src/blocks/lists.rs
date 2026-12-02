@@ -38,9 +38,9 @@ fn to_roman(mut number: i64) -> Text {
         (4, "iv"),
         (1, "i"),
     ];
-    let mut out = Text::new();
+    let mut out = Text::default();
     match number {
-        0 => return Text::new(),
+        0 => return Text::default(),
         1..4000 => {}
         _ => return Text::from("?"),
     }
@@ -68,7 +68,8 @@ fn to_alpha(number: i64) -> Text {
     }
     // Pandoc counts from `z` back to `a`: 27 is `a` again.
     let index = (number - 1) % 26;
-    Text::from(char::from(b'a' + u8::try_from(index).unwrap_or(0)))
+    let mut buf = [0u8; 4];
+    Text::new(char::from(b'a' + u8::try_from(index).unwrap_or(0)).encode_utf8(&mut buf))
 }
 
 impl W<'_> {
@@ -175,7 +176,7 @@ impl W<'_> {
         Ok(self.join_items(docs, tight))
     }
 
-    fn ordered_marker(&self, attrs: &ListAttributes, number: i64, fancy: bool) -> Text {
+    fn ordered_marker(&self, attrs: &ListAttributes, number: i64, fancy: bool) -> String {
         if !fancy {
             let delim = match attrs.delim {
                 ListNumberDelim::OneParen | ListNumberDelim::TwoParens
@@ -187,9 +188,9 @@ impl W<'_> {
             };
             return format!("{number}{delim}");
         }
-        let body = match attrs.style {
+        let body: Text = match attrs.style {
             ListNumberStyle::DefaultStyle | ListNumberStyle::Decimal | ListNumberStyle::Example => {
-                number.to_string()
+                Text::from(number.to_string())
             }
             ListNumberStyle::LowerRoman => to_roman(number),
             ListNumberStyle::UpperRoman => to_roman(number).to_uppercase(),

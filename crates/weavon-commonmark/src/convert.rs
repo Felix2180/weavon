@@ -22,6 +22,7 @@ struct Converter<'a> {
     /// The label of the footnote body that is converted.
     current_note: Option<String>,
     heading_ids: HashMap<usize, String>,
+    buffers: crate::inlines::Buffers,
 }
 
 /// Converts the block tree of a document.
@@ -33,6 +34,7 @@ pub(crate) fn convert(tree: &Tree, config: &Config) -> Vec<Block> {
         notes: HashMap::new(),
         current_note: None,
         heading_ids: HashMap::new(),
+        buffers: crate::inlines::Buffers::default(),
     };
     let root: Vec<usize> = tree
         .nodes
@@ -88,7 +90,8 @@ fn make_tight(blocks: &mut Vec<Block>) {
         blocks.retain(|block| !matches!(block, Block::Plain(inlines) if inlines.is_empty()));
     }
     blocks.retain_mut(|block| match block {
-        Block::Div(attr, inner) if attr.get("wrapper") == Some("1") => {
+        Block::Div(b) if b.0.get("wrapper") == Some("1") => {
+            let inner = &mut b.1;
             let had_blocks = !inner.is_empty();
             plain_blocks(inner);
             !(had_blocks && inner.is_empty())
@@ -103,9 +106,10 @@ fn make_figure(block: &mut Block) {
     let Block::Para(inlines) = block else {
         return;
     };
-    let [Inline::Image(attr, alt, target)] = inlines.as_mut_slice() else {
+    let [Inline::Image(b)] = inlines.as_mut_slice() else {
         return;
     };
+    let (attr, alt, target) = &mut **b;
     if alt.is_empty() {
         return;
     }
@@ -113,13 +117,13 @@ fn make_figure(block: &mut Block) {
     let id = std::mem::take(&mut image_attr.id);
     let alt = std::mem::take(alt);
     let target = std::mem::take(target);
-    *block = Block::Figure(
+    *block = Block::figure(
         Attr::new(id, Vec::new(), Vec::new()),
         Caption {
             short: None,
             long: vec![Block::Plain(alt.clone())],
         },
-        vec![Block::Plain(vec![Inline::Image(image_attr, alt, target)])],
+        vec![Block::Plain(vec![Inline::image(image_attr, alt, target)])],
     );
 }
 
@@ -127,7 +131,16 @@ fn make_figure(block: &mut Block) {
 /// attributes goes into a div with the attribute `wrapper="1"`.
 fn add_block_attrs(pairs: &attrs::Pairs, block: &mut Block) {
     match block {
-        Block::Header(_, attr, _) | Block::CodeBlock(attr, _) | Block::Div(attr, _) => {
+        Block::Header(b) => {
+            let (_, attr, _) = &mut **b;
+            *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
+        }
+        Block::CodeBlock(b) => {
+            let (attr, _) = &mut **b;
+            *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
+        }
+        Block::Div(b) => {
+            let (attr, _) = &mut **b;
             *attr = attrs::merge(pairs.clone(), std::mem::take(attr));
         }
         Block::Table(table) => {
@@ -137,7 +150,7 @@ fn add_block_attrs(pairs: &attrs::Pairs, block: &mut Block) {
             let mut all = vec![("wrapper".to_owned(), "1".to_owned())];
             all.extend(pairs.iter().cloned());
             let inner = std::mem::replace(other, Block::HorizontalRule);
-            *other = Block::Div(attrs::merge(all, Attr::default()), vec![inner]);
+            *other = Block::div(attrs::merge(all, Attr::default()), vec![inner]);
         }
     }
 }
@@ -183,7 +196,7 @@ impl Converter<'_> {
                 let inlines = self.inlines(&node.content, node.depth);
                 let base = commonmark_auto_identifier(&inlines, extensions);
                 let id = set.unique(&base);
-                self.heading_ids.insert(index, id.clone());
+                self.heading_ids.insert(index, id.to_string());
                 id
             } else {
                 node.attr.id.clone()
@@ -236,6 +249,7 @@ impl Converter<'_> {
             current_note: self.current_note.as_deref(),
             depth_budget: self.config.max_depth.saturating_sub(depth),
             dir,
+            buffers: &self.buffers,
         };
         parse_inlines(text, &env, source)
     }
@@ -250,11 +264,12 @@ impl Converter<'_> {
             };
             for block in out.iter_mut().skip(before) {
                 if self.config.sourcepos {
-                    let position = ("data-pos".into(), node.source.render());
-                    if let Block::Header(_, attr, _) = block {
-                        attr.attributes.push(position);
+                    let rendered = node.source.render();
+                    if let Block::Header(b) = block {
+                        b.1.attributes
+                            .push(("data-pos".into(), weavon_ast::Text::new(&rendered)));
                     } else {
-                        add_block_attrs(&vec![position], block);
+                        add_block_attrs(&vec![("data-pos".to_owned(), rendered)], block);
                     }
                 }
                 if let Some(pairs) = &node.block_attrs {
@@ -318,9 +333,9 @@ impl Converter<'_> {
                 let inlines = self.node_inlines(node, depth);
                 let mut attr = node.attr.clone();
                 if let Some(id) = self.heading_ids.get(&index) {
-                    attr.id = id.clone();
+                    attr.id = weavon_ast::Text::new(id);
                 }
-                out.push(Block::Header(*level, attr, inlines));
+                out.push(Block::header(*level, attr, inlines));
             }
             Kind::ThematicBreak => out.push(Block::HorizontalRule),
             Kind::CodeBlock { fenced, info, .. } => {
@@ -328,13 +343,16 @@ impl Converter<'_> {
                 if *fenced {
                     out.push(self.fenced_code(info, text));
                 } else {
-                    out.push(Block::CodeBlock(Attr::default(), text.to_owned()));
+                    out.push(Block::code_block(
+                        Attr::default(),
+                        weavon_ast::Text::new(text),
+                    ));
                 }
             }
             Kind::HtmlBlock(_) => {
-                out.push(Block::RawBlock(
+                out.push(Block::raw_block(
                     Format::new("html"),
-                    self.config.raw_text("html", node.content.clone()),
+                    self.config.raw_text("html", &node.content),
                 ));
             }
             Kind::BlockQuote => {
@@ -347,7 +365,7 @@ impl Converter<'_> {
                 out.push(Block::BlockQuote(self.blocks(&node.children, depth + 1)));
             }
             Kind::Div { .. } => {
-                out.push(Block::Div(
+                out.push(Block::div(
                     node.attr.clone(),
                     self.blocks(&node.children, depth + 1),
                 ));
@@ -368,10 +386,10 @@ impl Converter<'_> {
                         let mark =
                             Inline::Str(if checked { "\u{2612}" } else { "\u{2610}" }.into());
                         let first = match blocks.first_mut() {
-                            Some(Block::Div(attr, inner))
-                                if self.config.sourcepos && attr.get("wrapper") == Some("1") =>
+                            Some(Block::Div(b))
+                                if self.config.sourcepos && b.0.get("wrapper") == Some("1") =>
                             {
-                                inner.first_mut()
+                                b.1.first_mut()
                             }
                             block => block,
                         };
@@ -387,7 +405,7 @@ impl Converter<'_> {
                 }
                 match data.kind {
                     ListKind::Bullet(_) => out.push(Block::BulletList(items)),
-                    ListKind::Ordered(style, delim) => out.push(Block::OrderedList(
+                    ListKind::Ordered(style, delim) => out.push(Block::ordered_list(
                         ListAttributes {
                             start: data.start,
                             style: match style {
@@ -488,9 +506,10 @@ impl Converter<'_> {
         if self.config.raw_attribute
             && let Some(format) = raw_format(info)
         {
-            return Block::RawBlock(
+            let formatted = format_raw_text(text);
+            return Block::raw_block(
                 Format::new(format),
-                self.config.raw_text(format, format_raw_text(text)),
+                self.config.raw_text(format, &formatted),
             );
         }
         if self.config.attributes {
@@ -503,36 +522,44 @@ impl Converter<'_> {
                     crate::scan::unescape(info.get(..lang_end).unwrap_or("").trim().as_bytes());
                 let mut attr = Attr::default();
                 if !lang.is_empty() {
-                    attr.classes.push(lang);
+                    attr.classes.push(weavon_ast::Text::new(&lang));
                 }
-                return Block::CodeBlock(attrs::merge(pairs, attr), text.to_owned());
+                return Block::code_block(attrs::merge(pairs, attr), weavon_ast::Text::new(text));
             }
         }
         let info = crate::scan::unescape(info.as_bytes());
-        let lang: String = info.chars().take_while(|c| !c.is_whitespace()).collect();
+        let lang_end = info.find(char::is_whitespace).unwrap_or(info.len());
+        let lang = &info[..lang_end];
         let classes = if lang.is_empty() {
             Vec::new()
         } else {
-            vec![lang]
+            vec![weavon_ast::Text::new(lang)]
         };
         if self.config.math_gfm && classes.first().is_some_and(|c| c == "math") {
             return Block::Para(vec![Inline::Math(
                 weavon_ast::MathType::DisplayMath,
-                text.to_owned(),
+                weavon_ast::Text::new(text),
             )]);
         }
-        Block::CodeBlock(Attr::new("", classes, Vec::new()), text.to_owned())
+        Block::code_block(
+            Attr::new("", classes, Vec::new()),
+            weavon_ast::Text::new(text),
+        )
     }
 
     fn alert(&self, marker: &str, children: &[usize], depth: usize) -> Option<Block> {
         let title = crate::blocks::alert_title(marker)?;
-        let mut blocks = vec![Block::Div(
+        let mut blocks = vec![Block::div(
             Attr::new("", vec!["title".into()], Vec::new()),
             vec![Block::Para(vec![Inline::Str(title.into())])],
         )];
         blocks.extend(self.blocks(children, depth + 1));
-        Some(Block::Div(
-            Attr::new("", vec![title.to_ascii_lowercase()], Vec::new()),
+        Some(Block::div(
+            Attr::new(
+                "",
+                vec![weavon_ast::Text::new(title.to_ascii_lowercase())],
+                Vec::new(),
+            ),
             blocks,
         ))
     }

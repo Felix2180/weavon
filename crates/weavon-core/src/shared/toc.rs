@@ -52,13 +52,15 @@ fn collect_entries(
     entries: &mut Vec<TocEntry>,
 ) -> Result<()> {
     for block in blocks {
-        let Block::Div(section, content) = block else {
+        let Block::Div(b) = block else {
             continue;
         };
+        let (section, content) = &**b;
         let remaining = remaining.checked_sub(1).ok_or_else(depth_error)?;
-        if let [Block::Header(level, heading, title), body @ ..] = content.as_slice()
+        if let [Block::Header(b), body @ ..] = content.as_slice()
             && section.classes.iter().any(|class| class == "section")
         {
+            let (level, heading, title) = &**b;
             // make_sections usually moves the identifier to the section.
             let id = if heading.id.is_empty() {
                 &section.id
@@ -110,7 +112,7 @@ fn list_items(entries: &[TocEntry], options: TocOptions) -> Vec<Vec<Block>> {
             if options.number_sections
                 && let Some(number) = entry.number.as_ref().filter(|number| !number.is_empty())
             {
-                text.push(Inline::Span(
+                text.push(Inline::span(
                     Attr::new("", vec!["toc-section-number".into()], Vec::new()),
                     vec![Inline::Str(number.clone())],
                 ));
@@ -118,12 +120,12 @@ fn list_items(entries: &[TocEntry], options: TocOptions) -> Vec<Vec<Block>> {
             }
             text.extend(entry.title.iter().cloned());
             if !entry.id.is_empty() {
-                text = vec![Inline::Link(
+                text = vec![Inline::link(
                     Attr::new(format!("toc-{}", entry.id), Vec::new(), Vec::new()),
                     text,
                     Target {
                         url: entry.target.clone(),
-                        title: Text::new(),
+                        title: Text::default(),
                     },
                 )];
             }
@@ -152,7 +154,8 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
     };
     let stripped = match inline {
         Inline::Note(_) => return Ok(()),
-        Inline::Link(_, content, _) => {
+        Inline::Link(b) => {
+            let (_, content, _) = &**b;
             out.extend(inner(content)?);
             return Ok(());
         }
@@ -164,7 +167,8 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
         Inline::Subscript(c) => Inline::Subscript(inner(c)?),
         Inline::SmallCaps(c) => Inline::SmallCaps(inner(c)?),
         Inline::Quoted(kind, c) => Inline::Quoted(*kind, inner(c)?),
-        Inline::Cite(citations, c) => {
+        Inline::Cite(b) => {
+            let (citations, c) = &**b;
             let citations = citations
                 .iter()
                 .map(|citation| Citation {
@@ -176,10 +180,16 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
                     hash: citation.hash,
                 })
                 .collect();
-            Inline::Cite(citations, inner(c)?)
+            Inline::cite(citations, inner(c)?)
         }
-        Inline::Span(attr, c) => Inline::Span(attr.clone(), inner(c)?),
-        Inline::Image(attr, c, target) => Inline::Image(attr.clone(), inner(c)?, target.clone()),
+        Inline::Span(b) => {
+            let (attr, c) = &**b;
+            Inline::span(attr.clone(), inner(c)?)
+        }
+        Inline::Image(b) => {
+            let (attr, c, target) = &**b;
+            Inline::image(attr.clone(), inner(c)?, target.clone())
+        }
         other => other.clone(),
     };
     out.push(stripped);
@@ -192,7 +202,7 @@ mod tests {
     use crate::shared::sections::make_sections;
 
     fn header(level: i64, id: &str, classes: &[&str]) -> Block {
-        Block::Header(
+        Block::header(
             level,
             Attr::new(
                 id,
@@ -204,13 +214,13 @@ mod tests {
     }
 
     fn target(id: &str) -> Text {
-        format!("page.html#{id}")
+        format!("page.html#{id}").into()
     }
 
     #[test]
     fn reads_section_attributes_and_removes_links_and_notes() {
         let title = vec![
-            Inline::Link(
+            Inline::link(
                 Attr::default(),
                 vec![Inline::Str("label".into())],
                 Target::default(),
@@ -219,7 +229,7 @@ mod tests {
         ];
         let blocks = make_sections(
             vec![
-                Block::Header(1, Attr::new("root", vec![], vec![]), title),
+                Block::header(1, Attr::new("root", vec![], vec![]), title),
                 header(2, "child", &[]),
             ],
             true,
@@ -236,7 +246,7 @@ mod tests {
         assert!(toc_entries(&blocks, &target, 1).is_err());
 
         let blocks = make_sections(
-            vec![Block::Header(
+            vec![Block::header(
                 1,
                 Attr::default(),
                 vec![Inline::Emph(vec![Inline::Str("nested".into())])],
@@ -267,12 +277,12 @@ mod tests {
             depth: 3,
             number_sections: false,
         };
-        let shown = Inline::Link(
+        let shown = Inline::link(
             Attr::new("toc-shown", vec![], vec![]),
             vec![Inline::Str("shown".into())],
             Target {
                 url: target("shown"),
-                title: Text::new(),
+                title: Text::default(),
             },
         );
         assert_eq!(
@@ -307,7 +317,7 @@ mod tests {
         assert_eq!(
             toc_list(&entries, numbered),
             Block::BulletList(vec![vec![Block::Plain(vec![
-                Inline::Span(
+                Inline::span(
                     Attr::new("", vec!["toc-section-number".into()], vec![]),
                     vec![Inline::Str("1".into())]
                 ),

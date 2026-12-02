@@ -26,7 +26,7 @@ fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
             nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
                 .now()
                 .map(Duration::from)
-                .map_err(|error| Error::App(error.to_string()))
+                .map_err(|error| Error::App(error.to_string().into()))
         };
         #[cfg(unix)]
         let start = clock()?;

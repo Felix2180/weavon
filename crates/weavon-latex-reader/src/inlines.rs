@@ -31,10 +31,31 @@ impl Inlines {
         }
     }
 
+    #[inline]
     pub(crate) fn push_str(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.push(Inline::Str(text.to_owned()));
+        if text.is_empty() {
+            return;
         }
+        if let Some(Inline::Str(last)) = self.0.last_mut()
+            && !last.is_empty()
+        {
+            last.push_str(text);
+            return;
+        }
+        self.0.push(Inline::Str(weavon_ast::Text::new(text)));
+    }
+
+    #[inline]
+    pub(crate) fn push_char(&mut self, ch: char) {
+        if let Some(Inline::Str(last)) = self.0.last_mut()
+            && !last.is_empty()
+        {
+            last.push(ch);
+            return;
+        }
+        let mut text = weavon_ast::Text::default();
+        text.push(ch);
+        self.0.push(Inline::Str(text));
     }
 
     /// Appends a list. Only the two inlines at the border can join.

@@ -135,7 +135,7 @@ pub(super) fn draw_slide<'d>(
         && let Some(Item::Columns(columns, depth, incremental)) = items.first()
     {
         let columns = columns.iter().filter_map(|block| match block {
-            Block::Div(attr, body) if attr.has_class("column") => Some(body),
+            Block::Div(b) if b.0.has_class("column") => Some(&b.1),
             _ => None,
         });
         for (index, body) in columns.take(2).enumerate() {
@@ -318,12 +318,25 @@ fn flatten_from<'a>(
         check_depth(style.depth, max_depth)?;
         let child = style.children();
         match block {
-            Block::Para(inlines) | Block::Plain(inlines) | Block::Header(_, _, inlines) => {
-                if let [Inline::Image(attr, alt, target)] = inlines.as_slice() {
+            Block::Para(inlines) | Block::Plain(inlines) => {
+                if let [Inline::Image(b)] = inlines.as_slice() {
+                    let (attr, alt, target) = &**b;
                     output.push(Item::Picture(attr, alt, target, None, style.depth));
                 } else {
                     output.push(Item::Paragraph(Paragraph {
-                        heading: matches!(block, Block::Header(..)),
+                        heading: false,
+                        ..style.paragraph(inlines)
+                    }));
+                }
+            }
+            Block::Header(hb) => {
+                let inlines = &hb.2;
+                if let [Inline::Image(b)] = inlines.as_slice() {
+                    let (attr, alt, target) = &**b;
+                    output.push(Item::Picture(attr, alt, target, None, style.depth));
+                } else {
+                    output.push(Item::Paragraph(Paragraph {
+                        heading: true,
                         ..style.paragraph(inlines)
                     }));
                 }
@@ -335,19 +348,19 @@ fn flatten_from<'a>(
                         .map(|line| Item::Paragraph(style.paragraph(line))),
                 );
             }
-            Block::CodeBlock(attr, text) => {
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
                 output.push(Item::Paragraph(Paragraph {
                     code: Some((attr, text)),
                     ..style.paragraph(&[])
                 }));
             }
-            Block::Div(attr, children) if attr.has_class("notes") => {
-                notes.push((children, child.depth))
+            Block::Div(b) if b.0.has_class("notes") => notes.push((&b.1, child.depth)),
+            Block::Div(b) if b.0.has_class("columns") && style.depth == 1 => {
+                output.push(Item::Columns(&b.1, child.depth, style.incremental));
             }
-            Block::Div(attr, children) if attr.has_class("columns") && style.depth == 1 => {
-                output.push(Item::Columns(children, child.depth, style.incremental));
-            }
-            Block::Div(attr, children) => {
+            Block::Div(b) => {
+                let (attr, children) = &**b;
                 let incremental = if attr.has_class("incremental") {
                     true
                 } else if attr.has_class("nonincremental") {
@@ -368,10 +381,12 @@ fn flatten_from<'a>(
                 };
                 work.extend(children.iter().rev().map(|block| Work::Block(block, child)));
             }
-            Block::Figure(_, caption, children) => {
+            Block::Figure(b) => {
+                let (_, caption, children) = &**b;
                 if let [Block::Para(inlines) | Block::Plain(inlines)] = children.as_slice()
-                    && let [Inline::Image(attr, alt, target)] = inlines.as_slice()
+                    && let [Inline::Image(b)] = inlines.as_slice()
                 {
+                    let (attr, alt, target) = &**b;
                     output.push(Item::Picture(
                         attr,
                         alt,
@@ -383,15 +398,33 @@ fn flatten_from<'a>(
                     work.extend(children.iter().rev().map(|block| Work::Block(block, child)));
                 }
             }
-            Block::BulletList(items) | Block::OrderedList(_, items) => {
+            Block::BulletList(items) => {
+                for blocks in items.iter().rev() {
+                    for (paragraph, item) in blocks.iter().enumerate().rev() {
+                        let bullet = if paragraph != 0 {
+                            Bullet::None
+                        } else {
+                            Bullet::Unordered
+                        };
+                        work.push(Work::Block(
+                            item,
+                            BlockStyle {
+                                indent: style.indent + 1,
+                                bullet,
+                                ..child
+                            },
+                        ));
+                    }
+                }
+            }
+            Block::OrderedList(ob) => {
+                let (attrs, items) = &**ob;
                 for (index, blocks) in items.iter().enumerate().rev() {
                     for (paragraph, item) in blocks.iter().enumerate().rev() {
                         let bullet = if paragraph != 0 {
                             Bullet::None
-                        } else if let Block::OrderedList(attrs, _) = block {
-                            Bullet::Ordered(*attrs, index == 0)
                         } else {
-                            Bullet::Unordered
+                            Bullet::Ordered(*attrs, index == 0)
                         };
                         work.push(Work::Block(
                             item,
@@ -417,9 +450,7 @@ fn flatten_from<'a>(
                 }
             }
             Block::Table(table) => output.push(Item::Table(table, child.depth)),
-            Block::RawBlock(Format(format), raw) if format == "openxml" => {
-                output.push(Item::Raw(raw))
-            }
+            Block::RawBlock(b) if b.0.0 == "openxml" => output.push(Item::Raw(&b.1)),
             Block::RawBlock(..) | Block::HorizontalRule => {}
         }
     }
@@ -647,7 +678,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                     Some(Err(error)) => self
                         .state
                         .context
-                        .report(LogMessage::CouldNotHighlight(error)),
+                        .report(LogMessage::CouldNotHighlight(error.into())),
                     None => {}
                 }
             }
@@ -1098,7 +1129,9 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let input = format!("<root {NAMESPACES}>{raw}</root>");
         PartXml::parse(&input, &limits)
             .map(|_| ())
-            .map_err(|error| Error::App(format!("Invalid Open XML: {}", error.format_pandoc())))
+            .map_err(|error| {
+                Error::App(format!("Invalid Open XML: {}", error.format_pandoc()).into())
+            })
     }
 }
 
@@ -1206,7 +1239,8 @@ impl<'c> Builder<'_, '_, 'c> {
                             push_text(&mut xml, &mut run, &mut previous, text, style);
                             continue;
                         }
-                        Inline::Code(_, text) => {
+                        Inline::Code(b) => {
+                            let (_, text) = &**b;
                             style.code = true;
                             push_text(&mut xml, &mut run, &mut previous, text, style);
                             continue;
@@ -1248,10 +1282,20 @@ impl<'c> Builder<'_, '_, 'c> {
                             style.baseline = -25000;
                             children
                         }
-                        Inline::Image(_, children, _)
-                        | Inline::Span(_, children)
-                        | Inline::Cite(_, children) => children,
-                        Inline::Link(_, children, target) => {
+                        Inline::Image(b) => {
+                            let (_, children, _) = &**b;
+                            children
+                        }
+                        Inline::Span(b) => {
+                            let (_, children) = &**b;
+                            children
+                        }
+                        Inline::Cite(b) => {
+                            let (_, children) = &**b;
+                            children
+                        }
+                        Inline::Link(b) => {
+                            let (_, children, target) = &**b;
                             if !self.suppress_notes {
                                 style.link = if let Some(name) = target.url.strip_prefix('#') {
                                     self.state
@@ -1261,7 +1305,7 @@ impl<'c> Builder<'_, '_, 'c> {
                                         .map(|slide| self.slide_link(slide))
                                 } else {
                                     Some((
-                                        self.add_rel("hyperlink", target.url.clone(), true),
+                                        self.add_rel("hyperlink", target.url.to_string(), true),
                                         false,
                                     ))
                                 };
@@ -1302,7 +1346,7 @@ impl<'c> Builder<'_, '_, 'c> {
                                         .context
                                         .report(LogMessage::CouldNotConvertTexMath(
                                             text.clone(),
-                                            error.detail(text),
+                                            error.detail(text).into(),
                                         ));
                                     let delimiter = if *kind == MathType::DisplayMath {
                                         "$$"
@@ -1330,7 +1374,8 @@ impl<'c> Builder<'_, '_, 'c> {
                             }
                             continue;
                         }
-                        Inline::RawInline(Format(format), raw) => {
+                        Inline::RawInline(b) => {
+                            let (Format(format), raw) = &**b;
                             if format == "openxml" {
                                 self.raw(raw)?;
                                 flush_run(&mut xml, &mut run, previous);

@@ -86,7 +86,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let base = if base.is_empty() {
                 "section".to_string()
             } else {
-                base
+                base.into_string()
             };
             let is_used = |id: &str| -> Peek<bool> {
                 match &used {
@@ -184,7 +184,9 @@ fn nested(blocks: &[Block]) -> Vec<Inline> {
 
 fn block_to_inlines(block: &Block) -> Vec<Inline> {
     match block {
-        Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+        Block::Plain(inlines) | Block::Para(inlines) => inlines.clone(),
+        Block::Header(b) => {
+            let (_, _, inlines) = &**b;
             inlines.clone()
         }
         Block::LineBlock(lines) => {
@@ -197,13 +199,33 @@ fn block_to_inlines(block: &Block) -> Vec<Inline> {
             }
             result
         }
-        Block::CodeBlock(attr, text) => vec![Inline::Code(attr.clone(), text.clone())],
-        Block::RawBlock(format, text) => vec![Inline::RawInline(format.clone(), text.clone())],
+        Block::CodeBlock(b) => {
+            let (attr, text) = &**b;
+            vec![Inline::code(attr.clone(), text.clone())]
+        }
+        Block::RawBlock(b) => {
+            let (format, text) = &**b;
+            vec![Inline::raw_inline(format.clone(), text.clone())]
+        }
         Block::HorizontalRule => Vec::new(),
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) | Block::Figure(_, _, blocks) => {
+        Block::BlockQuote(blocks) => nested(blocks),
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
             nested(blocks)
         }
-        Block::BulletList(items) | Block::OrderedList(_, items) => {
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
+            nested(blocks)
+        }
+        Block::BulletList(items) => {
+            let mut result = Vec::new();
+            for item in items {
+                append(&mut result, nested(item));
+            }
+            result
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
             let mut result = Vec::new();
             for item in items {
                 append(&mut result, nested(item));

@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use weavon_archive::xml::{XmlDoc, XmlElement};
 use weavon_ast::{ListNumberDelim, ListNumberStyle, Text};
 
 use crate::ns::DocxNs;
 use crate::symbol::decode_symbol;
+use crate::xml::{CompactDoc, ElemRef};
 
 /// Definition of a single numbering level (`w:lvl`).
 #[derive(Debug, Clone)]
@@ -53,7 +53,16 @@ struct NumOverride {
 #[derive(Debug, Clone)]
 struct NumDef {
     abstract_num_id: Text,
-    overrides: HashMap<i64, NumOverride>,
+    overrides: Vec<(i64, NumOverride)>,
+}
+
+impl NumDef {
+    #[inline]
+    fn get_override(&self, ilvl: i64) -> Option<&NumOverride> {
+        self.overrides
+            .iter()
+            .find_map(|(k, v)| (*k == ilvl).then_some(v))
+    }
 }
 
 /// Parsed `word/numbering.xml` definitions.
@@ -67,11 +76,12 @@ pub struct Numbering {
 
 impl Numbering {
     /// Parses `numbering.xml`.
-    pub fn parse(doc: &XmlDoc) -> Self {
-        let ns = DocxNs::from_root(&doc.root);
+    pub fn parse(doc: &CompactDoc) -> Self {
+        let ns = DocxNs::from_doc(doc);
+        let root = doc.root();
         let mut out = Self::default();
 
-        for abs in ns.w_children(&doc.root, "abstractNum") {
+        for abs in ns.w_children(root, "abstractNum") {
             let Some(abs_id) = ns.w_attr(abs, "abstractNumId") else {
                 continue;
             };
@@ -84,7 +94,7 @@ impl Numbering {
             out.abstract_nums.insert(Text::from(abs_id), levels);
         }
 
-        for num in ns.w_children(&doc.root, "num") {
+        for num in ns.w_children(root, "num") {
             let Some(num_id) = ns.w_attr(num, "numId") else {
                 continue;
             };
@@ -94,7 +104,7 @@ impl Numbering {
             else {
                 continue;
             };
-            let mut overrides = HashMap::new();
+            let mut overrides: Vec<(i64, NumOverride)> = Vec::new();
             for ov in ns.w_children(num, "lvlOverride") {
                 let Some(ilvl) = ns.w_attr(ov, "ilvl").and_then(|s| s.parse::<i64>().ok()) else {
                     continue;
@@ -107,13 +117,15 @@ impl Numbering {
                     .w_child(ov, "lvl")
                     .and_then(|c| parse_lvl(c, &ns))
                     .map(|(_, d)| d);
-                overrides.insert(
-                    ilvl,
-                    NumOverride {
-                        start_override,
-                        lvl_override,
-                    },
-                );
+                let entry = NumOverride {
+                    start_override,
+                    lvl_override,
+                };
+                if let Some((_, existing)) = overrides.iter_mut().find(|(k, _)| *k == ilvl) {
+                    *existing = entry;
+                } else {
+                    overrides.push((ilvl, entry));
+                }
             }
             if let Some(levels) = out.abstract_nums.get(abs_id) {
                 for (&ilvl, lvl) in levels {
@@ -148,7 +160,7 @@ impl Numbering {
         }
         let num = self.nums.get(num_id)?;
         let abs = self.abstract_nums.get(&num.abstract_num_id)?;
-        let ov = num.overrides.get(&ilvl);
+        let ov = num.get_override(ilvl);
         let lvl = ov
             .and_then(|o| o.lvl_override.as_ref())
             .or_else(|| abs.get(&ilvl))
@@ -200,7 +212,7 @@ impl Numbering {
     pub fn has_start_override(&self, num_id: &str, ilvl: i64) -> bool {
         self.nums
             .get(num_id)
-            .and_then(|n| n.overrides.get(&ilvl))
+            .and_then(|n| n.get_override(ilvl))
             .is_some_and(|o| o.start_override.is_some())
     }
 
@@ -212,7 +224,7 @@ impl Numbering {
     }
 }
 
-fn parse_lvl(el: &XmlElement, ns: &DocxNs) -> Option<(i64, LevelDef)> {
+fn parse_lvl(el: ElemRef<'_>, ns: &DocxNs) -> Option<(i64, LevelDef)> {
     let ilvl = ns.w_attr(el, "ilvl")?.parse::<i64>().ok()?;
     let start = ns
         .w_child(el, "start")

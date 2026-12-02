@@ -108,7 +108,7 @@ impl<'a> Frame<'a> {
 
     fn into_block(self) -> Block {
         match self.region {
-            Region::Div(format) => Block::Div(
+            Region::Div(format) => Block::div(
                 class(format.strip_prefix(':').unwrap_or(format)),
                 self.blocks,
             ),
@@ -130,7 +130,7 @@ fn list(items: Vec<Item>) -> Block {
             .iter()
             .all(|item| matches!(item.marker, Marker::One | Marker::Number))
     {
-        return Block::OrderedList(
+        return Block::ordered_list(
             ListAttributes::default(),
             items.into_iter().map(|item| item.blocks).collect(),
         );
@@ -146,7 +146,7 @@ fn list(items: Vec<Item>) -> Block {
                     item.term = parts;
                 }
                 (
-                    vec![Inline::Span(Attr::default(), item.term)],
+                    vec![Inline::span(Attr::default(), item.term)],
                     vec![item.blocks],
                 )
             })
@@ -250,7 +250,7 @@ impl<'a> Parser<'a> {
                 text.push('\n');
             }
         }
-        Block::CodeBlock(Attr::default(), text)
+        Block::code_block(Attr::default(), text.into())
     }
 
     fn skip_blank(&mut self) {
@@ -291,7 +291,7 @@ impl<'a> Parser<'a> {
                 {
                     parts.insert(0, Inline::Space);
                 }
-                self.block(Block::Header(level, Attr::default(), parts));
+                self.block(Block::header(level, Attr::default(), parts));
             }
             "over" => {
                 self.end_command_line()?;
@@ -392,7 +392,7 @@ impl<'a> Parser<'a> {
                     raw.push('\n');
                 }
                 self.end_command_line()?;
-                self.block(Block::RawBlock(Format::new(format), raw));
+                self.block(Block::raw_block(Format::new(format), raw.into()));
                 return Ok(());
             }
             self.pos += 1;
@@ -417,9 +417,12 @@ impl<'a> Parser<'a> {
                 return Err(depth_error());
             }
             let parts = self.inline(text, true, start, offset)?;
-            self.block(Block::Div(class(name), vec![Block::Para(parts)]));
+            self.block(Block::div(class(name), vec![Block::Para(parts)]));
         } else {
-            self.block(Block::RawBlock(Format::new(format), format!("{raw}\n")));
+            self.block(Block::raw_block(
+                Format::new(format),
+                format!("{raw}\n").into(),
+            ));
         }
         Ok(())
     }
@@ -547,7 +550,7 @@ impl<'a> Parser<'a> {
             message.push_str(expected);
         }
         message.push_str(&format!("\n{text}\n{:>column$}", "^"));
-        Error::Parse(message)
+        Error::Parse(message.into())
     }
 }
 
@@ -649,7 +652,7 @@ mod tests {
             let input = format!("=over\n\n=item 1\n\nx\n\n=item {marker}\n\ny\n\n=back\n");
             let doc = pod(&input, 128).unwrap();
             assert!(
-                matches!(&doc.blocks[..], [Block::OrderedList(_, _)]),
+                matches!(&doc.blocks[..], [Block::OrderedList(_)]),
                 "{marker}: {:?}",
                 doc.blocks
             );
@@ -720,8 +723,8 @@ mod tests {
         assert_eq!(
             doc.blocks,
             vec![
-                Block::Header(1, Attr::default(), vec![Inline::Str("\u{a0}Title".into())]),
-                Block::RawBlock(Format::new("html"), "\u{a0} x\n".into()),
+                Block::header(1, Attr::default(), vec![Inline::Str("\u{a0}Title".into())]),
+                Block::raw_block(Format::new("html"), "\u{a0} x\n".into()),
             ]
         );
         assert_parse_error(

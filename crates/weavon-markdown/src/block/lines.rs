@@ -10,6 +10,8 @@ pub(crate) struct Ln {
     /// The start of the line in `src`. `gobble` moves it in place, so that a
     /// block inside a raw HTML element starts with no copy of its lines.
     pub(super) off: Cell<usize>,
+    /// The exclusive end of the line in `src`.
+    end: usize,
     /// The number of leading spaces. Each level of a nested container asks
     /// for it, so the line keeps it and does not count the spaces again.
     spaces: Cell<usize>,
@@ -37,19 +39,61 @@ impl Ln {
             blank: blank(t),
             src: Rc::from(t),
             off: Cell::new(0),
+            end: t.len(),
             raw: None,
             n,
         }
     }
 
-    /// Makes a line from an input line, with its tabs expanded.
-    pub(super) fn expanded(line: &str, tab_stop: usize, n: u32) -> Self {
+    /// Makes a line that slices `start..end` of a shared buffer `src`.
+    pub(super) fn from_shared(src: Rc<str>, start: usize, end: usize, n: u32) -> Self {
+        let t = src.get(start..end).unwrap_or("");
+        crate::step(t.len());
+        Ln {
+            spaces: Cell::new(indent(t)),
+            blank: blank(t),
+            src,
+            off: Cell::new(start),
+            end,
+            raw: None,
+            n,
+        }
+    }
+
+    /// Makes a line from `start..end` of `src`, expanding tabs only when present.
+    pub(super) fn expanded_shared(
+        src: &Rc<str>,
+        start: usize,
+        end: usize,
+        tab_stop: usize,
+        n: u32,
+    ) -> Self {
+        let line = src.get(start..end).unwrap_or("");
         if !line.contains('\t') {
-            return Ln::new(line, n);
+            return Ln::from_shared(Rc::clone(src), start, end, n);
         }
         let mut ln = Ln::new(expand_tabs(line, tab_stop), n);
         ln.raw = Some(Rc::from(line));
         ln
+    }
+
+    /// Makes an empty blank line sharing `src` at `self.end..self.end` (zero allocation,
+    /// unique `(src_id, text_start)` per line).
+    pub(super) fn as_empty(&self) -> Self {
+        self.as_empty_with_n(self.n)
+    }
+
+    /// Like [`Ln::as_empty`], with an explicit line number `n`.
+    pub(super) fn as_empty_with_n(&self, n: u32) -> Self {
+        Ln {
+            src: Rc::clone(&self.src),
+            off: Cell::new(self.end),
+            end: self.end,
+            spaces: Cell::new(0),
+            blank: true,
+            raw: None,
+            n,
+        }
     }
 
     /// Returns the text of the line without up to `cols` columns of
@@ -164,6 +208,7 @@ impl Ln {
         Ln {
             src: Rc::clone(&self.src),
             off: Cell::new(self.off.get() + k),
+            end: self.end,
             spaces: Cell::new(self.indent() - k),
             blank: self.blank,
             raw: self.raw.clone(),
@@ -173,7 +218,7 @@ impl Ln {
 
     /// Returns the text of the line.
     pub(crate) fn t(&self) -> &str {
-        self.src.get(self.off.get()..).unwrap_or("")
+        self.src.get(self.off.get()..self.end).unwrap_or("")
     }
 
     /// Makes a line from `rest`, which shares the text when it is the end of this line.
@@ -193,6 +238,7 @@ impl Ln {
             Ln {
                 src: Rc::clone(&self.src),
                 off: Cell::new(self.off.get() + removed),
+                end: self.end,
                 spaces: Cell::new(spaces),
                 blank,
                 raw: self.raw.clone(),
@@ -241,9 +287,9 @@ pub(super) fn dedent(s: &str, n: usize) -> &str {
 
 pub(crate) fn expand_tabs(line: &str, tab_stop: usize) -> Text {
     if !line.contains('\t') {
-        return line.to_string();
+        return Text::new(line);
     }
-    let mut out = Text::new();
+    let mut out = Text::default();
     let mut col = 0usize;
     for c in line.chars() {
         if c == '\t' {
@@ -277,13 +323,13 @@ pub(super) struct FenceMemo {
 /// level of nesting.
 #[derive(Clone, Default)]
 pub(super) struct Tokens {
-    pub(super) index: Rc<RefCell<TokenIndex>>,
+    pub(super) index: Option<Rc<RefCell<TokenIndex>>>,
     /// The line of the index that is the first line of the slice.
     pub(super) offset: usize,
     /// The address of the slice, which names it while it is parsed.
     base: usize,
     pub(super) len: usize,
-    pub(super) fences: Rc<RefCell<FenceFailures>>,
+    pub(super) fences: Option<Rc<RefCell<FenceFailures>>>,
 }
 
 /// Which closing line a fence search looks for: the closer of a fenced
@@ -341,57 +387,93 @@ impl FenceFailures {
 }
 
 impl Tokens {
+    pub(super) fn ensure_index(&mut self) -> &Rc<RefCell<TokenIndex>> {
+        self.index.get_or_insert_with(Rc::default)
+    }
+
+    pub(super) fn ensure_fences(&mut self) -> &Rc<RefCell<FenceFailures>> {
+        self.fences.get_or_insert_with(Rc::default)
+    }
+
+    pub(super) fn fences_cover(
+        &self,
+        search: FenceSearch,
+        c: char,
+        from: usize,
+        n: usize,
+        end: usize,
+    ) -> bool {
+        self.fences
+            .as_ref()
+            .is_some_and(|f| f.borrow().covers(search, c, from, n, end))
+    }
+
     /// Returns the last line of `all`, the slice of this index, that the
     /// complete tokens from line `j` on reach.
-    pub(super) fn reach(&self, all: &[Ln], j: usize, rules: TokenRules) -> usize {
+    pub(super) fn reach(&mut self, all: &[Ln], j: usize, rules: TokenRules) -> usize {
         let view = View {
             lines: all,
             at: self.offset,
         };
-        let reached = self.index.borrow_mut().reach(view, self.offset + j, rules);
-        reached - self.offset
+        let offset = self.offset;
+        let reached = self
+            .ensure_index()
+            .borrow_mut()
+            .reach(view, offset + j, rules);
+        reached - offset
     }
 
     /// Reads the lines of `all`, the slice of this index, up to line `j`, so
     /// that a part of the slice from line `j + 1` on can share the index.
     pub(super) fn read_through(&self, all: &[Ln], j: usize) {
+        let Some(index) = &self.index else {
+            return;
+        };
         let view = View {
             lines: all,
             at: self.offset,
         };
-        self.index.borrow_mut().read_through(view, self.offset + j);
+        index.borrow_mut().read_through(view, self.offset + j);
     }
 
     /// Returns the tokens of `lines` when they are a part of this slice and
     /// the index read the lines before them, so that it can go on with
     /// their lines.
     fn part(&self, lines: &[Ln]) -> Option<Tokens> {
+        let index = self.index.as_ref()?;
         let size = std::mem::size_of::<Ln>();
         let distance = (lines.as_ptr() as usize).checked_sub(self.base)?;
         let k = distance / size;
         let inside = distance % size == 0 && k + lines.len() <= self.len;
         let offset = self.offset + k;
-        (inside && self.index.borrow().frontier() >= offset).then(|| Tokens {
-            index: Rc::clone(&self.index),
+        (inside && index.borrow().frontier() >= offset).then(|| Tokens {
+            index: Some(Rc::clone(index)),
             offset,
             base: lines.as_ptr() as usize,
             len: lines.len(),
-            fences: Rc::clone(&self.fences),
+            fences: self.fences.as_ref().map(Rc::clone),
         })
     }
 }
 
 impl Parser {
     /// Returns the token index for `lines`: a part of the index of the
-    /// slice that `blocks` parses now when it can, or a new one.
+    /// slice that `blocks` parses now when it can, or a new one. Short
+    /// containers (`<= 8` lines, all `<= 256` bytes) stay lazy so they do
+    /// not allocate a `TokenIndex` or `FenceFailures` unless actually queried.
     pub(super) fn tokens_for(&self, lines: &[Ln]) -> Tokens {
         self.token_scopes
             .last()
             .and_then(|scope| scope.part(lines))
-            .unwrap_or_else(|| Tokens {
-                base: lines.as_ptr() as usize,
-                len: lines.len(),
-                ..Tokens::default()
+            .unwrap_or_else(|| {
+                let eager = lines.len() > 8 || lines.iter().any(|l| l.t().len() > 256);
+                Tokens {
+                    index: eager.then(Rc::default),
+                    offset: 0,
+                    base: lines.as_ptr() as usize,
+                    len: lines.len(),
+                    fences: eager.then(Rc::default),
+                }
             })
     }
 
@@ -406,8 +488,9 @@ impl Parser {
     /// Makes the failed-search memory of `lines`.
     pub(super) fn fence_memo(&self, lines: &[Ln]) -> FenceMemo {
         FenceMemo {
+            raw_ends: Default::default(),
+            tex_ends: HashMap::new(),
             tokens: self.tokens_for(lines),
-            ..FenceMemo::default()
         }
     }
 }

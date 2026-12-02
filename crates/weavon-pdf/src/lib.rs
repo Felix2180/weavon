@@ -85,13 +85,13 @@ pub fn make_pdf(
 
 fn check_size(size: usize, limit: u64, label: &str) -> Result<()> {
     if size as u64 > limit {
-        return Err(Error::Pdf(format!("{label} exceeds {limit} bytes.")));
+        return Err(Error::Pdf(format!("{label} exceeds {limit} bytes.").into()));
     }
     Ok(())
 }
 
 fn file_error(path: &str, error: io::Error) -> Error {
-    Error::Pdf(format!("{path}: {error}"))
+    Error::Pdf(format!("{path}: {error}").into())
 }
 
 /// Returns a reader for the requested format, if available.

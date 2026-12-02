@@ -49,7 +49,7 @@ def host_target():
     return f"{arch}-{system}"
 
 
-def write_release(root, target, tamper=False):
+def write_release(root, target, tamper=False, binary=FAKE_WEAVON):
     """Writes the archive and the checksum file of a fake release."""
     folder = Path(root) / TAG
     folder.mkdir(parents=True, exist_ok=True)
@@ -61,9 +61,9 @@ def write_release(root, target, tamper=False):
         directory.mode = 0o755
         tar.addfile(directory)
         member = tarfile.TarInfo(f"{name}/weavon")
-        member.size = len(FAKE_WEAVON)
+        member.size = len(binary)
         member.mode = 0o755
-        tar.addfile(member, io.BytesIO(FAKE_WEAVON))
+        tar.addfile(member, io.BytesIO(binary))
     data = buffer.getvalue()
     (folder / f"{name}.tar.gz").write_bytes(data)
     digest = hashlib.sha256(data + (b"x" if tamper else b"")).hexdigest()
@@ -249,6 +249,27 @@ class InstallShTest(unittest.TestCase):
                                  text=True, check=False)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("needs a value", missing.stderr)
+
+    def test_refuses_a_directory_at_the_binary_destination(self):
+        write_release(self.release, UNIX_TARGET)
+        dest = self.bin / "weavon"
+        dest.mkdir(parents=True)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is a folder", result.stderr)
+        self.assertNotIn("installed ", result.stdout)
+        self.assertTrue(dest.is_dir())
+        self.assertEqual(list(dest.iterdir()), [])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_fails_when_installed_binary_fails_version_check(self):
+        failing = b"#!/bin/sh\ncase \"$0\" in */bin/weavon) exit 1 ;; esac\necho 'weavon 0.1.0'\n"
+        write_release(self.release, UNIX_TARGET, binary=failing)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to run", result.stderr)
+        self.assertNotIn("installed weavon", result.stdout)
+        self.assertEqual(self.leftovers(), [])
 
 
 class ReleaseNamesTest(unittest.TestCase):

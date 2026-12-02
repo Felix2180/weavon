@@ -69,10 +69,13 @@ impl<'a> Args<'a> {
         match inline {
             Some(value) => Ok(value),
             None => self.rest.next().cloned().ok_or_else(|| {
-                Error::Option(format!(
-                    "weavon {}: option `{name}' requires an argument",
-                    self.command
-                ))
+                Error::Option(
+                    format!(
+                        "weavon {}: option `{name}' requires an argument",
+                        self.command
+                    )
+                    .into(),
+                )
             }),
         }
     }
@@ -81,10 +84,13 @@ impl<'a> Args<'a> {
     pub(super) fn number(&mut self, name: &str, inline: Option<String>) -> Result<usize> {
         let value = self.value(name, inline)?;
         value.parse().map_err(|_| {
-            Error::Option(format!(
-                "weavon {}: option `{name}' needs a whole number, not '{value}'",
-                self.command
-            ))
+            Error::Option(
+                format!(
+                    "weavon {}: option `{name}' needs a whole number, not '{value}'",
+                    self.command
+                )
+                .into(),
+            )
         })
     }
 
@@ -92,10 +98,13 @@ impl<'a> Args<'a> {
     pub(super) fn flag(&self, name: &str, inline: Option<String>) -> Result<()> {
         match inline {
             None => Ok(()),
-            Some(_) => Err(Error::Option(format!(
-                "weavon {}: option `{name}' doesn't allow an argument",
-                self.command
-            ))),
+            Some(_) => Err(Error::Option(
+                format!(
+                    "weavon {}: option `{name}' doesn't allow an argument",
+                    self.command
+                )
+                .into(),
+            )),
         }
     }
 
@@ -112,7 +121,7 @@ impl<'a> Args<'a> {
             "\nTry weavon {} --help for more information.",
             self.command
         ));
-        Error::Option(message)
+        Error::Option(message.into())
     }
 
     /// Returns the error for an extra input.
@@ -120,6 +129,6 @@ impl<'a> Args<'a> {
         Error::Option(format!(
             "weavon {}: unexpected argument '{input}'.\nTry weavon {} --help for more information.",
             self.command, self.command
-        ))
+        ).into())
     }
 }

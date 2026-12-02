@@ -28,9 +28,9 @@ fn headings_and_forward_links() -> weavon_core::Result<()> {
         "See <<_hello,_élan!_2,Parent>>.\n\n== Hello, Élan!\n\n=== Hello, Élan!\n\n[discrete]\n==== A discrete heading\n",
         &mut Context::pure(),
     )?;
-    assert!(matches!(&doc.blocks[1], Block::Header(1, attr, _) if attr.id == "_hello,_élan!_2"));
-    assert!(matches!(&doc.blocks[2], Block::Header(2, attr, _) if attr.id == "_hello,_élan!"));
-    assert!(matches!(&doc.blocks[3], Block::Header(_, attr, _) if attr.id.is_empty()));
+    assert!(matches!(&doc.blocks[1], Block::Header(b) if b.0 == 1 && b.1.id == "_hello,_élan!_2"));
+    assert!(matches!(&doc.blocks[2], Block::Header(b) if b.0 == 2 && b.1.id == "_hello,_élan!"));
+    assert!(matches!(&doc.blocks[3], Block::Header(b) if b.1.id.is_empty()));
     Ok(())
 }
 
@@ -60,9 +60,10 @@ fn hard_breaks_and_inline_markup() -> weavon_core::Result<()> {
         "[%hardbreaks]\nThis is *bold*\nand _italic_.",
         &mut Context::pure(),
     )?;
-    let [Block::Div(attr, blocks)] = doc.blocks.as_slice() else {
+    let [Block::Div(bx)] = doc.blocks.as_slice() else {
         panic!("Missing paragraph wrapper");
     };
+    let (attr, blocks) = &**bx;
     assert_eq!(attr.get("options"), Some("hardbreaks"));
     let [Block::Para(inlines)] = blocks.as_slice() else {
         panic!("Missing paragraph");
@@ -112,12 +113,13 @@ fn relative_nested_includes() -> weavon_core::Result<()> {
         &ReaderOptions::default(),
         &mut context,
     )?;
-    let [Block::Div(outer, blocks)] = doc.blocks.as_slice() else {
+    let [Block::Div(bx)] = doc.blocks.as_slice() else {
         panic!("Missing include");
     };
+    let (outer, blocks) = &**bx;
     assert_eq!(outer.get("path"), Some("sub/chapter.adoc"));
     assert!(
-        matches!(blocks.as_slice(), [Block::Div(inner, _)] if inner.get("path") == Some("sub/parts/p.adoc"))
+        matches!(blocks.as_slice(), [Block::Div(b)] if b.0.get("path") == Some("sub/parts/p.adoc"))
     );
     Ok(())
 }
@@ -130,7 +132,7 @@ fn include_cycle_and_cumulative_size() {
     host.files.insert("b.adoc".into(), b"1234567890".to_vec());
     let mut context = Context::new(Box::new(host));
     let cycle = read("include::a.adoc[]", &mut context).expect("Expected an include block");
-    assert!(matches!(cycle.blocks.as_slice(), [Block::Div(_, blocks)] if blocks.is_empty()));
+    assert!(matches!(cycle.blocks.as_slice(), [Block::Div(b)] if b.1.is_empty()));
     assert!(matches!(
         context.log(),
         [weavon_core::LogMessage::CouldNotLoadIncludeFile(path, pos)]
@@ -158,7 +160,7 @@ fn include_cycle_in_listing() -> weavon_core::Result<()> {
         &ReaderOptions::default(),
         &mut context,
     )?;
-    assert!(matches!(&doc.blocks[0], Block::CodeBlock(_, text) if text == "first\nlast"));
+    assert!(matches!(&doc.blocks[0], Block::CodeBlock(b) if (&b.1) == "first\nlast"));
     assert!(matches!(
         context.log(),
         [weavon_core::LogMessage::CouldNotLoadIncludeFile(path, pos)]
@@ -308,7 +310,7 @@ fn reader_on_two_mib_stack() -> std::io::Result<()> {
                 format!("include::{}.adoc[]", index + 1)
             };
             host.files
-                .insert(format!("{index}.adoc"), next.into_bytes());
+                .insert(format!("{index}.adoc").into(), next.into_bytes());
         }
         let mut context = Context::new(Box::new(host));
         context.limits.max_nesting_depth = 144;
@@ -326,7 +328,7 @@ fn writer_on_two_mib_stack() -> std::io::Result<()> {
     let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
         let mut block = Block::Plain(vec![Inline::Str("leaf".into())]);
         for _ in 0..145 {
-            block = Block::Div(Attr::default(), vec![block]);
+            block = Block::div(Attr::default(), vec![block]);
         }
         let doc = Pandoc {
             blocks: vec![block],
@@ -375,12 +377,12 @@ fn code_callouts_and_admonitions() -> weavon_core::Result<()> {
         "[source,python]\n----\nf() <1>\ng() <.>\n----\n\n<1> First\n<2> Second\n\nNOTE: See *this*.",
         &mut Context::pure(),
     )?;
-    assert!(matches!(&doc.blocks[0], Block::CodeBlock(attr, text)
-        if attr.has_class("python") && text == "f() ①\ng() ②"));
-    assert!(matches!(&doc.blocks[1], Block::Div(attr, body)
-        if attr.has_class("callout-list") && matches!(body.as_slice(), [Block::OrderedList(_, items)] if items.len() == 2)));
-    assert!(matches!(&doc.blocks[2], Block::Div(attr, body)
-        if attr.has_class("note") && matches!(body.as_slice(), [Block::Div(title, _), Block::Para(_)] if title.has_class("title"))));
+    assert!(matches!(&doc.blocks[0], Block::CodeBlock(b)
+        if b.0.has_class("python") && (&b.1) == "f() ①\ng() ②"));
+    assert!(matches!(&doc.blocks[1], Block::Div(b)
+        if b.0.has_class("callout-list") && matches!(b.1.as_slice(), [Block::OrderedList(b)] if b.1.len() == 2)));
+    assert!(matches!(&doc.blocks[2], Block::Div(b)
+        if b.0.has_class("note") && matches!(b.1.as_slice(), [Block::Div(b), Block::Para(_)] if b.0.has_class("title"))));
     Ok(())
 }
 
@@ -585,9 +587,12 @@ fn revision_lines_need_a_space_after_the_comma() -> weavon_core::Result<()> {
         Ok(["version", "date", "remark"]
             .into_iter()
             .filter_map(|key| {
-                doc.meta
-                    .get(key)
-                    .map(|value| (key.to_owned(), weavon_core::shared::stringify_meta(value)))
+                doc.meta.get(key).map(|value| {
+                    (
+                        key.to_owned(),
+                        weavon_core::shared::stringify_meta(value).into_string(),
+                    )
+                })
             })
             .collect())
     };
@@ -632,7 +637,7 @@ fn attribute_lines_end_paragraphs() -> weavon_core::Result<()> {
 #[test]
 fn image_alt_text_keeps_commas_and_inline_markup() -> weavon_core::Result<()> {
     let image = |alt: Vec<Inline>| {
-        Inline::Image(Attr::default(), alt, weavon_ast::Target::new("x.png", ""))
+        Inline::image(Attr::default(), alt, weavon_ast::Target::new("x.png", ""))
     };
     let document = Pandoc {
         meta: weavon_ast::Meta::default(),
@@ -643,7 +648,7 @@ fn image_alt_text_keeps_commas_and_inline_markup() -> weavon_core::Result<()> {
                 Inline::Emph(vec![Inline::Str("b".into())]),
             ]),
             Inline::Space,
-            Inline::Link(
+            Inline::link(
                 Attr::default(),
                 vec![image(vec![
                     Inline::Str("c,".into()),

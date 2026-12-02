@@ -24,7 +24,7 @@ fn plain(text: &str) -> Block {
 
 fn header(level: i64, text: &str) -> Block {
     let id = text.to_lowercase().replace(' ', "-");
-    Block::Header(level, Attr::new(id, vec![], vec![]), words(text))
+    Block::header(level, Attr::new(id, vec![], vec![]), words(text))
 }
 
 fn bullets(items: &[&str]) -> Block {
@@ -89,7 +89,7 @@ fn identical_documents_have_no_changes() {
         para("Some text here."),
         bullets(&["a", "b"]),
         table(&[["Apple", "1"]]),
-        Block::CodeBlock(Attr::default(), "x = 1".into()),
+        Block::code_block(Attr::default(), "x = 1".into()),
     ];
     let result = diff_documents(
         &doc(blocks.clone()),
@@ -126,8 +126,8 @@ fn adjacent_changes_become_one_deletion_and_one_insertion() {
         &[
             Inline::Str("one".into()),
             Inline::Space,
-            Inline::Span(mark(DELETION_CLASS), words("two three")),
-            Inline::Span(mark(INSERTION_CLASS), words("five six")),
+            Inline::span(mark(DELETION_CLASS), words("two three")),
+            Inline::span(mark(INSERTION_CLASS), words("five six")),
             Inline::Space,
             Inline::Str("four".into()),
         ]
@@ -160,8 +160,8 @@ fn marks_carry_the_author_and_the_date() {
         panic!("not a paragraph");
     };
     // `the`, a space, the deletion, the insertion.
-    assert!(matches!(&inlines[3], Inline::Span(attr, _) if *attr == expected));
-    assert!(matches!(&result.document.blocks[1], Block::Div(attr, _) if *attr == expected));
+    assert!(matches!(&inlines[3], Inline::Span(b) if b.0 == expected));
+    assert!(matches!(&result.document.blocks[1], Block::Div(b) if b.0 == expected));
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn list_items_can_be_inserted_deleted_reordered_and_edited() {
     assert_eq!(text, "- the {~~red~>green~~} apple\n- pear");
 
     let ordered = |items: &[&str]| {
-        Block::OrderedList(
+        Block::ordered_list(
             ListAttributes::default(),
             items.iter().map(|item| vec![plain(item)]).collect(),
         )
@@ -251,8 +251,8 @@ fn table_cell_and_row_edits() {
 #[test]
 fn a_code_block_edit_is_a_deletion_and_an_insertion() {
     let (text, stats) = run(
-        vec![Block::CodeBlock(Attr::default(), "let x = 1;".into())],
-        vec![Block::CodeBlock(Attr::default(), "let x = 2;".into())],
+        vec![Block::code_block(Attr::default(), "let x = 1;".into())],
+        vec![Block::code_block(Attr::default(), "let x = 2;".into())],
     );
     assert_eq!(
         text,
@@ -292,7 +292,7 @@ fn added_and_removed_blocks_are_wrapped_in_a_div() {
 #[test]
 fn containers_and_formatting_are_compared_inside() {
     let callout = |text: &str| {
-        Block::Div(
+        Block::div(
             Attr::new(
                 "",
                 vec!["callout".into()],
@@ -306,10 +306,10 @@ fn containers_and_formatting_are_compared_inside() {
         &doc(vec![callout("keep that line")]),
         &DiffOptions::default(),
     );
-    let Block::Div(attr, _) = &result.document.blocks[0] else {
+    let Block::Div(b) = &result.document.blocks[0] else {
         panic!("not a div");
     };
-    assert!(attr.has_class("callout"));
+    assert!(b.0.has_class("callout"));
     assert_eq!(
         render_criticmarkup_diff(&result.document),
         "Intro.\n\n> keep {~~this~>that~~} line"

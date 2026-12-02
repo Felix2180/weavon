@@ -4,29 +4,29 @@ This package converts, compares, chunks and checks documents in the JavaScript p
 
 The package uses the Weavon WebAssembly module (`weavon_wasm.wasm`). It starts no subprocess and has no npm dependency. It replaces `node-pandoc` and JSON filters that run as separate processes. It needs Node.js 22 or later. `createWeavon` also runs in browsers, Deno and Bun.
 
-## Load the module
+## Install and load
 
-1. Build the module.
+Install the package from npm. The published package includes `weavon_wasm.wasm`.
 
-   ```sh
-   cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
-   ```
+```sh
+npm install weavon
+```
 
-2. Load it in Node.js. `loadWeavon` reads a path, a `file:` URL, or the path in `WEAVON_WASM_PATH`.
+Load it in Node.js with no arguments. `loadWeavon()` loads the packaged `weavon_wasm.wasm` automatically. Pass a path or `file:` URL, or set `WEAVON_WASM_PATH`, if you want to load a custom build.
 
-   ```js
-   import { loadWeavon } from "weavon";
+```js
+import { loadWeavon } from "weavon";
 
-   const weavon = await loadWeavon("target/wasm32-unknown-unknown/dist/weavon_wasm.wasm");
-   ```
+const weavon = await loadWeavon();
+```
 
-3. In a browser, give the bytes or a `Response` to `createWeavon`.
+In a browser, pass the `.wasm` bytes or a `Response` to `createWeavon`.
 
-   ```js
-   import { createWeavon } from "weavon";
+```js
+import { createWeavon } from "weavon";
 
-   const weavon = await createWeavon(fetch("/weavon_wasm.wasm"));
-   ```
+const weavon = await createWeavon(fetch("/weavon_wasm.wasm"));
+```
 
 ## Convert
 
@@ -90,6 +90,23 @@ The walk is bottom-up. A visitor gets a node with filtered children. The walk re
 
 The package has a builder for each common node, for example `str`, `emph`, `link`, `para`, `header`, `codeBlock`, `div`, `bulletList` and `table`. `index.d.ts` gives the TypeScript types of the full AST.
 
+## Vite and Rollup
+
+The `weavon/vite` plugin turns each imported Markdown or HTML file into an ES module. The module exports `html`, `meta` with the front matter as plain JSON, and `source` with the text of the file.
+
+```js
+// vite.config.js
+import { weavonPlugin } from "weavon/vite";
+
+export default { plugins: [weavonPlugin()] };
+```
+
+```js
+import { html, meta } from "./posts/first.md";
+```
+
+The plugin loads the packaged `weavon_wasm.wasm` automatically, or uses `WEAVON_WASM_PATH` or the `wasm` option when set. The `formats` option maps other extensions to input formats, for example `{ ".txt": "markdown" }`. The `render` option holds writer options for the HTML, for example `{ math: "svg" }`. An HTML page that is an entry point of the build stays a page, and an import with a Vite query such as `?raw` stays as Vite makes it. The same plugin object works in Rollup.
+
 ## Errors
 
 Each method throws a `WeavonError` on failure. The `code` property holds one of the `ResultCode` values.
@@ -105,8 +122,11 @@ After an internal error, the instance refuses later calls. Load a new instance.
 
 ## Run the tests
 
+From a source checkout, build the WebAssembly module and run the test suite.
+
 ```sh
-WEAVON_WASM_PATH=/path/to/weavon_wasm.wasm node --test bindings/node/tests/test_node.mjs
+cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
+npm test
 ```
 
 ## License

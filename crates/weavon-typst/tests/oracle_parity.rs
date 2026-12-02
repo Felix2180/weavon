@@ -50,7 +50,7 @@ fn read(name: &str, input: String, format: &str, standalone: bool) -> TestResult
     Ok(reader.read(
         &Sources(vec![Source {
             name: name.into(),
-            text: input,
+            text: input.into(),
         }]),
         &opts,
         &mut Context::native(),
@@ -157,10 +157,10 @@ fn block_differences(
             continue;
         }
         let path = format!("{path}/{index}");
-        if let (weavon_ast::Block::Div(a, want), weavon_ast::Block::Div(b, got)) = (want, got)
-            && a == b
+        if let (weavon_ast::Block::Div(a_box), weavon_ast::Block::Div(b_box)) = (want, got)
+            && a_box.0 == b_box.0
         {
-            block_differences(want, got, &path, diff);
+            block_differences(&a_box.1, &b_box.1, &path, diff);
         } else if diff.len() < 12 {
             let math = |b: &weavon_ast::Block| {
                 let mut equations = Vec::new();

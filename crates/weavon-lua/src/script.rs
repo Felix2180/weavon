@@ -36,7 +36,7 @@ pub fn read_script(path: &str, max_bytes: usize) -> Result<Vec<u8>, Error> {
         } else {
             open_error(path, &error)
         };
-        Error::Lua(message)
+        Error::Lua(message.into())
     })
 }
 
@@ -73,13 +73,13 @@ impl CustomScript {
             options: false,
         };
         let runtime = new_state(&environment, globals, &context.limits)
-            .map_err(|error| Error::Lua(error.text()))?;
+            .map_err(|error| Error::Lua(error.text().into()))?;
         in_scope(&runtime, &environment, context, |cx| {
             let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
             traced(cx, &chunk, MultiValue::new())?;
             Ok(())
         })
-        .map_err(|error| stopped_or(context, Error::Lua(error.text())))?;
+        .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))?;
         Ok(CustomScript {
             runtime,
             path: script.path.into(),
@@ -97,7 +97,7 @@ impl CustomScript {
             .lua()
             .globals()
             .raw_get(name)
-            .map_err(|error| Error::Lua(error.to_string()))
+            .map_err(|error| Error::Lua(error.to_string().into()))
     }
 
     fn kind(&self, names: [&str; 2]) -> Result<Option<ScriptKind>, Error> {
@@ -116,8 +116,9 @@ impl CustomScript {
     /// A script without either global gives [`Error::App`] with the text
     /// of Pandoc (exit code 4).
     pub fn reader_kind(&self) -> Result<ScriptKind, Error> {
-        self.kind(["Reader", "ByteStringReader"])?
-            .ok_or_else(|| Error::App(format!("{} does not contain a custom reader", self.path)))
+        self.kind(["Reader", "ByteStringReader"])?.ok_or_else(|| {
+            Error::App(format!("{} does not contain a custom reader", self.path).into())
+        })
     }
 
     /// The writer kind of the script: `Writer` before `ByteStringWriter`.
@@ -125,8 +126,9 @@ impl CustomScript {
     /// implemented (row I-LUA-29). The errors are those of
     /// [`CustomScript::reader_kind`].
     pub fn writer_kind(&self) -> Result<ScriptKind, Error> {
-        self.kind(["Writer", "ByteStringWriter"])?
-            .ok_or_else(|| Error::App(format!("{} does not contain a custom writer", self.path)))
+        self.kind(["Writer", "ByteStringWriter"])?.ok_or_else(|| {
+            Error::App(format!("{} does not contain a custom writer", self.path).into())
+        })
     }
 
     /// The extensions of the format `FILE.lua+a-b`: the defaults of the
@@ -150,16 +152,23 @@ impl CustomScript {
         let table = match self.global("Extensions")? {
             Value::Nil => None,
             Value::Table(table) => Some(table),
-            other => return Err(Error::Lua(crate::peek::mismatch("table", &other).text())),
+            other => {
+                return Err(Error::Lua(weavon_ast::Text::from(
+                    crate::peek::mismatch("table", &other).text(),
+                )));
+            }
         };
         if let Some(table) = table {
             for pair in table.pairs::<Value, Value>() {
-                let (name, on) = pair.map_err(|error| Error::Lua(error.to_string()))?;
+                let (name, on) = pair.map_err(|error| Error::Lua(error.to_string().into()))?;
                 let name = cx.text(&name).map_err(|error| {
-                    Error::Lua(format!(
-                        "{}\n\twhile retrieving key\n\twhile retrieving key-value pair",
-                        error.text()
-                    ))
+                    Error::Lua(
+                        format!(
+                            "{}\n\twhile retrieving key\n\twhile retrieving key-value pair",
+                            error.text()
+                        )
+                        .into(),
+                    )
                 })?;
                 let name = if name == "lhs" {
                     Text::from("literate_haskell")
@@ -172,21 +181,19 @@ impl CustomScript {
                         "enable" => true,
                         "disable" => false,
                         _ => {
-                            return Err(Error::Lua(
+                            return Err(Error::Lua(weavon_ast::Text::new(
                                 "expected 'disable' or 'enable'\n\
                                      \twhile retrieving value\n\
-                                     \twhile retrieving key-value pair"
-                                    .to_owned(),
-                            ));
+                                     \twhile retrieving key-value pair",
+                            )));
                         }
                     },
                     _ => {
-                        return Err(Error::Lua(
+                        return Err(Error::Lua(weavon_ast::Text::new(
                             "expected boolean or string\n\
                                  \twhile retrieving value\n\
-                                 \twhile retrieving key-value pair"
-                                .to_owned(),
-                        ));
+                                 \twhile retrieving key-value pair",
+                        )));
                     }
                 };
                 if default_on {
@@ -296,7 +303,9 @@ impl CustomScript {
             let result = call(cx, name, MultiValue::from_iter([doc, options]))?;
             match &result {
                 Value::String(text) => Ok(text.as_bytes().to_vec()),
-                Value::Integer(_) | Value::Number(_) => Ok(cx.text(&result)?.into_bytes()),
+                Value::Integer(_) | Value::Number(_) => {
+                    Ok(cx.text(&result)?.into_string().into_bytes())
+                }
                 other => Err(crate::peek::mismatch("string", other).thrown()),
             }
         })?;
@@ -325,7 +334,7 @@ impl CustomScript {
 
     fn run<T>(&self, context: &mut Context, body: impl FnOnce(&Cx) -> Peek<T>) -> Result<T, Error> {
         in_scope(&self.runtime, &self.environment, context, body)
-            .map_err(|error| stopped_or(context, Error::Lua(error.text())))
+            .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))
     }
 }
 
@@ -352,8 +361,8 @@ fn traced_value(cx: &Cx, function: Value, arguments: MultiValue) -> Peek<MultiVa
         return Ok(results.collect());
     }
     Err(PeekError::Thrown(match results.next() {
-        Some(Value::String(message)) => message.text(),
-        Some(other) => cx.text(&other).unwrap_or_default(),
+        Some(Value::String(message)) => (message.text()).into_string(),
+        Some(other) => (cx.text(&other).unwrap_or_default()).into_string(),
         None => String::new(),
     }))
 }
@@ -450,5 +459,5 @@ pub fn run_script(
         traced(cx, &chunk, MultiValue::from_iter(values))?;
         Ok(())
     })
-    .map_err(|error| stopped_or(context, Error::Lua(error.text())))
+    .map_err(|error| stopped_or(context, Error::Lua(error.text().into())))
 }

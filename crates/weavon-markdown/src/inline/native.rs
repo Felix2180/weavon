@@ -5,37 +5,42 @@
 use super::*;
 use crate::native::{Embed, critic_span, is_tag_char, is_tag_name, tag_span};
 
-impl Inl<'_> {
+impl Inl<'_, '_> {
     /// Parses an Obsidian embed `![[target#heading|alias]]` at the current
     /// position (`x_embeds`). The text must be on one line and have no other
     /// bracket.
-    pub(super) fn embed(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn embed(&mut self, out: &mut Vec<Inline>) -> bool {
         if !self.starts_with("![[") {
-            return None;
+            return false;
         }
         let from = self.i + 3;
-        let close = self.find(Find::Char(']'), from)?;
+        let Some(close) = self.find(Find::Char(']'), from) else {
+            return false;
+        };
         if self.s.get(close + 1) != Some(&']') {
-            return None;
+            return false;
         }
         let before_close = |k: Option<usize>| k.is_some_and(|k| k < close);
         if before_close(self.find(Find::Char('['), from))
             || before_close(self.find(Find::Char('\n'), from))
         {
-            return None;
+            return false;
         }
-        let embed = Embed::parse(&self.text(from, close))?;
+        let Some(embed) = Embed::parse(&self.text(from, close)) else {
+            return false;
+        };
         let label = embed.alias.clone().unwrap_or_else(|| embed.target.clone());
         let label = self.sub(&label, true);
         self.i = close + 2;
-        Some(vec![embed.into_inline(label)])
+        out.push(embed.into_inline(label));
+        true
     }
 
     /// Parses an Obsidian tag `#name` at the current position (`x_tags`). A
     /// tag starts the text or follows white space, and it is not in a link.
-    pub(super) fn tag(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn tag(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.in_link || !self.prev().is_none_or(char::is_whitespace) {
-            return None;
+            return false;
         }
         let mut end = self.i + 1;
         while self.s.get(end).copied().is_some_and(is_tag_char) {
@@ -46,37 +51,46 @@ impl Inl<'_> {
         }
         let name = self.text(self.i + 1, end);
         if !is_tag_name(&name) {
-            return None;
+            return false;
         }
         self.i = end;
-        Some(vec![tag_span(name)])
+        out.push(tag_span(name));
+        true
     }
 
     /// Parses a CriticMarkup element at the current position
     /// (`x_criticmarkup`): `{++insertion++}`, `{--deletion--}`,
     /// `{~~old~>new~~}`, `{==highlight==}` or `{>>comment<<}`. An element
     /// with no closer is no element.
-    pub(super) fn critic(&mut self) -> Option<Vec<Inline>> {
-        let (closer, class) = match (self.peek(1)?, self.peek(2)?) {
+    pub(super) fn critic(&mut self, out: &mut Vec<Inline>) -> bool {
+        let (Some(c1), Some(c2)) = (self.peek(1), self.peek(2)) else {
+            return false;
+        };
+        let (closer, class) = match (c1, c2) {
             ('+', '+') => ("++}", "insertion"),
             ('-', '-') => ("--}", "deletion"),
             ('~', '~') => ("~~}", "deletion"),
             ('=', '=') => ("==}", "mark"),
             ('>', '>') => ("<<}", "comment"),
-            _ => return None,
+            _ => return false,
         };
         let from = self.i + 3;
-        let close = self.find_pattern(closer, from)?;
-        let out = if closer == "~~}" {
-            let arrow = self.find_pattern("~>", from).filter(|&k| k + 2 <= close)?;
+        let Some(close) = self.find_pattern(closer, from) else {
+            return false;
+        };
+        if closer == "~~}" {
+            let Some(arrow) = self.find_pattern("~>", from).filter(|&k| k + 2 <= close) else {
+                return false;
+            };
             let old = self.sub_window(from..arrow, false, Window::Content);
             let new = self.sub_window(arrow + 2..close, false, Window::Content);
-            vec![critic_span("deletion", old), critic_span("insertion", new)]
+            out.push(critic_span("deletion", old));
+            out.push(critic_span("insertion", new));
         } else {
             let content = self.sub_window(from..close, false, Window::Content);
-            vec![critic_span(class, content)]
-        };
+            out.push(critic_span(class, content));
+        }
         self.i = close + 3;
-        Some(out)
+        true
     }
 }

@@ -111,7 +111,7 @@ pub(crate) fn callout_header(line: &str, obsidian: bool) -> Option<Callout> {
     let title = title.trim_matches(SPACE);
     let mut callout = Callout::new(kind, Vec::new());
     callout.collapse = collapse;
-    callout.title = (!title.is_empty()).then(|| title.to_string());
+    callout.title = (!title.is_empty()).then(|| Text::new(title));
     Some(callout)
 }
 
@@ -146,9 +146,9 @@ impl Embed {
             },
             None => (None, None),
         };
-        let owned = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_string);
+        let owned = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(Text::new);
         Some(Embed {
-            target: target.to_string(),
+            target: Text::new(target),
             heading: owned(heading),
             block_ref: owned(block_ref),
             alias: owned(alias),
@@ -183,16 +183,16 @@ impl Embed {
             let mut attributes = Vec::new();
             let alt = match self.size() {
                 Some((width, height)) => {
-                    attributes.push(("width".into(), width.to_string()));
+                    attributes.push(("width".into(), Text::new(width)));
                     if let Some(height) = height {
-                        attributes.push(("height".into(), height.to_string()));
+                        attributes.push(("height".into(), Text::new(height)));
                     }
                     Vec::new()
                 }
                 None => label,
             };
             let attr = Attr::new("", vec![EMBED_CLASS.into()], attributes);
-            return Inline::Image(attr, alt, Target::new(self.target, ""));
+            return Inline::image(attr, alt, Target::new(self.target, ""));
         }
         let mut attributes = vec![("data-target".into(), self.target)];
         if let Some(heading) = self.heading {
@@ -204,7 +204,7 @@ impl Embed {
         if let Some(alias) = self.alias {
             attributes.push(("data-alias".into(), alias));
         }
-        Inline::Span(Attr::new("", vec![EMBED_CLASS.into()], attributes), label)
+        Inline::span(Attr::new("", vec![EMBED_CLASS.into()], attributes), label)
     }
 }
 
@@ -226,8 +226,10 @@ pub(crate) fn is_tag_char(c: char) -> bool {
 
 /// Makes the span of the tag `#name`.
 pub(crate) fn tag_span(name: Text) -> Inline {
-    let text = format!("#{name}");
-    Inline::Span(
+    let mut text = Text::with_capacity(1 + name.len());
+    text.push('#');
+    text.push_str(&name);
+    Inline::span(
         Attr::new("", vec![TAG_CLASS.into()], vec![("data-tag".into(), name)]),
         vec![Inline::Str(text)],
     )
@@ -235,7 +237,7 @@ pub(crate) fn tag_span(name: Text) -> Inline {
 
 /// Makes a CriticMarkup span with one class.
 pub(crate) fn critic_span(class: &str, content: Vec<Inline>) -> Inline {
-    Inline::Span(Attr::new("", vec![class.into()], vec![]), content)
+    Inline::span(Attr::new("", vec![class.into()], vec![]), content)
 }
 
 /// Replaces a trailing ` ^block-id` of each paragraph and plain block of
@@ -267,7 +269,7 @@ fn anchor_trailing_ref(inlines: &mut Vec<Inline>) {
     if before != 0 && !spaced {
         return;
     }
-    let anchor = Inline::Span(
+    let anchor = Inline::span(
         Attr::new(id, vec![BLOCK_REF_CLASS.into()], vec![]),
         Vec::new(),
     );

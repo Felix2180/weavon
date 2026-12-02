@@ -1,4 +1,4 @@
-use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_citeproc::case_transform::add_text_case;
 use weavon_citeproc::reference::{Date, DateParts, raw_date_edtf};
 use weavon_citeproc::types::TextCase;
@@ -15,10 +15,10 @@ pub(crate) fn write(
     options: &WriterOptions,
     context: &mut Context,
     latex: bool,
-) -> Result<String> {
+) -> Result<Text> {
     let body = entries(doc, options, context, latex)?;
     let Some(template) = &options.template else {
-        return Ok(body);
+        return Ok(body.into());
     };
     // Pandoc gives the template only the variables, never the metadata.
     let mut fields = meta_to_context(
@@ -29,7 +29,9 @@ pub(crate) fn write(
         &mut |_| Ok(Doc::default()),
     )?;
     fields.insert("body", Val::text(body.strip_suffix('\n').unwrap_or(&body)));
-    context.render_template(template, &fields, None)
+    context
+        .render_template(template, &fields, None)
+        .map(Into::into)
 }
 
 fn entries(
@@ -124,11 +126,17 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
                         | Inline::Superscript(parts)
                         | Inline::Subscript(parts)
                         | Inline::SmallCaps(parts)
-                        | Inline::Quoted(_, parts)
-                        | Inline::Span(_, parts)
-                        | Inline::Image(_, parts, _)
-                        | Inline::Link(_, parts, _) => stack.push((Node::Inlines(parts), next)),
-                        Inline::Cite(citations, parts) => {
+                        | Inline::Quoted(_, parts) => stack.push((Node::Inlines(parts), next)),
+                        Inline::Span(b) => {
+                            let (_, parts) = &**b;
+                            stack.push((Node::Inlines(parts), next))
+                        }
+                        Inline::Image(b) | Inline::Link(b) => {
+                            let (_, parts, _) = &**b;
+                            stack.push((Node::Inlines(parts), next))
+                        }
+                        Inline::Cite(b) => {
+                            let (citations, parts) = &**b;
                             stack.push((Node::Inlines(parts), next));
                             for citation in citations {
                                 stack.push((Node::Inlines(&citation.prefix), next));
@@ -144,7 +152,9 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
                 for block in blocks {
                     let mut push = |node| stack.push((node, next));
                     match block {
-                        Block::Plain(parts) | Block::Para(parts) | Block::Header(_, _, parts) => {
+                        Block::Plain(parts) | Block::Para(parts) => push(Node::Inlines(parts)),
+                        Block::Header(b) => {
+                            let (_, _, parts) = &**b;
                             push(Node::Inlines(parts))
                         }
                         Block::LineBlock(lines) => {
@@ -152,10 +162,18 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
                                 push(Node::Inlines(line));
                             }
                         }
-                        Block::Div(_, blocks) | Block::BlockQuote(blocks) => {
+                        Block::BlockQuote(blocks) => push(Node::Blocks(blocks)),
+                        Block::Div(b) => {
+                            let (_, blocks) = &**b;
                             push(Node::Blocks(blocks))
                         }
-                        Block::OrderedList(_, items) | Block::BulletList(items) => {
+                        Block::BulletList(items) => {
+                            for blocks in items {
+                                push(Node::Blocks(blocks));
+                            }
+                        }
+                        Block::OrderedList(b) => {
+                            let (_, items) = &**b;
                             for blocks in items {
                                 push(Node::Blocks(blocks));
                             }
@@ -168,7 +186,8 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
                                 }
                             }
                         }
-                        Block::Figure(_, caption, body) => {
+                        Block::Figure(b) => {
+                            let (_, caption, body) = &**b;
                             if let Some(short) = &caption.short {
                                 push(Node::Inlines(short));
                             }
@@ -190,7 +209,7 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
                                 push(Node::Blocks(&cell.content));
                             }
                         }
-                        Block::CodeBlock(_, _) | Block::RawBlock(_, _) | Block::HorizontalRule => {}
+                        Block::CodeBlock(_) | Block::RawBlock(_) | Block::HorizontalRule => {}
                     }
                 }
             }
@@ -267,7 +286,7 @@ impl EntryWriter<'_> {
                 )
                 .map_err(|_| depth_error())?;
             } else if !self.latex {
-                content = vec![Inline::Span(Attr::default(), content)];
+                content = vec![Inline::span(Attr::default(), content)];
             }
             self.render("title", &content)?;
         }
@@ -342,7 +361,7 @@ impl EntryWriter<'_> {
         Ok(bib_kind)
     }
 
-    fn text(&self, key: &str) -> String {
+    fn text(&self, key: &str) -> Text {
         self.map.get(key).map(stringify_meta).unwrap_or_default()
     }
 
@@ -489,21 +508,25 @@ fn protect_title(parts: &mut [Inline], first: &mut bool) {
             Inline::Str(text) if !text.is_empty() => {
                 if !*first && text.chars().any(char::is_uppercase) {
                     let inner = Inline::Str(std::mem::take(text));
-                    *item = Inline::Span(protected_attr(), vec![inner]);
+                    *item = Inline::span(protected_attr(), vec![inner]);
                 }
                 *first = false;
             }
-            Inline::Span(attr, items) if attr.is_empty() || attr.has_class("nocase") => {
+            Inline::Span(b) if b.0.is_empty() || b.0.has_class("nocase") => {
+                let (_, items) = &mut **b;
                 protect_title(items, &mut false);
                 *first = false;
             }
-            Inline::Span(_, _) | Inline::SmallCaps(_) | Inline::Math(_, _) => *first = false,
+            Inline::Span(_) | Inline::SmallCaps(_) | Inline::Math(_, _) => *first = false,
             Inline::Emph(items)
             | Inline::Strong(items)
             | Inline::Quoted(_, items)
             | Inline::Underline(items)
-            | Inline::Strikeout(items)
-            | Inline::Link(_, items, _) => protect_title(items, first),
+            | Inline::Strikeout(items) => protect_title(items, first),
+            Inline::Link(b) => {
+                let (_, items, _) = &mut **b;
+                protect_title(items, first)
+            }
             _ => {}
         }
     }
@@ -562,7 +585,7 @@ fn literal_name(text: &str) -> Vec<Inline> {
     if text.is_empty() {
         Vec::new()
     } else {
-        vec![Inline::Span(Attr::default(), words(text))]
+        vec![Inline::span(Attr::default(), words(text))]
     }
 }
 

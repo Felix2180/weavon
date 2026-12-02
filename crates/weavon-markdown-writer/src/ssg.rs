@@ -129,7 +129,7 @@ pub fn write_ssg_markdown(
 }
 
 /// Returns the title of a callout on one line, or `None` for no title.
-fn title_line(callout: &Callout) -> Option<Text> {
+fn title_line(callout: &Callout) -> Option<String> {
     callout
         .title
         .as_deref()
@@ -157,8 +157,9 @@ impl W<'_> {
                 // An outer directive needs a longer fence than the inner ones.
                 let fence = ":".repeat((inner + 1).max(3));
                 self.callout_fence = self.callout_fence.max(fence.len());
-                let label =
-                    title.map_or_else(Text::new, |title| format!("[{}]", self.escape_text(&title)));
+                let label = title.map_or_else(String::new, |title| {
+                    format!("[{}]", self.escape_text(&title))
+                });
                 literal(format!("{fence}{kind}{label}"))
                     + blankline()
                     + chomp(body)
@@ -172,7 +173,7 @@ impl W<'_> {
                     CalloutCollapse::Open => "???+",
                     CalloutCollapse::Closed => "???",
                 };
-                let title = title.map_or_else(Text::new, |title| {
+                let title = title.map_or_else(String::new, |title| {
                     format!(" \"{}\"", title.replace('"', "&quot;"))
                 });
                 let header = literal(format!("{marker} {kind}{title}"));
@@ -183,7 +184,7 @@ impl W<'_> {
                 }
             }
             SsgDialect::Hugo => {
-                let title = title.map_or_else(Text::new, |title| {
+                let title = title.map_or_else(String::new, |title| {
                     format!(" \"{}\"", title.replace('\\', "\\\\").replace('"', "\\\""))
                 });
                 literal(format!("{{{{% notice {kind}{title} %}}}}"))
@@ -201,7 +202,7 @@ impl W<'_> {
     /// directive, such as `{note}`. Other callouts are an `{admonition}`
     /// with the kind as a class. A callout that folds has the class
     /// `dropdown`. The fence is longer than each run of backticks in the body.
-    fn myst_callout(&self, callout: &Callout, kind: &str, title: Option<Text>, body: Doc) -> Doc {
+    fn myst_callout(&self, callout: &Callout, kind: &str, title: Option<String>, body: Doc) -> Doc {
         let mut classes = Vec::new();
         let header = match title {
             None if !kind.is_empty() => format!("{{{kind}}}"),

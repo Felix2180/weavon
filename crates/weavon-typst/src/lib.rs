@@ -16,7 +16,15 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for Typst.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "typst").then(|| Writer::Text(Arc::new(TemplateWriter(writer::write))))
+    (format == "typst").then(|| {
+        Writer::Text(Arc::new(TemplateWriter(
+            |doc: &weavon_ast::Pandoc,
+             options: &weavon_core::WriterOptions,
+             context: &mut weavon_core::Context| {
+                writer::write(doc, options, context).map(weavon_ast::Text::from)
+            },
+        )))
+    })
 }
 
 #[cfg(test)]

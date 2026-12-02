@@ -1,4 +1,4 @@
-use weavon_ast::{Attr, Inline, Target};
+use weavon_ast::{Attr, Inline, Target, Text};
 
 use super::Converter;
 use super::runs::{RawInline, RunAtom, make_change_span};
@@ -6,32 +6,56 @@ use crate::styles::{RunProps, VertAlign, is_code_char_style};
 
 impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn render_raw_inlines(&self, items: Vec<RawInline>) -> Vec<Inline> {
-        let mut merged: Vec<RawInline> = Vec::with_capacity(items.len());
-        for item in items {
-            match (merged.last_mut(), item) {
+        let needs_merge = items.windows(2).any(|pair| {
+            matches!(
+                (&pair[0], &pair[1]),
                 (
-                    Some(RawInline::Run {
-                        props: prev_props,
-                        items: prev_items,
-                    }),
-                    RawInline::Run {
-                        props,
-                        items: next_items,
-                    },
-                ) if *prev_props == props => {
-                    prev_items.extend(next_items);
+                    RawInline::Run { props: a, .. },
+                    RawInline::Run { props: b, .. }
+                ) if a == b
+            )
+        });
+        let merged = if needs_merge {
+            let mut merged: Vec<RawInline> = Vec::with_capacity(items.len());
+            for item in items {
+                match (merged.last_mut(), item) {
+                    (
+                        Some(RawInline::Run {
+                            props: prev_props,
+                            items: prev_items,
+                        }),
+                        RawInline::Run {
+                            props,
+                            items: next_items,
+                        },
+                    ) if *prev_props == props => {
+                        prev_items.extend(next_items);
+                    }
+                    (_, item) => merged.push(item),
                 }
-                (_, item) => merged.push(item),
             }
-        }
+            merged
+        } else {
+            items
+        };
 
         let mut settled = Vec::new();
         let mut stable = 0;
-        let mut out = Vec::new();
+        // An upper bound of the length for a paragraph without barriers.
+        let estimate = merged
+            .iter()
+            .map(|item| match item {
+                RawInline::Run { props, items } if !self.wraps_run(props) => {
+                    items.iter().map(atom_token_bound).sum()
+                }
+                _ => 1,
+            })
+            .sum();
+        let mut out = Vec::with_capacity(estimate);
         for item in merged {
             match item {
                 RawInline::Run { props, items } => {
-                    out.extend(self.render_run_keeping_spaces(&props, items));
+                    self.render_run_keeping_spaces(&props, items, &mut out);
                 }
                 RawInline::Inline(inl) => out.push(inl),
                 RawInline::Tracked { class, info, items } => {
@@ -45,7 +69,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 } => {
                     let inner = self.render_raw_inlines(items);
                     emit_wrapped_moving_spaces(inner, &mut out, |core| {
-                        Inline::Link(
+                        Inline::link(
                             Attr::default(),
                             core,
                             Target::new(target.clone(), title.clone()),
@@ -61,27 +85,58 @@ impl<'a, 'b> Converter<'a, 'b> {
                 | RawInline::FldInstr(_) => {}
             }
         }
-        settled.extend(out);
+        if settled.is_empty() {
+            settled = out;
+        } else {
+            settled.extend(out);
+        }
         let merged_fmt = normalize_inline_list(settled);
         lift_edge_spaces_out_of_formatting(merged_fmt)
     }
 
-    fn render_run_keeping_spaces(&self, props: &RunProps, atoms: Vec<RunAtom>) -> Vec<Inline> {
-        let is_code = props.style_names.iter().any(|n| is_code_char_style(n));
+    /// Returns `true` if [`Converter::render_run_keeping_spaces`] puts the
+    /// inlines of a run with `props` in formatting or a span.
+    fn wraps_run(&self, props: &RunProps) -> bool {
+        props.style_names.iter().any(is_code_char_style)
+            || props.underline == Some(true)
+            || props.vert_align.is_some()
+            || props.is_strikeout()
+            || props.small_caps == Some(true)
+            || props.highlight == Some(true)
+            || props.bold == Some(true)
+            || props.italic == Some(true)
+            || (self.keep_styles()
+                && props
+                    .style_name
+                    .as_deref()
+                    .is_some_and(|name| !is_default_char_style(name)))
+    }
+
+    /// Renders one run and appends its inlines to `out`.
+    ///
+    /// The run is normalized alone, as if it started a new list, so it
+    /// does not merge with the items that `out` already holds.
+    fn render_run_keeping_spaces(
+        &self,
+        props: &RunProps,
+        atoms: Vec<RunAtom>,
+        out: &mut Vec<Inline>,
+    ) {
+        let is_code = props.style_names.iter().any(is_code_char_style);
         if is_code {
-            let mut text = String::new();
+            let mut text = Text::default();
             let mut trailing = Vec::new();
             for atom in atoms {
                 match atom {
                     RunAtom::Text(t) => text.push_str(&t),
                     RunAtom::Tab => text.push('\t'),
                     RunAtom::LineBreak => text.push('\n'),
-                    RunAtom::Inline(inl) => trailing.push(inl),
+                    RunAtom::Inline(inl) => trailing.push(*inl),
                 }
             }
             let mut res = Vec::new();
             if !text.is_empty() {
-                res.push(Inline::Code(Attr::default(), text));
+                res.push(Inline::code(Attr::default(), text));
             }
             res.extend(trailing);
             match props.vert_align {
@@ -90,27 +145,34 @@ impl<'a, 'b> Converter<'a, 'b> {
                 _ => {}
             }
             if props.highlight == Some(true) {
-                res = vec![Inline::Span(
+                res = vec![Inline::span(
                     Attr::new("", vec!["mark".into()], vec![]),
                     res,
                 )];
             }
-            return res;
+            out.extend(res);
+            return;
         }
 
-        let mut inlines = Vec::new();
+        // `normalize_inline_list` is a left fold of `push_normalized_inline`,
+        // so the tokens go into the normalized list `out[floor..]` directly.
+        let floor = out.len();
         for atom in atoms {
             match atom {
-                RunAtom::Text(t) => inlines.extend(tokenize_text_preserving_edges(&t)),
-                RunAtom::Tab => inlines.push(Inline::Space),
-                RunAtom::LineBreak => inlines.push(Inline::LineBreak),
-                RunAtom::Inline(inl) => inlines.push(inl),
+                RunAtom::Text(t) => push_text_tokens(&t, out, floor),
+                RunAtom::Tab => push_normalized_after(out, floor, Inline::Space),
+                RunAtom::LineBreak => push_normalized_after(out, floor, Inline::LineBreak),
+                RunAtom::Inline(inl) => push_normalized_after(out, floor, *inl),
             }
         }
-        inlines = normalize_inline_list(inlines);
-        if inlines.is_empty() {
-            return inlines;
+        if out.len() == floor || !self.wraps_run(props) {
+            return;
         }
+        let mut inlines = if floor == 0 {
+            std::mem::take(out)
+        } else {
+            out.split_off(floor)
+        };
 
         // Exact Pandoc 3.13 nesting order (innermost -> outermost), keeping spaces
         // inside so adjacent runs sharing an outer wrapper merge cleanly before
@@ -130,7 +192,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             inlines = vec![Inline::SmallCaps(inlines)];
         }
         if props.highlight == Some(true) {
-            inlines = vec![Inline::Span(
+            inlines = vec![Inline::span(
                 Attr::new("", vec!["mark".into()], vec![]),
                 inlines,
             )];
@@ -145,18 +207,38 @@ impl<'a, 'b> Converter<'a, 'b> {
             && let Some(style_name) = &props.style_name
             && !is_default_char_style(style_name)
         {
-            inlines = vec![Inline::Span(
+            inlines = vec![Inline::span(
                 Attr::new(
                     "",
                     vec![],
-                    vec![("custom-style".into(), style_name.clone())],
+                    vec![(
+                        "custom-style".into(),
+                        weavon_ast::Text::new(style_name.as_ref()),
+                    )],
                 ),
                 inlines,
             )];
         }
 
-        inlines
+        out.extend(inlines);
     }
+}
+
+/// An upper bound of the number of inlines that `atom` gives in a run.
+fn atom_token_bound(atom: &RunAtom) -> usize {
+    let RunAtom::Text(text) = atom else {
+        return 1;
+    };
+    let mut count = 0;
+    let mut prev_space = None;
+    for byte in text.bytes() {
+        let space = matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
+        if prev_space != Some(space) {
+            count += 1;
+            prev_space = Some(space);
+        }
+    }
+    count
 }
 
 pub(super) fn tokenize_plain_inlines(text: &str) -> Vec<Inline> {
@@ -165,14 +247,14 @@ pub(super) fn tokenize_plain_inlines(text: &str) -> Vec<Inline> {
         if idx > 0 {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.to_owned()));
+        out.push(Inline::Str(weavon_ast::Text::new(word)));
     }
     out
 }
 
 pub(super) fn tokenize_text_preserving_edges(text: &str) -> Vec<Inline> {
     let mut out = Vec::new();
-    let mut buf = String::new();
+    let mut buf = Text::default();
 
     for ch in text.chars() {
         if matches!(ch, ' ' | '\t' | '\n' | '\r') {
@@ -195,6 +277,29 @@ pub(super) fn tokenize_text_preserving_edges(text: &str) -> Vec<Inline> {
     out
 }
 
+/// Pushes the tokens of `tokenize_text_preserving_edges(text)` with
+/// [`push_normalized_after`]. The result is the same: the normalization
+/// merges adjacent spaces as the tokenizer does.
+fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let word_end = rest.find([' ', '\t', '\n', '\r']).unwrap_or(rest.len());
+        if word_end > 0 {
+            push_normalized_after(out, floor, Inline::Str(Text::from(&rest[..word_end])));
+        }
+        let Some(ch) = rest[word_end..].chars().next() else {
+            break;
+        };
+        let space = if matches!(ch, '\n' | '\r') {
+            Inline::SoftBreak
+        } else {
+            Inline::Space
+        };
+        push_normalized_after(out, floor, space);
+        rest = &rest[word_end + 1..];
+    }
+}
+
 pub(super) fn is_space(inline: &Inline) -> bool {
     matches!(inline, Inline::Space | Inline::SoftBreak)
 }
@@ -202,7 +307,17 @@ pub(super) fn is_space(inline: &Inline) -> bool {
 /// Pushes `inline` and merges adjacent white space, as Pandoc does: a
 /// `SoftBreak` takes the place of a `Space`.
 fn push_merging_space(out: &mut Vec<Inline>, inline: Inline) {
-    match (out.last_mut(), inline) {
+    push_merging_space_after(out, 0, inline);
+}
+
+/// As [`push_merging_space`] for the list `out[floor..]`.
+fn push_merging_space_after(out: &mut Vec<Inline>, floor: usize, inline: Inline) {
+    let last = if out.len() > floor {
+        out.last_mut()
+    } else {
+        None
+    };
+    match (last, inline) {
         (Some(last), next) if is_space(last) && is_space(&next) => {
             if matches!(next, Inline::SoftBreak) {
                 *last = next;
@@ -213,8 +328,8 @@ fn push_merging_space(out: &mut Vec<Inline>, inline: Inline) {
 }
 
 pub(super) fn flatten_code_inlines(items: &[RawInline]) -> Vec<Inline> {
-    let mut text = String::new();
-    fn collect(items: &[RawInline], out: &mut String) {
+    let mut text = Text::default();
+    fn collect(items: &[RawInline], out: &mut Text) {
         for item in items {
             match item {
                 RawInline::Run { items, .. } => {
@@ -249,6 +364,10 @@ pub(super) fn flatten_code_inlines(items: &[RawInline]) -> Vec<Inline> {
 pub(super) fn normalize_inline_list(inlines: Vec<Inline>) -> Vec<Inline> {
     #[cfg(test)]
     tests::WORK_ITEMS.with(|count| count.set(count.get() + inlines.len()));
+    // A list with no merging neighbors is its own normal form.
+    if !inlines.windows(2).any(|pair| merges(&pair[0], &pair[1])) {
+        return inlines;
+    }
     let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
     for inl in inlines {
         push_normalized_inline(&mut out, inl);
@@ -268,33 +387,88 @@ enum FmtTag {
     Mark,
 }
 
-macro_rules! formatted_parts {
-    ($inline:expr) => {
-        match $inline {
-            Inline::Emph(v) => Some((FmtTag::Emph, v)),
-            Inline::Strong(v) => Some((FmtTag::Strong, v)),
-            Inline::Underline(v) => Some((FmtTag::Underline, v)),
-            Inline::Strikeout(v) => Some((FmtTag::Strikeout, v)),
-            Inline::SmallCaps(v) => Some((FmtTag::SmallCaps, v)),
-            Inline::Superscript(v) => Some((FmtTag::Superscript, v)),
-            Inline::Subscript(v) => Some((FmtTag::Subscript, v)),
-            Inline::Span(attr, v)
-                if attr.id.is_empty()
-                    && attr.attributes.is_empty()
-                    && attr.classes.as_slice() == ["mark"] =>
-            {
-                Some((FmtTag::Mark, v))
-            }
-            _ => None,
+fn formatted_parts(inline: &Inline) -> Option<(FmtTag, &[Inline])> {
+    match inline {
+        Inline::Emph(v) => Some((FmtTag::Emph, v)),
+        Inline::Strong(v) => Some((FmtTag::Strong, v)),
+        Inline::Underline(v) => Some((FmtTag::Underline, v)),
+        Inline::Strikeout(v) => Some((FmtTag::Strikeout, v)),
+        Inline::SmallCaps(v) => Some((FmtTag::SmallCaps, v)),
+        Inline::Superscript(v) => Some((FmtTag::Superscript, v)),
+        Inline::Subscript(v) => Some((FmtTag::Subscript, v)),
+        Inline::Span(b)
+            if b.0.id.is_empty()
+                && b.0.attributes.is_empty()
+                && b.0.classes.as_slice() == ["mark"] =>
+        {
+            Some((FmtTag::Mark, &b.1))
         }
-    };
+        _ => None,
+    }
 }
 
-pub(super) fn push_normalized_inline(out: &mut Vec<Inline>, mut inl: Inline) {
+fn formatted_parts_mut(inline: &mut Inline) -> Option<(FmtTag, &mut Vec<Inline>)> {
+    match inline {
+        Inline::Emph(v) => Some((FmtTag::Emph, v)),
+        Inline::Strong(v) => Some((FmtTag::Strong, v)),
+        Inline::Underline(v) => Some((FmtTag::Underline, v)),
+        Inline::Strikeout(v) => Some((FmtTag::Strikeout, v)),
+        Inline::SmallCaps(v) => Some((FmtTag::SmallCaps, v)),
+        Inline::Superscript(v) => Some((FmtTag::Superscript, v)),
+        Inline::Subscript(v) => Some((FmtTag::Subscript, v)),
+        Inline::Span(b)
+            if b.0.id.is_empty()
+                && b.0.attributes.is_empty()
+                && b.0.classes.as_slice() == ["mark"] =>
+        {
+            Some((FmtTag::Mark, &mut b.1))
+        }
+        _ => None,
+    }
+}
+
+/// Returns `true` if [`push_normalized_inline`] changes `prev` when it
+/// pushes `next` after it, instead of only pushing `next`.
+fn merges(prev: &Inline, next: &Inline) -> bool {
+    if let Some((tag_a, children_a)) = formatted_parts(prev)
+        && let Some((tag_b, children_b)) = formatted_parts(next)
+        && (tag_a == tag_b
+            || can_peel_format_tag(children_b, tag_a)
+            || can_peel_format_tag(children_a, tag_b))
+    {
+        return true;
+    }
+    match (prev, next) {
+        (Inline::Str(_), Inline::Str(_)) => true,
+        (Inline::Code(b1), Inline::Code(b2)) => b1.0 == b2.0,
+        _ => is_space(prev) && is_space(next),
+    }
+}
+
+/// Returns `true` if [`peel_format_tag`] gives `Some` for `children`.
+fn can_peel_format_tag(children: &[Inline], target: FmtTag) -> bool {
+    let [child] = children else {
+        return false;
+    };
+    let Some((tag, inner)) = formatted_parts(child) else {
+        return false;
+    };
+    tag == target || can_peel_format_tag(inner, target)
+}
+
+pub(super) fn push_normalized_inline(out: &mut Vec<Inline>, inl: Inline) {
+    push_normalized_after(out, 0, inl);
+}
+
+/// As [`push_normalized_inline`] for the list `out[floor..]`: the items
+/// before `floor` do not change.
+fn push_normalized_after(out: &mut Vec<Inline>, floor: usize, mut inl: Inline) {
+    let has_prev = out.len() > floor;
     // Merge in place to avoid repeated normalization of a growing run.
-    if let Some(prev) = out.last_mut()
-        && let Some((tag_a, children_a)) = formatted_parts!(prev)
-        && let Some((tag_b, children_b)) = formatted_parts!(&mut inl)
+    if has_prev
+        && let Some(prev) = out.last_mut()
+        && let Some((tag_a, children_a)) = formatted_parts_mut(prev)
+        && let Some((tag_b, children_b)) = formatted_parts_mut(&mut inl)
     {
         if tag_a == tag_b {
             for child in std::mem::take(children_b) {
@@ -312,17 +486,18 @@ pub(super) fn push_normalized_inline(out: &mut Vec<Inline>, mut inl: Inline) {
             for child in std::mem::take(children_b) {
                 push_normalized_inline(&mut combined, child);
             }
-            push_normalized_inline(out, rewrap_formatted(tag_b, combined));
+            push_normalized_after(out, floor, rewrap_formatted(tag_b, combined));
             return;
         }
     }
 
-    match (out.last_mut(), inl) {
+    let last = if has_prev { out.last_mut() } else { None };
+    match (last, inl) {
         (Some(Inline::Str(prev)), Inline::Str(next)) => prev.push_str(&next),
-        (Some(Inline::Code(a1, s1)), Inline::Code(a2, s2)) if *a1 == a2 => {
-            s1.push_str(&s2);
+        (Some(Inline::Code(b1)), Inline::Code(b2)) if b1.0 == b2.0 => {
+            b1.1.push_str(&b2.1);
         }
-        (_, other) => push_merging_space(out, other),
+        (_, other) => push_merging_space_after(out, floor, other),
     }
 }
 
@@ -352,12 +527,12 @@ fn settle(settled: &mut Vec<Inline>, stable: &mut usize, pending: Vec<Inline>) {
 
 /// Returns `true` if [`lift_outer_edge_spaces`] does not change `inl`.
 fn is_lifted(inl: &Inline) -> bool {
-    let Some((_, children)) = formatted_parts!(inl) else {
+    let Some((_, children)) = formatted_parts(inl) else {
         return true;
     };
-    match children.as_slice() {
+    match children {
         [] => false,
-        [only] if formatted_parts!(only).is_some() => is_lifted(only),
+        [only] if formatted_parts(only).is_some() => is_lifted(only),
         [first, ..] => !is_space(first) && !children.last().is_some_and(is_space),
     }
 }
@@ -368,7 +543,7 @@ fn lift_outer_edge_spaces(inlines: Vec<Inline>) -> Vec<Inline> {
     #[cfg(test)]
     tests::WORK_ITEMS.with(|count| count.set(count.get() + inlines.len()));
     fn lift_single_chain(mut inl: Inline) -> Vec<Inline> {
-        let Some((tag, children)) = formatted_parts!(&mut inl) else {
+        let Some((tag, children)) = formatted_parts_mut(&mut inl) else {
             return vec![inl];
         };
         let inner = std::mem::take(children);
@@ -391,16 +566,20 @@ fn lift_outer_edge_spaces(inlines: Vec<Inline>) -> Vec<Inline> {
 /// Moves leading and trailing spaces outside formatting. Keeps spaces inside
 /// tracked changes.
 fn lift_edge_spaces_out_of_formatting(inlines: Vec<Inline>) -> Vec<Inline> {
+    if lift_is_noop(&inlines) {
+        return inlines;
+    }
     let mut out = Vec::with_capacity(inlines.len());
     for mut inl in inlines {
-        let lifted = if let Some((tag, children)) = formatted_parts!(&mut inl) {
+        let lifted = if let Some((tag, children)) = formatted_parts_mut(&mut inl) {
             let inner = lift_edge_spaces_out_of_formatting(std::mem::take(children));
             wrap_moving_spaces(inner, |core| rewrap_formatted(tag, core))
         } else {
             match inl {
-                Inline::Span(attr, inner) if attr.get("custom-style").is_some() => {
+                Inline::Span(b) if b.0.get("custom-style").is_some() => {
+                    let (attr, inner) = *b;
                     let inner = lift_edge_spaces_out_of_formatting(inner);
-                    wrap_moving_spaces(inner, |core| Inline::Span(attr, core))
+                    wrap_moving_spaces(inner, |core| Inline::span(attr, core))
                 }
                 other => {
                     push_merging_space(&mut out, other);
@@ -415,6 +594,30 @@ fn lift_edge_spaces_out_of_formatting(inlines: Vec<Inline>) -> Vec<Inline> {
     out
 }
 
+/// Returns `true` if [`lift_edge_spaces_out_of_formatting`] gives `inlines`
+/// unchanged: no two adjacent spaces, and each formatting (or custom style
+/// span) has a list of children that is not empty, does not start or end
+/// with a space, and does not change either.
+fn lift_is_noop(inlines: &[Inline]) -> bool {
+    let children_ok = |children: &[Inline]| {
+        children.first().is_some_and(|first| !is_space(first))
+            && children.last().is_some_and(|last| !is_space(last))
+            && lift_is_noop(children)
+    };
+    inlines.iter().enumerate().all(|(i, inl)| {
+        if i > 0 && is_space(inl) && is_space(&inlines[i - 1]) {
+            return false;
+        }
+        if let Some((_, children)) = formatted_parts(inl) {
+            return children_ok(children);
+        }
+        match inl {
+            Inline::Span(b) if b.0.get("custom-style").is_some() => children_ok(&b.1),
+            _ => true,
+        }
+    })
+}
+
 fn rewrap_formatted(tag: FmtTag, inner: Vec<Inline>) -> Inline {
     match tag {
         FmtTag::Emph => Inline::Emph(inner),
@@ -424,7 +627,7 @@ fn rewrap_formatted(tag: FmtTag, inner: Vec<Inline>) -> Inline {
         FmtTag::SmallCaps => Inline::SmallCaps(inner),
         FmtTag::Superscript => Inline::Superscript(inner),
         FmtTag::Subscript => Inline::Subscript(inner),
-        FmtTag::Mark => Inline::Span(Attr::new("", vec!["mark".into()], vec![]), inner),
+        FmtTag::Mark => Inline::span(Attr::new("", vec!["mark".into()], vec![]), inner),
     }
 }
 
@@ -432,9 +635,9 @@ fn peel_format_tag(outer: FmtTag, children: &[Inline], target: FmtTag) -> Option
     let [child] = children else {
         return None;
     };
-    let (tag, inner) = formatted_parts!(child)?;
+    let (tag, inner) = formatted_parts(child)?;
     if tag == target {
-        return Some(rewrap_formatted(outer, inner.clone()));
+        return Some(rewrap_formatted(outer, inner.to_vec()));
     }
     let deeper = peel_format_tag(tag, inner, target)?;
     Some(rewrap_formatted(outer, vec![deeper]))
@@ -542,6 +745,8 @@ mod tests {
             page_width: DEFAULT_PAGE_WIDTH,
             references: BTreeMap::new(),
             loose_comments: None,
+            has_anchors: false,
+            has_notes: false,
         };
         f(&converter)
     }
@@ -569,7 +774,9 @@ mod tests {
         for item in merged {
             match item {
                 RawInline::Run { props, items } => {
-                    out.extend(conv.render_run_keeping_spaces(&props, items));
+                    let mut run = Vec::new();
+                    conv.render_run_keeping_spaces(&props, items, &mut run);
+                    out.extend(run);
                 }
                 RawInline::Inline(inl) => out.push(inl),
                 RawInline::Tracked { class, info, items } => {
@@ -583,7 +790,7 @@ mod tests {
                 } => {
                     let inner = render_reference(conv, items);
                     emit_wrapped_moving_spaces(inner, &mut out, |core| {
-                        Inline::Link(
+                        Inline::link(
                             Attr::default(),
                             core,
                             Target::new(target.clone(), title.clone()),
@@ -629,11 +836,11 @@ mod tests {
                     1 => Some(VertAlign::Subscript),
                     _ => None,
                 },
-                style_name: (self.below(6) == 0).then(|| "Strong Text".into()),
+                style_name: (self.below(6) == 0).then(|| std::sync::Arc::from("Strong Text")),
                 style_names: if self.below(12) == 0 {
-                    vec!["Verbatim Char".into()]
+                    crate::styles::StyleNames::from(vec!["Verbatim Char".into()])
                 } else {
-                    Vec::new()
+                    crate::styles::StyleNames::new()
                 },
                 ..RunProps::default()
             }
@@ -663,14 +870,14 @@ mod tests {
                 16 => RawInline::Inline(Inline::Space),
                 17 if depth == 0 => RawInline::Link {
                     target: "#t".into(),
-                    title: Text::new(),
+                    title: Text::default(),
                     items: self.items(depth + 1),
                 },
                 18 if depth == 0 => RawInline::Tracked {
                     class: "insertion",
                     info: ChangeInfo {
                         author: "A".into(),
-                        date: Text::new(),
+                        date: Text::default(),
                     },
                     items: self.items(depth + 1),
                 },

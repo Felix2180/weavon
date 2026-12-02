@@ -113,12 +113,13 @@ pub(super) fn write(
     if let Some(MetaValue::MetaInlines(inlines)) = doc.meta.0.get("nocite") {
         let mut ids = Vec::new();
         for inline in inlines {
-            if let Inline::Cite(citations, _) = inline {
+            if let Inline::Cite(b) = inline {
+                let (citations, _) = &**b;
                 for citation in citations {
                     if citation.id == "*" {
                         default("full-bibliography", Val::Bool(true));
                     } else {
-                        ids.push(Val::text(&citation.id));
+                        ids.push(Val::text(citation.id.as_str()));
                     }
                 }
             }
@@ -193,9 +194,10 @@ impl Renderer<'_> {
                 hcat(docs)
             }
             Block::HorizontalRule => literal("#divider()"),
-            Block::RawBlock(format, text) if format.0 == "typst" => literal(text),
+            Block::RawBlock(b) if b.0.0 == "typst" => literal(&b.1),
             Block::RawBlock(..) => empty(),
-            Block::Header(level, attr, inlines) => {
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
                 let level = (*level).max(1);
                 let title = self.inlines(inlines, depth)?;
                 let heading =
@@ -223,9 +225,13 @@ impl Renderer<'_> {
             Block::BlockQuote(blocks) => {
                 surround("#quote(block: true)[\n", self.blocks(blocks, depth)?, "\n]")
             }
-            Block::CodeBlock(attr, text) => self.code(attr, text, true)?,
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
+                self.code(attr, text, true)?
+            }
             Block::BulletList(items) => self.list("- ", items, depth)?,
-            Block::OrderedList(attr, items) => {
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
                 let body = self.list("+ ", items, depth)?;
                 if attr.start == 1
                     && matches!(
@@ -301,7 +307,8 @@ impl Renderer<'_> {
                 }
                 hcat(docs)
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 if attr.id == "refs"
                     && (attr.has_class("hanging-indent") || attr.get("entry-spacing").is_some())
                 {
@@ -351,12 +358,14 @@ impl Renderer<'_> {
                     },
                 )
             }
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 let content = match blocks.as_slice() {
                     [Block::Plain(inlines) | Block::Para(inlines)]
                         if matches!(inlines.as_slice(), [Inline::Image(..)]) =>
                     {
-                        if let [Inline::Image(image, alt, target)] = inlines.as_slice() {
+                        if let [Inline::Image(b)] = inlines.as_slice() {
+                            let (image, alt, target) = &**b;
                             literal(self.image(image, alt, target))
                         } else {
                             empty()
@@ -465,8 +474,11 @@ impl Renderer<'_> {
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => cr(),
             Inline::SoftBreak => space(),
             Inline::LineBreak => hcat([space(), literal("\\ ")]),
-            Inline::Code(attr, text) => self.code(attr, text, false)?,
-            Inline::RawInline(format, text) if format.0 == "typst" => literal(text),
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
+                self.code(attr, text, false)?
+            }
+            Inline::RawInline(b) if b.0.0 == "typst" => literal(&b.1),
             Inline::RawInline(..) => empty(),
             Inline::Quoted(kind, inlines) => {
                 let (open, close) = match (smart, kind) {
@@ -486,7 +498,7 @@ impl Renderer<'_> {
                 Err(error) => {
                     self.context.report(LogMessage::CouldNotConvertTexMath(
                         tex.clone(),
-                        error.detail(tex),
+                        error.detail(tex).into(),
                     ));
                     let marker = if *kind == MathType::DisplayMath {
                         "$$"
@@ -496,18 +508,27 @@ impl Renderer<'_> {
                     markup(&format!("{marker}{tex}{marker}"), smart, line_start)
                 }
             },
-            Inline::Link(_, inlines, target) => self.link(inlines, target, depth)?,
-            Inline::Image(attr, alt, target) => {
+            Inline::Link(b) => {
+                let (_, inlines, target) = &**b;
+                self.link(inlines, target, depth)?
+            }
+            Inline::Image(b) => {
+                let (attr, alt, target) = &**b;
                 literal(format!("#box({})", self.image(attr, alt, target)))
             }
             Inline::Note(blocks) => surround("#footnote[", self.blocks(blocks, depth)?, "]"),
-            Inline::Span(attr, inlines) => self.span(attr, inlines, depth)?,
-            Inline::Cite(citations, _)
-                if self.options.extensions.contains(Extension::Citations) =>
-            {
+            Inline::Span(b) => {
+                let (attr, inlines) = &**b;
+                self.span(attr, inlines, depth)?
+            }
+            Inline::Cite(b) if self.options.extensions.contains(Extension::Citations) => {
+                let (citations, _) = &**b;
                 self.citations(citations, depth)?
             }
-            Inline::Cite(_, inlines) => self.inlines(inlines, depth)?,
+            Inline::Cite(b) => {
+                let (_, inlines) = &**b;
+                self.inlines(inlines, depth)?
+            }
         })
     }
 
@@ -609,7 +630,7 @@ impl Renderer<'_> {
         let alt = attr
             .get("alt")
             .map(str::to_owned)
-            .unwrap_or_else(|| stringify(alt));
+            .unwrap_or_else(|| (stringify(alt)).into_string());
         if !alt.is_empty() {
             args.push(format!("alt: {}", quoted(&alt)));
         }
@@ -620,10 +641,18 @@ impl Renderer<'_> {
 fn fragment_has_line(block: &Block) -> bool {
     match block {
         Block::Plain(_) | Block::RawBlock(..) => false,
-        Block::Div(attr, _) | Block::Header(_, attr, _) => {
+        Block::Div(b) => {
+            let (attr, _) = &**b;
             attr.get("typst-label").unwrap_or(&attr.id).is_empty()
         }
-        Block::Figure(attr, ..) => attr.id.is_empty(),
+        Block::Header(b) => {
+            let (_, attr, _) = &**b;
+            attr.get("typst-label").unwrap_or(&attr.id).is_empty()
+        }
+        Block::Figure(b) => {
+            let (attr, ..) = &**b;
+            attr.id.is_empty()
+        }
         Block::Table(table) => table.attr.id.is_empty(),
         _ => true,
     }

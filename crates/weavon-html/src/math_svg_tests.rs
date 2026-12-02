@@ -1,7 +1,7 @@
 //! Tests of the SVG math of ADR 31 (`HtmlMathMethod::MathSvg`).
 
 use weavon_ast::{Block, Inline, MathType, Pandoc};
-use weavon_core::{Context, HtmlMathMethod, LogMessage, WriterOptions};
+use weavon_core::{Context, HtmlMathMethod, WriterOptions};
 use weavon_templates::Template;
 
 use crate::Version;
@@ -34,8 +34,12 @@ fn default_template() -> Template {
 fn render(doc: &Pandoc, options: &WriterOptions) -> (String, Vec<String>) {
     let mut context = Context::pure();
     let html = write(doc, options, &mut context, Version::Html5).unwrap();
-    let log = context.log().iter().map(LogMessage::render).collect();
-    (html, log)
+    let log = context
+        .log()
+        .iter()
+        .map(|m| m.render().into_string())
+        .collect();
+    (html.into_string(), log)
 }
 
 #[test]
@@ -105,7 +109,7 @@ fn invalid_tex_falls_back_to_the_source_with_a_warning() {
 fn an_email_link_obfuscates_the_svg_text() {
     let mut options = svg_options();
     options.email_obfuscation = weavon_core::ObfuscationMethod::ReferenceObfuscation;
-    let link = Inline::Link(
+    let link = Inline::link(
         weavon_ast::Attr::default(),
         vec![Inline::Math(MathType::InlineMath, "x".into())],
         weavon_ast::Target::new("mailto:me@x.org", ""),

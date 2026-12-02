@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn reference_command(
         &mut self,
         name: &str,
@@ -10,48 +10,48 @@ impl<'c> Parser<'c> {
         match name {
             "url" => {
                 let url = self.argument_text()?;
-                let url = unescape(&self.expand_text(url)?);
-                out.push(Inline::Link(
+                let url = unescape_owned(self.expand_text(url)?);
+                out.push(Inline::link(
                     Attr::new("", vec!["uri".into()], vec![]),
                     vec![Inline::Str(url.clone())],
                     Target::new(url, ""),
                 ));
             }
             "nolinkurl" => {
-                let url = unescape(&self.argument_text()?);
-                out.push(Inline::Code(Attr::default(), url));
+                let url = unescape_owned(self.argument_text()?);
+                out.push(Inline::code(Attr::default(), url));
             }
             "hyperlink" | "hypertarget" | "hyperref" => {
                 let target = if name == "hyperref" {
                     if let Some(label) = self.bracket_tokens() {
-                        format!("#{}", tokens_text(&label))
+                        format!("#{}", self.tokens_text(&label))
                     } else {
                         let url = self.argument_text()?;
                         self.argument_tokens();
                         self.argument_tokens();
-                        url
+                        url.into_string()
                     }
                 } else {
                     let label = self.argument_text()?;
                     if name == "hyperlink" {
                         format!("#{label}")
                     } else {
-                        label
+                        label.into_string()
                     }
                 };
                 let text = self.argument_inlines_untrimmed()?;
                 if name == "hypertarget" {
-                    out.push(Inline::Span(Attr::new(target, vec![], vec![]), text));
+                    out.push(Inline::span(Attr::new(target, vec![], vec![]), text));
                 } else {
-                    out.push(Inline::Link(Attr::default(), text, Target::new(target, "")));
+                    out.push(Inline::link(Attr::default(), text, Target::new(target, "")));
                 }
             }
             "href" => {
                 let url = self.argument_text()?;
-                let url = unescape(&self.expand_text(url)?);
+                let url = unescape_owned(self.expand_text(url)?);
                 self.require_link_text()?;
                 let text = self.argument_inlines_untrimmed()?;
-                out.push(Inline::Link(Attr::default(), text, Target::new(url, "")));
+                out.push(Inline::link(Attr::default(), text, Target::new(url, "")));
             }
             "label"
                 if self.raw_tex()
@@ -68,16 +68,19 @@ impl<'c> Parser<'c> {
                 if let Some(float) = self.floats.last_mut() {
                     float.label = Some(label);
                 } else if self.extensions.contains(Extension::RawTex) {
-                    out.push(Inline::RawInline(
-                        Format::new("latex"),
-                        format!("{source}{{{label}}}"),
-                    ));
+                    let mut raw = Text::with_capacity(source.len() + label.len() + 2);
+                    raw.push_str(source);
+                    raw.push('{');
+                    raw.push_str(&label);
+                    raw.push('}');
+                    out.push(Inline::raw_inline(Format::new("latex"), raw));
                 } else {
                     if let Some(number) = self.active_note {
-                        self.section_numbers
-                            .insert(label.clone(), number.to_string());
+                        let mut num = Text::default();
+                        let _ = std::fmt::Write::write_fmt(&mut num, format_args!("{number}"));
+                        self.section_numbers.insert(label.clone(), num);
                     }
-                    out.push(Inline::Span(
+                    out.push(Inline::span(
                         Attr::new(label.clone(), vec![], vec![("label".into(), label)]),
                         vec![],
                     ));
@@ -87,6 +90,7 @@ impl<'c> Parser<'c> {
                 self.unknown_inline(source, out)?;
             }
             "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" => {
+                self.has_section_refs = true;
                 let label = self.argument_text()?;
                 let kind = match name {
                     "vref" => "ref",
@@ -94,17 +98,24 @@ impl<'c> Parser<'c> {
                     "Cref" => "ref+Label",
                     other => other,
                 };
-                out.push(Inline::Link(
+                let mut display = Text::with_capacity(label.len() + 2);
+                display.push('[');
+                display.push_str(&label);
+                display.push(']');
+                let mut url = Text::with_capacity(label.len() + 1);
+                url.push('#');
+                url.push_str(&label);
+                out.push(Inline::link(
                     Attr::new(
                         "",
                         vec![],
                         vec![
-                            ("reference-type".into(), kind.to_owned()),
-                            ("reference".into(), label.clone()),
+                            ("reference-type".into(), Text::new(kind)),
+                            ("reference".into(), label),
                         ],
                     ),
-                    vec![Inline::Str(format!("[{label}]"))],
-                    Target::new(format!("#{label}"), ""),
+                    vec![Inline::Str(display)],
+                    Target::new(url, ""),
                 ));
             }
             "includegraphics" => {
@@ -114,7 +125,7 @@ impl<'c> Parser<'c> {
                     tokens
                         .iter()
                         .filter(|tok| keep(tok))
-                        .map(|tok| tok.text.as_str())
+                        .map(|tok| self.tok_text(tok))
                         .collect::<Text>()
                 });
                 let mut path = self.argument_text_with(false, without_comments())?;
@@ -125,7 +136,10 @@ impl<'c> Parser<'c> {
                     for extension in [
                         "pdf", "png", "jpg", "jpeg", "mps", "jbig2", "jb2", "svg", "eps",
                     ] {
-                        let candidate = format!("{path}.{extension}");
+                        let mut candidate = Text::with_capacity(path.len() + 1 + extension.len());
+                        candidate.push_str(&path);
+                        candidate.push('.');
+                        candidate.push_str(extension);
                         if self.context.host().file_exists(&candidate) {
                             path = candidate;
                             break;
@@ -136,15 +150,15 @@ impl<'c> Parser<'c> {
                 let mut alt = Text::from("image");
                 for (key, value) in options.iter().flat_map(|text| key_value_options(text)) {
                     match key {
-                        "width" | "height" => {
-                            attr.attributes.push((key.to_owned(), dimension(value)))
-                        }
-                        "alt" => alt = value.to_owned(),
+                        "width" | "height" => attr
+                            .attributes
+                            .push((weavon_ast::Text::new(key), dimension(value))),
+                        "alt" => alt = weavon_ast::Text::new(value),
                         _ => {}
                     }
                 }
                 let alt = vec![Inline::Str(alt)];
-                out.push(Inline::Image(attr, alt, Target::new(path, "")));
+                out.push(Inline::image(attr, alt, Target::new(path, "")));
             }
             _ => return Err(self.stuck("has no reference command handler")),
         }
@@ -173,7 +187,7 @@ impl<'c> Parser<'c> {
         self.quote_kinds.pop();
         let mut content = content?;
         if let Some(language) = language {
-            content = vec![Inline::Span(language_attr(language), content)];
+            content = vec![Inline::span(language_attr(language), content)];
         }
         out.push(Inline::Quoted(kind, content));
         Ok(())
@@ -187,11 +201,11 @@ impl<'c> Parser<'c> {
         } else {
             "background-color"
         };
-        Ok(Attr::new(
-            "",
-            vec![],
-            vec![("style".into(), format!("{property}: {value}"))],
-        ))
+        let mut style = Text::with_capacity(property.len() + 2 + value.len());
+        style.push_str(property);
+        style.push_str(": ");
+        style.push_str(&value);
+        Ok(Attr::new("", vec![], vec![("style".into(), style)]))
     }
 
     /// A citation command. With `star_not_in_raw`, a star is not part of
@@ -226,11 +240,14 @@ impl<'c> Parser<'c> {
             _ => Ok(None),
         };
         let keys = self.argument_text_with(true, |tok| tok.kind != Kind::Comment)?;
-        let raw = format!("{source}{}", self.stop_record());
+        let rest = self.stop_record();
+        let mut raw = Text::with_capacity(source.len() + rest.len());
+        raw.push_str(source);
+        raw.push_str(&rest);
         let citations = key_group(mode, (first?, second?), &keys);
-        out.push(Inline::Cite(
+        out.push(Inline::cite(
             citations,
-            vec![Inline::RawInline(Format::new("latex"), raw)],
+            vec![Inline::raw_inline(Format::new("latex"), raw)],
         ));
         Ok(())
     }
@@ -276,7 +293,10 @@ impl<'c> Parser<'c> {
         if let Some(first) = citations.first_mut() {
             first.mode = first_mode;
         }
-        let raw = format!("{source}{}", self.stop_record());
+        let rest = self.stop_record();
+        let mut raw = Text::with_capacity(source.len() + rest.len());
+        raw.push_str(source);
+        raw.push_str(&rest);
         if let (Some(prefix), Some(first)) = (
             global_prefix.filter(|p| !p.is_empty()),
             citations.first_mut(),
@@ -296,9 +316,9 @@ impl<'c> Parser<'c> {
             last.suffix.push(Inline::Space);
             last.suffix.extend(suffix);
         }
-        let cite = Inline::Cite(
+        let cite = Inline::cite(
             citations,
-            vec![Inline::RawInline(Format::new("latex"), raw)],
+            vec![Inline::raw_inline(Format::new("latex"), raw)],
         );
         if name == "footcites" {
             out.push(Inline::Note(vec![Block::Para(vec![
@@ -394,7 +414,7 @@ pub(super) fn key_group(
     };
     let keys: Vec<Text> = keys
         .split(',')
-        .map(|key| key.trim().to_owned())
+        .map(|key| Text::new(key.trim()))
         .filter(|key| !key.is_empty())
         .collect();
     let count = keys.len();
@@ -461,7 +481,11 @@ pub(super) fn citation_star(name: &str) -> Star {
     }
 }
 
+#[inline]
 pub(super) fn citation_mode(name: &str) -> Option<CitationMode> {
+    if !matches!(name.as_bytes().first(), Some(b'c' | b'C')) && !name.ends_with("cite") {
+        return None;
+    }
     Some(match name {
         "cite" | "citep" | "citealp" | "parencite" | "autocite" | "Cite" | "Parencite"
         | "Autocite" => CitationMode::NormalCitation,
@@ -474,7 +498,11 @@ pub(super) fn citation_mode(name: &str) -> Option<CitationMode> {
 }
 /// The mode of the first citation of a biblatex command with several key
 /// groups, such as `\cites`. The other citations are normal.
+#[inline]
 pub(super) fn multi_citation_mode(name: &str) -> Option<CitationMode> {
+    if !name.ends_with("cites") && name != "Cites" {
+        return None;
+    }
     Some(match name {
         "cites" | "Cites" | "parencites" | "Parencites" | "autocites" | "Autocites"
         | "supercites" | "footcites" => CitationMode::NormalCitation,

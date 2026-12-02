@@ -5,11 +5,20 @@ use weavon_ast::Text;
 use crate::compat::CompatMode;
 use crate::error::{Error, Result};
 pub use crate::extensions_data::Extension;
+#[cfg(test)]
 use crate::extensions_data::{ALL_EXTENSIONS, FORMAT_EXTENSIONS};
+use crate::extensions_data::{
+    EXTENSION_NAME_SPANS, EXTENSION_NAMES_TEXT, FORMAT_EXTENSION_MASKS, FORMAT_NAMES_TEXT,
+};
+
+fn span_text(text: &'static str, (start, end): (u16, u16)) -> &'static str {
+    text.get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
 
 /// The Weavon native-only extensions of ADR 34, in name order.
 ///
-/// Only [`CompatMode::Native`] accepts them. [`ALL_EXTENSIONS`] does not list
+/// Only [`CompatMode::Native`] accepts them. [`crate::ALL_EXTENSIONS`] does not list
 /// them, so it stays equal to the 90 extensions of Pandoc 3.13.
 pub const NATIVE_EXTENSIONS: &[Extension] = &[
     Extension::XAlerts,
@@ -24,18 +33,21 @@ pub const NATIVE_EXTENSIONS: &[Extension] = &[
     Extension::XTags,
 ];
 
-/// The formats of the Markdown family. In native mode they accept each
-/// native extension.
-const MARKDOWN_FORMATS: &[&str] = &[
-    "commonmark",
-    "commonmark_x",
-    "gfm",
-    "markdown",
-    "markdown_github",
-    "markdown_mmd",
-    "markdown_phpextra",
-    "markdown_strict",
-];
+/// Returns `true` for the formats of the Markdown family, which accept every
+/// native extension in native mode.
+fn is_markdown_format(format: &str) -> bool {
+    matches!(
+        format,
+        "commonmark"
+            | "commonmark_x"
+            | "gfm"
+            | "markdown"
+            | "markdown_github"
+            | "markdown_mmd"
+            | "markdown_phpextra"
+            | "markdown_strict"
+    )
+}
 
 /// The native extensions that work on the document tree. In native mode
 /// each format accepts them.
@@ -47,10 +59,10 @@ impl Extension {
         if let Some(name) = self.native_name() {
             return name;
         }
-        ALL_EXTENSIONS
+        EXTENSION_NAME_SPANS
             .iter()
             .find(|(extension, _)| *extension == self)
-            .map_or("", |(_, name)| name)
+            .map_or("", |&(_, span)| span_text(EXTENSION_NAMES_TEXT, span))
     }
 
     fn native_name(self) -> Option<&'static str> {
@@ -78,10 +90,10 @@ impl Extension {
     /// Returns the extension with the given Pandoc name. A native `x_` name
     /// gives `None`, as in Pandoc 3.13.
     pub fn from_name(name: &str) -> Option<Extension> {
-        ALL_EXTENSIONS
-            .iter()
-            .find(|(_, candidate)| *candidate == name)
-            .map(|(extension, _)| *extension)
+        let index = EXTENSION_NAME_SPANS
+            .binary_search_by(|&(_, span)| span_text(EXTENSION_NAMES_TEXT, span).cmp(name))
+            .ok()?;
+        Some(EXTENSION_NAME_SPANS[index].0)
     }
 
     /// Returns the extension with the given name in a mode. Native mode also
@@ -146,7 +158,7 @@ impl Extensions {
     /// Returns the extensions of the set: the Pandoc extensions in name
     /// order, then the native extensions in name order.
     pub fn iter(self) -> impl Iterator<Item = Extension> {
-        ALL_EXTENSIONS
+        EXTENSION_NAME_SPANS
             .iter()
             .map(|(extension, _)| *extension)
             .chain(NATIVE_EXTENSIONS.iter().copied())
@@ -172,28 +184,28 @@ impl FromIterator<Extension> for Extensions {
     }
 }
 
-fn format_entry(format: &str) -> Option<&'static crate::extensions_data::FormatExtensions> {
-    FORMAT_EXTENSIONS
-        .iter()
-        .find(|entry| entry.format == format)
+/// Returns the default and supported Pandoc extension sets of `format`, or
+/// `None` for a format that Pandoc does not know.
+pub fn format_extensions(format: &str) -> Option<(Extensions, Extensions)> {
+    let index = FORMAT_EXTENSION_MASKS
+        .binary_search_by(|&(span, _, _)| span_text(FORMAT_NAMES_TEXT, span).cmp(format))
+        .ok()?;
+    let (_, default, supported) = FORMAT_EXTENSION_MASKS[index];
+    Some((Extensions(default), Extensions(supported)))
 }
 
 /// Returns the extensions that Pandoc enables by default for `format`.
 ///
 /// The result is empty for a format that Pandoc does not know.
 pub fn default_extensions(format: &str) -> Extensions {
-    format_entry(format).map_or(Extensions::empty(), |entry| {
-        Extensions::from_list(entry.default)
-    })
+    format_extensions(format).map_or(Extensions::empty(), |(default, _)| default)
 }
 
 /// Returns the extensions that Pandoc accepts for `format`.
 ///
 /// The result is empty for a format that Pandoc does not know.
 pub fn supported_extensions(format: &str) -> Extensions {
-    format_entry(format).map_or(Extensions::empty(), |entry| {
-        Extensions::from_list(entry.supported)
-    })
+    format_extensions(format).map_or(Extensions::empty(), |(_, supported)| supported)
 }
 
 /// Returns the extensions that a format accepts in a mode.
@@ -204,11 +216,13 @@ pub fn supported_extensions(format: &str) -> Extensions {
 /// [`Extension::XCriticmarkup`] for `docx`. The result is empty for a format
 /// that Pandoc does not know.
 pub fn supported_extensions_for_mode(format: &str, mode: CompatMode) -> Extensions {
-    let mut extensions = supported_extensions(format);
-    if mode.is_compat() || format_entry(format).is_none() {
+    let Some((_, mut extensions)) = format_extensions(format) else {
+        return Extensions::empty();
+    };
+    if mode.is_compat() {
         return extensions;
     }
-    let native: &[Extension] = if MARKDOWN_FORMATS.contains(&format) {
+    let native: &[Extension] = if is_markdown_format(format) {
         NATIVE_EXTENSIONS
     } else if format == "docx" {
         &[
@@ -312,18 +326,7 @@ impl FormatSpec {
             }
         }
         // Pandoc applies disables before enables so `+ext-ext` leaves `ext` enabled.
-        let all = ALL_EXTENSIONS
-            .iter()
-            .map(|(extension, _)| *extension)
-            .chain(NATIVE_EXTENSIONS.iter().copied());
-        for extension in all {
-            if to_disable.contains(extension) {
-                extensions.disable(extension);
-            }
-            if to_enable.contains(extension) {
-                extensions.enable(extension);
-            }
-        }
+        extensions.0 = (extensions.0 & !to_disable.0) | to_enable.0;
         Ok(extensions)
     }
 }
@@ -429,9 +432,9 @@ mod tests {
         assert_eq!(
             spec.changes,
             [
-                (true, "emoji".to_owned()),
-                (false, "smart".to_owned()),
-                (true, "east_asian_line_breaks".to_owned())
+                (true, "emoji".into()),
+                (false, "smart".into()),
+                (true, "east_asian_line_breaks".into())
             ]
         );
         let extensions = spec.extensions().unwrap();
@@ -449,7 +452,7 @@ mod tests {
         assert_eq!(upper.name, "markdown");
         assert_eq!(
             upper.changes,
-            [(true, "smart".to_owned()), (false, "emoji".to_owned())]
+            [(true, "smart".into()), (false, "emoji".into())]
         );
     }
 
@@ -538,6 +541,20 @@ mod tests {
             for extension in entry.supported {
                 assert!(!extension.is_native_only(), "{}", entry.format);
             }
+            assert_eq!(
+                format_extensions(entry.format),
+                Some((
+                    Extensions::from_list(entry.default),
+                    Extensions::from_list(entry.supported),
+                )),
+                "{}",
+                entry.format
+            );
+        }
+        assert_eq!(EXTENSION_NAME_SPANS.len(), ALL_EXTENSIONS.len());
+        for ((ext, name), &(p_ext, span)) in ALL_EXTENSIONS.iter().zip(&EXTENSION_NAME_SPANS) {
+            assert_eq!(*ext, p_ext);
+            assert_eq!(*name, span_text(EXTENSION_NAMES_TEXT, span));
         }
     }
 

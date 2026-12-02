@@ -125,7 +125,7 @@ pub fn run(
             reader_options_json(reader_options, &reader_options.typst_inputs),
         ),
     ];
-    let saved: Vec<(&str, Option<String>)> = variables
+    let saved: Vec<(&str, Option<weavon::ast::Text>)> = variables
         .iter()
         .map(|(name, _)| (*name, context.host().environment_variable(name)))
         .collect();
@@ -178,7 +178,7 @@ fn start(
 ) -> Result<weavon::ProcessOutput> {
     let label = found.label.as_str();
     let script_args = || {
-        std::iter::once(found.program.clone())
+        std::iter::once(weavon::ast::Text::from(found.program.as_str()))
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
     };
@@ -221,14 +221,14 @@ pub fn report_progress(context: &mut Context, message: LogMessage) {
 fn failure(label: &str, message: String) -> Error {
     Error::Filter {
         filter: label.into(),
-        message,
+        message: message.into(),
     }
 }
 
 /// The JSON form of the reader options that a filter gets in
 /// `PANDOC_READER_OPTIONS`, with the fields in the order of Pandoc. The
 /// `--typst-input` pairs come last first, as in Pandoc.
-fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(String, String)]) -> String {
+fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -> String {
     use serde_json::Value;
     let texts = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
     let mut extensions: Vec<&str> = options.extensions.iter().map(|e| e.name()).collect();
@@ -278,7 +278,7 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(String, String)
                 typst_inputs
                     .iter()
                     .rev()
-                    .map(|(key, value)| texts(vec![key.clone(), value.clone()]))
+                    .map(|(key, value)| texts(vec![key.to_string(), value.to_string()]))
                     .collect(),
             ),
         ),
@@ -330,7 +330,7 @@ mod tests {
              \"track-changes\":\"accept-changes\",\"strip-comments\":false,\"typst-inputs\":[]}"
         );
         // Pandoc 3.13 for `--typst-input=b=1 --typst-input=a=2 --typst-input=b=3`.
-        let pairs = [("b", "1"), ("a", "2"), ("b", "3")].map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let pairs = [("b", "1"), ("a", "2"), ("b", "3")].map(|(k, v)| (k.into(), v.into()));
         assert!(
             reader_options_json(&options, &pairs)
                 .ends_with("\"typst-inputs\":[[\"b\",\"3\"],[\"a\",\"2\"],[\"b\",\"1\"]]}")

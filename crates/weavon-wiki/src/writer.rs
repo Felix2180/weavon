@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table};
+use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
 use weavon_core::{Context, Error, Extension, LogMessage, Result, WriterOptions};
@@ -23,7 +23,7 @@ pub(crate) fn write(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<Text> {
     let mut writer = Writer {
         wiki,
         options,
@@ -73,10 +73,12 @@ pub(crate) fn write(
         if options.table_of_contents {
             fields.insert("toc", Val::Bool(true));
         }
-        return context.render_template(template, fields, None);
+        return context
+            .render_template(template, fields, None)
+            .map(Into::into);
     }
     if writer.media_notes || !writer.notes.is_empty() {
-        return Ok(body);
+        return Ok(body.into());
     }
     let last = doc.blocks.last();
     if ending == BlockEnd::Raw || wiki == Wiki::Doku && matches!(last, Some(Block::Div(..))) {
@@ -87,14 +89,14 @@ pub(crate) fn write(
             body.push('\n');
             if ending == BlockEnd::TwoLines
                 || wiki == Wiki::Doku
-                    && (matches!(last, Some(Block::Figure(_, caption, _)) if !caption.long.is_empty())
+                    && (matches!(last, Some(Block::Figure(b)) if !b.1.long.is_empty())
                         || matches!(last, Some(Block::BulletList(_) | Block::OrderedList(..) | Block::DefinitionList(_)) if body.ends_with("</code>\n")))
             {
                 body.push('\n');
             }
         }
     }
-    Ok(body)
+    Ok(body.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,8 +180,9 @@ impl Writer<'_> {
         let mut skipped_raw = false;
         for block in blocks {
             let (text, block_end) = if self.wiki == Wiki::Jira
-                && let Block::Div(attr, children) = block
+                && let Block::Div(b) = block
             {
+                let (attr, children) = &**b;
                 self.jira_div(attr, children, depth + 1, anchor)?
             } else {
                 (self.block(block, depth)?, self.block_end(block))
@@ -241,7 +244,8 @@ impl Writer<'_> {
                 }
                 body
             }
-            Block::Header(level, attr, items) => {
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
                 let body = self.inlines(items, depth)?;
                 match self.wiki {
                     Wiki::Media => {
@@ -267,30 +271,37 @@ impl Writer<'_> {
                 Wiki::Jira => "----\n".into(),
                 _ => "----\n\n".into(),
             },
-            Block::CodeBlock(attr, code) => self.code(attr, code),
-            Block::RawBlock(format, text) if self.wiki == Wiki::Jira && format == "jira" => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code(attr, code)
+            }
+            Block::RawBlock(b) if self.wiki == Wiki::Jira && b.0 == "jira" => {
+                let (_, text) = &**b;
                 if text.is_empty() {
                     String::new()
                 } else {
                     format!("{text}\n\n")
                 }
             }
-            Block::RawBlock(format, text)
-                if self.wiki == Wiki::Media && matches!(format.as_str(), "mediawiki" | "html") =>
+            Block::RawBlock(b)
+                if self.wiki == Wiki::Media && matches!(b.0.as_str(), "mediawiki" | "html") =>
             {
+                let (_, text) = &**b;
                 format!("{}\n", text.strip_suffix('\n').unwrap_or(text))
             }
-            Block::RawBlock(format, text) if format.0 == self.wiki.name() => {
+            Block::RawBlock(b) if b.0.0 == self.wiki.name() => {
+                let (_, text) = &**b;
                 format!("{}\n", text.trim_end_matches('\n'))
             }
-            Block::RawBlock(format, text)
+            Block::RawBlock(b)
                 if self.wiki == Wiki::Doku
-                    && format.0 == "html"
+                    && b.0.0 == "html"
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
+                let (_, text) = &**b;
                 format!("<HTML>{text}</HTML>\n\n")
             }
-            Block::RawBlock(_, _) => String::new(),
+            Block::RawBlock(_) => String::new(),
             Block::BulletList(items) => self.list_block(
                 WikiList {
                     ordered: None,
@@ -298,26 +309,32 @@ impl Writer<'_> {
                 },
                 depth + 1,
             )?,
-            Block::OrderedList(attr, items) => self.list_block(
-                WikiList {
-                    ordered: Some(attr),
-                    items,
-                },
-                depth + 1,
-            )?,
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.list_block(
+                    WikiList {
+                        ordered: Some(attr),
+                        items,
+                    },
+                    depth + 1,
+                )?
+            }
             Block::DefinitionList(terms) => self.definitions(terms, depth + 1)?,
             Block::Table(table) => self.table(table, depth + 1)?,
             Block::BlockQuote(blocks) => self.quote(blocks, depth + 1)?,
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 let previous = std::mem::replace(&mut self.in_figure, true);
                 let result = self.figure(attr, &caption.long, blocks, depth + 1);
                 self.in_figure = previous;
                 result?
             }
-            Block::Div(attr, blocks) if self.wiki == Wiki::Jira => {
+            Block::Div(b) if self.wiki == Wiki::Jira => {
+                let (attr, blocks) = &**b;
                 self.jira_div(attr, blocks, depth + 1, JiraAnchor::None)?.0
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 let content = self.blocks(blocks, depth + 1)?;
                 match self.wiki {
                     Wiki::Media => format!(
@@ -457,7 +474,7 @@ impl Writer<'_> {
                     let content = self.block(block, depth)?;
                     match block {
                         Block::Plain(_) => out.push_str(&content),
-                        Block::CodeBlock(_, _) => {
+                        Block::CodeBlock(_) => {
                             out.push_str("> ");
                             out.push_str(&content);
                         }
@@ -500,8 +517,9 @@ impl Writer<'_> {
         match self.wiki {
             Wiki::Media => {
                 if let [Block::Plain(items) | Block::Para(items)] = blocks
-                    && let [Inline::Image(image_attr, alt, target)] = items.as_slice()
+                    && let [Inline::Image(b)] = items.as_slice()
                 {
+                    let (image_attr, alt, target) = &**b;
                     let mut figure_attr = attr.clone();
                     figure_attr.classes.insert(0, "figure".into());
                     if url_start(&target.url)
@@ -637,15 +655,15 @@ impl Writer<'_> {
             let mut attr = cell.attr.clone();
             if cell.row_span > 1 {
                 attr.attributes
-                    .push(("rowspan".into(), cell.row_span.to_string()));
+                    .push(("rowspan".into(), cell.row_span.to_string().into()));
             }
             if cell.col_span > 1 {
                 attr.attributes
-                    .push(("colspan".into(), cell.col_span.to_string()));
+                    .push(("colspan".into(), cell.col_span.to_string().into()));
             }
             if let Some(align) = alignment_name(align) {
                 attr.attributes
-                    .push(("style".into(), format!("text-align: {align};")));
+                    .push(("style".into(), format!("text-align: {align};").into()));
             }
             let body = self.blocks(&cell.content, depth)?;
             let body = body.trim_end_matches('\n');

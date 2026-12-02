@@ -18,16 +18,20 @@ pub fn slide_level<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> i64 {
         let mut blocks = blocks.peekable();
         while let Some(block) = blocks.next() {
             match block {
-                Block::Header(level, ..)
-                    if *level < least
+                Block::Header(b)
+                    if b.0 < least
                         && blocks.peek().is_some_and(|next| {
                             !matches!(next, Block::Header(..) | Block::HorizontalRule)
                         }) =>
                 {
+                    let (level, ..) = &**b;
                     least = *level;
                     blocks.next();
                 }
-                Block::Div(_, content) => work.push((least, content)),
+                Block::Div(b) => {
+                    let (_, content) = &**b;
+                    work.push((least, content))
+                }
                 _ => {}
             }
         }
@@ -52,11 +56,14 @@ pub fn prepare_slides(mut blocks: Vec<Block>, level: i64, depth: usize) -> Resul
             "the value is nested deeper than the limit of 0 levels".into(),
         ));
     }
-    let untitled = || Block::Header(level, Attr::default(), vec![Inline::Str("\0".into())]);
-    let starts_with_heading = |block: &Block| matches!(block, Block::Header(n, ..) if *n <= level);
+    let untitled = || Block::header(level, Attr::default(), vec![Inline::Str("\0".into())]);
+    let starts_with_heading = |block: &Block| matches!(block, Block::Header(b) if b.0 <= level);
     let starts_slide = match blocks.first() {
         Some(Block::HorizontalRule) => true,
-        Some(Block::Div(_, inner)) => inner.first().is_some_and(starts_with_heading),
+        Some(Block::Div(b)) => {
+            let (_, inner) = &**b;
+            inner.first().is_some_and(starts_with_heading)
+        }
         Some(block) => starts_with_heading(block),
         None => false,
     };
@@ -119,16 +126,22 @@ fn lowest_level(block: &Block, lowest: &mut Option<i64>) {
             .for_each(|inline| lowest_in_inline(inline, lowest));
     };
     match block {
-        Block::Header(level, _, inlines) => {
+        Block::Header(b) => {
+            let (level, _, inlines) = &**b;
             *lowest = Some(lowest.map_or(*level, |current| current.min(*level)));
             note(inlines, lowest);
         }
         Block::Plain(inlines) | Block::Para(inlines) => note(inlines, lowest),
         Block::LineBlock(lines) => lines.iter().for_each(|line| note(line, lowest)),
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) => {
+        Block::BlockQuote(blocks) => {
             blocks.iter().for_each(|b| lowest_level(b, lowest));
         }
-        Block::Figure(_, caption, blocks) => {
+        Block::Div(bx) => {
+            let (_, blocks) = &**bx;
+            blocks.iter().for_each(|b| lowest_level(b, lowest));
+        }
+        Block::Figure(bx) => {
+            let (_, caption, blocks) = &**bx;
             if let Some(short) = &caption.short {
                 note(short, lowest);
             }
@@ -138,7 +151,11 @@ fn lowest_level(block: &Block, lowest: &mut Option<i64>) {
                 .chain(blocks)
                 .for_each(|b| lowest_level(b, lowest));
         }
-        Block::BulletList(items) | Block::OrderedList(_, items) => {
+        Block::BulletList(items) => {
+            items.iter().flatten().for_each(|b| lowest_level(b, lowest));
+        }
+        Block::OrderedList(bx) => {
+            let (_, items) = &**bx;
             items.iter().flatten().for_each(|b| lowest_level(b, lowest));
         }
         Block::DefinitionList(items) => {
@@ -189,21 +206,24 @@ fn lowest_in_inline(inline: &Inline, lowest: &mut Option<i64>) {
         | Superscript(items)
         | Subscript(items)
         | SmallCaps(items)
-        | Quoted(_, items)
-        | Link(_, items, _)
-        | Image(_, items, _)
-        | Span(_, items) => {
+        | Quoted(_, items) => {
             items.iter().for_each(|i| lowest_in_inline(i, lowest));
         }
-        Cite(citations, items) => {
-            for citation in citations {
+        Link(b) | Image(b) => {
+            b.1.iter().for_each(|i| lowest_in_inline(i, lowest));
+        }
+        Span(b) => {
+            b.1.iter().for_each(|i| lowest_in_inline(i, lowest));
+        }
+        Cite(b) => {
+            for citation in &b.0 {
                 citation
                     .prefix
                     .iter()
                     .chain(&citation.suffix)
                     .for_each(|i| lowest_in_inline(i, lowest));
             }
-            items.iter().for_each(|i| lowest_in_inline(i, lowest));
+            b.1.iter().for_each(|i| lowest_in_inline(i, lowest));
         }
         Str(_) | Space | SoftBreak | LineBreak | Code(..) | Math(..) | RawInline(..) => {}
     }
@@ -215,11 +235,16 @@ fn lowest_in_inline(inline: &Inline, lowest: &mut Option<i64>) {
 /// same or a lower level.
 fn section_level(block: &Block) -> Option<i64> {
     match block {
-        Block::Header(level, _, _) => Some(*level),
-        Block::Div(_, blocks) => {
-            let Some(Block::Header(level, _, _)) = blocks.first() else {
+        Block::Header(b) => {
+            let (level, _, _) = &**b;
+            Some(*level)
+        }
+        Block::Div(bx) => {
+            let (_, blocks) = &**bx;
+            let Some(Block::Header(bx)) = blocks.first() else {
                 return None;
             };
+            let (level, _, _) = &**bx;
             let closed = blocks
                 .iter()
                 .skip(1)
@@ -252,13 +277,17 @@ impl Sections {
             // The level of the list in a `Div` at this position.
             let inner = level + open.len() + 1;
             if inner > self.max_depth && matches!(block, Block::Header(..) | Block::Div(..)) {
-                return Err(Error::App(format!(
-                    "the value is nested deeper than the limit of {} levels",
-                    self.max_depth
-                )));
+                return Err(Error::App(
+                    format!(
+                        "the value is nested deeper than the limit of {} levels",
+                        self.max_depth
+                    )
+                    .into(),
+                ));
             }
             let block = match (starts, block) {
-                (Some(_), Block::Header(heading_level, attr, inlines)) => {
+                (Some(_), Block::Header(b)) => {
+                    let (heading_level, attr, inlines) = *b;
                     let (attr, header) = self.heading(heading_level, attr, inlines)?;
                     open.push(Open {
                         level: heading_level,
@@ -267,8 +296,14 @@ impl Sections {
                     });
                     continue;
                 }
-                (Some(_), Block::Div(attr, blocks)) => self.section_div(attr, blocks, inner)?,
-                (None, Block::Div(attr, blocks)) => Block::Div(attr, self.sections(blocks, inner)?),
+                (Some(_), Block::Div(b)) => {
+                    let (attr, blocks) = *b;
+                    self.section_div(attr, blocks, inner)?
+                }
+                (None, Block::Div(b)) => {
+                    let (attr, blocks) = *b;
+                    Block::div(attr, self.sections(blocks, inner)?)
+                }
                 (_, other) => other,
             };
             match open.last_mut() {
@@ -297,10 +332,10 @@ impl Sections {
                 attributes.insert(0, ("number".into(), number));
             }
         }
-        let header = Block::Header(
+        let header = Block::header(
             level.saturating_add(self.shift),
             Attr {
-                id: Text::new(),
+                id: Text::default(),
                 classes: classes.clone(),
                 attributes: attributes.clone(),
             },
@@ -322,11 +357,14 @@ impl Sections {
     fn count(&mut self, level: i64) -> Result<Text> {
         let index = usize::try_from(level.saturating_sub(self.top_level)).unwrap_or(usize::MAX);
         if index >= MAX_LEVEL_DISTANCE {
-            return Err(Error::App(format!(
-                "a heading of level {level} is more than {MAX_LEVEL_DISTANCE} levels below the \
+            return Err(Error::App(
+                format!(
+                    "a heading of level {level} is more than {MAX_LEVEL_DISTANCE} levels below the \
                  lowest heading level {}",
-                self.top_level
-            )));
+                    self.top_level
+                )
+                .into(),
+            ));
         }
         self.counters.truncate(index + 1);
         self.counters.resize(index + 1, 0);
@@ -334,21 +372,23 @@ impl Sections {
             *counter += 1;
         }
         let parts: Vec<String> = self.counters.iter().map(u64::to_string).collect();
-        Ok(parts.join("."))
+        Ok(parts.join(".").into())
     }
 
     /// Makes the section of a `Div` that starts with a heading.
     /// `inner` is the nesting level of the blocks of the `Div`.
     fn section_div(&mut self, outer: Attr, blocks: Vec<Block>, inner: usize) -> Result<Block> {
         let mut blocks = blocks.into_iter();
-        let Some(Block::Header(level, attr, inlines)) = blocks.next() else {
-            return Ok(Block::Div(outer, blocks.collect()));
+        let Some(Block::Header(b)) = blocks.next() else {
+            return Ok(Block::div(outer, blocks.collect()));
         };
+        let (level, attr, inlines) = *b;
         let heading_id = attr.id.clone();
         let (mut section, mut header) = self.heading(level, attr, inlines)?;
         if !outer.id.is_empty() {
             section.id = outer.id;
-            if let Block::Header(_, header_attr, _) = &mut header {
+            if let Block::Header(b) = &mut header {
+                let (_, header_attr, _) = &mut **b;
                 header_attr.id = heading_id;
             }
         }
@@ -369,7 +409,7 @@ impl Sections {
         section.attributes = attributes;
         let mut content = vec![header];
         content.extend(self.sections(blocks.collect(), inner)?);
-        Ok(Block::Div(section, content))
+        Ok(Block::div(section, content))
     }
 }
 
@@ -379,7 +419,7 @@ fn close(open: &mut Vec<Open>, done: &mut Vec<Block>) {
     let Some(section) = open.pop() else {
         return;
     };
-    let div = Block::Div(section.attr, section.blocks);
+    let div = Block::div(section.attr, section.blocks);
     match open.last_mut() {
         Some(parent) => parent.blocks.push(div),
         None => done.push(div),

@@ -59,12 +59,42 @@ Options:
 /// The largest default number of threads.
 const MAX_DEFAULT_JOBS: usize = 8;
 
-/// The file extensions that a folder walk takes as documents.
-const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "adoc", "asciidoc", "dj", "docx", "dokuwiki", "epub", "fb2", "htm", "html", "ipynb", "latex",
-    "ltx", "markdown", "md", "mdown", "mdwn", "mkd", "mkdn", "muse", "odt", "opml", "org", "rst",
-    "rtf", "t2t", "tex", "textile", "typ", "wiki", "xhtml",
-];
+/// Returns `true` for file extensions that a folder walk takes as documents.
+fn is_document_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "adoc"
+            | "asciidoc"
+            | "dj"
+            | "docx"
+            | "dokuwiki"
+            | "epub"
+            | "fb2"
+            | "htm"
+            | "html"
+            | "ipynb"
+            | "latex"
+            | "ltx"
+            | "markdown"
+            | "md"
+            | "mdown"
+            | "mdwn"
+            | "mkd"
+            | "mkdn"
+            | "muse"
+            | "odt"
+            | "opml"
+            | "org"
+            | "rst"
+            | "rtf"
+            | "t2t"
+            | "tex"
+            | "textile"
+            | "typ"
+            | "wiki"
+            | "xhtml"
+    )
+}
 
 /// One file of the batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +119,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if !has_output_dir {
         return Err(Error::Option(
             "weavon build: give the output folder with --output-dir DIR.\nTry weavon build --help for more information."
-                .to_owned(),
+                .into(),
         ));
     }
     crate::run_native("weavon", arguments)
@@ -112,7 +142,7 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     let jobs = expand_inputs(&inputs, Path::new(&output_dir))?;
     if jobs.is_empty() {
         return Err(Error::Option(
-            "weavon: the batch has no input files.".to_owned(),
+            "weavon: the batch has no input files.".into(),
         ));
     }
     let to = settings.to.clone().unwrap_or_else(|| "html".to_owned());
@@ -256,22 +286,25 @@ fn llms_entry(
 ) -> Result<LlmsEntry> {
     clean_ast_for_llm(&mut document, settings.native.base_url.as_deref());
     let writer = formats::writer_with_mode("llm-markdown", CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter("llm-markdown".to_owned()))?;
+        .ok_or_else(|| Error::UnknownWriter("llm-markdown".into()))?;
     let mut options = WriterOptions::default();
     options.extensions = default_extensions("llm-markdown");
     options.native_features = true;
     let markdown = match writer.write(&document, &options, &mut native_context())? {
-        Output::Text(text) => text,
+        Output::Text(text) => text.into_string(),
         Output::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
     };
     let title = match document.meta.0.get("title") {
-        Some(MetaValue::MetaInlines(inlines)) => stringify(inlines),
-        Some(MetaValue::MetaString(text)) => text.clone(),
+        Some(MetaValue::MetaInlines(inlines)) => stringify(inlines).into_string(),
+        Some(MetaValue::MetaString(text)) => text.to_string(),
         _ => document
             .blocks
             .iter()
             .find_map(|block| match block {
-                Block::Header(_, _, inlines) => Some(stringify(inlines)),
+                Block::Header(b) => {
+                    let (_, _, inlines) = &**b;
+                    Some(stringify(inlines).into_string())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| file_stem(&job.relative).to_owned()),
@@ -296,7 +329,7 @@ fn check_collisions(jobs: &[Job], outputs: &[String]) -> Result<()> {
             return Err(Error::Option(format!(
                 "weavon: the inputs '{}' and '{}' both give the output '{output}'. Rename one input or convert them in two runs.",
                 first.input, job.input
-            )));
+            ).into()));
         }
     }
     Ok(())
@@ -417,7 +450,7 @@ fn expand_inputs(inputs: &[String], output_dir: &Path) -> Result<Vec<Job>> {
         } else {
             return Err(Error::Option(format!(
                 "weavon: the input '{input}' is not a file, a folder or a glob pattern that matches files."
-            )));
+            ).into()));
         }
     }
     for ((index, _), relative) in files.iter().zip(relative_paths(&files)) {
@@ -480,9 +513,8 @@ fn join(base: &str, relative: &str) -> String {
 }
 
 fn has_document_extension(relative: &str) -> bool {
-    file_extension(relative).is_some_and(|extension| {
-        DOCUMENT_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
-    })
+    file_extension(relative)
+        .is_some_and(|extension| is_document_extension(&extension.to_ascii_lowercase()))
 }
 
 fn file_extension(relative: &str) -> Option<&str> {

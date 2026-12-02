@@ -63,9 +63,14 @@ pub fn reader(name: &str) -> Option<Reader> {
                         .state
                         .input_files
                         .first()
-                        .map_or("-", String::as_str)
+                        .map_or("-", weavon_ast::Text::as_str)
                         .to_owned();
-                    let output = context.state.output_file.clone().unwrap_or_default();
+                    let output = context
+                        .state
+                        .output_file
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_owned();
                     let clock = context.host();
                     let seconds = clock
                         .environment_variable("SOURCE_DATE_EPOCH")
@@ -145,7 +150,12 @@ enum Content<'a> {
 fn attr_size(attr: &Attr) -> usize {
     attr.id
         .len()
-        .saturating_add(attr.classes.iter().map(String::len).sum::<usize>())
+        .saturating_add(
+            attr.classes
+                .iter()
+                .map(weavon_ast::Text::len)
+                .sum::<usize>(),
+        )
         .saturating_add(
             attr.attributes
                 .iter()
@@ -171,7 +181,8 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             todo.push((depth, Inlines(xs)));
                             0
                         }
-                        Block::Header(_, attr, xs) => {
+                        Block::Header(b) => {
+                            let (_, attr, xs) = &**b;
                             todo.push((depth, Inlines(xs)));
                             attr_size(attr)
                         }
@@ -180,19 +191,25 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             0
                         }
                         Block::HorizontalRule => 0,
-                        Block::CodeBlock(attr, text) => attr_size(attr).saturating_add(text.len()),
-                        Block::RawBlock(format, text) => {
+                        Block::CodeBlock(b) => {
+                            let (attr, text) = &**b;
+                            attr_size(attr).saturating_add(text.len())
+                        }
+                        Block::RawBlock(b) => {
+                            let (format, text) = &**b;
                             format.as_str().len().saturating_add(text.len())
                         }
                         Block::BlockQuote(contents) => {
                             todo.push((child, Blocks(contents)));
                             0
                         }
-                        Block::Div(attr, contents) => {
+                        Block::Div(b) => {
+                            let (attr, contents) = &**b;
                             todo.push((child, Blocks(contents)));
                             attr_size(attr)
                         }
-                        Block::Figure(attr, caption, contents) => {
+                        Block::Figure(b) => {
+                            let (attr, caption, contents) = &**b;
                             todo.push((child, Blocks(contents)));
                             todo.push((child, Blocks(&caption.long)));
                             if let Some(short) = &caption.short {
@@ -200,7 +217,12 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             }
                             attr_size(attr)
                         }
-                        Block::BulletList(items) | Block::OrderedList(_, items) => {
+                        Block::BulletList(items) => {
+                            todo.extend(items.iter().map(|item| (child, Blocks(item))));
+                            items.len()
+                        }
+                        Block::OrderedList(b) => {
+                            let (_, items) = &**b;
                             todo.extend(items.iter().map(|item| (child, Blocks(item))));
                             items.len()
                         }
@@ -249,10 +271,14 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                 for x in xs {
                     bytes = bytes.saturating_add(match x {
                         Inline::Str(text) | Inline::Math(_, text) => text.len(),
-                        Inline::RawInline(format, text) => {
+                        Inline::RawInline(b) => {
+                            let (format, text) = &**b;
                             format.as_str().len().saturating_add(text.len())
                         }
-                        Inline::Code(attr, text) => attr_size(attr).saturating_add(text.len()),
+                        Inline::Code(b) => {
+                            let (attr, text) = &**b;
+                            attr_size(attr).saturating_add(text.len())
+                        }
                         Inline::Emph(xs)
                         | Inline::Strong(xs)
                         | Inline::Underline(xs)
@@ -264,7 +290,8 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             todo.push((child, Inlines(xs)));
                             0
                         }
-                        Inline::Cite(citations, xs) => {
+                        Inline::Cite(b) => {
+                            let (citations, xs) = &**b;
                             todo.push((child, Inlines(xs)));
                             for citation in citations {
                                 todo.push((child, Inlines(&citation.prefix)));
@@ -273,11 +300,13 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             }
                             0
                         }
-                        Inline::Span(attr, xs) => {
+                        Inline::Span(b) => {
+                            let (attr, xs) = &**b;
                             todo.push((child, Inlines(xs)));
                             attr_size(attr)
                         }
-                        Inline::Link(attr, xs, target) | Inline::Image(attr, xs, target) => {
+                        Inline::Link(b) | Inline::Image(b) => {
+                            let (attr, xs, target) = &**b;
                             todo.push((child, Inlines(xs)));
                             attr_size(attr)
                                 .saturating_add(target.url.len())
@@ -295,7 +324,7 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
             Meta(value) => match value {
                 MetaValue::MetaMap(values) => {
                     todo.extend(values.values().map(|value| (child, Meta(value))));
-                    values.keys().map(String::len).sum()
+                    values.keys().map(weavon_ast::Text::len).sum()
                 }
                 MetaValue::MetaList(values) => {
                     todo.extend(values.iter().map(|value| (child, Meta(value))));

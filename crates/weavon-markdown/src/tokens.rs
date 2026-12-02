@@ -103,9 +103,9 @@ pub(crate) struct TokenIndex {
     /// The positions of the backtick runs, by run length.
     ticks: HashMap<usize, Vec<Stored>>,
     blanks: Vec<usize>,
-    /// The opening parentheses that have a matching closing parenthesis.
+    /// The opening parentheses (after `]`) that have a matching closing parenthesis.
     parens: HashSet<Stored>,
-    paren_stack: Vec<Stored>,
+    paren_stack: Vec<(Stored, bool)>,
     /// The unescaped quotes with only white space after them up to the
     /// lines read so far: the first visible byte after them decides whether
     /// they end a link title.
@@ -184,12 +184,13 @@ impl TokenIndex {
     }
 
     fn read_line(&mut self, view: View<'_>) -> bool {
-        let Some(t) = view.text(self.read) else {
+        let Some(ln) = view.lines.get(self.read.wrapping_sub(view.at)) else {
             return false;
         };
+        let t = ln.t();
         let j = self.read;
         self.read += 1;
-        if t.trim_matches([' ', '\t', '\r']).is_empty() {
+        if ln.is_blank() || (!t.is_empty() && t.trim_matches([' ', '\t', '\r']).is_empty()) {
             self.blanks.push(j);
         }
         let bytes = t.as_bytes();
@@ -206,7 +207,8 @@ impl TokenIndex {
         crate::step(bytes.len());
         let mut i = 0;
         let mut slashes = 0usize;
-        while let Some(&b) = bytes.get(i) {
+        while i < bytes.len() {
+            let b = bytes[i];
             if !SPECIAL[usize::from(b)] {
                 slashes = 0;
                 i += 1;
@@ -214,12 +216,10 @@ impl TokenIndex {
             }
             let escaped = slashes % 2 == 1;
             if b == b'`' {
-                let n = bytes
-                    .get(i..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .take_while(|c| **c == b'`')
-                    .count();
+                let mut n = 1;
+                while bytes.get(i + n) == Some(&b'`') {
+                    n += 1;
+                }
                 self.push(Mark::Ticks(n), at(i));
                 i += n;
                 slashes = 0;
@@ -261,9 +261,14 @@ impl TokenIndex {
                         }
                     }
                 }
-                b'(' if !escaped => self.paren_stack.push(at(i)),
+                b'(' if !escaped => {
+                    let after_bracket = i > 0 && bytes[i - 1] == b']';
+                    self.paren_stack.push((at(i), after_bracket));
+                }
                 b')' if !escaped => {
-                    if let Some(open) = self.paren_stack.pop() {
+                    if let Some((open, after_bracket)) = self.paren_stack.pop()
+                        && after_bracket
+                    {
                         self.parens.insert(open);
                     }
                 }
@@ -601,7 +606,9 @@ impl TokenIndex {
     }
 
     fn link_end(&mut self, view: View<'_>, at: Position, rules: TokenRules) -> Option<Position> {
-        while self.read_line(view) {}
+        // An inline link cannot cross a blank line, so reading past the next
+        // blank line after `at.0` cannot close a valid link.
+        while self.blanks.last().is_none_or(|&b| b <= at.0) && self.read_line(view) {}
         let outer = view.advance(at, 1);
         let mut p = self.skip_space(view, view.advance(at, 2))?;
         if view.byte(p) != Some(b'<') && !self.parens.contains(&view.stored(outer)) {

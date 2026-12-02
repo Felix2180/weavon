@@ -6,7 +6,8 @@ use super::{
 /// The `csl-quoted` class goes; the quotes are in the text already.
 pub(super) fn clean_quotes(mut inlines: Vec<Inline>) -> Vec<Inline> {
     walk::walk_inlines_mut(&mut inlines, |inline| {
-        if let Inline::Span(attr, _) = inline {
+        if let Inline::Span(b) = inline {
+            let (attr, _) = &mut **b;
             attr.classes.retain(|c| c != "csl-quoted");
         }
     });
@@ -30,9 +31,10 @@ pub(super) fn note_citation(
         if cite.author_in_text {
             for inline in inlines {
                 match inline {
-                    Inline::Span(attr, content) if attr.classes == ["csl-note"] => {
+                    Inline::Span(b) if b.0.classes == ["csl-note"] => {
+                        let (_, content) = *b;
                         if content.is_empty() {
-                            out.push(Inline::Span(Attr::default(), content));
+                            out.push(Inline::span(Attr::default(), content));
                         } else {
                             if !out.is_empty() {
                                 out.push(Inline::Str(",".into()));
@@ -50,8 +52,9 @@ pub(super) fn note_citation(
             return Ok(inlines
                 .into_iter()
                 .map(|inline| match inline {
-                    Inline::Span(attr, content) if attr.classes == ["csl-note"] => {
-                        Inline::Span(Attr::default(), content)
+                    Inline::Span(b) if b.0.classes == ["csl-note"] => {
+                        let (_, content) = *b;
+                        Inline::span(Attr::default(), content)
                     }
                     other => other,
                 })
@@ -60,7 +63,10 @@ pub(super) fn note_citation(
         let mut content = Vec::new();
         for inline in inlines {
             match inline {
-                Inline::Span(attr, inner) if attr.classes == ["csl-note"] => content.extend(inner),
+                Inline::Span(b) if b.0.classes == ["csl-note"] => {
+                    let (_, inner) = *b;
+                    content.extend(inner);
+                }
                 other => content.push(other),
             }
         }
@@ -71,7 +77,8 @@ pub(super) fn note_citation(
     }
     for inline in inlines {
         match inline {
-            Inline::Span(attr, content) if attr.classes == ["csl-note"] => {
+            Inline::Span(b) if b.0.classes == ["csl-note"] => {
+                let (_, content) = *b;
                 let content = crate::case_transform::add_text_case(
                     lang,
                     TextCase::CapitalizeFirst,
@@ -112,14 +119,13 @@ fn remove_final_period(mut inlines: Vec<Inline>) -> Vec<Inline> {
             {
                 let without = &text[..text.len() - quote.len_utf8()];
                 if let Some(stripped) = without.strip_suffix('.') {
-                    *text = format!("{stripped}{quote}");
+                    *text = format!("{stripped}{quote}").into();
                 }
             }
             // An empty text stays (oracle: `Str ""` before the closing
             // parenthesis of a citation in a note).
         }
-        Inline::Span(_, inner)
-        | Inline::Emph(inner)
+        Inline::Emph(inner)
         | Inline::Strong(inner)
         | Inline::Underline(inner)
         | Inline::SmallCaps(inner)
@@ -127,6 +133,11 @@ fn remove_final_period(mut inlines: Vec<Inline>) -> Vec<Inline> {
         | Inline::Subscript(inner)
         | Inline::Strikeout(inner)
         | Inline::Quoted(_, inner) => {
+            let content = std::mem::take(inner);
+            *inner = remove_final_period(content);
+        }
+        Inline::Span(b) => {
+            let (_, inner) = &mut **b;
             let content = std::mem::take(inner);
             *inner = remove_final_period(content);
         }
@@ -163,7 +174,7 @@ fn ends_with_note(content: &[Inline]) -> bool {
 fn drop_doubled_periods(inlines: &mut Vec<Inline>) {
     let doubled = |before: &Inline, inline: &Inline| {
         matches!(inline, Inline::Str(text) if text == ".")
-            && matches!(before, Inline::Cite(_, content) if stringify(content).ends_with('.'))
+            && matches!(before, Inline::Cite(b) if stringify(&b.1).ends_with('.'))
     };
     if !inlines.windows(2).any(|pair| doubled(&pair[0], &pair[1])) {
         return;
@@ -199,10 +210,10 @@ fn leading_punctuation(text: &str) -> &str {
 impl walk::VisitorMut for MoveNotes {
     fn inlines(&mut self, inlines: &mut Vec<Inline>) {
         drop_doubled_periods(inlines);
-        if !inlines.iter().any(|i| {
-            matches!(i, Inline::Cite(_, content)
-                if starts_with_note(content) || ends_with_note(content))
-        }) {
+        if !inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Cite(b) if starts_with_note(&b.1) || ends_with_note(&b.1)))
+        {
             return;
         }
         let old = std::mem::take(inlines);
@@ -215,17 +226,16 @@ impl walk::VisitorMut for MoveNotes {
             next_inline = iter.next();
             let follows_moved_note = std::mem::take(&mut after_note);
             match inline {
-                Inline::Space | Inline::SoftBreak if matches!(&next_inline, Some(Inline::Cite(_, content)) if starts_with_note(content)) =>
+                Inline::Space | Inline::SoftBreak if matches!(&next_inline, Some(Inline::Cite(b)) if starts_with_note(&b.1)) =>
                     {}
-                Inline::Cite(citations, mut content)
-                    if self.after_punctuation && ends_with_note(&content) =>
-                {
+                Inline::Cite(b) if self.after_punctuation && ends_with_note(&b.1) => {
+                    let (citations, mut content) = *b;
                     let punctuation = match &next_inline {
                         Some(Inline::Str(text)) => leading_punctuation(text),
                         _ => "",
                     };
                     if punctuation.is_empty() {
-                        out.push(Inline::Cite(citations, content));
+                        out.push(Inline::cite(citations, content));
                         continue;
                     }
                     let punctuation_end = punctuation.len();
@@ -233,11 +243,11 @@ impl walk::VisitorMut for MoveNotes {
                         next_inline = iter.next();
                         let (punctuation, rest) = text.split_at(punctuation_end);
                         if content.len() == 1 && !follows_moved_note {
-                            let mut punctuation = punctuation.to_owned();
+                            let mut punctuation = weavon_ast::Text::new(punctuation);
                             // Two notes with no text or space between them can share
                             // the punctuation before the first note.
                             if rest.is_empty()
-                                && matches!(&next_inline, Some(Inline::Cite(_, next)) if starts_with_note(next))
+                                && matches!(&next_inline, Some(Inline::Cite(b)) if starts_with_note(&b.1))
                                 && let Some(Inline::Str(next)) = iter.as_slice().first()
                             {
                                 punctuation.push_str(leading_punctuation(next));
@@ -252,10 +262,13 @@ impl walk::VisitorMut for MoveNotes {
                                 _ => out.push(Inline::Str(punctuation)),
                             }
                         } else if let Some(note) = content.last_mut() {
-                            let note = std::mem::replace(note, Inline::Str(punctuation.to_owned()));
+                            let note = std::mem::replace(
+                                note,
+                                Inline::Str(weavon_ast::Text::new(punctuation)),
+                            );
                             content.push(note);
                         }
-                        out.push(Inline::Cite(citations, content));
+                        out.push(Inline::cite(citations, content));
                         rebuilt_at.get_or_insert(out.len());
                         if rest.is_empty() {
                             after_note = true;
@@ -264,7 +277,7 @@ impl walk::VisitorMut for MoveNotes {
                                 out.push(Inline::Space);
                             }
                         } else {
-                            out.push(Inline::Str(rest.to_owned()));
+                            out.push(Inline::Str(weavon_ast::Text::new(rest)));
                         }
                     }
                 }

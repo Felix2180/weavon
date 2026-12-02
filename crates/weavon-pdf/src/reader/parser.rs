@@ -108,7 +108,7 @@ impl Object {
 
 /// Returns a parse error with a message.
 pub(crate) fn parse_error(message: impl Into<String>) -> Error {
-    Error::Parse(format!("PDF: {}", message.into()))
+    Error::Parse(format!("PDF: {}", message.into()).into())
 }
 
 /// One token of PDF syntax.

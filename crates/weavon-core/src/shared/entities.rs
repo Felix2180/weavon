@@ -4,7 +4,8 @@
 //! BSD-3-Clause, from TagSoup). The Markdown and CommonMark readers of Pandoc
 //! 3.13 decode references with this table.
 
-use super::tables::ENTITIES;
+use super::packed;
+use super::tables::{ENTITIES, ENTITIES_TEXT};
 
 /// Returns the text of a named character reference.
 ///
@@ -22,8 +23,7 @@ use super::tables::ENTITIES;
 /// assert_eq!(named_entity("nosuch;"), None);
 /// ```
 pub fn named_entity(name: &str) -> Option<&'static str> {
-    let index = ENTITIES.binary_search_by(|&(key, _)| key.cmp(name)).ok()?;
-    ENTITIES.get(index).map(|&(_, text)| text)
+    packed::lookup(ENTITIES_TEXT, &ENTITIES, name)
 }
 
 /// Returns the character of a numeric character reference.
@@ -66,10 +66,35 @@ pub fn numeric_entity(digits: &str, hex: bool) -> Option<char> {
 mod tests {
     use super::*;
 
+    fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
+        ENTITIES.iter().map(|&(name, value)| {
+            (
+                packed::text(ENTITIES_TEXT, name),
+                packed::text(ENTITIES_TEXT, value),
+            )
+        })
+    }
+
     #[test]
     fn table_is_sorted_for_binary_search() {
-        assert!(ENTITIES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        packed::assert_valid(ENTITIES_TEXT, ENTITIES.iter().flat_map(|&(a, b)| [a, b]));
+        assert!(entries().zip(entries().skip(1)).all(|(a, b)| a.0 < b.0));
         assert_eq!(ENTITIES.len(), 2231);
+    }
+
+    // The fingerprint of the `[(&str, &str)]` table before it was packed.
+    #[test]
+    fn each_name_gives_its_text() {
+        let fields = entries().flat_map(|(name, value)| [name, value]);
+        assert_eq!(packed::fingerprint(fields), 0x8139_41D2_107E_9B8F);
+        for (name, value) in entries() {
+            assert_eq!(named_entity(name), Some(value));
+            assert_eq!(named_entity(&format!("{name}\0")), None);
+        }
+        assert_eq!(named_entity(""), None);
+        assert_eq!(named_entity("AMP"), Some("&"));
+        assert_eq!(named_entity("zwnj;"), Some("\u{200C}"));
+        assert_eq!(named_entity("zwnj;;"), None);
     }
 
     // Pandoc 3.13, `-f markdown`: `&#xD800;` and `&#1114112;` give U+FFFD.

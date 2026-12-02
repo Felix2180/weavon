@@ -12,9 +12,12 @@
 //! 4. Render the tokens of the selected container, without the removed
 //!    subtrees, as an HTML fragment for the normal reader.
 
-use weavon_ast::{Pandoc, Text};
+use weavon_ast::Pandoc;
 use weavon_core::{Context, ReaderOptions, Result, Sources};
-use weavon_tagsoup::{Token, TokenKind, escape_into, render_close, render_open};
+use weavon_tagsoup::{
+    BorrowedAttr, BorrowedToken, BorrowedTokenKind, BorrowedTokens, escape_into, render_close,
+    render_open, render_open_borrowed,
+};
 
 use crate::text::attribute;
 
@@ -97,7 +100,7 @@ type Check<'a> = &'a dyn Fn() -> Result<()>;
 
 fn extract(html: &str, main_opts: &MainContentOptions, check: Check<'_>) -> Result<String> {
     check()?;
-    let mut tokens = weavon_tagsoup::tokenize(html);
+    let mut tokens = weavon_tagsoup::tokenize_borrowed(html);
     crate::canonicalize(&mut tokens);
     let tree = Tree::build(&tokens, check)?;
     let mut analysis = tree.analyze(Level::Strict, main_opts, check)?;
@@ -131,31 +134,32 @@ struct Node {
 }
 
 struct Tree<'a> {
-    tokens: &'a [Token],
+    tokens: &'a BorrowedTokens<'a>,
     nodes: Vec<Node>,
 }
 
 impl<'a> Tree<'a> {
-    fn build(tokens: &'a [Token], check: Check<'_>) -> Result<Self> {
+    fn build(tokens: &'a BorrowedTokens<'a>, check: Check<'_>) -> Result<Self> {
+        let slice = tokens.tokens.as_slice();
         let mut tree = Tree {
             tokens,
             nodes: vec![Node {
                 open: None,
                 parent: ROOT,
                 start: 0,
-                end: tokens.len(),
+                end: slice.len(),
                 close: None,
                 chars: 0,
                 punct: 0,
             }],
         };
         let mut stack = vec![ROOT];
-        for (index, token) in tokens.iter().enumerate() {
+        for (index, token) in slice.iter().enumerate() {
             if index % CHECK_EVERY == 0 {
                 check()?;
             }
             match &token.kind {
-                TokenKind::Open(name, _) => {
+                BorrowedTokenKind::Open(name, _) => {
                     if name.starts_with(['!', '?']) {
                         continue;
                     }
@@ -166,13 +170,13 @@ impl<'a> Tree<'a> {
                     let parent = stack.last().copied().unwrap_or(ROOT);
                     let node = tree.nodes.len();
                     let void = is_void(name);
-                    let end = match tokens.get(index + 1) {
-                        Some(Token {
-                            kind: TokenKind::Close(close),
+                    let end = match slice.get(index + 1) {
+                        Some(BorrowedToken {
+                            kind: BorrowedTokenKind::Close(close),
                             ..
                         }) if void && close == name => index + 2,
                         _ if void => index + 1,
-                        _ => tokens.len(),
+                        _ => slice.len(),
                     };
                     tree.nodes.push(Node {
                         open: Some(index),
@@ -187,7 +191,7 @@ impl<'a> Tree<'a> {
                         stack.push(node);
                     }
                 }
-                TokenKind::Close(name) => {
+                BorrowedTokenKind::Close(name) => {
                     let floor = stack.len().saturating_sub(CLOSE_SCAN).max(1);
                     let found = (floor..stack.len())
                         .rev()
@@ -202,7 +206,7 @@ impl<'a> Tree<'a> {
                         stack.truncate(at);
                     }
                 }
-                TokenKind::Text(text) => {
+                BorrowedTokenKind::Text(text) => {
                     let owner = stack.last().copied().unwrap_or(ROOT);
                     let node = &mut tree.nodes[owner];
                     node.chars += text.chars().filter(|c| !c.is_whitespace()).count();
@@ -211,7 +215,7 @@ impl<'a> Tree<'a> {
                         .filter(|c| matches!(c, ',' | '.' | '!' | '?' | ';'))
                         .count();
                 }
-                TokenKind::Comment(_) => {}
+                BorrowedTokenKind::Comment(_) => {}
             }
         }
         Ok(tree)
@@ -263,10 +267,12 @@ impl<'a> Tree<'a> {
         }
     }
 
-    fn attributes(&self, node: usize) -> Option<(&str, &[(Text, Text)])> {
+    fn attributes(&self, node: usize) -> Option<(&str, &[BorrowedAttr<'a>])> {
         let open = self.nodes[node].open?;
-        match &self.tokens[open].kind {
-            TokenKind::Open(name, attributes) => Some((name, attributes)),
+        match &self.tokens.tokens[open].kind {
+            BorrowedTokenKind::Open(name, attr_range) => {
+                Some((name, self.tokens.attrs(*attr_range)))
+            }
             _ => None,
         }
     }
@@ -431,7 +437,7 @@ impl<'a> Tree<'a> {
         let node = &self.nodes[selected];
         let (from, to) = match node.open {
             Some(open) => (open + 1, node.close.unwrap_or(node.end)),
-            None => (0, self.tokens.len()),
+            None => (0, self.tokens.tokens.len()),
         };
         // The removed subtrees that have a kept parent, in token order.
         let mut skips = (1..self.nodes.len())
@@ -447,12 +453,14 @@ impl<'a> Tree<'a> {
                 index = end.max(index + 1);
                 continue;
             }
-            match &self.tokens[index].kind {
-                TokenKind::Open(name, _) if name.starts_with(['!', '?']) => {}
-                TokenKind::Open(name, attributes) => render_open(name, attributes, &mut out),
-                TokenKind::Close(name) => render_close(name, &mut out),
-                TokenKind::Text(text) => escape_into(text, &mut out),
-                TokenKind::Comment(_) => {}
+            match &self.tokens.tokens[index].kind {
+                BorrowedTokenKind::Open(name, _) if name.starts_with(['!', '?']) => {}
+                BorrowedTokenKind::Open(name, attr_range) => {
+                    render_open_borrowed(name, self.tokens.attrs(*attr_range), &mut out);
+                }
+                BorrowedTokenKind::Close(name) => render_close(name, &mut out),
+                BorrowedTokenKind::Text(text) => escape_into(text, &mut out),
+                BorrowedTokenKind::Comment(_) => {}
             }
             index += 1;
         }
@@ -464,8 +472,8 @@ impl<'a> Tree<'a> {
         let node = (1..self.nodes.len()).find(|&node| self.name(node) == "title")?;
         let Node { start, end, .. } = self.nodes[node];
         let mut words = Vec::new();
-        for token in &self.tokens[start..end] {
-            if let TokenKind::Text(text) = &token.kind {
+        for token in &self.tokens.tokens[start..end] {
+            if let BorrowedTokenKind::Text(text) = &token.kind {
                 words.extend(text.split_whitespace());
             }
         }
@@ -495,7 +503,7 @@ enum Level {
     Lenient,
 }
 
-fn is_boilerplate(name: &str, attributes: &[(Text, Text)], level: Level) -> bool {
+fn is_boilerplate(name: &str, attributes: &[BorrowedAttr<'_>], level: Level) -> bool {
     if matches!(
         name,
         "head"
@@ -536,7 +544,7 @@ fn is_boilerplate(name: &str, attributes: &[(Text, Text)], level: Level) -> bool
     negative_role || has_negative_name(attributes)
 }
 
-fn is_hidden(attributes: &[(Text, Text)]) -> bool {
+fn is_hidden(attributes: &[BorrowedAttr<'_>]) -> bool {
     if attribute(attributes, "hidden").is_some() {
         return true;
     }
@@ -555,7 +563,7 @@ fn is_hidden(attributes: &[(Text, Text)]) -> bool {
 }
 
 /// The lowercase class names and identifier of an element.
-fn names(attributes: &[(Text, Text)]) -> impl Iterator<Item = String> + '_ {
+fn names<'a>(attributes: &'a [BorrowedAttr<'a>]) -> impl Iterator<Item = String> + 'a {
     ["class", "id"]
         .into_iter()
         .filter_map(|key| attribute(attributes, key))
@@ -563,14 +571,14 @@ fn names(attributes: &[(Text, Text)]) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-fn has_positive_name(attributes: &[(Text, Text)]) -> bool {
+fn has_positive_name(attributes: &[BorrowedAttr<'_>]) -> bool {
     const POSITIVE: [&str; 9] = [
         "article", "content", "main", "post", "entry", "body", "story", "markdown", "prose",
     ];
     names(attributes).any(|name| POSITIVE.iter().any(|word| name.contains(word)))
 }
 
-fn has_negative_name(attributes: &[(Text, Text)]) -> bool {
+fn has_negative_name(attributes: &[BorrowedAttr<'_>]) -> bool {
     // A part of a name: `cookie` is in `cookiebanner`.
     const PARTS: [&str; 16] = [
         "cookie",
@@ -598,7 +606,7 @@ fn has_negative_name(attributes: &[(Text, Text)]) -> bool {
     })
 }
 
-fn bonus(name: &str, attributes: &[(Text, Text)]) -> f64 {
+fn bonus(name: &str, attributes: &[BorrowedAttr<'_>]) -> f64 {
     let mut bonus = 0.0;
     if name == "article" {
         bonus += 30.0;
@@ -614,7 +622,7 @@ fn bonus(name: &str, attributes: &[(Text, Text)]) -> f64 {
     bonus
 }
 
-fn is_candidate(name: &str, attributes: &[(Text, Text)]) -> bool {
+fn is_candidate(name: &str, attributes: &[BorrowedAttr<'_>]) -> bool {
     is_container(name)
         || attribute(attributes, "role").is_some_and(|role| role.eq_ignore_ascii_case("main"))
 }

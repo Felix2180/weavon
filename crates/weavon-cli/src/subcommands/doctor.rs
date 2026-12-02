@@ -28,20 +28,20 @@ const KNOWN: &[&str] = &["json", "help"];
 /// always present.
 const EMBEDDED_STATUS: &str = "built-in (pure Rust)";
 
-/// The external PDF engines that `--pdf-engine` can run.
-const PDF_ENGINES: [&str; 11] = [
-    "pdflatex",
-    "xelatex",
-    "lualatex",
-    "typst",
-    "tectonic",
-    "wkhtmltopdf",
-    "weasyprint",
-    "prince",
-    "groff",
-    "context",
-    "pdfroff",
-];
+/// The external PDF engines that `--pdf-engine` can run, one per line.
+const PDF_ENGINES_TEXT: &str = "\
+pdflatex
+xelatex
+lualatex
+typst
+tectonic
+wkhtmltopdf
+weasyprint
+prince
+groff
+context
+pdfroff
+";
 
 /// The facts of the environment.
 struct Report {
@@ -57,7 +57,7 @@ struct Report {
 }
 
 /// The `pandoc` program that the PATH finds.
-enum Pandoc {
+pub(super) enum Pandoc {
     /// No `pandoc` on the PATH.
     Missing,
     /// `pandoc` is this program, through a link or a copy (drop-in mode).
@@ -67,7 +67,7 @@ enum Pandoc {
 }
 
 impl Pandoc {
-    fn find(path: &std::ffi::OsStr) -> Pandoc {
+    pub(super) fn find(path: &std::ffi::OsStr) -> Pandoc {
         let Some(found) = find_program("pandoc", path) else {
             return Pandoc::Missing;
         };
@@ -87,27 +87,35 @@ impl Pandoc {
 
     fn line(&self) -> String {
         match self {
-            Pandoc::Missing => "not found\n  hint: run ln -s \"$(command -v weavon)\" \
-                 ~/.local/bin/pandoc to turn drop-in mode on"
-                .to_owned(),
+            Pandoc::Missing => {
+                "not found\n  hint: run weavon setup --as-pandoc to turn drop-in mode on".to_owned()
+            }
             Pandoc::Weavon(path) => format!(
-                "{} (weavon, drop-in mode is on)\n  hint: remove {} to turn drop-in mode off",
+                "{} (weavon, drop-in mode is on)\n  hint: run weavon setup --unlink --dir {} \
+                 to turn drop-in mode off",
                 path.display(),
-                path.display()
+                super::setup::quote(folder_of(path))
             ),
             Pandoc::Other(path) => format!(
-                "{} (another program)\n  hint: link pandoc to weavon in a folder before {} \
-                 on the PATH to turn drop-in mode on",
+                "{} (another program)\n  hint: run weavon setup --as-pandoc --dir DIR with a \
+                 folder DIR before {} on the PATH to turn drop-in mode on",
                 path.display(),
-                path.parent().unwrap_or(path).display()
+                folder_of(path).display()
             ),
         }
     }
 }
 
+/// Returns the folder that holds `path`.
+pub(super) fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Returns whether `path` runs this program: the same file after the links
 /// are resolved, or a copy with the same bytes (a Windows `pandoc.exe`).
-fn is_this_program(path: &Path) -> bool {
+pub(super) fn is_this_program(path: &Path) -> bool {
     let Ok(this) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return false;
     };
@@ -166,9 +174,9 @@ fn collect() -> Report {
             .count()
     });
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let engines = PDF_ENGINES
-        .iter()
-        .map(|engine| (*engine, find_program(engine, &path)))
+    let engines = PDF_ENGINES_TEXT
+        .lines()
+        .map(|engine| (engine, find_program(engine, &path)))
         .collect();
     Report {
         pandoc: Pandoc::find(&path),
@@ -185,7 +193,7 @@ fn collect() -> Report {
 
 /// Returns the path of an executable file with the name in a folder of
 /// `path`.
-fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+pub(super) fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path).find_map(|dir| {
         let candidate = dir.join(name);
         is_executable(&candidate).then_some(candidate)

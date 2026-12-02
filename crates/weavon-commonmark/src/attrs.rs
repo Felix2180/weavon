@@ -124,26 +124,31 @@ pub(crate) fn parse_attributes(text: &str, pos: usize) -> Option<(usize, Pairs)>
 /// identifier wins, classes keep their order, and a key that is already present stays.
 pub(crate) fn merge(pairs: Pairs, mut attr: Attr) -> Attr {
     use std::collections::HashSet;
-    let mut classes: HashSet<String> = attr.classes.iter().cloned().collect();
-    let mut keys: HashSet<String> = attr.attributes.iter().map(|(k, _)| k.clone()).collect();
-    let mut new_classes: Vec<Vec<String>> = Vec::new();
-    let mut new_pairs: Vec<(String, String)> = Vec::new();
+    let mut classes: HashSet<weavon_ast::Text> = attr.classes.iter().cloned().collect();
+    let mut keys: HashSet<weavon_ast::Text> =
+        attr.attributes.iter().map(|(k, _)| k.clone()).collect();
+    let mut new_classes: Vec<Vec<weavon_ast::Text>> = Vec::new();
+    let mut new_pairs: Vec<(weavon_ast::Text, weavon_ast::Text)> = Vec::new();
     let mut id = None;
     // Pandoc applies the attributes from the last one to the first one.
     for (key, value) in pairs.into_iter().rev() {
         crate::steps::add(1);
         match key.as_str() {
-            "id" => id = Some(value),
+            "id" => id = Some(weavon_ast::Text::new(&value)),
             "class" => {
-                if !classes.contains(&value) {
-                    let words: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
+                if !classes.contains(value.as_str()) {
+                    let words: Vec<weavon_ast::Text> = value
+                        .split_whitespace()
+                        .map(weavon_ast::Text::new)
+                        .collect();
                     classes.extend(words.iter().cloned());
                     new_classes.push(words);
                 }
             }
             _ => {
-                if keys.insert(key.clone()) {
-                    new_pairs.push((key, value));
+                let key_t = weavon_ast::Text::new(&key);
+                if keys.insert(key_t.clone()) {
+                    new_pairs.push((key_t, weavon_ast::Text::new(&value)));
                 }
             }
         }
@@ -151,7 +156,7 @@ pub(crate) fn merge(pairs: Pairs, mut attr: Attr) -> Attr {
     if let Some(id) = id {
         attr.id = id;
     }
-    let mut all: Vec<String> = new_classes.into_iter().rev().flatten().collect();
+    let mut all: Vec<weavon_ast::Text> = new_classes.into_iter().rev().flatten().collect();
     all.append(&mut attr.classes);
     attr.classes = all;
     new_pairs.reverse();

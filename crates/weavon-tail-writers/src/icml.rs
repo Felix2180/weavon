@@ -175,18 +175,22 @@ impl Renderer<'_> {
             Block::Para(items) => {
                 self.paragraph(&combine(prefix, "Paragraph"), "", items, "", None)
             }
-            Block::Header(level, attr, items) => self.paragraph(
-                &combine(prefix, &heading_style(*level, attr)),
-                &attr.id,
-                items,
-                "",
-                None,
-            ),
-            Block::CodeBlock(_, code) => {
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
+                self.paragraph(
+                    &combine(prefix, &heading_style(*level, attr)),
+                    &attr.id,
+                    items,
+                    "",
+                    None,
+                )
+            }
+            Block::CodeBlock(b) => {
+                let (_, code) = &**b;
                 let payload = if code.ends_with('\n') {
                     format!("{code}    ")
                 } else {
-                    code.clone()
+                    code.to_string()
                 };
                 self.paragraph(&combine(prefix, "CodeBlock"), "", &[], &payload, None)
             }
@@ -201,10 +205,10 @@ impl Renderer<'_> {
                 self.paragraph(&combine(prefix, "Paragraph"), "", &items, "", None)
             }
             Block::BlockQuote(blocks) => self.blocks(blocks, &combine(prefix, "Blockquote")),
-            Block::Div(attr, blocks)
-                if attr.classes.first().is_some_and(|class| class == "section") =>
-            {
-                if let Some((Block::Header(level, _, items), rest)) = blocks.split_first() {
+            Block::Div(b) if b.0.classes.first().is_some_and(|class| class == "section") => {
+                let (attr, blocks) = &**b;
+                if let Some((Block::Header(b), rest)) = blocks.split_first() {
+                    let (level, _, items) = &**b;
                     let heading = self.paragraph(
                         &combine(prefix, &heading_style(*level, attr)),
                         &attr.id,
@@ -217,9 +221,15 @@ impl Renderer<'_> {
                 }
                 self.blocks(blocks, prefix)
             }
-            Block::Div(_, blocks) => self.blocks(blocks, prefix),
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
+                self.blocks(blocks, prefix)
+            }
             Block::BulletList(items) => self.list(prefix, None, items),
-            Block::OrderedList(attr, items) => self.list(prefix, Some(attr), items),
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.list(prefix, Some(attr), items)
+            }
             Block::DefinitionList(items) => {
                 let limit = self.limit();
                 join_paragraphs(
@@ -236,15 +246,17 @@ impl Renderer<'_> {
                     limit,
                 )
             }
-            Block::Figure(_, caption, blocks) => {
+            Block::Figure(b) => {
+                let (_, caption, blocks) = &**b;
                 let body = self.blocks_as(blocks, &combine(prefix, "Figure"))?;
                 let caption = self.blocks_as(&caption.long, &combine(prefix, "Caption"))?;
                 join_paragraphs([Ok(body), Ok(caption)], self.limit())
             }
             Block::Table(table) => self.table(table, prefix),
-            Block::RawBlock(format, raw) if format == "icml" => {
+            Block::RawBlock(b) if b.0 == "icml" => {
+                let (_, raw) = &**b;
                 check_output(raw.len(), self.limit())?;
-                Ok(raw.clone())
+                Ok(raw.to_string())
             }
             Block::RawBlock(..) | Block::HorizontalRule => Ok(String::new()),
         }
@@ -397,15 +409,20 @@ impl Renderer<'_> {
                 Inline::Subscript(items) => self.collect(items, style.with(6), runs, anchor)?,
                 Inline::Superscript(items) => self.collect(items, style.with(7), runs, anchor)?,
                 Inline::Underline(items) => self.collect(items, style.with(8), runs, anchor)?,
-                Inline::Code(_, text) => {
+                Inline::Code(b) => {
+                    let (_, text) = &**b;
                     check_output(text.len(), runs.remaining)?;
                     runs.text(style.with(1), &xml(text))?;
                 }
-                Inline::Cite(_, items) => self.collect(items, style, runs, anchor)?,
-                Inline::Span(attr, items) => {
+                Inline::Cite(b) => {
+                    let (_, items) = &**b;
+                    self.collect(items, style, runs, anchor)?
+                }
+                Inline::Span(b) => {
+                    let (attr, items) = &**b;
                     if !attr.id.is_empty() {
                         check_output(attr.id.len(), runs.remaining)?;
-                        runs.push(Run::Destination(attr.id.clone()))?;
+                        runs.push(Run::Destination(attr.id.to_string()))?;
                         if let Some(image) = span_image(items)
                             && items.iter().all(|item| {
                                 matches!(
@@ -416,7 +433,7 @@ impl Renderer<'_> {
                         {
                             runs.push(Run::Text(style, " ".into()))?;
                             self.collect(std::slice::from_ref(image), style, runs, anchor)?;
-                            runs.push(Run::Destination(attr.id.clone()))?;
+                            runs.push(Run::Destination(attr.id.to_string()))?;
                             runs.push(Run::Text(style, " ".into()))?;
                         } else {
                             self.collect(items, style, runs, anchor)?;
@@ -439,18 +456,21 @@ impl Renderer<'_> {
                     runs.push(Run::Boundary)?;
                 }
                 Inline::Math(kind, tex) => self.collect_math(*kind, tex, style, runs, anchor)?,
-                Inline::Link(_, label, target) => {
+                Inline::Link(b) => {
+                    let (_, label, target) = &**b;
                     self.collect_link(label, target, style, runs, anchor)?
                 }
                 Inline::Note(blocks) => self.collect_note(blocks, runs)?,
-                Inline::Image(attr, _, target) => {
+                Inline::Image(b) => {
+                    let (attr, _, target) = &**b;
                     check_output(target.url.len(), runs.remaining)?;
                     check_output(attr.get("object-style").map_or(0, str::len), runs.remaining)?;
                     runs.push(Run::Markup(self.image(attr, &target.url)))?;
                 }
-                Inline::RawInline(format, raw) if format == "icml" => {
+                Inline::RawInline(b) if b.0 == "icml" => {
+                    let (_, raw) = &**b;
                     check_output(raw.len(), runs.remaining)?;
-                    runs.push(Run::Markup(raw.clone()))?;
+                    runs.push(Run::Markup(raw.to_string()))?;
                 }
                 Inline::RawInline(..) => {}
             }
@@ -485,8 +505,8 @@ impl Renderer<'_> {
             }
             Err(error) => {
                 self.context.report(LogMessage::CouldNotConvertTexMath(
-                    tex.to_owned(),
-                    error.detail(tex),
+                    tex.into(),
+                    error.detail(tex).into(),
                 ));
                 let delimiter = if kind == weavon_ast::MathType::DisplayMath {
                     "$$"
@@ -519,7 +539,7 @@ impl Renderer<'_> {
             charge_output(&mut self.link_budget, target.url.len().saturating_add(1))?;
         }
         self.links.push(if self.options.template.is_some() {
-            target.url.clone()
+            target.url.to_string()
         } else {
             String::new()
         });
@@ -717,7 +737,7 @@ impl Renderer<'_> {
                     error.to_string()
                 };
                 self.context
-                    .report(LogMessage::CouldNotFetchResource(url.into(), detail));
+                    .report(LogMessage::CouldNotFetchResource(url.into(), detail.into()));
                 (300.0, 200.0)
             }
         };

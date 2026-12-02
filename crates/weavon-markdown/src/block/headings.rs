@@ -44,7 +44,7 @@ impl Parser {
             let Some(rest) = line.t().strip_prefix('%') else {
                 break;
             };
-            let mut field = rest.trim_matches(SPACE).to_string();
+            let mut field = Text::new(rest.trim_matches(SPACE));
             i += 1;
             while let Some(next) = lines.get(i) {
                 if next.t().starts_with(' ') && !next.is_blank() {
@@ -114,11 +114,11 @@ impl Parser {
                 return 0;
             }
             let key: Text = key
-                .to_lowercase()
                 .chars()
                 .filter(|c| !c.is_whitespace())
+                .flat_map(char::to_lowercase)
                 .collect();
-            fields.push((key, value.trim_matches(SPACE).to_string()));
+            fields.push((key, Text::new(value.trim_matches(SPACE))));
             i += 1;
         }
         if fields.is_empty() {
@@ -131,7 +131,7 @@ impl Parser {
         i
     }
 
-    pub(super) fn atx(&self, s: &str) -> Option<(i64, Text)> {
+    pub(super) fn atx<'a>(&self, s: &'a str) -> Option<(i64, &'a str)> {
         let t = trim_end_unescaped(s, &SPACE);
         let level = t.len() - t.trim_start_matches('#').len();
         if level == 0 || indent(s) > 0 {
@@ -143,7 +143,7 @@ impl Parser {
         }
         Some((
             i64::try_from(level).unwrap_or(1),
-            rest.trim_start_matches(SPACE).to_string(),
+            rest.trim_start_matches(SPACE),
         ))
     }
 
@@ -160,23 +160,34 @@ impl Parser {
     ) -> Option<usize> {
         let lines = all.get(at..)?;
         let first = lines.first()?;
-        let (level, content, used) = if let Some((level, content)) = self.atx(first.t()) {
+        let (level, content, used, atx) = if let Some((level, content)) = self.atx(first.t()) {
             // A block tag in the text makes the line a paragraph.
-            if self.inline_block_tag(&content).is_some() {
+            if self.inline_block_tag(content).is_some() {
                 return None;
             }
             // A code span that opens in the heading and closes on a later
             // line of the same block holds those lines too.
-            let extra = fences.tokens.reach(all, at, self.token_rules(true)) - at;
-            if extra == 0 {
-                (level, content, 1)
+            let extra = if first
+                .t()
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'`' | b'$' | b'\\' | b'<' | b']' | b'{'))
+            {
+                fences.tokens.reach(all, at, self.token_rules(true)) - at
             } else {
-                let mut text = content;
+                0
+            };
+            if extra == 0 {
+                (level, Cow::Borrowed(content), 1, true)
+            } else {
+                let mut text = content.to_string();
                 for line in lines.get(1..=extra).unwrap_or(&[]) {
                     text.push('\n');
                     text.push_str(line.t().trim_start_matches(SPACE));
                 }
-                (level, text.trim_end_matches(SPACE).to_string(), 1 + extra)
+                let trimmed_len = text.trim_end_matches(SPACE).len();
+                text.truncate(trimmed_len);
+                (level, Cow::Owned(text), 1 + extra, true)
             }
         } else {
             let next = lines.get(1)?;
@@ -190,27 +201,44 @@ impl Parser {
             }
             (
                 level,
-                trim_end_unescaped(first.t().trim_start_matches(SPACE), &SPACE).to_string(),
+                Cow::Borrowed(trim_end_unescaped(
+                    first.t().trim_start_matches(SPACE),
+                    &SPACE,
+                )),
                 2,
+                false,
             )
         };
-        let atx = used == 1 || self.atx(first.t()).is_some();
-        let (text, attr) = self.header_attr(&content, atx);
+        let (text, attr, label) = self.header_attr(&content, atx);
         let text = if atx {
-            strip_closing_hashes(&text).to_string()
+            strip_closing_hashes(&text)
         } else {
-            text
+            text.as_ref()
         };
         let mut j = used;
         while lines.get(j).is_some_and(|l| l.is_blank()) {
             j += 1;
         }
         let next_line = lines.get(j).map_or(self.end_line, |l| l.n);
-        let mut attr = attr;
-        attr.attributes
-            .push(("\u{0}line".into(), next_line.to_string()));
-        attr.attributes.push(("\u{0}raw".into(), text.clone()));
-        out.push(Block::Header(level, attr, vec![self.placeholder(&text)]));
+        let src_base = first.src.as_ptr() as usize;
+        let text_ptr = text.as_ptr() as usize;
+        let raw_text =
+            if text_ptr >= src_base && text_ptr + text.len() <= src_base + first.src.len() {
+                let start = text_ptr - src_base;
+                HeaderRaw::Shared(Rc::clone(&first.src), start, start + text.len())
+            } else {
+                HeaderRaw::Owned(Text::new(text))
+            };
+        let inlines = self.inline_or_placeholder(text);
+        let pending_idx = self.pending_headers.len();
+        self.pending_headers.push(PendingHeader {
+            level,
+            line: next_line,
+            raw_text,
+            label,
+        });
+        let encoded_level = -(i64::try_from(pending_idx).unwrap_or(0) + 1);
+        out.push(Block::header(encoded_level, attr, inlines));
         Some(used)
     }
 
@@ -229,7 +257,7 @@ impl Parser {
     /// Splits the attributes from the text of a heading. An attribute
     /// block must end the text before closing hashes; an identifier of
     /// `mmd_header_identifiers` must end it after them.
-    fn header_attr(&self, content: &str, atx: bool) -> (Text, Attr) {
+    fn header_attr<'a>(&self, content: &'a str, atx: bool) -> (Cow<'a, str>, Attr, Option<Text>) {
         if self.ext(Extension::HeaderAttributes)
             && content.ends_with('}')
             && let Some(open) = content.rfind('{')
@@ -237,7 +265,7 @@ impl Parser {
             && let Some(attr) = self.parse_attr(content.get(open..).unwrap_or(""))
         {
             let text = trim_end_unescaped(content.get(..open).unwrap_or(""), &SPACE);
-            return (text.to_string(), attr);
+            return (Cow::Borrowed(text), attr, None);
         }
         let mmd = if atx {
             strip_closing_hashes(content)
@@ -248,19 +276,22 @@ impl Parser {
             && let Some((before, label)) = mmd_label(mmd)
             && !self.label_joins_link(before)
         {
-            // Oracle probes: `[Chapter 1]` gives the identifier `chapter1`.
+            // Oracle probes: `[Chapter 1]` gives the identifier `chapter1`,
+            // and `[ΟΣ]` gives `οσ` (per-character `toLower`, not final sigma).
             // An empty identifier gives an automatic one.
             let id: Text = label
                 .chars()
                 .filter(|c| !c.is_whitespace())
-                .collect::<Text>()
-                .to_lowercase();
-            let mut attr = Attr::new(id, vec![], vec![]);
-            attr.attributes
-                .push(("\u{0}label".into(), label.to_string()));
-            return (before.trim_end_matches(SPACE).to_string(), attr);
+                .flat_map(char::to_lowercase)
+                .collect();
+            let attr = Attr::new(id, vec![], vec![]);
+            return (
+                Cow::Borrowed(before.trim_end_matches(SPACE)),
+                attr,
+                Some(Text::new(label)),
+            );
         }
-        (content.to_string(), Attr::default())
+        (Cow::Borrowed(content), Attr::default(), None)
     }
 
     /// Tells whether a heading label after `before` is the second part of a
@@ -276,32 +307,25 @@ impl Parser {
                 && before.trim_end_matches(SPACE).ends_with(']'))
     }
 
-    /// Gives a heading its identifier and removes the parser data from its attributes.
-    pub(super) fn finish_header(&mut self, attr: &mut Attr, inlines: &[Inline]) {
-        let Some(position) = attr.attributes.iter().position(|(k, _)| k == "\u{0}line") else {
+    /// Gives a heading its identifier and restores its true level from `pending_headers`.
+    pub(super) fn finish_header(&mut self, level: &mut i64, attr: &mut Attr, inlines: &[Inline]) {
+        if *level >= 0 {
+            return;
+        }
+        let Ok(idx) = usize::try_from(-(*level) - 1) else {
             return;
         };
-        let line = attr
-            .attributes
-            .remove(position)
-            .1
-            .parse::<u32>()
-            .unwrap_or(1);
-        let raw_text = attr
-            .attributes
-            .iter()
-            .position(|(k, _)| k == "\u{0}raw")
-            .map(|p| attr.attributes.remove(p).1)
-            .unwrap_or_default();
-        let label = attr
-            .attributes
-            .iter()
-            .position(|(k, _)| k == "\u{0}label")
-            .map(|p| attr.attributes.remove(p).1);
+        let Some(pending) = self.pending_headers.get(idx) else {
+            return;
+        };
+        *level = pending.level;
+        let line = pending.line;
+        let has_bracket = pending.raw_text.as_str().contains('[');
         if attr.id.is_empty() {
             if self.ext(Extension::AutoIdentifiers) {
-                let base = if raw_text.contains('[') {
-                    let first = self.first_pass_inlines(&raw_text);
+                let base = if has_bracket {
+                    let raw = pending.raw_text.as_str().to_string();
+                    let first = self.first_pass_inlines(&raw);
                     auto_identifier(&first, self.exts)
                 } else {
                     auto_identifier(inlines, self.exts)
@@ -313,16 +337,30 @@ impl Parser {
             self.warn(LogMessage::DuplicateIdentifier(attr.id.clone(), pos));
         }
         if self.ext(Extension::ImplicitHeaderReferences) {
-            let target = Target::new(format!("#{}", attr.id), "");
-            for text in [Some(raw_text), label].into_iter().flatten() {
-                let key = normalize_key(&text);
-                if key.is_empty() {
-                    continue;
-                }
+            let Some(pending) = self.pending_headers.get(idx) else {
+                return;
+            };
+            let raw_key = normalize_key(pending.raw_text.as_str());
+            let label_key = pending.label.as_deref().map(normalize_key);
+            if !raw_key.is_empty() {
+                self.longest_key = self.longest_key.max(raw_key.chars().count());
+                self.header_refs.entry(raw_key).or_insert_with(|| {
+                    let mut url = Text::with_capacity(1 + attr.id.len());
+                    url.push('#');
+                    url.push_str(&attr.id);
+                    Target::new(url, "")
+                });
+            }
+            if let Some(key) = label_key
+                && !key.is_empty()
+            {
                 self.longest_key = self.longest_key.max(key.chars().count());
-                self.header_refs
-                    .entry(key)
-                    .or_insert_with(|| target.clone());
+                self.header_refs.entry(key).or_insert_with(|| {
+                    let mut url = Text::with_capacity(1 + attr.id.len());
+                    url.push('#');
+                    url.push_str(&attr.id);
+                    Target::new(url, "")
+                });
             }
         }
     }
@@ -344,12 +382,31 @@ impl Parser {
                 // The identifiers come before the inline phase, so that a
                 // link can name a later heading. The inlines are read again
                 // in document order, which numbers their notes and citations.
-                Block::Header(_, attr, inlines) => {
-                    let resolved = self.without_effects(|p| p.resolve_inlines(inlines.clone()));
-                    self.finish_header(attr, &resolved);
+                Block::Header(b) => {
+                    let (level, attr, inlines) = &mut **b;
+                    if *level < 0 {
+                        let has_raw = inlines.iter().any(|x| matches!(x, Inline::RawInline(..)));
+                        if has_raw {
+                            let resolved =
+                                self.without_effects(|p| p.resolve_inlines(inlines.clone()));
+                            self.finish_header(level, attr, &resolved);
+                        } else {
+                            self.finish_header(level, attr, inlines);
+                        }
+                    }
                 }
-                Block::BlockQuote(xs) | Block::Div(_, xs) => self.assign_header_ids(xs),
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::BlockQuote(xs) => self.assign_header_ids(xs),
+                Block::Div(b) => {
+                    let (_, xs) = &mut **b;
+                    self.assign_header_ids(xs)
+                }
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.assign_header_ids(item);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &mut **b;
                     for item in items {
                         self.assign_header_ids(item);
                     }

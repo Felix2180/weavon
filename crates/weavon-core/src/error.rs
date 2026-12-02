@@ -9,7 +9,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Returns the error of Pandoc for a failed file operation.
 pub fn io_error(path: &str, operation: &str, error: &std::io::Error) -> Error {
-    Error::Io(format!("{path}: {operation}: {}", io_detail(error)))
+    Error::Io(format!("{path}: {operation}: {}", io_detail(error)).into())
 }
 
 /// Returns the GHC text of an I/O error: the kind and the system message.

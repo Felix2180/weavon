@@ -129,9 +129,9 @@ fn parse(arguments: &[String]) -> Result<WatchOptions> {
 }
 
 fn option_error(message: &str) -> Error {
-    Error::Option(format!(
-        "weavon watch: {message}\nTry weavon watch --help for more information."
-    ))
+    Error::Option(
+        format!("weavon watch: {message}\nTry weavon watch --help for more information.").into(),
+    )
 }
 
 /// The state of one tracked file or folder.

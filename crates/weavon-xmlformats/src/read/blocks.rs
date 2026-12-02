@@ -46,7 +46,7 @@ impl<'a> Read<'a, '_> {
                 self.section_base = finished.previous_base;
                 if let Some(parent) = stack.last_mut() {
                     if let Some(section) = finished.section {
-                        parent.out.push(Block::Div(section, finished.out));
+                        parent.out.push(Block::div(section, finished.out));
                     } else {
                         parent.out.extend(finished.out);
                     }
@@ -160,7 +160,7 @@ impl<'a> Read<'a, '_> {
             "equation" | "informalequation" if docbook => |state, el, _, _| {
                 let equation = Block::Para(state.docbook_equation(el));
                 Ok(if name(el) == "informalequation" {
-                    Block::Div(docbook::element_attr(el), vec![equation])
+                    Block::div(docbook::element_attr(el), vec![equation])
                 } else {
                     equation
                 })
@@ -191,7 +191,7 @@ impl<'a> Read<'a, '_> {
             ) || matches!(tag, "orderedlist" | "itemizedlist")
                 && el.child_local("title").is_none())
         {
-            Block::Div(docbook::role_wrapper(role), vec![block])
+            Block::div(docbook::role_wrapper(role), vec![block])
         } else {
             block
         };
@@ -209,7 +209,7 @@ impl<'a> Read<'a, '_> {
         if let Some(math) = self.math(el) {
             content.push(Block::Para(vec![math]));
         }
-        Ok(Block::Div(class("disp-formula"), content))
+        Ok(Block::div(class("disp-formula"), content))
     }
 
     fn captioned_div(&mut self, el: &'a Element, level: i64, depth: usize) -> Result<Block> {
@@ -236,7 +236,7 @@ impl<'a> Read<'a, '_> {
                 &["label", "title"]
             },
         )?);
-        Ok(Block::Div(attributes, children))
+        Ok(Block::div(attributes, children))
     }
 
     #[inline(never)]
@@ -262,7 +262,7 @@ impl<'a> Read<'a, '_> {
                 if attr(el, "suppress") == "yes" {
                     return Ok(true);
                 }
-                Block::Header(
+                Block::header(
                     attr(el, "display-as").parse().unwrap_or(level),
                     id(el),
                     self.inlines(&el.children, depth)?,
@@ -476,18 +476,18 @@ impl<'a> Read<'a, '_> {
             .or_else(|| el.child_local("toc-title-group")?.child_local("title"));
         if let Some(title) = title {
             if attr(title, "suppress") != "yes" {
-                out.push(Block::Header(
+                out.push(Block::header(
                     attr(title, "display-as").parse().unwrap_or(level),
                     heading_attr(el, docbook),
                     self.inlines(&title.children, depth)?,
                 ));
             }
         } else if docbook {
-            out.push(Block::Header(level, heading_attr(el, docbook), Vec::new()));
+            out.push(Block::header(level, heading_attr(el, docbook), Vec::new()));
         } else if matches!(tag, "dedication" | "foreword" | "preface") {
             let mut title = tag.to_owned();
             title[..1].make_ascii_uppercase();
-            out.push(Block::Header(level, id(el), words(&title)));
+            out.push(Block::header(level, id(el), words(&title)));
         }
         let previous = self.section_base;
         if docbook && matches!(tag, "chapter" | "appendix") {
@@ -539,7 +539,7 @@ impl<'a> Read<'a, '_> {
         let list = if matches!(tag, "orderedlist" | "procedure" | "substeps")
             || jats_style != ListNumberStyle::DefaultStyle
         {
-            Block::OrderedList(
+            Block::ordered_list(
                 ListAttributes {
                     start: attr(el, "startingnumber").parse().unwrap_or(1),
                     style: if typ == "order" {
@@ -568,7 +568,7 @@ impl<'a> Read<'a, '_> {
             let mut attributes = docbook::element_attr(el);
             attributes.classes.clear();
             let title = docbook::title_div(self.inlines(&title.children, depth)?);
-            Ok(Block::Div(attributes, vec![title, list]))
+            Ok(Block::div(attributes, vec![title, list]))
         } else {
             Ok(list)
         }
@@ -650,7 +650,7 @@ impl<'a> Read<'a, '_> {
                 }
             }
         }
-        Ok(Block::Figure(id(el), caption, body))
+        Ok(Block::figure(id(el), caption, body))
     }
 
     pub(super) fn join_inlines(
@@ -688,7 +688,7 @@ pub(super) fn code_block(el: &Element) -> Block {
         attributes.classes.push("numberLines".into());
     }
     let code = el.all_text();
-    Block::CodeBlock(attributes, code.trim_matches('\n').into())
+    Block::code_block(attributes, code.trim_matches('\n').into())
 }
 
 #[derive(Clone, Copy)]

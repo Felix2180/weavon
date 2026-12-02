@@ -22,9 +22,9 @@ enum Kind {
 enum Value {
     Block(Block),
     Inline(Inline),
-    Text(String),
+    Text(Text),
     Meta(MetaValue),
-    Entry(String, MetaValue),
+    Entry(Text, MetaValue),
     Part(String, Vec<Value>),
     Caption(Caption),
     Citation(Citation),
@@ -92,7 +92,7 @@ fn drop_nodes(mut nodes: Vec<XmlNode>) {
 
 fn error(message: impl AsRef<str>) -> Error {
     Error::Xml {
-        file: String::new(),
+        file: Text::default(),
         message: message.as_ref().into(),
     }
 }
@@ -268,7 +268,7 @@ fn attrs(element: &XmlElement, fields: &[&str]) -> Attr {
         get(element, "id"),
         get(element, "class")
             .split_whitespace()
-            .map(str::to_owned)
+            .map(Text::new)
             .collect(),
         element
             .attrs
@@ -279,9 +279,10 @@ fn attrs(element: &XmlElement, fields: &[&str]) -> Attr {
             })
             .map(|(name, value)| {
                 (
-                    name.prefix
-                        .as_ref()
-                        .map_or_else(|| name.local.clone(), |p| format!("{p}:{}", name.local)),
+                    name.prefix.as_ref().map_or_else(
+                        || name.local.clone(),
+                        |p| format!("{p}:{}", name.local).into(),
+                    ),
                     value.clone(),
                 )
             })
@@ -358,18 +359,19 @@ fn inlines(values: Vec<Value>) -> Result<Vec<Inline>> {
     })
 }
 
-fn text(values: Vec<Value>) -> Result<String> {
-    Ok(collect(values, "text", |value| {
+fn text(values: Vec<Value>) -> Result<Text> {
+    let mut out = Text::default();
+    for value in values {
         if let Value::Text(text) = value {
-            Some(text)
+            out.push_str(&text);
         } else {
-            None
+            return Err(error("expected text"));
         }
-    })?
-    .concat())
+    }
+    Ok(out)
 }
 
-fn entries_map(values: Vec<Value>) -> Result<BTreeMap<String, MetaValue>> {
+fn entries_map(values: Vec<Value>) -> Result<BTreeMap<Text, MetaValue>> {
     Ok(collect(values, "metadata entries", |value| {
         if let Value::Entry(key, meta) = value {
             Some((key, meta))
@@ -405,14 +407,14 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
     let value = match name {
         "Plain" => Value::Block(Block::Plain(inlines(children)?)),
         "Para" => Value::Block(Block::Para(inlines(children)?)),
-        "Header" => Value::Block(Block::Header(
+        "Header" => Value::Block(Block::header(
             number(element, "level", 1),
             attrs(element, &["level"]),
             inlines(children)?,
         )),
-        "CodeBlock" => Value::Block(Block::CodeBlock(attrs(element, &[]), text(children)?)),
-        "RawBlock" => Value::Block(Block::RawBlock(raw(), text(children)?)),
-        "Div" => Value::Block(Block::Div(attrs(element, &[]), blocks(children)?)),
+        "CodeBlock" => Value::Block(Block::code_block(attrs(element, &[]), text(children)?)),
+        "RawBlock" => Value::Block(Block::raw_block(raw(), text(children)?)),
+        "Div" => Value::Block(Block::div(attrs(element, &[]), blocks(children)?)),
         "BlockQuote" => Value::Block(Block::BlockQuote(blocks(children)?)),
         "HorizontalRule" => Value::Block(Block::HorizontalRule),
         "LineBlock" => Value::Block(Block::LineBlock(
@@ -429,7 +431,7 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             Value::Block(if name == "BulletList" {
                 Block::BulletList(items)
             } else {
-                Block::OrderedList(list_attrs(element), items)
+                Block::ordered_list(list_attrs(element), items)
             })
         }
         "DefinitionList" => {
@@ -457,7 +459,7 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             } else {
                 Caption::default()
             };
-            Value::Block(Block::Figure(
+            Value::Block(Block::figure(
                 attrs(element, &[]),
                 caption,
                 blocks(children)?,
@@ -581,7 +583,7 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             },
             inlines(children)?,
         )),
-        "Code" => Value::Inline(Inline::Code(attrs(element, &[]), text(children)?)),
+        "Code" => Value::Inline(Inline::code(attrs(element, &[]), text(children)?)),
         "Math" => Value::Inline(Inline::Math(
             if get(element, "math-type") == "DisplayMath" {
                 MathType::DisplayMath
@@ -590,20 +592,20 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             },
             text(children)?,
         )),
-        "RawInline" => Value::Inline(Inline::RawInline(raw(), text(children)?)),
+        "RawInline" => Value::Inline(Inline::raw_inline(raw(), text(children)?)),
         "Link" | "Image" => {
             let key = if name == "Link" { "href" } else { "src" };
             let attr = attrs(element, &[key, "title"]);
             let target = Target::new(get(element, key), get(element, "title"));
             let label = inlines(children)?;
             Value::Inline(if name == "Link" {
-                Inline::Link(attr, label, target)
+                Inline::link(attr, label, target)
             } else {
-                Inline::Image(attr, label, target)
+                Inline::image(attr, label, target)
             })
         }
         "Note" => Value::Inline(Inline::Note(blocks(children)?)),
-        "Span" => Value::Inline(Inline::Span(attrs(element, &[]), inlines(children)?)),
+        "Span" => Value::Inline(Inline::span(attrs(element, &[]), inlines(children)?)),
         "Cite" => {
             let cites = if matches!(children.first(), Some(Value::Part(tag, _)) if tag == "citations")
             {
@@ -621,7 +623,7 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             } else {
                 Vec::new()
             };
-            Value::Inline(Inline::Cite(cites, inlines(children)?))
+            Value::Inline(Inline::cite(cites, inlines(children)?))
         }
         _ => Value::Part(name.into(), children),
     };

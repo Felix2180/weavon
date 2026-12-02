@@ -31,12 +31,13 @@ impl Render<'_> {
             Inline::Str(text) => {
                 let mut text = text.clone();
                 if self.enabled(Extension::SpecialStrings) || self.enabled(Extension::Smart) {
-                    text = text
-                        .replace('—', "---")
-                        .replace('–', "--")
-                        .replace('…', "...")
-                        .replace('’', "'")
-                        .replace('\u{ad}', "\\-");
+                    text = weavon_ast::Text::from(
+                        text.replace('—', "---")
+                            .replace('–', "--")
+                            .replace('…', "...")
+                            .replace('’', "'")
+                            .replace('\u{ad}', "\\-"),
+                    );
                 }
                 let escape = text.starts_with(['*', '#', '|']);
                 if escape {
@@ -56,11 +57,15 @@ impl Render<'_> {
             Inline::Superscript(body) => self.delimit("^{", body, "}", depth)?,
             Inline::Subscript(body) => self.delimit("_{", body, "}", depth)?,
             Inline::SmallCaps(body) => self.inlines(body, depth + 1)?,
-            Inline::Span(attr, body) if body.is_empty() && !attr.id.is_empty() => {
-                literal(format!("<<{}>>", attr.id))
+            Inline::Span(b) if b.1.is_empty() && !b.0.id.is_empty() => {
+                literal(format!("<<{}>>", b.0.id))
             }
-            Inline::Span(_, body) => self.inlines(body, depth + 1)?,
-            Inline::Code(_, s) => {
+            Inline::Span(b) => {
+                let (_, body) = &**b;
+                self.inlines(body, depth + 1)?
+            }
+            Inline::Code(b) => {
+                let (_, s) = &**b;
                 let marker = if s.contains('=') && !s.contains('~') {
                     '~'
                 } else {
@@ -84,8 +89,8 @@ impl Render<'_> {
                 };
                 literal(format!("{start}{body}{end}"))
             }
-            Inline::RawInline(format, text) if raw_format(format) => literal(text),
-            Inline::RawInline(_, _) => {
+            Inline::RawInline(b) if raw_format(&b.0) => literal(&b.1),
+            Inline::RawInline(_) => {
                 self.context
                     .report(LogMessage::InlineNotRendered(weavon_native::show_inline(
                         inline,
@@ -96,8 +101,14 @@ impl Render<'_> {
                     )));
                 Doc::default()
             }
-            Inline::Link(_, body, target) => self.link(body, target, depth)?,
-            Inline::Image(_, _, target) => literal(format!("[[{}]]", url(target))),
+            Inline::Link(b) => {
+                let (_, body, target) = &**b;
+                self.link(body, target, depth)?
+            }
+            Inline::Image(b) => {
+                let (_, _, target) = &**b;
+                literal(format!("[[{}]]", url(target)))
+            }
             Inline::Note(blocks) => {
                 let index = self.notes.len();
                 let label = format!("[fn:{}]", index + 1);
@@ -106,9 +117,8 @@ impl Render<'_> {
                 self.notes[index] = hang(label.len() + 1, literal(format!("{label} ")), note);
                 literal(label)
             }
-            Inline::Cite(citations, _)
-                if self.enabled(Extension::Citations) && !citations.is_empty() =>
-            {
+            Inline::Cite(b) if self.enabled(Extension::Citations) && !b.0.is_empty() => {
+                let (citations, _) = &**b;
                 let style = match citations.as_slice() {
                     [citation, ..] if citation.mode == CitationMode::AuthorInText => "/t",
                     [citation] if citation.mode == CitationMode::SuppressAuthor => "/na",
@@ -127,7 +137,10 @@ impl Render<'_> {
                 }
                 doc + literal("]")
             }
-            Inline::Cite(_, body) => self.inlines(body, depth + 1)?,
+            Inline::Cite(b) => {
+                let (_, body) = &**b;
+                self.inlines(body, depth + 1)?
+            }
         };
         Ok(rendered)
     }
@@ -230,7 +243,7 @@ fn locator_space(suffix: &[Inline]) -> Vec<Inline> {
         && !label.is_empty()
         && locator(first)
     {
-        *first = format!("{label} {rest}");
+        *first = format!("{label} {rest}").into();
     }
     suffix
 }

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use weavon_ast::{Attr, Format, Inline, MathType, Target};
 use weavon_core::shared::emoji_from_alias;
 
@@ -208,7 +206,9 @@ impl<'a, 'e> Parser<'a, 'e> {
             self.append_inline(Inline::LineBreak);
         } else if is_ascii_punct(next) {
             self.pos += 2;
-            self.append_inline(Inline::Str((next as char).to_string()));
+            let mut s = weavon_ast::Text::default();
+            s.push(next as char);
+            self.append_inline(Inline::Str(s));
         } else {
             self.pos += 1;
             self.append_text("\\");
@@ -217,7 +217,9 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn backtick_closer(&mut self, len: usize, after: usize) -> Option<usize> {
         if self.backtick_runs.is_none() {
-            let mut runs: HashMap<usize, Vec<usize>> = HashMap::new();
+            // The runs as (length, start), sorted: the runs of one length are
+            // next to each other, in source order.
+            let mut runs: Vec<(usize, usize)> = Vec::new();
             let mut p = 0;
             while p < self.s.len() {
                 crate::steps::add(1);
@@ -228,16 +230,19 @@ impl<'a, 'e> Parser<'a, 'e> {
                     }
                     let escaped = start > 0 && self.byte(start - 1) == b'\\';
                     let _ = escaped;
-                    runs.entry(p - start).or_default().push(start);
+                    runs.push((p - start, start));
                 } else {
                     p += 1;
                 }
             }
+            runs.sort_unstable();
             self.backtick_runs = Some(runs);
         }
-        let runs = self.backtick_runs.as_ref()?.get(&len)?;
-        let index = runs.partition_point(|&start| start < after);
-        runs.get(index).copied()
+        let runs = self.backtick_runs.as_ref()?;
+        let index = runs.partition_point(|&run| run < (len, after));
+        runs.get(index)
+            .filter(|&&(run_len, _)| run_len == len)
+            .map(|&(_, start)| start)
     }
 
     fn parse_backticks(&mut self) {
@@ -254,12 +259,12 @@ impl<'a, 'e> Parser<'a, 'e> {
                     && let Some((end, format)) = self.scan_raw_attribute(self.pos)
                 {
                     self.pos = end;
-                    let raw = self.config().raw_text(&format, raw.to_owned());
-                    self.append_inline(Inline::RawInline(Format::new(format), raw));
+                    let raw = self.config().raw_text(&format, raw);
+                    self.append_inline(Inline::raw_inline(Format::new(format), raw));
                     return;
                 }
                 let code = normalize_code(raw);
-                self.append_inline(Inline::Code(Attr::default(), code));
+                self.append_inline(Inline::code(Attr::default(), code));
             }
             None => {
                 let ticks = self.slice(start, self.pos).to_owned();
@@ -268,7 +273,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         }
     }
 
-    fn scan_raw_attribute(&self, pos: usize) -> Option<(usize, String)> {
+    fn scan_raw_attribute(&self, pos: usize) -> Option<(usize, weavon_ast::Text)> {
         if self.byte(pos) != b'{' {
             return None;
         }
@@ -287,7 +292,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         if p == start {
             return None;
         }
-        let format = self.slice(start, p).to_owned();
+        let format = weavon_ast::Text::new(self.slice(start, p));
         while scan::is_space_or_tab(self.byte(p)) || self.byte(p) == b'\n' {
             p += 1;
         }
@@ -297,29 +302,26 @@ impl<'a, 'e> Parser<'a, 'e> {
     fn parse_lt(&mut self) {
         let start = self.pos;
         if let Some(end) = scan_uri_autolink(self.s, start + 1) {
-            let url = self.slice(start + 1, end).to_owned();
+            let url = self.slice(start + 1, end);
+            let text = crate::builder::text(url);
+            let target = Target::new(url, "");
             self.pos = end + 1;
-            let text = crate::builder::text(&url);
-            self.append_inline(Inline::Link(Attr::default(), text, Target::new(url, "")));
+            self.append_inline(Inline::link(Attr::default(), text, target));
             return;
         }
         if let Some(end) = scan_email_autolink(self.s, start + 1) {
-            let email = self.slice(start + 1, end).to_owned();
+            let email = self.slice(start + 1, end);
+            let text = crate::builder::text(email);
+            let mut url = weavon_ast::Text::new("mailto:");
+            url.push_str(email);
             self.pos = end + 1;
-            let text = crate::builder::text(&email);
-            self.append_inline(Inline::Link(
-                Attr::default(),
-                text,
-                Target::new(format!("mailto:{email}"), ""),
-            ));
+            self.append_inline(Inline::link(Attr::default(), text, Target::new(url, "")));
             return;
         }
         if let Some(end) = scan_html_tag(self.s, start, &mut self.memo) {
-            let raw = self
-                .config()
-                .raw_text("html", self.slice(start, end).to_owned());
+            let raw = self.config().raw_text("html", self.slice(start, end));
             self.pos = end;
-            self.append_inline(Inline::RawInline(Format::new("html"), raw));
+            self.append_inline(Inline::raw_inline(Format::new("html"), raw));
             return;
         }
         self.pos += 1;
@@ -435,10 +437,13 @@ impl<'a, 'e> Parser<'a, 'e> {
                 Some(_) => p += 1,
             }
         }
-        let content = self.slice(content_start, content_end).to_owned();
+        let content = self.slice(content_start, content_end);
         if display {
             self.pos = p;
-            self.append_inline(Inline::Math(MathType::DisplayMath, content));
+            self.append_inline(Inline::Math(
+                MathType::DisplayMath,
+                weavon_ast::Text::new(content),
+            ));
             return true;
         }
         if content.is_empty()
@@ -449,9 +454,10 @@ impl<'a, 'e> Parser<'a, 'e> {
         }
         self.pos = p;
         let content = if self.config().math_gfm {
-            gfm_math_braces(&strip_math_ticks(content))
+            let cleaned = gfm_math_braces(&strip_math_ticks(content.to_owned()));
+            weavon_ast::Text::new(&cleaned)
         } else {
-            content
+            weavon_ast::Text::new(content)
         };
         self.append_inline(Inline::Math(MathType::InlineMath, content));
         true
@@ -476,7 +482,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             return false;
         };
         self.pos = p + 1;
-        self.append_inline(Inline::Span(
+        self.append_inline(Inline::span(
             Attr::new(
                 "",
                 vec!["emoji".into()],
@@ -490,17 +496,29 @@ impl<'a, 'e> Parser<'a, 'e> {
 
 /// Normalizes the content of a code span: line endings become spaces, and one
 /// space is removed from each end when both ends have one.
-fn normalize_code(raw: &str) -> String {
-    let text: String = raw
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
+fn normalize_code(raw: &str) -> weavon_ast::Text {
+    if !raw.contains(['\n', '\r']) {
+        let trimmed = if raw.len() >= 2
+            && raw.starts_with(' ')
+            && raw.ends_with(' ')
+            && !raw.bytes().all(|b| b == b' ')
+        {
+            raw.get(1..raw.len() - 1).unwrap_or("")
+        } else {
+            raw
+        };
+        return weavon_ast::Text::new(trimmed);
+    }
+    let mut text = weavon_ast::Text::default();
+    for c in raw.chars() {
+        text.push(if c == '\n' || c == '\r' { ' ' } else { c });
+    }
     if text.len() >= 2
         && text.starts_with(' ')
         && text.ends_with(' ')
         && !text.bytes().all(|b| b == b' ')
     {
-        text.get(1..text.len() - 1).unwrap_or("").to_owned()
+        weavon_ast::Text::new(text.get(1..text.len() - 1).unwrap_or(""))
     } else {
         text
     }

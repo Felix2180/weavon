@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use weavon_ast::{Attr, Block, Format, Inline, Pandoc};
+use weavon_ast::{Attr, Block, Inline, Pandoc};
 use weavon_core::{Context, Extension, ReaderOptions, Sources, WrapOption, WriterOptions};
 
 fn read(source: &str, context: &mut Context) -> weavon_core::Result<Pandoc> {
@@ -20,16 +20,19 @@ fn write(doc: &Pandoc, context: &mut Context) -> weavon_core::Result<String> {
 #[test]
 fn section_ids_follow_postorder() {
     let doc = read("# Same\n\n## Same\n\n# Same\n", &mut Context::pure()).unwrap();
-    let [Block::Div(first, children), Block::Div(last, _)] = doc.blocks.as_slice() else {
+    let [Block::Div(first_b), Block::Div(last_b)] = doc.blocks.as_slice() else {
         unreachable!()
     };
+    let (first, children) = &**first_b;
+    let (last, _) = &**last_b;
     assert_eq!(first.id, "Same-1");
     assert_eq!(last.id, "Same-2");
-    let [Block::Header(1, header, _), Block::Div(child, _)] = children.as_slice() else {
+    let [Block::Header(hdr_b), Block::Div(child_b)] = children.as_slice() else {
         unreachable!()
     };
-    assert!(header.is_empty());
-    assert_eq!(child.id, "Same");
+    assert_eq!(hdr_b.0, 1);
+    assert!(hdr_b.1.is_empty());
+    assert_eq!(child_b.0.id, "Same");
 }
 
 #[test]
@@ -43,16 +46,14 @@ fn inline_attributes_and_delimiters() {
         unreachable!()
     };
     assert!(
-        matches!(&nodes[0], Inline::Span(attr, nodes) if attr.has_class("w") && attr.get("wrapper") == Some("1") && nodes.len() == 1)
+        matches!(&nodes[0], Inline::Span(b) if b.0.has_class("w") && b.0.get("wrapper") == Some("1") && b.1.len() == 1)
     );
     assert!(
-        matches!(&nodes[2], Inline::Span(attr, nodes) if attr.has_class("span") && matches!(&nodes[0], Inline::Emph(_)))
+        matches!(&nodes[2], Inline::Span(b) if b.0.has_class("span") && matches!(&b.1[0], Inline::Emph(_)))
     );
     assert!(matches!(&nodes[4], Inline::Strong(nodes) if matches!(&nodes[0], Inline::Strong(_))));
-    assert!(matches!(&nodes[6], Inline::Span(attr, _) if attr.has_class("inserted")));
-    assert!(
-        matches!(&nodes[8], Inline::RawInline(Format(format), payload) if format == "html" && payload == "x")
-    );
+    assert!(matches!(&nodes[6], Inline::Span(b) if b.0.has_class("inserted")));
+    assert!(matches!(&nodes[8], Inline::RawInline(b) if b.0.0 == "html" && b.1 == "x"));
 }
 
 #[test]
@@ -61,15 +62,18 @@ fn source_positions_and_heading_attributes() {
     options.extensions.enable(Extension::Sourcepos);
     let sources = Sources::from_text("# Heading\n\nA *bold* word.\n");
     let doc = super::reader::read(&sources, &options, &mut Context::pure()).unwrap();
-    let [Block::Div(attr, children)] = doc.blocks.as_slice() else {
+    let [Block::Div(bx)] = doc.blocks.as_slice() else {
         unreachable!()
     };
+    let (attr, children) = &**bx;
     assert_eq!(attr.get("data-pos"), Some("1:1-4:0"));
-    let [Block::Header(1, attr, title), Block::Div(_, _)] = children.as_slice() else {
+    let [Block::Header(hdr_b), Block::Div(_)] = children.as_slice() else {
         unreachable!()
     };
+    assert_eq!(hdr_b.0, 1);
+    let (_, attr, title) = &**hdr_b;
     assert_eq!(attr.get("data-pos"), Some("1:1-2:0"));
-    assert!(matches!(&title[0], Inline::Span(attr, _) if attr.get("data-pos") == Some("1:3-1:9")));
+    assert!(matches!(&title[0], Inline::Span(b) if b.0.get("data-pos") == Some("1:3-1:9")));
 }
 
 #[test]
@@ -88,7 +92,7 @@ fn reference_attributes_and_recursion() {
         unreachable!()
     };
     assert!(
-        matches!(&nodes[0], Inline::Link(attr, _, target) if attr.classes == ["own", "ref"] && attr.get("k") == Some("ref") && target.url == "/url")
+        matches!(&nodes[0], Inline::Link(b) if b.0.classes == ["own", "ref"] && b.0.get("k") == Some("ref") && b.2.url == "/url")
     );
     assert!(
         matches!(&nodes[nodes.len() - 2], Inline::Note(blocks) if blocks == &[Block::Para(vec![Inline::Str("self".into())])])
@@ -159,7 +163,7 @@ fn writer_on_two_mib_stack() {
             assert!(write(&doc, &mut context).is_ok());
             let mut blocks = vec![Block::Plain(vec![Inline::Str("text".into())])];
             for _ in 0..130 {
-                blocks = vec![Block::Div(Attr::default(), blocks)];
+                blocks = vec![Block::div(Attr::default(), blocks)];
             }
             let doc = Pandoc {
                 blocks,
@@ -195,14 +199,14 @@ fn attributes_after_openers() {
         let attr = Attr::new(id, classes, vec![("wrapper".into(), "1".into())]);
         assert_eq!(
             paragraph(source),
-            [Inline::Span(attr, vec![plain(literal)])]
+            [Inline::span(attr, vec![plain(literal)])]
         );
     }
     assert_eq!(paragraph("[{.a}"), [plain("[")]);
     assert_eq!(paragraph("![{.a}"), [plain("![")]);
     assert!(matches!(
         paragraph("[{.a}some](x)").as_slice(),
-        [Inline::Link(attr, nodes, target)] if attr.is_empty() && nodes == &[plain("some")] && target.url == "x"
+        [Inline::Link(b)] if b.0.is_empty() && b.1 == [plain("some")] && b.2.url == "x"
     ));
     assert_eq!(paragraph("*{%comment%}bold*"), [plain("*bold*")]);
 }
@@ -235,15 +239,15 @@ fn explicit_and_heading_references_use_the_expansion_budget() {
 #[test]
 fn unclosed_verbatim_ends_with_the_paragraph() {
     for (source, expected) in [
-        ("`abc", Inline::Code(Attr::default(), "abc".into())),
-        ("``abc` d", Inline::Code(Attr::default(), "abc` d".into())),
+        ("`abc", Inline::code(Attr::default(), "abc".into())),
+        ("``abc` d", Inline::code(Attr::default(), "abc` d".into())),
         (
             "` abc\n  line \n",
-            Inline::Code(Attr::default(), " abc\nline".into()),
+            Inline::code(Attr::default(), " abc\nline".into()),
         ),
         (
             "`abc \nline \n",
-            Inline::Code(Attr::default(), "abc \nline".into()),
+            Inline::code(Attr::default(), "abc \nline".into()),
         ),
         (
             "$`x",
@@ -261,7 +265,7 @@ fn unclosed_verbatim_ends_with_the_paragraph() {
 #[test]
 fn symbol_names_and_emoji_aliases() {
     let emoji = |alias: &str, glyph: &str| {
-        Inline::Span(
+        Inline::span(
             Attr::new(
                 "",
                 vec!["emoji".into()],
@@ -271,7 +275,7 @@ fn symbol_names_and_emoji_aliases() {
         )
     };
     let symbol = |name| {
-        Inline::Span(
+        Inline::span(
             Attr::new("", vec!["symbol".into()], vec![]),
             vec![plain(name)],
         )
@@ -283,7 +287,7 @@ fn symbol_names_and_emoji_aliases() {
     );
     assert_eq!(
         paragraph(":smile:{.x data-emoji=z}{.y}"),
-        [Inline::Span(
+        [Inline::span(
             Attr::new(
                 "",
                 vec!["x".into(), "y".into(), "emoji".into()],
@@ -303,7 +307,7 @@ fn symbol_names_and_emoji_aliases() {
 
 #[test]
 fn writer_escapes_inline_text() {
-    let code = Inline::Code(Attr::default(), "x".into());
+    let code = Inline::code(Attr::default(), "x".into());
     let cases = [
         (vec![plain(r#"a"b'c"#)], r#"a\"b\'c"#),
         (vec![plain("a$")], r"a\$"),
@@ -372,7 +376,7 @@ fn link_destinations_keep_spaces() {
         assert!(
             matches!(
                 paragraph(source).as_slice(),
-                [Inline::Link(_, _, target)] if target.url == url
+                [Inline::Link(b)] if b.2.url == url
             ),
             "{source:?}"
         );
@@ -453,8 +457,8 @@ fn source_positions_track_unicode_columns_and_lines() {
     let doc = super::reader::read(&sources, &options, &mut Context::pure()).unwrap();
     let mut positions = Vec::new();
     weavon_ast::walk::query_inlines(&doc, |node| {
-        if let Inline::Span(attr, _) = node
-            && let Some(position) = attr.get("data-pos")
+        if let Inline::Span(b) = node
+            && let Some(position) = b.0.get("data-pos")
         {
             positions.push(position.to_string());
         }

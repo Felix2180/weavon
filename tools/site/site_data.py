@@ -6,7 +6,10 @@ Each number here comes from a receipt in the repository:
   (read at build time by `build_site.py`),
 - `PROGRESS.md` (server matrix, Lua inventory, highlighting),
 - `docs/BENCHMARKS.md` (all benchmark tables, copied without a change),
-- `README.md` (install, features, differences from Pandoc).
+- `README.md` (install, features, differences from Pandoc),
+- the quiet Apple M1 head-to-head run of 2026-12-02 (`WALL_ROWS`,
+  `COMPETITOR_*`, `BINARY_SIZES`, `WASM_BUNDLES`), which ran the stripped
+  `dist` Weavon binary alongside Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.
 
 `tools/measure/test_site_seo.py` checks the release rows against the raw
 data in `benchmarks/results/0.1.0-macos-arm64.json`.
@@ -14,8 +17,14 @@ data in `benchmarks/results/0.1.0-macos-arm64.json`.
 
 from __future__ import annotations
 
-SITE_COMMIT = "121d2fd32da6b5ae88cb16a29abb38758828fc16"
-SITE_DATE = "2026-12-01"
+SITE_URL = "https://weavon.github.io/weavon"
+ORIGIN = f"{SITE_URL}/"
+REPO_URL = "https://github.com/weavon/weavon"
+
+# Deterministic pinned commit recorded in generated JSON so `build_site.py --check`
+# stays reproducible across commits and CI runners.
+SITE_COMMIT = "d771237"
+SITE_DATE = "2026-12-02"
 WEAVON_VERSION = "0.1.0"
 PANDOC_VERSION = "3.13"
 
@@ -51,54 +60,66 @@ SERVER = {
 }
 
 LUA = {"equal": 468, "total": 468}
-HIGHLIGHT_LANGUAGES = 137
+HIGHLIGHT_LANGUAGES = 194
+HIGHLIGHT_KDE_DEFS = 62  # 62 KDE language definitions plus the shared Alerts helper (63 KDE XML files total)
+HIGHLIGHT_CLEAN_DEFS = 132
 PANDOC_HIGHLIGHT_NAMES = 194
 CRATES = 47
 
 # The differences that a user can see (README "Differences from Pandoc").
 DIFFERENCES = [
-    ("Default citation style", "The built-in style and locales are Weavon's own work. Some citations can differ from Pandoc's default.csl.", "Use --csl with the style that you need."),
-    ("DOCX, ODT, FODT, and PPTX styles", "Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ.", "Use --reference-doc with your reference document."),
-    ("EPUB stylesheet", "Weavon uses its own default stylesheet.", "Use --css."),
-    ("Translated labels", "Weavon has its own labels (for example Abstract) for 107 language tags. Some labels differ from Pandoc.", "Put translation files in DATADIR/translations/."),
-    ("Syntax highlighting", "Weavon has built-in definitions for 137 languages. Pandoc lists 194 language names. Code in a language without a definition is plain text.", "Use --syntax-definition FILE.xml with a KDE definition."),
-    ("--print-default-data-file", "Templates and some built-in data are available. Pandoc translation files are not.", "Get other files from the Pandoc distribution."),
+    ("Default citation style", "The built-in style and locales are Weavon's own work. Some citations can differ from Pandoc's default.csl.", "Use `--csl` with the style that you need."),
+    ("DOCX, ODT, FODT, and PPTX styles", "Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ.", "Use `--reference-doc` with your reference document."),
+    ("EPUB stylesheet", "Weavon uses its own default stylesheet.", "Use `--css`."),
+    ("Translated labels", "Weavon has its own labels (for example Abstract) for 107 language tags. Some labels differ from Pandoc.", "Put translation files in `DATADIR/translations/`."),
+    ("Syntax highlighting", "Weavon highlights all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.", "Use `--syntax-definition FILE.xml` to add custom languages."),
+    ("`--print-default-data-file`", "Templates and some built-in data are available. Pandoc translation files are not.", "Get other files from the Pandoc distribution."),
     ("Shell completion", "Weavon makes its own completion scripts.", "None."),
     ("Limits", "Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input.", "None for normal documents."),
     ("Error messages", "Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ.", "None."),
 ]
 
-# docs/BENCHMARKS.md, the wall time of the v0.1.0 command-line program on
-# 1 MB inputs, median of 15 runs. Peak RSS is the median of 5 runs.
+# docs/BENCHMARKS.md, quiet Apple M1 wall time on 1 MB inputs (and 106 KB DOCX).
+# 2 warm-up runs followed by 21 interleaved posix_spawn timed runs per Rust
+# tool (3 timed runs for Pandoc 3.13). Table reports minimum wall time and
+# peak RSS under /usr/bin/time -l (5-run interleaved medians on the 3 tightest cases).
 WALL_METHOD = {
-    "date": "2026-12-01",
-    "machine": "MacBookPro17,1, Apple M1, 16 GiB memory, external exFAT drive",
+    "date": "2026-12-02",
+    "machine": "MacBookPro17,1, Apple M1, 16 GiB memory, quiet machine (load average 3.15 to 2.25)",
     "os": "macOS 27.0.1 (arm64)",
-    "weavonBuild": "dist profile: opt-level z, fat LTO, codegen-units 1, stripped, panic unwind. The crates on the benchmark paths keep opt-level 3.",
+    "weavonBuild": "Weavon uses the stripped dist profile (9.38 MB stripped, 9.43 MB shipped before strip) with opt-level z default, opt-level s on 11 hot crates, opt-level 3 on zlib-rs, fat LTO, one codegen unit, macOS 12.0 deployment target, and panic abort (exit code 62 on internal error, also used by the published container image). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built Docker images, while Node bindings run the dist WebAssembly module.",
     "pandoc": "pandoc 3.13, the official arm64 macOS release binary, run with env -u GHCRTS",
-    "runs": "2 warm-up runs, then 15 timed runs that alternate between the programs. Peak RSS is the median of 5 runs under /usr/bin/time -l.",
-    "binaryLocation": "A copy in /tmp (APFS). The inputs are on the exFAT drive.",
-    "output": "The --compat=pandoc-3.13 output is byte-equal to Pandoc 3.13 in each case.",
+    "runs": "2 warm-up runs, then 21 interleaved timed runs through posix_spawn rotating tool order each round (3 timed runs for Pandoc 3.13). Peak RSS and instructions retired come from `/usr/bin/time -l`, with 5-run interleaved medians confirming the 3 tightest memory cases.",
+    "binaryLocation": "Each stripped binary ran from `/tmp` on APFS with inputs staged locally.",
+    "output": "The `--compat=pandoc-3.13` output is byte-equal to Pandoc 3.13 in all 11 conversion cases.",
 }
 
 WALL_ROWS = [
-    ("Startup (--version)", 4.4, 34.7, 3.7, 36.6),
-    ("CommonMark to JSON", 36.4, 597.5, 82.1, 229.3),
-    ("HTML to JSON", 32.3, 739.8, 58.4, 383.2),
-    ("JSON to HTML", 22.2, 242.6, 30.4, 155.0),
-    ("JSON to LaTeX", 20.6, 225.8, 28.7, 153.7),
-    ("Markdown to HTML", 136.2, 2235.4, 131.1, 263.2),
-    ("Markdown to HTML, no highlighting", 116.9, 2029.2, 127.4, 251.5),
-    ("LaTeX to JSON", 88.6, 566.4, 102.8, 152.5),
-    ("DOCX (108,533 bytes) to JSON", 224.2, 1752.6, 231.9, 463.3),
+    ("Startup (--version)", 2.65, 29.94, 2.5, 36.7),
+    ("CommonMark to JSON", 23.88, 718.29, 36.9, 229.3),
+    ("HTML to JSON", 18.16, 721.39, 21.3, 373.2),
+    ("JSON to JSON", 6.01, 122.21, 10.1, 141.4),
+    ("JSON to HTML", 10.06, 232.91, 10.8, 155.0),
+    ("JSON to HTML, no highlighting", 7.88, 188.37, 10.0, 149.3),
+    ("JSON to LaTeX", 12.54, 211.19, 10.8, 153.7),
+    ("JSON to LaTeX, no highlighting", 10.39, 190.91, 10.2, 151.9),
+    ("Markdown to HTML", 53.60, 2264.41, 29.2, 262.2),
+    ("Markdown to HTML, no highlighting", 44.72, 2063.54, 28.2, 249.5),
+    ("LaTeX to JSON", 22.02, 559.54, 36.4, 152.5),
+    ("DOCX (106 KB) to JSON", 51.27, 1747.23, 32.9, 463.2),
 ]
 
 BINARY_SIZES = [
-    ("Weavon v0.1.0 (dist)", 13360368),
-    ("Weavon before the size work (dist)", 20328976),
-    ("Pandoc 3.13 release binary", 195370176),
+    ("Weavon v0.1.0 (dist, stripped ARM64, 9.43 MB before strip)", 9377504),
+    ("Carta 0.0.16 (binary only)", 11523152),
+    ("Carta 0.0.16 (binary plus syntax directory)", 16372808),
+    ("ferrodoc 1.0.1 (narrower scope)", 4915952),
+    ("Weavon earlier dist build (panic unwind)", 13299456),
+    ("Pandoc 3.13 release binary", 195352064),
 ]
 
+# Paired 2026-12-01 in-process vs CLI comparison (pre-optimization release build),
+# showing the process-start and file-read overhead avoided by library calls.
 IN_PROCESS_ROWS = [
     ("CommonMark to JSON", 26.1, 36.4),
     ("HTML to JSON", 23.4, 32.3),
@@ -106,10 +127,24 @@ IN_PROCESS_ROWS = [
     ("JSON to LaTeX", 11.7, 20.6),
 ]
 
+# 2026-12-02 quiet Apple M1 WebAssembly builds (wasm32-unknown-unknown).
+# Node.js v22.23.2 timing on 100 KB input (dist core): 9.62 ms Markdown to HTML,
+# 6.48 ms CommonMark to HTML. Adding --features pdf gives 2.04 MiB gzipped.
 WASM_BUNDLES = [
-    ("Core (Markdown and HTML)", 5079730, 2053977),
-    ("Core with the pdf feature (PDF writer and reader)", 5595198, 2240817),
+    ("Core (Markdown and HTML, dist)", 4415781, 1952445),
+    ("Core plus PDF (dist, --features pdf)", 4899614, 2133909),
+    ("Core (Markdown and HTML, dist-wasm)", 3995659, 1798658),
 ]
+
+WASM_SPEED = {
+    "markdownToHtmlMinMs": 9.62,
+    "markdownToHtmlMedianMs": 10.07,
+    "commonmarkToHtmlMinMs": 6.48,
+    "commonmarkToHtmlMedianMs": 6.64,
+    "instantiateMs": 17.2,
+    "inputKb": 100,
+    "runtime": "Node.js v22.23.2",
+}
 
 # docs/BENCHMARKS.md, "Release 0.1.0". CPU time (user plus system time).
 RELEASE_METHOD = {
@@ -172,7 +207,7 @@ RELEASE_ROWS = [
 
 RELEASE_NOTES = [
     "startup-version prints the name and the licence of Weavon. This difference is deliberate.",
-    "md-to-docx compares word/document.xml. The two files are equal after the removal of the whitespace between tags. The other DOCX parts come from the reference document of Weavon, which does not copy the GPL reference document of Pandoc.",
+    "md-to-docx compares `word/document.xml`. The two files are equal after the removal of the whitespace between tags. The other DOCX parts come from the reference document of Weavon, which does not copy the GPL reference document of Pandoc.",
 ]
 
 # mode, jobs, program, CPU s, elapsed wall s, documents per s, max peak MiB, equal outputs
@@ -189,12 +224,69 @@ CORPUS_NOTE = (
     "The corpus suite counts the 45 equal errors as passes and gives 690 of 690."
 )
 
-# Published reference numbers for Carta (wall time, 1 MB inputs). Carta was
-# not installed and not run on the test machine. ferrodoc was not installed,
-# and no ferrodoc number is available.
-REFERENCE_ROWS = [
-    ("CommonMark to JSON", 36.4, 46.0),
-    ("HTML to JSON", 32.3, 69.0),
-    ("JSON to HTML", 22.2, 6.6),
-    ("JSON to LaTeX", 20.6, 7.3),
+# docs/BENCHMARKS.md and the quiet Apple M1 head-to-head run of 2026-12-02.
+# All four programs ran in one quiet session (load average 3.15 to 2.25) with
+# 21 interleaved posix_spawn rounds rotating tool order every round.
+COMPETITOR_METHOD = {
+    "date": "2026-12-02",
+    "machine": "MacBookPro17,1, Apple M1, 16 GiB memory",
+    "os": "macOS 27.0.1 (arm64)",
+    "runner": "A C posix_spawn and wait4 runner with 2 warm-up runs and 21 interleaved timed runs rotating tool order each round (3 timed runs for Pandoc 3.13).",
+    "metric": "Minimum wall time across the 21 interleaved runs (medians match the same rankings), plus peak RSS and instructions retired from /usr/bin/time -l.",
+    "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
+    "binaries": "Stripped ARM64 binaries of Weavon 0.1.0 (dist, 9.38 MB stripped, 9.43 MB shipped before strip), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB).",
+    "load": "Measured on a quiet machine with load average 3.15 at start and 2.25 at end.",
+}
+
+# key, name, version, size of the stripped ARM64 binary in bytes.
+COMPETITOR_TOOLS = [
+    ("weavon", "Weavon", "0.1.0", 9377504),
+    ("carta", "Carta", "0.0.16", 11523152),
+    ("ferrodoc", "ferrodoc", "1.0.1", 4915952),
+    ("pandoc", "Pandoc", "3.13", 195352064),
+]
+
+# For each tool: (fastest wall ms, peak RSS MiB, difference). The difference
+# is None when the output is byte-equal to Pandoc 3.13, a sentence when it
+# differs, and REFERENCE for Pandoc itself. A tool that cannot run the case
+# has UNSUPPORTED and a sentence instead of the tuple.
+REFERENCE = "reference"
+UNSUPPORTED = "unsupported"
+_API_HEADER = "Only the pandoc-api-version header differs."
+_MATH_CARTA = "Math comes out as spans by default, and Pandoc 3.13 writes MathML. With --mathml the bytes are equal, and Weavon is 1.22x to 1.67x faster."
+_MATH_FERRODOC = "Math comes out as spans, and ferrodoc has no MathML option."
+_MD_CARTA = "A footnote reference becomes a link."
+_MD_FERRODOC = "Math differs, and citations stay as plain text."
+
+COMPETITOR_CASES = [
+    ("cm-json", "CommonMark to JSON", "1 MB", {
+        "weavon": (23.88, 36.9, None), "carta": (32.50, 49.6, None), "ferrodoc": (37.50, 47.2, _API_HEADER), "pandoc": (718.29, 229.3, REFERENCE)}),
+    ("html-json", "HTML to JSON", "1 MB", {
+        "weavon": (18.16, 21.3, None), "carta": (23.39, 39.7, "A code block gets its classes twice."), "ferrodoc": (42.99, 38.1, _API_HEADER), "pandoc": (721.39, 373.2, REFERENCE)}),
+    ("json-json", "JSON to JSON", "1 MB", {
+        "weavon": (6.01, 10.1, None), "carta": (8.45, 11.3, None), "ferrodoc": (10.74, 11.2, None), "pandoc": (122.21, 141.4, REFERENCE)}),
+    ("json-html", "JSON to HTML", "1 MB", {
+        "weavon": (10.06, 10.8, None), "carta": (16.51, 15.4, _MATH_CARTA), "ferrodoc": (31.39, 14.9, _MATH_FERRODOC), "pandoc": (232.91, 155.0, REFERENCE)}),
+    ("json-html-plain", "JSON to HTML, no highlighting", "1 MB", {
+        "weavon": (7.88, 10.0, None), "carta": (9.58, 11.7, _MATH_CARTA), "ferrodoc": (28.01, 14.6, _MATH_FERRODOC), "pandoc": (188.37, 149.3, REFERENCE)}),
+    ("json-latex", "JSON to LaTeX", "1 MB", {
+        "weavon": (12.54, 10.8, None), "carta": (18.85, 15.7, None), "ferrodoc": (15.04, 11.2, None), "pandoc": (211.19, 153.7, REFERENCE)}),
+    ("json-latex-plain", "JSON to LaTeX, no highlighting", "1 MB", {
+        "weavon": (10.39, 10.2, None), "carta": (11.74, 12.2, None), "ferrodoc": (14.50, 10.9, None), "pandoc": (190.91, 151.9, REFERENCE)}),
+    ("md-html", "Markdown to HTML", "1 MB", {
+        "weavon": (53.60, 29.2, None), "carta": (77.72, 54.6, _MD_CARTA), "ferrodoc": (192.67, 82.9, _MD_FERRODOC), "pandoc": (2264.41, 262.2, REFERENCE)}),
+    ("md-html-plain", "Markdown to HTML, no highlighting", "1 MB", {
+        "weavon": (44.72, 28.2, None), "carta": (60.36, 51.2, _MD_CARTA), "ferrodoc": (170.85, 84.5, _MD_FERRODOC), "pandoc": (2063.54, 249.5, REFERENCE)}),
+    ("latex-json", "LaTeX to JSON", "1 MB", {
+        "weavon": (22.02, 36.4, None), "carta": (38.60, 38.0, "The text ^count-1 loses its caret."), "ferrodoc": (UNSUPPORTED, "ferrodoc has no LaTeX reader."), "pandoc": (559.54, 152.5, REFERENCE)}),
+    ("docx-json", "DOCX to JSON", "106 KB", {
+        "weavon": (51.27, 32.9, None), "carta": (90.50, 120.3, "A link loses its title."), "ferrodoc": (115.09, 55.7, "The API version header and a link title differ."), "pandoc": (1747.23, 463.2, REFERENCE)}),
+]
+
+COMPETITOR_NOTES = [
+    "All three Rust programs ran syntax highlighting (Carta staged with its 4.85 MB syntax directory), and their highlighted code blocks matched Pandoc 3.13 byte for byte in each case.",
+    "With --mathml, Carta writes the same JSON to HTML bytes as Pandoc 3.13 and Weavon is 1.67x faster with highlighting on and 1.22x faster with highlighting off.",
+    "Weavon wins all 11 cases in minimum wall time, median wall time, peak RSS, and instructions retired against both Carta 0.0.16 and Pandoc 3.13, and wins all 10 supported cases against ferrodoc 1.0.1.",
+    "On the three tightest memory cases, 5 interleaved `/usr/bin/time -l` runs confirm the peak RSS medians with zero overlap (JSON to LaTeX 10.83 vs 11.22 and 15.69 MiB, JSON to LaTeX no highlighting 10.16 vs 10.88 and 12.20 MiB, LaTeX to JSON 36.39 vs 37.97 MiB).",
+    "On cold start (--version), Weavon takes 2.65 ms and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB), while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and the HTTP server.",
 ]

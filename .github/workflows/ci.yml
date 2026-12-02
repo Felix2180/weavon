@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -12,7 +15,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - name: Run the merge gate checks
@@ -44,7 +49,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           WEAVON_LIB_PATH: target/debug/libweavon_c.so
         run: python3 -m unittest discover -s bindings/python/tests -v
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Test the WebAssembly modules and the Node binding in Node.js
@@ -56,6 +61,25 @@ jobs:
           cargo build --locked --release -p weavon-wasm --target wasm32-unknown-unknown --features pdf
           node crates/weavon-wasm/tests/smoke.mjs "$wasm" --with-pdf
           WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_node.mjs
+          # Node 22 does not accept a folder after --test, so each test names its file.
+          WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_vite.mjs
+      - name: Test the installers and the ecosystem files
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
+        run: |
+          cargo build --locked -p weavon-cli --bin weavon
+          python3 -B -m unittest tools/measure/test_installers.py
+          python3 -B -m unittest tools/measure/test_ecosystem.py
+      - name: Test the VS Code extension against the weavon program
+        env:
+          WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
+        run: node --test plugins/vscode/test/extension.test.js
+      - name: Test the Neovim plugin
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
+          luajit plugins/weavon.nvim/tests/test_weavon.lua
 
   platform:
     strategy:
@@ -81,6 +105,23 @@ jobs:
           cargo build --locked -p weavon-c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p weavon-core -p weavon-cli --lib
+
+  dist-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Build and smoke-test the dist profile binary
+        run: |
+          cargo build --locked --profile dist -p weavon-cli --bin weavon
+          ./target/dist/weavon --version | grep -q '^weavon '
+          bash -c 'exec -a pandoc ./target/dist/weavon --version' | grep -q '^pandoc 3\.13$'
+          printf '# Hello\n\n**world**\n' | ./target/dist/weavon -f markdown -t html \
+            | grep -qF '<h1 id="hello">Hello</h1>'
 
   msrv:
     runs-on: ubuntu-latest

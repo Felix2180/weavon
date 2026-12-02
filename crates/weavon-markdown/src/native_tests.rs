@@ -53,16 +53,16 @@ fn words(text: &str) -> Vec<Inline> {
 }
 
 fn span(classes: &[&str], pairs: &[(&str, &str)], body: Vec<Inline>) -> Inline {
-    Inline::Span(attr("", classes, pairs), body)
+    Inline::span(attr("", classes, pairs), body)
 }
 
 fn attr(id: &str, classes: &[&str], pairs: &[(&str, &str)]) -> Attr {
     Attr::new(
         id,
-        classes.iter().map(|c| c.to_string()).collect(),
+        classes.iter().map(|c| (*c).into()).collect(),
         pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect(),
     )
 }
@@ -74,7 +74,7 @@ fn callout(
     body: Vec<Block>,
 ) -> Block {
     let mut callout = Callout::new(kind, body);
-    callout.title = title.map(str::to_string);
+    callout.title = title.map(Into::into);
     callout.collapse = collapse;
     callout.into_block()
 }
@@ -102,10 +102,11 @@ fn has_native_node(doc: &Pandoc) -> bool {
     let native = |attr: &Attr| CLASSES.iter().any(|c| attr.has_class(c));
     let mut found = false;
     query_blocks(doc, |block| {
-        found |= matches!(block, Block::Div(a, _) if native(a));
+        found |= matches!(block, Block::Div(b) if native(&b.0));
     });
     query_inlines(doc, |inline| {
-        found |= matches!(inline, Inline::Span(a, _) | Inline::Image(a, ..) if native(a));
+        found |= matches!(inline, Inline::Span(b) if native(&b.0))
+            || matches!(inline, Inline::Image(b) if native(&b.0));
     });
     found
 }
@@ -317,7 +318,7 @@ fn x_callouts_keeps_quotes_without_a_header() {
 #[test]
 fn x_embeds_reads_images_with_sizes_and_alt_text() {
     let image = |pairs: &[(&str, &str)], alt: Vec<Inline>, src: &str| {
-        Inline::Image(
+        Inline::image(
             attr("", &["obsidian-embed"], pairs),
             alt,
             Target::new(src, ""),
@@ -416,7 +417,7 @@ fn x_embeds_leaves_other_brackets_alone() {
 
 #[test]
 fn x_block_refs_anchors_a_trailing_block_id() {
-    let anchor = |id: &str| Inline::Span(attr(id, &["block-ref"], &[]), vec![]);
+    let anchor = |id: &str| Inline::span(attr(id, &["block-ref"], &[]), vec![]);
     let doc = read("Some text ^abc-123", &[Extension::XBlockRefs]);
     let mut expected = words("Some text");
     expected.push(anchor("abc-123"));
@@ -459,7 +460,7 @@ fn x_tags_reads_tags_after_white_space() {
         span(
             &["tag"],
             &[("data-tag", name)],
-            vec![Inline::Str(format!("#{name}"))],
+            vec![Inline::Str(format!("#{name}").into())],
         )
     };
     let doc = read("#tag and #foo/bar-baz.", &[Extension::XTags]);
@@ -560,7 +561,7 @@ fn x_criticmarkup_reads_formatting_inside_and_text_around() {
                 vec![
                     Inline::Emph(vec![Inline::Str("new".into())]),
                     Inline::Space,
-                    Inline::Code(Attr::default(), "x".into()),
+                    Inline::code(Attr::default(), "x".into()),
                 ]
             ),
             Inline::Str("b".into()),
@@ -640,14 +641,14 @@ fn read_obsidian_reads_a_vault_note() {
     let doc = read_obsidian(source, "", &ReaderOptions::default(), &mut context).unwrap();
     assert!(doc.meta.get("title").is_some());
     let inlines = first_para(&doc);
-    assert!(matches!(&inlines[0], Inline::Span(a, _) if a.has_class("tag")));
+    assert!(matches!(&inlines[0], Inline::Span(b) if b.0.has_class("tag")));
     assert!(
         inlines
             .iter()
-            .any(|x| matches!(x, Inline::Link(a, ..) if a.has_class("wikilink")))
+            .any(|x| matches!(x, Inline::Link(b) if b.0.has_class("wikilink")))
     );
     assert!(inlines.iter().any(
-        |x| matches!(x, Inline::Image(a, ..) if a.has_class("obsidian-embed") && a.get("width") == Some("200"))
+        |x| matches!(x, Inline::Image(b) if b.0.has_class("obsidian-embed") && b.0.get("width") == Some("200"))
     ));
     let Some(Block::Div(..)) = doc.blocks.get(1) else {
         panic!("{:?}", doc.blocks);
@@ -657,7 +658,7 @@ fn read_obsidian_reads_a_vault_note() {
     assert_eq!(callout.collapse, CalloutCollapse::Open);
     assert!(matches!(
         callout.body.as_slice(),
-        [Block::Para(inlines)] if matches!(inlines.last(), Some(Inline::Span(a, _)) if a.id == "fact-1")
+        [Block::Para(inlines)] if matches!(inlines.last(), Some(Inline::Span(b)) if b.0.id == "fact-1")
     ));
 }
 

@@ -61,7 +61,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             let style_name = el.attr(TEXT, "style-name");
             if style_name.is_some_and(|sn| self.styles.is_inline_code(sn)) {
                 let inlines = self.convert_inlines(el, depth + 1)?;
-                out.push(Inline::Code(Attr::default(), stringify(&inlines)));
+                out.push(Inline::code(Attr::default(), stringify(&inlines)));
                 return Ok(());
             }
             let props = style_name
@@ -105,10 +105,10 @@ impl<'a, 'b> Converter<'a, 'b> {
         } else if is_el(el, TEXT, "soft-page-break") {
             // Transparent; does not split Str tokens.
         } else if is_el(el, TEXT, "a") {
-            let href = el.attr(XLINK, "href").unwrap_or("").to_owned();
-            let title = el.attr(OFFICE, "title").unwrap_or("").to_owned();
+            let href = weavon_ast::Text::new(el.attr(XLINK, "href").unwrap_or(""));
+            let title = weavon_ast::Text::new(el.attr(OFFICE, "title").unwrap_or(""));
             let inner = normalize_inlines(self.convert_inlines_raw(el, depth + 1)?);
-            out.push(Inline::Link(
+            out.push(Inline::link(
                 Attr::default(),
                 inner,
                 Target { url: href, title },
@@ -117,7 +117,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             if let Some(name) = el.attr(TEXT, "name")
                 && let Some(id) = self.bookmark_ids.get(name)
             {
-                out.push(Inline::Span(
+                out.push(Inline::span(
                     Attr::new(id.clone(), Vec::new(), Vec::new()),
                     Vec::new(),
                 ));
@@ -129,12 +129,12 @@ impl<'a, 'b> Converter<'a, 'b> {
             if let Some(ref_name) = el.attr(TEXT, "ref-name")
                 && let Some(id) = self.bookmark_ids.get(ref_name)
             {
-                out.push(Inline::Link(
+                out.push(Inline::link(
                     Attr::default(),
                     inner,
                     Target {
-                        url: format!("#{id}"),
-                        title: String::new(),
+                        url: format!("#{id}").into(),
+                        title: weavon_ast::Text::default(),
                     },
                 ));
             } else {
@@ -142,7 +142,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         } else if is_el(el, TEXT, "reference-mark") || is_el(el, TEXT, "reference-mark-start") {
             if let Some(name) = el.attr(TEXT, "name") {
-                out.push(Inline::Span(
+                out.push(Inline::span(
                     Attr::new(name.to_owned(), Vec::new(), Vec::new()),
                     Vec::new(),
                 ));
@@ -150,12 +150,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         } else if is_el(el, TEXT, "reference-ref") {
             let inner = normalize_inlines(self.convert_inlines_raw(el, depth + 1)?);
             if let Some(ref_name) = el.attr(TEXT, "ref-name") {
-                out.push(Inline::Link(
+                out.push(Inline::link(
                     Attr::default(),
                     inner,
                     Target {
-                        url: format!("#{ref_name}"),
-                        title: String::new(),
+                        url: format!("#{ref_name}").into(),
+                        title: weavon_ast::Text::default(),
                     },
                 ));
             } else {
@@ -167,7 +167,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 out.push(Inline::Note(blocks));
             }
         } else if is_el(el, TEXT, "bibliography-mark") {
-            let id = el.attr(TEXT, "identifier").unwrap_or("").to_owned();
+            let id = weavon_ast::Text::new(el.attr(TEXT, "identifier").unwrap_or(""));
             let inner = normalize_inlines(self.convert_inlines_raw(el, depth + 1)?);
             let citation = Citation {
                 id,
@@ -177,7 +177,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 note_num: 0,
                 hash: 0,
             };
-            out.push(Inline::Cite(vec![citation], inner));
+            out.push(Inline::cite(vec![citation], inner));
         } else if is_el(el, DRAW, "frame") {
             self.convert_frame(el, depth + 1, out)?;
         } else if is_el(el, OFFICE, "annotation")
@@ -252,7 +252,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             match formula {
                 FrameFormula::Formula(tex) => {
                     self.charge_repeated_bytes(tex.len())?;
-                    out.push(Inline::Math(MathType::DisplayMath, tex));
+                    out.push(Inline::Math(MathType::DisplayMath, tex.into()));
                     return Ok(());
                 }
                 FrameFormula::Omit => return Ok(()),
@@ -263,7 +263,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         if let Some(img) = frame.child(DRAW, "image")
             && let Some((attr, target)) = self.extract_frame_image(frame, img)?
         {
-            out.push(Inline::Image(attr, Vec::new(), target));
+            out.push(Inline::image(attr, Vec::new(), target));
             return Ok(());
         }
 
@@ -294,9 +294,9 @@ impl<'a, 'b> Converter<'a, 'b> {
             Ok(Some(b)) => b,
             Ok(None) => return Ok(FrameFormula::Fallback),
             Err(err) => {
-                return Err(Error::Parse(format!(
-                    "Could not read ODT object '{entry_path}': {err}"
-                )));
+                return Err(Error::Parse(
+                    format!("Could not read ODT object '{entry_path}': {err}").into(),
+                ));
             }
         };
         let Ok(text) = xml::decode_utf8(&bytes) else {
@@ -320,10 +320,10 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<Option<(Attr, Target)>> {
         let mut kvs = Vec::new();
         if let Some(w) = frame.attr(SVG, "width") {
-            kvs.push(("width".to_owned(), w.to_owned()));
+            kvs.push(("width".into(), weavon_ast::Text::new(w)));
         }
         if let Some(h) = frame.attr(SVG, "height") {
-            kvs.push(("height".to_owned(), h.to_owned()));
+            kvs.push(("height".into(), weavon_ast::Text::new(h)));
         }
         let title = frame
             .child(SVG, "title")
@@ -336,7 +336,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let max_bytes =
             usize::try_from(self.context.limits.max_resource_size).unwrap_or(usize::MAX);
         if let Some(bin_el) = img.child(OFFICE, "binary-data")
-            && let Some(bytes) = decode_inline_image(bin_el.all_text(), max_bytes)?
+            && let Some(bytes) = decode_inline_image((bin_el.all_text()).into_string(), max_bytes)?
         {
             let (_, mime_opt) = image_size_and_mime(&bytes, None);
             let mime = img
@@ -349,13 +349,16 @@ impl<'a, 'b> Converter<'a, 'b> {
             self.context.media.insert(
                 path.clone(),
                 MediaItem {
-                    mime_type: mime.to_owned(),
+                    mime_type: weavon_ast::Text::new(mime),
                     contents: bytes,
                 },
             );
             return Ok(Some((
                 Attr::new(String::new(), Vec::new(), kvs),
-                Target { url: path, title },
+                Target {
+                    url: path.into(),
+                    title,
+                },
             )));
         }
 
@@ -370,7 +373,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             return Ok(Some((
                 Attr::new(String::new(), Vec::new(), kvs),
                 Target {
-                    url: stripped.to_owned(),
+                    url: weavon_ast::Text::new(stripped),
                     title,
                 },
             )));
@@ -395,7 +398,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 self.context.media.insert(
                     key,
                     MediaItem {
-                        mime_type: mime.to_owned(),
+                        mime_type: weavon_ast::Text::new(mime),
                         contents: bytes,
                     },
                 );
@@ -405,7 +408,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(Some((
             Attr::new(String::new(), Vec::new(), kvs),
             Target {
-                url: href.to_owned(),
+                url: weavon_ast::Text::new(href),
                 title,
             },
         )))
@@ -441,7 +444,7 @@ pub(super) fn apply_text_props(mut inlines: Vec<Inline>, props: TextProps) -> Ve
 }
 
 fn push_prose_text(text: &str, out: &mut Vec<Inline>) {
-    let mut word = String::new();
+    let mut word = weavon_ast::Text::default();
     let mut in_space = matches!(
         out.last(),
         Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
@@ -499,8 +502,11 @@ pub(super) fn is_effectively_empty(inlines: &[Inline]) -> bool {
         | Inline::Strong(v)
         | Inline::Strikeout(v)
         | Inline::Superscript(v)
-        | Inline::Subscript(v)
-        | Inline::Span(_, v) => is_effectively_empty(v),
+        | Inline::Subscript(v) => is_effectively_empty(v),
+        Inline::Span(b) => {
+            let (_, v) = &**b;
+            is_effectively_empty(v)
+        }
         _ => false,
     })
 }
@@ -516,7 +522,7 @@ pub(super) fn strip_leading_caption_separator(inlines: Vec<Inline>) -> Vec<Inlin
         } else if trimmed.len() != s.len() {
             let owned = trimmed.to_owned();
             iter.next();
-            let mut rest = vec![Inline::Str(owned)];
+            let mut rest = vec![Inline::Str(owned.into())];
             rest.extend(iter);
             return rest;
         }
@@ -528,11 +534,8 @@ pub(super) fn strip_leading_caption_separator(inlines: Vec<Inline>) -> Vec<Inlin
 }
 
 fn decode_inline_image(mut encoded: String, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-    let too_large = || {
-        Error::Parse(format!(
-            "ODT inline image exceeds limit of {max_bytes} bytes"
-        ))
-    };
+    let too_large =
+        || Error::Parse(format!("ODT inline image exceeds limit of {max_bytes} bytes").into());
     encoded.retain(|ch| !ch.is_ascii_whitespace());
     if (encoded.len() / 4).saturating_mul(3) > max_bytes.saturating_add(2) {
         return Err(too_large());
@@ -607,7 +610,8 @@ mod tests {
         use weavon_archive::zip::{ArchiveLimits, ArchiveWriter};
 
         let mut context = Context::pure();
-        let zip_error = |error: weavon_archive::zip::ArchiveError| Error::Parse(error.to_string());
+        let zip_error =
+            |error: weavon_archive::zip::ArchiveError| Error::Parse(error.to_string().into());
         let mut archive = ArchiveWriter::new();
         for (name, xml) in [
             (
@@ -638,7 +642,7 @@ mod tests {
             &XmlLimits::from_limits(&context.limits),
             XmlOptions::default(),
         )
-        .map_err(|error| Error::Parse(error.to_string()))?;
+        .map_err(|error| Error::Parse(error.to_string().into()))?;
         let doc = convert_office_text(
             &content.root,
             &StyleTable::default(),
@@ -657,7 +661,7 @@ mod tests {
                 Block::Para(vec![Inline::Str("empty".into())]),
                 Block::Para(vec![
                     Inline::Str("other".into()),
-                    Inline::Image(Attr::default(), Vec::new(), Target::new("fallback.png", "")),
+                    Inline::image(Attr::default(), Vec::new(), Target::new("fallback.png", "")),
                 ]),
             ]
         );

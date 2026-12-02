@@ -123,7 +123,7 @@ fn spacing(item: &Exp) -> (bool, bool) {
 
 fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
     Ok(match item {
-        Exp::Num(value) => value.clone(),
+        Exp::Num(value) => value.to_string(),
         Exp::Sym(Class::Func | Class::FuncLimits, text) => function(text),
         Exp::Sym(_, text) => symbol(text),
         Exp::Group(items) => {
@@ -467,14 +467,13 @@ fn accent(mark: &str) -> Option<&'static str> {
 
 fn tex_fragment(item: &Exp) -> Result<String, Unsupported> {
     match item {
-        Exp::Num(value) => Ok(value.clone()),
+        Exp::Num(value) => Ok(value.to_string()),
         Exp::Sym(_, value) => match value.as_str() {
             "−" => Ok("-".into()),
             "#" | "$" | "%" | "&" | "_" | "{" | "}" => Ok(format!("\\{value}")),
-            _ if value.is_ascii() => Ok(value.clone()),
-            _ => crate::symbols::SYMBOLS
-                .iter()
-                .find(|(_, _, mathml, _)| mathml == value)
+            _ if value.is_ascii() => Ok(value.to_string()),
+            _ => crate::symbols::symbols()
+                .find(|&(_, _, mathml, _)| mathml == value.as_str())
                 .map(|(name, ..)| format!("\\{name}"))
                 .ok_or(Unsupported),
         },

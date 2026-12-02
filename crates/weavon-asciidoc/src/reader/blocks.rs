@@ -79,11 +79,11 @@ impl State<'_> {
                 Sections::Include(&content),
             );
             self.includes.remove(&key);
-            output.push(Block::Div(
+            output.push(Block::div(
                 Attr::new(
                     "",
                     vec!["included".into()],
-                    vec![("path".into(), path.to_string_lossy().into_owned())],
+                    vec![("path".into(), path.to_string_lossy().as_ref().into())],
                 ),
                 result?,
             ));
@@ -123,7 +123,7 @@ impl State<'_> {
                 if matches!(attributes.style(), "latexmath" | "asciimath" | "stem") {
                     vec![Block::Para(vec![Inline::Math(
                         MathType::DisplayMath,
-                        content,
+                        content.into(),
                     )])]
                 } else {
                     self.html(&content, depth)?
@@ -158,7 +158,7 @@ impl State<'_> {
         if matches!(fence, Fence::Literal | Fence::Listing | Fence::Quote)
             && let Some(title) = title
         {
-            blocks = vec![Block::Div(
+            blocks = vec![Block::div(
                 quote_attr.clone().unwrap_or_default(),
                 self.add_title(Some(title), blocks, depth)?,
             )];
@@ -197,11 +197,14 @@ impl State<'_> {
                             .sum::<usize>();
                     (offset, format!("{}\n\n", lines[*i..].join("\n")))
                 };
-                return Err(Error::Parse(format!(
-                    "Unexpected {} at {} char {offset}",
-                    shared::show_string(&remaining),
-                    shared::show_string(self.source_name),
-                )));
+                return Err(Error::Parse(
+                    format!(
+                        "Unexpected {} at {} char {offset}",
+                        shared::show_string(&remaining),
+                        shared::show_string(self.source_name),
+                    )
+                    .into(),
+                ));
             }
             let title = self.inlines(heading, depth)?;
             let discrete = attributes.style() == "discrete";
@@ -238,18 +241,18 @@ impl State<'_> {
                         .join(separator)
                 )
             } else {
-                attributes.attr.id.clone()
+                attributes.attr.id.to_string()
             };
             // Record this heading without changing headings from HTML passthrough.
-            attributes.attr.id = format!("\0{}", self.headings.len());
+            attributes.attr.id = format!("\0{}", self.headings.len()).into();
             self.headings
                 .push((level, base, generated, separator.into()));
-            output.push(Block::Header(level as i64, attributes.finish(), title));
+            output.push(Block::header(level as i64, attributes.finish(), title));
             *i += 1;
             return Ok(());
         }
         if text == "toc::[]" {
-            output.push(Block::Div(Attr::new("toc", vec![], vec![]), vec![]));
+            output.push(Block::div(Attr::new("toc", vec![], vec![]), vec![]));
             *i += 1;
             return Ok(());
         }
@@ -273,7 +276,7 @@ impl State<'_> {
                 Some(title) => caption(self.inlines(title, depth + 1)?),
                 None => Caption::default(),
             };
-            let figure = Block::Figure(Attr::default(), caption, vec![Block::Plain(vec![image])]);
+            let figure = Block::figure(Attr::default(), caption, vec![Block::Plain(vec![image])]);
             for field in named {
                 attributes.parse(field);
             }
@@ -291,7 +294,7 @@ impl State<'_> {
             if !language.is_empty() {
                 attr.classes.push(language.into());
             }
-            output.push(Block::CodeBlock(attr, lines.join("\n")));
+            output.push(Block::code_block(attr, lines.join("\n").into()));
             return Ok(());
         }
         if text == "<<<" {
@@ -299,14 +302,14 @@ impl State<'_> {
             if !attributes.options.is_empty() {
                 attributes.attr.attributes.push((
                     "options".into(),
-                    std::mem::take(&mut attributes.options).join(","),
+                    std::mem::take(&mut attributes.options).join(",").into(),
                 ));
             }
             attributes
                 .attr
                 .attributes
                 .push(("wrapper".into(), "1".into()));
-            output.push(Block::Div(attributes.finish(), vec![Block::HorizontalRule]));
+            output.push(Block::div(attributes.finish(), vec![Block::HorizontalRule]));
             *i += 1;
             return Ok(());
         }
@@ -348,7 +351,7 @@ impl State<'_> {
                     .into_iter()
                     .map(|item| vec![Block::DefinitionList(vec![item])])
                     .collect();
-                block = Block::OrderedList(ListAttributes::default(), items);
+                block = Block::ordered_list(ListAttributes::default(), items);
             }
             attributes.attr.attributes.sort();
             output.extend(self.with_title(attributes, vec![block], depth)?);
@@ -428,7 +431,7 @@ impl State<'_> {
             let (id, label) = anchor.split_once(',').unwrap_or((anchor, anchor));
             let label = self.inlines(label, depth + 1)?;
             self.define_label(id, label);
-            inline.insert(0, Inline::Span(Attr::new(id, vec![], vec![]), vec![]));
+            inline.insert(0, Inline::span(Attr::new(id, vec![], vec![]), vec![]));
         }
         let block = Block::Para(inline);
         let style = if style.is_empty() {
@@ -492,7 +495,7 @@ impl State<'_> {
             return Ok(blocks);
         }
         attr.attributes.insert(0, ("wrapper".into(), "1".into()));
-        Ok(vec![Block::Div(
+        Ok(vec![Block::div(
             attr,
             self.add_title(title, blocks, depth)?,
         )])
@@ -507,7 +510,7 @@ impl State<'_> {
         if let Some(title) = title {
             blocks.insert(
                 0,
-                Block::Div(
+                Block::div(
                     Attr::new("", vec!["title".into()], vec![]),
                     vec![Block::Para(self.inlines(title, depth + 1)?)],
                 ),
@@ -526,9 +529,9 @@ impl State<'_> {
         let title = attributes.title.or_else(|| admonition(style));
         let mut attr = attributes.finish();
         if !style.is_empty() {
-            attr.classes.insert(0, style.to_ascii_lowercase());
+            attr.classes.insert(0, style.to_ascii_lowercase().into());
         }
-        Ok(Block::Div(attr, self.add_title(title, blocks, depth)?))
+        Ok(Block::div(attr, self.add_title(title, blocks, depth)?))
     }
 
     fn listing_text(&mut self, lines: &[&str], parent: &Path, depth: usize) -> Result<String> {
@@ -571,29 +574,33 @@ impl State<'_> {
         if let Some(style) = attributes.position.first().filter(|value| {
             !value.is_empty() && !matches!(value.as_str(), "source" | "listing" | "literal")
         }) {
-            attr.classes.insert(0, style.clone());
+            attr.classes.insert(0, style.as_str().into());
         }
         if listing {
             if attributes.option("linenums") && attributes.style() != "source" {
-                attr.classes
-                    .retain(|class| !attributes.position.contains(class));
+                attr.classes.retain(|class| {
+                    !attributes
+                        .position
+                        .iter()
+                        .any(|pos| pos.as_str() == class.as_str())
+                });
             } else if let Some(language) = attributes
                 .position
                 .get(1)
                 .filter(|language| !language.is_empty())
             {
-                attr.classes.insert(0, language.clone());
+                attr.classes.insert(0, language.as_str().into());
             }
             if !attributes.options.is_empty() {
                 attr.attributes
-                    .push(("options".into(), attributes.options.join(",")));
+                    .push(("options".into(), attributes.options.join(",").into()));
             }
             attr.attributes.retain(|(key, _)| key != "start");
             content = callouts(&content);
         } else {
             content.push('\n');
         }
-        Block::CodeBlock(attr, content)
+        Block::code_block(attr, content.into())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -763,10 +770,10 @@ impl State<'_> {
         };
         Ok(match first.kind {
             ListKind::Bullet => Block::BulletList(items),
-            ListKind::Ordered => Block::OrderedList(options, items),
-            ListKind::Callout => Block::Div(
+            ListKind::Ordered => Block::ordered_list(options, items),
+            ListKind::Callout => Block::div(
                 Attr::new("", vec!["callout-list".into()], vec![]),
-                vec![Block::OrderedList(options, items)],
+                vec![Block::ordered_list(options, items)],
             ),
         })
     }

@@ -172,7 +172,7 @@ fn haskell_type_name(value: &Value) -> &'static str {
 pub(crate) fn metatable_name(table: &Table) -> Option<String> {
     let metatable = table.metatable()?;
     match metatable.raw_get::<Value>("__name") {
-        Ok(Value::String(name)) => Some(name.text()),
+        Ok(Value::String(name)) => Some((name.text()).into_string()),
         _ => None,
     }
 }
@@ -187,7 +187,7 @@ pub(crate) fn described_type(value: &Value) -> String {
                 return name.to_string();
             }
             match userdata.type_name() {
-                Ok(name) => name.text(),
+                Ok(name) => (name.text()).into_string(),
                 Err(_) => "userdata".to_string(),
             }
         }
@@ -223,7 +223,7 @@ pub(crate) fn text_from_bytes(bytes: &[u8]) -> Text {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
                 text.push_str(valid);
-                return text;
+                return text.into();
             }
             Err(error) => {
                 let (valid, invalid) = rest.split_at(error.valid_up_to());
@@ -591,7 +591,7 @@ pub(crate) fn text_to_inlines(text: &str) -> Vec<Inline> {
             .unwrap_or(rest.len());
         let (run, tail) = rest.split_at(end);
         inlines.push(if !in_space {
-            Inline::Str(run.to_string())
+            Inline::Str(run.to_string().into())
         } else if run.contains(['\r', '\n']) {
             Inline::SoftBreak
         } else {

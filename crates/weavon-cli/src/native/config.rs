@@ -81,7 +81,7 @@ pub fn load(
         if let Some(profile) = &native.profile {
             return Err(Error::Option(format!(
                 "--profile {profile} needs a weavon.yaml file, and none was found from '{start}' up to the folder with .git."
-            )));
+            ).into()));
         }
         return Ok(None);
     };

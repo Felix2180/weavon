@@ -246,14 +246,15 @@ print(json.dumps([case.__dict__ for case in cases.cases
             } else {
                 let mut doc = read(input, &mut Context::pure());
                 let expected_json = if args.contains(&"--shift-heading-level-by=-1") {
-                    if let [Block::Div(_, children)] = doc.blocks.as_mut_slice()
-                        && let [Block::Header(1, _, title)] = children.as_mut_slice()
+                    if let [Block::Div(div_b)] = doc.blocks.as_mut_slice()
+                        && let [Block::Header(hdr_b)] = div_b.1.as_mut_slice()
+                        && hdr_b.0 == 1
                     {
                         doc.meta.insert(
                             "title",
-                            weavon_ast::MetaValue::MetaInlines(std::mem::take(title)),
+                            weavon_ast::MetaValue::MetaInlines(std::mem::take(&mut hdr_b.2)),
                         );
-                        children.clear();
+                        div_b.1.clear();
                     }
                     oracle(&["-f", "native", "-t", "json"], expected).0
                 } else {

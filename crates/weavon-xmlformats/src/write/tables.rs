@@ -260,7 +260,7 @@ impl Write<'_> {
                         | Block::BulletList(_)
                         | Block::OrderedList(..)
                         | Block::DefinitionList(_)
-                        | Block::CodeBlock(_, _)
+                        | Block::CodeBlock(_)
                 ) {
                     self.block(block, level)?
                 } else {

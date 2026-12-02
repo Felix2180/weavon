@@ -95,7 +95,7 @@ fn write_format(
     options: &WriterOptions,
 ) -> Result<Vec<u8>, String> {
     let mut context = Context::native();
-    context.state.resource_path = vec![oracle.suite.display().to_string()];
+    context.state.resource_path = vec![oracle.suite.display().to_string().into()];
     let output = writer(format)
         .unwrap()
         .write(doc, options, &mut context)

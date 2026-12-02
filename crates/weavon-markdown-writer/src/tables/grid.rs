@@ -113,7 +113,7 @@ pub(super) fn grid_span_lines(
                 shown.then_some(index)
             };
             let vertical = |row: Option<usize>, c: usize| row.is_some_and(|r| !l.same(r, c - 1, c));
-            let mut out = Text::new();
+            let mut out = Text::default();
             let mut c = 0;
             while c < columns {
                 let shown = owner(c);
@@ -138,7 +138,7 @@ pub(super) fn grid_span_lines(
                     Some(index) => {
                         let p = &l.cells[index];
                         out.push(junction(false));
-                        let text = texts[index].get(y - tops[p.row]).map_or("", String::as_str);
+                        let text = texts[index].get(y - tops[p.row]).map_or("", Text::as_str);
                         out.push(' ');
                         out.push_str(&pad_text(Alignment::AlignLeft, span_width(p), text));
                         out.push(' ');
@@ -307,7 +307,7 @@ impl W<'_> {
                         let text = cells
                             .get(index)
                             .and_then(|c| c.get(line))
-                            .map_or("", String::as_str);
+                            .map_or("", Text::as_str);
                         out.push_str(&format!(
                             " {} |",
                             pad_text(Alignment::AlignLeft, width, text)

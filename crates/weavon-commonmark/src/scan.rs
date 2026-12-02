@@ -424,13 +424,35 @@ fn unescape_with(s: &[u8], line_end: bool) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    // The bytes come from text and escapes of ASCII characters, so they are UTF-8.
+    String::from_utf8(out)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 /// Normalizes a link label: Unicode case folding and one space for each run
 /// of white space. White space is `isSpace` of Haskell: the Unicode
 /// property without U+0085, U+2028 and U+2029.
 pub(crate) fn normalize_label(label: &str) -> String {
+    if label.is_ascii() {
+        // The same steps for ASCII text, in one string: the white space of
+        // `char::is_whitespace` and the case mapping of ASCII letters.
+        let mut out = String::with_capacity(label.len());
+        for word in label
+            .split([' ', '\t', '\n', '\x0b', '\x0c', '\r'])
+            .filter(|w| !w.is_empty())
+        {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.extend(word.chars().map(|c| c.to_ascii_lowercase()));
+        }
+        return out;
+    }
+    normalize_unicode_label(label)
+}
+
+/// The label normalization of `normalize_label` for any text.
+fn normalize_unicode_label(label: &str) -> String {
     let words: Vec<&str> = label
         .split(|c: char| c.is_whitespace() && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}'))
         .filter(|w| !w.is_empty())
@@ -492,5 +514,20 @@ mod tests {
         assert_eq!(unescape(b"\\*a&amp;&#65;&#x42;&nope;\\q"), "*a&AB&nope;\\q");
         assert_eq!(scan_entity(b"&#;", 0), None);
         assert_eq!(normalize_label("  Foo\n BAR ẞ "), "foo bar ss");
+        // The ASCII path gives the result of the general path.
+        for label in [
+            "",
+            " ",
+            "Foo Bar",
+            "  a\t\tB\x0bc\x0cD\re\nF  ",
+            "x\x1cy\x1fZ",
+            "[QUOTE] *x* `Y` 1-2_3",
+        ] {
+            assert_eq!(
+                normalize_label(label),
+                normalize_unicode_label(label),
+                "{label:?}"
+            );
+        }
     }
 }

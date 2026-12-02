@@ -128,9 +128,8 @@ impl Work {
 fn block_has_containers(block: &Block) -> bool {
     match block {
         Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => false,
-        Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
-            inlines.iter().any(inline_has_containers)
-        }
+        Block::Plain(inlines) | Block::Para(inlines) => inlines.iter().any(inline_has_containers),
+        Block::Header(b) => b.2.iter().any(inline_has_containers),
         _ => true,
     }
 }
@@ -153,12 +152,13 @@ fn inline_has_containers(inline: &Inline) -> bool {
 impl Detach for Block {
     fn detach(&mut self, work: &mut Work) {
         match self {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
-                work.inlines(inlines);
-            }
+            Block::Plain(inlines) | Block::Para(inlines) => work.inlines(inlines),
+            Block::Header(b) => work.inlines(&mut b.2),
             Block::LineBlock(lines) => lines.iter_mut().for_each(|line| work.inlines(line)),
-            Block::BlockQuote(blocks) | Block::Div(_, blocks) => work.blocks(blocks),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(blocks) => work.blocks(blocks),
+            Block::Div(b) => work.blocks(&mut b.1),
+            Block::OrderedList(b) => b.1.iter_mut().for_each(|item| work.blocks(item)),
+            Block::BulletList(items) => {
                 items.iter_mut().for_each(|item| work.blocks(item));
             }
             Block::DefinitionList(items) => {
@@ -168,9 +168,9 @@ impl Detach for Block {
                 }
             }
             Block::Table(table) => table.detach(work),
-            Block::Figure(_, caption, blocks) => {
-                work.caption(caption);
-                work.blocks(blocks);
+            Block::Figure(b) => {
+                work.caption(&mut b.1);
+                work.blocks(&mut b.2);
             }
             Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
         }
@@ -187,13 +187,12 @@ impl Detach for Inline {
             | Inline::Superscript(inlines)
             | Inline::Subscript(inlines)
             | Inline::SmallCaps(inlines)
-            | Inline::Quoted(_, inlines)
-            | Inline::Link(_, inlines, _)
-            | Inline::Image(_, inlines, _)
-            | Inline::Span(_, inlines) => work.inlines(inlines),
-            Inline::Cite(citations, inlines) => {
-                work.citations(citations);
-                work.inlines(inlines);
+            | Inline::Quoted(_, inlines) => work.inlines(inlines),
+            Inline::Link(b) | Inline::Image(b) => work.inlines(&mut b.1),
+            Inline::Span(b) => work.inlines(&mut b.1),
+            Inline::Cite(b) => {
+                work.citations(&mut b.0);
+                work.inlines(&mut b.1);
             }
             Inline::Note(blocks) => work.blocks(blocks),
             Inline::Str(_)
@@ -333,7 +332,7 @@ mod tests {
             }
             let mut map = MetaValue::MetaInlines(vec![note]);
             for _ in 0..2_000 {
-                map = MetaValue::MetaMap([("k".to_string(), map)].into());
+                map = MetaValue::MetaMap([("k".into(), map)].into());
             }
             let mut doc = Pandoc::default();
             doc.meta.insert("deep", map);

@@ -283,14 +283,14 @@ impl State<'_> {
 
     fn copy_cell_headings(&mut self, blocks: &mut Vec<Block>) {
         weavon_ast::walk::walk_blocks_mut(blocks, |block| {
-            if let Block::Header(_, attr, _) = block
-                && let Some(index) = attr
-                    .id
-                    .strip_prefix('\0')
-                    .and_then(|id| id.parse::<usize>().ok())
+            if let Block::Header(b) = block
+                && let Some(index) =
+                    b.1.id
+                        .strip_prefix('\0')
+                        .and_then(|id| id.parse::<usize>().ok())
                 && let Some(heading) = self.headings.get(index).cloned()
             {
-                attr.id = format!("\0{}", self.headings.len());
+                b.1.id = format!("\0{}", self.headings.len()).into();
                 self.headings.push(heading);
             }
         });
@@ -312,7 +312,7 @@ impl State<'_> {
                 depth + 1,
                 Sections::Cell,
             )?,
-            Some('l') => vec![Block::CodeBlock(
+            Some('l') => vec![Block::code_block(
                 Default::default(),
                 raw.trim_start().into(),
             )],

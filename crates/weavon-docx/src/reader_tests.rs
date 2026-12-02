@@ -294,7 +294,7 @@ fn bottom_border_adds_a_horizontal_rule_after_the_paragraph() {
             para("none"),
             Block::HorizontalRule,
             para("top"),
-            Block::Header(1, Attr::new("heading", vec![], vec![]), text("Heading")),
+            Block::header(1, Attr::new("heading", vec![], vec![]), text("Heading")),
             para("styled"),
             Block::HorizontalRule,
             Block::BulletList(vec![
@@ -340,7 +340,7 @@ fn table_text(block: &Block) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
             .map(|row| {
                 row.cells
                     .iter()
-                    .map(|cell| weavon_core::shared::stringify_blocks(&cell.content))
+                    .map(|cell| weavon_core::shared::stringify_blocks(&cell.content).into_string())
                     .collect()
             })
             .collect()
@@ -526,7 +526,7 @@ fn caption_drops_the_label_of_a_simple_table_or_figure_field() {
         styles: CAPTION_STYLES,
         ..Parts::default()
     };
-    let anchor = Inline::Span(Attr::new("_Ref1", vec!["anchor".into()], vec![]), vec![]);
+    let anchor = Inline::span(Attr::new("_Ref1", vec!["anchor".into()], vec![]), vec![]);
     let mut labelled = vec![anchor, Inline::Space];
     labelled.extend(text("My table!"));
     assert_eq!(
@@ -537,12 +537,12 @@ fn caption_drops_the_label_of_a_simple_table_or_figure_field() {
             para("Figur 1 Red."),
             para("Table 2: complex"),
             para("B 5"),
-            Block::Para(vec![Inline::Link(
+            Block::Para(vec![Inline::link(
                 Attr::default(),
                 text("See"),
                 weavon_ast::Target {
                     url: "#_Ref1".into(),
-                    title: String::new(),
+                    title: weavon_ast::Text::default(),
                 },
             )]),
         ]
@@ -647,7 +647,7 @@ fn continuation_paragraph_joins_the_open_item_with_the_same_indent() {
 }
 
 fn comment_end(id: &str, inner: Vec<Inline>) -> Inline {
-    Inline::Span(
+    Inline::span(
         Attr::new(
             "",
             vec!["comment-end".into()],
@@ -705,7 +705,7 @@ fn adjacent_comment_ends_nest() {
         Block::Para(inlines) => inlines
             .iter()
             .filter(|inline| {
-                !matches!(inline, Inline::Span(attr, _) if attr.classes.as_slice() == ["comment-start"])
+                !matches!(inline, Inline::Span(b) if b.0.classes.as_slice() == ["comment-start"])
             })
             .cloned()
             .collect::<Vec<_>>(),
@@ -730,7 +730,7 @@ fn adjacent_comment_ends_nest() {
     );
 
     let comment_start = |id: &str, value: &str| {
-        Inline::Span(
+        Inline::span(
             Attr::new(
                 id,
                 vec!["comment-start".into()],
@@ -740,7 +740,7 @@ fn adjacent_comment_ends_nest() {
         )
     };
     let end_span =
-        |id: &str, inner| Inline::Span(Attr::new(id, vec!["comment-end".into()], vec![]), inner);
+        |id: &str, inner| Inline::span(Attr::new(id, vec!["comment-end".into()], vec![]), inner);
     let mut source = vec![
         comment_start("1", "comment"),
         Inline::Space,
@@ -810,7 +810,7 @@ fn ordered_list_attributes_survive_the_new_list_rules() {
                 ..Parts::default()
             }
         ),
-        [Block::OrderedList(
+        [Block::ordered_list(
             ListAttributes {
                 start: 3,
                 style: weavon_ast::ListNumberStyle::Decimal,
@@ -1036,7 +1036,7 @@ fn row_spans(block: &Block) -> (SpanRows, SpanRows) {
                     .iter()
                     .map(|cell| {
                         (
-                            weavon_core::shared::stringify_blocks(&cell.content),
+                            weavon_core::shared::stringify_blocks(&cell.content).into_string(),
                             cell.row_span,
                         )
                     })
@@ -1293,12 +1293,12 @@ fn comment_end_nests_in_the_anchor_before_it_and_in_the_title() {
         inlines
             .iter()
             .filter(|inline| {
-                !matches!(inline, Inline::Span(attr, _) if attr.classes.as_slice() == ["comment-start"])
+                !matches!(inline, Inline::Span(b) if b.0.classes.as_slice() == ["comment-start"])
             })
             .cloned()
             .collect()
     };
-    let anchor = |inner| Inline::Span(Attr::new("bA", vec!["anchor".into()], vec![]), inner);
+    let anchor = |inner| Inline::span(Attr::new("bA", vec!["anchor".into()], vec![]), inner);
 
     let doc = read_doc(format!(
         "<w:p>{}{}{bookmark}{}</w:p>{link}",
@@ -1356,5 +1356,39 @@ fn comment_end_nests_in_the_anchor_before_it_and_in_the_title() {
             Inline::Str("T".into()),
             comment_end("1", vec![comment_end("2", vec![])])
         ]
+    );
+}
+
+#[test]
+fn table_in_endnote_observes_document_sect_pr_page_width() {
+    let body = concat!(
+        r#"<w:p><w:r><w:endnoteReference w:id="1"/></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>"#,
+        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:gutter="0"/>"#,
+        r#"</w:sectPr>"#,
+    );
+    let endnotes = concat!(
+        r#"<w:endnote w:id="1">"#,
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="9016"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"</w:tbl></w:endnote>"#,
+    );
+    let parts = Parts {
+        endnotes,
+        ..Parts::default()
+    };
+    let blocks = read(body, &parts);
+    let [Block::Para(inlines)] = blocks.as_slice() else {
+        panic!("expected single paragraph, got {blocks:?}");
+    };
+    let [Inline::Note(note_blocks)] = inlines.as_slice() else {
+        panic!("expected single note, got {inlines:?}");
+    };
+    let [Block::Table(table)] = note_blocks.as_slice() else {
+        panic!("expected table inside endnote, got {note_blocks:?}");
+    };
+    assert_eq!(
+        table.col_specs[0].width,
+        weavon_ast::ColWidth::ColWidth(9016.0 / (11906.0 - 1440.0 - 1440.0))
     );
 }

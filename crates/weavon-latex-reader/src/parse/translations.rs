@@ -11,7 +11,11 @@ use weavon_data::terms::{babel_language_tag, term_table};
 type Table = BTreeMap<Text, Text>;
 
 /// Returns the term for a supported LaTeX caption command.
+#[inline]
 pub(crate) fn caption_term(name: &str) -> Option<Term> {
+    if !name.ends_with("name") {
+        return None;
+    }
     Some(match name {
         "figurename" => Term::Figure,
         "tablename" => Term::Table,
@@ -145,7 +149,7 @@ fn label_scalar(text: &str) -> Option<Text> {
                 return if quote == '"' {
                     value_from_json(text.get(..=index)?).ok()
                 } else {
-                    Some(text.get(1..index)?.replace("''", "'"))
+                    Some(Text::new(text.get(1..index)?.replace("''", "'")))
                 };
             }
         }
@@ -271,7 +275,7 @@ mod tests {
         options.extensions = Extensions::from_list(&[Extension::RawTex]);
         let input = Sources::from_text("\\selectlanguage{french}\n\\tablename*\n\n\\appendixname");
         let doc = crate::read(&input, &options, &mut Context::pure()).unwrap();
-        let latex = |text: &str| Block::RawBlock(weavon_ast::Format::new("latex"), text.into());
+        let latex = |text: &str| Block::raw_block(weavon_ast::Format::new("latex"), text.into());
         assert_eq!(
             doc.blocks,
             [

@@ -19,5 +19,13 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for the RTF format.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "rtf").then(|| Writer::Text(Arc::new(TemplateWriter(writer::write))))
+    (format == "rtf").then(|| {
+        Writer::Text(Arc::new(TemplateWriter(
+            |doc: &weavon_ast::Pandoc,
+             options: &weavon_core::WriterOptions,
+             context: &mut weavon_core::Context| {
+                writer::write(doc, options, context).map(weavon_ast::Text::from)
+            },
+        )))
+    })
 }

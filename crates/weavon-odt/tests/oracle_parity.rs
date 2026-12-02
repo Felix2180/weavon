@@ -54,7 +54,7 @@ fn write(format: &str, doc: &Pandoc, options: &WriterOptions, context: &mut Cont
         .unwrap()
     {
         Output::Binary(bytes) => bytes,
-        Output::Text(text) => text.into_bytes(),
+        Output::Text(text) => text.into_string().into_bytes(),
     }
 }
 

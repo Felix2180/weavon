@@ -393,7 +393,7 @@ with open(sys.argv[1], 'rb') as handle:
             let mut reference = oracle.json("mdoc", &with_next_section);
             assert!(matches!(
                 reference.blocks.pop(),
-                Some(weavon_ast::Block::Header(1, ..))
+                Some(weavon_ast::Block::Header(b)) if b.0 == 1
             ));
             assert!(ctx.log().is_empty());
             assert!(compare_doc(id, &actual.unwrap(), &reference));

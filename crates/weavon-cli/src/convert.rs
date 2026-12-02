@@ -55,9 +55,7 @@ fn write_error(path: &str, operation: &str, error: &std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::IsADirectory
         || (cfg!(windows) && Path::new(path).is_dir())
     {
-        Error::Io(format!(
-            "{path}: {operation}: inappropriate type (Is a directory)"
-        ))
+        Error::Io(format!("{path}: {operation}: inappropriate type (Is a directory)").into())
     } else {
         io_error(path, operation, error)
     }
@@ -103,15 +101,16 @@ fn shift_headings(doc: &mut Pandoc, by: i64) {
     if let Some(title) = take_leading_title(&mut doc.blocks, by) {
         doc.meta.insert("title", title);
     }
-    if let Some(Block::Div(attr, blocks)) = doc.blocks.first_mut()
-        && attr.classes.first().is_some_and(|class| class == "section")
-        && let Some(title) = take_leading_title(blocks, by)
+    if let Some(Block::Div(b)) = doc.blocks.first_mut()
+        && b.0.classes.first().is_some_and(|class| class == "section")
+        && let Some(title) = take_leading_title(&mut b.1, by)
     {
         doc.meta.insert("title", title);
     }
     weavon::ast::walk::walk_blocks_mut(doc, |block| {
         crate::steps::count(1);
-        if let Block::Header(level, _, inlines) = block {
+        if let Block::Header(b) = block {
+            let (level, _, inlines) = &mut **b;
             // Haskell `Int` addition wraps around, so a very large shift gives a paragraph.
             let new_level = level.wrapping_add(by);
             if new_level < 1 {
@@ -127,13 +126,14 @@ fn shift_headings(doc: &mut Pandoc, by: i64) {
 fn take_leading_title(blocks: &mut Vec<Block>, by: i64) -> Option<MetaValue> {
     let leading = blocks
         .iter()
-        .take_while(
-            |block| matches!(block, Block::Header(level, ..) if level.wrapping_add(by) == 0),
-        )
+        .take_while(|block| matches!(block, Block::Header(b) if b.0.wrapping_add(by) == 0))
         .count();
     crate::steps::count(leading);
     match blocks.drain(..leading).next_back() {
-        Some(Block::Header(_, _, inlines)) => Some(MetaValue::MetaInlines(inlines)),
+        Some(Block::Header(b)) => {
+            let (_, _, inlines) = *b;
+            Some(MetaValue::MetaInlines(inlines))
+        }
         _ => None,
     }
 }
@@ -158,7 +158,7 @@ fn writer_options(settings: &Settings, extensions: weavon::Extensions) -> Writer
     options.wrap_text = settings.wrap;
     options.columns = settings.columns;
     options.email_obfuscation = settings.email_obfuscation;
-    options.identifier_prefix = settings.identifier_prefix.clone();
+    options.identifier_prefix = settings.identifier_prefix.as_str().into();
     options.cite_method = settings.cite_method;
     options.html_q_tags = settings.html_q_tags;
     options.slide_level = settings.slide_level;
@@ -167,23 +167,27 @@ fn writer_options(settings: &Settings, extensions: weavon::Extensions) -> Writer
         "default" => HighlightMethod::Default,
         "idiomatic" => HighlightMethod::Idiomatic,
         "none" => HighlightMethod::None,
-        style => HighlightMethod::Style(style.to_owned()),
+        style => HighlightMethod::Style(style.into()),
     };
     options.listings = settings.syntax_highlighting == "idiomatic";
     options.highlight_style = match settings.syntax_highlighting.as_str() {
         "none" | "idiomatic" => None,
-        "default" => Some("pygments".to_owned()),
-        style => Some(style.to_owned()),
+        "default" => Some("pygments".into()),
+        style => Some(style.into()),
     };
     options.setext_headers = settings.setext_headings;
     options.list_tables = settings.list_tables;
-    options.epub_subdirectory = settings.epub_subdirectory.clone();
-    options.epub_fonts = settings.epub_fonts.iter().cloned().collect();
+    options.epub_subdirectory = settings.epub_subdirectory.as_str().into();
+    options.epub_fonts = settings
+        .epub_fonts
+        .iter()
+        .map(|s| s.as_str().into())
+        .collect();
     options.epub_title_page = settings.epub_title_page;
     options.split_level = settings.split_level;
-    options.chunk_template = settings.chunk_template.clone();
+    options.chunk_template = settings.chunk_template.as_str().into();
     options.toc_depth = settings.toc_depth;
-    options.reference_doc = settings.reference_doc.clone();
+    options.reference_doc = settings.reference_doc.as_deref().map(Into::into);
     options.reference_location = settings.reference_location;
     options.figure_caption_position = settings.figure_caption_position;
     options.table_caption_position = settings.table_caption_position;
@@ -289,10 +293,13 @@ fn is_binary_format(name: &str) -> bool {
 }
 
 fn terminal_output_error(format: &str) -> Error {
-    Error::App(format!(
-        "Cannot write {format} output to terminal.\n\
+    Error::App(
+        format!(
+            "Cannot write {format} output to terminal.\n\
          Specify an output file using the -o option, or use '-o -' to force output to stdout."
-    ))
+        )
+        .into(),
+    )
 }
 
 /// Runs the conversion with the settings and the input files of the command
@@ -302,11 +309,13 @@ pub fn run(settings: Settings, positional: Vec<String>) -> Result<()> {
     std::thread::Builder::new()
         .stack_size(crate::CONVERSION_STACK_BYTES)
         .spawn(move || run_on_this_thread(settings, positional))
-        .map_err(|error| Error::ShouldNeverHappen(format!("The conversion thread: {error}")))?
+        .map_err(|error| {
+            Error::ShouldNeverHappen(format!("The conversion thread: {error}").into())
+        })?
         .join()
         .unwrap_or_else(|_| {
             Err(Error::ShouldNeverHappen(
-                "The conversion thread stopped.".to_owned(),
+                "The conversion thread stopped.".into(),
             ))
         })
 }
@@ -388,11 +397,19 @@ pub(crate) fn run_with(
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context.state.verbosity = settings.verbosity;
     context.state.trace = settings.trace;
-    context.state.input_files = inputs.clone();
-    context.state.output_file = settings.output_file.clone();
-    context.state.user_data_dir = Some(data_dir.clone());
-    context.state.resource_path = settings.resource_path.iter().cloned().collect();
-    context.state.request_headers = settings.request_headers.clone();
+    context.state.input_files = inputs.iter().map(|s| s.as_str().into()).collect();
+    context.state.output_file = settings.output_file.as_deref().map(Into::into);
+    context.state.user_data_dir = Some(data_dir.as_str().into());
+    context.state.resource_path = settings
+        .resource_path
+        .iter()
+        .map(|s| s.as_str().into())
+        .collect();
+    context.state.request_headers = settings
+        .request_headers
+        .iter()
+        .map(|(k, v)| (k.as_str().into(), v.as_str().into()))
+        .collect();
     context.state.no_check_certificate = settings.no_check_certificate;
     context.set_compat_mode(settings.native.mode);
 
@@ -462,7 +479,7 @@ fn write_output(output: Option<&str>, bytes: &[u8]) -> Result<()> {
 /// script with its kind and the extension names that it sees.
 enum OutputWriter {
     Builtin(weavon::Writer),
-    Script(crate::lua::CustomScript, ScriptKind, Vec<String>),
+    Script(crate::lua::CustomScript, ScriptKind, Vec<weavon::ast::Text>),
 }
 
 impl OutputWriter {
@@ -549,10 +566,13 @@ fn convert(
     let (to_spec, pdf_plan) = if embedded_pdf {
         if let Some(writer) = settings.to.as_deref().filter(|to| *to != "pdf") {
             let base = format_spec(writer)?.name;
-            return Err(Error::App(format!(
-                "pdf-engine {} is not compatible with output format {base}",
-                weavon_pdf::EMBEDDED_ENGINE
-            )));
+            return Err(Error::App(
+                format!(
+                    "pdf-engine {} is not compatible with output format {base}",
+                    weavon_pdf::EMBEDDED_ENGINE
+                )
+                .into(),
+            ));
         }
         (format_spec("latex")?, None)
     } else if pdf_output {
@@ -610,7 +630,7 @@ fn convert(
     writer_options.epub_metadata = settings
         .epub_metadata
         .as_deref()
-        .map(|path| read_epub_metadata(path, context))
+        .map(|path| read_epub_metadata(path, context).map(Into::into))
         .transpose()?;
     let files = TemplateFiles::new(settings, data_dir);
     let mut writer = writer;
@@ -622,7 +642,7 @@ fn convert(
                 return Err(Error::NoTemplate(to_spec.name.clone()));
             };
             let text = TemplateText {
-                path: to_spec.name.clone(),
+                path: to_spec.name.to_string(),
                 text,
                 is_file: true,
             };
@@ -666,7 +686,10 @@ fn convert(
             texts.push(String::from_utf8_lossy(&clean_template(bytes)).into_owned());
         }
     }
-    reader_options.abbreviations = abbreviations(settings, data_dir, context)?;
+    reader_options.abbreviations = abbreviations(settings, data_dir, context)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let file_metadata = read_metadata_files(
         settings,
         data_dir,
@@ -838,9 +861,16 @@ fn convert(
             .0
             .iter()
             .filter_map(|(name, value)| match value {
-                weavon_templates::Val::Simple(text) => Some((name.clone(), text.render(None))),
+                weavon_templates::Val::Simple(text) => {
+                    Some((name.as_str().into(), text.render(None).into()))
+                }
                 _ => None,
             })
+            .collect();
+        let engine_arguments: Vec<weavon::ast::Text> = settings
+            .pdf_engine_opts
+            .iter()
+            .map(|s| s.as_str().into())
             .collect();
         return weavon_pdf::make_pdf(
             &plan,
@@ -849,15 +879,22 @@ fn convert(
             context,
             &mut weavon::NativeHost,
             weavon_pdf::PdfOptions {
-                engine_arguments: &settings.pdf_engine_opts,
+                engine_arguments: &engine_arguments,
                 variables,
                 stderr: Some(&mut std::io::stderr()),
             },
             |doc, options, context| writer.write(doc, options, context),
         );
     }
+    // The process ends after this write, so the layout trees of a built-in
+    // writer need not be freed. A Lua writer can make many trees in a loop,
+    // so its trees are freed.
+    if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
+        weavon_layout::set_skip_drop_on_exit(true);
+    }
     let bytes = match writer.write(&doc, &writer_options, context)? {
-        Output::Text(mut text) => {
+        Output::Text(text) => {
+            let mut text = text.into_string();
             if settings.embed_resources && supports_embed_resources(&to_spec.name) {
                 text = weavon_embed::embed_resources(&text, context)?;
             }

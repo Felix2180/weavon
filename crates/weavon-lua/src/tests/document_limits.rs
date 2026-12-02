@@ -56,16 +56,16 @@ type Wrap = fn(Block) -> Block;
 fn wrappers() -> Vec<(&'static str, Wrap)> {
     vec![
         ("BlockQuote", |b| Block::BlockQuote(vec![b])),
-        ("Div", |b| Block::Div(Attr::default(), vec![b])),
+        ("Div", |b| Block::div(Attr::default(), vec![b])),
         ("BulletList", |b| Block::BulletList(vec![vec![b]])),
         ("OrderedList", |b| {
-            Block::OrderedList(Default::default(), vec![vec![b]])
+            Block::ordered_list(Default::default(), vec![vec![b]])
         }),
         ("DefinitionList", |b| {
             Block::DefinitionList(vec![(vec![Inline::Str("t".into())], vec![vec![b]])])
         }),
         ("Figure", |b| {
-            Block::Figure(Attr::default(), Caption::default(), vec![b])
+            Block::figure(Attr::default(), Caption::default(), vec![b])
         }),
         ("Table", table_of),
         ("Note", |b| Block::Para(vec![Inline::Note(vec![b])])),
@@ -74,7 +74,7 @@ fn wrappers() -> Vec<(&'static str, Wrap)> {
             other => other,
         }),
         ("Link", |b| match b {
-            Block::Para(inlines) => Block::Para(vec![Inline::Link(
+            Block::Para(inlines) => Block::Para(vec![Inline::link(
                 Attr::default(),
                 inlines,
                 Target::new("u", ""),
@@ -82,7 +82,7 @@ fn wrappers() -> Vec<(&'static str, Wrap)> {
             other => other,
         }),
         ("Span", |b| match b {
-            Block::Para(inlines) => Block::Para(vec![Inline::Span(Attr::default(), inlines)]),
+            Block::Para(inlines) => Block::Para(vec![Inline::span(Attr::default(), inlines)]),
             other => other,
         }),
     ]
@@ -116,7 +116,7 @@ fn the_default_depth_limit_is_safe_for_each_container_kind() {
             value = if level % 2 == 0 {
                 MetaValue::MetaList(vec![value])
             } else {
-                MetaValue::MetaMap([("k".to_string(), value)].into())
+                MetaValue::MetaMap([("k".into(), value)].into())
             };
         }
         let mut doc = Pandoc::default();
@@ -132,10 +132,18 @@ fn the_default_depth_limit_is_safe_for_each_container_kind() {
 fn dismantle(mut block: Block) {
     loop {
         let child = match &mut block {
-            Block::BlockQuote(content) | Block::Div(_, content) | Block::Figure(_, _, content) => {
+            Block::BlockQuote(content) => content.pop(),
+            Block::Div(b) => {
+                let (_, content) = &mut **b;
                 content.pop()
             }
-            Block::BulletList(items) | Block::OrderedList(_, items) => {
+            Block::Figure(b) => {
+                let (_, _, content) = &mut **b;
+                content.pop()
+            }
+            Block::BulletList(items) => items.pop().and_then(|mut item| item.pop()),
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
                 items.pop().and_then(|mut item| item.pop())
             }
             Block::DefinitionList(items) => items
@@ -150,9 +158,9 @@ fn dismantle(mut block: Block) {
                 .and_then(|mut cell| cell.content.pop()),
             Block::Para(inlines) => match inlines.pop() {
                 Some(Inline::Note(mut content)) => content.pop(),
-                Some(Inline::Emph(content))
-                | Some(Inline::Link(_, content, _))
-                | Some(Inline::Span(_, content)) => Some(Block::Para(content)),
+                Some(Inline::Emph(content)) => Some(Block::Para(content)),
+                Some(Inline::Link(b)) => Some(Block::Para(b.1)),
+                Some(Inline::Span(b)) => Some(Block::Para(b.1)),
                 _ => None,
             },
             _ => None,
@@ -257,7 +265,9 @@ fn body(blocks: Vec<Block>) -> Pandoc {
 }
 
 fn words(n: usize) -> Vec<Inline> {
-    (0..n).map(|i| Inline::Str(format!("w{i}"))).collect()
+    (0..n)
+        .map(|i| Inline::Str(format!("w{i}").into()))
+        .collect()
 }
 
 fn time_classes() -> Vec<TimeClass> {
@@ -364,7 +374,7 @@ fn metadata_at_the_depth_limit_passes_and_one_level_more_fails() {
     on_small_stack(|| {
         let wraps: [fn(MetaValue) -> MetaValue; 2] = [
             |v| MetaValue::MetaList(vec![v]),
-            |v| MetaValue::MetaMap([("k".to_string(), v)].into_iter().collect()),
+            |v| MetaValue::MetaMap([("k".into(), v)].into_iter().collect()),
         ];
         for wrap in wraps {
             assert!(filter_error(&mut deep_meta(128, wrap), b"return {}").is_ok());

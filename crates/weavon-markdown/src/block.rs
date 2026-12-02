@@ -23,7 +23,7 @@ pub(crate) use html::{html_attr, html_tag_len, starts_comment_or_pi};
 use html_containers::RestHandoff;
 pub(crate) use lines::Ln;
 use lines::{FenceMemo, FenceSearch, Tokens, blank, indent, trim_end_unescaped};
-pub(crate) use references::{escape_uri, normalize_key};
+pub(crate) use references::{escape_uri, escape_uri_cow, normalize_key};
 use references::{mmd_label, rebase_target, source_directory};
 
 use std::borrow::Cow;
@@ -38,12 +38,51 @@ use weavon_ast::{
 };
 use weavon_core::{Error, Extension, Extensions, LogMessage, ReaderOptions, Result, SourcePos};
 
-use crate::inline::decode_entities;
 use crate::tokens::{TokenIndex, TokenRules, View};
 use weavon_core::shared::{IdentifierSet, auto_identifier, parse_roman_numeral};
 
 /// The format name of a placeholder inline that holds raw Markdown text.
 pub(crate) const PLACEHOLDER: &str = "\u{0}markdown";
+
+/// Tells whether `format` is a phase-1 placeholder format.
+#[inline]
+pub(crate) fn is_placeholder_format(format: &Format) -> bool {
+    let s = format.as_str();
+    s.is_empty() || s.starts_with(PLACEHOLDER)
+}
+
+/// Raw source text of a pending heading, borrowing the shared line buffer when
+/// possible to avoid heap allocation.
+pub(crate) enum HeaderRaw {
+    Shared(Rc<str>, usize, usize),
+    Owned(Text),
+}
+
+impl HeaderRaw {
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            HeaderRaw::Shared(src, start, end) => src.get(*start..*end).unwrap_or(""),
+            HeaderRaw::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+/// Stored body of a footnote definition. Simple single-line plain paragraphs
+/// borrow the shared document buffer directly (zero heap allocations, zero
+/// deep-clone on use).
+pub(crate) enum NoteBody {
+    Blocks(Vec<Block>),
+    PlainLine(Rc<str>, usize, usize),
+}
+
+/// Phase-1 metadata for a heading, kept in `Parser::pending_headers` instead
+/// of allocating temporary `Attr::attributes` entries on every heading.
+pub(crate) struct PendingHeader {
+    pub(crate) level: i64,
+    pub(crate) line: u32,
+    pub(crate) raw_text: HeaderRaw,
+    pub(crate) label: Option<Text>,
+}
 
 /// The parser state of both phases.
 pub(crate) struct Parser {
@@ -67,15 +106,15 @@ pub(crate) struct Parser {
     pub header_refs: HashMap<Text, Target>,
     /// The largest number of characters of a key of `refs` or `header_refs`.
     pub longest_key: usize,
-    pub notes: HashMap<Text, (Vec<Block>, u64)>,
+    pub notes: HashMap<Rc<str>, (NoteBody, u64)>,
     pub expansion_left: u64,
     pub deadline: Option<std::time::Instant>,
     read_error: Option<Error>,
     deadline_steps: usize,
-    note_pos: Vec<(Text, SourcePos)>,
+    note_pos: Vec<(Rc<str>, SourcePos)>,
     /// The keys of the note references in the order of use. A parse that
     /// Pandoc discards truncates it.
-    pub used_notes: Vec<Text>,
+    pub used_notes: Vec<Rc<str>>,
     end_blank: bool,
     /// For the opening fence of a div (`Ln::src_id` and `Ln::text_start`),
     /// the number of lines to its closing fence, or `None` when it has no
@@ -124,6 +163,9 @@ pub(crate) struct Parser {
     strip_comments: bool,
     /// Some raw element has the format `KEPT_HTML`.
     kept_html: bool,
+    /// An escaped period emitted `ESCAPED_PERIOD` under `Smart`, so the final
+    /// cleanup walk is needed.
+    pub(crate) has_escaped_period: bool,
     /// The macro definitions of the raw TeX read so far (`latex_macros`).
     macros: weavon_latex_reader::Macros,
     /// The blocks being read are in an HTML element with Markdown content
@@ -144,6 +186,22 @@ pub(crate) struct Parser {
     gobble: usize,
     pub(crate) end_line: u32,
     pub(crate) meta: Meta,
+    /// Empty inline lists with capacity, one for each nested inline parse.
+    /// A parse fills one, and the result is a copy of the exact length, so
+    /// the growth of a list happens once, not at each paragraph.
+    pub(crate) inline_buffers: Vec<Vec<Inline>>,
+    /// Empty character lists with capacity, reused across inline parses.
+    pub(crate) char_buffers: Vec<Vec<char>>,
+    /// Reusable emphasis scratch buffers for `Inl::buf`.
+    pub(crate) emphasis_buffers: Vec<Vec<Inline>>,
+    /// Reusable temporary string buffer for key normalization and lookups.
+    pub(crate) scratch: Text,
+    /// The lookup tables of the last inline parse, for the next one.
+    pub(crate) spare_tables: Option<Rc<RefCell<crate::inline::Tables>>>,
+    /// Deferred heading metadata indexed by negative `Block::Header` levels.
+    pub(crate) pending_headers: Vec<PendingHeader>,
+    /// Reusable `Vec<Ln>` buffers for lists, quotes, definitions, and notes.
+    pub(crate) ln_buffers: Vec<Vec<Ln>>,
 }
 
 /// The characters that Pandoc trims as white space in Markdown. Other
@@ -189,10 +247,10 @@ impl Parser {
             yaml_resolve: weavon_yaml::ResolveOptions {
                 preserve_scalar_lexemes: options.preserve_yaml_types,
             },
-            source: source.to_string(),
+            source: Text::new(source),
             source_lines: Vec::new(),
             source_line: 1,
-            inline_directory: Text::new(),
+            inline_directory: Text::default(),
             max_depth,
             depth: 0,
             log: Vec::new(),
@@ -222,6 +280,7 @@ impl Parser {
             inline_cells: false,
             strip_comments: options.strip_comments,
             kept_html: false,
+            has_escaped_period: false,
             markdown_inside: false,
             in_fenced_div: false,
             macros: weavon_latex_reader::Macros::default(),
@@ -235,6 +294,13 @@ impl Parser {
             gobble: 0,
             end_line: 1,
             meta: Meta::default(),
+            inline_buffers: Vec::new(),
+            char_buffers: Vec::new(),
+            emphasis_buffers: Vec::new(),
+            scratch: Text::default(),
+            spare_tables: None,
+            pending_headers: Vec::new(),
+            ln_buffers: Vec::new(),
         }
     }
 
@@ -269,14 +335,22 @@ impl Parser {
 
     /// Makes a placeholder inline for raw Markdown text.
     pub(crate) fn placeholder(&self, text: &str) -> Inline {
-        let directory = if self.ext(Extension::RebaseRelativePaths) {
-            self.source_directory()
-        } else {
-            ""
-        };
+        self.placeholder_owned(text.into())
+    }
+
+    /// Makes a placeholder inline from an already-owned `Text`, avoiding a copy.
+    pub(crate) fn placeholder_owned(&self, text: Text) -> Inline {
+        let rebase = self.ext(Extension::RebaseRelativePaths);
+        // `source_line` is only read for example-list references (`@key`), and
+        // `inline_directory` only when `RebaseRelativePaths` is enabled. When
+        // neither can apply, an empty `Format` avoids allocating a `String`.
+        if !rebase && !text.contains('@') {
+            return Inline::raw_inline(Format::new(""), text);
+        }
+        let directory = if rebase { self.source_directory() } else { "" };
         // The name is `PLACEHOLDER`, the line and the directory. The digits
         // are written by hand, because this runs for each paragraph.
-        let mut name = String::with_capacity(PLACEHOLDER.len() + 11 + directory.len());
+        let mut name = Text::with_capacity(PLACEHOLDER.len() + 11 + directory.len());
         name.push_str(PLACEHOLDER);
         let mut digits = [0u8; 10];
         let mut start = digits.len();
@@ -292,7 +366,41 @@ impl Parser {
         name.extend(digits[start..].iter().map(|d| char::from(*d)));
         name.push(':');
         name.push_str(directory);
-        Inline::RawInline(Format::new(name), text.into())
+        Inline::raw_inline(Format::new(name), text)
+    }
+
+    /// Tells whether `text` has no constructs that depend on forward references,
+    /// document-order note/citation numbering, macros, raw HTML, task boxes, or
+    /// path rebasing, so its inlines can be parsed immediately in phase 1.
+    pub(crate) fn can_parse_eagerly(&self, text: &str) -> bool {
+        if self.depth + 8 >= self.max_depth || self.ext(Extension::RebaseRelativePaths) {
+            return false;
+        }
+        !text
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
+    }
+
+    /// Parses `text` eagerly when safe, otherwise returns a single-element
+    /// placeholder list for phase 2.
+    pub(crate) fn inline_or_placeholder(&mut self, text: &str) -> Vec<Inline> {
+        if self.depth + 8 < self.max_depth && !self.ext(Extension::RebaseRelativePaths) {
+            // `try_parse_plain_inlines` already rejects all forward-reference
+            // trigger bytes (`[`, `@`, `\`, `$`, `<`, `^`, `{`), so trying it
+            // first avoids a separate pre-scan on plain paragraphs and cells.
+            if let Some(fast) = self.try_parse_plain_inlines(text) {
+                return fast;
+            }
+            if !text
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{'))
+            {
+                return self.parse_inlines(text);
+            }
+        }
+        vec![self.placeholder(text)]
     }
 
     pub(crate) fn rebase_inline_target(&self, target: Text) -> Text {
@@ -340,16 +448,20 @@ impl Parser {
     pub(crate) fn parse_document(&mut self, text: &str) -> Result<Pandoc> {
         self.label_budget = text.len().saturating_add(4096);
         let tab_stop = self.tab_stop;
-        let mut lines: Vec<Ln> = Vec::new();
         let body = text.strip_suffix('\n').unwrap_or(text);
+        let mut lines: Vec<Ln> = Vec::with_capacity(body.len() / 32 + 4);
         if !text.is_empty() {
+            let doc_src: Rc<str> = Rc::from(body);
+            let mut offset = 0usize;
             for (i, line) in body.split('\n').enumerate() {
                 self.can_read();
                 if let Some(error) = self.read_error.take() {
                     return Err(error);
                 }
                 let n = u32::try_from(i + 1).unwrap_or(u32::MAX);
-                lines.push(Ln::expanded(line, tab_stop, n));
+                let end = offset + line.len();
+                lines.push(Ln::expanded_shared(&doc_src, offset, end, tab_stop, n));
+                offset = end + 1;
             }
         }
         let count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
@@ -375,7 +487,7 @@ impl Parser {
             start = self.mmd_title_block(&lines);
         }
         let rest = lines.get(start..).unwrap_or(&[]);
-        let blocks = self.blocks(rest)?;
+        let mut blocks = self.blocks(rest)?;
         if let Some(error) = self.read_error.take() {
             return Err(error);
         }
@@ -386,13 +498,12 @@ impl Parser {
         for value in meta.0.values_mut() {
             self.assign_meta_header_ids(value);
         }
-        let mut blocks = blocks;
         self.assign_header_ids(&mut blocks);
         for (key, value) in std::mem::take(&mut meta.0) {
             let value = self.resolve_meta(value);
             meta.insert(key, value);
         }
-        let blocks = self.resolve_document(blocks);
+        self.resolve_document(&mut blocks);
         if let Some(error) = self.read_error.take() {
             return Err(error);
         }
@@ -400,24 +511,24 @@ impl Parser {
         if self.kept_html {
             let html = || Format::new("html");
             weavon_ast::walk::walk_inlines_mut(&mut doc, |x| {
-                if let Inline::RawInline(format, _) = x
-                    && format.as_str() == crate::inline::KEPT_HTML
+                if let Inline::RawInline(b) = x
+                    && b.0.as_str() == crate::inline::KEPT_HTML
                 {
-                    *format = html();
+                    b.0 = html();
                 }
             });
             weavon_ast::walk::walk_blocks_mut(&mut doc, |x| {
-                if let Block::RawBlock(format, _) = x
-                    && format.as_str() == crate::inline::KEPT_HTML
+                if let Block::RawBlock(b) = x
+                    && b.0.as_str() == crate::inline::KEPT_HTML
                 {
-                    *format = html();
+                    b.0 = html();
                 }
             });
         }
         if self.ext(Extension::XBlockRefs) {
             crate::native::anchor_block_refs(&mut doc);
         }
-        if self.ext(Extension::Smart) {
+        if self.has_escaped_period && self.ext(Extension::Smart) {
             let mark = format!("{}.", crate::inline::ESCAPED_PERIOD);
             weavon_ast::walk::walk_inlines_mut(&mut doc, |x| {
                 // The character test is fast and rejects almost each string.
@@ -425,11 +536,20 @@ impl Parser {
                     && s.contains(crate::inline::ESCAPED_PERIOD)
                     && s.contains(&mark)
                 {
-                    *s = s.replace(&mark, ".");
+                    *s = Text::new(s.replace(&mark, "."));
                 }
             });
         }
         Ok(doc)
+    }
+
+    pub(super) fn take_ln_buf(&mut self) -> Vec<Ln> {
+        self.ln_buffers.pop().unwrap_or_default()
+    }
+
+    pub(super) fn put_ln_buf(&mut self, mut buf: Vec<Ln>) {
+        buf.clear();
+        self.ln_buffers.push(buf);
     }
 
     /// Parses lines into blocks.
@@ -455,9 +575,9 @@ impl Parser {
             if blank(&text) {
                 return Ok(Vec::new());
             }
-            return Ok(vec![Block::Para(vec![Inline::Str(
-                text.trim_matches(SPACE).to_string(),
-            )])]);
+            return Ok(vec![Block::Para(vec![Inline::Str(Text::new(
+                text.trim_matches(SPACE),
+            ))])]);
         }
         self.depth += 1;
         let result = self.blocks_inner(lines, gobble);
@@ -482,7 +602,14 @@ impl Parser {
         gobble: usize,
         fences: &mut FenceMemo,
     ) -> Result<Vec<Block>> {
-        let mut out = Vec::new();
+        // Most nested containers (list items, quotes, definitions, notes) hold
+        // a single block; starting at capacity 1 avoids allocating 4 * 144 = 576
+        // bytes for every 1-block container.
+        let mut out = if lines.len() <= 4 {
+            Vec::with_capacity(1)
+        } else {
+            Vec::new()
+        };
         let mut i = 0;
         while i < lines.len() && self.can_read() {
             crate::step(1);
@@ -517,38 +644,52 @@ impl Parser {
             self.source_line = line.n;
         }
         let s = line.t();
-        if let Some(n) = self.fenced_code(rest, i, fences, out) {
+        let ind = line.indent();
+        let first_byte = s.as_bytes().get(ind).copied().unwrap_or(0);
+        if matches!(first_byte, b'`' | b'~')
+            && let Some(n) = self.fenced_code(rest, i, fences, out)
+        {
             return Ok(n);
         }
         if prev_blank
+            && first_byte == b'-'
             && self.ext(Extension::YamlMetadataBlock)
             && let Some(n) = self.yaml_block(rest)?
         {
             return Ok(n);
         }
-        if let Some(n) = self.literate_code(rest, out) {
+        if self.ext(Extension::LiterateHaskell)
+            && let Some(n) = self.literate_code(rest, out)
+        {
             return Ok(n);
         }
-        if let Some(n) = self.list(rest, true, out)? {
+        if matches!(first_byte, b'*' | b'+' | b'-')
+            && let Some(n) = self.list(rest, true, out)?
+        {
             return Ok(n);
         }
         if armed {
             self.rest = RestHandoff::Html;
         }
-        let html = self.html_block(rest, out);
-        if self.rest == RestHandoff::Html {
-            self.rest = RestHandoff::Off;
+        if first_byte == b'<' || armed {
+            let html = self.html_block(rest, out);
+            if self.rest == RestHandoff::Html {
+                self.rest = RestHandoff::Off;
+            }
+            if let Some(n) = html? {
+                return Ok(n);
+            }
         }
-        if let Some(n) = html? {
+        if first_byte == b':'
+            && let Some(n) = self.fenced_div(rest, out)?
+        {
             return Ok(n);
         }
-        if let Some(n) = self.fenced_div(rest, out)? {
-            return Ok(n);
-        }
-        if let Some((_, content)) = self.atx(s)
+        if first_byte == b'#'
+            && let Some((_, content)) = self.atx(s)
             && self.ext(Extension::RawHtml)
             && self.ext(Extension::MarkdownInHtmlBlocks)
-            && is_block_tag(&content)
+            && is_block_tag(content)
             && let Some(offset) = s.find('<')
             && let Some(n) = self.paragraph_before_tag(rest, s, offset, out)?
         {
@@ -560,19 +701,25 @@ impl Parser {
         if let Some(n) = self.table(rest, out) {
             return Ok(n);
         }
-        if let Some(n) = self.line_block(rest, out) {
+        if first_byte == b'|'
+            && let Some(n) = self.line_block(rest, out)
+        {
             return Ok(n);
         }
-        if indent(s) >= 4 {
+        if ind >= 4 {
             return Ok(self.indented_code(rest, out));
         }
-        if let Some(n) = self.raw_tex_block(rest, out)? {
+        if first_byte == b'\\'
+            && let Some(n) = self.raw_tex_block(rest, out)?
+        {
             return Ok(n);
         }
-        if let Some(n) = self.block_quote(rest, out)? {
+        if first_byte == b'>'
+            && let Some(n) = self.block_quote(rest, out)?
+        {
             return Ok(n);
         }
-        if is_hrule(s) {
+        if matches!(first_byte, b'*' | b'-' | b'_') && is_hrule(s) {
             out.push(Block::HorizontalRule);
             return Ok(1);
         }
@@ -582,13 +729,17 @@ impl Parser {
         if let Some(n) = self.definition_list(rest, out)? {
             return Ok(n);
         }
-        if let Some(n) = self.note_definition(rest)? {
-            return Ok(n);
+        if first_byte == b'[' {
+            if let Some(n) = self.note_definition(rest)? {
+                return Ok(n);
+            }
+            if let Some(n) = self.reference(rest) {
+                return Ok(n);
+            }
         }
-        if let Some(n) = self.reference(rest) {
-            return Ok(n);
-        }
-        if let Some(n) = self.abbreviation(rest) {
+        if first_byte == b'*'
+            && let Some(n) = self.abbreviation(rest)
+        {
             return Ok(n);
         }
         self.paragraph(lines, i, fences, out)
@@ -691,7 +842,17 @@ impl Parser {
         // The first line of the text that has no open comment yet.
         let mut scan_from = 0;
         let rules = self.token_rules(false);
-        let mut covered = fences.tokens.reach(all, at, rules) - at;
+        let has_token_start = |line: &Ln| {
+            line.t()
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'`' | b'$' | b'\\' | b'<' | b']' | b'{'))
+        };
+        let mut covered = if lines.first().is_some_and(has_token_start) {
+            fences.tokens.reach(all, at, rules) - at
+        } else {
+            0
+        };
         while let Some(line) = lines.get(j).filter(|_| !tagged) {
             crate::step(1);
             let inside = j <= covered;
@@ -737,24 +898,63 @@ impl Parser {
                 }
             }
             tagged = !inside && has_tag(self, line);
-            if !inside {
+            if !inside && has_token_start(line) {
                 covered = fences.tokens.reach(all, at + j, rules) - at;
             }
             j += 1;
         }
-        let text: Vec<&str> = lines
-            .get(..j)
-            .unwrap_or(&[])
-            .iter()
-            .map(|l| l.t())
-            .collect();
-        let text = text.join("\n");
-        if let Some(k) = self.inline_block_tag(&text)
-            && let Some(n) = self.paragraph_before_tag(lines, &text, k, out)?
-        {
-            return Ok(n);
-        }
-        let inlines = vec![self.placeholder(text.trim_start_matches(SPACE))];
+        let para_lines = lines.get(..j).unwrap_or(&[]);
+        let inlines = match para_lines {
+            [only] => {
+                let text = only.t();
+                if let Some(k) = self.inline_block_tag(text)
+                    && let Some(n) = self.paragraph_before_tag(lines, text, k, out)?
+                {
+                    return Ok(n);
+                }
+                self.inline_or_placeholder(text.trim_start_matches(SPACE))
+            }
+            _ => {
+                // Join into a reusable scratch buffer first so eager multi-line
+                // paragraphs (e.g. blockquotes) do not allocate a temporary String.
+                let mut scratch = std::mem::take(&mut self.scratch);
+                scratch.clear();
+                for (idx, line) in para_lines.iter().enumerate() {
+                    if idx > 0 {
+                        scratch.push('\n');
+                    }
+                    scratch.push_str(line.t());
+                }
+                if let Some(k) = self.inline_block_tag(&scratch) {
+                    let owned = scratch.clone();
+                    self.scratch = scratch;
+                    if let Some(n) = self.paragraph_before_tag(lines, &owned, k, out)? {
+                        return Ok(n);
+                    }
+                    self.inline_or_placeholder(owned.trim_start_matches(SPACE))
+                } else {
+                    let trimmed = scratch.trim_start_matches(SPACE);
+                    let inlines =
+                        if self.depth + 8 < self.max_depth
+                            && !self.ext(Extension::RebaseRelativePaths)
+                        {
+                            if let Some(fast) = self.try_parse_plain_inlines(trimmed) {
+                                fast
+                            } else if !trimmed.as_bytes().iter().any(|&b| {
+                                matches!(b, b'[' | b'@' | b'\\' | b'$' | b'<' | b'^' | b'{')
+                            }) {
+                                self.parse_inlines(trimmed)
+                            } else {
+                                vec![self.placeholder(trimmed)]
+                            }
+                        } else {
+                            vec![self.placeholder(trimmed)]
+                        };
+                    self.scratch = scratch;
+                    inlines
+                }
+            }
+        };
         if boundary == ParagraphBoundary::Paragraph
             || (boundary == ParagraphBoundary::Continue && self.end_blank)
         {

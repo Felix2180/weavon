@@ -23,7 +23,7 @@ impl Sources {
     /// Makes the input from one string with no source name.
     pub fn from_text(text: impl Into<Text>) -> Self {
         Sources(vec![Source {
-            name: Text::new(),
+            name: Text::default(),
             text: text.into(),
         }])
     }
@@ -34,7 +34,7 @@ impl Sources {
     /// One more newline separates each source from the next one. Thus the
     /// last paragraph of a file does not continue in the next file.
     pub fn concat(&self) -> Text {
-        let mut out = Text::new();
+        let mut out = Text::default();
         for (index, source) in self.0.iter().enumerate() {
             if index > 0 {
                 out.push('\n');
@@ -133,7 +133,7 @@ impl Output {
     /// Returns the output as bytes. Text is in UTF-8.
     pub fn into_bytes(self) -> Vec<u8> {
         match self {
-            Output::Text(text) => text.into_bytes(),
+            Output::Text(text) => text.into_string().into_bytes(),
             Output::Binary(bytes) => bytes,
         }
     }
@@ -250,7 +250,7 @@ mod tests {
             })
         }
         fn write(doc: &Pandoc, _: &WriterOptions, _: &mut Context) -> Result<Text> {
-            Ok(format!("{} blocks", doc.blocks.len()))
+            Ok(format!("{} blocks", doc.blocks.len()).into())
         }
         let mut context = Context::pure();
         let reader = Reader::Text(Arc::new(read));
@@ -277,11 +277,13 @@ mod tests {
     #[test]
     fn template_writers_report_their_capability_and_render_the_template() {
         fn write(_: &Pandoc, options: &WriterOptions, _: &mut Context) -> Result<Text> {
-            Ok(options
-                .template
-                .as_ref()
-                .map(|template| template.render(&options.variables).render(None))
-                .unwrap_or_else(|| "fragment".to_owned()))
+            Ok(weavon_ast::Text::from(
+                options
+                    .template
+                    .as_ref()
+                    .map(|template| template.render(&options.variables).render(None))
+                    .unwrap_or_else(|| "fragment".to_owned()),
+            ))
         }
 
         let writer = Writer::Text(Arc::new(TemplateWriter(write)));

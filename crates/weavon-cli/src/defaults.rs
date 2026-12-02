@@ -108,12 +108,12 @@ fn apply_file(
         });
     if stack.contains(&path) {
         let referrer = stack.last().unwrap_or(&path);
-        return Err(Error::Some(format!(
-            "Error: Circular defaults file reference in '{referrer}'"
-        )));
+        return Err(Error::Some(
+            format!("Error: Circular defaults file reference in '{referrer}'").into(),
+        ));
     }
     let text = crate::node::utf8_text(&bytes)
-        .map_err(|error| Error::Parse(error.report(Entrance::DefaultsFile { name: &path })))?
+        .map_err(|error| Error::Parse(error.report(Entrance::DefaultsFile { name: &path }).into()))?
         .to_owned();
     // Pandoc reads a file that starts with `{` as JSON, whatever its name.
     let json = text
@@ -122,15 +122,20 @@ fn apply_file(
     let root = if json {
         match parse_json(&text) {
             Ok(node) => node,
-            Err(message) => return Err(Error::Parse(format!("Error parsing {file}:\n{message}"))),
+            Err(message) => {
+                return Err(Error::Parse(
+                    format!("Error parsing {file}:\n{message}").into(),
+                ));
+            }
         }
     } else {
         let limits = Limits {
             max_depth: loader.max_depth(),
             ..Limits::default()
         };
-        weavon_yaml::parse_single(&text, limits)
-            .map_err(|error| Error::Parse(error.report(Entrance::DefaultsFile { name: &file })))?
+        weavon_yaml::parse_single(&text, limits).map_err(|error| {
+            Error::Parse(error.report(Entrance::DefaultsFile { name: &file }).into())
+        })?
     };
     let source = Source {
         file: &file,
@@ -190,10 +195,13 @@ fn apply_file(
             // Each file of a chain adds a call, so the nesting limit keeps the
             // chain inside the stack. Pandoc has no limit.
             if !names.is_empty() && stack.len() >= context.loader.max_depth() {
-                return Err(Error::Some(format!(
-                    "Error: Defaults files are nested deeper than {} levels in '{file}'",
-                    context.loader.max_depth()
-                )));
+                return Err(Error::Some(
+                    format!(
+                        "Error: Defaults files are nested deeper than {} levels in '{file}'",
+                        context.loader.max_depth()
+                    )
+                    .into(),
+                ));
             }
             for nested in names {
                 apply_file(
@@ -357,9 +365,9 @@ impl Source<'_> {
             } else {
                 format!("['{key}']")
             };
-            return Error::Parse(format!(
-                "Error parsing {file}:\nError in ${key}{item}: {message}"
-            ));
+            return Error::Parse(
+                format!("Error parsing {file}:\nError in ${key}{item}: {message}").into(),
+            );
         }
         let message = if key.is_empty() {
             message.to_owned()
@@ -367,7 +375,9 @@ impl Source<'_> {
             format!("{key}{item}: {message}")
         };
         Error::Parse(
-            YamlError::at(self.text, mark, message).report(Entrance::DefaultsFile { name: file }),
+            YamlError::at(self.text, mark, message)
+                .report(Entrance::DefaultsFile { name: file })
+                .into(),
         )
     }
 }
@@ -419,16 +429,25 @@ impl FileContext<'_> {
 /// `normalise` function of Haskell does.
 pub fn collapse_separators(path: &str) -> String {
     let absolute = path.starts_with('/');
-    let parts: Vec<&str> = path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
-    let joined = parts.join("/");
-    match (absolute, joined.is_empty()) {
-        (true, _) => format!("/{joined}"),
-        (false, true) => ".".to_owned(),
-        (false, false) => joined,
+    let mut out = String::with_capacity(path.len().max(1));
+    if absolute {
+        out.push('/');
     }
+    let mut first = true;
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if !first {
+            out.push('/');
+        }
+        out.push_str(part);
+        first = false;
+    }
+    if !absolute && first {
+        out.push('.');
+    }
+    out
 }
 
 /// Removes `.` parts and empty parts of a path, as Pandoc does for an expanded path.
@@ -528,6 +547,81 @@ fn list(node: &Node) -> std::result::Result<&[Node], KeyError> {
     }
 }
 
+/// An enumerated string value of a defaults key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumKind {
+    /// `wrap`: `auto | none | preserve`.
+    Wrap,
+    /// `top-level-division`: `section | chapter | part | default`.
+    Division,
+    /// `track-changes`: `accept | reject | all`.
+    Changes,
+    /// `reference-location`: `block | section | document`.
+    Location,
+    /// `figure-caption-position` / `table-caption-position`: `above | below`.
+    Caption,
+    /// `email-obfuscation`: `none | references | javascript`.
+    Obfuscation,
+    /// `cite-method`: `citeproc | natbib | biblatex`.
+    Cite,
+}
+
+impl EnumKind {
+    fn error_prefix(self) -> &'static str {
+        match self {
+            EnumKind::Wrap => "Unknown wrap method",
+            EnumKind::Division => "Unknown top level division",
+            EnumKind::Changes => "Unknown track changes method",
+            EnumKind::Location => "Unknown reference location",
+            EnumKind::Caption => "Unknown caption position",
+            EnumKind::Obfuscation => "Unknown obfuscation method",
+            EnumKind::Cite => "Unknown citation method:",
+        }
+    }
+
+    fn accepts(self, name: &str) -> bool {
+        match self {
+            EnumKind::Wrap => matches!(name, "auto" | "none" | "preserve"),
+            EnumKind::Division => matches!(name, "section" | "chapter" | "part" | "default"),
+            EnumKind::Changes => matches!(name, "accept" | "reject" | "all"),
+            EnumKind::Location => matches!(name, "block" | "section" | "document"),
+            EnumKind::Caption => matches!(name, "above" | "below"),
+            EnumKind::Obfuscation => matches!(name, "none" | "references" | "javascript"),
+            EnumKind::Cite => matches!(name, "citeproc" | "natbib" | "biblatex"),
+        }
+    }
+}
+
+/// A Haskell constructor string value of a defaults key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstructorKind {
+    /// `eol`: `crlf | lf | native`.
+    LineEnding,
+    /// `ipynb-output`: `IpynbOutputAll | IpynbOutputNone | IpynbOutputBest`.
+    IpynbOutput,
+}
+
+impl ConstructorKind {
+    fn type_name(self) -> &'static str {
+        match self {
+            ConstructorKind::LineEnding => "LineEnding",
+            ConstructorKind::IpynbOutput => "IpynbOutput",
+        }
+    }
+
+    fn accepts(self, name: &str) -> bool {
+        match self {
+            ConstructorKind::LineEnding => matches!(name, "crlf" | "lf" | "native"),
+            ConstructorKind::IpynbOutput => {
+                matches!(
+                    name,
+                    "IpynbOutputAll" | "IpynbOutputNone" | "IpynbOutputBest"
+                )
+            }
+        }
+    }
+}
+
 /// The type of the value of a defaults key, as Pandoc decodes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueType {
@@ -551,10 +645,10 @@ pub enum ValueType {
     OptInt,
     /// A list of integers.
     IntList,
-    /// One of the names; the text starts the message for another value.
-    Enum(&'static str, &'static [&'static str]),
-    /// One of the constructor names of the Haskell type.
-    Constructor(&'static str, &'static [&'static str]),
+    /// One of the names of [`EnumKind`].
+    Enum(EnumKind),
+    /// One of the constructor names of [`ConstructorKind`].
+    Constructor(ConstructorKind),
     /// A value that the setter decodes itself.
     Special,
 }
@@ -574,80 +668,103 @@ enum Decoded {
     Special,
 }
 
-const WRAP: &[&str] = &["auto", "none", "preserve"];
-const DIVISION: &[&str] = &["section", "chapter", "part", "default"];
-const CHANGES: &[&str] = &["accept", "reject", "all"];
-const LOCATION: &[&str] = &["block", "section", "document"];
-const CAPTION: &[&str] = &["above", "below"];
-const OBFUSCATION: &[&str] = &["none", "references", "javascript"];
-const CITE: &[&str] = &["citeproc", "natbib", "biblatex"];
-const EOL: &[&str] = &["crlf", "lf", "native"];
-const IPYNB: &[&str] = &["IpynbOutputAll", "IpynbOutputNone", "IpynbOutputBest"];
-
-/// Each key of a defaults file and the type of its value. The types come
-/// from the oracle matrix in `conformance/cases/cli/defaults-types.toml`.
-#[rustfmt::skip]
-pub const KEYS: &[(&str, ValueType)] = &[
-    ("from", ValueType::OptText), ("reader", ValueType::OptText),
-    ("to", ValueType::OptText), ("writer", ValueType::OptText),
-    ("output-file", ValueType::OptText), ("input-file", ValueType::OptTextOrList),
-    ("input-files", ValueType::OptTextList), ("data-dir", ValueType::Text),
-    ("defaults", ValueType::TextOrList), ("metadata", ValueType::Special),
-    ("metadata-file", ValueType::TextOrList), ("metadata-files", ValueType::TextList),
-    ("file-scope", ValueType::Bool), ("sandbox", ValueType::Bool),
-    ("standalone", ValueType::Bool), ("template", ValueType::OptText),
-    ("variables", ValueType::Special), ("wrap", ValueType::Enum("Unknown wrap method", WRAP)),
-    ("ascii", ValueType::Bool), ("toc", ValueType::Bool), ("table-of-contents", ValueType::Bool),
-    ("toc-depth", ValueType::Int), ("lof", ValueType::Bool), ("list-of-figures", ValueType::Bool),
-    ("lot", ValueType::Bool), ("list-of-tables", ValueType::Bool),
-    ("number-sections", ValueType::Bool), ("number-offset", ValueType::IntList),
-    ("top-level-division", ValueType::Enum("Unknown top level division", DIVISION)),
-    ("extract-media", ValueType::OptText), ("resource-path", ValueType::TextList),
-    ("include-in-header", ValueType::TextOrList), ("include-before-body", ValueType::TextOrList),
-    ("include-after-body", ValueType::TextOrList), ("syntax-highlighting", ValueType::Text),
-    ("highlight-style", ValueType::Text), ("syntax-definition", ValueType::TextOrList),
-    ("syntax-definitions", ValueType::TextList), ("dpi", ValueType::Int),
-    ("eol", ValueType::Constructor("LineEnding", EOL)), ("columns", ValueType::Int),
-    ("preserve-tabs", ValueType::Bool), ("tab-stop", ValueType::Int),
-    ("pdf-engine", ValueType::OptText), ("pdf-engine-opt", ValueType::TextOrList),
-    ("pdf-engine-opts", ValueType::TextList), ("reference-doc", ValueType::OptText),
-    ("self-contained", ValueType::Bool), ("embed-resources", ValueType::Bool),
-    ("link-images", ValueType::Bool), ("request-headers", ValueType::Special),
-    ("no-check-certificate", ValueType::Bool), ("abbreviations", ValueType::OptText),
-    ("indented-code-classes", ValueType::TextList), ("default-image-extension", ValueType::Text),
-    ("filters", ValueType::Special), ("citeproc", ValueType::Bool),
-    ("shift-heading-level-by", ValueType::Int),
-    ("track-changes", ValueType::Enum("Unknown track changes method", CHANGES)),
-    ("strip-comments", ValueType::Bool), ("reference-links", ValueType::Bool),
-    ("reference-location", ValueType::Enum("Unknown reference location", LOCATION)),
-    ("figure-caption-position", ValueType::Enum("Unknown caption position", CAPTION)),
-    ("table-caption-position", ValueType::Enum("Unknown caption position", CAPTION)),
-    ("markdown-headings", ValueType::Text), ("list-tables", ValueType::Bool),
-    ("listings", ValueType::Bool), ("incremental", ValueType::Bool),
-    ("slide-level", ValueType::OptInt), ("section-divs", ValueType::Bool),
-    ("html-q-tags", ValueType::Bool),
-    ("email-obfuscation", ValueType::Enum("Unknown obfuscation method", OBFUSCATION)),
-    ("identifier-prefix", ValueType::Text), ("title-prefix", ValueType::OptText),
-    ("css", ValueType::TextOrList), ("epub-subdirectory", ValueType::Text),
-    ("epub-cover-image", ValueType::OptText), ("epub-title-page", ValueType::Bool),
-    ("epub-metadata", ValueType::OptText), ("epub-fonts", ValueType::TextList),
-    ("split-level", ValueType::Int), ("epub-chapter-level", ValueType::Int),
-    ("chunk-template", ValueType::Text),
-    ("ipynb-output", ValueType::Constructor("IpynbOutput", IPYNB)),
-    ("cite-method", ValueType::Enum("Unknown citation method:", CITE)),
-    ("bibliography", ValueType::TextOrList), ("csl", ValueType::OptText),
-    ("citation-abbreviations", ValueType::OptText), ("html-math-method", ValueType::Special),
-    ("math-method", ValueType::Special),
-    ("trace", ValueType::Bool), ("dump-args", ValueType::Bool), ("ignore-args", ValueType::Bool),
-    ("verbosity", ValueType::Special), ("fail-if-warnings", ValueType::Bool),
-    ("log-file", ValueType::OptText),
-];
-
 /// Returns the type of a key, or `None` for a key that Pandoc does not know.
+///
+/// The types come from the oracle matrix in `conformance/cases/cli/defaults-types.toml`.
 pub fn value_type(key: &str) -> Option<ValueType> {
-    KEYS.iter()
-        .find(|(name, _)| *name == key)
-        .map(|(_, kind)| *kind)
+    Some(match key {
+        "from"
+        | "reader"
+        | "to"
+        | "writer"
+        | "output-file"
+        | "template"
+        | "extract-media"
+        | "pdf-engine"
+        | "reference-doc"
+        | "abbreviations"
+        | "title-prefix"
+        | "epub-cover-image"
+        | "epub-metadata"
+        | "csl"
+        | "citation-abbreviations"
+        | "log-file" => ValueType::OptText,
+        "input-file" => ValueType::OptTextOrList,
+        "input-files" => ValueType::OptTextList,
+        "data-dir"
+        | "syntax-highlighting"
+        | "highlight-style"
+        | "default-image-extension"
+        | "markdown-headings"
+        | "identifier-prefix"
+        | "epub-subdirectory"
+        | "chunk-template" => ValueType::Text,
+        "defaults"
+        | "metadata-file"
+        | "include-in-header"
+        | "include-before-body"
+        | "include-after-body"
+        | "syntax-definition"
+        | "pdf-engine-opt"
+        | "css"
+        | "bibliography" => ValueType::TextOrList,
+        "metadata" | "variables" | "request-headers" | "filters" | "html-math-method"
+        | "math-method" | "verbosity" => ValueType::Special,
+        "metadata-files"
+        | "resource-path"
+        | "syntax-definitions"
+        | "pdf-engine-opts"
+        | "indented-code-classes"
+        | "epub-fonts" => ValueType::TextList,
+        "file-scope"
+        | "sandbox"
+        | "standalone"
+        | "ascii"
+        | "toc"
+        | "table-of-contents"
+        | "lof"
+        | "list-of-figures"
+        | "lot"
+        | "list-of-tables"
+        | "number-sections"
+        | "preserve-tabs"
+        | "self-contained"
+        | "embed-resources"
+        | "link-images"
+        | "no-check-certificate"
+        | "citeproc"
+        | "strip-comments"
+        | "reference-links"
+        | "list-tables"
+        | "listings"
+        | "incremental"
+        | "section-divs"
+        | "html-q-tags"
+        | "epub-title-page"
+        | "trace"
+        | "dump-args"
+        | "ignore-args"
+        | "fail-if-warnings" => ValueType::Bool,
+        "toc-depth"
+        | "dpi"
+        | "columns"
+        | "tab-stop"
+        | "shift-heading-level-by"
+        | "split-level"
+        | "epub-chapter-level" => ValueType::Int,
+        "slide-level" => ValueType::OptInt,
+        "number-offset" => ValueType::IntList,
+        "wrap" => ValueType::Enum(EnumKind::Wrap),
+        "top-level-division" => ValueType::Enum(EnumKind::Division),
+        "eol" => ValueType::Constructor(ConstructorKind::LineEnding),
+        "track-changes" => ValueType::Enum(EnumKind::Changes),
+        "reference-location" => ValueType::Enum(EnumKind::Location),
+        "figure-caption-position" | "table-caption-position" => ValueType::Enum(EnumKind::Caption),
+        "email-obfuscation" => ValueType::Enum(EnumKind::Obfuscation),
+        "ipynb-output" => ValueType::Constructor(ConstructorKind::IpynbOutput),
+        "cite-method" => ValueType::Enum(EnumKind::Cite),
+        _ => return None,
+    })
 }
 
 fn text_list(node: &Node) -> std::result::Result<Vec<String>, KeyError> {
@@ -696,17 +813,23 @@ fn decode(node: &Node, kind: ValueType) -> std::result::Result<Decoded, KeyError
                 .map(|(index, item)| int(item).map_err(|e| at(index, e)))
                 .collect::<std::result::Result<_, _>>()?,
         ),
-        ValueType::Enum(what, names) => match node.resolve() {
-            Value::String(name) if names.contains(&name) => Decoded::Name(name.to_owned()),
+        ValueType::Enum(kind) => match node.resolve() {
+            Value::String(name) if kind.accepts(name) => Decoded::Name(name.to_owned()),
             // The JSON text of a string is the string in quotes, as Pandoc prints it.
-            _ => return Err((format!("{what} {}", json_text(node)), node.mark())),
+            _ => {
+                return Err((
+                    format!("{} {}", kind.error_prefix(), json_text(node)),
+                    node.mark(),
+                ));
+            }
         },
-        ValueType::Constructor(type_name, names) => match node.resolve() {
-            Value::String(name) if names.contains(&name) => Decoded::Name(name.to_owned()),
+        ValueType::Constructor(kind) => match node.resolve() {
+            Value::String(name) if kind.accepts(name) => Decoded::Name(name.to_owned()),
             Value::String(name) => {
                 return Err((
                     format!(
-                        "When parsing Text.Pandoc.App.Opt.{type_name} expected a String with the tag of a constructor but got {name}."
+                        "When parsing Text.Pandoc.App.Opt.{} expected a String with the tag of a constructor but got {name}.",
+                        kind.type_name()
                     ),
                     node.mark(),
                 ));
@@ -714,7 +837,8 @@ fn decode(node: &Node, kind: ValueType) -> std::result::Result<Decoded, KeyError
             _ => {
                 return Err((
                     format!(
-                        "When parsing Text.Pandoc.App.Opt.{type_name} expected String but got {}.",
+                        "When parsing Text.Pandoc.App.Opt.{} expected String but got {}.",
+                        kind.type_name(),
                         node.type_name()
                     ),
                     node.mark(),
@@ -738,12 +862,12 @@ fn meta_value(node: &Node) -> MetaValue {
         Kind::Mapping(entries) => MetaValue::MetaMap(
             entries
                 .iter()
-                .map(|(k, v)| (key_text(k), meta_value(v)))
+                .map(|(k, v)| (key_text(k).into(), meta_value(v)))
                 .collect(),
         ),
         Kind::Scalar { .. } => match node.as_bool() {
             Some(b) => MetaValue::MetaBool(b),
-            None => MetaValue::MetaString(node.text_form().unwrap_or_default()),
+            None => MetaValue::MetaString(node.text_form().unwrap_or_default().into()),
         },
     }
 }
@@ -1337,7 +1461,7 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
         assert_eq!(s.filters[6], Filter::Lua("z.lua".to_owned()));
         assert_eq!(
             s.html_math_method,
-            weavon::HtmlMathMethod::MathJax("u".to_owned())
+            weavon::HtmlMathMethod::MathJax("u".into())
         );
         assert_eq!(s.request_headers, [("A".to_owned(), "b".to_owned())]);
         assert_eq!(s.verbosity, Verbosity::Error);
@@ -1459,7 +1583,7 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
         assert_eq!(s.from.as_deref(), Some("bad"));
         assert_eq!(
             s.metadata,
-            [("a".to_owned(), MetaValue::MetaString("1".to_owned()))]
+            [("a".to_owned(), MetaValue::MetaString("1".into()))]
         );
         // The first unknown key in sorted order is named.
         let (result, _) = load(&[("d.yaml", "foo: 1\nbar: 2\n")], "d.yaml");

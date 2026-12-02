@@ -319,9 +319,7 @@ impl<'a, 'd> State<'a, 'd> {
                 content = self.blocks(&cell.content)?;
                 content += match cell.content.last() {
                     Some(Block::Para(_)) => layout::cr(),
-                    Some(Block::CodeBlock(_, code)) if textile_native_code(code) => {
-                        layout::blankline()
-                    }
+                    Some(Block::CodeBlock(b)) if textile_native_code(&b.1) => layout::blankline(),
                     _ => Doc::default(),
                 };
             }

@@ -48,7 +48,7 @@ impl Writer<'_> {
                 Wiki::Media => escape_html(text),
                 Wiki::Doku => escape_doku(text),
                 Wiki::Jira => escape_jira(text, isolated),
-                Wiki::Creole => text.clone(),
+                Wiki::Creole => text.to_string(),
             },
             Inline::Space => " ".into(),
             Inline::SoftBreak
@@ -71,7 +71,11 @@ impl Writer<'_> {
             Inline::SmallCaps(items) if self.wiki == Wiki::Jira => {
                 self.mark(items, ["", "", "*"], adjacent, depth)?
             }
-            Inline::SmallCaps(items) | Inline::Cite(_, items) => self.inlines(items, depth + 1)?,
+            Inline::SmallCaps(items) => self.inlines(items, depth + 1)?,
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                self.inlines(items, depth + 1)?
+            }
             Inline::Quoted(kind, items) => {
                 let body = self.inlines(items, depth + 1)?;
                 match kind {
@@ -81,12 +85,15 @@ impl Writer<'_> {
                     QuoteType::SingleQuote => format!("‘{body}’"),
                 }
             }
-            Inline::Code(_, text) => match self.wiki {
-                Wiki::Media => format!("<code>{}</code>", escape_html(text)),
-                Wiki::Doku => format!("''%%{text}%%''"),
-                Wiki::Jira => format!("{{{{{}}}}}", escape_jira(text, false)),
-                Wiki::Creole => text.clone(),
-            },
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                match self.wiki {
+                    Wiki::Media => format!("<code>{}</code>", escape_html(text)),
+                    Wiki::Doku => format!("''%%{text}%%''"),
+                    Wiki::Jira => format!("{{{{{}}}}}", escape_jira(text, false)),
+                    Wiki::Creole => text.to_string(),
+                }
+            }
             Inline::Math(kind, text) => match self.wiki {
                 Wiki::Media => format!(
                     "<math display=\"{}\">{text}</math>",
@@ -105,24 +112,28 @@ impl Writer<'_> {
                     format!("{delim}{text}{delim}")
                 }
                 Wiki::Jira => self.jira_math(*kind, text, depth)?,
-                Wiki::Creole => text.clone(),
+                Wiki::Creole => text.to_string(),
             },
-            Inline::RawInline(format, text)
-                if format.0 == self.wiki.name()
-                    || self.wiki == Wiki::Media && format.0 == "html" =>
+            Inline::RawInline(b)
+                if b.0.0 == self.wiki.name() || self.wiki == Wiki::Media && b.0.0 == "html" =>
             {
-                text.clone()
+                b.1.to_string()
             }
-            Inline::RawInline(format, text)
+            Inline::RawInline(b)
                 if self.wiki == Wiki::Doku
-                    && format.0 == "html"
+                    && b.0.0 == "html"
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
+                let (_, text) = &**b;
                 format!("<html>{text}</html>")
             }
-            Inline::RawInline(_, _) => String::new(),
-            Inline::Link(attr, items, target) => self.link(attr, items, target, depth + 1)?,
-            Inline::Image(attr, items, target) => {
+            Inline::RawInline(_) => String::new(),
+            Inline::Link(b) => {
+                let (attr, items, target) = &**b;
+                self.link(attr, items, target, depth + 1)?
+            }
+            Inline::Image(b) => {
+                let (attr, items, target) = &**b;
                 self.image(attr, items, target, !self.in_figure, depth + 1)?
             }
             Inline::Note(blocks) => match self.wiki {
@@ -163,7 +174,8 @@ impl Writer<'_> {
                 }
                 Wiki::Creole => String::new(),
             },
-            Inline::Span(attr, items) => {
+            Inline::Span(b) => {
+                let (attr, items) = &**b;
                 let body = self.inlines(items, depth + 1)?;
                 match self.wiki {
                     Wiki::Media => {
@@ -263,7 +275,7 @@ impl Writer<'_> {
             {
                 format!("<{text}>")
             }
-            Wiki::Doku if matching => target.url.clone(),
+            Wiki::Doku if matching => target.url.to_string(),
             Wiki::Doku => format!("[[{url}|{body}]]"),
             Wiki::Jira if attr.has_class("attachment") => format!("[^{url}]"),
             Wiki::Jira if matching || url.strip_prefix("mailto:") == Some(body.as_str()) => {
@@ -281,8 +293,8 @@ impl Writer<'_> {
             Ok(inlines) => self.inlines(&inlines, depth)?,
             Err(error) => {
                 self.messages.push(LogMessage::CouldNotConvertTexMath(
-                    tex.to_owned(),
-                    error.detail(tex),
+                    tex.into(),
+                    error.detail(tex).into(),
                 ));
                 let delim = if display { "$$" } else { "$" };
                 let escaped = escape_jira_math(tex);
@@ -347,7 +359,11 @@ impl Writer<'_> {
                         let _ = write!(out, "|{body}");
                     }
                 } else {
-                    let label = if alt.is_empty() { &target.title } else { &body };
+                    let label = if alt.is_empty() {
+                        target.title.as_str()
+                    } else {
+                        body.as_str()
+                    };
                     if !label.is_empty() {
                         let _ = write!(out, "|{label}");
                     }
@@ -362,9 +378,9 @@ impl Writer<'_> {
                     format!("?{size}")
                 };
                 let label = if target.title.is_empty() {
-                    &body
+                    body.as_str()
                 } else {
-                    &target.title
+                    target.title.as_str()
                 };
                 let label = if label.is_empty() {
                     String::new()

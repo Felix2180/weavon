@@ -236,8 +236,9 @@ impl Renderer<'_> {
         let mut single_image = None;
         let mut missing_image = None;
         if let [Block::Plain(inlines) | Block::Para(inlines)] = blocks
-            && let [Inline::Image(_, alt, target)] = inlines.as_slice()
+            && let [Inline::Image(b)] = inlines.as_slice()
         {
+            let (_, alt, target) = &**b;
             if self.ensure_image(&target.url)? {
                 single_image = Some(if caption.long.is_empty() {
                     "Figure"

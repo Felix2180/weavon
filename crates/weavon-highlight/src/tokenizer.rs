@@ -74,6 +74,10 @@ pub fn highlight(
     tokenize(registry, syntax, text, max_depth)
 }
 
+/// The number of context targets that [`Tokenizer::target`] keeps in a
+/// list.
+const LISTED_TARGETS: usize = 16;
+
 /// The switch of a fallthrough without a target.
 const POP: &[ContextSwitch] = &[ContextSwitch::Pop];
 
@@ -188,8 +192,8 @@ pub(crate) fn lookup_context<'s>(syntax: &'s Syntax, name: &str) -> Option<&'s C
 }
 
 /// The smallest and the largest number of rules of a context with an
-/// index. A short context gains little from it.
-const INDEXED_RULES: std::ops::RangeInclusive<usize> = 8..=64;
+/// index. A context of one rule gains nothing from it.
+const INDEXED_RULES: std::ops::RangeInclusive<usize> = 2..=64;
 
 /// The index of `rules` by the next character, or `None` for a context
 /// whose number of rules is not in [`INDEXED_RULES`].
@@ -268,24 +272,52 @@ fn may_start(rule: &Rule, c: Option<char>) -> bool {
     }
 }
 
+/// A token of the current line before [`normalize`]: the type and the
+/// byte range of the text in the line.
+type Piece = (TokenType, usize, usize);
+
 /// `normalizeHighlighting`: drops empty tokens and joins a token with the
-/// directly following tokens of the same type.
-fn normalize(tokens: Vec<Token>) -> Vec<Token> {
-    let mut out: Vec<Token> = Vec::new();
-    // True when the last token of `out` can take more text: the tokens
-    // between it and the current one were all of its type.
+/// directly following tokens of the same type. Each token of the result
+/// gets one allocation for its text.
+fn normalize(line: &str, pieces: &[Piece]) -> Vec<Token> {
+    let mut count = 0;
+    join_pieces(pieces, |_, _| count += 1);
+    let mut out = Vec::with_capacity(count);
+    join_pieces(pieces, |tt, group| {
+        let len = group.iter().map(|(_, s, e)| e - s).sum();
+        let mut text = String::with_capacity(len);
+        for (_, s, e) in group {
+            text.push_str(line.get(*s..*e).unwrap_or(""));
+        }
+        out.push((tt, text));
+    });
+    out
+}
+
+/// Calls `emit` for each token of [`normalize`] with the pieces that make
+/// its text, in order.
+fn join_pieces(pieces: &[Piece], mut emit: impl FnMut(TokenType, &[Piece])) {
+    // The type and the pieces of the last token of the result.
+    let mut last: Option<(TokenType, usize, usize)> = None;
+    // True when the last token can take more text: the pieces between it
+    // and the current one were all of its type.
     let mut open = false;
-    for (tt, text) in tokens {
-        match out.last_mut() {
-            Some(last) if open && last.0 == tt => last.1.push_str(&text),
-            _ if text.is_empty() => open = false,
+    for (i, &(tt, start, end)) in pieces.iter().enumerate() {
+        match &mut last {
+            Some((last_tt, _, to)) if open && *last_tt == tt => *to = i + 1,
+            _ if start == end => open = false,
             _ => {
-                out.push((tt, text));
+                if let Some((last_tt, from, to)) = last {
+                    emit(last_tt, pieces.get(from..to).unwrap_or(&[]));
+                }
+                last = Some((tt, i, i + 1));
                 open = true;
             }
         }
     }
-    out
+    if let Some((last_tt, from, to)) = last {
+        emit(last_tt, pieces.get(from..to).unwrap_or(&[]));
+    }
 }
 
 /// The captures of a regular expression match: ranges of one line, by
@@ -350,6 +382,9 @@ type AddressMap<K, V> = HashMap<K, V, BuildHasherDefault<AddressHasher>>;
 /// `Ok(None)` is a failed attempt; `Err` stops tokenization.
 type Attempt<T> = Result<Option<T>, String>;
 
+/// A byte range of the current line.
+type Span = (usize, usize);
+
 struct Frame<'s> {
     context: &'s Context,
     captures: Captures,
@@ -403,6 +438,9 @@ struct Snapshot {
 
 struct Tokenizer<'s, 'l> {
     registry: &'s Registry,
+    /// The syntax of the call when the registry holds it under its name:
+    /// most targets are in it, and it needs no registry lookup.
+    own: Option<&'s Syntax>,
     stack: Vec<Frame<'s>>,
     max_depth: usize,
     line: &'l str,
@@ -417,8 +455,11 @@ struct Tokenizer<'s, 'l> {
     /// cycle of includes.
     including: Vec<&'s Context>,
     /// The contexts of the targets of includes and pushes, by the address
-    /// of the target name in the rule or context.
-    targets: AddressMap<*const ContextName, &'s Context>,
+    /// of the target name in the rule or context. Most highlight calls use
+    /// few targets: the first [`LISTED_TARGETS`] are in a list, which is
+    /// faster than a hash table; the others are in `more_targets`.
+    targets: Vec<(*const ContextName, &'s Context)>,
+    more_targets: AddressMap<*const ContextName, &'s Context>,
     /// The regular expression steps that the current line can still use.
     regex_budget: usize,
     /// The budget per byte of a line ([`REGEX_STEPS_PER_BYTE`]).
@@ -440,6 +481,11 @@ struct Tokenizer<'s, 'l> {
     /// For `RangeDetect`: for each end character, the position of a search
     /// and its result in the current line.
     range_memo: AddressMap<char, (usize, Option<usize>)>,
+    /// The tokens of the current line before [`normalize`].
+    pieces: Vec<Piece>,
+    /// For keyword rules: the byte position in the current line, the
+    /// delimiters (ASCII only) and the byte length of the word there.
+    word_end: Option<(usize, u128, usize)>,
     /// Work counter for the linear-time test.
     #[cfg(test)]
     steps: usize,
@@ -456,6 +502,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             .ok_or_else(|| "No starting context specified".to_string())?;
         Ok(Tokenizer {
             registry,
+            own: registry
+                .get(&syntax.name)
+                .filter(|own| std::ptr::eq(*own, syntax)),
             stack: vec![Frame::new(start)],
             max_depth: max_depth.max(1),
             line: "",
@@ -465,7 +514,8 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             captures: Captures::default(),
             rule_depth: 0,
             including: Vec::new(),
-            targets: AddressMap::default(),
+            targets: Vec::new(),
+            more_targets: AddressMap::default(),
             shared_line: None,
             regex_budget: 0,
             regex_steps_per_byte: REGEX_STEPS_PER_BYTE,
@@ -478,6 +528,8 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             compare_engines: None,
             attempts: 0,
             range_memo: AddressMap::default(),
+            pieces: Vec::new(),
+            word_end: None,
             #[cfg(test)]
             steps: 0,
         })
@@ -527,6 +579,16 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.line.get(self.cursor.byte_pos..).unwrap_or("")
     }
 
+    /// The character at the cursor.
+    #[inline]
+    fn next_char(&self) -> Option<char> {
+        match self.line.as_bytes().get(self.cursor.byte_pos) {
+            Some(&b) if b < 128 => Some(char::from(b)),
+            Some(_) => self.rest().chars().next(),
+            None => None,
+        }
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             cursor: self.cursor,
@@ -547,6 +609,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.line_continuation = false;
         self.first_nonspace = line.bytes().position(|b| !is_space_byte(b));
         self.range_memo.clear();
+        self.word_end = None;
         self.dead_ends.clear();
         self.shared_line = None;
         self.regex_budget = self.regex_steps_per_byte.saturating_mul(line.len() + 1);
@@ -554,11 +617,11 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             self.switch_until_stable(|c| &c.line_empty_context)?;
             return Ok(Vec::new());
         }
-        let mut tokens = Vec::new();
+        self.pieces.clear();
         loop {
             let before = self.snapshot();
             match self.get_token()? {
-                Some(Some(t)) => tokens.push(t),
+                Some(Some(t)) => self.pieces.push(t),
                 Some(None) => {}
                 None => {
                     self.restore(before);
@@ -566,7 +629,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
             }
         }
-        let tokens = normalize(tokens);
+        let tokens = normalize(line, &self.pieces);
         if self.cursor.endline {
             if !self.line_continuation {
                 self.switch_until_stable(|c| &c.line_end_context)?;
@@ -652,15 +715,23 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     /// name, which lives as long as the registry.
     fn target(&mut self, target: &'s ContextName) -> Option<&'s Context> {
         let key = std::ptr::from_ref(target);
-        if let Some(&context) = self.targets.get(&key) {
+        if let Some(&(_, context)) = self.targets.iter().find(|(k, _)| *k == key) {
+            return Some(context);
+        }
+        if let Some(&context) = self.more_targets.get(&key) {
             return Some(context);
         }
         let (syn, name) = target;
-        let context = self
-            .registry
-            .get(syn)
-            .and_then(|s| lookup_context(s, name))?;
-        self.targets.insert(key, context);
+        let syntax = match self.own {
+            Some(own) if own.name == *syn => Some(own),
+            _ => self.registry.get(syn),
+        };
+        let context = syntax.and_then(|s| lookup_context(s, name))?;
+        if self.targets.len() < LISTED_TARGETS {
+            self.targets.push((key, context));
+        } else {
+            self.more_targets.insert(key, context);
+        }
         Some(context)
     }
 
@@ -680,12 +751,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
 
     /// `getToken`. `Ok(None)` is a failure; `Ok(Some(None))` is a step
     /// without a token.
-    fn get_token(&mut self) -> Attempt<Option<Token>> {
+    fn get_token(&mut self) -> Attempt<Option<Piece>> {
         if self.cursor.endline {
             return Ok(None);
         }
         let context = self.top_context()?;
         if self.cursor.loop_counter > LOOP_LIMIT {
+            let start = self.cursor.byte_pos;
             let rest = self.rest();
             if let Some(last) = rest.chars().next_back() {
                 self.cursor.prev_char = last;
@@ -694,7 +766,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             self.charge(rest.len());
             self.cursor.byte_pos = self.line.len();
             self.cursor.endline = true;
-            return Ok(Some(Some((context.attribute, rest.to_string()))));
+            return Ok(Some(Some((context.attribute, start, self.line.len()))));
         }
         self.cursor.loop_counter += 1;
         self.attempts = 0;
@@ -708,14 +780,18 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             self.switch(POP)?;
             Ok(Some(None))
         } else {
-            Ok(self.normal_chunk().map(|t| Some((context.attribute, t))))
+            Ok(self
+                .normal_chunk()
+                .map(|(start, end)| Some((context.attribute, start, end))))
         }
     }
 
-    fn take_chars(&mut self, n: usize) -> Option<String> {
+    /// Moves the cursor over `n` characters and gives their byte range.
+    fn take_chars(&mut self, n: usize) -> Option<Span> {
         if n == 0 {
             return None;
         }
+        let start = self.cursor.byte_pos;
         let rest = self.rest();
         let end = rest.char_indices().nth(n).map_or(rest.len(), |(i, _)| i);
         let taken = rest.get(..end)?;
@@ -726,14 +802,14 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.cursor.prev_char = last;
         self.cursor.char_column += n;
         self.cursor.loop_counter = 0;
-        Some(taken.to_string())
+        Some((start, start + end))
     }
 
     /// Tries the rules of `context` in order and gives the result of the
     /// first rule that matches. The index of the context leaves out the
     /// rules that [`Tokenizer::cannot_match`] rejects for the next
     /// character; they count as attempts all the same.
-    fn try_rules(&mut self, context: &'s Context) -> Attempt<Option<Token>> {
+    fn try_rules(&mut self, context: &'s Context) -> Attempt<Option<Piece>> {
         let index = context.index.0.get_or_init(|| rule_index(&context.rules));
         let Some(index) = index else {
             for rule in &context.rules {
@@ -743,7 +819,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             }
             return Ok(None);
         };
-        let mut candidates = match self.rest().chars().next() {
+        let mut candidates = match self.next_char() {
             None => 0,
             Some(c) => match u8::try_from(c) {
                 // Each rule, should the index be shorter than ASCII.
@@ -800,7 +876,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     }
 
     /// `tryRule`. A failure restores the line state.
-    fn try_rule(&mut self, rule: &'s Rule) -> Attempt<Option<Token>> {
+    fn try_rule(&mut self, rule: &'s Rule) -> Attempt<Option<Piece>> {
         self.attempts += 1;
         self.charge(1);
         if self.attempts > MAX_RULE_ATTEMPTS {
@@ -831,8 +907,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     /// position and the next character shows. The full attempt then gives
     /// the same failure, after a snapshot and a restore.
     fn cannot_match(&self, rule: &Rule) -> bool {
-        let rest = self.rest();
-        let Some(first) = rest.chars().next() else {
+        let Some(first) = self.next_char() else {
             return true;
         };
         if rule.column.is_some_and(|n| n != self.cursor.char_column)
@@ -840,7 +915,8 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         {
             return true;
         }
-        let byte = rest.as_bytes().first().copied().unwrap_or(0);
+        let pos = self.cursor.byte_pos;
+        let byte = self.line.as_bytes().get(pos).copied().unwrap_or(0);
         let prev_delim = || rule.word_delimiters.contains(self.cursor.prev_char);
         // In a dynamic rule, a digit of `DetectChar` stands for a capture.
         let literal = |c: char| !(rule.dynamic && c.is_ascii_digit());
@@ -866,13 +942,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             Matcher::HlCChar => byte != b'\'',
             Matcher::DetectSpaces => !is_space_byte(byte),
             Matcher::DetectIdentifier => !(byte.is_ascii_alphabetic() || byte == b'_'),
-            Matcher::LineContinue(c) => rest.len() != c.len_utf8() || first != *c,
+            Matcher::LineContinue(c) => self.line.len() - pos != c.len_utf8() || first != *c,
             Matcher::RangeDetect(c, _) => first != *c,
             Matcher::Keyword(_, KeywordList::Unresolved(_)) | Matcher::IncludeRules(_) => false,
         }
     }
 
-    fn try_rule_inner(&mut self, rule: &'s Rule) -> Attempt<Option<Token>> {
+    fn try_rule_inner(&mut self, rule: &'s Rule) -> Attempt<Option<Piece>> {
         if self.cursor.byte_pos >= self.line.len() {
             return Ok(None);
         }
@@ -894,7 +970,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
             }
             matcher => match self.match_text(rule, matcher)? {
-                Some(text) => (!text.is_empty()).then_some((attr, text)),
+                Some((start, end)) => (start != end).then_some((attr, start, end)),
                 None => return Ok(None),
             },
         };
@@ -911,11 +987,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 self.cursor = cursor;
                 None
             }
-            Some((tt, mut text)) => {
-                if let Some((_, child_text)) = child_token {
-                    text.push_str(&child_text);
+            Some((tt, start, mut end)) => {
+                // The child matched at the end of the text of the rule.
+                if let Some((_, child_start, child_end)) = child_token {
+                    debug_assert_eq!(child_start, end);
+                    end = child_end;
                 }
-                Some((tt, text))
+                Some((tt, start, end))
             }
         };
         self.switch(&rule.context_switch)?;
@@ -927,7 +1005,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         &mut self,
         include_attr: Option<TokenType>,
         target: &'s ContextName,
-    ) -> Attempt<Option<Token>> {
+    ) -> Attempt<Option<Piece>> {
         let Some(context) = self.target(target) else {
             let (syn, name) = target;
             let current = self.top_context()?;
@@ -949,7 +1027,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         };
         self.captures.clear();
         Ok(Some(match (token, include_attr) {
-            (Some((TokenType::Normal, text)), Some(a)) => Some((a, text)),
+            (Some((TokenType::Normal, start, end)), Some(a)) => Some((a, start, end)),
             (t, _) => t,
         }))
     }

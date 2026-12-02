@@ -37,6 +37,7 @@ mod operations;
 #[cfg(test)]
 mod oracle_tests;
 mod render;
+pub mod sink;
 mod style;
 mod tables;
 #[cfg(test)]
@@ -46,6 +47,7 @@ mod width;
 
 use std::borrow::Cow;
 use std::ops::{Add, AddAssign};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use operations::is_non_blank;
 
@@ -56,6 +58,7 @@ pub use operations::{
     prefixed, quotes, rblock, rblock_limited, remove_final_newline, space, strikeout, text,
     underlined, vcat, vfill, vsep,
 };
+pub use sink::{Mark, Sink, Tape};
 pub use style::Color;
 pub use width::{
     char_width, is_emoji_variation, is_skin_tone_modifier, is_zwj, real_length,
@@ -398,9 +401,27 @@ impl std::fmt::Debug for Doc {
     }
 }
 
+/// See [`set_skip_drop_on_exit`].
+static SKIP_DROP: AtomicBool = AtomicBool::new(false);
+
+/// Sets whether a dropped [`Doc`] keeps its memory.
+///
+/// A program that ends right after its output is written can set `true`
+/// before its last render: the system then frees the memory of the documents
+/// at exit, which is faster than a walk of each tree. The default is
+/// `false`. A library, a server or a batch run must keep `false`, because
+/// with `true` each dropped document stays in memory until the process ends.
+pub fn set_skip_drop_on_exit(skip: bool) {
+    SKIP_DROP.store(skip, Ordering::Relaxed);
+}
+
 impl Drop for Doc {
     fn drop(&mut self) {
         if children(&self.0).is_empty() {
+            return;
+        }
+        if SKIP_DROP.load(Ordering::Relaxed) {
+            std::mem::forget(self.take_node());
             return;
         }
         let mut nodes = vec![std::mem::take(&mut self.0)];

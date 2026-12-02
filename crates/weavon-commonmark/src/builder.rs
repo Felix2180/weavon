@@ -52,10 +52,15 @@ impl Inlines {
         self.0.push(inline);
     }
 
-    /// Appends each inline of a list.
-    pub(crate) fn extend(&mut self, inlines: Vec<Inline>) {
-        if self.0.is_empty() {
+    /// Appends each inline of a list. The first list goes in unchanged.
+    pub(crate) fn extend(&mut self, mut inlines: Vec<Inline>) {
+        if self.0.capacity() == 0 {
             self.0 = inlines;
+            return;
+        }
+        if self.0.is_empty() {
+            // Keep the capacity of a buffer.
+            self.0.append(&mut inlines);
             return;
         }
         for inline in inlines {

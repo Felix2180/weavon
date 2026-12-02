@@ -101,9 +101,7 @@ pub(crate) fn write_dialect(
     w.dialect = dialect;
     w.max_table_cells = context.limits.max_table_cells;
     let blocks = match doc.blocks.split_last() {
-        Some((Block::Div(attr, _), rest)) if attr.id == "refs" && w.has(Extension::Citations) => {
-            rest
-        }
+        Some((Block::Div(b), rest)) if b.0.id == "refs" && w.has(Extension::Citations) => rest,
         _ => &doc.blocks,
     };
     let output = match &options.template {
@@ -123,6 +121,7 @@ pub(crate) fn write_dialect(
                 None => body,
             }
             .render(line_width(options))
+            .into()
         }
     };
     for message in std::mem::take(&mut w.messages) {
@@ -323,7 +322,7 @@ impl<'a> W<'a> {
 
     /// Renders a document at the line width of the options, from column 0.
     pub(crate) fn render_alone(&self, doc: Doc) -> Text {
-        doc.render(line_width(self.opts))
+        doc.render(line_width(self.opts)).into()
     }
 
     pub(crate) fn plain(&self) -> bool {
@@ -576,7 +575,11 @@ fn for_each_child<'t>(level: Level<'t>, mut child: impl FnMut(Child<'t>)) {
         Level::Blocks(list) => {
             for block in list {
                 match block {
-                    Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+                    Block::Plain(inlines) | Block::Para(inlines) => {
+                        child(Child::Level(Level::Inlines(inlines)));
+                    }
+                    Block::Header(b) => {
+                        let (_, _, inlines) = &**b;
                         child(Child::Level(Level::Inlines(inlines)));
                     }
                     Block::LineBlock(lines) => {
@@ -584,10 +587,20 @@ fn for_each_child<'t>(level: Level<'t>, mut child: impl FnMut(Child<'t>)) {
                             child(Child::Level(Level::Inlines(line)));
                         }
                     }
-                    Block::BlockQuote(inner) | Block::Div(_, inner) => {
+                    Block::BlockQuote(inner) => {
                         child(Child::Level(Level::Blocks(inner)));
                     }
-                    Block::OrderedList(_, items) | Block::BulletList(items) => {
+                    Block::Div(b) => {
+                        let (_, inner) = &**b;
+                        child(Child::Level(Level::Blocks(inner)));
+                    }
+                    Block::BulletList(items) => {
+                        for item in items {
+                            child(Child::Level(Level::Blocks(item)));
+                        }
+                    }
+                    Block::OrderedList(b) => {
+                        let (_, items) = &**b;
                         for item in items {
                             child(Child::Level(Level::Blocks(item)));
                         }
@@ -600,7 +613,8 @@ fn for_each_child<'t>(level: Level<'t>, mut child: impl FnMut(Child<'t>)) {
                             }
                         }
                     }
-                    Block::Figure(_, caption, inner) => {
+                    Block::Figure(b) => {
+                        let (_, caption, inner) = &**b;
                         child(Child::Level(Level::Blocks(&caption.long)));
                         if let Some(short) = &caption.short {
                             child(Child::Level(Level::Inlines(short)));
@@ -641,11 +655,17 @@ fn for_each_child<'t>(level: Level<'t>, mut child: impl FnMut(Child<'t>)) {
                     | Inline::Superscript(inner)
                     | Inline::Subscript(inner)
                     | Inline::SmallCaps(inner)
-                    | Inline::Quoted(_, inner)
-                    | Inline::Span(_, inner)
-                    | Inline::Link(_, inner, _)
-                    | Inline::Image(_, inner, _) => child(Child::Level(Level::Inlines(inner))),
-                    Inline::Cite(citations, inner) => {
+                    | Inline::Quoted(_, inner) => child(Child::Level(Level::Inlines(inner))),
+                    Inline::Span(b) => {
+                        let (_, inner) = &**b;
+                        child(Child::Level(Level::Inlines(inner)))
+                    }
+                    Inline::Link(b) | Inline::Image(b) => {
+                        let (_, inner, _) = &**b;
+                        child(Child::Level(Level::Inlines(inner)))
+                    }
+                    Inline::Cite(b) => {
+                        let (citations, inner) = &**b;
                         child(Child::Level(Level::Inlines(inner)));
                         for citation in citations {
                             child(Child::Level(Level::Inlines(&citation.prefix)));
@@ -723,8 +743,8 @@ pub(crate) fn table_size_error() -> Error {
 /// Writes a URL for a link destination.
 pub(crate) fn url_text(url: &str) -> Text {
     if url.contains(' ') {
-        format!("<{url}>")
+        format!("<{url}>").into()
     } else {
-        url.to_owned()
+        Text::new(url)
     }
 }

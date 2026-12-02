@@ -211,8 +211,8 @@ fn uses_reference_from_host_and_checks_response_size() {
         fn fetch_url(
             &mut self,
             url: &str,
-            headers: &[(String, String)],
-        ) -> weavon_core::Result<(Vec<u8>, Option<String>)> {
+            headers: &[(weavon_ast::Text, weavon_ast::Text)],
+        ) -> weavon_core::Result<(Vec<u8>, Option<weavon_ast::Text>)> {
             assert_eq!(url, URL);
             assert_eq!(
                 headers,
@@ -272,7 +272,7 @@ fn normalize(element: &XmlElement) -> Element {
             .map(|(name, value)| {
                 (
                     format!("{}:{}", name.ns.as_deref().unwrap_or_default(), name.local),
-                    value.clone(),
+                    value.to_string(),
                 )
             })
             .collect(),
@@ -549,7 +549,7 @@ fn discovered_command_cases() {
             options.extensions.enable(Extension::EmptyParagraphs);
         }
         let mut context = Context::new(Box::new(NativeHost));
-        context.state.resource_path = vec![suite.to_string_lossy().into_owned()];
+        context.state.resource_path = vec![weavon_ast::Text::new(suite.to_string_lossy().as_ref())];
         let actual = writer(&ast(&json), &options, &mut context);
         let expected = oracle(&suite, &args, data.as_bytes());
         let output: Vec<_> = second.split_ascii_whitespace().collect();
@@ -613,7 +613,7 @@ fn repaired_tables_and_figure_layout_match_oracle() {
         }))
     };
     let figure = |blocks| {
-        Block::Figure(
+        Block::figure(
             Attr::default(),
             Caption {
                 short: None,
@@ -684,12 +684,12 @@ fn repaired_tables_and_figure_layout_match_oracle() {
         ),
         (
             "missing image",
-            figure(vec![Block::Plain(vec![Inline::Image(
+            figure(vec![Block::Plain(vec![Inline::image(
                 Attr::default(),
                 vec![Inline::Str("Description".into())],
                 Target {
                     url: "missing-image.png".into(),
-                    title: String::new(),
+                    title: weavon_ast::Text::default(),
                 },
             )])]),
         ),

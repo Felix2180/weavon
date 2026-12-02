@@ -59,6 +59,18 @@ impl<'a> TemplateFiles<'a> {
     }
 }
 
+/// Returns the format whose built-in default template applies when `format`
+/// runs in standalone mode without an explicit `--template`. Native Markdown
+/// dialects reuse the CommonMark default template so `-s` renders front matter
+/// and body while an explicit zero-byte `--template` still renders empty output.
+pub(crate) fn default_template_format(format: &str) -> &str {
+    match format {
+        "llm-markdown" | "docusaurus-mdx" | "mkdocs-md" | "hugo-md" | "starlight-md"
+        | "myst-md" => "commonmark",
+        other => other,
+    }
+}
+
 /// Returns the default template of an output format: the file of the user
 /// data folder, else the template of `weavon-data`. A format without a
 /// default template (`json`, `native`) gives an empty template. A file of
@@ -69,13 +81,14 @@ pub fn default_template(
     files: &TemplateFiles,
     context: &mut Context,
 ) -> Result<TemplateText> {
-    let name = crate::info::template_name(format);
+    let template_format = default_template_format(format);
+    let name = crate::info::template_name(template_format);
     // Pandoc names the template by the output format for partial paths and
     // syntax errors: `-t html` reads `default.html5` as `default.html`.
     let path = format!("templates/default.{format}");
     // Pandoc does not look in the user data folder for a format that has no
     // default template.
-    if weavon_data::default_template(format).is_none() {
+    if weavon_data::default_template(template_format).is_none() {
         return Ok(TemplateText {
             path,
             text: String::new(),
@@ -125,7 +138,7 @@ pub fn compile(
             match files.read(&candidate, context) {
                 Ok(bytes) => {
                     if is_local {
-                        context.report(LogMessage::LoadedResource(path.to_owned(), candidate));
+                        context.report(LogMessage::LoadedResource(path.into(), candidate.into()));
                     }
                     crate::convert::check_utf8(path, &bytes)?;
                     return Ok(
@@ -139,16 +152,15 @@ pub fn compile(
         }
         weavon_data::data_file(&data_path)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .ok_or(Error::CouldNotFindDataFile(data_path))
+            .ok_or_else(|| Error::CouldNotFindDataFile(data_path.into()))
     };
     Template::compile(&template.path, &template.text, max_depth, &mut load).map_err(|error| {
         match error {
-            CompileError::Syntax(text) => Error::Template(format!("'{text}'")),
+            CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
             CompileError::Partial(error) => error,
-            CompileError::TooDeep => Error::Template(format!(
-                "'{}': the template is nested too deeply",
-                template.path
-            )),
+            CompileError::TooDeep => Error::Template(
+                format!("'{}': the template is nested too deeply", template.path).into(),
+            ),
         }
     })
 }
@@ -197,9 +209,12 @@ pub fn variables(
             VarValue::Text(text) => add(&mut vars, name, Val::text(text.as_str())),
             VarValue::Json(json) => {
                 let value = json_val(json, max_depth).ok_or_else(|| {
-                    Error::App(format!(
-                        "The value of the template variable '{name}' has more than {max_depth} levels."
-                    ))
+                    Error::App(
+                        format!(
+                            "The value of the template variable '{name}' has more than {max_depth} levels."
+                        )
+                        .into(),
+                    )
                 })?;
                 vars.insert(name.as_str(), value);
             }
@@ -443,7 +458,7 @@ pub fn page_title_fallback(vars: &mut Variables, doc: &Pandoc, context: &mut Con
     };
     let source = first.map(|v| val_text(&v)).unwrap_or_default();
     let fallback = base_name(&source);
-    context.report(LogMessage::NoTitleElement(fallback.clone()));
+    context.report(LogMessage::NoTitleElement(fallback.as_str().into()));
     vars.insert("pagetitle", Val::text(fallback));
 }
 
@@ -528,10 +543,9 @@ pub(crate) fn find_template(
         }
     }
     let last = candidates.last().map_or(name, |c| c.name.as_str());
-    Err(Error::CouldNotFindDataFile(format!(
-        "templates/{}",
-        file_name(last)
-    )))
+    Err(Error::CouldNotFindDataFile(
+        format!("templates/{}", file_name(last)).into(),
+    ))
 }
 
 /// Decodes and compiles the template file that the search found. Error
@@ -545,8 +559,8 @@ fn compile_template_file(
 ) -> Result<weavon_templates::Template> {
     if !candidate.in_data_dir {
         context.report(LogMessage::LoadedResource(
-            candidate.name.clone(),
-            candidate.path.clone(),
+            candidate.name.as_str().into(),
+            candidate.path.as_str().into(),
         ));
     }
     check_utf8(&candidate.name, &bytes)?;
@@ -896,7 +910,7 @@ mod tests {
             if let Some(text) = meta {
                 doc.meta
                     .0
-                    .insert("title".to_owned(), MetaValue::MetaString(text.to_owned()));
+                    .insert("title".into(), MetaValue::MetaString(text.into()));
             }
             let mut context = Context::pure();
             page_title_fallback(&mut vars, &doc, &mut context);
@@ -904,7 +918,7 @@ mod tests {
         };
         let (value, log) = title(&["x.md"], None, &[]);
         assert_eq!(value, Some(Val::text("x")));
-        assert_eq!(log, [LogMessage::NoTitleElement("x".to_owned())]);
+        assert_eq!(log, [LogMessage::NoTitleElement("x".into())]);
         assert_eq!(title(&[], None, &[]).0, Some(Val::text("-")));
         assert_eq!(title(&["./a.b.md"], None, &[]).0, Some(Val::text("a.b")));
         assert_eq!(title(&["x.md", "abbr"], None, &[]).0, Some(Val::text("x")));
@@ -923,8 +937,7 @@ mod tests {
     fn context_with(files: &[(&str, &str)]) -> Context {
         let mut host = PureHost::default();
         for (path, text) in files {
-            host.files
-                .insert((*path).to_owned(), text.as_bytes().to_vec());
+            host.files.insert((*path).into(), text.as_bytes().to_vec());
         }
         Context::new(Box::new(host))
     }
@@ -1021,6 +1034,23 @@ mod tests {
             .render(&Variables::new())
             .render(None);
         assert_ne!(rendered, "LOCAL");
+        for dialect in [
+            "llm-markdown",
+            "docusaurus-mdx",
+            "mkdocs-md",
+            "hugo-md",
+            "starlight-md",
+            "myst-md",
+        ] {
+            let text = default_template(dialect, &files(), &mut context).unwrap();
+            assert_eq!(text.path, format!("templates/default.{dialect}"));
+            assert!(text.text.contains("$body$"), "{dialect}: {}", text.text);
+            assert!(
+                text.text.contains("$titleblock$"),
+                "{dialect}: {}",
+                text.text
+            );
+        }
     }
 
     // Pandoc 3.13: `--template=bad.tpl` with `a $if(x)$ b` gives exit 5.

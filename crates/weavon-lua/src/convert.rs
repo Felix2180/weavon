@@ -266,7 +266,7 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
                 })?
             } else {
                 vec![Source {
-                    name: Text::new(),
+                    name: Text::default(),
                     text: utf8(markup.concat())?,
                 }]
             };
@@ -297,7 +297,7 @@ pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) ->
     let bytes = match writer {
         Writer::Text(writer) => writer
             .write(&doc, &options, context)
-            .map(String::into_bytes),
+            .map(|text| text.into_string().into_bytes()),
         Writer::Binary(writer) => writer.write(&doc, &options, context),
     }
     .map_err(|error| thrown(&error))?;
@@ -314,11 +314,11 @@ fn markup(call: &Call, max_bytes: u64) -> Peek<Vec<Vec<u8>>> {
     let cx = call.cx;
     let item = |value: &Value| {
         if let Some(source) = crate::source::read(value)? {
-            return Ok(source.text.into_bytes());
+            return Ok(source.text.into_string().into_bytes());
         }
         match value {
             Value::String(text) => Ok(text.as_bytes().to_vec()),
-            Value::Integer(_) | Value::Number(_) => Ok(cx.text(value)?.into_bytes()),
+            Value::Integer(_) | Value::Number(_) => Ok(cx.text(value)?.into_string().into_bytes()),
             Value::Table(_) => Err(PeekError::failure("all choices failed")),
             other => Err(PeekError::Thrown(format!(
                 "table expected, got {}",
@@ -350,7 +350,7 @@ fn markup(call: &Call, max_bytes: u64) -> Peek<Vec<Vec<u8>>> {
 
 /// The text of a source, or the error of Pandoc for invalid UTF-8.
 fn utf8(bytes: Vec<u8>) -> Peek<Text> {
-    String::from_utf8(bytes).map_err(|error| {
+    String::from_utf8(bytes).map(Text::from).map_err(|error| {
         let start = error.utf8_error().valid_up_to();
         let byte = error.as_bytes().get(start).copied().unwrap_or_default();
         PeekError::Thrown(format!(

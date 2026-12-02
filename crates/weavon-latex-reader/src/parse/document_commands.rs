@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn blocks(&mut self, end: End) -> R<Vec<Block>> {
         let mut blocks = Vec::new();
         self.blocks_into(&mut blocks, end)?;
@@ -12,11 +12,62 @@ impl<'c> Parser<'c> {
         let mut rounds = Rounds::default();
         while let Some(kind) = self.peek_kind()? {
             self.round(&mut rounds)?;
-            if let Kind::Word(name) = &kind {
-                self.check_argument(name, 1)?;
+            if kind == Kind::Word {
+                let word = self
+                    .peek_raw()
+                    .and_then(|tok| self.tok_word_cow(tok))
+                    .unwrap_or_default();
+                self.check_argument(&word, 1)?;
+                if word == "end" {
+                    let ahead = self.environment_name_ahead_cow();
+                    if matches!(end, End::Environment(n) | End::Item(n) if Some(n) == ahead.as_deref())
+                    {
+                        break;
+                    }
+                    return Err(self.stray_end(end));
+                }
+                if word == "item" && matches!(end, End::Item(_)) {
+                    break;
+                }
+                if word == "begin" {
+                    let environment = self.environment_name_ahead_cow().unwrap_or_default();
+                    if environment == "document"
+                        && (matches!(end, End::Item(_))
+                            || self.copies == self.cell_copies && self.copies > 0)
+                    {
+                        return Err(Stop::NestedDocument);
+                    }
+                    let class = self.classify_environment(&environment);
+                    if class.kind == EnvironmentKind::Math {
+                        self.paragraph(blocks)?;
+                    } else {
+                        let prev_len = blocks.len();
+                        if let Err(err) = self.group(|parser| {
+                            parser.environment(
+                                &environment,
+                                class,
+                                blocks,
+                                matches!(end, End::Item(_)),
+                            )
+                        }) {
+                            blocks.truncate(prev_len);
+                            return Err(err);
+                        }
+                    }
+                    continue;
+                }
+                if self.block_command(&word, blocks)? {
+                    continue;
+                }
+                self.paragraph(blocks)?;
+                continue;
             }
             match kind {
-                Kind::Par if self.peek_raw().is_some_and(|tok| tok.text == "\\par") => {
+                Kind::Par
+                    if self
+                        .peek_raw()
+                        .is_some_and(|tok| self.tok_text(tok) == "\\par") =>
+                {
                     self.bump();
                     self.star();
                     self.skip_options()?;
@@ -29,7 +80,7 @@ impl<'c> Parser<'c> {
                     let message = format!("unexpected }}\nexpecting \\end{{{name}}}");
                     return Err(self
                         .peek_raw()
-                        .map_or(Stop::Unexpected(Text::new()), |tok| {
+                        .map_or(Stop::Unexpected(Text::default()), |tok| {
                             self.error_at(tok, &message)
                         }));
                 }
@@ -37,44 +88,10 @@ impl<'c> Parser<'c> {
                 Kind::Close => {
                     self.bump();
                 }
-                Kind::Word(name) if name == "end" => {
-                    let ahead = self.environment_name_ahead();
-                    if matches!(end, End::Environment(n) | End::Item(n) if Some(n) == ahead.as_deref())
-                    {
-                        break;
-                    }
-                    return Err(self.stray_end(end));
-                }
-                Kind::Word(name) if name == "item" && matches!(end, End::Item(_)) => break,
-                Kind::Word(name) if name == "begin" => {
-                    let environment = self.environment_name_ahead().unwrap_or_default();
-                    if environment == "document"
-                        && (matches!(end, End::Item(_))
-                            || self.copies == self.cell_copies && self.copies > 0)
-                    {
-                        return Err(Stop::NestedDocument);
-                    }
-                    let class = self.classify_environment(&environment);
-                    if class.kind == EnvironmentKind::Math {
-                        self.paragraph(blocks)?;
-                    } else {
-                        let mut parsed = Vec::new();
-                        self.group(|parser| {
-                            parser.environment(
-                                &environment,
-                                class,
-                                &mut parsed,
-                                matches!(end, End::Item(_)),
-                            )
-                        })?;
-                        blocks.extend(parsed);
-                    }
-                }
-                Kind::Word(name) if self.block_command(&name, blocks)? => {}
                 Kind::Open if self.group_holds_block() => {
                     let control_group = self
                         .bump()
-                        .is_some_and(|tok| tok.text.starts_with("\\begingroup"));
+                        .is_some_and(|tok| self.tok_text(&tok).starts_with("\\begingroup"));
                     // The control words delimit an inline group only.
                     // When the body has blocks, they leave definitions in scope.
                     let inner = if control_group {
@@ -101,9 +118,10 @@ impl<'c> Parser<'c> {
                 let expecting = format!("expecting \\end{{{name}}}");
                 self.skip_spaces();
                 match self.peek_raw() {
-                    Some(tok) if tok.kind != Kind::Open => {
-                        self.error_at(tok, &format!("unexpected {}\n{expecting}", tok.text))
-                    }
+                    Some(tok) if tok.kind != Kind::Open => self.error_at(
+                        tok,
+                        &format!("unexpected {}\n{expecting}", self.tok_text(tok)),
+                    ),
                     _ => {
                         self.argument_tokens();
                         let SourcePos { line, column, .. } = self.position_of_next();
@@ -119,20 +137,25 @@ impl<'c> Parser<'c> {
     /// `unexpected \NAME` at the next token.
     pub(super) fn unexpected_word(&self) -> Stop {
         self.peek_raw()
-            .map_or(Stop::Unexpected(Text::new()), |tok| {
+            .map_or(Stop::Unexpected(Text::default()), |tok| {
                 let spelling = self.diagnostic_spelling(tok, self.scan().nth(1));
                 self.error_at(tok, &format!("unexpected {spelling}"))
             })
     }
 
     pub(super) fn diagnostic_spelling(&self, tok: &Tok, next: Option<&Tok>) -> Text {
+        let text = self.tok_text(tok);
         match tok.kind {
-            Kind::Par | Kind::Newline if tok.text.starts_with('\n') => "\n".into(),
-            Kind::Word(_) | Kind::Par => match next.filter(|next| next.kind == Kind::Space) {
-                Some(space) => format!("{}{}", tok.text, space.text),
-                None => tok.text.clone(),
+            Kind::Par | Kind::Newline if text.starts_with('\n') => "\n".into(),
+            Kind::Word | Kind::Par => match next.filter(|next| next.kind == Kind::Space) {
+                Some(space) => {
+                    let mut out = Text::new(text);
+                    out.push_str(self.tok_text(space));
+                    out
+                }
+                None => weavon_ast::Text::new(text),
             },
-            _ => tok.text.clone(),
+            _ => weavon_ast::Text::new(text),
         }
     }
 
@@ -158,8 +181,8 @@ impl<'c> Parser<'c> {
             self.star();
             let title = self.argument_inlines_untrimmed()?;
             self.heading(6, None, title, blocks)?;
-            if let Some(Block::Header(_, attr, _)) = blocks.last_mut() {
-                attr.classes.push("unlisted".into());
+            if let Some(Block::Header(b)) = blocks.last_mut() {
+                b.1.classes.push("unlisted".into());
             }
             return Ok(true);
         }
@@ -185,7 +208,7 @@ impl<'c> Parser<'c> {
                 for _ in 0..2 {
                     self.skip_spaces();
                     match self.peek_raw() {
-                        Some(tok) if tok.is_word("end") => {
+                        Some(tok) if self.is_word(tok, "end") => {
                             return Err(self.error_at(tok, "unexpected \\end"));
                         }
                         Some(Tok {
@@ -211,10 +234,10 @@ impl<'c> Parser<'c> {
                 self.star();
                 let label = self.argument_text()?;
                 let body = self.argument_blocks()?;
-                if matches!(body.as_slice(), [Block::Header(_, attr, _)] if attr.id == label) {
+                if matches!(body.as_slice(), [Block::Header(b)] if b.1.id == label) {
                     blocks.extend(body);
                 } else {
-                    blocks.push(Block::Div(Attr::new(label, vec![], vec![]), body));
+                    blocks.push(Block::div(Attr::new(label, vec![], vec![]), body));
                 }
                 Ok(true)
             }
@@ -225,7 +248,7 @@ impl<'c> Parser<'c> {
                 let tokens = self.argument_tokens().unwrap_or_default();
                 let value = if name == "author" {
                     let mut authors = Vec::new();
-                    for part in split_on_word(tokens, "and") {
+                    for part in split_on_word(tokens, "and", self.input, &self.pool) {
                         authors.push(MetaValue::MetaInlines(self.inlines_of(part)?));
                     }
                     MetaValue::MetaList(authors)
@@ -270,9 +293,9 @@ impl<'c> Parser<'c> {
                     .filter(|name| !name.is_empty())
                 {
                     let filename = std::path::Path::new(name).with_extension("bib");
-                    let value = MetaValue::MetaInlines(vec![Inline::Str(
-                        filename.to_string_lossy().into_owned(),
-                    )]);
+                    let value = MetaValue::MetaInlines(vec![Inline::Str(Text::new(
+                        filename.to_string_lossy().as_ref(),
+                    ))]);
                     self.meta
                         .0
                         .entry("bibliography".into())
@@ -289,7 +312,7 @@ impl<'c> Parser<'c> {
                 self.bump();
                 let mut content = self.argument_blocks()?;
                 content.extend(self.argument_blocks()?);
-                blocks.push(Block::Div(
+                blocks.push(Block::div(
                     Attr::new("", vec![name.into()], vec![]),
                     content,
                 ));
@@ -310,22 +333,26 @@ impl<'c> Parser<'c> {
                 self.argument_tokens();
                 let raw = self.stop_record();
                 if self.raw_tex() {
-                    blocks.push(Block::RawBlock(Format::new("latex"), raw));
+                    blocks.push(Block::raw_block(Format::new("latex"), raw));
                 }
                 Ok(true)
             }
             "hskip" | "kern" if self.raw_tex() && self.field.is_none() => {
-                let source = self.bump().map_or_else(Text::new, |token| token.text);
+                let source = self
+                    .bump()
+                    .map(|token| self.tok_text_cow(&token))
+                    .unwrap_or_default();
                 let mut content = Inlines::default();
                 self.skip_dimension(name, &source, &mut content)?;
                 if matches!(
                     self.scan()
                         .find(|tok| tok.kind != Kind::Space)
-                        .map(|tok| &tok.kind),
+                        .map(|tok| tok.kind),
                     None | Some(Kind::Newline | Kind::Par)
-                ) && let [Inline::RawInline(_, text)] = content.0.as_mut_slice()
+                ) && let [Inline::RawInline(b)] = content.0.as_mut_slice()
                 {
-                    blocks.push(Block::RawBlock(Format::new("latex"), std::mem::take(text)));
+                    let (_, text) = &mut **b;
+                    blocks.push(Block::raw_block(Format::new("latex"), std::mem::take(text)));
                 } else {
                     self.inlines_into(&mut content, Until::Paragraph)?;
                     content.flush_into(blocks);
@@ -338,17 +365,17 @@ impl<'c> Parser<'c> {
             }
             "subfile" if self.raw_tex() => {
                 let raw = self.unknown_command_raw()?;
-                blocks.push(Block::RawBlock(Format::new("latex"), raw));
+                blocks.push(Block::raw_block(Format::new("latex"), raw));
                 Ok(true)
             }
             "subfile" => {
-                let depth = self.bump().map_or(0, |tok| tok.depth);
+                let depth = self.bump().map_or(0, |tok| u32::from(tok.depth));
                 self.skip_options()?;
                 self.include_file(depth, true)?;
                 Ok(true)
             }
             "include" if !self.raw_tex() => {
-                let depth = self.bump().map_or(0, |tok| tok.depth);
+                let depth = self.bump().map_or(0, |tok| u32::from(tok.depth));
                 self.star();
                 self.skip_options()?;
                 self.include_file(depth, false)?;
@@ -362,7 +389,7 @@ impl<'c> Parser<'c> {
                 self.bump();
                 let options = self
                     .bracket_tokens()
-                    .map_or_else(Text::new, |tokens| tokens_text(&tokens));
+                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
                 let path = self.argument_text()?;
                 let mut attr = code_attributes("lstlisting", &format!("[{options}]")).0;
                 if attr.classes.is_empty()
@@ -376,10 +403,10 @@ impl<'c> Parser<'c> {
                     self.context
                         .read_file_limited(&path, limit)
                         .ok()
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .map(|bytes| Text::new(String::from_utf8_lossy(&bytes)))
                 });
                 if let Some(text) = text {
-                    blocks.push(Block::CodeBlock(
+                    blocks.push(Block::code_block(
                         attr,
                         text.trim_end_matches(['\r', '\n']).into(),
                     ));
@@ -407,7 +434,7 @@ impl<'c> Parser<'c> {
             | "addtocounter" | "include" => {
                 let raw = self.unknown_command_raw()?;
                 if self.raw_tex() && (!self.in_preamble || name == "maketitle") {
-                    blocks.push(Block::RawBlock(Format::new("latex"), raw));
+                    blocks.push(Block::raw_block(Format::new("latex"), raw));
                 }
                 Ok(true)
             }
@@ -421,7 +448,7 @@ impl<'c> Parser<'c> {
             "textcolor" | "colorbox" if self.color_holds_block() => {
                 self.bump();
                 let attr = self.color_attributes(name)?;
-                blocks.push(Block::Div(attr, self.argument_blocks()?));
+                blocks.push(Block::div(attr, self.argument_blocks()?));
                 Ok(true)
             }
             "blockquote" | "blockcquote" | "foreignblockquote" => {
@@ -462,10 +489,10 @@ impl<'c> Parser<'c> {
                     body.push(Block::Para(text));
                 }
                 if let Some(language) = language {
-                    body = vec![Block::Div(language_attr(language), body)];
+                    body = vec![Block::div(language_attr(language), body)];
                 }
                 if let Some(citations) = citation {
-                    body.push(Block::Para(vec![Inline::Cite(citations, vec![])]));
+                    body.push(Block::Para(vec![Inline::cite(citations, vec![])]));
                 }
                 blocks.push(Block::BlockQuote(body));
                 Ok(true)
@@ -475,7 +502,7 @@ impl<'c> Parser<'c> {
                 self.titlecase_exclusions = self
                     .argument_text()?
                     .split(',')
-                    .map(|word| word.trim().to_lowercase())
+                    .map(|word| Text::from(word.trim().to_lowercase()))
                     .collect();
                 Ok(true)
             }
@@ -493,7 +520,7 @@ impl<'c> Parser<'c> {
             }
             _ if is_definition(name) => {
                 let raw = self.definition_raw();
-                blocks.push(Block::RawBlock(Format::new("latex"), raw));
+                blocks.push(Block::raw_block(Format::new("latex"), raw));
                 Ok(true)
             }
             _ if self.raw_tex()
@@ -505,7 +532,7 @@ impl<'c> Parser<'c> {
                 self.unknown_command_tokens(&mut consumed);
                 let raw = self.stop_record();
                 let alone = matches!(
-                    self.peek_raw().map(|tok| &tok.kind),
+                    self.peek_raw().map(|tok| tok.kind),
                     None | Some(Kind::Par | Kind::Newline)
                 );
                 if alone {
@@ -514,11 +541,12 @@ impl<'c> Parser<'c> {
                         .skip(1)
                         .any(|tok| self.expands_raw_token(tok))
                     {
-                        tokens_text(&self.expand_tokens(consumed)?)
+                        let expanded = self.expand_tokens(consumed)?;
+                        self.tokens_text(&expanded)
                     } else {
                         raw
                     };
-                    blocks.push(Block::RawBlock(Format::new("latex"), raw));
+                    blocks.push(Block::raw_block(Format::new("latex"), raw));
                     return Ok(true);
                 }
                 self.unread(consumed);
@@ -563,7 +591,10 @@ impl<'c> Parser<'c> {
         }
         let number = numbered.and_then(|unit| self.count_section(unit));
         self.skip_blank();
-        if self.peek_raw().is_some_and(|tok| tok.is_word("label")) {
+        if self
+            .peek_raw()
+            .is_some_and(|tok| self.is_word(tok, "label"))
+        {
             self.bump();
             attr.id = self.argument_text()?;
             self.identifiers.register(&attr.id);
@@ -576,7 +607,7 @@ impl<'c> Parser<'c> {
                 .identifiers
                 .unique(&auto_identifier(&title, self.extensions));
         }
-        blocks.push(Block::Header(level, attr, title));
+        blocks.push(Block::header(level, attr, title));
         Ok(())
     }
 
@@ -592,11 +623,16 @@ impl<'c> Parser<'c> {
             self.float_counts = [0; 2];
         }
         let first = usize::from(self.sections[0] == 0);
-        let parts: Vec<Text> = self.sections[first.min(unit)..=unit]
-            .iter()
-            .map(u64::to_string)
-            .collect();
-        Some(parts.join("."))
+        let slice = &self.sections[first.min(unit)..=unit];
+        let mut out = Text::with_capacity(slice.len() * 4);
+        use std::fmt::Write;
+        for (i, &val) in slice.iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            let _ = write!(out, "{val}");
+        }
+        Some(out)
     }
 
     pub(super) fn include_file(&mut self, depth: u32, subfile: bool) -> R<()> {
@@ -607,48 +643,59 @@ impl<'c> Parser<'c> {
         let name = argument.trim();
         let pos = self.position_of_next();
         let path = if std::path::Path::new(name).extension().is_some() {
-            name.to_owned()
+            Text::new(name)
         } else {
-            format!("{name}.tex")
+            let mut p = Text::new(name);
+            p.push_str(".tex");
+            p
         };
-        let limit = usize::try_from(self.context.limits.max_input_size).unwrap_or(usize::MAX);
-        let Ok(bytes) = self.context.read_file_limited(&path, limit) else {
-            let warning = LogMessage::CouldNotLoadIncludeFile(path, pos);
-            if self.cell_copies > 0 {
-                self.context.report(warning.clone());
+        let remaining = self.max_input_bytes.saturating_sub(self.included_bytes);
+        let bytes = match self.context.read_file_limited(&path, remaining) {
+            Ok(bytes) => bytes,
+            Err(weavon_core::Error::Io(ref msg)) if msg.contains("is larger than ") => {
+                return Err(Stop::InputLimit);
             }
-            self.context.report(warning);
-            return Ok(());
+            Err(_) => {
+                let warning = LogMessage::CouldNotLoadIncludeFile(path, pos);
+                if self.cell_copies > 0 {
+                    self.context.report(warning.clone());
+                }
+                self.context.report(warning);
+                return Ok(());
+            }
         };
+        self.included_bytes = self
+            .included_bytes
+            .checked_add(bytes.len())
+            .filter(|&total| total <= self.max_input_bytes)
+            .ok_or(Stop::InputLimit)?;
         let text = String::from_utf8_lossy(&bytes).replace('\r', "");
-        let mut tokens = tokenize(&text, self.extensions.contains(Extension::LiterateHaskell));
-        let mut groups = 0usize;
-        if let Some(end) = tokens.iter().position(|tok| {
-            match tok.kind {
-                Kind::Open => groups += 1,
-                Kind::Close => groups = groups.saturating_sub(1),
-                _ => {}
-            }
-            groups == 0 && tok.is_word("endinput")
-        }) {
-            tokens.truncate(end);
-        }
+        let mut temp_pool = TextPool::with_max_bytes(self.max_input_bytes);
+        let mut tokens = tokenize_for_include(
+            &text,
+            &mut temp_pool,
+            self.extensions.contains(Extension::LiterateHaskell),
+        )?;
         if subfile
             && let Some(begin) = tokens.iter().enumerate().find_map(|(index, tok)| {
-                tok.is_word("begin")
-                    .then(|| after_document(&tokens[index + 1..]))
+                tok.is_word("begin", &text, &temp_pool)
+                    .then(|| after_document(&tokens[index + 1..], &text, &temp_pool))
                     .flatten()
                     .map(|length| index + 1 + length)
             })
         {
             let end = tokens[begin..]
                 .iter()
-                .rposition(|tok| tok.is_word("end"))
-                .filter(|&index| after_document(&tokens[begin + index + 1..]).is_some())
+                .rposition(|tok| tok.is_word("end", &text, &temp_pool))
+                .filter(|&index| {
+                    after_document(&tokens[begin + index + 1..], &text, &temp_pool).is_some()
+                })
                 .map_or(tokens.len(), |index| begin + index);
             tokens.truncate(end);
             tokens.drain(..begin);
         }
+        self.pool
+            .commit_source_tokens(&text, &temp_pool, &mut tokens)?;
         self.push_tokens(&path, depth, tokens)
     }
 
@@ -668,21 +715,25 @@ impl<'c> Parser<'c> {
             let Some(kind) = self.peek_kind()? else {
                 return Ok(());
             };
-            if kind == Kind::Word("begin".into())
-                && self.environment_name_ahead().as_deref() == Some("document")
-            {
-                return Ok(());
-            }
-            let mut ignored = Vec::new();
-            match kind {
-                Kind::Word(name) if is_definition(&name) && !self.is_active_definition(&name) => {
-                    blocks.push(Block::RawBlock(Format::new("latex"), self.definition_raw()));
+            if kind == Kind::Word {
+                let name = self
+                    .peek_raw()
+                    .and_then(|tok| self.tok_word_cow(tok))
+                    .unwrap_or_default();
+                if name == "begin" && self.environment_name_ahead().as_deref() == Some("document") {
+                    return Ok(());
                 }
-                Kind::Word(name)
-                    if name == "begin"
-                        && let Some(environment) = self.environment_name_ahead()
-                        && environment_class(&environment, false).kind
-                            == EnvironmentKind::FileContents =>
+                let mut ignored = Vec::new();
+                if is_definition(&name) && !self.is_active_definition(&name) {
+                    blocks.push(Block::raw_block(
+                        Format::new("latex"),
+                        self.definition_raw(),
+                    ));
+                    continue;
+                }
+                if name == "begin"
+                    && let Some(environment) = self.environment_name_ahead()
+                    && environment_class(&environment, false).kind == EnvironmentKind::FileContents
                 {
                     self.known_environment(
                         &environment,
@@ -690,12 +741,13 @@ impl<'c> Parser<'c> {
                         &mut ignored,
                         false,
                     )?;
+                    continue;
                 }
-                Kind::Word(name) if self.block_command(&name, &mut ignored)? => {}
-                _ => {
-                    self.nested(|parser| parser.inline(&mut Inlines::default(), Until::Paragraph))?;
+                if self.block_command(&name, &mut ignored)? {
+                    continue;
                 }
             }
+            self.nested(|parser| parser.inline(&mut Inlines::default(), Until::Paragraph))?;
         }
     }
 
@@ -716,13 +768,13 @@ impl<'c> Parser<'c> {
 pub(super) fn trim_number(value: f64) -> Text {
     let text = format!("{value:.6}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    text.to_owned()
+    weavon_ast::Text::new(text)
 }
 
-fn split_on_word(tokens: Vec<Tok>, word: &str) -> Vec<Vec<Tok>> {
+fn split_on_word(tokens: Vec<Tok>, word: &str, input: &str, pool: &TextPool) -> Vec<Vec<Tok>> {
     let mut parts = vec![Vec::new()];
     for tok in tokens {
-        if tok.is_word(word) {
+        if tok.is_word(word, input, pool) {
             parts.push(Vec::new());
         } else if let Some(part) = parts.last_mut() {
             part.push(tok);

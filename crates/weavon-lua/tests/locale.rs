@@ -15,7 +15,7 @@ fn convert() -> (String, String) {
     let shown = doc
         .blocks
         .iter()
-        .map(|block| weavon_native::show_block(block, 128));
+        .map(|block| weavon_native::show_block(block, 128).into_string());
     (json::to_json(&doc), shown.collect())
 }
 

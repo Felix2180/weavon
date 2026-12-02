@@ -23,31 +23,37 @@ fn between(text: &str, prefix: &str, suffix: &str) -> String {
 
 pub(crate) fn show_text(text: &str, max_depth: usize) -> String {
     between(
-        &show_inline(&Inline::Str(text.to_string()), max_depth),
+        &show_inline(&Inline::Str(text.to_string().into()), max_depth),
         "Str ",
         "",
     )
 }
 
 fn show_attr(attr: &Attr, max_depth: usize) -> String {
-    let code = Inline::Code(attr.clone(), String::new());
+    let code = Inline::code(attr.clone(), weavon_ast::Text::default());
     between(&show_inline(&code, max_depth), "Code ", " \"\"")
 }
 
 /// Shows a list of inlines.
 pub(crate) fn show_inlines(inlines: &[Inline], max_depth: usize) -> String {
-    let items: Vec<String> = inlines.iter().map(|x| show_inline(x, max_depth)).collect();
+    let items: Vec<String> = inlines
+        .iter()
+        .map(|x| show_inline(x, max_depth).into_string())
+        .collect();
     format!("[{}]", items.join(","))
 }
 
 /// Shows a list of blocks.
 pub(crate) fn show_blocks(blocks: &[Block], max_depth: usize) -> String {
-    let items: Vec<String> = blocks.iter().map(|x| show_block(x, max_depth)).collect();
+    let items: Vec<String> = blocks
+        .iter()
+        .map(|x| show_block(x, max_depth).into_string())
+        .collect();
     format!("[{}]", items.join(","))
 }
 
 fn show_table(table: Table, max_depth: usize) -> String {
-    show_block(&Block::Table(Box::new(table)), max_depth)
+    (show_block(&Block::Table(Box::new(table)), max_depth)).into_string()
 }
 
 const TABLE_START: &str = "Table (\"\",[],[]) (Caption Nothing []) [] (";
@@ -111,12 +117,12 @@ fn show_cell(cell: &Cell, max_depth: usize) -> String {
 }
 
 fn show_citation(citation: &Citation, max_depth: usize) -> String {
-    let cite = Inline::Cite(vec![citation.clone()], Vec::new());
+    let cite = Inline::cite(vec![citation.clone()], Vec::new());
     between(&show_inline(&cite, max_depth), "Cite [", "] []")
 }
 
 fn show_caption(caption: &Caption, max_depth: usize) -> String {
-    let figure = Block::Figure(Attr::default(), caption.clone(), Vec::new());
+    let figure = Block::figure(Attr::default(), caption.clone(), Vec::new());
     between(
         &show_block(&figure, max_depth),
         "Figure (\"\",[],[]) (",
@@ -186,8 +192,8 @@ fn show_pandoc(doc: &Pandoc, max_depth: usize) -> String {
 /// Pandoc, so its result is `None`.
 pub(crate) fn show_node(node: &Node, max_depth: usize) -> Option<String> {
     Some(match node {
-        Node::Inline(inline) => show_inline(inline, max_depth),
-        Node::Block(block) => show_block(block, max_depth),
+        Node::Inline(inline) => (show_inline(inline, max_depth)).into_string(),
+        Node::Block(block) => (show_block(block, max_depth)).into_string(),
         Node::Pandoc(doc) => show_pandoc(doc, max_depth),
         Node::Attr(attr) => show_attr(attr, max_depth),
         Node::AttributeList(pairs) => {

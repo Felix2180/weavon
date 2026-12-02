@@ -119,6 +119,13 @@ pub type Decoded<T> = Result<T, DecodeError>;
 pub trait Decode: Sized {
     /// Reads a value of the type.
     fn decode(value: Value<'_>) -> Decoded<Self>;
+
+    /// Reads a value of the type from text in one pass, without a tape.
+    /// `None` means that the caller must use the tape path: the text is not
+    /// in the form that this function reads, or the type has no such path.
+    fn decode_text(_text: &str, _max_depth: usize) -> Option<Self> {
+        None
+    }
 }
 
 fn at<T>(index: usize, result: Decoded<T>) -> Decoded<T> {
@@ -132,7 +139,7 @@ fn at_key<T>(key: &str, result: Decoded<T>) -> Decoded<T> {
 impl Decode for Text {
     fn decode(value: Value<'_>) -> Decoded<Self> {
         match value.kind() {
-            Kind::String(text) => Ok(text.to_owned()),
+            Kind::String(text) => Ok(Text::new(text)),
             _ => Err(DecodeError::new(format!(
                 "parsing Text failed, expected String, but encountered {}",
                 value.type_name()
@@ -447,14 +454,14 @@ const BLOCKS: &[(&str, Constructor<Block>)] = &[
     ("LineBlock", |t| t.one().map(Block::LineBlock)),
     ("CodeBlock", |t| {
         let mut f = t.fields(BLOCK, 2)?;
-        Ok(Block::CodeBlock(
+        Ok(Block::code_block(
             Attr::decode(f.next_item())?,
             Text::decode(f.next_item())?,
         ))
     }),
     ("RawBlock", |t| {
         let mut f = t.fields(BLOCK, 2)?;
-        Ok(Block::RawBlock(
+        Ok(Block::raw_block(
             Format::decode(f.next_item())?,
             Text::decode(f.next_item())?,
         ))
@@ -462,7 +469,7 @@ const BLOCKS: &[(&str, Constructor<Block>)] = &[
     ("BlockQuote", |t| t.one().map(Block::BlockQuote)),
     ("OrderedList", |t| {
         let mut f = t.fields(BLOCK, 2)?;
-        Ok(Block::OrderedList(
+        Ok(Block::ordered_list(
             ListAttributes::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
         ))
@@ -471,7 +478,7 @@ const BLOCKS: &[(&str, Constructor<Block>)] = &[
     ("DefinitionList", |t| t.one().map(Block::DefinitionList)),
     ("Header", |t| {
         let mut f = t.fields(BLOCK, 3)?;
-        Ok(Block::Header(
+        Ok(Block::header(
             i64::decode(f.next_item())?,
             Attr::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
@@ -481,7 +488,7 @@ const BLOCKS: &[(&str, Constructor<Block>)] = &[
     ("Table", |t| decode_table(t.content()?).map(Block::Table)),
     ("Figure", |t| {
         let mut f = t.fields(BLOCK, 3)?;
-        Ok(Block::Figure(
+        Ok(Block::figure(
             Attr::decode(f.next_item())?,
             Caption::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
@@ -489,7 +496,7 @@ const BLOCKS: &[(&str, Constructor<Block>)] = &[
     }),
     ("Div", |t| {
         let mut f = t.fields(BLOCK, 2)?;
-        Ok(Block::Div(
+        Ok(Block::div(
             Attr::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
         ))
@@ -522,14 +529,14 @@ const INLINES: &[(&str, Constructor<Inline>)] = &[
     }),
     ("Cite", |t| {
         let mut f = t.fields(INLINE, 2)?;
-        Ok(Inline::Cite(
+        Ok(Inline::cite(
             Vec::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
         ))
     }),
     ("Code", |t| {
         let mut f = t.fields(INLINE, 2)?;
-        Ok(Inline::Code(
+        Ok(Inline::code(
             Attr::decode(f.next_item())?,
             Text::decode(f.next_item())?,
         ))
@@ -546,14 +553,14 @@ const INLINES: &[(&str, Constructor<Inline>)] = &[
     }),
     ("RawInline", |t| {
         let mut f = t.fields(INLINE, 2)?;
-        Ok(Inline::RawInline(
+        Ok(Inline::raw_inline(
             Format::decode(f.next_item())?,
             Text::decode(f.next_item())?,
         ))
     }),
     ("Link", |t| {
         let mut f = t.fields(INLINE, 3)?;
-        Ok(Inline::Link(
+        Ok(Inline::link(
             Attr::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
             Target::decode(f.next_item())?,
@@ -561,7 +568,7 @@ const INLINES: &[(&str, Constructor<Inline>)] = &[
     }),
     ("Image", |t| {
         let mut f = t.fields(INLINE, 3)?;
-        Ok(Inline::Image(
+        Ok(Inline::image(
             Attr::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
             Target::decode(f.next_item())?,
@@ -570,7 +577,7 @@ const INLINES: &[(&str, Constructor<Inline>)] = &[
     ("Note", |t| t.one().map(Inline::Note)),
     ("Span", |t| {
         let mut f = t.fields(INLINE, 2)?;
-        Ok(Inline::Span(
+        Ok(Inline::span(
             Attr::decode(f.next_item())?,
             Vec::decode(f.next_item())?,
         ))
@@ -601,7 +608,7 @@ impl Decode for MetaValue {
 }
 
 /// Reads a small non-negative or negative integer without the general path.
-fn small_int(text: &str) -> Option<i64> {
+pub(super) fn small_int(text: &str) -> Option<i64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty() || digits.len() > 18 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -632,7 +639,7 @@ fn decode_map(value: Value<'_>) -> Decoded<BTreeMap<Text, MetaValue>> {
     let mut out = BTreeMap::new();
     for (key, item) in first {
         let value = at_key(key, MetaValue::decode(item))?;
-        out.insert(key.to_owned(), value);
+        out.insert(Text::new(key), value);
     }
     Ok(out)
 }
@@ -764,6 +771,10 @@ impl Decode for Cell {
 }
 
 impl Decode for Pandoc {
+    fn decode_text(text: &str, max_depth: usize) -> Option<Self> {
+        super::fast::decode_pandoc(text, max_depth)
+    }
+
     fn decode(value: Value<'_>) -> Decoded<Self> {
         if value.kind() != Kind::Object {
             return Err(DecodeError::new("mempty"));

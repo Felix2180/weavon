@@ -58,7 +58,7 @@ pub(crate) fn parse_yaml_metadata(
         ..Limits::default()
     };
     let documents = weavon_yaml::parse_all(&yaml, limits).map_err(|error| YamlError {
-        message: error.report(entrance),
+        message: error.report(entrance).into(),
     })?;
     // A second document (a line `--- x`) makes the lines no metadata block.
     if documents.len() > 1 {
@@ -106,7 +106,8 @@ impl Converter<'_> {
     fn error(&self, node: &Node, message: &str) -> YamlError {
         YamlError {
             message: weavon_yaml::YamlError::at(self.yaml, node.mark, message)
-                .report(self.entrance),
+                .report(self.entrance)
+                .into(),
         }
     }
 
@@ -127,7 +128,7 @@ impl Converter<'_> {
             };
             let converted = self.value(value, &value_path, depth + 1)?;
             if !name.ends_with('_') {
-                fields.push((name.to_string(), converted));
+                fields.push((Text::new(name), converted));
             }
         }
         Ok(fields)
@@ -142,10 +143,14 @@ impl Converter<'_> {
             .value_with(self.resolve)
             .map_err(|message| self.error(node, &with_path(path, &message)))?;
         Ok(match value {
-            Value::Null => MetaValue::MetaString(Text::new()),
+            Value::Null => MetaValue::MetaString(Text::default()),
             Value::Bool(value) => MetaValue::MetaBool(value),
-            Value::Integer(number) => MetaValue::MetaInlines(vec![Inline::Str(number.to_string())]),
-            Value::Float(text) => MetaValue::MetaInlines(vec![Inline::Str(text)]),
+            Value::Integer(number) => {
+                let mut t = Text::default();
+                let _ = std::fmt::Write::write_fmt(&mut t, format_args!("{number}"));
+                MetaValue::MetaInlines(vec![Inline::Str(t)])
+            }
+            Value::Float(text) => MetaValue::MetaInlines(vec![Inline::Str(Text::new(&text))]),
             Value::String(text) => self.string(text, node)?,
             Value::Sequence(items) => MetaValue::MetaList(
                 items
@@ -205,7 +210,9 @@ fn join_blocks(out: &mut Vec<Inline>, blocks: &[Block], depth: usize) -> Option<
 fn block_inlines(out: &mut Vec<Inline>, block: &Block, depth: usize) -> Option<()> {
     let depth = depth.checked_sub(1)?;
     match block {
-        Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+        Block::Plain(inlines) | Block::Para(inlines) => append(out, inlines.clone()),
+        Block::Header(b) => {
+            let (_, _, inlines) = &**b;
             append(out, inlines.clone())
         }
         Block::LineBlock(lines) => {
@@ -216,14 +223,30 @@ fn block_inlines(out: &mut Vec<Inline>, block: &Block, depth: usize) -> Option<(
                 append(out, line.clone());
             }
         }
-        Block::CodeBlock(attr, text) => append(out, vec![Inline::Code(attr.clone(), text.clone())]),
-        Block::RawBlock(format, text) => {
-            append(out, vec![Inline::RawInline(format.clone(), text.clone())])
+        Block::CodeBlock(b) => {
+            let (attr, text) = &**b;
+            append(out, vec![Inline::code(attr.clone(), text.clone())])
         }
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) | Block::Figure(_, _, blocks) => {
+        Block::RawBlock(b) => {
+            let (format, text) = &**b;
+            append(out, vec![Inline::raw_inline(format.clone(), text.clone())])
+        }
+        Block::BlockQuote(blocks) => join_blocks(out, blocks, depth)?,
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
             join_blocks(out, blocks, depth)?
         }
-        Block::BulletList(items) | Block::OrderedList(_, items) => {
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
+            join_blocks(out, blocks, depth)?
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                append_part(out, item, depth)?;
+            }
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
             for item in items {
                 append_part(out, item, depth)?;
             }
@@ -359,7 +382,7 @@ impl Parser {
             self.sub_document(s).map_err(|error| YamlError {
                 message: match error {
                     Error::Parse(message) => message,
-                    other => other.to_string(),
+                    other => other.to_string().into(),
                 },
             })
         };
@@ -406,7 +429,9 @@ impl Parser {
             .iter()
             .rposition(|l| !l.is_blank())
             .map_or(0, |k| k + 1);
-        let chunk = format!("{}_chunk", self.source);
+        let mut chunk = Text::with_capacity(self.source.len() + 6);
+        chunk.push_str(&self.source);
+        chunk.push_str("_chunk");
         let source = std::mem::replace(&mut self.source, chunk);
         let end_line = std::mem::replace(
             &mut self.end_line,
@@ -437,7 +462,7 @@ mod tests {
             .collect())
     }
 
-    fn parse(text: &str) -> Result<Option<MetaFields>, String> {
+    fn parse(text: &str) -> Result<Option<MetaFields>, Text> {
         parse_yaml_metadata(text, "", 2, 50, ResolveOptions::default(), &mut fake)
             .map_err(|e| e.message)
     }
@@ -513,7 +538,7 @@ mod tests {
         }
         for text in ["null", "Null", "NULL", "~", "", ".nan"] {
             let value = field(&format!("a: {text}\n"));
-            assert_eq!(value, MetaValue::MetaString(Text::new()), "{text}");
+            assert_eq!(value, MetaValue::MetaString(Text::default()), "{text}");
         }
         assert_eq!(field("a: \"true\"\n"), inlines("true"));
     }
@@ -605,7 +630,7 @@ mod tests {
             MetaValue::MetaBool(true),
         ]);
         assert_eq!(field("l: [one, 2, true]\n"), expected);
-        let map = MetaValue::MetaMap(BTreeMap::from([("k".to_string(), inlines("v"))]));
+        let map = MetaValue::MetaMap(BTreeMap::from([("k".into(), inlines("v"))]));
         assert_eq!(
             parse("a: &A\n  k: v\nb: *A\n"),
             Ok(Some(vec![("a".into(), map.clone()), ("b".into(), map)]))
@@ -617,8 +642,8 @@ mod tests {
     fn keys_ending_in_underscore_are_dropped_and_keys_keep_their_text() {
         let fields = parse("draft_: x\n_: y\nkeep: z\nm:\n  in_: 1\n  1.50: f\n  ~: n\n");
         let nested = MetaValue::MetaMap(BTreeMap::from([
-            ("1.50".to_string(), inlines("f")),
-            ("~".to_string(), inlines("n")),
+            ("1.50".into(), inlines("f")),
+            ("~".into(), inlines("n")),
         ]));
         assert_eq!(
             fields,
@@ -814,7 +839,7 @@ mod tests {
             list,
             Block::HorizontalRule,
             Block::HorizontalRule,
-            Block::CodeBlock(Attr::default(), "c".into()),
+            Block::code_block(Attr::default(), "c".into()),
             Block::DefinitionList(vec![(
                 vec![s("Term")],
                 vec![
@@ -832,7 +857,7 @@ mod tests {
             Inline::LineBreak,
             Inline::LineBreak,
             Inline::LineBreak,
-            Inline::Code(Attr::default(), "c".into()),
+            Inline::code(Attr::default(), "c".into()),
             Inline::LineBreak,
             s("Term:"),
             Inline::Space,

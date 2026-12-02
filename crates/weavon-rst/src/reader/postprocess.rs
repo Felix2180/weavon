@@ -15,7 +15,7 @@ struct Active {
 
 fn reference_index(inline: &Inline) -> Option<usize> {
     match inline {
-        Inline::Span(a, _) if a.has_class("\0rst-reference") => a.id.parse().ok(),
+        Inline::Span(b) if b.0.has_class("\0rst-reference") => b.0.id.parse().ok(),
         _ => None,
     }
 }
@@ -60,11 +60,11 @@ impl Parser<'_> {
                 .into_iter()
                 .map(|(label, blocks)| {
                     let term =
-                        Inline::Span(attr(&label, &["citation-label"]), vec![str_inline(label)]);
+                        Inline::span(attr(&label, &["citation-label"]), vec![str_inline(label)]);
                     (vec![term], vec![blocks])
                 })
                 .collect();
-            blocks.push(Block::Div(
+            blocks.push(Block::div(
                 attr("citations", &[]),
                 vec![Block::DefinitionList(definitions)],
             ));
@@ -91,9 +91,9 @@ impl Parser<'_> {
             Meta::default()
         };
         weavon_ast::walk::walk_blocks_mut(&mut blocks, |block| {
-            if let Block::Div(a, inner) = block
-                && a.has_class("\0rst-fields")
-                && let Some(field_list) = inner.pop()
+            if let Block::Div(b) = block
+                && b.0.has_class("\0rst-fields")
+                && let Some(field_list) = b.1.pop()
             {
                 *block = field_list;
             }
@@ -151,23 +151,41 @@ impl Resolver<'_, '_> {
                 continue;
             }
             match &mut block {
-                Block::Para(ils) | Block::Plain(ils) | Block::Header(_, _, ils) => {
+                Block::Para(ils) | Block::Plain(ils) => self.inlines(ils, depth)?,
+                Block::Header(b) => {
+                    let (_, _, ils) = &mut **b;
                     self.inlines(ils, depth)?
                 }
-                Block::CodeBlock(_, text) | Block::RawBlock(_, text) => self.charge(text.len())?,
+                Block::CodeBlock(b) => {
+                    let (_, text) = &mut **b;
+                    self.charge(text.len())?
+                }
+                Block::RawBlock(b) => {
+                    let (_, text) = &mut **b;
+                    self.charge(text.len())?
+                }
                 Block::LineBlock(lines) => {
                     for line in lines {
                         self.inlines(line, depth)?;
                     }
                 }
-                Block::BlockQuote(blocks) | Block::Div(_, blocks) => {
+                Block::BlockQuote(blocks) => self.blocks(blocks, depth + 1)?,
+                Block::Div(b) => {
+                    let (_, blocks) = &mut **b;
                     self.blocks(blocks, depth + 1)?
                 }
-                Block::Figure(_, caption, blocks) => {
+                Block::Figure(b) => {
+                    let (_, caption, blocks) = &mut **b;
                     self.blocks(&mut caption.long, depth + 1)?;
                     self.blocks(blocks, depth + 1)?;
                 }
-                Block::OrderedList(_, items) | Block::BulletList(items) => {
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.blocks(item, depth + 1)?;
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &mut **b;
                     for item in items {
                         self.blocks(item, depth + 1)?;
                     }
@@ -228,13 +246,13 @@ impl Resolver<'_, '_> {
                 if !resolve_references {
                     let (label, url) = pending_reference(reference, &mut out);
                     self.charge(url.len())?;
-                    out.push(Inline::Link(Attr::default(), label, Target::new(url, "")));
+                    out.push(Inline::link(Attr::default(), label, Target::new(url, "")));
                     continue;
                 }
                 match reference {
                     Reference::Link(key, label) => {
                         let url = self.url(Some(&key), None, &pos);
-                        inline = Inline::Link(Attr::default(), label, Target::new(url, ""));
+                        inline = Inline::link(Attr::default(), label, Target::new(url, ""));
                     }
                     Reference::Anonymous(label) => {
                         let Some(target) = self.parser.anonymous.pop_front() else {
@@ -246,15 +264,15 @@ impl Resolver<'_, '_> {
                             return Err(Error::Parse(format!(
                                 "Error at {location}(line {}, column 1):\nunexpected end of input\nexpecting end of input\n\n^",
                                 pos.line
-                            )));
+                            ).into()));
                         };
                         let url = self.url(None, Some(target), &pos);
-                        inline = Inline::Link(Attr::default(), label, Target::new(url, ""));
+                        inline = Inline::link(Attr::default(), label, Target::new(url, ""));
                     }
                     Reference::Note(label) => {
                         let name = key(&label);
                         if let Some(id) = self.citation_names.get(&name) {
-                            inline = Inline::Link(
+                            inline = Inline::link(
                                 attr("", &["citation"]),
                                 vec![str_inline(format!("[{label}]"))],
                                 Target::new(format!("#{id}"), ""),
@@ -283,7 +301,7 @@ impl Resolver<'_, '_> {
                                 if !repeated {
                                     self.missing(&label, &pos);
                                 }
-                                Inline::Link(
+                                Inline::link(
                                     Attr::default(),
                                     vec![str_inline(&label)],
                                     Target::new(format!("##NOTE##{label}"), ""),
@@ -291,7 +309,7 @@ impl Resolver<'_, '_> {
                             };
                         } else {
                             self.missing(&name, &pos);
-                            inline = Inline::Link(
+                            inline = Inline::link(
                                 Attr::default(),
                                 vec![str_inline(format!("[{label}]"))],
                                 Target::new("", ""),
@@ -306,7 +324,7 @@ impl Resolver<'_, '_> {
                             Some(_) => Vec::new(),
                             None => {
                                 self.missing(&format!("\"{}\"", key(&name)), &pos);
-                                inline = Inline::Span(
+                                inline = Inline::span(
                                     Attr::default(),
                                     vec![str_inline(format!("|{name}|"))],
                                 );
@@ -317,11 +335,11 @@ impl Resolver<'_, '_> {
                         let content = if inlines.len() == 1 {
                             inlines.remove(0)
                         } else {
-                            Inline::Span(Attr::default(), inlines)
+                            Inline::span(Attr::default(), inlines)
                         };
                         inline = if linked {
                             let url = self.url(Some(&key(&name)), None, &pos);
-                            Inline::Link(Attr::default(), vec![content], Target::new(url, ""))
+                            Inline::link(Attr::default(), vec![content], Target::new(url, ""))
                         } else {
                             content
                         };
@@ -329,10 +347,15 @@ impl Resolver<'_, '_> {
                 }
             } else {
                 match &mut inline {
-                    Inline::Str(s)
-                    | Inline::Code(_, s)
-                    | Inline::RawInline(_, s)
-                    | Inline::Math(_, s) => self.charge(s.len())?,
+                    Inline::Str(s) | Inline::Math(_, s) => self.charge(s.len())?,
+                    Inline::Code(b) => {
+                        let (_, s) = &mut **b;
+                        self.charge(s.len())?
+                    }
+                    Inline::RawInline(b) => {
+                        let (_, s) = &mut **b;
+                        self.charge(s.len())?
+                    }
                     Inline::Emph(ils)
                     | Inline::Underline(ils)
                     | Inline::Strong(ils)
@@ -340,10 +363,15 @@ impl Resolver<'_, '_> {
                     | Inline::Superscript(ils)
                     | Inline::Subscript(ils)
                     | Inline::SmallCaps(ils)
-                    | Inline::Quoted(_, ils)
-                    | Inline::Span(_, ils)
-                    | Inline::Image(_, ils, _)
-                    | Inline::Link(_, ils, _) => {
+                    | Inline::Quoted(_, ils) => {
+                        self.resolve_inlines(ils, depth + 1, resolve_references)?
+                    }
+                    Inline::Span(b) => {
+                        let (_, ils) = &mut **b;
+                        self.resolve_inlines(ils, depth + 1, resolve_references)?
+                    }
+                    Inline::Image(b) | Inline::Link(b) => {
+                        let (_, ils, _) = &mut **b;
                         self.resolve_inlines(ils, depth + 1, resolve_references)?
                     }
                     _ => {}
@@ -372,7 +400,7 @@ impl Resolver<'_, '_> {
             self.parser
                 .context
                 .report(LogMessage::CircularReference(name.into(), pos.clone()));
-            return Ok(Some(vec![Block::Para(vec![Inline::Span(
+            return Ok(Some(vec![Block::Para(vec![Inline::span(
                 Attr::default(),
                 vec![str_inline(format!("|{name}|"))],
             )])]));
@@ -404,7 +432,7 @@ impl Resolver<'_, '_> {
                 if !seen.insert(key.clone()) {
                     self.parser
                         .context
-                        .report(LogMessage::CircularReference(key, pos.clone()));
+                        .report(LogMessage::CircularReference(key.into(), pos.clone()));
                     return String::new();
                 }
                 target = self.parser.targets.get(&key).cloned();
@@ -424,25 +452,26 @@ fn promote(blocks: &mut Vec<Block>) -> Meta {
     let mut meta = Meta::default();
     let mut counts = HashMap::new();
     for block in blocks.iter() {
-        if let Block::Header(level, _, _) = block {
-            *counts.entry(*level).or_insert(0) += 1;
+        if let Block::Header(b) = block {
+            *counts.entry(b.0).or_insert(0) += 1;
         }
     }
     let mut promoted = 0;
     for name in ["title", "subtitle"] {
-        if let Some(Block::Header(level, _, _)) = blocks.first()
-            && counts.get(level) == Some(&1)
-            && let Block::Header(_, _, inlines) = blocks.remove(0)
+        if let Some(Block::Header(b)) = blocks.first()
+            && counts.get(&b.0) == Some(&1)
+            && let Block::Header(b) = blocks.remove(0)
         {
+            let (_, _, inlines) = *b;
             meta.0.insert(name.into(), MetaValue::MetaInlines(inlines));
             promoted += 1;
         } else {
             break;
         }
     }
-    if matches!(blocks.first(), Some(Block::Div(a, _)) if a.has_class("\0rst-fields"))
-        && let Block::Div(_, mut fields) = blocks.remove(0)
-        && let Some(Block::DefinitionList(items)) = fields.pop()
+    if matches!(blocks.first(), Some(Block::Div(b)) if b.0.has_class("\0rst-fields"))
+        && let Block::Div(mut b) = blocks.remove(0)
+        && let Some(Block::DefinitionList(items)) = b.1.pop()
     {
         let mut authors = Vec::new();
         for (name, mut defs) in items {
@@ -482,7 +511,7 @@ fn promote(blocks: &mut Vec<Block>) -> Meta {
                     }
                 }
             } else {
-                meta.0.insert(name, value);
+                meta.0.insert(name.into(), value);
             }
         }
         if !authors.is_empty() {
@@ -490,7 +519,8 @@ fn promote(blocks: &mut Vec<Block>) -> Meta {
         }
     }
     for block in blocks {
-        if let Block::Header(level, _, _) = block {
+        if let Block::Header(b) = block {
+            let (level, _, _) = &mut **b;
             *level = (*level - promoted).max(1);
         }
     }

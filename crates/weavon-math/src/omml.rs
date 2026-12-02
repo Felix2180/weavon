@@ -280,9 +280,8 @@ impl Omml {
         };
         let operator_name = class == Class::Op
             && text.chars().any(char::is_alphanumeric)
-            && !crate::symbols::SYMBOLS
-                .iter()
-                .any(|(_, class, symbol, _)| *class == Class::Op && *symbol == text);
+            && !crate::symbols::symbols()
+                .any(|(_, class, symbol, _)| class == Class::Op && symbol == text);
         if operator_name {
             self.output
                 .push_str("<m:box><m:boxPr><m:opEmu m:val=\"on\" /></m:boxPr><m:e>");

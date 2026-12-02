@@ -104,10 +104,13 @@ enum RawBlock {
 impl<'a, 'b> Converter<'a, 'b> {
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth > self.max_depth {
-            return Err(Error::Parse(format!(
-                "ODT document nesting exceeded limit of {} levels",
-                self.max_depth
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "ODT document nesting exceeded limit of {} levels",
+                    self.max_depth
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -117,10 +120,13 @@ impl<'a, 'b> Converter<'a, 'b> {
             .table_cells_used
             .saturating_add(count.saturating_mul(self.repeat));
         if self.table_cells_used > self.context.limits.max_table_cells {
-            return Err(Error::Parse(format!(
-                "ODT table cell count exceeded limit of {}",
-                self.context.limits.max_table_cells
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "ODT table cell count exceeded limit of {}",
+                    self.context.limits.max_table_cells
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -130,10 +136,13 @@ impl<'a, 'b> Converter<'a, 'b> {
             .spaces_emitted
             .saturating_add(count.saturating_mul(self.repeat));
         if self.spaces_emitted > self.max_spaces {
-            return Err(Error::Parse(format!(
-                "ODT repeated space count exceeded limit of {}",
-                self.max_spaces
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "ODT repeated space count exceeded limit of {}",
+                    self.max_spaces
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -145,9 +154,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .saturating_add(bytes.saturating_mul(self.repeat));
             let limit = self.context.limits.max_resource_size.min(64 << 20);
             if self.repeated_bytes as u64 > limit {
-                return Err(Error::Parse(format!(
-                    "ODT repeated content exceeded limit of {limit} bytes"
-                )));
+                return Err(Error::Parse(
+                    format!("ODT repeated content exceeded limit of {limit} bytes").into(),
+                ));
             }
         }
         Ok(())
@@ -232,7 +241,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .unwrap_or(1);
             let inlines = self.convert_inlines(el, depth + 1)?;
             let id = self.make_heading_id(&inlines);
-            out.push(RawBlock::Block(Block::Header(
+            out.push(RawBlock::Block(Block::header(
                 level,
                 Attr::new(id, Vec::new(), Vec::new()),
                 inlines,
@@ -245,7 +254,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             out.push(RawBlock::Block(Block::Table(Box::new(table))));
         } else if is_el(el, TEXT, "section") {
             let inner = self.convert_blocks(el, depth + 1)?;
-            out.push(RawBlock::Block(Block::Div(Attr::default(), inner)));
+            out.push(RawBlock::Block(Block::div(Attr::default(), inner)));
         } else if is_el(el, DRAW, "frame") {
             if let Some(fig) = self.try_frame_as_figure(el, depth + 1)? {
                 out.push(RawBlock::Block(fig));
@@ -276,7 +285,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         // break or a tab becomes one space.
         if flags.preformatted {
             let inlines = self.convert_inlines(el, depth + 1)?;
-            out.push(RawBlock::CodeLine(stringify(&inlines)));
+            out.push(RawBlock::CodeLine((stringify(&inlines)).into_string()));
             return Ok(());
         }
 
@@ -304,7 +313,7 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn make_heading_id(&mut self, inlines: &[Inline]) -> String {
         let base = auto_identifier(inlines, self.options.extensions);
-        self.used_heading_ids.unique(&base)
+        (self.used_heading_ids.unique(&base)).into_string()
     }
 
     fn try_para_as_figure(&mut self, p: &XmlElement, depth: usize) -> Result<Option<Block>> {
@@ -393,8 +402,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             full_alt.clone()
         };
 
-        let image = Inline::Image(img_attr, full_alt, img_target);
-        Ok(Some(Block::Figure(
+        let image = Inline::image(img_attr, full_alt, img_target);
+        Ok(Some(Block::figure(
             Attr::default(),
             Caption {
                 short: None,
@@ -440,7 +449,7 @@ fn merge_raw_blocks(raw: Vec<RawBlock>) -> Vec<Block> {
         if !code_lines.is_empty() {
             let text = code_lines.join("\n");
             code_lines.clear();
-            mid.push(Mid::Block(Block::CodeBlock(Attr::default(), text)));
+            mid.push(Mid::Block(Block::code_block(Attr::default(), text.into())));
         }
     };
     let flush_quote = |quote_paras: &mut Vec<Block>, mid: &mut Vec<Mid>| {

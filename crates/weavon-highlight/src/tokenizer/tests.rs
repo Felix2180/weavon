@@ -332,13 +332,14 @@ fn fallthrough_context() {
 
 #[test]
 fn normalize_joins_only_direct_neighbours() {
-    let tokens = vec![
-        (Normal, "a".to_string()),
-        (Normal, "b".to_string()),
-        (Kw, String::new()),
-        (Normal, "c".to_string()),
-    ];
-    assert_eq!(normalize(tokens), line(&[(Normal, "ab"), (Normal, "c")]));
+    let tokens = [(Normal, 0, 1), (Normal, 1, 2), (Kw, 2, 2), (Normal, 2, 3)];
+    assert_eq!(
+        normalize("abc", &tokens),
+        line(&[(Normal, "ab"), (Normal, "c")])
+    );
+    // A dropped text between two pieces stays out of the joined token.
+    let gap = [(Normal, 0, 1), (Normal, 2, 3)];
+    assert_eq!(normalize("abc", &gap), line(&[(Normal, "ac")]));
 }
 
 /// Runs `f` on a thread with the default 2 MiB stack.

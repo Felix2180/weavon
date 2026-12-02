@@ -65,14 +65,14 @@ fn docbook_list_title() {
     );
     assert_eq!(
         parsed.blocks,
-        [Block::Div(
+        [Block::div(
             Attr::new("steps", vec![], vec![("role".into(), "task".into())]),
             vec![
-                Block::Div(
+                Block::div(
                     Attr::new("", vec!["title".into()], vec![]),
                     vec![Block::Plain(vec![string("Steps")])],
                 ),
-                Block::OrderedList(
+                Block::ordered_list(
                     ListAttributes {
                         style: ListNumberStyle::Decimal,
                         ..ListAttributes::default()
@@ -95,7 +95,7 @@ fn docbook_mathphrase_preserves_spaces() {
         parsed.blocks,
         [
             math("\n x < y\n"),
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["informalequation".into()], vec![]),
                 vec![math(" z ")]
             )
@@ -192,7 +192,7 @@ fn docbook_image_title_from_object_info() {
     );
     assert_eq!(
         parsed.blocks,
-        [Block::Para(vec![Inline::Image(
+        [Block::Para(vec![Inline::image(
             Attr::default(),
             vec![string("Alt")],
             Target::new("figure.png", "Diagram")
@@ -243,7 +243,7 @@ fn bits_book_back_adds_heading_level() {
     assert_eq!(
         parsed.blocks,
         [
-            Block::Header(
+            Block::header(
                 2,
                 Attr::new("thanks", vec![], vec![]),
                 vec![string("Thanks")]
@@ -279,7 +279,7 @@ fn jats_credit_roles_fill_template_names() {
 #[test]
 fn jats_nested_figures_use_fig_group() {
     let figure =
-        |id, blocks| Block::Figure(Attr::new(id, vec![], vec![]), Caption::default(), blocks);
+        |id, blocks| Block::figure(Attr::new(id, vec![], vec![]), Caption::default(), blocks);
     let doc = doc(vec![figure(
         "fig:group",
         vec![figure("fig:item", vec![para("A")])],
@@ -324,7 +324,7 @@ fn jats_table_wraps_quotes_but_keeps_lists_and_code() {
     let doc = doc(vec![one_cell(vec![
         Block::BlockQuote(vec![para("Quoted.")]),
         Block::BulletList(vec![vec![para("Item.")]]),
-        Block::CodeBlock(Attr::default(), "code".into()),
+        Block::code_block(Attr::default(), "code".into()),
     ])]);
     assert_eq!(
         write("jats", &doc, &options()),
@@ -343,7 +343,7 @@ fn jats_table_wraps_quotes_but_keeps_lists_and_code() {
 fn jats_line_breaks_follow_the_xml_context() {
     let lines = vec![string("A"), Inline::LineBreak, string("B")];
     let mut doc = doc(vec![
-        Block::Header(1, Attr::new("s", vec![], vec![]), lines.clone()),
+        Block::header(1, Attr::new("s", vec![], vec![]), lines.clone()),
         Block::Para(lines.clone()),
         one_cell(vec![Block::Plain(
             [lines.clone(), vec![Inline::Strong(lines.clone())]].concat(),
@@ -383,11 +383,11 @@ fn jats_ascii_uses_uppercase_hex() {
 fn jats_escapes_ids_and_cross_references() {
     let attr = |id| Attr::new(id, vec![], vec![]);
     let doc = doc(vec![
-        Block::Header(1, attr("a:b"), vec![string("Title")]),
+        Block::header(1, attr("a:b"), vec![string("Title")]),
         Block::Para(vec![
-            Inline::Span(attr("c.d"), vec![string("Label")]),
-            Inline::Link(attr("e:f"), vec![string("See")], Target::new("#a:b", "")),
-            Inline::Image(attr("g:h"), vec![], Target::new("a.png", "")),
+            Inline::span(attr("c.d"), vec![string("Label")]),
+            Inline::link(attr("e:f"), vec![string("See")], Target::new("#a:b", "")),
+            Inline::image(attr("g:h"), vec![], Target::new("a.png", "")),
         ]),
     ]);
     for format in ["jats_archiving", "jats_publishing", "jats_articleauthoring"] {

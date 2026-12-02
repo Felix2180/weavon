@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use weavon_ast::{Attr, Block, Format, Inline, Pandoc};
+use weavon_ast::{Attr, Block, Inline, Pandoc};
 use weavon_core::{Context, PureHost};
 
 use super::*;
@@ -32,13 +32,13 @@ fn assert_svg(svg: &str) {
 }
 
 fn code_block(class: &str, text: &str) -> Block {
-    Block::CodeBlock(
+    Block::code_block(
         Attr {
-            id: String::new(),
-            classes: vec![class.to_owned()],
+            id: Default::default(),
+            classes: vec![class.into()],
             attributes: Vec::new(),
         },
-        text.to_owned(),
+        text.into(),
     )
 }
 
@@ -360,10 +360,10 @@ fn unsupported_diagrams_warn_and_keep_the_code_block() {
 #[test]
 fn expansion_gives_inline_svg_or_a_data_uri_image() {
     let mut block = code_block("mermaid", "graph TD\nA-->B");
-    if let Block::CodeBlock(attr, _) = &mut block {
-        attr.id = "fig-flow".to_owned();
-        attr.attributes
-            .push(("alt".to_owned(), "The flow".to_owned()));
+    if let Block::CodeBlock(b) = &mut block {
+        let (attr, _) = &mut **b;
+        attr.id = "fig-flow".into();
+        attr.attributes.push(("alt".into(), "The flow".into()));
     }
     let mut doc = Pandoc {
         meta: Default::default(),
@@ -372,12 +372,13 @@ fn expansion_gives_inline_svg_or_a_data_uri_image() {
     let mut inline = doc.clone();
     let mut context = Context::pure();
     expand_diagrams(&mut inline, &DiagramOptions::default(), &mut context).unwrap();
-    let Block::Div(attr, children) = &inline.blocks[0] else {
+    let Block::Div(b) = &inline.blocks[0] else {
         panic!("{:?}", inline.blocks[0]);
     };
+    let (attr, children) = &**b;
     assert_eq!(attr.id, "fig-flow");
     assert!(
-        matches!(&children[0], Block::RawBlock(Format(f), svg) if f == "html" && svg.starts_with("<svg"))
+        matches!(&children[0], Block::RawBlock(b) if b.0.as_str() == "html" && b.1.starts_with("<svg"))
     );
     assert_eq!(inline.blocks[1], code_block("python", "print(1)"));
     let options = DiagramOptions {
@@ -388,9 +389,10 @@ fn expansion_gives_inline_svg_or_a_data_uri_image() {
     let Block::Para(inlines) = &doc.blocks[0] else {
         panic!("{:?}", doc.blocks[0]);
     };
-    let Inline::Image(attr, alt, target) = &inlines[0] else {
+    let Inline::Image(b) = &inlines[0] else {
         panic!("{inlines:?}");
     };
+    let (attr, alt, target) = &**b;
     assert_eq!(attr.id, "fig-flow");
     assert_eq!(
         alt,
@@ -841,8 +843,9 @@ fn multiline_group_titles_keep_a_space() {
 fn media_bag_output_stores_the_drawing_and_refers_to_it() {
     let source = "graph TD\nA-->B";
     let mut block = code_block("mermaid", source);
-    if let Block::CodeBlock(attr, _) = &mut block {
-        attr.attributes.push(("alt".to_owned(), "Flow".to_owned()));
+    if let Block::CodeBlock(b) = &mut block {
+        let (attr, _) = &mut **b;
+        attr.attributes.push(("alt".into(), "Flow".into()));
     }
     let mut doc = Pandoc {
         meta: Default::default(),
@@ -868,12 +871,12 @@ fn media_bag_output_stores_the_drawing_and_refers_to_it() {
     assert_svg(svg);
     assert_eq!(svg, render("mermaid", source));
     assert_eq!(context.media.len(), 1);
-    let expected = Block::Para(vec![Inline::Image(
+    let expected = Block::Para(vec![Inline::image(
         Attr::default(),
         vec![Inline::Str("Flow".into())],
         Target {
-            url: path.clone(),
-            title: String::new(),
+            url: path.as_str().into(),
+            title: Default::default(),
         },
     )]);
     assert_eq!(doc.blocks, vec![expected.clone(), expected]);

@@ -60,7 +60,9 @@ fn write(doc: &Pandoc, format: &str) -> weavon_core::Result<String> {
     let Writer::Text(writer) = factory(format).unwrap() else {
         panic!()
     };
-    writer.write(doc, &WriterOptions::default(), &mut Context::pure())
+    writer
+        .write(doc, &WriterOptions::default(), &mut Context::pure())
+        .map(|s| s.into_string())
 }
 
 fn first_diff(actual: &Value, expected: &Value, path: &str) -> Option<String> {
@@ -314,11 +316,11 @@ fn citation_commands() {
             let style = env_path("WEAVON_PANDOC_SRC").join("data/default.csl");
             doc.meta.insert(
                 "csl",
-                MetaValue::MetaString(style.to_string_lossy().into_owned()),
+                MetaValue::MetaString(style.to_string_lossy().as_ref().into()),
             );
         }
         let mut context = Context::new(Box::new(NativeHost));
-        context.state.user_data_dir = Some(data.clone());
+        context.state.user_data_dir = Some(data.as_str().into());
         let mut resource = |_: &mut Context, path: &str| {
             let full = suite.join(path);
             full.is_file().then(|| full.to_string_lossy().into_owned())

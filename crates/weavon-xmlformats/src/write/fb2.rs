@@ -15,12 +15,12 @@ impl Write<'_> {
             if item.contents.len() > limit {
                 return Err(limit_error("FB2 embedded media size", limit));
             }
-            Some((item.mime_type.clone(), item.contents.clone()))
+            Some((item.mime_type.to_string(), item.contents.clone()))
         } else if target.url.starts_with("data:") {
             decode_data_uri(&target.url, limit as u64)
         } else {
             let paths = self.context.state.resource_path.clone();
-            let candidates = std::iter::once(target.url.clone()).chain(
+            let candidates = std::iter::once(target.url.to_string()).chain(
                 paths
                     .into_iter()
                     .map(|base| format!("{base}/{}", target.url)),
@@ -40,7 +40,7 @@ impl Write<'_> {
         let Some((mime, bytes)) = resource else {
             self.context.report(LogMessage::CouldNotFetchResource(
                 target.url.clone(),
-                format!("PandocResourceNotFound {}", show_string(&target.url)),
+                format!("PandocResourceNotFound {}", show_string(&target.url)).into(),
             ));
             return Ok(if block {
                 compact_tag("p", "", self.esc(alt))
@@ -134,7 +134,7 @@ impl Write<'_> {
         );
         let split = blocks
             .iter()
-            .position(|b| matches!(b, Block::Div(a, _) if a.has_class("section")))
+            .position(|b| matches!(b, Block::Div(b) if b.0.has_class("section")))
             .unwrap_or(blocks.len());
         let (intro, sections) = blocks.split_at(split);
         let intro = if intro.is_empty() {
@@ -217,7 +217,8 @@ impl Write<'_> {
                         tagged("p", "", leading + self.inlines(lines)?)
                     }
                     Block::BulletList(items) => self.fb2_list(None, items, level, marker_path)?,
-                    Block::OrderedList(a, items) => {
+                    Block::OrderedList(b) => {
+                        let (a, items) = &**b;
                         self.fb2_list(Some(*a), items, level, marker_path)?
                     }
                     _ => self.block(block, level)?,

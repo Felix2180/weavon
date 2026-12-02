@@ -152,14 +152,17 @@ impl Renderer<'_> {
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => cr(),
             Inline::SoftBreak => space(),
             Inline::LineBreak => text("<text:line-break />"),
-            Inline::Code(_, value) => span(
-                "Source_20_Text",
-                text(code_text(
-                    value,
-                    self.options.tab_stop.clamp(1, 1024) as usize,
-                    true,
-                )),
-            ),
+            Inline::Code(b) => {
+                let (_, value) = &**b;
+                span(
+                    "Source_20_Text",
+                    text(code_text(
+                        value,
+                        self.options.tab_stop.clamp(1, 1024) as usize,
+                        true,
+                    )),
+                )
+            }
             Inline::Quoted(kind, inlines) => {
                 let (start, end) = match kind {
                     QuoteType::SingleQuote => ("‘", "’"),
@@ -167,10 +170,14 @@ impl Renderer<'_> {
                 };
                 text(start) + self.inline_run(inlines, styles, depth + 1)? + text(end)
             }
-            Inline::Cite(_, inlines) => self.inline_run(inlines, styles, depth + 1)?,
-            Inline::RawInline(format, raw) if format.0 == "opendocument" => text(raw),
+            Inline::Cite(b) => {
+                let (_, inlines) = &**b;
+                self.inline_run(inlines, styles, depth + 1)?
+            }
+            Inline::RawInline(b) if b.0.0 == "opendocument" => text(&b.1),
             Inline::RawInline(..) => Doc::default(),
-            Inline::Span(attr, inlines) => {
+            Inline::Span(b) => {
+                let (attr, inlines) = &**b;
                 let mut content = self.with_language(attr, |renderer| {
                     renderer.inline_run(inlines, styles, depth + 1)
                 })?;
@@ -179,7 +186,8 @@ impl Renderer<'_> {
                 }
                 bookmark(&attr.id, content)
             }
-            Inline::Link(_, inlines, target) => {
+            Inline::Link(b) => {
+                let (_, inlines, target) = &**b;
                 let numbered = self.has(Extension::XrefsNumber);
                 let named = self.has(Extension::XrefsName);
                 if let Some((id, kind)) = target
@@ -223,7 +231,10 @@ impl Renderer<'_> {
                     )
                 }
             }
-            Inline::Image(attr, alt, target) => self.image(attr, alt, target, depth)?,
+            Inline::Image(b) => {
+                let (attr, alt, target) = &**b;
+                self.image(attr, alt, target, depth)?
+            }
             Inline::Note(blocks) => {
                 let id = self.note_count;
                 self.note_count += 1;
@@ -267,7 +278,7 @@ impl Renderer<'_> {
                 Ok(math) => return self.formula(kind, math),
                 Err(error) => self.context.report(LogMessage::CouldNotConvertTexMath(
                     tex.into(),
-                    error.detail(tex),
+                    error.detail(tex).into(),
                 )),
             }
             return Ok(literal_math(kind, tex));
@@ -277,7 +288,7 @@ impl Renderer<'_> {
             Err(error) => {
                 self.context.report(LogMessage::CouldNotConvertTexMath(
                     tex.into(),
-                    error.detail(tex),
+                    error.detail(tex).into(),
                 ));
                 Ok(literal_math(kind, tex))
             }

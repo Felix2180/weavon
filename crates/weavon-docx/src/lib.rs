@@ -12,6 +12,7 @@ mod omml;
 mod reader_tests;
 mod styles;
 mod symbol;
+mod xml;
 
 /// DOCX writer implementation.
 pub mod writer;
@@ -471,9 +472,10 @@ mod tests {
         let Block::Para(inlines) = &doc.blocks[0] else {
             panic!("expected para");
         };
-        let Inline::Cite(cites, _) = &inlines[0] else {
+        let Inline::Cite(b) = &inlines[0] else {
             panic!("expected cite");
         };
+        let (cites, _) = &**b;
         assert_eq!(
             cites[0].prefix,
             vec![Inline::Str("see".into()), Inline::Space]

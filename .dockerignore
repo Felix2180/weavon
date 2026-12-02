@@ -1,0 +1,15 @@
+# The image needs only the Rust workspace. These paths stay out of the build context.
+target/
+**/target/
+.git/
+.github/
+site/
+env/
+bindings/
+plugins/
+docs/
+packaging/
+benchmarks/
+._*
+.DS_Store
+**/__pycache__/

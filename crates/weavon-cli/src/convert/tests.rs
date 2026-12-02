@@ -2,7 +2,7 @@ use weavon::ast::{Block, Inline, Meta, MetaValue, Pandoc};
 use weavon::{Context, Error, LogMessage, Result, Verbosity};
 
 use super::input::{
-    EXTENSION_FORMATS, extension_of, format_spec, guess_format, input_files, keeps_tabs,
+    extension_formats, extension_of, format_spec, guess_format, input_files, keeps_tabs,
     utf8_error_offset,
 };
 use super::metadata::{apply_metadata, group_by_key};
@@ -95,12 +95,14 @@ fn leading_section_supplies_the_title() {
             .as_deref(),
         Some("Inner")
     );
-    let [Block::Div(_, blocks)] = &doc.blocks[..] else {
+    let [Block::Div(b)] = &doc.blocks[..] else {
         panic!("Expected a section");
     };
-    let [Block::Div(_, nested)] = &blocks[..] else {
+    let (_, blocks) = &**b;
+    let [Block::Div(bx)] = &blocks[..] else {
         panic!("Expected a nested section");
     };
+    let (_, nested) = &**bx;
     assert!(matches!(&nested[..], [Block::Para(_)]));
 }
 
@@ -185,9 +187,19 @@ fn extensions_select_formats() {
     ] {
         assert_eq!(format_from_extension(file), Some(format), "{file}");
     }
-    for (ext, format) in EXTENSION_FORMATS {
+    let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+    for (ext, format) in extension_formats() {
         assert_eq!(format_from_extension(&format!("x.{ext}")), Some(format));
+        for byte in ext
+            .bytes()
+            .chain([0xFF])
+            .chain(format.bytes())
+            .chain([0xFF])
+        {
+            fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
     }
+    assert_eq!(fp, 0xfff4_d1e2_1582_d451);
     assert_eq!(format_from_extension("a.ris"), Some("ris"));
     assert_eq!(format_from_extension("a.fodt"), Some("fodt"));
     assert_eq!(format_from_extension("a.mdtxt"), None);
@@ -206,17 +218,14 @@ fn format_specifications_must_start_with_a_letter() {
     assert_eq!(format_spec("-t").unwrap_err().exit_code(), 20);
     assert_eq!(format_spec("+x").unwrap_err().exit_code(), 20);
     // Pandoc 3.13 reads each other first character as part of a format name.
-    assert_eq!(
-        format_spec("#x").map(|s| s.name).ok(),
-        Some("#x".to_owned())
-    );
+    assert_eq!(format_spec("#x").map(|s| s.name).ok(), Some("#x".into()));
     assert_eq!(
         format_spec("\u{fffd}").map(|s| s.name).ok(),
-        Some("\u{fffd}".to_owned())
+        Some("\u{fffd}".into())
     );
     assert_eq!(
         format_spec("JSON").map(|s| s.name).ok(),
-        Some("json".to_owned())
+        Some("json".into())
     );
 }
 
@@ -226,17 +235,14 @@ fn decoding_falls_back_to_latin1() {
     assert_eq!(decode("f", b"\xef\xbb\xbfa\r\nb", &mut context), "a\nb");
     assert!(context.log().is_empty());
     assert_eq!(decode("", b"a\xe9", &mut context), "a\u{e9}");
-    assert_eq!(
-        context.log(),
-        [LogMessage::NotUtf8Encoded("input".to_owned())]
-    );
+    assert_eq!(context.log(), [LogMessage::NotUtf8Encoded("input".into())]);
 }
 
 #[test]
 fn many_leading_headings_take_linear_steps() {
     for size in [5_000, 20_000] {
         let mut doc = Pandoc {
-            blocks: vec![Block::Header(1, Default::default(), Vec::new()); size],
+            blocks: vec![Block::header(1, Default::default(), Vec::new()); size],
             ..Pandoc::default()
         };
         crate::steps::take();
@@ -252,7 +258,7 @@ fn many_leading_headings_take_linear_steps() {
 fn many_leading_headings_finish_in_linear_time() {
     let run = |size: usize| {
         let mut doc = Pandoc {
-            blocks: vec![Block::Header(1, Default::default(), Vec::new()); size],
+            blocks: vec![Block::header(1, Default::default(), Vec::new()); size],
             ..Pandoc::default()
         };
         let start = std::time::Instant::now();
@@ -287,20 +293,20 @@ fn extreme_shifts_wrap_around_as_in_haskell() {
     // Pandoc 3.13 gives a paragraph for both limits of a 64-bit integer.
     for by in [i64::MAX, i64::MIN, i64::MIN + 1] {
         let mut doc = Pandoc {
-            blocks: vec![Block::Header(1, Default::default(), Vec::new())],
+            blocks: vec![Block::header(1, Default::default(), Vec::new())],
             ..Pandoc::default()
         };
         shift_headings(&mut doc, by);
         assert!(matches!(doc.blocks.as_slice(), [Block::Para(_)]), "{by}");
     }
     let mut doc = Pandoc {
-        blocks: vec![Block::Header(3, Default::default(), Vec::new())],
+        blocks: vec![Block::header(3, Default::default(), Vec::new())],
         ..Pandoc::default()
     };
     shift_headings(&mut doc, 2003764205206896639);
     assert!(matches!(
         doc.blocks.as_slice(),
-        [Block::Header(2003764205206896642, ..)]
+        [Block::Header(b)] if b.0 == 2003764205206896642
     ));
 }
 
@@ -308,8 +314,8 @@ fn extreme_shifts_wrap_around_as_in_haskell() {
 fn headings_shift_and_low_headings_become_paragraphs() {
     let mut doc = Pandoc {
         blocks: vec![
-            Block::Header(1, Default::default(), vec![Inline::Str("T".into())]),
-            Block::Header(2, Default::default(), vec![Inline::Str("S".into())]),
+            Block::header(1, Default::default(), vec![Inline::Str("T".into())]),
+            Block::header(2, Default::default(), vec![Inline::Str("S".into())]),
         ],
         ..Pandoc::default()
     };
@@ -318,9 +324,9 @@ fn headings_shift_and_low_headings_become_paragraphs() {
         doc.meta.get("title"),
         Some(&MetaValue::MetaInlines(vec![Inline::Str("T".into())]))
     );
-    assert!(matches!(doc.blocks.as_slice(), [Block::Header(1, ..)]));
+    assert!(matches!(doc.blocks.as_slice(), [Block::Header(b)] if b.0 == 1));
     let mut doc = Pandoc {
-        blocks: vec![Block::Header(1, Default::default(), Vec::new())],
+        blocks: vec![Block::header(1, Default::default(), Vec::new())],
         ..Pandoc::default()
     };
     shift_headings(&mut doc, -2);
@@ -345,8 +351,7 @@ pub(super) fn convert_files(
 ) -> (Result<String>, Context) {
     let mut host = PureHost::default();
     for (name, text) in files {
-        host.files
-            .insert((*name).to_owned(), text.as_bytes().to_vec());
+        host.files.insert((*name).into(), text.as_bytes().to_vec());
     }
     let mut context = Context::new(Box::new(host));
     let mut settings = Settings {
@@ -396,7 +401,7 @@ fn converts_json_with_metadata_and_heading_shifts() {
             s.metadata_files = vec!["m.yaml".to_owned(), "n.yaml".to_owned()];
             s.metadata = vec![
                 ("k".to_owned(), MetaValue::MetaBool(true)),
-                ("k".to_owned(), MetaValue::MetaString("2".to_owned())),
+                ("k".to_owned(), MetaValue::MetaString("2".into())),
             ];
             s.bibliography = vec!["r.json".to_owned()];
             s.csl = Some("c.csl".to_owned());
@@ -712,9 +717,9 @@ fn a_log_to_a_directory_has_the_text_of_pandoc() {
 fn the_log_has_the_form_of_pandoc() {
     assert_eq!(log_text(&[]), "[]");
     let text = log_text(&[
-        LogMessage::NotUtf8Encoded("a.json".to_owned()),
-        LogMessage::CouldNotDeduceFormat(vec![".xyz".to_owned()], "markdown".to_owned()),
-        LogMessage::LoadedResource("i".to_owned(), "sub/i".to_owned()),
+        LogMessage::NotUtf8Encoded("a.json".into()),
+        LogMessage::CouldNotDeduceFormat(vec![".xyz".into()], "markdown".into()),
+        LogMessage::LoadedResource("i".into(), "sub/i".into()),
     ]);
     assert_eq!(
         text,
@@ -751,7 +756,7 @@ fn latin1_input_gives_a_warning_and_a_log_file() {
 
 #[test]
 fn soft_breaks_between_wide_characters_go() {
-    let str = |text: &str| Inline::Str(text.to_owned());
+    let str = |text: &str| Inline::Str(text.into());
     let para = |inlines: Vec<Inline>| Pandoc {
         blocks: vec![Block::Para(inlines)],
         ..Pandoc::default()
@@ -766,7 +771,7 @@ fn soft_breaks_between_wide_characters_go() {
             vec![
                 str("中"),
                 Inline::SoftBreak,
-                Inline::Code(Default::default(), "中".to_owned()),
+                Inline::code(Default::default(), "中".into()),
             ],
             2,
         ),
@@ -811,8 +816,8 @@ fn guessed_formats_warn_for_unknown_extensions() {
     assert_eq!(
         context.log(),
         [LogMessage::CouldNotDeduceFormat(
-            names(&[".xyz", ""]),
-            "html".to_owned()
+            vec![".xyz".into(), "".into()],
+            "html".into()
         )]
     );
     assert!(keeps_tabs("man") && !keeps_tabs("json"));

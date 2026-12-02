@@ -14,9 +14,9 @@ fn render(format: &str, doc: Pandoc, mut options: WriterOptions) -> String {
         unreachable!("the Markdown writer gives text");
     };
     if options.template.is_none() {
-        crate::without_final_line(text)
+        crate::without_final_line(text).into_string()
     } else {
-        text
+        text.into_string()
     }
 }
 
@@ -46,7 +46,7 @@ fn markdown_template() -> weavon_templates::Template {
 }
 
 fn citation(id: &str) -> Inline {
-    Inline::Cite(
+    Inline::cite(
         vec![Citation {
             id: id.into(),
             prefix: vec![],
@@ -106,13 +106,13 @@ fn citation_keys_use_pandoc_brace_rules() {
 
 #[test]
 fn figure_and_caption_use_the_div_syntax() {
-    let figure = Block::Figure(
+    let figure = Block::figure(
         Attr::new("f", vec!["k".into()], vec![("a".into(), "b".into())]),
         Caption {
             short: None,
             long: vec![Block::Plain(vec![text("cap")])],
         },
-        vec![Block::Plain(vec![Inline::Image(
+        vec![Block::Plain(vec![Inline::image(
             Attr::new("im", Vec::new(), Vec::new()),
             vec![text("cap")],
             Target::new("i.png", ""),
@@ -141,7 +141,7 @@ fn figure_and_caption_use_the_div_syntax() {
             "{format}"
         );
     }
-    let bare = Block::Figure(Attr::default(), Caption::default(), vec![para("body")]);
+    let bare = Block::figure(Attr::default(), Caption::default(), vec![para("body")]);
     assert_eq!(
         write("markdown-implicit_figures-raw_html", vec![bare]),
         "::: figure\nbody\n:::"
@@ -201,17 +201,17 @@ fn simple_table_width_includes_final_spaces() {
 #[test]
 fn ascii_entities_apply_to_text() {
     let paragraph = Block::Para(vec![
-        Inline::Code(Attr::default(), "é".into()),
+        Inline::code(Attr::default(), "é".into()),
         Inline::Space,
         text("©™®∀…εΩℝ→· æé—“😀中｡⃗¨Åˇ≪≫"),
         Inline::Space,
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![text("é")],
             Target::new("http://x/é", ""),
         ),
         Inline::Space,
-        Inline::Span(
+        Inline::span(
             Attr::new("", Vec::new(), vec![("title".into(), "é".into())]),
             vec![text("x")],
         ),
@@ -267,7 +267,7 @@ fn underline_and_small_caps_follow_the_span_extensions() {
 #[test]
 fn mark_spans_use_delimiters_and_text_escapes_them() {
     let span = |id| {
-        Inline::Span(
+        Inline::span(
             Attr::new(id, vec!["mark".into()], Vec::new()),
             vec![text("m")],
         )
@@ -280,7 +280,7 @@ fn mark_spans_use_delimiters_and_text_escapes_them() {
                 Block::Para(vec![span("i")]),
                 Block::Para(vec![
                     text("a"),
-                    Inline::Span(
+                    Inline::span(
                         Attr::new("", vec!["mark".into()], Vec::new()),
                         vec![Inline::Space, text("m"), Inline::Space],
                     ),
@@ -323,11 +323,11 @@ fn raw_blocks_keep_final_blank_lines() {
     for format in ["markdown", "markdown_strict"] {
         let blocks = vec![
             para("z"),
-            Block::RawBlock(Format::new("html"), "<i>\n\n".into()),
+            Block::raw_block(Format::new("html"), "<i>\n\n".into()),
         ];
         assert_eq!(write(format, blocks.clone()), "z\n\n<i>\n\n", "{format}");
         let mut blocks = blocks;
-        blocks.push(Block::RawBlock(Format::new("tex"), "<drop>".into()));
+        blocks.push(Block::raw_block(Format::new("tex"), "<drop>".into()));
         assert_eq!(
             write(format, blocks),
             if format == "markdown" {
@@ -343,9 +343,9 @@ fn raw_blocks_keep_final_blank_lines() {
 fn commonmark_passes_through_only_its_raw_markdown_formats() {
     let paragraph = Block::Para(vec![
         text("x"),
-        Inline::RawInline(Format::new("markdown_strict"), "_s_".into()),
-        Inline::RawInline(Format::new("markdown"), "_m_".into()),
-        Inline::RawInline(Format::new("gfm"), "_g_".into()),
+        Inline::raw_inline(Format::new("markdown_strict"), "_s_".into()),
+        Inline::raw_inline(Format::new("markdown"), "_m_".into()),
+        Inline::raw_inline(Format::new("gfm"), "_g_".into()),
         text("x"),
     ]);
     for (format, expected) in [
@@ -420,7 +420,7 @@ fn only_full_uris_with_known_schemes_become_autolinks() {
             "[https://a:port](https://a:port)",
         ),
     ] {
-        let link = Inline::Link(Attr::default(), vec![text(label)], Target::new(url, ""));
+        let link = Inline::link(Attr::default(), vec![text(label)], Target::new(url, ""));
         assert_eq!(
             write("markdown", vec![Block::Para(vec![link])]),
             expected,
@@ -431,8 +431,8 @@ fn only_full_uris_with_known_schemes_become_autolinks() {
 
 #[test]
 fn citations_remove_only_the_final_top_level_refs_div() {
-    let refs = Block::Div(Attr::new("refs", vec![], vec![]), vec![para("refs")]);
-    let inner = Block::Div(Attr::new("parent", vec![], vec![]), vec![refs.clone()]);
+    let refs = Block::div(Attr::new("refs", vec![], vec![]), vec![para("refs")]);
+    let inner = Block::div(Attr::new("parent", vec![], vec![]), vec![refs.clone()]);
     assert_eq!(write("markdown", vec![para("body"), refs.clone()]), "body");
     assert!(write("markdown", vec![refs.clone(), para("body")]).contains("#refs"));
     assert!(write("markdown", vec![inner]).contains("#refs"));
@@ -442,7 +442,7 @@ fn citations_remove_only_the_final_top_level_refs_div() {
 #[test]
 fn images_omit_a_plain_label_equal_to_the_full_url() {
     let image = |url, label| {
-        Block::Para(vec![Inline::Image(
+        Block::Para(vec![Inline::image(
             Attr::new("", vec![], vec![("width".into(), "30".into())]),
             vec![text(label)],
             Target::new(url, "tip"),
@@ -589,11 +589,11 @@ fn grid_widths_share_unused_space_and_keep_indivisible_text() {
 
 #[test]
 fn definition_terms_keep_trailing_space_and_empty_definitions_are_loose() {
-    let code = |classes, value: &str| Inline::Code(Attr::new("", classes, vec![]), value.into());
+    let code = |classes, value: &str| Inline::code(Attr::new("", classes, vec![]), value.into());
     let block = Block::DefinitionList(vec![
         (
             vec![
-                Inline::Span(Attr::default(), vec![code(vec![], "m")]),
+                Inline::span(Attr::default(), vec![code(vec![], "m")]),
                 Inline::Space,
             ],
             vec![vec![]],
@@ -665,14 +665,14 @@ fn list_wrapping_keeps_an_ordered_marker_with_the_previous_word() {
 #[test]
 fn image_and_figure_labels_keep_the_first_marker_and_repeat_the_note() {
     let note = |body| Inline::Note(vec![para(body)]);
-    let image = |alt| Inline::Image(Attr::default(), alt, Target::new("a.jpg", ""));
+    let image = |alt| Inline::image(Attr::default(), alt, Target::new("a.jpg", ""));
     let blocks = vec![
         Block::Para(vec![
             note("before"),
             Inline::Space,
             image(vec![text("label"), note("image")]),
         ]),
-        Block::Figure(
+        Block::figure(
             Attr::default(),
             Caption {
                 long: vec![Block::Para(vec![text("caption"), note("figure")])],
@@ -693,7 +693,7 @@ fn image_and_figure_labels_keep_the_first_marker_and_repeat_the_note() {
 
 #[test]
 fn image_label_note_repeats_have_depth_and_document_limits() {
-    let image = |content| Inline::Image(Attr::default(), content, Target::new("a.jpg", ""));
+    let image = |content| Inline::image(Attr::default(), content, Target::new("a.jpg", ""));
     let image_note = |body| image(vec![Inline::Note(vec![body])]);
     // Pandoc 3.13 doubles the notes at each level of labels inside labels
     // (16 for 4 levels). The writer repeats a label up to 3 levels deep.
@@ -732,7 +732,7 @@ fn quoted_yaml_wraps_at_the_requested_width() {
             Inline::Space,
             text(r"C:\Tools"),
             Inline::Space,
-            Inline::Span(
+            Inline::span(
                 Attr::new("", vec!["nocase".into()], vec![]),
                 vec![text("CamelCase")],
             ),
@@ -843,7 +843,7 @@ fn autolinks() -> Vec<Block> {
         } else {
             vec![class.into()]
         };
-        Inline::Link(
+        Inline::link(
             Attr::new("", classes, vec![]),
             vec![text(label)],
             Target::new(url, ""),
@@ -934,7 +934,7 @@ fn autolinks_follow_case_conversion_and_the_markua_link_form() {
 fn markua_links_keep_the_inline_form_with_attributes() {
     // `pandoc -f native -t markua --reference-links`.
     let blocks = vec![Block::Para(vec![
-        Inline::Link(
+        Inline::link(
             Attr::new(
                 "i",
                 vec!["c".into(), "d".into()],
@@ -944,7 +944,7 @@ fn markua_links_keep_the_inline_form_with_attributes() {
             Target::new("https://u.test/", "ti"),
         ),
         Inline::Space,
-        Inline::Link(Attr::default(), vec![text("t2")], Target::new("u v", "")),
+        Inline::link(Attr::default(), vec![text("t2")], Target::new("u v", "")),
     ])];
     let mut options = WriterOptions::default();
     options.reference_links = true;
@@ -989,7 +989,7 @@ fn markua_scripts_use_their_delimiters() {
 #[test]
 fn citation_display_spans_start_on_separate_lines() {
     let span = |class: &str, value: &str| {
-        Inline::Span(Attr::new("", vec![class.into()], vec![]), vec![text(value)])
+        Inline::span(Attr::new("", vec![class.into()], vec![]), vec![text(value)])
     };
     let blocks = vec![Block::Para(vec![
         span("csl-block", "Author"),
@@ -1016,7 +1016,7 @@ fn literate_code_and_quotes_use_distinct_prefixes() {
     let output = write(
         "markdown+lhs",
         vec![
-            Block::CodeBlock(
+            Block::code_block(
                 Attr::new("", vec!["literate".into(), "haskell".into()], vec![]),
                 "a\n\nb\n\n".into(),
             ),
@@ -1032,8 +1032,8 @@ fn plain_and_markua_end_a_nonempty_division_with_a_blank_line() {
         let output = write(
             format,
             vec![
-                Block::Div(Attr::default(), vec![Block::Plain(vec![text("A")])]),
-                Block::Div(Attr::default(), vec![]),
+                Block::div(Attr::default(), vec![Block::Plain(vec![text("A")])]),
+                Block::div(Attr::default(), vec![]),
                 para("B"),
             ],
         );
@@ -1045,11 +1045,11 @@ fn plain_and_markua_end_a_nonempty_division_with_a_blank_line() {
 fn markua_renders_block_attributes_and_inline_markup() {
     use weavon_ast::{ListAttributes, ListNumberDelim, ListNumberStyle, MathType};
     let blocks = vec![
-        Block::Header(1, Attr::new("h", vec![], vec![]), vec![text("H")]),
+        Block::header(1, Attr::new("h", vec![], vec![]), vec![text("H")]),
         Block::HorizontalRule,
         Block::BulletList(vec![vec![Block::Plain(vec![text("A")])]]),
         Block::BulletList(vec![vec![Block::Plain(vec![text("B")])]]),
-        Block::OrderedList(
+        Block::ordered_list(
             ListAttributes {
                 start: 4,
                 style: ListNumberStyle::LowerRoman,
@@ -1061,7 +1061,7 @@ fn markua_renders_block_attributes_and_inline_markup() {
             vec![text("Term")],
             vec![vec![Block::Plain(vec![text("E")]), para("F")]],
         )]),
-        Block::CodeBlock(Attr::new("", vec!["rust".into()], vec![]), "x".into()),
+        Block::code_block(Attr::new("", vec!["rust".into()], vec![]), "x".into()),
         Block::Para(vec![
             Inline::Strikeout(vec![text("G")]),
             Inline::LineBreak,
@@ -1070,7 +1070,7 @@ fn markua_renders_block_attributes_and_inline_markup() {
         Block::Para(vec![
             Inline::Math(MathType::InlineMath, " y ".into()),
             Inline::Math(MathType::DisplayMath, "z".into()),
-            Inline::Image(
+            Inline::image(
                 Attr::default(),
                 vec![text("alt")],
                 Target::new("pic", "title"),
@@ -1079,7 +1079,7 @@ fn markua_renders_block_attributes_and_inline_markup() {
             text("H"),
             Inline::Note(vec![
                 para("note"),
-                Block::CodeBlock(Attr::default(), "q".into()),
+                Block::code_block(Attr::default(), "q".into()),
             ]),
         ]),
     ];
@@ -1103,7 +1103,7 @@ fn fragments_keep_block_line_endings_and_leave_references_unpadded() {
     for (block, expected) in [
         (para("word"), "word\n"),
         (
-            Block::Para(vec![Inline::Link(
+            Block::Para(vec![Inline::link(
                 Attr::default(),
                 vec![text("name")],
                 Target::new("u", ""),
@@ -1139,11 +1139,11 @@ fn the_markdown_github_writer_does_not_report_alias_selection() {
 fn discarded_nodes_are_logged_in_document_order() {
     use weavon_core::LogMessage;
     let table = Block::Table(Box::default());
-    let inline = Inline::RawInline(Format::new("latex"), "x".into());
+    let inline = Inline::raw_inline(Format::new("latex"), "x".into());
     let blocks = vec![
         Block::Para(vec![inline]),
         table,
-        Block::RawBlock(Format::new("html"), "y".into()),
+        Block::raw_block(Format::new("html"), "y".into()),
     ];
     let writer = crate::writer("plain").unwrap();
     let mut context = Context::pure();

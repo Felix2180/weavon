@@ -111,7 +111,7 @@ struct Facts {
 
 fn add_id(facts: &mut Facts, attr: &Attr, kind: &'static str) {
     if !attr.id.is_empty() {
-        facts.ids.push((attr.id.clone(), kind));
+        facts.ids.push((attr.id.to_string(), kind));
     }
 }
 
@@ -120,10 +120,17 @@ fn collect_blocks(blocks: &[Block], facts: &mut Facts) {
         match block {
             Block::Plain(inlines) | Block::Para(inlines) => collect_inlines(inlines, facts),
             Block::LineBlock(lines) => lines.iter().for_each(|line| collect_inlines(line, facts)),
-            Block::CodeBlock(attr, _) => add_id(facts, attr, "code block"),
-            Block::RawBlock(_, _) | Block::HorizontalRule => {}
+            Block::CodeBlock(b) => {
+                let (attr, _) = &**b;
+                add_id(facts, attr, "code block")
+            }
+            Block::RawBlock(_) | Block::HorizontalRule => {}
             Block::BlockQuote(children) => collect_blocks(children, facts),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BulletList(items) => {
+                items.iter().for_each(|item| collect_blocks(item, facts));
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
                 items.iter().for_each(|item| collect_blocks(item, facts));
             }
             Block::DefinitionList(items) => {
@@ -132,7 +139,8 @@ fn collect_blocks(blocks: &[Block], facts: &mut Facts) {
                     defs.iter().for_each(|def| collect_blocks(def, facts));
                 }
             }
-            Block::Header(level, attr, inlines) => {
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
                 add_id(facts, attr, "heading");
                 facts.headings.push((*level, stringify(inlines)));
                 collect_inlines(inlines, facts);
@@ -161,12 +169,14 @@ fn collect_blocks(blocks: &[Block], facts: &mut Facts) {
                     }
                 }
             }
-            Block::Figure(attr, caption, children) => {
+            Block::Figure(b) => {
+                let (attr, caption, children) = &**b;
                 add_id(facts, attr, "figure");
                 collect_blocks(&caption.long, facts);
                 collect_blocks(children, facts);
             }
-            Block::Div(attr, children) => {
+            Block::Div(b) => {
+                let (attr, children) = &**b;
                 add_id(facts, attr, "div");
                 collect_blocks(children, facts);
             }
@@ -185,38 +195,45 @@ fn collect_inlines(inlines: &[Inline], facts: &mut Facts) {
             | Inline::Subscript(children)
             | Inline::SmallCaps(children)
             | Inline::Quoted(_, children) => collect_inlines(children, facts),
-            Inline::Cite(citations, children) => {
+            Inline::Cite(b) => {
+                let (citations, children) = &**b;
                 facts
                     .citations
-                    .extend(citations.iter().map(|citation| citation.id.clone()));
+                    .extend(citations.iter().map(|citation| citation.id.to_string()));
                 collect_inlines(children, facts);
             }
-            Inline::Span(attr, children) => {
+            Inline::Span(b) => {
+                let (attr, children) = &**b;
                 add_id(facts, attr, "span");
                 collect_inlines(children, facts);
             }
-            Inline::Link(attr, children, target) => {
+            Inline::Link(b) => {
+                let (attr, children, target) = &**b;
                 add_id(facts, attr, "link");
                 let has_image = children
                     .iter()
                     .any(|child| matches!(child, Inline::Image(..)));
                 facts
                     .links
-                    .push((stringify(children), has_image, target.url.clone()));
+                    .push((stringify(children), has_image, target.url.to_string()));
                 collect_inlines(children, facts);
             }
-            Inline::Image(attr, alt, target) => {
+            Inline::Image(b) => {
+                let (attr, alt, target) = &**b;
                 add_id(facts, attr, "image");
-                facts.images.push((stringify(alt), target.url.clone()));
+                facts.images.push((stringify(alt), target.url.to_string()));
             }
-            Inline::Code(attr, _) => add_id(facts, attr, "code"),
+            Inline::Code(b) => {
+                let (attr, _) = &**b;
+                add_id(facts, attr, "code")
+            }
             Inline::Note(blocks) => collect_blocks(blocks, facts),
             Inline::Str(_)
             | Inline::Space
             | Inline::SoftBreak
             | Inline::LineBreak
             | Inline::Math(_, _)
-            | Inline::RawInline(_, _) => {}
+            | Inline::RawInline(_) => {}
         }
     }
 }

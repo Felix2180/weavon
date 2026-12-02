@@ -9,7 +9,7 @@ fn check(doc: &str, options: &WriterOptions, version: Version, expected: &str, w
     let output = write(&doc, options, &mut context, version).unwrap();
     // The program adds the final newline of the oracle output.
     assert_eq!(output, expected.strip_suffix('\n').unwrap_or(expected));
-    let log: Vec<String> = context
+    let log: Vec<weavon_ast::Text> = context
         .log()
         .iter()
         .filter(|message| message.level() <= context.state.verbosity)
@@ -124,7 +124,7 @@ fn id_prefix() {
 fn q_tags() {
     let mut options = WriterOptions::default();
     options.html_q_tags = true;
-    options.html_math_method = HtmlMathMethod::MathJax(String::new());
+    options.html_math_method = HtmlMathMethod::MathJax(weavon_ast::Text::default());
     let doc = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Quoted", "c": [{"t": "DoubleQuote"}, [{"t": "Str", "c": "q"}]]}, {"t": "Space"}, {"t": "Quoted", "c": [{"t": "SingleQuote"}, [{"t": "Str", "c": "s"}]]}, {"t": "Space"}, {"t": "Str", "c": "\u00e9\u2192"}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "me@x.org"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "mail"}, {"t": "Space"}, {"t": "Str", "c": "me"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "InlineMath"}, "a^2 + b"]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "DisplayMath"}, "x<y"]}]}, {"t": "Para", "c": [{"t": "Span", "c": [["s", [], [["title", "\u00e9"]]], [{"t": "Str", "c": "\u00fc"}]]}]}]}"###;
     let expected = "<p><q>q</q> <q>s</q> é→ <a href=\"mailto:me@x.org\">me@x.org</a> <a\nhref=\"mailto:me@x.org\">mail me</a> <span class=\"math inline\">\\(a^2 +\nb\\)</span> <span class=\"math display\">\\[x&lt;y\\]</span></p>\n<p><span id=\"s\" title=\"é\">ü</span></p>\n";
     let warnings: &[&str] = &[];
@@ -135,7 +135,7 @@ fn q_tags() {
 fn email_references() {
     let mut options = WriterOptions::default();
     options.email_obfuscation = ObfuscationMethod::ReferenceObfuscation;
-    options.html_math_method = HtmlMathMethod::MathJax(String::new());
+    options.html_math_method = HtmlMathMethod::MathJax(weavon_ast::Text::default());
     let doc = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Quoted", "c": [{"t": "DoubleQuote"}, [{"t": "Str", "c": "q"}]]}, {"t": "Space"}, {"t": "Quoted", "c": [{"t": "SingleQuote"}, [{"t": "Str", "c": "s"}]]}, {"t": "Space"}, {"t": "Str", "c": "\u00e9\u2192"}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "me@x.org"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "mail"}, {"t": "Space"}, {"t": "Str", "c": "me"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "InlineMath"}, "a^2 + b"]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "DisplayMath"}, "x<y"]}]}, {"t": "Para", "c": [{"t": "Span", "c": [["s", [], [["title", "\u00e9"]]], [{"t": "Str", "c": "\u00fc"}]]}]}]}"###;
     let expected = "<p>“q” ‘s’ é→ <a\nhref=\"&#x6d;&#x61;&#x69;&#108;&#116;&#x6f;&#58;&#x6d;&#x65;&#64;&#120;&#46;&#x6f;&#114;&#x67;\"\nclass=\"email\">&#x6d;&#x65;&#64;&#120;&#46;&#x6f;&#114;&#x67;</a> <a\nhref=\"&#x6d;&#x61;&#x69;&#108;&#116;&#x6f;&#58;&#x6d;&#x65;&#64;&#120;&#46;&#x6f;&#114;&#x67;\"\nclass=\"email\">&#x6d;&#x61;&#x69;&#108;&#32;&#x6d;&#x65;</a> <span\nclass=\"math inline\">\\(a^2 + b\\)</span> <span\nclass=\"math display\">\\[x&lt;y\\]</span></p>\n<p><span id=\"s\" title=\"é\">ü</span></p>\n";
     let warnings: &[&str] = &[];
@@ -146,7 +146,7 @@ fn email_references() {
 fn ascii() {
     let mut options = WriterOptions::default();
     options.prefer_ascii = true;
-    options.html_math_method = HtmlMathMethod::MathJax(String::new());
+    options.html_math_method = HtmlMathMethod::MathJax(weavon_ast::Text::default());
     let doc = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Quoted", "c": [{"t": "DoubleQuote"}, [{"t": "Str", "c": "q"}]]}, {"t": "Space"}, {"t": "Quoted", "c": [{"t": "SingleQuote"}, [{"t": "Str", "c": "s"}]]}, {"t": "Space"}, {"t": "Str", "c": "\u00e9\u2192"}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "me@x.org"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "mail"}, {"t": "Space"}, {"t": "Str", "c": "me"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "InlineMath"}, "a^2 + b"]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "DisplayMath"}, "x<y"]}]}, {"t": "Para", "c": [{"t": "Span", "c": [["s", [], [["title", "\u00e9"]]], [{"t": "Str", "c": "\u00fc"}]]}]}]}"###;
     let expected = "<p>&#x201C;q&#x201D; &#x2018;s&#x2019; &#xE9;&#x2192; <a href=\"mailto:me@x.org\">me@x.org</a> <a\nhref=\"mailto:me@x.org\">mail me</a> <span class=\"math inline\">\\(a^2 +\nb\\)</span> <span class=\"math display\">\\[x&lt;y\\]</span></p>\n<p><span id=\"s\" title=\"&#xE9;\">&#xFC;</span></p>\n";
     let warnings: &[&str] = &[];
@@ -156,7 +156,7 @@ fn ascii() {
 #[test]
 fn mathjax() {
     let mut options = WriterOptions::default();
-    options.html_math_method = HtmlMathMethod::MathJax(String::new());
+    options.html_math_method = HtmlMathMethod::MathJax(weavon_ast::Text::default());
     let doc = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Quoted", "c": [{"t": "DoubleQuote"}, [{"t": "Str", "c": "q"}]]}, {"t": "Space"}, {"t": "Quoted", "c": [{"t": "SingleQuote"}, [{"t": "Str", "c": "s"}]]}, {"t": "Space"}, {"t": "Str", "c": "\u00e9\u2192"}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "me@x.org"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "mail"}, {"t": "Space"}, {"t": "Str", "c": "me"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "InlineMath"}, "a^2 + b"]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "DisplayMath"}, "x<y"]}]}, {"t": "Para", "c": [{"t": "Span", "c": [["s", [], [["title", "\u00e9"]]], [{"t": "Str", "c": "\u00fc"}]]}]}]}"###;
     let expected = "<p>“q” ‘s’ é→ <a href=\"mailto:me@x.org\">me@x.org</a> <a\nhref=\"mailto:me@x.org\">mail me</a> <span class=\"math inline\">\\(a^2 +\nb\\)</span> <span class=\"math display\">\\[x&lt;y\\]</span></p>\n<p><span id=\"s\" title=\"é\">ü</span></p>\n";
     let warnings: &[&str] = &[];
@@ -166,7 +166,7 @@ fn mathjax() {
 #[test]
 fn katex() {
     let mut options = WriterOptions::default();
-    options.html_math_method = HtmlMathMethod::KaTex(String::new());
+    options.html_math_method = HtmlMathMethod::KaTex(weavon_ast::Text::default());
     let doc = r###"{"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [{"t": "Para", "c": [{"t": "Quoted", "c": [{"t": "DoubleQuote"}, [{"t": "Str", "c": "q"}]]}, {"t": "Space"}, {"t": "Quoted", "c": [{"t": "SingleQuote"}, [{"t": "Str", "c": "s"}]]}, {"t": "Space"}, {"t": "Str", "c": "\u00e9\u2192"}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "me@x.org"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "mail"}, {"t": "Space"}, {"t": "Str", "c": "me"}], ["mailto:me@x.org", ""]]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "InlineMath"}, "a^2 + b"]}, {"t": "Space"}, {"t": "Math", "c": [{"t": "DisplayMath"}, "x<y"]}]}, {"t": "Para", "c": [{"t": "Span", "c": [["s", [], [["title", "\u00e9"]]], [{"t": "Str", "c": "\u00fc"}]]}]}]}"###;
     let expected = "<p>“q” ‘s’ é→ <a href=\"mailto:me@x.org\">me@x.org</a> <a\nhref=\"mailto:me@x.org\">mail me</a> <span class=\"math inline\">a^2 +\nb</span> <span class=\"math display\">x&lt;y</span></p>\n<p><span id=\"s\" title=\"é\">ü</span></p>\n";
     let warnings: &[&str] = &[];

@@ -33,10 +33,13 @@ use uri::{BaseUri, resolve_against, uri_parts};
 use crate::iframe::Outcome;
 use crate::table::CellBudget;
 use crate::text::{
-    Inlines, TextMode, attribute, clean_attributes, escape_uri, is_blank, quoted_text_inlines,
-    read_integer, style_property, text_inlines, to_attr,
+    Inlines, TextMode, attribute, clean_attributes, clean_attributes_iter, escape_uri, is_blank,
+    quoted_text_inlines, read_integer, style_property, text_inlines, to_attr, to_attr_excluding,
 };
-use weavon_tagsoup::{Token, TokenKind, escape_into, render_close, render_comment, render_open};
+use weavon_tagsoup::{
+    AttrRange, BorrowedAttr, BorrowedToken, BorrowedTokenKind, BorrowedTokens, escape_into,
+    render_close, render_comment, render_open_borrowed,
+};
 
 /// Why a rule stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,13 +188,13 @@ fn closes(opening: &str, open: &str) -> bool {
 
 /// Returns, for each token, the index of the next `dt` or `dd` open tag or
 /// `dl` close tag at or after it, or the length of the list.
-fn next_definition_parts(toks: &[Token]) -> Vec<usize> {
+fn next_definition_parts(toks: &[BorrowedToken<'_>]) -> Vec<usize> {
     let mut next = vec![toks.len(); toks.len()];
     let mut part = toks.len();
     for (index, token) in toks.iter().enumerate().rev() {
         let is_part = match &token.kind {
-            TokenKind::Open(name, _) => matches!(name.as_str(), "dt" | "dd"),
-            TokenKind::Close(name) => name == "dl",
+            BorrowedTokenKind::Open(name, _) => matches!(name.as_ref(), "dt" | "dd"),
+            BorrowedTokenKind::Close(name) => name == "dl",
             _ => false,
         };
         if is_part {
@@ -220,7 +223,8 @@ type ReadIframe<'a> = dyn FnMut(&str, usize) -> Outcome + 'a;
 /// The parser of one token list.
 pub(crate) struct Parser<'a> {
     input: &'a str,
-    toks: &'a [Token],
+    toks: &'a [BorrowedToken<'a>],
+    attrs: &'a [BorrowedAttr<'a>],
     xml_limits: XmlLimits,
     pos: usize,
     extensions: Extensions,
@@ -270,15 +274,18 @@ pub(crate) struct Parser<'a> {
 impl<'a> Parser<'a> {
     pub(crate) fn new(
         input: &'a str,
-        toks: &'a [Token],
+        borrowed: &'a BorrowedTokens<'a>,
         extensions: Extensions,
         source: Text,
         limits: &Limits,
     ) -> Self {
+        let toks = borrowed.tokens.as_slice();
+        let attrs = borrowed.attrs.as_slice();
         let tokens = u64::try_from(toks.len()).unwrap_or(u64::MAX);
         Parser {
             input,
             toks,
+            attrs,
             xml_limits: XmlLimits::from_limits(limits),
             pos: 0,
             extensions,
@@ -317,8 +324,14 @@ impl<'a> Parser<'a> {
         self.extensions.contains(extension)
     }
 
-    pub(crate) fn peek(&self) -> Option<&'a TokenKind> {
+    #[inline]
+    pub(crate) fn peek(&self) -> Option<&'a BorrowedTokenKind<'a>> {
         self.toks.get(self.pos).map(|token| &token.kind)
+    }
+
+    #[inline]
+    pub(crate) fn attrs(&self, range: AttrRange) -> &'a [BorrowedAttr<'a>] {
+        self.attrs.get(range.as_range()).unwrap_or_default()
     }
 
     fn at_end(&self) -> bool {
@@ -372,10 +385,12 @@ impl<'a> Parser<'a> {
     /// Renders the token at `index` as HTML text.
     fn render(&self, index: usize, out: &mut String) {
         match self.toks.get(index).map(|token| &token.kind) {
-            Some(TokenKind::Open(name, attributes)) => render_open(name, attributes, out),
-            Some(TokenKind::Close(name)) => render_close(name, out),
-            Some(TokenKind::Comment(text)) => render_comment(text, out),
-            Some(TokenKind::Text(text)) => out.push_str(text),
+            Some(BorrowedTokenKind::Open(name, attributes)) => {
+                render_open_borrowed(name, self.attrs(*attributes), out);
+            }
+            Some(BorrowedTokenKind::Close(name)) => render_close(name, out),
+            Some(BorrowedTokenKind::Comment(text)) => render_comment(text, out),
+            Some(BorrowedTokenKind::Text(text)) => out.push_str(text),
             None => {}
         }
     }
@@ -391,7 +406,7 @@ impl<'a> Parser<'a> {
                 let mut table = vec![u32::MAX; self.toks.len() + 1];
                 let mut next = u32::MAX;
                 for (index, token) in self.toks.iter().enumerate().rev() {
-                    if matches!(&token.kind, TokenKind::Close(close) if close == name) {
+                    if matches!(&token.kind, BorrowedTokenKind::Close(close) if close == name) {
                         next = u32::try_from(index).unwrap_or(u32::MAX);
                     }
                     if let Some(slot) = table.get_mut(index) {
@@ -434,28 +449,30 @@ impl<'a> Parser<'a> {
         let mut raw_text: Option<&str> = None;
         for index in start..end {
             match self.toks.get(index).map(|token| &token.kind) {
-                Some(TokenKind::Text(text)) if escape && raw_text.is_none() => {
+                Some(BorrowedTokenKind::Text(text)) if escape && raw_text.is_none() => {
                     escape_into(text, &mut raw);
                     continue;
                 }
-                Some(TokenKind::Open(name, _))
-                    if raw_text.is_none() && matches!(name.as_str(), "script" | "style") =>
+                Some(BorrowedTokenKind::Open(name, _))
+                    if raw_text.is_none() && matches!(name.as_ref(), "script" | "style") =>
                 {
-                    raw_text = Some(name.as_str());
+                    raw_text = Some(name.as_ref());
                 }
-                Some(TokenKind::Close(name)) if raw_text == Some(name.as_str()) => raw_text = None,
+                Some(BorrowedTokenKind::Close(name)) if raw_text == Some(name.as_ref()) => {
+                    raw_text = None;
+                }
                 _ => {}
             }
             self.render(index, &mut raw);
         }
         self.pos = end;
         if self.has(Extension::RawHtml) {
-            Some(raw)
+            Some(Text::new(&raw))
         } else {
             // Pandoc gives the position of the last token of the skipped part.
             let position = self.position(end.saturating_sub(1).max(start));
             self.logs
-                .push((start, LogMessage::SkippedContent(raw, position)));
+                .push((start, LogMessage::SkippedContent(Text::new(&raw), position)));
             None
         }
     }
@@ -466,27 +483,27 @@ impl<'a> Parser<'a> {
         self.ended_at_eof = self.at_end();
         match self.peek() {
             None => true,
-            Some(TokenKind::Close(name))
+            Some(BorrowedTokenKind::Close(name))
                 if name == tag
-                    || matches!(name.as_str(), "td" | "th") && matches!(tag, "td" | "th") =>
+                    || matches!(name.as_ref(), "td" | "th") && matches!(tag, "td" | "th") =>
             {
                 self.pos += 1;
                 true
             }
-            Some(TokenKind::Open(name, _)) => closes(name, tag),
+            Some(BorrowedTokenKind::Open(name, _)) => closes(name, tag),
             // The close tag of a table cell ends each open block element.
-            Some(TokenKind::Close(name))
-                if matches!(name.as_str(), "td" | "th") && is_block_name(tag) =>
+            Some(BorrowedTokenKind::Close(name))
+                if matches!(name.as_ref(), "td" | "th") && is_block_name(tag) =>
             {
                 true
             }
-            Some(TokenKind::Close(name)) => match tag {
-                "li" => matches!(name.as_str(), "ul" | "ol"),
+            Some(BorrowedTokenKind::Close(name)) => match tag {
+                "li" => matches!(name.as_ref(), "ul" | "ol"),
                 "dd" | "dt" => name == "dl",
                 "td" | "th" => {
-                    matches!(name.as_str(), "tr" | "tbody" | "thead" | "tfoot" | "table")
+                    matches!(name.as_ref(), "tr" | "tbody" | "thead" | "tfoot" | "table")
                 }
-                "tr" => matches!(name.as_str(), "tbody" | "thead" | "tfoot" | "table"),
+                "tr" => matches!(name.as_ref(), "tbody" | "thead" | "tfoot" | "table"),
                 "thead" | "tbody" | "tfoot" | "caption" | "colgroup" => name == "table",
                 "p" => in_list(HTML_BLOCK_TAGS, name),
                 _ => false,
@@ -521,7 +538,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn previous_is_close(&self, tag: &str) -> bool {
         matches!(
             self.pos.checked_sub(1).and_then(|index| self.toks.get(index)),
-            Some(Token { kind: TokenKind::Close(name), .. }) if name == tag
+            Some(BorrowedToken { kind: BorrowedTokenKind::Close(name), .. }) if name == tag
         )
     }
 

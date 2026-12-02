@@ -468,10 +468,13 @@ impl<'d> Layout<'d, '_> {
     fn new_page(&mut self) -> Result<()> {
         self.ctx.check_deadline()?;
         if self.pages.len() >= self.s.max_pages {
-            return Err(Error::Pdf(format!(
-                "The document needs more than {} pages. Increase the page limit or shorten the document.",
-                self.s.max_pages
-            )));
+            return Err(Error::Pdf(
+                format!(
+                    "The document needs more than {} pages. Increase the page limit or shorten the document.",
+                    self.s.max_pages
+                )
+                .into(),
+            ));
         }
         let bottom = self.y;
         for frame in self.frames.clone() {
@@ -496,10 +499,9 @@ impl<'d> Layout<'d, '_> {
     fn track_size(&mut self, page: usize) -> Result<()> {
         self.content_bytes += self.pages[page].len();
         if self.content_bytes > self.output_limit {
-            return Err(Error::Pdf(format!(
-                "The PDF output exceeds {} bytes.",
-                self.output_limit
-            )));
+            return Err(Error::Pdf(
+                format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
+            ));
         }
         Ok(())
     }
@@ -509,10 +511,9 @@ impl<'d> Layout<'d, '_> {
     fn check_size(&mut self) -> Result<()> {
         let current = self.page().len();
         if self.content_bytes.saturating_add(current) > self.output_limit {
-            return Err(Error::Pdf(format!(
-                "The PDF output exceeds {} bytes.",
-                self.output_limit
-            )));
+            return Err(Error::Pdf(
+                format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
+            ));
         }
         Ok(())
     }
@@ -670,8 +671,12 @@ impl<'d> Layout<'d, '_> {
                 self.inlines(children, style, depth + 1, out)?;
                 push_words(out, close, style);
             }
-            Inline::Cite(_, children) => self.inlines(children, style, depth + 1, out)?,
-            Inline::Code(_, text) => {
+            Inline::Cite(b) => {
+                let (_, children) = &**b;
+                self.inlines(children, style, depth + 1, out)?
+            }
+            Inline::Code(b) => {
+                let (_, text) = &**b;
                 inner.mono = true;
                 inner.pill = true;
                 inner.scale *= 0.92;
@@ -689,7 +694,8 @@ impl<'d> Layout<'d, '_> {
                 }
             }
             Inline::RawInline(..) => {}
-            Inline::Link(_, children, target) => {
+            Inline::Link(b) => {
+                let (_, children, target) = &**b;
                 if let Some(target) = link_target(&target.url) {
                     inner.link = Some(self.links.len());
                     inner.color = LINK;
@@ -699,7 +705,8 @@ impl<'d> Layout<'d, '_> {
                 }
                 self.inlines(children, &inner, depth + 1, out)?;
             }
-            Inline::Image(attr, alt, target) => {
+            Inline::Image(b) => {
+                let (attr, alt, target) = &**b;
                 let alt = image_alt(alt, &target.title);
                 if let Some(piece) = self.image_piece(attr, &alt, &target.url, style)? {
                     out.push(Piece::Image(piece));
@@ -729,9 +736,10 @@ impl<'d> Layout<'d, '_> {
                 inner.strike = false;
                 out.push(Piece::Text(number.to_string().into_bytes(), inner));
             }
-            Inline::Span(attr, children) => {
+            Inline::Span(b) => {
+                let (attr, children) = &**b;
                 if !attr.id.is_empty() {
-                    out.push(Piece::Anchor(attr.id.clone()));
+                    out.push(Piece::Anchor(attr.id.to_string()));
                 }
                 apply_classes(attr, &mut inner);
                 self.inlines(children, &inner, depth + 1, out)?;
@@ -1197,10 +1205,14 @@ impl<'d> Layout<'d, '_> {
                     layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
                 })?;
             }
-            Block::CodeBlock(_, text) => {
+            Block::CodeBlock(b) => {
+                let (_, text) = &**b;
                 self.tagged("Code", |layout| layout.code_block(text, x, w))?;
             }
-            Block::RawBlock(format, text) => self.raw_block(&format.0, text)?,
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                self.raw_block(&format.0, text)?
+            }
             Block::BlockQuote(children) => {
                 self.tagged("BlockQuote", |layout| {
                     layout.begin_frame(FrameKind::Quote, x, w, 2.0 * lh)?;
@@ -1210,7 +1222,8 @@ impl<'d> Layout<'d, '_> {
                     Ok(())
                 })?;
             }
-            Block::OrderedList(attributes, items) => {
+            Block::OrderedList(b) => {
+                let (attributes, items) = &**b;
                 let markers = ordered_markers(attributes, items.len());
                 self.list(items, markers, x, w, depth)?;
             }
@@ -1247,7 +1260,10 @@ impl<'d> Layout<'d, '_> {
                 }
                 self.tags.end();
             }
-            Block::Header(level, attr, inlines) => self.heading(*level, attr, inlines, x, w)?,
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
+                self.heading(*level, attr, inlines, x, w)?
+            }
             Block::HorizontalRule => {
                 self.flush_gap();
                 self.ensure(size)?;
@@ -1261,7 +1277,8 @@ impl<'d> Layout<'d, '_> {
             Block::Table(table) => {
                 self.tagged("Table", |layout| layout.table(table, x, w, depth))?
             }
-            Block::Figure(attr, caption, children) => {
+            Block::Figure(b) => {
+                let (attr, caption, children) = &**b;
                 self.flush_gap();
                 self.anchor_here(&attr.id);
                 self.tagged("Div", |layout| {
@@ -1272,7 +1289,10 @@ impl<'d> Layout<'d, '_> {
                     Ok(())
                 })?;
             }
-            Block::Div(attr, children) => self.div(attr, children, x, w, depth)?,
+            Block::Div(b) => {
+                let (attr, children) = &**b;
+                self.div(attr, children, x, w, depth)?
+            }
         }
         Ok(())
     }
@@ -1509,7 +1529,7 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         depth: usize,
     ) -> Result<()> {
-        if let Some(callout) = Callout::from_block(&Block::Div(attr.clone(), Vec::new())) {
+        if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) {
             return self.callout(&callout, children, x, w, depth);
         }
         self.flush_gap();
@@ -1571,7 +1591,7 @@ impl<'d> Layout<'d, '_> {
         let title = callout
             .title
             .clone()
-            .unwrap_or_else(|| callout.kind.title());
+            .unwrap_or_else(|| callout.kind.title().into());
         let mut style = self.style(size);
         style.bold = true;
         style.color = accent;
@@ -1999,7 +2019,8 @@ fn single_image(inlines: &[Inline]) -> Option<(&Attr, &[Inline], &Target)> {
     for inline in inlines {
         match inline {
             Inline::Space | Inline::SoftBreak => {}
-            Inline::Image(attr, alt, target) if found.is_none() => {
+            Inline::Image(b) if found.is_none() => {
+                let (attr, alt, target) = &**b;
                 found = Some((attr, alt.as_slice(), target));
             }
             _ => return None,

@@ -1,22 +1,20 @@
 use super::*;
 
 impl Html<'_> {
-    pub(crate) fn inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<Doc> {
-        let mut doc = empty();
+    pub(crate) fn inlines(&mut self, inlines: &[Inline], depth: usize) -> Result<()> {
         for inline in inlines {
-            doc += self.inline(inline, depth)?;
+            self.inline(inline, depth)?;
         }
-        Ok(doc)
+        Ok(())
     }
 
-    fn wrapped(&mut self, name: &str, inlines: &[Inline], depth: usize) -> Result<Doc> {
-        let body = self.inlines(inlines, depth)?;
-        Ok(self.inline_element(name, &[], body))
+    fn wrapped(&mut self, name: &str, inlines: &[Inline], depth: usize) -> Result<()> {
+        self.inline_element(name, &[], |w| w.inlines(inlines, depth))
     }
 
-    fn inline(&mut self, inline: &Inline, depth: usize) -> Result<Doc> {
+    fn inline(&mut self, inline: &Inline, depth: usize) -> Result<()> {
         let depth = self.enter(depth)?;
-        Ok(match inline {
+        match inline {
             Inline::Str(text) => self.text(text),
             Inline::Emph(content) => self.wrapped("em", content, depth)?,
             Inline::Underline(content) => self.wrapped("u", content, depth)?,
@@ -25,93 +23,111 @@ impl Html<'_> {
             Inline::Superscript(content) => self.wrapped("sup", content, depth)?,
             Inline::Subscript(content) => self.wrapped("sub", content, depth)?,
             Inline::SmallCaps(content) => {
-                let body = self.inlines(content, depth)?;
-                let attrs = [("class".to_owned(), "smallcaps".to_owned())];
-                self.inline_element("span", &attrs, body)
+                self.open_str("span", &[("class", "smallcaps")]);
+                self.inlines(content, depth)?;
+                self.close("span");
             }
             Inline::Quoted(quote, content) => {
                 if self.options.html_q_tags {
                     self.wrote_q_tags = true;
-                    self.wrapped("q", content, depth)?
+                    self.wrapped("q", content, depth)?;
                 } else {
                     let (open, close) = match quote {
                         QuoteType::SingleQuote => ("\u{2018}", "\u{2019}"),
                         QuoteType::DoubleQuote => ("\u{201C}", "\u{201D}"),
                     };
-                    let mut doc = self.text(open);
-                    doc += self.inlines(content, depth)?;
-                    doc += self.text(close);
-                    doc
+                    self.text(open);
+                    self.inlines(content, depth)?;
+                    self.text(close);
                 }
             }
-            Inline::Cite(citations, content) => {
-                let outer = std::mem::replace(&mut self.in_cite, true);
-                let body = self.inlines(content, depth);
-                self.in_cite = outer;
-                let body = body?;
+            Inline::Cite(b) => {
+                let (citations, content) = &**b;
                 let mut attrs = vec![("class".to_owned(), "citation".to_owned())];
                 if self.html5() {
                     let ids: Vec<&str> = citations.iter().map(|c| c.id.as_str()).collect();
                     attrs.push(("data-cites".to_owned(), ids.join(" ")));
                 }
-                self.inline_element("span", &attrs, body)
+                let outer = std::mem::replace(&mut self.in_cite, true);
+                let result = self.inline_element("span", &attrs, |w| w.inlines(content, depth));
+                self.in_cite = outer;
+                result?;
             }
-            Inline::Code(attr, code) => {
+            Inline::Code(b) => {
+                let (attr, code) = &**b;
                 let variable = attr.classes.iter().position(|class| class == "variable");
-                if !self.obfuscating
-                    && let Some(doc) = self.highlighted_code(attr, code, variable.is_some())?
-                {
-                    return Ok(doc);
+                if !self.obfuscating && self.highlighted_code(attr, code, variable.is_some())? {
+                    return Ok(());
                 }
                 if let Some(index) = variable {
                     let mut attr = attr.clone();
                     attr.classes.remove(index);
-                    self.inline_element("var", &self.attrs(&attr), self.text(code))
+                    let attrs = self.attrs(&attr);
+                    self.inline_element("var", &attrs, |w| {
+                        w.text(code);
+                        Ok(())
+                    })?;
                 } else {
                     let body = if self.obfuscating {
-                        lit(&obfuscate(code))
+                        Cow::Owned(obfuscate(code))
                     } else {
-                        lit(&self.escape(code))
+                        self.escape_borrowed(code)
                     };
-                    self.inline_element("code", &self.attrs(attr), body)
+                    if attr.is_empty() {
+                        self.open_empty("code");
+                        self.out.text(&body);
+                        self.close("code");
+                    } else {
+                        let attrs = self.attrs(attr);
+                        self.text_element("code", &attrs, &body);
+                    }
                 }
             }
-            Inline::Space if self.obfuscating => lit_static("&#32;"),
+            Inline::Space if self.obfuscating => self.out.text("&#32;"),
             Inline::SoftBreak if self.obfuscating => match self.options.wrap_text {
-                WrapOption::WrapPreserve => lit_static("&#10;"),
-                WrapOption::WrapAuto | WrapOption::WrapNone => lit_static("&#32;"),
+                WrapOption::WrapPreserve => self.out.text("&#10;"),
+                WrapOption::WrapAuto | WrapOption::WrapNone => self.out.text("&#32;"),
             },
             // Only `--wrap=auto` makes spaces breakable; the other modes keep each space.
-            Inline::Space if self.wraps() => space(),
-            Inline::Space => lit_static(" "),
+            Inline::Space if self.wraps() => self.out.space(),
+            Inline::Space => self.out.text_sized(" ", 1),
             Inline::SoftBreak => match self.options.wrap_text {
-                WrapOption::WrapAuto => space(),
-                WrapOption::WrapNone => lit_static(" "),
-                WrapOption::WrapPreserve => lit_static("\n"),
+                WrapOption::WrapAuto => self.out.space(),
+                WrapOption::WrapNone => self.out.text_sized(" ", 1),
+                WrapOption::WrapPreserve => self.out.newline(),
             },
             Inline::LineBreak => {
-                let mut doc = lit_static("<br />");
-                doc += cr();
-                doc
+                self.out.text_sized("<br />", 6);
+                self.out.cr();
             }
             Inline::Math(kind, tex) => self.math(*kind, tex, depth)?,
-            Inline::RawInline(format, text) => {
-                self.raw(format, text, depth)?.unwrap_or_else(|| {
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
+                if !self.raw(format, text, depth)? {
                     self.report_skipped_inline(inline);
-                    empty()
-                })
+                }
             }
-            Inline::Link(attr, content, target) => self.link(attr, content, target, depth)?,
-            Inline::Image(attr, content, target) => self.image(attr, content, target),
+            Inline::Link(b) => {
+                let (attr, content, target) = &**b;
+                self.link(attr, content, target, depth)?
+            }
+            Inline::Image(b) => {
+                let (attr, content, target) = &**b;
+                self.image(attr, content, target)
+            }
             Inline::Note(blocks) => self.note(blocks, depth)?,
-            Inline::Span(attr, content) => self.span(attr, content, depth)?,
-        })
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                self.span(attr, content, depth)?
+            }
+        }
+        Ok(())
     }
 
-    /// Renders a span. As in Pandoc, the first of the classes `smallcaps`,
+    /// Writes a span. As in Pandoc, the first of the classes `smallcaps`,
     /// `underline`, `mark`, `kbd` and `abbr` gives the element and keeps
     /// the attributes. Each later special class gives an element inside it.
-    fn span(&mut self, attr: &Attr, content: &[Inline], depth: usize) -> Result<Doc> {
+    fn span(&mut self, attr: &Attr, content: &[Inline], depth: usize) -> Result<()> {
         // Pandoc applies each special class, also a repeated one, before it
         // removes repeated names from the class list.
         let classes: Vec<Text> = attr
@@ -121,12 +137,13 @@ impl Html<'_> {
             .cloned()
             .collect();
         let styles = csl_styles(&classes);
-        let body = self.inlines(content, depth)?;
         if self.native
             && let Some(name) = tracked_change_element(attr)
         {
-            return Ok(self.tracked_change(name, attr, body));
+            return self.tracked_change(name, attr, content, depth);
         }
+        // Pandoc computes the attributes after the content, so the warnings
+        // of the attributes come after those of the content.
         if let Some(first) = classes
             .iter()
             .position(|c| special_span_element(c).is_some())
@@ -134,7 +151,7 @@ impl Html<'_> {
             let after = classes.get(first + 1..).unwrap_or_default();
             let inner: Vec<&str> = after
                 .iter()
-                .map(String::as_str)
+                .map(weavon_ast::Text::as_str)
                 .filter(|c| special_span_element(c).is_some())
                 .collect();
             let rest: Vec<Text> = after
@@ -143,19 +160,26 @@ impl Html<'_> {
                 .filter(|c| special_span_element(c).is_none())
                 .cloned()
                 .collect();
-            let mut body = body;
-            for class in inner.iter().rev() {
-                body = self.special_span(class, Attrs::new(), body);
-            }
-            let outer = classes.get(first).map_or("", String::as_str);
+            let outer = classes.get(first).map_or("", weavon_ast::Text::as_str);
             // The `csl-no-*` classes stay and add their styles before the pairs.
             let mut pairs = Vec::new();
             if !styles.is_empty() {
-                pairs.push((Text::from("style"), styles));
+                pairs.push((Text::from("style"), Text::from(styles)));
             }
             pairs.extend(attr.attributes.iter().cloned());
-            let attrs = self.attrs(&Attr::new(attr.id.clone(), rest, pairs));
-            return Ok(self.special_span(outer, attrs, body));
+            let (attrs, later) =
+                self.warn_later(|w| w.attrs(&Attr::new(attr.id.clone(), rest, pairs)));
+            let mut names = Vec::with_capacity(inner.len() + 1);
+            names.push(self.special_span_open(outer, attrs));
+            for class in &inner {
+                names.push(self.special_span_open(class, Attrs::new()));
+            }
+            self.inlines(content, depth)?;
+            for name in names.iter().rev().flatten() {
+                self.close(name);
+            }
+            self.report_later(later);
+            return Ok(());
         }
         // A span whose only attribute is one CSL block class is a `div`, as in Pandoc.
         let element = if let ([class], true, true) = (
@@ -168,48 +192,66 @@ impl Html<'_> {
         } else {
             "span"
         };
-        if styles.is_empty() {
-            return Ok(self.inline_element(element, &self.attrs(attr), body));
-        }
-        let rest: Vec<Text> = classes
-            .iter()
-            .filter(|c| !is_csl_style_class(c))
-            .cloned()
-            .collect();
-        let mut pairs = vec![(Text::from("style"), styles)];
-        pairs.extend(attr.attributes.iter().cloned());
-        let attrs = self.attrs(&Attr::new(attr.id.clone(), rest, pairs));
-        Ok(self.inline_element(element, &attrs, body))
+        let (attrs, later) = if styles.is_empty() {
+            self.warn_later(|w| w.attrs(attr))
+        } else {
+            let rest: Vec<Text> = classes
+                .iter()
+                .filter(|c| !is_csl_style_class(c))
+                .cloned()
+                .collect();
+            let mut pairs = vec![(Text::from("style"), Text::from(styles))];
+            pairs.extend(attr.attributes.iter().cloned());
+            self.warn_later(|w| w.attrs(&Attr::new(attr.id.clone(), rest, pairs)))
+        };
+        self.inline_element(element, &attrs, |w| w.inlines(content, depth))?;
+        self.report_later(later);
+        Ok(())
     }
 
-    /// Renders a tracked change in native mode: an `ins` or `del` element.
+    /// Writes a tracked change in native mode: an `ins` or `del` element.
     /// The `author` and `date` pairs become `data-author` and `data-date`.
     #[inline(never)]
-    fn tracked_change(&self, name: &str, attr: &Attr, body: Doc) -> Doc {
+    fn tracked_change(
+        &mut self,
+        name: &str,
+        attr: &Attr,
+        content: &[Inline],
+        depth: usize,
+    ) -> Result<()> {
         let pairs = attr
             .attributes
             .iter()
             .map(|(key, value)| {
                 let key = match key.as_str() {
-                    "author" | "date" => format!("data-{key}"),
+                    "author" | "date" => format!("data-{key}").into(),
                     _ => key.clone(),
                 };
                 (key, value.clone())
             })
             .collect();
-        let attrs = self.attrs(&Attr::new(attr.id.clone(), attr.classes.clone(), pairs));
-        self.inline_element(name, &attrs, body)
+        let (attrs, later) =
+            self.warn_later(|w| w.attrs(&Attr::new(attr.id.clone(), attr.classes.clone(), pairs)));
+        self.inline_element(name, &attrs, |w| w.inlines(content, depth))?;
+        self.report_later(later);
+        Ok(())
     }
 
-    fn special_span(&self, class: &str, attrs: Attrs, body: Doc) -> Doc {
+    /// Writes the start tag of the element of a special span class and
+    /// returns the element, or `None` for a class without an element.
+    fn special_span_open(&mut self, class: &str, attrs: Attrs) -> Option<&'static str> {
         match special_span_element(class) {
             Some("span") => {
                 let mut all = vec![("class".to_owned(), "smallcaps".to_owned())];
                 all.extend(attrs);
-                self.inline_element("span", &all, body)
+                self.open("span", &all);
+                Some("span")
             }
-            Some(element) => self.inline_element(element, &attrs, body),
-            None => body,
+            Some(element) => {
+                self.open(element, &attrs);
+                Some(element)
+            }
+            None => None,
         }
     }
 
@@ -237,7 +279,7 @@ impl Html<'_> {
         content: &[Inline],
         target: &Target,
         depth: usize,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         if self.in_link {
             // HTML does not permit a link inside a link: Pandoc writes it as a span.
             return self.span(attr, content, depth);
@@ -246,7 +288,7 @@ impl Html<'_> {
         let result = if self.in_cite && self.html5() && target.url.starts_with("#ref-") {
             let mut attr = attr.clone();
             attr.attributes
-                .insert(0, ("role".to_owned(), "doc-biblioref".to_owned()));
+                .insert(0, ("role".into(), "doc-biblioref".into()));
             self.link_body(&attr, content, target, depth)
         } else {
             self.link_body(attr, content, target, depth)
@@ -261,7 +303,7 @@ impl Html<'_> {
         content: &[Inline],
         target: &Target,
         depth: usize,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let mailto = target.url.starts_with("mailto:");
         if let Some(address) = target.url.strip_prefix("mailto:")
             && self.options.email_obfuscation == ObfuscationMethod::JavascriptObfuscation
@@ -270,10 +312,12 @@ impl Html<'_> {
         }
         if mailto && self.options.email_obfuscation == ObfuscationMethod::ReferenceObfuscation {
             let saved = std::mem::replace(&mut self.obfuscating, true);
-            let body = self.inlines(content, depth);
+            let body = self.record(|w| w.inlines(content, depth));
             self.obfuscating = saved;
+            let body = body?;
             // Pandoc encodes the link body as one text: its line ends are character references.
-            let body = body.map(|doc| lit(&doc.render(None).replace('\n', "&#10;")));
+            let text = body.render(None).replace('\n', "&#10;");
+            self.out.recycle(body);
             let mut classes = vec![Text::from("email")];
             classes.extend(attr.classes.iter().cloned());
             let attrs = self.attrs(&Attr::new(
@@ -287,19 +331,39 @@ impl Html<'_> {
                     .into_iter()
                     .map(|(key, value)| (key, escape_attribute(&value, false))),
             );
-            let mut doc = tag_start_escaped("a", &escaped);
-            doc += lit_static(">");
-            doc += body?;
-            doc += lit_static("</a>");
-            return Ok(doc);
+            tag_start_escaped(&mut self.out, "a", &escaped);
+            self.out.text(">");
+            self.out.text(&text);
+            self.out.text("</a>");
+            return Ok(());
         }
-        let body = self.inlines(content, depth)?;
+        // Zero-allocation fast path for plain HTML5 links (empty `Attr`).
+        if self.html5()
+            && attr.is_empty()
+            && (!target.url.starts_with('#')
+                || (!self.revealjs() && self.options.identifier_prefix.is_empty()))
+        {
+            if !target.title.is_empty() && !mailto {
+                self.open_str(
+                    "a",
+                    &[
+                        ("href", target.url.as_str()),
+                        ("title", target.title.as_str()),
+                    ],
+                );
+            } else {
+                self.open_str("a", &[("href", target.url.as_str())]);
+            }
+            self.inlines(content, depth)?;
+            self.close("a");
+            return Ok(());
+        }
         let href = match target.url.strip_prefix('#') {
             Some(fragment) => self.fragment_href(fragment),
             _ => self.url(&target.url),
         };
         let mut attrs = vec![("href".to_owned(), href)];
-        let mut own = self.attrs(attr);
+        let (mut own, later) = self.warn_later(|w| w.attrs(attr));
         if self.revealjs()
             && self.writing_toc
             && let Some((_, id)) = own.iter_mut().find(|(key, _)| key == "id")
@@ -308,9 +372,11 @@ impl Html<'_> {
         }
         attrs.extend(own);
         if !target.title.is_empty() && !mailto {
-            attrs.push(("title".to_owned(), target.title.clone()));
+            attrs.push(("title".to_owned(), target.title.to_string()));
         }
-        Ok(self.inline_element("a", &attrs, body))
+        self.inline_element("a", &attrs, |w| w.inlines(content, depth))?;
+        self.report_later(later);
+        Ok(())
     }
 
     #[inline(never)]
@@ -320,7 +386,7 @@ impl Html<'_> {
         content: &[Inline],
         address: &str,
         depth: usize,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let (local, domain) = address.split_once('@').unwrap_or((address, ""));
         let address_text = format!("{local} at {}", domain.replace('.', " dot "));
         let attrs = self.attrs(attr);
@@ -345,12 +411,14 @@ impl Html<'_> {
             ("'+e+'".to_owned(), obfuscate(&address_text))
         } else {
             let saved = std::mem::replace(&mut self.obfuscating, true);
-            let label = self.inlines(content, depth);
+            let label = self.record(|w| w.inlines(content, depth));
             self.obfuscating = saved;
-            let label = label?.render(None);
+            let label = label?;
+            let text = label.render(None);
+            self.out.recycle(label);
             (
-                format!("'+'{}'+'", js_escape(&label)),
-                format!("{label}{}", obfuscate(&format!(" ({address_text})"))),
+                format!("'+'{}'+'", js_escape(&text)),
+                format!("{text}{}", obfuscate(&format!(" ({address_text})"))),
             )
         };
         let definitions = [("h", domain), ("a", "@"), ("n", local)]
@@ -369,24 +437,31 @@ impl Html<'_> {
         let continuation = script.lines().next_back().map_or(0, str::len);
         let wrap = self.options.wrap_text == WrapOption::WrapAuto
             && self.options.columns < ("<script ".len() + attribute.len() + continuation) as i64;
-        let separator = if wrap { cr() } else { space() };
-        Ok(lit_static("<script") + separator + lit(attribute) + lit(&script))
+        self.out.text("<script");
+        if wrap {
+            self.out.cr();
+        } else {
+            self.out.space();
+        }
+        self.out.text(attribute);
+        self.out.text(&script);
+        Ok(())
     }
 
     #[inline(never)]
-    fn image(&self, attr: &Attr, content: &[Inline], target: &Target) -> Doc {
+    fn image(&mut self, attr: &Attr, content: &[Inline], target: &Target) {
         let src = if self.revealjs() { "data-src" } else { "src" };
         let url = self.url(&target.url);
         let mut attrs = vec![(src.to_owned(), url.clone())];
         if !target.title.is_empty() {
-            attrs.push(("title".to_owned(), target.title.clone()));
+            attrs.push(("title".to_owned(), target.title.to_string()));
         }
         // Pandoc joins each `style` pair and the size styles with semicolons.
         let mut styles: Vec<String> = attr
             .attributes
             .iter()
             .filter(|(key, _)| key == "style")
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value.to_string())
             .collect();
         let mut sizes = Attrs::new();
         for key in ["width", "height"] {
@@ -399,7 +474,7 @@ impl Html<'_> {
         }
         let mut pairs: Vec<(Text, Text)> = Vec::new();
         if !styles.is_empty() {
-            pairs.push((Text::from("style"), styles.join(";")));
+            pairs.push((Text::from("style"), styles.join(";").into()));
         }
         pairs.extend(
             attr.attributes
@@ -413,9 +488,9 @@ impl Html<'_> {
             "img" => {
                 // An `alt` pair takes the place of the description.
                 if !content.is_empty() && attr.get("alt").is_none() {
-                    attrs.push(("alt".to_owned(), stringify(content)));
+                    attrs.push(("alt".to_owned(), (stringify(content)).into_string()));
                 }
-                self.void("img", &attrs)
+                self.void("img", &attrs);
             }
             "embed" => self.void("embed", &attrs),
             element => {
@@ -423,44 +498,48 @@ impl Html<'_> {
                 let label = if content.is_empty() {
                     if element == "audio" { "Audio" } else { "Video" }.to_owned()
                 } else {
-                    stringify(content)
+                    (stringify(content)).into_string()
                 };
-                let fallback =
-                    self.inline_element("a", &[("href".to_owned(), url)], self.text(&label));
-                self.inline_element(element, &attrs, fallback)
+                self.open(element, &attrs);
+                self.open("a", &[("href".to_owned(), url)]);
+                self.text(&label);
+                self.close("a");
+                self.close(element);
             }
         }
     }
 
     #[inline(never)]
-    pub(super) fn math(&mut self, kind: MathType, tex: &str, depth: usize) -> Result<Doc> {
+    pub(super) fn math(&mut self, kind: MathType, tex: &str, depth: usize) -> Result<()> {
         self.wrote_math = true;
         let class = match kind {
             MathType::InlineMath => "math inline",
             MathType::DisplayMath => "math display",
         };
-        let class_attr = [("class".to_owned(), class.to_owned())];
         let options = self.options;
-        Ok(match &options.html_math_method {
+        match &options.html_math_method {
             HtmlMathMethod::KaTex(_) => {
-                let body = self.quoted_text(tex);
-                self.inline_element("span", &class_attr, body)
+                self.open_str("span", &[("class", class)]);
+                self.quoted_text(tex);
+                self.close("span");
             }
             HtmlMathMethod::MathJax(_) => {
                 let text = match kind {
                     MathType::InlineMath => format!("\\({tex}\\)"),
                     MathType::DisplayMath => format!("\\[{tex}\\]"),
                 };
-                let body = self.quoted_text(&text);
-                self.inline_element("span", &class_attr, body)
+                self.open_str("span", &[("class", class)]);
+                self.quoted_text(&text);
+                self.close("span");
             }
             HtmlMathMethod::GladTex => {
                 let env = match kind {
                     MathType::InlineMath => "math",
                     MathType::DisplayMath => "displaymath",
                 };
-                let body = self.text(tex);
-                self.inline_element("eq", &[("env".to_owned(), env.to_owned())], body)
+                self.open_str("eq", &[("env", env)]);
+                self.text(tex);
+                self.close("eq");
             }
             HtmlMathMethod::WebTex(url) => {
                 let style = match kind {
@@ -477,52 +556,61 @@ impl Html<'_> {
                     ("title".to_owned(), tex.to_owned()),
                     ("class".to_owned(), class.to_owned()),
                 ];
-                self.void("img", &attrs)
+                self.void("img", &attrs);
             }
             HtmlMathMethod::PlainMath => match weavon_math::to_inlines(kind, tex, self.max_depth) {
                 Ok(inlines) => {
-                    let body = self.inlines(&inlines, depth)?;
-                    self.inline_element("span", &class_attr, body)
+                    self.open_str("span", &[("class", class)]);
+                    self.inlines(&inlines, depth)?;
+                    self.close("span");
                 }
-                Err(error) => self.math_as_tex(kind, tex, &class_attr, &error),
+                Err(error) => self.math_as_tex(kind, tex, class, &error),
             },
-            HtmlMathMethod::MathMl => match weavon_math::to_mathml(kind, tex, self.max_depth) {
-                Ok(mathml) if self.obfuscating => lit(&obfuscate_markup(&mathml)),
-                Ok(mathml) => lit(&mathml),
-                Err(error) => self.math_as_tex(kind, tex, &class_attr, &error),
-            },
+            HtmlMathMethod::MathMl => {
+                self.math_buf.clear();
+                match weavon_math::to_mathml_into(kind, tex, self.max_depth, &mut self.math_buf) {
+                    Ok(()) if self.obfuscating => {
+                        let text = obfuscate_markup(&self.math_buf);
+                        self.out.text(&text);
+                    }
+                    Ok(()) => self.out.text(&self.math_buf),
+                    Err(error) => self.math_as_tex(kind, tex, class, &error),
+                }
+            }
             // The `<svg>` element carries the `math inline` or `math display`
             // class itself, as the `<math>` element of MathML needs no span.
             HtmlMathMethod::MathSvg => match weavon_math::to_svg(kind, tex, self.max_depth) {
-                Ok(svg) if self.obfuscating => lit(&obfuscate_markup(&svg)),
-                Ok(svg) => lit(&svg),
-                Err(error) => self.math_as_tex(kind, tex, &class_attr, &error),
+                Ok(svg) if self.obfuscating => self.out.text(&obfuscate_markup(&svg)),
+                Ok(svg) => self.out.text(&svg),
+                Err(error) => self.math_as_tex(kind, tex, class, &error),
             },
-        })
+        }
+        Ok(())
     }
 
     /// Writes a formula that `weavon-math` cannot convert: the TeX source
     /// with its delimiters, and the warning of Pandoc.
     #[inline(never)]
     fn math_as_tex(
-        &self,
+        &mut self,
         kind: MathType,
         tex: &str,
-        class_attr: &[(String, String)],
+        class: &str,
         error: &weavon_math::MathError,
-    ) -> Doc {
+    ) {
         self.warnings
             .borrow_mut()
             .push(LogMessage::CouldNotConvertTexMath(
                 tex.into(),
-                error.detail(tex),
+                error.detail(tex).into(),
             ));
         let delimiter = match kind {
             MathType::InlineMath => "$",
             MathType::DisplayMath => "$$",
         };
-        let body = self.text(&format!("{delimiter}{tex}{delimiter}"));
-        self.inline_element("span", class_attr, body)
+        self.open_str("span", &[("class", class)]);
+        self.text(&format!("{delimiter}{tex}{delimiter}"));
+        self.close("span");
     }
 }
 

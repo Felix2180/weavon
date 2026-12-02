@@ -369,7 +369,7 @@ impl Parser<'_> {
                 if spec.contains([' ', '\t']) {
                     return Start::None;
                 }
-                Attr::new("", vec![spec.to_owned()], Vec::new())
+                Attr::new("", vec![weavon_ast::Text::new(spec)], Vec::new())
             }
         };
         self.close_unmatched_blocks();
@@ -389,6 +389,13 @@ impl Parser<'_> {
     /// `index`. With `rebase_relative_paths`, a target gets the folder of the file
     /// that holds the definition.
     pub(super) fn extract_refs(&mut self, index: usize, content: &str) -> String {
+        let len = self.ref_definitions_len(index, content);
+        content.get(len..).unwrap_or("").to_owned()
+    }
+
+    /// Reads the link reference definitions at the start of the text of the
+    /// paragraph `index`, as `extract_refs` does, and returns their length in bytes.
+    fn ref_definitions_len(&mut self, index: usize, content: &str) -> usize {
         let line = self.nodes.get(index).map_or(1, |n| n.start_line);
         let dir = self.config.source_dir(line);
         let mut rest = content;
@@ -403,7 +410,7 @@ impl Parser<'_> {
                 None => break,
             }
         }
-        rest.to_owned()
+        content.len() - rest.len()
     }
 
     pub(super) fn finalize(&mut self, index: usize) {
@@ -463,17 +470,22 @@ impl Parser<'_> {
         }
         match kind {
             Kind::Paragraph => {
-                let content = self
+                let mut content = self
                     .nodes
-                    .get(index)
-                    .map(|n| n.content.clone())
+                    .get_mut(index)
+                    .map(|n| std::mem::take(&mut n.content))
                     .unwrap_or_default();
-                let original_len = content.len();
-                let content = self.extract_refs(index, &content);
+                let refs_len = self.ref_definitions_len(index, &content);
+                if refs_len > 0 {
+                    content.drain(..refs_len);
+                }
+                // The text stays in the tree until the conversion ends; give
+                // back the room that `add_line` reserved.
+                content.shrink_to_fit();
                 let empty = content.trim_matches([' ', '\t', '\n']).is_empty()
                     && !self.nodes.get(index).is_some_and(|n| n.keep);
                 if let Some(node) = self.nodes.get_mut(index) {
-                    node.content_origin += original_len - content.len();
+                    node.content_origin += refs_len;
                     node.content = content;
                 }
                 if empty

@@ -89,7 +89,11 @@ pub(crate) fn parse_metadata(
     max_depth: usize,
 ) -> weavon_core::Result<Meta> {
     let node = block.parsed.map_err(|error| {
-        weavon_core::Error::Parse(error.report(Entrance::MetadataBlock { name, line: 1 }))
+        weavon_core::Error::Parse(
+            error
+                .report(Entrance::MetadataBlock { name, line: 1 })
+                .into(),
+        )
     })?;
     match node.as_ref().map(Node::value) {
         Some(Ok(Value::Mapping(entries))) => Ok(Meta(map_value(entries, read, max_depth)?)),
@@ -102,12 +106,12 @@ fn map_value(
     entries: &[(Node, Node)],
     read: ReadValue<'_>,
     depth: usize,
-) -> weavon_core::Result<BTreeMap<String, MetaValue>> {
+) -> weavon_core::Result<BTreeMap<weavon_ast::Text, MetaValue>> {
     entries
         .iter()
         .filter_map(|(key, value)| Some((key.scalar_text()?, value)))
         .filter(|(key, _)| !key.ends_with('_'))
-        .map(|(key, value)| Ok((key.to_owned(), meta_value(value, read, depth)?)))
+        .map(|(key, value)| Ok((weavon_ast::Text::new(key), meta_value(value, read, depth)?)))
         .collect()
 }
 
@@ -115,22 +119,27 @@ fn map_value(
 /// as text in the form that Pandoc prints it.
 fn meta_value(node: &Node, read: ReadValue<'_>, depth: usize) -> weavon_core::Result<MetaValue> {
     let Some(depth) = depth.checked_sub(1) else {
-        return Ok(MetaValue::MetaString(String::new()));
+        return Ok(MetaValue::MetaString(weavon_ast::Text::default()));
     };
-    Ok(match node.value().map_err(weavon_core::Error::Parse)? {
-        Value::Null => MetaValue::MetaString(String::new()),
-        Value::Bool(value) => MetaValue::MetaBool(value),
-        Value::Integer(number) => string_value(&number.to_string(), read, depth),
-        Value::Float(text) => string_value(&text, read, depth),
-        Value::String(text) => string_value(text, read, depth),
-        Value::Sequence(items) => MetaValue::MetaList(
-            items
-                .iter()
-                .map(|item| meta_value(item, read, depth))
-                .collect::<weavon_core::Result<_>>()?,
-        ),
-        Value::Mapping(entries) => MetaValue::MetaMap(map_value(entries, read, depth)?),
-    })
+    Ok(
+        match node
+            .value()
+            .map_err(|e| weavon_core::Error::Parse(e.into()))?
+        {
+            Value::Null => MetaValue::MetaString(weavon_ast::Text::default()),
+            Value::Bool(value) => MetaValue::MetaBool(value),
+            Value::Integer(number) => string_value(&number.to_string(), read, depth),
+            Value::Float(text) => string_value(&text, read, depth),
+            Value::String(text) => string_value(text, read, depth),
+            Value::Sequence(items) => MetaValue::MetaList(
+                items
+                    .iter()
+                    .map(|item| meta_value(item, read, depth))
+                    .collect::<weavon_core::Result<_>>()?,
+            ),
+            Value::Mapping(entries) => MetaValue::MetaMap(map_value(entries, read, depth)?),
+        },
+    )
 }
 
 /// Converts a string as Pandoc does. When the white space at the end of the
@@ -183,7 +192,11 @@ fn write_block(block: Block, depth: usize, out: &mut Vec<Inline>) {
     };
     crate::steps::add(1);
     match block {
-        Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+        Block::Plain(inlines) | Block::Para(inlines) => {
+            write_all(inlines, out);
+        }
+        Block::Header(b) => {
+            let (_, _, inlines) = *b;
             write_all(inlines, out);
         }
         Block::LineBlock(lines) => {
@@ -194,12 +207,32 @@ fn write_block(block: Block, depth: usize, out: &mut Vec<Inline>) {
                 write_all(line, out);
             }
         }
-        Block::CodeBlock(attr, text) => push_join(out, Inline::Code(attr, text)),
-        Block::RawBlock(format, text) => push_join(out, Inline::RawInline(format, text)),
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) | Block::Figure(_, _, blocks) => {
+        Block::CodeBlock(b) => {
+            let (attr, text) = *b;
+            push_join(out, Inline::code(attr, text))
+        }
+        Block::RawBlock(b) => {
+            let (format, text) = *b;
+            push_join(out, Inline::raw_inline(format, text))
+        }
+        Block::BlockQuote(blocks) => {
             write_blocks(blocks, depth, out);
         }
-        Block::BulletList(items) | Block::OrderedList(_, items) => {
+        Block::Div(b) => {
+            let (_, blocks) = *b;
+            write_blocks(blocks, depth, out);
+        }
+        Block::Figure(b) => {
+            let (_, _, blocks) = *b;
+            write_blocks(blocks, depth, out);
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                write_blocks(item, depth, out);
+            }
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = *b;
             for item in items {
                 write_blocks(item, depth, out);
             }
@@ -207,7 +240,7 @@ fn write_block(block: Block, depth: usize, out: &mut Vec<Inline>) {
         Block::DefinitionList(items) => {
             for (term, definitions) in items {
                 write_all(term, out);
-                push_join(out, Inline::Str(":".to_string()));
+                push_join(out, Inline::Str(":".into()));
                 push_join(out, Inline::Space);
                 for definition in definitions {
                     write_blocks(definition, depth, out);
@@ -289,7 +322,7 @@ mod tests {
     use weavon_ast::{Attr, Format};
 
     fn str_(text: &str) -> Inline {
-        Inline::Str(text.to_string())
+        Inline::Str(text.into())
     }
 
     /// Reads paragraphs split at blank lines, with `# ` headings and
@@ -300,7 +333,7 @@ mod tests {
             .map(|part| {
                 let part = part.trim_end_matches('\n');
                 if let Some(code) = part.strip_prefix("```\n") {
-                    return Block::CodeBlock(Attr::default(), code.to_string());
+                    return Block::code_block(Attr::default(), code.into());
                 }
                 if part == "***" {
                     return Block::HorizontalRule;
@@ -322,7 +355,7 @@ mod tests {
                     }
                 }
                 if heading {
-                    Block::Header(1, Attr::default(), inlines)
+                    Block::header(1, Attr::default(), inlines)
                 } else {
                     Block::Para(inlines)
                 }
@@ -391,8 +424,14 @@ mod tests {
         assert_eq!(field("a: 1e3"), MetaValue::MetaInlines(vec![str_("1000")]));
         assert_eq!(field("a: true"), MetaValue::MetaBool(true));
         assert_eq!(field("a: False"), MetaValue::MetaBool(false));
-        assert_eq!(field("a: null"), MetaValue::MetaString(String::new()));
-        assert_eq!(field("a:"), MetaValue::MetaString(String::new()));
+        assert_eq!(
+            field("a: null"),
+            MetaValue::MetaString(weavon_ast::Text::default())
+        );
+        assert_eq!(
+            field("a:"),
+            MetaValue::MetaString(weavon_ast::Text::default())
+        );
         assert_eq!(field("a: \"\""), MetaValue::MetaInlines(Vec::new()));
         assert_eq!(field("a: |\n"), MetaValue::MetaInlines(Vec::new()));
     }
@@ -423,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             field("a: \"# h\\n\""),
-            MetaValue::MetaBlocks(vec![Block::Header(1, Attr::default(), vec![str_("h")])])
+            MetaValue::MetaBlocks(vec![Block::header(1, Attr::default(), vec![str_("h")])])
         );
     }
 
@@ -451,7 +490,7 @@ mod tests {
             MetaValue::MetaInlines(vec![
                 str_("x"),
                 Inline::LineBreak,
-                Inline::Code(Attr::default(), "c".to_string())
+                Inline::code(Attr::default(), "c".into())
             ])
         );
     }
@@ -481,12 +520,12 @@ mod tests {
                 str_("d2")
             ]
         );
-        let raw = Block::RawBlock(Format::new("html"), "<div>".to_string());
+        let raw = Block::raw_block(Format::new("html"), "<div>".into());
         let quote = Block::BlockQuote(vec![Block::Para(vec![str_("q")])]);
         assert_eq!(
             blocks_to_inlines(vec![raw, quote], 10),
             vec![
-                Inline::RawInline(Format::new("html"), "<div>".to_string()),
+                Inline::raw_inline(Format::new("html"), "<div>".into()),
                 Inline::LineBreak,
                 str_("q")
             ]
@@ -497,7 +536,7 @@ mod tests {
     fn collections_and_ignored_keys() {
         let meta = meta("---\nlist:\n  - a\nmap:\n  k: v\n  k_: 1\nx_: 2\n---\n").expect("valid");
         let mut inner = BTreeMap::new();
-        inner.insert("k".to_string(), MetaValue::MetaInlines(vec![str_("v")]));
+        inner.insert("k".into(), MetaValue::MetaInlines(vec![str_("v")]));
         let mut expected = Meta::default();
         expected.insert(
             "list",

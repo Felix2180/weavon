@@ -412,6 +412,13 @@ function setOutput(result) {
   ui.swap.hidden = !(mode === "diff" || (mode === "convert" && result.text !== undefined && SWAP_FROM[ui.to.value]));
 }
 
+// The timing line glows briefly after each run, so a new result is easy to see.
+function pulse() {
+  ui.meta.classList.remove("is-fresh");
+  void ui.meta.offsetWidth;
+  ui.meta.classList.add("is-fresh");
+}
+
 function run() {
   clearTimeout(timer);
   if (!weavon) {
@@ -428,8 +435,9 @@ function run() {
       showText(result.text, result.kind);
     }
     setOutput(result);
-    const note = result.note ? ` · ${result.note}` : "";
-    ui.meta.textContent = `${ms.toFixed(1)} ms in WebAssembly · ${result.bytesIn.toLocaleString("en-US")} B in · ${bytesOut.toLocaleString("en-US")} B out · offline${note}`;
+    const note = result.note ? `. ${result.note}` : "";
+    ui.meta.textContent = `${ms.toFixed(1)} ms in WebAssembly, ${result.bytesIn.toLocaleString("en-US")} bytes in, ${bytesOut.toLocaleString("en-US")} bytes out, offline${note}`;
+    pulse();
   } catch (error) {
     setOutput(null);
     ui.meta.textContent = `${(performance.now() - start).toFixed(1)} ms in WebAssembly`;
@@ -586,7 +594,7 @@ async function load() {
     ui.run.disabled = false;
     run();
   } catch (error) {
-    setStatus(`The module did not load: ${error.message}`, "error");
+    setStatus(`The module did not load. ${error.message}`, "error");
   }
 }
 

@@ -92,7 +92,10 @@ fn replay_identifiers(
         .blocks
         .iter()
         .filter_map(|block| match block {
-            Block::Header(_, _, inlines) => Some(inlines),
+            Block::Header(b) => {
+                let (_, _, inlines) = &**b;
+                Some(inlines)
+            }
             _ => None,
         })
         .collect();
@@ -107,7 +110,7 @@ fn replay_identifiers(
                     ids.register(id);
                     id.clone()
                 }
-                None => ids.unique(&auto_identifier(inlines, extensions)),
+                None => (ids.unique(&auto_identifier(inlines, extensions))).into_string(),
             })
             .collect()
     } else {
@@ -118,7 +121,9 @@ fn replay_identifiers(
             .zip(explicit)
             .map(|(inlines, id)| match id {
                 Some(id) => id.clone(),
-                None => ids.unique(&commonmark_auto_identifier(inlines, extensions)),
+                None => {
+                    (ids.unique(&commonmark_auto_identifier(inlines, extensions))).into_string()
+                }
             })
             .collect()
     }
@@ -134,9 +139,10 @@ fn identifiers_match_the_oracle() {
         let mut differences = Vec::new();
         let mut index = 0;
         for block in &doc.blocks {
-            let Block::Header(_, attr, inlines) = block else {
+            let Block::Header(b) = block else {
                 continue;
             };
+            let (_, attr, inlines) = &**b;
             let id = actual.get(index).cloned().unwrap_or_default();
             index += 1;
             if id != attr.id {
@@ -162,16 +168,16 @@ fn plain_text_matches_the_oracle() {
             Block::Para(inlines) => stringify(inlines),
             _ => stringify_blocks(std::slice::from_ref(block)),
         };
-        if &actual != expected {
+        if actual != *expected {
             differences.push(format!("{block:?}: oracle {expected:?}, weavon {actual:?}"));
         }
     }
     for (key, value) in &doc.meta.0 {
         let actual = stringify_meta(value);
-        if meta.get(key) != Some(&actual) {
+        if meta.get(key.as_str()).map(String::as_str) != Some(actual.as_str()) {
             differences.push(format!(
                 "{key}: oracle {:?}, weavon {actual:?}",
-                meta.get(key)
+                meta.get(key.as_str())
             ));
         }
     }
@@ -217,7 +223,7 @@ fn entities_match_the_oracle() {
     let mut differences = Vec::new();
     for (reference, expected) in &data().2 {
         let actual = decode_markdown_references(&format!("X{reference}Y"));
-        if &actual != expected {
+        if actual != *expected {
             differences.push(format!(
                 "{reference:?}: oracle {expected:?}, weavon {actual:?}"
             ));

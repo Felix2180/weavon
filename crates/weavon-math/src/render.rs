@@ -1,11 +1,12 @@
 //! The two outputs: MathML text and the inline list.
 
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use weavon_ast::{Attr, Inline};
 
 use crate::MathMlFlavor;
-use crate::symbols::{ACCENT_SYMBOLS, SYMBOLS, VARIANTS};
+use crate::symbols::{is_accent_symbol, symbols};
 use crate::tree::{Aligns, Alphabet, Class, Exp, Row, Wrap};
 use crate::unprintable::UNPRINTABLE;
 
@@ -29,44 +30,51 @@ pub(crate) fn class_of(exp: &Exp) -> Class {
     }
 }
 
+/// Advances one step of the TeX binary-operator / punctuation class rule
+/// without allocating a `Vec<Class>`.
+#[inline]
+fn step_class(items: &[Exp], i: usize, prev: Option<Class>, prev_raw_punct: bool) -> (Class, bool) {
+    let raw = class_of(&items[i]);
+    let mut class = raw;
+    if class == Class::Bin {
+        // A relation with scripts does not end the operand of the operator.
+        let next = items.get(i + 1).map(|next| match next {
+            Exp::Scripts { .. } => Class::Ord,
+            other => class_of(other),
+        });
+        let no_left = prev_raw_punct
+            || matches!(
+                prev,
+                None | Some(Class::Bin | Class::Rel | Class::Open | Class::Punct | Class::Op)
+            );
+        let no_right = matches!(next, Some(Class::Rel | Class::Close | Class::Punct));
+        if no_left || no_right {
+            class = Class::Ord;
+        }
+    }
+    // A punctuation mark with no left operand takes no space after it.
+    if class == Class::Punct
+        && matches!(
+            prev,
+            Some(Class::Open | Class::Op | Class::Rel | Class::Punct)
+        )
+    {
+        class = Class::Ord;
+    }
+    (class, raw == Class::Punct)
+}
+
 /// The classes of the items of a list after the TeX rule for binary operators:
 /// a binary operator with no left operand, or before a relation, a closing
 /// delimiter or a punctuation mark, is an ordinary symbol.
 pub(crate) fn classes(items: &[Exp]) -> Vec<Class> {
     let mut out: Vec<Class> = Vec::with_capacity(items.len());
-    for (i, exp) in items.iter().enumerate() {
-        let mut class = class_of(exp);
-        if class == Class::Bin {
-            let prev = out.last().copied();
-            // A relation with scripts does not end the operand of the operator.
-            let next = items.get(i + 1).map(|next| match next {
-                Exp::Scripts { .. } => Class::Ord,
-                other => class_of(other),
-            });
-            // A punctuation mark is a left end also where it takes no space.
-            let after_punct = i
-                .checked_sub(1)
-                .and_then(|at| items.get(at))
-                .is_some_and(|prev| class_of(prev) == Class::Punct);
-            let no_left = after_punct
-                || matches!(
-                    prev,
-                    None | Some(Class::Bin | Class::Rel | Class::Open | Class::Punct | Class::Op)
-                );
-            let no_right = matches!(next, Some(Class::Rel | Class::Close | Class::Punct));
-            if no_left || no_right {
-                class = Class::Ord;
-            }
-        }
-        // A punctuation mark with no left operand takes no space after it.
-        if class == Class::Punct
-            && matches!(
-                out.last(),
-                Some(Class::Open | Class::Op | Class::Rel | Class::Punct)
-            )
-        {
-            class = Class::Ord;
-        }
+    let mut prev = None;
+    let mut prev_raw_punct = false;
+    for i in 0..items.len() {
+        let (class, raw_punct) = step_class(items, i, prev, prev_raw_punct);
+        prev = Some(class);
+        prev_raw_punct = raw_punct;
         out.push(class);
     }
     out
@@ -80,18 +88,69 @@ fn escape_char(c: char, out: &mut String) {
         '\'' => out.push_str("&#39;"),
         '"' => out.push_str("&quot;"),
         c if c != '\n' && not_printable(c) => {
-            out.push_str("&#");
-            out.push_str(&u32::from(c).to_string());
-            out.push(';');
+            let _ = write!(out, "&#{};", u32::from(c));
         }
         c => out.push(c),
     }
+}
+
+/// Copies clean slices verbatim and escapes XML markup and unprintable
+/// characters without per-character binary search on printable ASCII.
+fn push_escaped(text: &str, out: &mut String) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            let esc = match b {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'\'' => "&#39;",
+                b'"' => "&quot;",
+                0x00..=0x09 | 0x0B..=0x1F | 0x7F => {
+                    out.push_str(&text[start..i]);
+                    let _ = write!(out, "&#{b};");
+                    i += 1;
+                    start = i;
+                    continue;
+                }
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            out.push_str(&text[start..i]);
+            out.push_str(esc);
+            i += 1;
+            start = i;
+        } else {
+            let ch = text[i..].chars().next().unwrap_or('\0');
+            let ch_len = ch.len_utf8();
+            if not_printable(ch) {
+                out.push_str(&text[start..i]);
+                let _ = write!(out, "&#{};", u32::from(ch));
+                i += ch_len;
+                start = i;
+            } else {
+                i += ch_len;
+            }
+        }
+    }
+    out.push_str(&text[start..]);
 }
 
 /// Reports whether the oracle writes `c` as a character reference: a control
 /// character, or a character of the table `UNPRINTABLE`.
 fn not_printable(c: char) -> bool {
     let code = u32::from(c);
+    if code < 0x80 {
+        return code < 0x20 || code == 0x7F;
+    }
+    if code < 0xAD {
+        return code <= 0x9F;
+    }
     c.is_control()
         || UNPRINTABLE
             .binary_search_by(|&(start, end)| {
@@ -108,11 +167,7 @@ fn not_printable(c: char) -> bool {
 
 /// The character pairs of a `mathvariant` value.
 pub(crate) fn variant_chars(variant: &str) -> &'static [(char, char)] {
-    VARIANTS
-        .binary_search_by(|(name, _)| (*name).cmp(variant))
-        .ok()
-        .and_then(|i| VARIANTS.get(i))
-        .map_or(&[], |(_, pairs)| pairs)
+    crate::symbols::variant_chars(variant)
 }
 
 /// The form of `c` in an alphabet.
@@ -124,15 +179,22 @@ pub(crate) fn variant_char(pairs: &[(char, char)], c: char) -> char {
         .map_or(c, |(_, styled)| *styled)
 }
 
-/// Writes the full `<math>` element.
-pub(crate) fn mathml(items: &[Exp], display: bool, tex: &str, flavor: MathMlFlavor) -> String {
+/// Writes the full `<math>` element into `out`.
+pub(crate) fn mathml_into(
+    items: &[Exp],
+    display: bool,
+    tex: &str,
+    flavor: MathMlFlavor,
+    out: &mut String,
+) {
+    out.reserve(160 + tex.len().saturating_mul(6));
     let prefix = if matches!(flavor, MathMlFlavor::Html | MathMlFlavor::Odt) {
         ""
     } else {
         "mml:"
     };
     let mut writer = MathMl {
-        out: String::new(),
+        out,
         prefix,
         attr_prefix: if flavor == MathMlFlavor::DocBook {
             prefix
@@ -174,11 +236,10 @@ pub(crate) fn mathml(items: &[Exp], display: bool, tex: &str, flavor: MathMlFlav
         writer.close("semantics");
     }
     writer.close("math");
-    writer.out
 }
 
-struct MathMl {
-    out: String,
+struct MathMl<'a> {
+    out: &'a mut String,
     prefix: &'static str,
     attr_prefix: &'static str,
     display: bool,
@@ -186,7 +247,7 @@ struct MathMl {
     style: Option<&'static Alphabet>,
 }
 
-impl MathMl {
+impl MathMl<'_> {
     fn open(&mut self, name: &str) {
         self.open_with_attrs(name, &[]);
     }
@@ -229,8 +290,12 @@ impl MathMl {
         }
         self.out.push('>');
         let pairs = variant.map_or(&[][..], variant_chars);
-        for c in text.chars() {
-            escape_char(variant_char(pairs, c), &mut self.out);
+        if pairs.is_empty() {
+            push_escaped(text, self.out);
+        } else {
+            for c in text.chars() {
+                escape_char(variant_char(pairs, c), self.out);
+            }
         }
         self.close(name);
     }
@@ -244,22 +309,28 @@ impl MathMl {
     }
 
     fn list(&mut self, items: &[Exp]) {
-        let classes = classes(items);
-        if items.len() == 1 {
-            if let (Some(exp), Some(class)) = (items.first(), classes.first()) {
-                self.exp(exp, *class, true);
-            }
+        if let [exp] = items {
+            let class = match class_of(exp) {
+                Class::Bin => Class::Ord,
+                class => class,
+            };
+            self.exp(exp, class, true);
             return;
         }
         self.open("mrow");
-        self.items(items, &classes);
+        self.items(items, false);
         self.close("mrow");
     }
 
-    fn items(&mut self, items: &[Exp], classes: &[Class]) {
+    fn items(&mut self, items: &[Exp], all_last: bool) {
         let last = items.len().saturating_sub(1);
-        for (i, (exp, class)) in items.iter().zip(classes).enumerate() {
-            self.exp(exp, *class, i == last);
+        let mut prev = None;
+        let mut prev_raw_punct = false;
+        for (i, exp) in items.iter().enumerate() {
+            let (class, raw_punct) = step_class(items, i, prev, prev_raw_punct);
+            prev = Some(class);
+            prev_raw_punct = raw_punct;
+            self.exp(exp, class, all_last || i == last);
         }
     }
 
@@ -299,9 +370,7 @@ impl MathMl {
                     self.delimiter("prefix", open);
                 }
                 // The oracle adds no function application inside delimiters.
-                for (item, class) in body.iter().zip(classes(body)) {
-                    self.exp(item, class, true);
-                }
+                self.items(body, true);
                 if let Some(close) = close {
                     self.delimiter("postfix", close);
                 }
@@ -387,7 +456,7 @@ impl MathMl {
                         | Class::Text
                 ) =>
             {
-                let accent = if ACCENT_SYMBOLS.binary_search(&text.as_str()).is_ok() {
+                let accent = if is_accent_symbol(text.as_str()) {
                     "true"
                 } else {
                     "false"
@@ -468,21 +537,31 @@ impl MathMl {
         } else {
             ("mo", self.other_variant())
         };
-        let mut attrs = vec![("minsize", percent), ("maxsize", percent)];
+        let mut attrs = [("", ""); 5];
+        attrs[0] = ("minsize", percent);
+        attrs[1] = ("maxsize", percent);
+        let mut len = 2;
         let form = match class {
             Class::Open => Some("prefix"),
             Class::Close => Some("postfix"),
             _ => None,
         };
         let token_variant = if form.is_none() {
-            attrs.extend(variant.map(|v| ("mathvariant", v)));
+            if let Some(v) = variant {
+                attrs[len] = ("mathvariant", v);
+                len += 1;
+            }
             None
         } else {
             variant
         };
-        attrs.push(("stretchy", "true"));
-        attrs.extend(form.map(|form| ("form", form)));
-        self.token(name, &attrs, token_variant, text);
+        attrs[len] = ("stretchy", "true");
+        len += 1;
+        if let Some(form) = form {
+            attrs[len] = ("form", form);
+            len += 1;
+        }
+        self.token(name, &attrs[..len], token_variant, text);
     }
 
     fn scripts(&mut self, base: &Exp, sub: Option<&Exp>, sup: Option<&Exp>, limits: Option<bool>) {
@@ -534,18 +613,21 @@ impl MathMl {
                         columns.get(i).copied().unwrap_or(("center", false))
                     }
                 };
-                let padding = if padded {
-                    format!("; padding-{align}: 0")
-                } else {
-                    String::new()
-                };
-                let style = format!("text-align: {align}{padding}");
-                self.open_with_attrs("mtd", &[("columnalign", align), ("style", &style)]);
+                self.start("mtd", &[("columnalign", align)]);
+                self.out.push(' ');
+                self.out.push_str(self.attr_prefix);
+                self.out.push_str("style=\"text-align: ");
+                self.out.push_str(align);
+                if padded {
+                    self.out.push_str("; padding-");
+                    self.out.push_str(align);
+                    self.out.push_str(": 0");
+                }
+                self.out.push_str("\">");
                 if cells_in_mrow {
                     self.list(cell);
                 } else {
-                    let classes = classes(cell);
-                    self.items(cell, &classes);
+                    self.items(cell, false);
                 }
                 self.close("mtd");
             }
@@ -573,7 +655,7 @@ pub(crate) fn inlines(items: &[Exp]) -> Result<Vec<Inline>, Unsupported> {
     Ok(merge(out))
 }
 
-fn str_(text: impl Into<String>) -> Inline {
+fn str_(text: impl Into<weavon_ast::Text>) -> Inline {
     Inline::Str(text.into())
 }
 
@@ -618,14 +700,14 @@ fn wrap(kind: Wrap, mut inner: Vec<Inline>, out: &mut Vec<Inline>) {
         Wrap::Strong => Inline::Strong(inner),
         Wrap::StrongEmph => Inline::Strong(vec![Inline::Emph(inner)]),
         Wrap::Code => {
-            let mut text = String::new();
+            let mut text = weavon_ast::Text::default();
             for item in &inner {
                 match item {
                     Inline::Str(s) => text.push_str(s),
                     _ => text.push(' '),
                 }
             }
-            Inline::Code(Attr::default(), text)
+            Inline::code(Attr::default(), text)
         }
     });
 }
@@ -745,7 +827,7 @@ fn exp_inlines(
         Exp::Text(own, text) => {
             if own.is_some_and(|alphabet| alphabet.wrap == Wrap::Code) {
                 if !text.is_empty() {
-                    out.push(Inline::Code(Attr::default(), text.clone()));
+                    out.push(Inline::code(Attr::default(), weavon_ast::Text::new(text)));
                 }
                 return Ok(());
             }
@@ -820,10 +902,9 @@ fn inline_text(text: &str) -> &str {
     }
     FORMS
         .get_or_init(|| {
-            SYMBOLS
-                .iter()
+            symbols()
                 .filter(|(_, _, mathml, inline)| mathml != inline)
-                .map(|(_, _, mathml, inline)| (*mathml, *inline))
+                .map(|(_, _, mathml, inline)| (mathml, inline))
                 .collect()
         })
         .iter()

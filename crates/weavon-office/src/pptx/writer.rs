@@ -153,16 +153,19 @@ impl Default for Slide<'_> {
 fn plan(blocks: &[Block], level: i64, depth: usize) -> Result<Vec<Slide<'_>>> {
     let mut source: Vec<_> = blocks.iter().collect();
     // A leading wrapper can contain the first slide heading.
-    while let Some(Block::Div(attr, inner)) = source.first()
-        && attr.is_empty()
-        && matches!(inner.first(), Some(Block::Header(rank, ..)) if *rank <= level)
+    while let Some(Block::Div(b)) = source.first()
+        && b.0.is_empty()
+        && matches!(b.1.first(), Some(Block::Header(h)) if h.0 <= level)
     {
-        source.splice(..1, inner);
+        source.splice(..1, &b.1);
     }
     let boundaries = source
         .iter()
         .map(|block| match block {
-            Block::Header(rank, ..) => Block::Header(*rank, Attr::default(), Vec::new()),
+            Block::Header(b) => {
+                let (rank, ..) = &**b;
+                Block::header(*rank, Attr::default(), Vec::new())
+            }
             Block::HorizontalRule => Block::HorizontalRule,
             _ => Block::Plain(Vec::new()),
         })
@@ -174,9 +177,10 @@ fn plan(blocks: &[Block], level: i64, depth: usize) -> Result<Vec<Slide<'_>>> {
     let inserted = prepared.len() > source.len();
     for boundary in prepared.iter().skip(usize::from(inserted)) {
         let Some(block) = source.next() else { break };
-        if matches!(boundary, Block::Header(rank, ..) if *rank <= level) {
+        if matches!(boundary, Block::Header(b) if b.0 <= level) {
             push_slide(&mut slides, std::mem::take(&mut current));
-            if let Block::Header(rank, attr, title) = block {
+            if let Block::Header(b) = block {
+                let (rank, attr, title) = &**b;
                 current.title = title;
                 current.attr = Some(attr);
                 current.heading_level = *rank;
@@ -198,7 +202,7 @@ fn plan(blocks: &[Block], level: i64, depth: usize) -> Result<Vec<Slide<'_>>> {
 }
 
 fn is_notes(block: &Block) -> bool {
-    matches!(block, Block::Div(attr, _) if attr.has_class("notes"))
+    matches!(block, Block::Div(b) if b.0.has_class("notes"))
 }
 
 fn push_slide<'a>(slides: &mut Vec<Slide<'a>>, mut slide: Slide<'a>) {
@@ -209,14 +213,26 @@ fn push_slide<'a>(slides: &mut Vec<Slide<'a>>, mut slide: Slide<'a>) {
     let first = body.next();
     if !matches!(slide.layout, Layout::Section) {
         slide.layout = match first {
-            Some(Block::Div(attr, columns)) if attr.has_class("columns") && columns.iter().filter(|block| matches!(block, Block::Div(attr, _) if attr.has_class("column"))).count() == 2 => {
-                if columns.iter().all(|column| matches!(column, Block::Div(_, body) if body.first().is_some_and(is_text) && body.iter().any(is_picture))) {
+            Some(Block::Div(b))
+                if b.0.has_class("columns")
+                    && b.1
+                        .iter()
+                        .filter(|block| matches!(block, Block::Div(c) if c.0.has_class("column")))
+                        .count()
+                        == 2 =>
+            {
+                let columns = &b.1;
+                if columns.iter().all(|column| {
+                    matches!(column, Block::Div(c) if c.1.first().is_some_and(is_text) && c.1.iter().any(is_picture))
+                }) {
                     Layout::Comparison
                 } else {
                     Layout::Columns
                 }
             }
-            Some(block) if is_text(block) && body.next().is_some_and(is_captioned_picture) => Layout::Caption,
+            Some(block) if is_text(block) && body.next().is_some_and(is_captioned_picture) => {
+                Layout::Caption
+            }
             Some(_) => Layout::Content,
             None if slide.attr.is_some() => Layout::Content,
             None => Layout::Blank,
@@ -232,7 +248,8 @@ fn is_text(block: &Block) -> bool {
 fn is_picture(block: &Block) -> bool {
     match block {
         Block::Para(xs) | Block::Plain(xs) => matches!(xs.as_slice(), [Inline::Image(..)]),
-        Block::Figure(_, _, blocks) => {
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
             blocks.len() == 1
                 && matches!(&blocks[0], Block::Para(xs) | Block::Plain(xs) if matches!(xs.as_slice(), [Inline::Image(..)]))
         }
@@ -243,9 +260,10 @@ fn is_picture(block: &Block) -> bool {
 fn is_captioned_picture(block: &Block) -> bool {
     match block {
         Block::Para(xs) | Block::Plain(xs) => {
-            matches!(xs.as_slice(), [Inline::Image(_, caption, _)] if !caption.is_empty())
+            matches!(xs.as_slice(), [Inline::Image(b)] if !b.1.is_empty())
         }
-        Block::Figure(_, caption, _) => {
+        Block::Figure(b) => {
+            let (_, caption, _) = &**b;
             is_picture(block) && (!caption.long.is_empty() || caption.short.is_some())
         }
         _ => false,
@@ -264,13 +282,26 @@ fn index_headings<'a>(slides: &[Slide<'a>], depth: usize) -> Result<Vec<Heading<
         while let Some((block, level)) = work.pop() {
             check_depth(level, depth)?;
             match block {
-                Block::Header(rank, attr, inlines) => {
+                Block::Header(b) => {
+                    let (rank, attr, inlines) = &**b;
                     headings.push((attr.id.as_str(), *rank, inlines, index))
                 }
-                Block::Div(_, blocks) | Block::BlockQuote(blocks) | Block::Figure(_, _, blocks) => {
+                Block::BlockQuote(blocks) => {
                     work.extend(blocks.iter().rev().map(|block| (block, level + 1)));
                 }
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::Div(b) => {
+                    let (_, blocks) = &**b;
+                    work.extend(blocks.iter().rev().map(|block| (block, level + 1)));
+                }
+                Block::Figure(b) => {
+                    let (_, _, blocks) = &**b;
+                    work.extend(blocks.iter().rev().map(|block| (block, level + 1)));
+                }
+                Block::BulletList(items) => {
+                    work.extend(items.iter().rev().flatten().map(|block| (block, level + 1)));
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     work.extend(items.iter().rev().flatten().map(|block| (block, level + 1)));
                 }
                 Block::DefinitionList(items) => {
@@ -293,9 +324,9 @@ fn index_headings<'a>(slides: &[Slide<'a>], depth: usize) -> Result<Vec<Heading<
 
 fn check_depth(depth: usize, max: usize) -> Result<()> {
     if depth > max {
-        return Err(Error::App(format!(
-            "the value is nested deeper than the limit of {max} levels"
-        )));
+        return Err(Error::App(
+            format!("the value is nested deeper than the limit of {max} levels").into(),
+        ));
     }
     Ok(())
 }
@@ -307,7 +338,7 @@ fn meta_value(doc: &Pandoc, key: &str, separator: &str) -> String {
             .map(stringify_meta)
             .collect::<Vec<_>>()
             .join(separator),
-        Some(value) => stringify_meta(value),
+        Some(value) => (stringify_meta(value)).into_string(),
         None => String::new(),
     }
 }
@@ -364,7 +395,7 @@ impl DocumentState<'_, '_> {
         } else if source.starts_with("data:") {
             let (mime, bytes) = decode_data_uri(source, limit)
                 .ok_or_else(|| Error::ResourceNotFound(source.chars().take(80).collect()))?;
-            (bytes, Some(mime))
+            (bytes, Some(weavon_ast::Text::from(mime)))
         } else if source.starts_with("https://") || source.starts_with("http://") {
             let headers = self.context.state.request_headers.clone();
             self.context.host().fetch_url(source, &headers)?
@@ -499,7 +530,7 @@ fn finish(
         loop {
             let number = next;
             next = next.checked_add(1).unwrap_or(1);
-            if used.insert(format!("rId{number}")) {
+            if used.insert(format!("rId{number}").into()) {
                 return number;
             }
         }
@@ -561,7 +592,7 @@ fn finish(
         // Allocate the property IDs in numeric order and keep their XML order.
         trailing.sort_by_key(|&(_, number)| number);
         for (index, _) in trailing {
-            reference.main_rels[index].id = format!("rId{}", allocate());
+            reference.main_rels[index].id = format!("rId{}", allocate()).into();
         }
         slide_rels.append(&mut reference.main_rels);
         reference.main_rels = slide_rels;
@@ -615,7 +646,7 @@ fn finish(
         return Err(Error::App("PPTX exceeds the archive entry limit".into()));
     }
     let mut archive = ArchiveWriter::with_input_limit(output_limit(context));
-    let error = |error| Error::App(format!("Could not write PPTX: {error}"));
+    let error = |error| Error::App(format!("Could not write PPTX: {error}").into());
     for (name, bytes) in reference.parts {
         archive
             .write_deflated_with_time(&name, &bytes, Some(stamp))

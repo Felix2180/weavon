@@ -1,6 +1,6 @@
 use super::*;
 
-impl Inl<'_> {
+impl Inl<'_, '_> {
     fn is_special(&self, c: char) -> bool {
         matches!(
             c,
@@ -90,7 +90,7 @@ impl Inl<'_> {
             && before.is_some_and(is_east_asian)
             && self.cur().is_some_and(is_east_asian)
         {
-            return out.push(Inline::RawInline(Format::new(NOTHING), Text::new()));
+            return out.push(Inline::raw_inline(Format::new(NOTHING), Text::default()));
         }
         out.push(Inline::SoftBreak);
     }
@@ -104,73 +104,85 @@ impl Inl<'_> {
         }
     }
 
-    pub(super) fn escape(&mut self) -> Vec<Inline> {
+    pub(super) fn escape(&mut self, out: &mut Vec<Inline>) {
         let next = self.peek(1);
         if self.ext(Extension::TexMathDoubleBackslash)
             && next == Some('\\')
             && matches!(self.peek(2), Some('(' | '['))
-            && let Some(out) = self.backslash_math(2)
+            && self.backslash_math(2, out)
         {
-            return out;
+            return;
         }
         if self.ext(Extension::TexMathSingleBackslash)
             && matches!(next, Some('(' | '['))
-            && let Some(out) = self.backslash_math(1)
+            && self.backslash_math(1, out)
         {
-            return out;
+            return;
         }
         match next {
             None if self.ext(Extension::EscapedLineBreaks) => {
                 self.i += 1;
-                vec![Inline::LineBreak]
+                out.push(Inline::LineBreak);
             }
             Some('\n') if self.ext(Extension::EscapedLineBreaks) && self.text_at(self.i + 2) => {
                 self.i += 2;
                 self.skip_spaces();
-                vec![Inline::LineBreak]
+                out.push(Inline::LineBreak);
             }
             Some(' ') if self.ext(Extension::AllSymbolsEscapable) => {
                 self.i += 2;
-                vec![Inline::Str("\u{a0}".into())]
+                out.push(Inline::Str("\u{a0}".into()));
             }
             Some('.') if self.ext(Extension::Smart) => {
                 self.i += 2;
-                vec![Inline::Str(format!("{ESCAPED_PERIOD}."))]
+                self.p.has_escaped_period = true;
+                let mut t = Text::default();
+                t.push(ESCAPED_PERIOD);
+                t.push('.');
+                out.push(Inline::Str(t));
             }
             Some(c) if self.escapable(c) => {
                 self.i += 2;
-                vec![Inline::Str(c.to_string())]
+                let mut t = Text::default();
+                t.push(c);
+                out.push(Inline::Str(t));
             }
             Some(c) if c.is_alphabetic() && self.ext(Extension::RawTex) => {
-                if let Some(out) = self.raw_tex() {
-                    return out;
+                if self.raw_tex(out) {
+                    return;
                 }
                 self.i += 1;
-                vec![Inline::Str("\\".into())]
+                out.push(Inline::Str("\\".into()));
             }
             _ => {
                 self.i += 1;
-                vec![Inline::Str("\\".into())]
+                out.push(Inline::Str("\\".into()));
             }
         }
     }
 
     /// Reads raw TeX with `weavon_latex_reader::raw_tex_inline`. An
     /// environment reaches its end; a command reads a bounded text.
-    fn raw_tex(&mut self) -> Option<Vec<Inline>> {
+    fn raw_tex(&mut self, out: &mut Vec<Inline>) -> bool {
         let start = self.i;
         let (text, raw) = if self.starts_with("\\begin{") {
-            let close = self.find(Find::Char('}'), start + 7)?;
+            let Some(close) = self.find(Find::Char('}'), start + 7) else {
+                return false;
+            };
             let env = self.text(start + 7, close);
-            let pos = self.env_end(&env, close)?;
+            let Some(pos) = self.env_end(&env, close) else {
+                return false;
+            };
             let text = self.text(start, pos + env.chars().count() + 6);
-            let raw = weavon_latex_reader::raw_tex_inline(&text)?;
+            let Some(raw) = weavon_latex_reader::raw_tex_inline(&text) else {
+                return false;
+            };
             (text, raw)
         } else {
             if self.starts_with("\\end")
                 && !self.s.get(start + 4).is_some_and(|c| c.is_alphabetic())
             {
-                return None;
+                return false;
             }
             // A short text first: most commands end in it. A command that
             // fails there or reaches its end reads the long text, when a
@@ -180,10 +192,12 @@ impl Inl<'_> {
             let long_helps = short_end < self.s.hi && self.find(Find::Char('}'), start).is_some();
             match weavon_latex_reader::raw_tex_inline(&short) {
                 Some(raw) if raw.len < short.len() || !long_helps => (short, raw),
-                None if !long_helps => return None,
+                None if !long_helps => return false,
                 _ => {
                     let text = self.text(start, (start + RAW_TEX_WINDOW).min(self.s.hi));
-                    let raw = weavon_latex_reader::raw_tex_inline(&text)?;
+                    let Some(raw) = weavon_latex_reader::raw_tex_inline(&text) else {
+                        return false;
+                    };
                     (text, raw)
                 }
             }
@@ -197,7 +211,7 @@ impl Inl<'_> {
             // that is a block, as at a block tag.
             self.s.hi = self.i;
             self.p.block_tag_cuts += 1;
-            return Some(Vec::new());
+            return true;
         }
         let content = if raw.kind == RawKind::Definition {
             self.p.define_macros(&raw.text);
@@ -212,24 +226,37 @@ impl Inl<'_> {
             }
             expanded
         };
-        self.i = start + text.get(..raw.len)?.chars().count();
-        Some(vec![Inline::RawInline(Format::new("tex"), content)])
+        let Some(prefix) = text.get(..raw.len) else {
+            return false;
+        };
+        self.i = start + prefix.chars().count();
+        out.push(Inline::raw_inline(Format::new("tex"), content));
+        true
     }
 
-    fn backslash_math(&mut self, slashes: usize) -> Option<Vec<Inline>> {
-        let open = self.peek(slashes)?;
+    fn backslash_math(&mut self, slashes: usize, out: &mut Vec<Inline>) -> bool {
+        let Some(open) = self.peek(slashes) else {
+            return false;
+        };
         let (close, kind) = if open == '(' {
             (')', MathType::InlineMath)
         } else {
             (']', MathType::DisplayMath)
         };
-        let closer: Text = format!("{}{close}", "\\".repeat(slashes));
+        let mut closer = Text::with_capacity(slashes + 1);
+        for _ in 0..slashes {
+            closer.push('\\');
+        }
+        closer.push(close);
         let start = self.i + slashes + 1;
-        let pos = self.find_pattern(&closer, start)?;
+        let Some(pos) = self.find_pattern(&closer, start) else {
+            return false;
+        };
         let body = self.text(start, pos);
         self.i = pos + closer.chars().count();
         let body = self.p.expand_math(body.trim_matches(SPACE));
-        Some(vec![Inline::Math(kind, body)])
+        out.push(Inline::Math(kind, body));
+        true
     }
 
     /// Returns the first `\end{env}` after `from`. One pass collects the
@@ -269,21 +296,28 @@ impl Inl<'_> {
         }
     }
 
-    pub(super) fn dollar_math(&mut self) -> Option<Vec<Inline>> {
-        let span = self.math_span(self.i)?;
-        self.i = span.end;
-        let body = self.text(span.body.start, span.body.end);
-        if span.display {
-            let body = self.p.expand_math(body.trim_matches(SPACE));
-            return Some(vec![Inline::Math(MathType::DisplayMath, body)]);
-        }
-        let body = if span.after_comment {
-            body.trim_end_matches(SPACE)
-        } else {
-            &body
+    pub(super) fn dollar_math(&mut self, out: &mut Vec<Inline>) -> bool {
+        let Some(span) = self.math_span(self.i) else {
+            return false;
         };
-        let body = self.p.expand_math(body);
-        Some(vec![Inline::Math(MathType::InlineMath, body)])
+        self.i = span.end;
+        let mut scratch = std::mem::take(&mut self.p.scratch);
+        self.text_into(span.body.start, span.body.end, &mut scratch);
+        let inline = if span.display {
+            let body = self.p.expand_math(scratch.trim_matches(SPACE));
+            Inline::Math(MathType::DisplayMath, body)
+        } else {
+            let slice = if span.after_comment {
+                scratch.trim_end_matches(SPACE)
+            } else {
+                scratch.as_str()
+            };
+            let body = self.p.expand_math(slice);
+            Inline::Math(MathType::InlineMath, body)
+        };
+        self.p.scratch = scratch;
+        out.push(inline);
+        true
     }
 
     /// Finds the math span that starts with the `$` at `at` in the window:
@@ -409,14 +443,20 @@ impl Inl<'_> {
         None
     }
 
-    pub(super) fn entity(&mut self) -> Option<Vec<Inline>> {
-        let rest = self.text(self.i, (self.i + 40).min(self.s.len()));
-        let (text, len) = entity_at(&rest)?;
+    pub(super) fn entity(&mut self, out: &mut Vec<Inline>) -> bool {
+        let mut scratch = std::mem::take(&mut self.p.scratch);
+        self.text_into(self.i, (self.i + 40).min(self.s.len()), &mut scratch);
+        let parsed = entity_at(&scratch);
+        self.p.scratch = scratch;
+        let Some((text, len)) = parsed else {
+            return false;
+        };
         self.i += len;
-        Some(vec![Inline::Str(text)])
+        out.push(Inline::Str(text));
+        true
     }
 
-    pub(super) fn emoji(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn emoji(&mut self, out: &mut Vec<Inline>) -> bool {
         let mut k = self.i + 1;
         while self
             .s
@@ -426,42 +466,65 @@ impl Inl<'_> {
             k += 1;
         }
         if self.s.get(k) != Some(&':') || k == self.i + 1 {
-            return None;
+            return false;
         }
         let name = self.text(self.i + 1, k);
-        let symbol = weavon_core::shared::emoji_from_alias(&name)?;
+        let Some(symbol) = weavon_core::shared::emoji_from_alias(&name) else {
+            return false;
+        };
         self.i = k + 1;
         let attr = Attr::new("", vec!["emoji".into()], vec![("data-emoji".into(), name)]);
-        Some(vec![Inline::Span(attr, vec![Inline::Str(symbol.into())])])
+        out.push(Inline::span(attr, vec![Inline::Str(symbol.into())]));
+        true
     }
 }
 
-/// Splits raw citation text into `Str` and `Space` inlines.
+/// Splits raw citation text into `Str`, `Space`, and `SoftBreak` inlines with exact capacity.
 pub(super) fn raw_content(raw: &str) -> Vec<Inline> {
-    let mut out = Vec::new();
-    let mut word = Text::new();
-    let mut gap: Option<Inline> = None;
-    for c in raw.chars() {
-        if c == ' ' || c == '\n' {
-            if !word.is_empty() {
-                if let Some(g) = gap.take() {
-                    out.push(g);
-                }
-                out.push(Inline::Str(std::mem::take(&mut word)));
-                gap = Some(Inline::Space);
-            }
-            if c == '\n' && gap.is_some() {
-                gap = Some(Inline::SoftBreak);
-            }
-        } else {
-            word.push(c);
+    let bytes = raw.as_bytes();
+    // Fast count of tokens (words + separators).
+    let mut tokens = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\n') {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && !matches!(bytes[i], b' ' | b'\n') {
+            i += 1;
+        }
+        tokens += 1;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\n') {
+            i += 1;
+        }
+        if i < bytes.len() {
+            tokens += 1;
         }
     }
-    if !word.is_empty() {
-        if let Some(g) = gap.take() {
-            out.push(g);
+    let mut out = Vec::with_capacity(tokens);
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\n') {
+        i += 1;
+    }
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && !matches!(bytes[i], b' ' | b'\n') {
+            i += 1;
         }
-        out.push(Inline::Str(word));
+        out.push(Inline::Str(Text::new(&raw[start..i])));
+        let mut has_nl = false;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\n') {
+            if bytes[i] == b'\n' {
+                has_nl = true;
+            }
+            i += 1;
+        }
+        if i < bytes.len() {
+            out.push(if has_nl {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+        }
     }
     out
 }
@@ -490,19 +553,35 @@ pub(super) fn entity_at(s: &str) -> Option<(Text, usize)> {
             Some(hex) => (hex, true),
             None => (num, false),
         };
-        weavon_core::shared::numeric_entity(digits, hex)?.to_string()
+        let mut t = Text::default();
+        t.push(weavon_core::shared::numeric_entity(digits, hex)?);
+        t
     } else {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
             return None;
         }
-        weavon_core::shared::named_entity(&format!("{name};"))?.to_string()
+        let mut key = Text::with_capacity(name.len() + 1);
+        key.push_str(name);
+        key.push(';');
+        Text::new(weavon_core::shared::named_entity(&key)?)
     };
     Some((text, name.chars().count() + 2))
 }
 
+/// Decodes HTML character references in `s`, borrowing when no `&` appears.
+pub(crate) fn decode_entities_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('&') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(decode_entities(s).into_string())
+}
+
 /// Decodes the HTML character references in a string.
 pub(crate) fn decode_entities(s: &str) -> Text {
-    let mut out = Text::new();
+    if !s.contains('&') {
+        return Text::new(s);
+    }
+    let mut out = Text::with_capacity(s.len());
     let mut rest = s;
     while let Some(pos) = rest.find('&') {
         out.push_str(rest.get(..pos).unwrap_or(""));
@@ -520,9 +599,20 @@ pub(crate) fn decode_entities(s: &str) -> Text {
     out
 }
 
+/// Removes backslashes before escaped ASCII punctuation, borrowing when no `\` appears.
+pub(crate) fn unescape_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\\') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(unescape(s).into_string())
+}
+
 /// Removes the backslash before each escaped ASCII punctuation character.
 pub(crate) fn unescape(s: &str) -> Text {
-    let mut out = Text::new();
+    if !s.contains('\\') {
+        return Text::new(s);
+    }
+    let mut out = Text::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\'
@@ -555,6 +645,57 @@ pub(crate) fn normalize(xs: Vec<Inline>) -> Vec<Inline> {
 /// Merges adjacent `Str` inlines and runs of white space, as `normalize`
 /// does, without trimming the ends. The merge works in place.
 pub(super) fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
+    join_in_place(&mut xs);
+    // The document keeps the list, so it gives back the capacity that the
+    // parse and the merge left empty. A shrink in place of a small list can
+    // keep its block of memory, so a small list is a copy.
+    if xs.capacity() > xs.len() {
+        if xs.len() > 512 {
+            xs.shrink_to_fit();
+        } else {
+            let mut exact = Vec::with_capacity(xs.len());
+            exact.extend(xs);
+            return exact;
+        }
+    }
+    xs
+}
+
+/// As [`join_white_space`] for a reused list: the result is a copy of the
+/// exact length, and `buffer` keeps its capacity.
+pub(super) fn join_white_space_from(buffer: &mut Vec<Inline>) -> Vec<Inline> {
+    join_in_place(buffer);
+    let mut out = Vec::with_capacity(buffer.len());
+    out.append(buffer);
+    out
+}
+
+/// As [`normalize`] for a reused list: the result is a copy of the exact
+/// length, and `buffer` keeps its capacity.
+pub(super) fn normalize_from(buffer: &mut Vec<Inline>) -> Vec<Inline> {
+    join_in_place(buffer);
+    let is_space = |x: &Inline| matches!(x, Inline::Space | Inline::SoftBreak);
+    let lead = buffer.iter().take_while(|x| is_space(x)).count();
+    let trail = buffer[lead..]
+        .iter()
+        .rev()
+        .take_while(|x| is_space(x))
+        .count();
+    let end = buffer.len() - trail;
+    buffer.truncate(end);
+    let len = end - lead;
+    let mut out = Vec::with_capacity(len);
+    if lead == 0 {
+        out.append(buffer);
+    } else {
+        out.extend(buffer.drain(lead..));
+        buffer.clear();
+    }
+    out
+}
+
+/// Merges adjacent `Str` inlines and runs of white space in place.
+fn join_in_place(xs: &mut Vec<Inline>) {
     // `dedup_by` gives each element with the last element that it keeps.
     xs.dedup_by(|x, last| match (last, x) {
         (Inline::Str(a), Inline::Str(b)) => {
@@ -576,19 +717,6 @@ pub(super) fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
     if matches!(xs.first(), Some(Inline::Str(a)) if a.is_empty()) {
         xs.remove(0);
     }
-    // The document keeps the list, so it gives back the capacity that the
-    // parse and the merge left empty. A shrink in place of a small list can
-    // keep its block of memory, so a small list is a copy.
-    if xs.capacity() > xs.len() {
-        if xs.len() > 512 {
-            xs.shrink_to_fit();
-        } else {
-            let mut exact = Vec::with_capacity(xs.len());
-            exact.extend(xs);
-            return exact;
-        }
-    }
-    xs
 }
 
 /// Tells whether the text of a raw HTML element is one comment. Only such
@@ -603,8 +731,7 @@ pub(crate) fn is_one_comment(text: &str) -> bool {
 
 /// Tells whether a block is a raw HTML element that is one comment.
 pub(crate) fn is_comment_block(block: &Block) -> bool {
-    matches!(block, Block::RawBlock(format, text)
-        if format.as_str() == "html" && is_one_comment(text))
+    matches!(block, Block::RawBlock(b) if b.0.as_str() == "html" && is_one_comment(&b.1))
 }
 
 /// Removes each raw HTML element that is one comment from `xs` and from the
@@ -615,10 +742,9 @@ pub(crate) fn is_comment_block(block: &Block) -> bool {
 pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     let strip = |c: Vec<Inline>| strip_comments(c);
     let strip_text = |c: Vec<Inline>| {
-        let had = c.iter().any(|x| {
-            matches!(x, Inline::RawInline(format, text)
-                if format.as_str() == "html" && is_one_comment(text))
-        });
+        let had = c.iter().any(
+            |x| matches!(x, Inline::RawInline(b) if b.0.as_str() == "html" && is_one_comment(&b.1)),
+        );
         let c = strip_comments(c);
         if had { normalize(c) } else { c }
     };
@@ -627,9 +753,7 @@ pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     for x in xs {
         crate::step(1);
         out.push(match x {
-            Inline::RawInline(format, text)
-                if format.as_str() == "html" && is_one_comment(&text) =>
-            {
+            Inline::RawInline(b) if b.0.as_str() == "html" && is_one_comment(&b.1) => {
                 removed = true;
                 continue;
             }
@@ -642,9 +766,18 @@ pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
             Inline::SmallCaps(c) => Inline::SmallCaps(strip(c)),
             Inline::Quoted(kind, c) => Inline::Quoted(kind, strip(c)),
             // Oracle: link text loses the white space at its ends.
-            Inline::Link(attr, c, target) => Inline::Link(attr, strip_text(c), target),
-            Inline::Image(attr, c, target) => Inline::Image(attr, strip_text(c), target),
-            Inline::Span(attr, c) => Inline::Span(attr, strip(c)),
+            Inline::Link(b) => {
+                let (attr, c, target) = *b;
+                Inline::link(attr, strip_text(c), target)
+            }
+            Inline::Image(b) => {
+                let (attr, c, target) = *b;
+                Inline::image(attr, strip_text(c), target)
+            }
+            Inline::Span(b) => {
+                let (attr, c) = *b;
+                Inline::span(attr, strip(c))
+            }
             // Oracle probes: the paragraph of an inline note keeps the white
             // space at its ends (`x^[ <!-- c --> b]`). A referenced note was
             // stripped when it was read, so a second strip keeps it.
@@ -659,17 +792,20 @@ pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
                     })
                     .collect(),
             ),
-            Inline::Cite(citations, c) => Inline::Cite(
-                citations
-                    .into_iter()
-                    .map(|mut citation| {
-                        citation.prefix = strip(std::mem::take(&mut citation.prefix));
-                        citation.suffix = strip(std::mem::take(&mut citation.suffix));
-                        citation
-                    })
-                    .collect(),
-                strip(c),
-            ),
+            Inline::Cite(b) => {
+                let (citations, c) = *b;
+                Inline::cite(
+                    citations
+                        .into_iter()
+                        .map(|mut citation| {
+                            citation.prefix = strip(std::mem::take(&mut citation.prefix));
+                            citation.suffix = strip(std::mem::take(&mut citation.suffix));
+                            citation
+                        })
+                        .collect(),
+                    strip(c),
+                )
+            }
             other => other,
         });
     }
@@ -697,6 +833,48 @@ pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     joined
 }
 
+/// Merges adjacent `Str` inlines and spaces in `xs[mark..]` in place, then
+/// moves them out into a new exact-capacity `Vec<Inline>`.
+pub(super) fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
+    let mut write = mark;
+    let mut read = mark;
+    while read < xs.len() {
+        if matches!(&xs[read], Inline::Str(b) if b.is_empty()) {
+            read += 1;
+            continue;
+        }
+        if write > mark {
+            let (head, tail) = xs.split_at_mut(read);
+            match (&mut head[write - 1], &tail[0]) {
+                (Inline::Str(a), Inline::Str(b)) => {
+                    a.push_str(b);
+                    read += 1;
+                    continue;
+                }
+                (Inline::Space, Inline::Space) => {
+                    read += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if write != read {
+            xs.swap(write, read);
+        }
+        write += 1;
+        read += 1;
+    }
+    xs.truncate(write);
+    let len = write - mark;
+    let mut out = Vec::with_capacity(len);
+    if mark == 0 {
+        out.append(xs);
+    } else {
+        out.extend(xs.drain(mark..));
+    }
+    out
+}
+
 /// Merges adjacent `Str` inlines and white space, without trimming the ends.
 pub(crate) fn merge(xs: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(xs.len());
@@ -713,11 +891,21 @@ pub(crate) fn merge(xs: Vec<Inline>) -> Vec<Inline> {
 
 /// The last characters of the abbreviations, so that most words need no
 /// look-up in the set.
-#[derive(Default)]
 pub(crate) struct AbbreviationEnds {
     ends: Vec<char>,
+    ascii: [bool; 128],
     /// The empty text is an abbreviation.
     empty: bool,
+}
+
+impl Default for AbbreviationEnds {
+    fn default() -> Self {
+        AbbreviationEnds {
+            ends: Vec::new(),
+            ascii: [false; 128],
+            empty: false,
+        }
+    }
 }
 
 impl AbbreviationEnds {
@@ -728,10 +916,31 @@ impl AbbreviationEnds {
             .collect();
         ends.sort_unstable();
         ends.dedup();
+        let mut ascii = [false; 128];
+        for &c in &ends {
+            if (c as u32) < 128 {
+                ascii[c as usize] = true;
+            }
+        }
         AbbreviationEnds {
             ends,
+            ascii,
             empty: abbreviations.contains(""),
         }
+    }
+
+    #[inline]
+    pub(crate) fn may_end_ascii(&self, b: u8) -> bool {
+        if b.is_ascii_alphanumeric() || b == b'.' {
+            self.ascii[usize::from(b)]
+        } else {
+            self.empty
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_empty(&self) -> bool {
+        self.empty
     }
 
     /// Tells whether the last word of `s`, as `join_abbreviations` takes it,
@@ -739,7 +948,13 @@ impl AbbreviationEnds {
     /// character than a letter, a digit or a period.
     fn may_end(&self, s: &str) -> bool {
         match s.chars().next_back() {
-            Some(c) if c.is_alphanumeric() || c == '.' => self.ends.contains(&c),
+            Some(c) if c.is_alphanumeric() || c == '.' => {
+                if (c as u32) < 128 {
+                    self.ascii[c as usize]
+                } else {
+                    self.ends.contains(&c)
+                }
+            }
             _ => self.empty,
         }
     }
@@ -788,7 +1003,7 @@ pub(crate) fn join_abbreviations(
                     read += 1;
                     std::mem::take(next)
                 }
-                _ => Text::new(),
+                _ => Text::default(),
             };
             if let Some(Inline::Str(s)) = xs.get_mut(at) {
                 s.push('\u{a0}');

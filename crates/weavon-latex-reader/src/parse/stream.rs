@@ -5,16 +5,80 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Rounds(Option<usize>);
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
+    #[inline]
+    pub(super) fn tok_text(&self, tok: &Tok) -> &str {
+        tok.text(self.input, &self.pool)
+    }
+
+    #[inline]
+    pub(super) fn tok_text_cow(&self, tok: &Tok) -> std::borrow::Cow<'a, str> {
+        if tok.span.is_source() {
+            let start = tok.span.byte_start();
+            std::borrow::Cow::Borrowed(&self.input[start..start + tok.span.len()])
+        } else {
+            std::borrow::Cow::Owned(tok.text(self.input, &self.pool).to_owned())
+        }
+    }
+
+    #[inline]
+    pub(super) fn tok_word(&self, tok: &Tok) -> Option<&str> {
+        tok.word(self.input, &self.pool)
+    }
+
+    #[inline]
+    pub(super) fn tok_word_cow(&self, tok: &Tok) -> Option<std::borrow::Cow<'a, str>> {
+        if tok.kind != Kind::Word {
+            return None;
+        }
+        if tok.span.is_source() {
+            let start = tok.span.byte_start();
+            let text = &self.input[start..start + tok.span.len()];
+            Some(std::borrow::Cow::Borrowed(
+                text.strip_prefix('\\').unwrap_or(text),
+            ))
+        } else {
+            let text = tok.text(self.input, &self.pool);
+            Some(std::borrow::Cow::Owned(
+                text.strip_prefix('\\').unwrap_or(text).to_owned(),
+            ))
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_word(&self, tok: &Tok, name: &str) -> bool {
+        tok.is_word(name, self.input, &self.pool)
+    }
+
+    #[inline]
+    pub(super) fn verb_body(&self, tok: &Tok) -> &str {
+        tok.verb_body(self.input, &self.pool)
+    }
+
+    pub(super) fn tokens_text(&self, tokens: &[Tok]) -> Text {
+        tokens_text_in(tokens, self.input, &self.pool)
+    }
+
+    pub(super) fn line_offsets(&self) -> &[usize] {
+        self.line_offsets.get_or_init(|| {
+            std::iter::once(0)
+                .chain(self.input.match_indices('\n').map(|(index, _)| index + 1))
+                .collect()
+        })
+    }
+
+    #[inline]
     pub(super) fn peek_raw(&self) -> Option<&Tok> {
         if self.finished {
             return None;
         }
-        self.pending
-            .last()
-            .or_else(|| self.tokens.get(self.raw_position()))
+        if let Some(tok) = self.pending.last() {
+            return Some(tok);
+        }
+        self.tokens.get(self.raw_position())
     }
 
+    #[inline]
     pub(super) fn bump(&mut self) -> Option<Tok> {
         if self.finished {
             return None;
@@ -25,16 +89,19 @@ impl<'c> Parser<'c> {
                 tok
             }
             None => {
-                self.position = self.raw_position();
-                let tok = self.tokens.get(self.position)?.clone();
-                self.position += 1;
+                let pos = self.raw_position();
+                let tok = *self.tokens.get(pos)?;
+                self.position = pos + 1;
                 tok
             }
         };
         self.expansion_call = None;
         self.bumps += 1;
-        for record in &mut self.recorders {
-            record.push_str(&tok.text);
+        if !self.recorders.is_empty() {
+            let text = tok.text(self.input, &self.pool);
+            for record in &mut self.recorders {
+                record.push_str(text);
+            }
         }
         Some(tok)
     }
@@ -49,6 +116,7 @@ impl<'c> Parser<'c> {
     /// start of each round. It stops the parser when the last round of the
     /// loop consumed no token, or when all rounds together pass the step
     /// budget, so that no loop can run without an end.
+    #[inline]
     pub(super) fn round(&mut self, rounds: &mut Rounds) -> R<()> {
         let consumed = self.bumps - self.unread;
         if rounds.0 == Some(consumed) {
@@ -78,20 +146,19 @@ impl<'c> Parser<'c> {
 
     pub(super) fn stuck(&self, what: &str) -> Stop {
         let SourcePos { line, column, .. } = self.position_of_next();
-        Stop::Stuck(format!(
-            "the latex reader {what} at line {line}, column {column}"
-        ))
+        Stop::Stuck(format!("the latex reader {what} at line {line}, column {column}").into())
     }
 
-    pub(super) fn synthetic(&self, kind: Kind, text: &str) -> Tok {
-        Tok {
+    pub(super) fn synthetic(&mut self, kind: Kind, text: &str) -> R<Tok> {
+        let span = self.pool.push_str(text)?;
+        Ok(Tok {
             kind,
-            text: text.to_owned(),
+            span,
             line: 0,
             column: 0,
             depth: 0,
             frozen: false,
-        }
+        })
     }
 
     /// The tokens from the next one on, without macro expansion.
@@ -101,7 +168,11 @@ impl<'c> Parser<'c> {
     }
 
     /// The position of the next input token after the jumps of `skips`.
+    #[inline]
     pub(super) fn raw_position(&self) -> usize {
+        if self.skips.is_empty() {
+            return self.position;
+        }
         let mut position = self.position;
         while let Some(&to) = self.skips.get(&position) {
             position = to;
@@ -170,15 +241,10 @@ impl<'c> Parser<'c> {
             let saved_profile = std::mem::take(&mut parser.fi_profile);
             let saved_valid = std::mem::replace(&mut parser.profile_valid, 0);
             let saved_finished = std::mem::replace(&mut parser.finished, false);
-            let saved_conditionals =
-                std::mem::replace(&mut parser.conditionals, match_conditionals(&parser.tokens));
+            let saved_conditionals = std::mem::take(&mut parser.conditionals);
             let saved_skips = std::mem::take(&mut parser.skips);
-            let saved_begins = std::mem::replace(
-                &mut parser.closed_begins,
-                match_environments(&parser.tokens),
-            );
-            let saved_groups =
-                std::mem::replace(&mut parser.group_ends, match_groups(&parser.tokens));
+            let saved_begins = std::mem::take(&mut parser.closed_begins);
+            let saved_groups = std::mem::take(&mut parser.group_ends);
             let saved_failed = parser.failed_arguments.take();
             let saved_delimiters = std::mem::take(&mut parser.failed_delimiters);
             parser.copies += 1;
@@ -206,7 +272,7 @@ impl<'c> Parser<'c> {
         let (line, column) = match self.peek_raw() {
             Some(tok) => (tok.line, tok.column),
             None => self.tokens.last().map_or((1, 1), |tok| {
-                let width = u32::try_from(tok.text.chars().count()).unwrap_or(0);
+                let width = u32::try_from(self.tok_text(tok).chars().count()).unwrap_or(0);
                 (tok.line, tok.column + width)
             }),
         };
@@ -233,15 +299,18 @@ pub(super) fn match_groups(tokens: &[Tok]) -> HashMap<usize, usize> {
 }
 
 /// The positions of the `\begin{NAME}` tokens that have their `\end{NAME}`.
-pub(super) fn match_environments(tokens: &[Tok]) -> HashSet<usize> {
+pub(super) fn match_environments(tokens: &[Tok], input: &str, pool: &TextPool) -> HashSet<usize> {
     let mut open: HashMap<Text, Vec<usize>> = HashMap::new();
     let mut closed = HashSet::new();
     for (index, tok) in tokens.iter().enumerate() {
-        let begins = tok.is_word("begin");
-        if !begins && !tok.is_word("end") {
+        if tok.kind != Kind::Word {
             continue;
         }
-        let Some(name) = name_in(tokens[index + 1..].iter().take(64)) else {
+        let begins = tok.is_word("begin", input, pool);
+        if !begins && !tok.is_word("end", input, pool) {
+            continue;
+        }
+        let Some(name) = name_in(tokens[index + 1..].iter().take(64), input, pool) else {
             continue;
         };
         let stack = open.entry(name).or_default();
@@ -254,11 +323,13 @@ pub(super) fn match_environments(tokens: &[Tok]) -> HashSet<usize> {
     closed
 }
 
-pub(super) fn after_document(tokens: &[Tok]) -> Option<usize> {
+pub(super) fn after_document(tokens: &[Tok], input: &str, pool: &TextPool) -> Option<usize> {
     let first = tokens.iter().position(|tok| tok.kind != Kind::Space)?;
     match tokens.get(first..first + 3)? {
         [open, name, close]
-            if open.kind == Kind::Open && name.text == "document" && close.kind == Kind::Close =>
+            if open.kind == Kind::Open
+                && name.text(input, pool) == "document"
+                && close.kind == Kind::Close =>
         {
             Some(first + 3)
         }

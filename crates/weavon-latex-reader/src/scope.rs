@@ -5,12 +5,114 @@ use std::collections::HashMap;
 
 use weavon_ast::Text;
 
+/// Inline-vec threshold before promoting to a `HashMap`. Most LaTeX documents
+/// define only a handful of macros (e.g., `\labelenumi`), so linear scan over
+/// up to 8 entries avoids hashing and bucket allocation altogether while
+/// preserving O(1) lookup for macro-heavy documents.
+const SMALL_LIMIT: usize = 8;
+
+#[derive(Debug)]
+enum Store<V> {
+    Small(Vec<(Text, (V, u32))>),
+    Map(HashMap<Text, (V, u32)>),
+}
+
+impl<V> Default for Store<V> {
+    fn default() -> Self {
+        Self::Small(Vec::new())
+    }
+}
+
+impl<V> Store<V> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Small(entries) => entries.is_empty(),
+            Self::Map(map) => map.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, name: &str) -> Option<&(V, u32)> {
+        match self {
+            Self::Small(entries) => {
+                let len = name.len();
+                for (key, val) in entries {
+                    if key.len() == len && key == name {
+                        return Some(val);
+                    }
+                }
+                None
+            }
+            Self::Map(map) => map.get(name),
+        }
+    }
+
+    #[inline]
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn insert(&mut self, name: Text, value: (V, u32)) -> Option<(V, u32)> {
+        match self {
+            Self::Small(entries) => {
+                let len = name.len();
+                for (key, slot) in entries.iter_mut() {
+                    if key.len() == len && *key == name {
+                        return Some(std::mem::replace(slot, value));
+                    }
+                }
+                if entries.len() < SMALL_LIMIT {
+                    entries.push((name, value));
+                    return None;
+                }
+                let mut map = HashMap::with_capacity(entries.len() + 1);
+                for (k, v) in std::mem::take(entries) {
+                    map.insert(k, v);
+                }
+                let old = map.insert(name, value);
+                *self = Self::Map(map);
+                old
+            }
+            Self::Map(map) => map.insert(name, value),
+        }
+    }
+
+    fn remove(&mut self, name: &str) {
+        match self {
+            Self::Small(entries) => {
+                if let Some(pos) = entries.iter().position(|(k, _)| k == name) {
+                    entries.swap_remove(pos);
+                }
+            }
+            Self::Map(map) => {
+                map.remove(name);
+            }
+        }
+    }
+
+    fn for_each_mut(&mut self, mut f: impl FnMut(&mut V)) {
+        match self {
+            Self::Small(entries) => {
+                for (_, (value, _)) in entries {
+                    f(value);
+                }
+            }
+            Self::Map(map) => {
+                for (value, _) in map.values_mut() {
+                    f(value);
+                }
+            }
+        }
+    }
+}
+
 /// A table of definitions with the save stack of TeX. Each value carries
 /// the group level of its definition; level 0 is the document level and
 /// the level of each global definition.
 #[derive(Debug)]
 pub(crate) struct Scoped<V> {
-    values: HashMap<Text, (V, u32)>,
+    values: Store<V>,
     saved: Vec<Saved<V>>,
 }
 
@@ -27,30 +129,46 @@ struct Saved<V> {
 impl<V> Default for Scoped<V> {
     fn default() -> Self {
         Self {
-            values: HashMap::new(),
+            values: Store::default(),
             saved: Vec::new(),
         }
     }
 }
 
 impl<V> Scoped<V> {
+    #[inline]
     pub(crate) fn get(&self, name: &str) -> Option<&V> {
         self.values.get(name).map(|(value, _)| value)
     }
 
+    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
+    #[inline]
     pub(crate) fn contains_key(&self, name: &str) -> bool {
         self.values.contains_key(name)
+    }
+
+    pub(crate) fn for_each_mut(&mut self, mut f: impl FnMut(&mut V)) {
+        self.values.for_each_mut(&mut f);
+        for saved in &mut self.saved {
+            if let Some((value, _)) = &mut saved.old {
+                f(value);
+            }
+        }
     }
 
     /// Defines `name` in the group at `level`, or at level 0 when `global`.
     pub(crate) fn define(&mut self, name: Text, value: V, level: u32, global: bool) {
         let level = if global { 0 } else { level };
+        if level == 0 {
+            self.values.insert(name, (value, 0));
+            return;
+        }
         let old = self.values.insert(name.clone(), (value, level));
-        if level > 0 && old.as_ref().is_none_or(|(_, at)| *at != level) {
+        if old.as_ref().is_none_or(|(_, at)| *at != level) {
             self.saved.push(Saved { level, name, old });
         }
     }
@@ -58,6 +176,7 @@ impl<V> Scoped<V> {
     /// Ends each group deeper than `level`: each local definition there
     /// gives back the value before it. A value that a global definition
     /// set stays.
+    #[inline]
     pub(crate) fn end_groups(&mut self, level: u32) {
         while self.saved.last().is_some_and(|saved| saved.level > level) {
             let Some(Saved { name, old, .. }) = self.saved.pop() else {

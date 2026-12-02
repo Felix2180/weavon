@@ -35,7 +35,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let input = sources.concat();
-    let mut parser = Parser::new(&input, options.extensions, context);
+    let mut parser = Parser::new(&input, options.extensions, context).map_err(parse_error)?;
     if let [source] = sources.0.as_slice() {
         parser.source_name.clone_from(&source.name);
     }
@@ -76,7 +76,7 @@ pub fn parse_field_inlines(
     context.limits = *limits;
     let extensions = Extensions::from_list(&[Extension::Smart, Extension::RawTex]);
     Parser::new(text, extensions, &mut context)
-        .field_inlines(options)
+        .and_then(|mut parser| parser.field_inlines(options))
         .map_err(parse_error)
 }
 
@@ -103,6 +103,7 @@ fn parse_error(stop: Stop) -> Error {
         Stop::NestedDocument => Error::Parse(Text::from("unexpected nested document")),
         Stop::TableLimit => Error::Parse(Text::from("the table has too many cells")),
         Stop::TooDeep => Error::Parse(Text::from("the document is nested too deeply")),
+        Stop::InputLimit => Error::Parse(Text::from("the input exceeds the size limit")),
         Stop::Loop(name) => Error::MacroLoop(name),
         Stop::Unexpected(message) => Error::Parse(message),
         Stop::Stuck(message) => Error::ShouldNeverHappen(message),
@@ -126,7 +127,7 @@ mod tests {
     #[test]
     fn bibliography_field_consumes_definitions_without_expanding_macros() {
         let text = r"\global\def\Z{z}\gdef\Y{\Z\Z}\edef\X{\Y\Y}\xdef\W{\X\X}\let\V=\W\newcommand{\U}{\V\V}\providecommand{\T}{\U\U}\newenvironment{foo}{\T}{end}\renewenvironment{foo}{\T}{end}\DeclareMathOperator{\S}{sin}\T \renewcommand{\emph}[1]{Z}\emph{e}";
-        let raw = |text: &str| Inline::RawInline(weavon_ast::Format::new("latex"), text.into());
+        let raw = |text: &str| Inline::raw_inline(weavon_ast::Format::new("latex"), text.into());
         assert_eq!(
             parse_field_inlines(text, FieldOptions::default(), &Limits::default()).unwrap(),
             vec![
@@ -146,7 +147,7 @@ mod tests {
         let actual = parse_field_inlines(source, options, &Limits::default()).unwrap();
         let text = |s: &str| Inline::Str(s.into());
         let span = |nocase: bool, children| {
-            Inline::Span(
+            Inline::span(
                 Attr::new(
                     "",
                     if nocase {
@@ -189,7 +190,7 @@ mod tests {
         let limits = Limits::default();
         assert_eq!(
             parse_field_inlines(r"\input{missing}", options, &limits).unwrap(),
-            vec![Inline::RawInline(
+            vec![Inline::raw_inline(
                 weavon_ast::Format::new("latex"),
                 r"\input{missing}".into()
             )]
@@ -238,7 +239,10 @@ mod tests {
         assert_eq!(
             doc.blocks,
             vec![Block::Para(vec![
-                Inline::Math(weavon_ast::MathType::InlineMath, String::new()),
+                Inline::Math(
+                    weavon_ast::MathType::InlineMath,
+                    weavon_ast::Text::default()
+                ),
                 Inline::Str("x".into()),
             ])]
         );
@@ -289,7 +293,7 @@ mod tests {
             vec![Block::Para(vec![
                 Inline::Str("a-b/\u{ad}c.\u{ad}d".into()),
                 Inline::Space,
-                Inline::Code(Attr::default(), "x—y".into()),
+                Inline::code(Attr::default(), "x—y".into()),
                 Inline::Space,
                 Inline::Emph(vec![Inline::Str("z".into())]),
             ])]
@@ -472,7 +476,7 @@ mod tests {
             vec![Block::Para(vec![
                 Inline::Math(weavon_ast::MathType::InlineMath, "q+1".into()),
                 Inline::Space,
-                Inline::Code(
+                Inline::code(
                     Attr::new("", vec!["objectivec".into()], vec![]),
                     "a  b".into()
                 ),
@@ -573,7 +577,7 @@ mod tests {
     fn a_macro_without_its_arguments_is_an_unknown_command() {
         let para = |inlines: Vec<Inline>| vec![Block::Para(inlines)];
         let str = |text: &str| Inline::Str(text.into());
-        let span = |text: &str| Inline::Span(Attr::default(), vec![Inline::Str(text.into())]);
+        let span = |text: &str| Inline::span(Attr::default(), vec![Inline::Str(text.into())]);
         let groups: String = "abcdefghijkl".chars().map(|c| format!("{{{c}}}")).collect();
         for (input, blocks) in [
             (
@@ -720,7 +724,7 @@ mod tests {
     #[test]
     fn a_comment_after_an_option_is_skipped() {
         let image = |path: &str| {
-            vec![Block::Para(vec![Inline::Image(
+            vec![Block::Para(vec![Inline::image(
                 Attr {
                     attributes: vec![("width".into(), "1cm".into())],
                     ..Attr::default()
@@ -745,7 +749,7 @@ mod tests {
         );
         let tree = convert("\\section%c\n[s]{t}\n", "latex").expect("section");
         assert!(
-            matches!(&tree.blocks[..], [Block::Header(1, _, text)] if *text == [Inline::Str("t".into())]),
+            matches!(&tree.blocks[..], [Block::Header(b)] if b.0 == 1 && b.2 == [Inline::Str("t".into())]),
             "{:?}",
             tree.blocks
         );
@@ -763,7 +767,8 @@ mod tests {
         let mut blocks = tree.blocks;
         let mut texts = Vec::new();
         weavon_ast::walk::walk_inlines_mut(&mut blocks, |inline| {
-            if let Inline::Link(_, text, _) = inline {
+            if let Inline::Link(b) = inline {
+                let (_, text, _) = &**b;
                 texts.push(text.clone());
             }
         });
@@ -833,7 +838,7 @@ mod tests {
         .expect("tree");
         assert_eq!(
             tree.blocks,
-            vec![Block::Div(
+            vec![Block::div(
                 Attr::new("", vec!["description".into()], vec![]),
                 para("x")
             )]
@@ -856,9 +861,10 @@ mod tests {
         ] {
             let input = format!("\\begin{{enumerate}}{counter}\\item y\\end{{enumerate}}");
             let tree = convert(&input, "latex").expect("tree");
-            let Block::OrderedList(attributes, _) = &tree.blocks[0] else {
+            let Block::OrderedList(bx) = &tree.blocks[0] else {
                 panic!("{:?}", tree.blocks);
             };
+            let (attributes, _) = &**bx;
             assert_eq!(attributes.start, start.unwrap_or(1), "{counter}");
         }
     }
@@ -867,7 +873,7 @@ mod tests {
     /// and gives code inside containers.
     #[test]
     fn code_text_keeps_its_punctuation_and_reaches_into_containers() {
-        let code = |text: &str| Inline::Code(Attr::default(), text.into());
+        let code = |text: &str| Inline::code(Attr::default(), text.into());
         let tree = convert("\\texttt{a--b ``q'' \\enquote{c}}", "latex").expect("tree");
         assert_eq!(
             tree.blocks,
@@ -946,8 +952,8 @@ mod tests {
         let input = r"\begin{center}A\rule[1pt]{1em}{2pt}B\end{center}";
         for format in ["latex", "latex+raw_tex"] {
             let tree = convert(input, format).expect("document");
-            assert!(matches!(tree.blocks.as_slice(), [Block::Div(_, blocks)]
-                if matches!(blocks.as_slice(), [first, Block::HorizontalRule, last]
+            assert!(matches!(tree.blocks.as_slice(), [Block::Div(b)]
+                if matches!(b.1.as_slice(), [first, Block::HorizontalRule, last]
                     if *first == para("A")[0] && *last == para("B")[0])));
         }
         for malformed in [r"A\rule{x}", r"A\rule{x}{unfinished"] {
@@ -977,15 +983,13 @@ mod tests {
         let input = "\\begin{code}\nx  = y % #\n\\end{code}";
         for format in ["latex+literate_haskell", "latex+raw_tex+literate_haskell"] {
             let tree = convert(input, format).expect("document");
-            assert!(
-                matches!(tree.blocks.as_slice(), [Block::CodeBlock(attr, body)]
-                if attr.classes == ["haskell", "literate"] && body == "x  = y % #")
-            );
+            assert!(matches!(tree.blocks.as_slice(), [Block::CodeBlock(b)]
+                if b.0.classes == ["haskell", "literate"] && b.1 == "x  = y % #"));
         }
         let plain = convert(input, "latex").expect("document");
-        assert!(matches!(plain.blocks.as_slice(), [Block::Div(_, _)]));
+        assert!(matches!(plain.blocks.as_slice(), [Block::Div(_)]));
         let raw = convert(input, "latex+raw_tex").expect("document");
-        assert!(matches!(raw.blocks.as_slice(), [Block::RawBlock(_, _)]));
+        assert!(matches!(raw.blocks.as_slice(), [Block::RawBlock(_)]));
     }
 
     #[test]
@@ -1092,11 +1096,10 @@ mod tests {
         for unit in LINEAR_UNITS {
             let steps = |n: usize| {
                 let mut context = Context::pure();
-                let mut parser = Parser::new(
-                    &wrap_unit(unit, n),
-                    options("latex+raw_tex").extensions,
-                    &mut context,
-                );
+                let input = wrap_unit(unit, n);
+                let mut parser =
+                    Parser::new(&input, options("latex+raw_tex").extensions, &mut context)
+                        .expect("parser");
                 let _ = parser.document();
                 parser.steps()
             };
@@ -1193,7 +1196,8 @@ mod tests {
                     let mut context = Context::pure();
                     context.limits.max_nesting_depth = 100_000;
                     let input = format!("\\emph{{{}x{}}}", "{".repeat(n), "}".repeat(n));
-                    let mut parser = Parser::new(&input, options("latex").extensions, &mut context);
+                    let mut parser = Parser::new(&input, options("latex").extensions, &mut context)
+                        .expect("parser");
                     let _ = parser.document();
                     parser.steps()
                 };
@@ -1250,5 +1254,71 @@ mod tests {
             crate::parse::PLAIN_SCANS.with(|plain| plain.set(false));
             assert_eq!(with_caches, plain, "{input:?}");
         }
+    }
+
+    #[test]
+    fn repeated_endinput_includes_do_not_retain_ignored_tails_in_pool() {
+        use weavon_core::PureHost;
+
+        let tail = "Z".repeat(64 * 1024);
+        let included = format!("ok \\endinput\n{tail}");
+        let mut host = PureHost::default();
+        host.files.insert("part.tex".into(), included.into_bytes());
+        let mut context = Context::new(Box::new(host));
+        let input = "\\input{part}\n".repeat(25);
+        let mut parser =
+            Parser::new(&input, options("latex").extensions, &mut context).expect("parser");
+        let blocks = parser.document().expect("document");
+        assert_eq!(blocks.len(), 1);
+        // Only the active prefix ("ok ") of each include is retained in the pool,
+        // never the 25 * 64 KiB ignored tails after \endinput.
+        assert!(
+            parser.pool_arena_len() < 1024,
+            "pool retained ignored tail bytes: {}",
+            parser.pool_arena_len()
+        );
+    }
+
+    #[test]
+    fn include_and_pool_byte_budget_returns_clean_error_without_panicking() {
+        use weavon_core::PureHost;
+
+        let mut host = PureHost::default();
+        host.files.insert(
+            "chunk.tex".into(),
+            format!("ok \\endinput\n{}", "x".repeat(400)).into_bytes(),
+        );
+        let mut context = Context::new(Box::new(host));
+        context.limits.max_input_size = 1000;
+        let input = "\\input{chunk}\n\\input{chunk}\n\\input{chunk}\n";
+        let err = read(&Sources::from_text(input), &options("latex"), &mut context)
+            .expect_err("cumulative includes exceed max_input_size");
+        assert!(
+            matches!(err, Error::Parse(ref msg) if msg.contains("size limit")),
+            "unexpected error: {err:?}"
+        );
+
+        // Exceeding the pool budget via synthetic tokens (active text) also fails cleanly.
+        let mut host = PureHost::default();
+        host.files
+            .insert("active.tex".into(), "a".repeat(300).into_bytes());
+        let mut context = Context::new(Box::new(host));
+        context.limits.max_input_size = 500;
+        let input = "\\input{active}\\input{active}";
+        let err = read(&Sources::from_text(input), &options("latex"), &mut context)
+            .expect_err("active pool bytes exceed max_input_size");
+        assert!(
+            matches!(err, Error::Parse(ref msg) if msg.contains("size limit")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn make_lowercase_handles_mixed_script_greek_final_sigma() {
+        let doc = convert(r"\MakeLowercase{AΣ}", "latex").expect("convert");
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![Inline::Str("aς".into())])]
+        );
     }
 }

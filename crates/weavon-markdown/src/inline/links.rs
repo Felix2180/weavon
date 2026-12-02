@@ -1,45 +1,42 @@
 use super::*;
 
-impl Inl<'_> {
+impl Inl<'_, '_> {
     /// Returns the `)` that matches the `(` at `open`. One pass with a stack
     /// matches all parentheses of the text; escaped ones do not count.
     pub(super) fn paren_close(&mut self, open: usize) -> Option<usize> {
-        if self.ix.tables.borrow().parens.is_none() {
-            let parens = self.widened(Self::paren_matches);
-            self.ix.tables.borrow_mut().parens = Some(parens);
+        if !self.ix.tables.borrow().parens_ready {
+            self.widened(Self::fill_paren_matches);
         }
-        let close = *self.ix.tables.borrow().parens.as_ref()?.get(open)?;
+        let close = *self.ix.tables.borrow().parens.get(open)?;
         self.inside(close)
     }
 
-    fn paren_matches(&mut self) -> Vec<u32> {
-        self.pair_matches('(', ')')
-    }
-
-    /// Matches each `open` with its `close` in one pass with a stack.
-    fn pair_matches(&mut self, open: char, close: char) -> Vec<u32> {
-        {
-            let mut matches = vec![u32::MAX; self.s.len()];
-            let mut stack: Vec<usize> = Vec::new();
-            let mut k = 0;
-            while let Some(&c) = self.s.get(k) {
-                crate::step(1);
-                match c {
-                    '\\' => k += 1,
-                    c if c == open => stack.push(k),
-                    c if c == close => {
-                        if let Some(o) = stack.pop()
-                            && let Some(slot) = matches.get_mut(o)
-                        {
-                            *slot = u32::try_from(k).unwrap_or(u32::MAX);
-                        }
+    fn fill_paren_matches(&mut self) {
+        let mut tables = self.ix.tables.borrow_mut();
+        let Tables {
+            parens, pair_stack, ..
+        } = &mut *tables;
+        parens.clear();
+        parens.resize(self.s.len(), u32::MAX);
+        pair_stack.clear();
+        let mut k = 0;
+        while let Some(&c) = self.s.get(k) {
+            crate::step(1);
+            match c {
+                '\\' => k += 1,
+                '(' => pair_stack.push(k),
+                ')' => {
+                    if let Some(o) = pair_stack.pop()
+                        && let Some(slot) = parens.get_mut(o)
+                    {
+                        *slot = u32::try_from(k).unwrap_or(u32::MAX);
                     }
-                    _ => {}
                 }
-                k += 1;
+                _ => {}
             }
-            matches
+            k += 1;
         }
+        tables.parens_ready = true;
     }
 
     /// Returns `true` when an odd number of backslashes comes before `k`.
@@ -60,6 +57,7 @@ impl Inl<'_> {
         let mut inner = Inl::new(&mut *self.p, window, ix, false, self.depth);
         inner.window = Window::Content;
         out.extend(inner.seq());
+        inner.recycle_buffers();
         out.push(Inline::Str("]".into()));
         out
     }
@@ -92,7 +90,9 @@ impl Inl<'_> {
             let mut inner = Inl::new(p, window, ix, false, depth);
             inner.window = Window::Content;
             let _ = inner.seq();
-            inner.p.note_number
+            let n = inner.p.note_number;
+            inner.recycle_buffers();
+            n
         });
         self.p.note_number = note_number;
     }
@@ -121,10 +121,10 @@ impl Inl<'_> {
     ) -> Inline {
         if image {
             let alt = self.sub_window(label, false, Window::Label);
-            Inline::Image(attr, alt, target)
+            Inline::image(attr, alt, target)
         } else {
             let text = self.sub_window(label, true, Window::Label);
-            Inline::Link(attr, text, target)
+            Inline::link(attr, text, target)
         }
     }
 
@@ -133,19 +133,21 @@ impl Inl<'_> {
         image: bool,
         open: usize,
         close: usize,
-    ) -> Option<Vec<Inline>> {
+        out: &mut Vec<Inline>,
+    ) -> bool {
         if self.in_link && !image {
-            return None;
+            return false;
         }
         if self.s.get(close + 2) != Some(&'<') && self.paren_close(close + 1).is_none() {
-            return None;
+            return false;
         }
         let mut k = close + 2;
         while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
             k += 1;
         }
         let url_start = k;
-        let url: Text;
+        let mut url_scratch = std::mem::take(&mut self.p.scratch);
+        url_scratch.clear();
         if self.s.get(k) == Some(&'<') {
             let mut j = k + 1;
             while let Some(&c) = self.s.get(j) {
@@ -155,17 +157,20 @@ impl Inl<'_> {
                 j += 1;
             }
             if self.s.get(j) != Some(&'>') {
-                return None;
+                self.p.scratch = url_scratch;
+                return false;
             }
-            url = self.text(url_start + 1, j);
+            self.text_into(url_start + 1, j, &mut url_scratch);
             k = j + 1;
         } else {
             let mut depth = 0usize;
-            let mut bare = Text::new();
             let mut part_start = k;
             loop {
                 match self.s.get(k) {
-                    None => return None,
+                    None => {
+                        self.p.scratch = url_scratch;
+                        return false;
+                    }
                     Some('\\') => k += 2,
                     Some('(') => {
                         depth += 1;
@@ -185,8 +190,12 @@ impl Inl<'_> {
                             break;
                         }
                         crate::step(k - part_start);
-                        bare.extend(self.s.get(part_start..k)?.iter());
-                        bare.push(' ');
+                        let Some(slice) = self.s.get(part_start..k) else {
+                            self.p.scratch = url_scratch;
+                            return false;
+                        };
+                        url_scratch.extend(slice.iter());
+                        url_scratch.push(' ');
                         part_start = m;
                         k = m;
                     }
@@ -194,13 +203,16 @@ impl Inl<'_> {
                 }
             }
             crate::step(k - part_start);
-            bare.extend(self.s.get(part_start..k)?.iter());
-            url = bare;
+            let Some(slice) = self.s.get(part_start..k) else {
+                self.p.scratch = url_scratch;
+                return false;
+            };
+            url_scratch.extend(slice.iter());
         }
         while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
             k += 1;
         }
-        let mut title = Text::new();
+        let mut title = Text::default();
         if matches!(self.s.get(k), Some('"' | '\'')) {
             let q = self.s.get(k).copied().unwrap_or('"');
             let close_q = q;
@@ -223,26 +235,60 @@ impl Inl<'_> {
                 }
                 j += 1;
             }
-            let (end, paren) = found?;
-            let raw = self.text(k + 1, end);
-            if raw.starts_with(char::is_whitespace)
-                || raw.ends_with(|c: char| c != '\n' && c.is_whitespace())
+            let Some((end, paren)) = found else {
+                self.p.scratch = url_scratch;
+                return false;
+            };
+            let slice = self.s.get(k + 1..end).unwrap_or(&[]);
+            crate::step(slice.len());
+            if slice.first().is_some_and(|c| c.is_whitespace())
+                || slice
+                    .last()
+                    .is_some_and(|&c| c != '\n' && c.is_whitespace())
             {
-                return None;
+                self.p.scratch = url_scratch;
+                return false;
             }
-            title = decode_entities(&unescape(&title_lines(&raw.replace('\u{a0}', " "))?));
+            let needs_slow_title = slice
+                .iter()
+                .any(|&c| matches!(c, '\u{a0}' | '\n' | '\\' | '&'));
+            if !needs_slow_title {
+                let mut t = Text::with_capacity(slice.iter().map(|c| c.len_utf8()).sum());
+                t.extend(slice);
+                title = t;
+            } else {
+                let raw = self.text(k + 1, end);
+                let replaced: Cow<'_, str> = if raw.contains('\u{a0}') {
+                    Cow::Owned(raw.replace('\u{a0}', " "))
+                } else {
+                    Cow::Borrowed(&raw)
+                };
+                let Some(lines_title) = title_lines(&replaced) else {
+                    self.p.scratch = url_scratch;
+                    return false;
+                };
+                let unescaped = unescape_cow(&lines_title);
+                title = Text::new(decode_entities_cow(&unescaped).as_ref());
+            }
             k = paren;
         }
         if self.s.get(k) != Some(&')') {
-            return None;
+            self.p.scratch = url_scratch;
+            return false;
         }
         self.i = k + 1;
+        let url_clean: Cow<'_, str> = if url_scratch.contains(['\n', '\u{a0}']) {
+            Cow::Owned(url_scratch.replace(['\n', '\u{a0}'], " "))
+        } else {
+            Cow::Borrowed(&url_scratch)
+        };
+        let unescaped = unescape_cow(&url_clean);
+        let decoded = decode_entities_cow(&unescaped);
+        let url = Text::new(escape_uri_cow(&decoded).as_ref());
+        self.p.scratch = url_scratch;
         let attr = self
             .trailing_attr(Extension::LinkAttributes)
             .unwrap_or_default();
-        let url = escape_uri(&decode_entities(&unescape(
-            &url.replace(['\n', '\u{a0}'], " "),
-        )));
         let target = Target::new(self.p.rebase_inline_target(url), title);
         // In Pandoc, the text of an inline link does not advance the note
         // number and does not mark a note as used.
@@ -253,7 +299,8 @@ impl Inl<'_> {
             self.p.note_number = note_number;
             self.p.used_notes.truncate(used_notes);
         }
-        Some(vec![link])
+        out.push(link);
+        true
     }
 
     pub(super) fn reference_link(
@@ -261,9 +308,10 @@ impl Inl<'_> {
         image: bool,
         open: usize,
         close: usize,
-    ) -> Option<Vec<Inline>> {
+        out: &mut Vec<Inline>,
+    ) -> bool {
         if self.in_link && !image {
-            return None;
+            return false;
         }
         let mut key_range = open + 1..close;
         let mut explicit = false;
@@ -276,41 +324,70 @@ impl Inl<'_> {
             k = end + 1;
         }
         if !explicit && !self.ext(Extension::ShortcutReferenceLinks) {
-            return None;
+            return false;
         }
         // Each level of nested brackets would copy its label otherwise.
         if !self.may_be_key(key_range.clone()) {
-            return None;
+            return false;
         }
-        let key = normalize_key(&self.text(key_range.start, key_range.end));
-        let (target, attr) = self
+        let mut key = std::mem::take(&mut self.p.scratch);
+        key.clear();
+        {
+            crate::step(key_range.end.saturating_sub(key_range.start));
+            let mut need_space = false;
+            for &c in self.s.get(key_range).unwrap_or(&[]) {
+                if c.is_whitespace() {
+                    if !key.is_empty() {
+                        need_space = true;
+                    }
+                } else {
+                    if need_space {
+                        key.push(' ');
+                        need_space = false;
+                    }
+                    if c.is_ascii() {
+                        key.push(c.to_ascii_lowercase());
+                    } else {
+                        for lc in c.to_lowercase() {
+                            key.push(lc);
+                        }
+                    }
+                }
+            }
+        }
+        let found = self
             .p
             .refs
-            .get(&key)
+            .get(key.as_str())
             .map(|(target, attr)| (target, Some(attr)))
-            .or_else(|| self.p.header_refs.get(&key).map(|target| (target, None)))?;
+            .or_else(|| {
+                self.p
+                    .header_refs
+                    .get(key.as_str())
+                    .map(|target| (target, None))
+            });
+        let Some((target, attr)) = found else {
+            self.p.scratch = key;
+            return false;
+        };
         let mut bytes = target.url.len().saturating_add(target.title.len()) as u64;
         if let Some(attr) = attr {
             bytes = bytes.saturating_add(attr.id.len() as u64);
             for class in &attr.classes {
                 bytes = bytes.saturating_add(class.len() as u64);
             }
-            for (key, value) in &attr.attributes {
+            for (ak, av) in &attr.attributes {
                 bytes = bytes
-                    .saturating_add(key.len() as u64)
-                    .saturating_add(value.len() as u64);
+                    .saturating_add(ak.len() as u64)
+                    .saturating_add(av.len() as u64);
             }
         }
+        let (target, mut attr) = (target.clone(), attr.cloned().unwrap_or_default());
+        self.p.scratch = key;
         if !self.p.charge_expansion(bytes) {
             self.i = k;
-            return Some(Vec::new());
+            return true;
         }
-        let (target, mut attr) = self.p.refs.get(&key).cloned().or_else(|| {
-            self.p
-                .header_refs
-                .get(&key)
-                .map(|t| (t.clone(), Attr::default()))
-        })?;
         self.i = k;
         if let Some(mut local) = self.trailing_attr(Extension::LinkAttributes) {
             if !local.id.is_empty() {
@@ -322,7 +399,9 @@ impl Inl<'_> {
                 .retain(|(key, _)| !local.attributes.iter().any(|(other, _)| key == other));
             attr.attributes.append(&mut local.attributes);
         }
-        Some(vec![self.make_link(image, open + 1..close, target, attr)])
+        let link = self.make_link(image, open + 1..close, target, attr);
+        out.push(link);
+        true
     }
 
     /// Tells whether the text of `range` can name a known reference: a key
@@ -374,6 +453,53 @@ impl Inl<'_> {
     }
 
     pub(super) fn citations(&mut self, parts: &[&str]) -> Option<Vec<Citation>> {
+        // Fast path for a single citation part (the common case, e.g. `[@key]`).
+        if let [part] = parts {
+            let at = find_cite_key(part)?;
+            let (raw_prefix, rest) = part.split_at(at.0);
+            if opens_bracket(raw_prefix) {
+                return None;
+            }
+            let saved_note_number = self.p.note_number;
+            let note_num = self.cite_note_num();
+            let failures = self.p.emphasis_failures;
+            let (prefix_str, mode) = match raw_prefix.strip_suffix('-') {
+                Some(stripped) => (stripped, CitationMode::SuppressAuthor),
+                None => (raw_prefix, CitationMode::NormalCitation),
+            };
+            let suffix_text = rest.get(at.2..).unwrap_or("");
+            let prefix_trimmed = prefix_str.trim_start_matches(SPACE);
+            let prefix = if prefix_trimmed.is_empty() {
+                Vec::new()
+            } else {
+                trim_inlines(self.sub(prefix_trimmed, false))
+            };
+            let suffix = self.suffix(suffix_text);
+            for text in [prefix_str, suffix_text] {
+                if text.contains(['*', '_']) {
+                    let number = self.p.note_number;
+                    let _ = self.sub(&format!("{text}]"), false);
+                    self.p.note_number = number;
+                }
+            }
+            if self.p.emphasis_failures != failures {
+                self.p.note_number = saved_note_number;
+                return None;
+            }
+            let final_note_num = if !self.p.in_note {
+                self.p.note_number
+            } else {
+                note_num
+            };
+            return Some(vec![Citation {
+                id: at.1,
+                prefix,
+                suffix,
+                mode,
+                note_num: final_note_num,
+                hash: 0,
+            }]);
+        }
         let keys = parts
             .iter()
             .map(|part| find_cite_key(part))
@@ -390,23 +516,25 @@ impl Inl<'_> {
         let saved_note_number = self.p.note_number;
         let note_num = self.cite_note_num();
         let failures = self.p.emphasis_failures;
-        let mut cites = Vec::new();
+        let mut cites = Vec::with_capacity(parts.len());
         for (part, at) in parts.iter().zip(keys) {
-            let (prefix_text, rest) = part.split_at(at.0);
-            let mut prefix_text = prefix_text.to_string();
-            let mode = if prefix_text.ends_with('-') {
-                prefix_text.pop();
-                CitationMode::SuppressAuthor
-            } else {
-                CitationMode::NormalCitation
+            let (raw_prefix, rest) = part.split_at(at.0);
+            let (prefix_str, mode) = match raw_prefix.strip_suffix('-') {
+                Some(stripped) => (stripped, CitationMode::SuppressAuthor),
+                None => (raw_prefix, CitationMode::NormalCitation),
             };
             let key = at.1;
             let suffix_text = rest.get(at.2..).unwrap_or("");
-            let prefix = trim_inlines(self.sub(prefix_text.trim_start_matches(SPACE), false));
+            let prefix_trimmed = prefix_str.trim_start_matches(SPACE);
+            let prefix = if prefix_trimmed.is_empty() {
+                Vec::new()
+            } else {
+                trim_inlines(self.sub(prefix_trimmed, false))
+            };
             let suffix = self.suffix(suffix_text);
             // Pandoc parses the bracket content as one text, so an emphasis
             // opener that finds no closer takes the closing bracket.
-            for text in [prefix_text.as_str(), suffix_text] {
+            for text in [prefix_str, suffix_text] {
                 if text.contains(['*', '_']) {
                     let number = self.p.note_number;
                     let _ = self.sub(&format!("{text}]"), false);
@@ -450,9 +578,9 @@ impl Inl<'_> {
         out
     }
 
-    pub(super) fn at_sign(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn at_sign(&mut self, out: &mut Vec<Inline>) -> bool {
         if is_alnum(self.prev()) || self.prev() == Some('.') {
-            return None;
+            return false;
         }
         // The key ends at the first character that cannot be in a key.
         let end =
@@ -471,9 +599,16 @@ impl Inl<'_> {
                 }
                 k
             };
-        let rest = self.text(self.i, end);
-        let (key, len) = cite_key(&rest)?;
-        let len = rest.get(..len)?.chars().count();
+        let mut scratch = std::mem::take(&mut self.p.scratch);
+        self.text_into(self.i, end, &mut scratch);
+        let parsed = cite_key(&scratch).and_then(|(key, len)| {
+            let char_len = scratch.get(..len)?.chars().count();
+            Some((key, char_len))
+        });
+        self.p.scratch = scratch;
+        let Some((key, len)) = parsed else {
+            return false;
+        };
         if self.ext(Extension::ExampleLists)
             && let Some((number, defined_on)) = self.p.examples.get(&key).copied()
         {
@@ -481,10 +616,13 @@ impl Inl<'_> {
                 self.cite_note_num();
             }
             self.i += len;
-            return Some(vec![Inline::Str(number.to_string())]);
+            let mut num = Text::default();
+            let _ = std::fmt::Write::write_fmt(&mut num, format_args!("{number}"));
+            out.push(Inline::Str(num));
+            return true;
         }
         if !self.ext(Extension::Citations) {
-            return None;
+            return false;
         }
         let suppress = false;
         let start = self.i;
@@ -501,7 +639,9 @@ impl Inl<'_> {
         {
             let inner = self.text(k + 1, end);
             let parts = split_citations(&inner);
-            let (first, rest) = parts.split_first()?;
+            let Some((first, rest)) = parts.split_first() else {
+                return false;
+            };
             let (suffix_text, remaining) = if find_cite_key(first).is_some() {
                 (None, parts.as_slice())
             } else {
@@ -544,38 +684,38 @@ impl Inl<'_> {
             note_num,
             hash: 0,
         };
-        let mut all = vec![cite];
+        let mut all = Vec::with_capacity(1 + more.len());
+        all.push(cite);
         all.extend(more);
-        Some(vec![Inline::Cite(all, raw_content(&raw))])
+        out.push(Inline::cite(all, raw_content(&raw)));
+        true
     }
 
-    pub(super) fn suppress_cite(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn suppress_cite(&mut self, out: &mut Vec<Inline>) -> bool {
         let start = self.i;
         self.i += 1;
-        let mut out = match self.at_sign() {
-            Some(out) => out,
-            None => {
-                self.i = start;
-                return None;
-            }
-        };
+        let mark = out.len();
+        if !self.at_sign(out) {
+            self.i = start;
+            return false;
+        }
         // The citation text leaves out the `-`.
-        if let Some(Inline::Cite(cites, _)) = out.first_mut()
-            && let Some(first) = cites.first_mut()
+        if let Some(Inline::Cite(b)) = out.get_mut(mark)
+            && let Some(first) = b.0.first_mut()
         {
             first.mode = CitationMode::SuppressAuthor;
         }
-        Some(out)
+        true
     }
 
-    pub(super) fn bare_uri(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn bare_uri(&mut self, out: &mut Vec<Inline>) -> bool {
         if !self.ext(Extension::AutolinkBareUris) || is_alnum(self.prev()) {
-            return None;
+            return false;
         }
         // A URI starts with a scheme and an e-mail address with a user name.
         // Both start with a letter or a digit, so other characters fail at once.
         if !is_alnum(self.cur()) {
-            return None;
+            return false;
         }
         let space = self.find(Find::Space, self.i).unwrap_or(self.s.len());
         let has_at = self
@@ -593,7 +733,7 @@ impl Inl<'_> {
         }
         let has_scheme = self.s.get(scheme_end) == Some(&':');
         if !has_at && !has_scheme {
-            return None;
+            return false;
         }
         let mut end = self.i;
         while self
@@ -605,24 +745,37 @@ impl Inl<'_> {
         }
         let rest = self.text(self.i, end);
         if let Some(len) = bare_email_len(&rest) {
-            let email = rest.get(..len)?.to_string();
+            let Some(email_slice) = rest.get(..len) else {
+                return false;
+            };
+            let email = Text::new(email_slice);
             self.i += email.chars().count();
             let attr = Attr::new("", vec!["email".into()], vec![]);
-            let target = Target::new(format!("mailto:{email}"), "");
-            return Some(vec![Inline::Link(attr, vec![Inline::Str(email)], target)]);
+            let mut mailto = Text::with_capacity(7 + email.len());
+            mailto.push_str("mailto:");
+            mailto.push_str(&email);
+            let target = Target::new(mailto, "");
+            out.push(Inline::link(attr, vec![Inline::Str(email)], target));
+            return true;
         }
-        let scheme_len = rest.find(':')?;
-        let scheme = rest.get(..scheme_len)?;
+        let Some(scheme_len) = rest.find(':') else {
+            return false;
+        };
+        let Some(scheme) = rest.get(..scheme_len) else {
+            return false;
+        };
         if !matches!(
             scheme.to_ascii_lowercase().as_str(),
             "http" | "https" | "ftp" | "mailto" | "file" | "data" | "irc" | "tel"
         ) {
-            return None;
+            return false;
         }
         let mut end = rest
             .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
             .unwrap_or(rest.len());
-        let url_part = rest.get(..end)?;
+        let Some(url_part) = rest.get(..end) else {
+            return false;
+        };
         let mut trimmed = url_part.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'']);
         // Trimming removes no `(`, so one count of each serves each step.
         let opens = trimmed.matches('(').count();
@@ -634,16 +787,21 @@ impl Inl<'_> {
         }
         end = trimmed.len();
         if end <= scheme_len + 1 {
-            return None;
+            return false;
         }
-        let url = rest.get(..end)?.to_string();
+        let Some(url_slice) = rest.get(..end) else {
+            return false;
+        };
+        let url = Text::new(url_slice);
         self.i += url.chars().count();
         let attr = Attr::new("", vec!["uri".into()], vec![]);
-        Some(vec![Inline::Link(
+        let escaped = escape_uri(&url);
+        out.push(Inline::link(
             attr,
-            vec![Inline::Str(url.clone())],
-            Target::new(escape_uri(&url), ""),
-        )])
+            vec![Inline::Str(url)],
+            Target::new(escaped, ""),
+        ));
+        true
     }
 }
 
@@ -773,7 +931,7 @@ pub(super) fn cite_key(s: &str) -> Option<(Text, usize)> {
         if key.is_empty() || key.contains(char::is_whitespace) {
             return None;
         }
-        return Some((key.to_string(), close + 3));
+        return Some((Text::new(key), close + 3));
     }
     let mut chars = rest.char_indices().peekable();
     let (_, first) = chars.next()?;

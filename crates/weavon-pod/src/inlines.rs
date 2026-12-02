@@ -212,7 +212,7 @@ fn check_code(code: u8) -> std::result::Result<(), InlineError> {
 }
 
 fn unknown_code(code: u8) -> Error {
-    Error::Parse(format!("unknown Pod formatting code {}", char::from(code)))
+    Error::Parse(format!("unknown Pod formatting code {}", char::from(code)).into())
 }
 
 pub(super) fn parse(
@@ -316,8 +316,8 @@ fn build(frame: Frame, extensions: Extensions) -> Result<Parts> {
     let node = match frame.code {
         b'B' => Inline::Strong(parts.0),
         b'I' => Inline::Emph(parts.0),
-        b'F' => Inline::Span(class("filename"), parts.0),
-        b'C' => Inline::Code(Attr::default(), stringify(&parts.0)),
+        b'F' => Inline::span(class("filename"), parts.0),
+        b'C' => Inline::code(Attr::default(), stringify(&parts.0)),
         b'S' => return Ok(parts),
         b'X' | b'Z' => return Ok(Parts::default()),
         b'E' => {
@@ -410,16 +410,16 @@ fn link(
             },
             |parts| parts.0,
         );
-        return Inline::Link(attr, label, Target::new(target, ""));
+        return Inline::link(attr, label, Target::new(target, ""));
     }
     if uri_scheme(&manual.0) {
-        target = stringify(&manual.0);
+        target = (stringify(&manual.0)).into_string();
     } else {
         target = String::new();
         attr.attributes
             .push(("manual".into(), stringify(&manual.0)));
     }
-    Inline::Link(attr, label.unwrap_or(manual).0, Target::new(target, ""))
+    Inline::link(attr, label.unwrap_or(manual).0, Target::new(target, ""))
 }
 
 fn strip_double_quotes(parts: &mut Vec<Inline>) {

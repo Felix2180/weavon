@@ -10,6 +10,7 @@ mod scanning;
 pub(crate) use links::is_word_char;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use weavon_ast::{Attr, Block, Inline, QuoteType};
@@ -41,6 +42,40 @@ pub(crate) struct Env<'a> {
     pub(crate) depth_budget: usize,
     /// For `rebase_relative_paths`: the folder of the file that holds the text.
     pub(crate) dir: Option<&'a str>,
+    /// The free buffers of the inline parses of the document.
+    pub(crate) buffers: &'a Buffers,
+}
+
+/// Free buffers, shared by the inline parses of one document, so that the
+/// parse of each paragraph does not grow a new node vector.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    /// The empty node vector of the last parse.
+    nodes: Cell<Vec<Node<'static>>>,
+}
+
+impl Buffers {
+    /// Returns an empty node vector.
+    fn take_nodes<'a>(&self) -> Vec<Node<'a>> {
+        recycle(self.nodes.take())
+    }
+
+    /// Keeps the memory of a node vector for the next parse.
+    fn keep_nodes(&self, nodes: Vec<Node<'_>>) {
+        let kept = self.nodes.take();
+        self.nodes.set(if kept.capacity() >= nodes.capacity() {
+            kept
+        } else {
+            recycle(nodes)
+        });
+    }
+}
+
+/// Empties a node vector and gives it another lifetime. The collect of an
+/// iterator over a vector into a vector of the same layout keeps the memory.
+fn recycle<'b>(mut nodes: Vec<Node<'_>>) -> Vec<Node<'b>> {
+    nodes.clear();
+    nodes.into_iter().map_while(|_| None).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,8 +226,8 @@ struct Parser<'a, 'e> {
     /// after a pair that makes nothing and has no chunk between this position and its
     /// opener, the position after its closer. Openers before it never pair.
     bracket_bottom: Option<usize>,
-    /// For each backtick run length, the start positions of runs, in order.
-    backtick_runs: Option<HashMap<usize, Vec<usize>>>,
+    /// The backtick runs as (length, start), sorted, made at the first use.
+    backtick_runs: Option<Vec<(usize, usize)>>,
 }
 
 /// Parses inline content. Leading and trailing white space is removed first.
@@ -213,7 +248,7 @@ pub(crate) fn parse_inlines(
         text: trimmed,
         pos: 0,
         env,
-        nodes: Vec::new(),
+        nodes: env.buffers.take_nodes(),
         head: None,
         tail: None,
         brackets: Vec::new(),
@@ -230,28 +265,28 @@ pub(crate) fn parse_inlines(
     parser.run();
     parser.process_emphasis(None);
     let head = parser.head;
-    // A word and the white space after it are two inlines and take about
-    // six bytes, so the list of a usual paragraph does not grow. A very long
-    // paragraph grows its list, and does not reserve a third of its length.
-    let capacity = (trimmed.len() / 3 + 1).min(4096);
-    let (out, _) = parser.emit_seq(head, None, false, capacity);
-    exact_list(out)
+    let (out, _) = parser.emit_seq(head, None, false);
+    env.buffers.keep_nodes(parser.nodes);
+    out
 }
 
-/// Returns the list with no free capacity, for a block that the document
-/// keeps. A shrink in place of a small list can keep its block of memory, so
-/// a small list is a copy. A large list shrinks in place.
-fn exact_list(mut list: Vec<Inline>) -> Vec<Inline> {
-    if list.capacity() == list.len() {
-        return list;
+/// Returns the number of runs of white space and of other characters in
+/// `text`: the largest number of inlines that `Inlines::text` makes from it.
+fn text_runs(text: &str) -> usize {
+    let is_space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return 0;
+    };
+    // A run starts at each byte whose kind differs from the byte before it.
+    let mut runs = 1;
+    let mut space = is_space(first);
+    for &b in bytes {
+        let next = is_space(b);
+        runs += usize::from(next != space);
+        space = next;
     }
-    if list.len() > 512 {
-        list.shrink_to_fit();
-        return list;
-    }
-    let mut exact = Vec::with_capacity(list.len());
-    exact.extend(list);
-    exact
+    runs
 }
 
 /// Returns the run of `all` that is `run` and then `next`, when both are
@@ -290,14 +325,26 @@ fn gfm_math_braces(content: &str) -> String {
 fn add_inline_attrs(pairs: &crate::attrs::Pairs, inline: Inline) -> Inline {
     use crate::attrs::merge;
     match inline {
-        Inline::Link(a, c, t) => Inline::Link(merge(pairs.clone(), a), c, t),
-        Inline::Image(a, c, t) => Inline::Image(merge(pairs.clone(), a), c, t),
-        Inline::Span(a, c) => Inline::Span(merge(pairs.clone(), a), c),
-        Inline::Code(a, t) => Inline::Code(merge(pairs.clone(), a), t),
+        Inline::Link(b) => {
+            let (a, c, t) = *b;
+            Inline::link(merge(pairs.clone(), a), c, t)
+        }
+        Inline::Image(b) => {
+            let (a, c, t) = *b;
+            Inline::image(merge(pairs.clone(), a), c, t)
+        }
+        Inline::Span(b) => {
+            let (a, c) = *b;
+            Inline::span(merge(pairs.clone(), a), c)
+        }
+        Inline::Code(b) => {
+            let (a, t) = *b;
+            Inline::code(merge(pairs.clone(), a), t)
+        }
         other => {
             let mut all = vec![("wrapper".to_owned(), "1".to_owned())];
             all.extend(pairs.iter().cloned());
-            Inline::Span(merge(all, Attr::default()), vec![other])
+            Inline::span(merge(all, Attr::default()), vec![other])
         }
     }
 }
@@ -448,7 +495,7 @@ impl<'a, 'e> Parser<'a, 'e> {
     /// Takes the nodes strictly after `from` and before `until` out of the list.
     fn take_between(&mut self, from: usize, until: Option<usize>) -> (Vec<Inline>, usize) {
         let first = self.nodes.get(from).and_then(|n| n.next);
-        self.emit_seq(first, until, true, 0)
+        self.emit_seq(first, until, true)
     }
 
     /// Emits the nodes from `first` up to `until`, and applies attribute nodes
@@ -458,9 +505,9 @@ impl<'a, 'e> Parser<'a, 'e> {
         first: Option<usize>,
         until: Option<usize>,
         unlink: bool,
-        capacity: usize,
     ) -> (Vec<Inline>, usize) {
-        let mut out = Inlines(Vec::with_capacity(capacity));
+        // The list gets its final length at the start, so it never grows.
+        let mut out = Inlines(Vec::with_capacity(self.count_up_to(first, until)));
         let mut depth = 0;
         let mut cursor = first;
         while let Some(index) = cursor {
@@ -524,6 +571,32 @@ impl<'a, 'e> Parser<'a, 'e> {
         (out.into_vec(), depth)
     }
 
+    /// Returns the largest number of inlines that `emit_seq` can make from
+    /// the nodes from `first` up to `until`. Neighbours that join make fewer.
+    fn count_up_to(&self, first: Option<usize>, until: Option<usize>) -> usize {
+        let mut count = 0;
+        let mut cursor = first;
+        while let Some(index) = cursor {
+            if Some(index) == until {
+                break;
+            }
+            let Some(node) = self.nodes.get(index) else {
+                break;
+            };
+            count += match &node.kind {
+                Kind::Text(text) => text_runs(text),
+                Kind::Token(text) => text_runs(text),
+                // An image opener that stays text can be two inlines.
+                Kind::Bracket(_) => 2,
+                Kind::Many(inlines, _) => inlines.len(),
+                Kind::Inline(..) | Kind::Delim(_) => 1,
+                Kind::Attrs(_) | Kind::Removed => 0,
+            };
+            cursor = node.next;
+        }
+        count
+    }
+
     /// Splits the last token of a text node into its own node, so that attributes apply to it only.
     fn split_last_token(&mut self) {
         if self.positions.is_some() {
@@ -582,8 +655,9 @@ impl<'a, 'e> Parser<'a, 'e> {
                         out.push(add_inline_attrs(&pairs, Inline::Str(symbol.into())));
                     }
                 }
-                Kind::Inline(Inline::Link(attr, ..) | Inline::Image(attr, ..), _) => {
-                    attr.attributes.push(position);
+                Kind::Inline(Inline::Link(b) | Inline::Image(b), _) => {
+                    b.0.attributes
+                        .push(("data-pos".into(), weavon_ast::Text::new(&position.1)));
                     Self::emit_kind(kind, out);
                 }
                 _ => {

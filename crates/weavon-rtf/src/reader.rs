@@ -92,14 +92,14 @@ impl Runs {
         }
         let text = std::mem::take(&mut self.text);
         let mut items = if self.style & MONO != 0 {
-            vec![Inline::Code(Attr::default(), text)]
+            vec![Inline::code(Attr::default(), text.into())]
         } else {
             words(&text)
         };
         if let Some(url) = link
             && !items.is_empty()
         {
-            items = vec![Inline::Link(Attr::default(), items, Target::new(url, ""))];
+            items = vec![Inline::link(Attr::default(), items, Target::new(url, ""))];
         }
         self.current().append(&mut items);
     }
@@ -152,7 +152,7 @@ fn words(text: &str) -> Vec<Inline> {
     for (index, character) in text.char_indices() {
         if matches!(character, ' ' | '\t') {
             if start != index {
-                inlines.push(Inline::Str(text[start..index].to_owned()));
+                inlines.push(Inline::Str(weavon_ast::Text::new(&text[start..index])));
             }
             if !matches!(inlines.last(), Some(Inline::Space)) {
                 inlines.push(Inline::Space);
@@ -161,7 +161,7 @@ fn words(text: &str) -> Vec<Inline> {
         }
     }
     if start < text.len() {
-        inlines.push(Inline::Str(text[start..].to_owned()));
+        inlines.push(Inline::Str(weavon_ast::Text::new(&text[start..])));
     }
     inlines
 }
@@ -203,7 +203,7 @@ impl Output {
             && !items.is_empty()
         {
             self.inlines
-                .push(Inline::Span(Attr::new(id, vec![], vec![]), items));
+                .push(Inline::span(Attr::new(id, vec![], vec![]), items));
         } else {
             self.inlines.append(&mut items);
         }
@@ -397,10 +397,11 @@ impl Parser<'_> {
                 if let [Inline::Strong(whole)] = &mut items[..] {
                     items = std::mem::take(whole);
                 }
-                Block::Header(level.saturating_add(1), Attr::default(), items)
+                Block::header(level.saturating_add(1), Attr::default(), items)
             }
-            (None, [Inline::Code(_, code)]) if !inline_code => {
-                Block::CodeBlock(Attr::default(), code.clone())
+            (None, [Inline::Code(b)]) if !inline_code => {
+                let (_, code) = &**b;
+                Block::code_block(Attr::default(), code.clone())
             }
             _ => Block::Para(items),
         };
@@ -440,7 +441,7 @@ impl Parser<'_> {
             self.inline(
                 output,
                 state,
-                Inline::Code(Attr::default(), text.into()),
+                Inline::code(Attr::default(), text.into()),
                 link,
             );
         } else if !text.is_empty() {
@@ -1006,7 +1007,7 @@ impl Parser<'_> {
     ) -> Result<String> {
         let mut output = Box::<Output>::default();
         self.walk(tokens, start, end, state, &mut output, None, false)?;
-        Ok(weavon_core::shared::stringify(&output.inlines(None)))
+        Ok((weavon_core::shared::stringify(&output.inlines(None))).into_string())
     }
 
     fn field(
@@ -1111,7 +1112,8 @@ impl Parser<'_> {
         for (key, value) in [("width", width), ("height", height)] {
             if let Some(value) = value {
                 let inches = value as f64 / 1440.0;
-                attr.attributes.push((key.into(), format!("{inches:?}in")));
+                attr.attributes
+                    .push((key.into(), format!("{inches:?}in").into()));
             }
         }
         let path = format!("{}.{ext}", sha1_hex(&media));
@@ -1122,7 +1124,7 @@ impl Parser<'_> {
                 contents: media,
             },
         );
-        Ok(Some(Inline::Image(
+        Ok(Some(Inline::image(
             attr,
             vec![Inline::Str("image".into())],
             Target::new(path, ""),

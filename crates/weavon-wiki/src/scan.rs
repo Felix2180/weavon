@@ -541,10 +541,15 @@ pub(crate) fn attrs(mut text: &str) -> Attr {
         }
         match key.to_ascii_lowercase().as_str() {
             "id" => attr.id = value.into(),
-            "class" => attr.classes = value.split_whitespace().map(str::to_owned).collect(),
+            "class" => {
+                attr.classes = value
+                    .split_whitespace()
+                    .map(weavon_ast::Text::new)
+                    .collect()
+            }
             _ => attr
                 .attributes
-                .push((key.to_ascii_lowercase(), value.into())),
+                .push((key.to_ascii_lowercase().into(), value.into())),
         }
     }
     attr

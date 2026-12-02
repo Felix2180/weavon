@@ -35,7 +35,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
             decode_percent_bytes(path, path.len()).and_then(|bytes| String::from_utf8(bytes).ok());
         let path = decoded.as_deref().unwrap_or(path);
         let directories = if path.starts_with('/') || context.state.resource_path.is_empty() {
-            vec![String::new()]
+            vec![weavon_core::Text::default()]
         } else {
             context.state.resource_path.clone()
         };
@@ -69,5 +69,5 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
 }
 
 fn oversize(source: &str) -> Error {
-    Error::App(format!("The resource '{source}' exceeds the size limit."))
+    Error::App(format!("The resource '{source}' exceeds the size limit.").into())
 }

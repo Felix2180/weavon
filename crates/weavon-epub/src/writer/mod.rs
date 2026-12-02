@@ -110,7 +110,7 @@ fn write(
         let saved_css = html.highlighting_css.as_ref().map(|css| {
             chapter_fields
                 .0
-                .insert("highlighting-css".into(), Val::text(css))
+                .insert("highlighting-css".into(), Val::text(css.as_str()))
         });
         let output = pages.render(&chapter_fields)?;
         if let Some(saved_css) = saved_css {
@@ -170,7 +170,7 @@ fn write(
     let source = match options.variables.get("sourcefile") {
         Some(Val::List(files)) => files.first().and_then(value_text),
         Some(value) => value_text(value),
-        None => context.state.input_files.first().cloned(),
+        None => context.state.input_files.first().map(|s| s.to_string()),
     };
     let filename = path::basename(source.as_deref().unwrap_or("-"));
     let fallback = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
@@ -279,7 +279,7 @@ fn write(
     }
     zip.archive
         .finish()
-        .map_err(|error| Error::App(error.to_string()))
+        .map_err(|error| Error::App(error.to_string().into()))
 }
 
 fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
@@ -294,9 +294,9 @@ fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
         weavon_data::data_file(&format!("templates/{name}"))
             .and_then(|data| std::str::from_utf8(data).ok())
             .map(str::to_owned)
-            .ok_or_else(|| Error::CouldNotFindDataFile(name.to_owned()))
+            .ok_or_else(|| Error::CouldNotFindDataFile(name.into()))
     })
-    .map_err(|error| Error::Template(error.to_string()))
+    .map_err(|error| Error::Template(error.to_string().into()))
 }
 
 struct Pages<'a> {
@@ -385,7 +385,7 @@ fn metadata_value(
                 .iter()
                 .map(|(key, item)| {
                     Ok((
-                        key.clone(),
+                        key.to_string(),
                         metadata_value(item, options, context, version)?,
                     ))
                 })
@@ -440,7 +440,7 @@ impl PackageZip {
         let timestamp = Some(timestamp);
         archive
             .write_stored_with_time("mimetype", b"application/epub+zip", timestamp)
-            .map_err(|error| Error::App(error.to_string()))?;
+            .map_err(|error| Error::App(error.to_string().into()))?;
         Ok(Self {
             archive,
             timestamp,
@@ -455,7 +455,7 @@ impl PackageZip {
             .ok_or_else(|| Error::App("The EPUB exceeds the archive entry limit.".into()))?;
         self.archive
             .write_deflated_with_time(name, bytes, self.timestamp)
-            .map_err(|error| Error::App(error.to_string()))
+            .map_err(|error| Error::App(error.to_string().into()))
     }
 }
 

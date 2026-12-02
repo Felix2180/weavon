@@ -2,10 +2,10 @@ use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, Text};
 use weavon_core::shared::stringify;
 use weavon_core::{Error, Result, TrackChanges};
 
-use super::formatting::{is_space, normalize_inline_list, push_normalized_inline, trim_para_edges};
+use super::formatting::{is_space, normalize_inline_list, push_normalized_inline};
 use super::{BodyItem, Converter, ListCounters, ParaMarkChange, ParsedPara, reset_deeper_lists};
 use crate::numbering::ListKind;
-use crate::styles::heading_info;
+use crate::styles::{StyleNames, heading_info};
 
 impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn build_blocks(
@@ -14,8 +14,10 @@ impl<'a, 'b> Converter<'a, 'b> {
         allow_meta: bool,
         allow_lists: bool,
     ) -> Result<Vec<Block>> {
-        let merged = self.merge_tracked_and_dropcap_paragraphs(items);
-        let mut blocks = Vec::new();
+        // Each item gives its blocks one time, so the branches take the
+        // inlines and blocks out of `merged` instead of cloning them.
+        let mut merged = self.merge_tracked_and_dropcap_paragraphs(items);
+        let mut blocks = Vec::with_capacity(merged.len());
         let mut list_counters = ListCounters::new();
         let mut in_bibl = false;
         let mut idx = 0usize;
@@ -39,228 +41,261 @@ impl<'a, 'b> Converter<'a, 'b> {
                 continue;
             }
             let next = merged.get(idx + 1);
+            // The index of the table, its list level, and the index of its
+            // caption paragraph.
             let table = match (current, next) {
-                (BodyItem::Para(p), Some(BodyItem::Table(table, level)))
-                | (BodyItem::Table(table, level), Some(BodyItem::Para(p)))
+                (BodyItem::Para(p), Some(BodyItem::Table(_, level)))
                     if is_caption_style(&p.style_names) =>
                 {
-                    Some((table, level, Some(p)))
+                    Some((idx + 1, *level, Some(idx)))
                 }
-                (BodyItem::Table(table, level), _) => Some((table, level, None)),
+                (BodyItem::Table(_, level), Some(BodyItem::Para(p)))
+                    if is_caption_style(&p.style_names) =>
+                {
+                    Some((idx, *level, Some(idx + 1)))
+                }
+                (BodyItem::Table(_, level), _) => Some((idx, *level, None)),
                 _ => None,
             };
-            if let Some((table, level, caption)) = table {
+            if let Some((table_idx, level, caption_idx)) = table {
                 if let Some(level) = level {
-                    reset_deeper_lists(&mut list_counters, *level);
+                    reset_deeper_lists(&mut list_counters, level);
                 }
-                let mut table = table.clone();
-                if let Some(p) = caption {
+                let mut table = match &mut merged[table_idx] {
+                    BodyItem::Table(table, _) => std::mem::take(table),
+                    BodyItem::Para(_) => Box::default(),
+                };
+                let mut caption_extra = Vec::new();
+                if let Some(BodyItem::Para(p)) = caption_idx.map(|i| &mut merged[i]) {
                     table.caption.long = caption_blocks(p);
+                    caption_extra = p.take_extra_blocks();
                 }
                 blocks.push(Block::Table(table));
-                idx += 1;
-                if let Some(p) = caption {
-                    blocks.extend(p.extra_blocks.clone());
-                    idx += 1;
-                }
+                blocks.extend(caption_extra);
+                idx += 1 + usize::from(caption_idx.is_some());
                 continue;
             }
 
-            if let BodyItem::Para(p) = current {
-                let extra = p.extra_blocks.clone();
+            let BodyItem::Para(p) = current else {
+                idx += 1;
+                continue;
+            };
 
-                if !p.caption_blocks.is_empty()
-                    && let Some(fig) = try_make_figure(&p.inlines, &p.caption_blocks)
-                {
-                    blocks.push(fig);
-                    blocks.extend(extra);
-                    idx += 1;
-                    continue;
-                }
-                if is_image_only_inlines(&p.inlines)
-                    && let Some(BodyItem::Para(next_p)) = merged.get(idx + 1)
-                    && is_caption_style(&next_p.style_names)
-                    && !next_p.inlines.is_empty()
-                    && let Some(fig) =
-                        try_make_figure(&p.inlines, &[Block::Para(next_p.inlines.clone())])
-                {
-                    blocks.extend(extra);
-                    blocks.push(fig);
-                    blocks.extend(next_p.extra_blocks.clone());
-                    idx += 2;
-                    continue;
-                }
+            if !p.caption_blocks().is_empty()
+                && let Some(fig) = try_make_figure(&p.inlines, p.caption_blocks())
+            {
+                blocks.push(fig);
+                blocks.extend(take_extra(&mut merged, idx));
+                idx += 1;
+                continue;
+            }
+            if is_image_only_inlines(&p.inlines)
+                && let Some(BodyItem::Para(next_p)) = merged.get(idx + 1)
+                && is_caption_style(&next_p.style_names)
+                && !next_p.inlines.is_empty()
+                && let Some(fig) =
+                    try_make_figure(&p.inlines, &[Block::Para(next_p.inlines.clone())])
+            {
+                blocks.extend(take_extra(&mut merged, idx));
+                blocks.push(fig);
+                blocks.extend(take_extra(&mut merged, idx + 1));
+                idx += 2;
+                continue;
+            }
 
-                if is_source_code_style(&p.style_names) {
-                    if self.keep_styles() {
-                        let code = stringify(&p.inlines);
-                        let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
-                        blocks.push(Block::Div(
-                            Attr::new("", vec![], vec![("custom-style".into(), name.into())]),
-                            vec![Block::CodeBlock(Attr::default(), code)],
-                        ));
-                        if p.rule {
-                            blocks.push(Block::HorizontalRule);
-                        }
-                        blocks.extend(extra);
-                        idx += 1;
-                    } else {
-                        let mut lines = vec![stringify(&p.inlines)];
-                        let mut end = idx + 1;
-                        let mut rule = p.rule;
-                        while !rule && let Some(BodyItem::Para(next_p)) = merged.get(end) {
-                            if is_source_code_style(&next_p.style_names) {
-                                lines.push(stringify(&next_p.inlines));
-                                rule = next_p.rule;
-                                end += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        let joined = lines.join("\n");
-                        if !joined.is_empty() || self.empty_paragraphs() {
-                            blocks.push(Block::CodeBlock(Attr::default(), joined));
-                        }
-                        if rule {
-                            blocks.push(Block::HorizontalRule);
-                        }
-                        blocks.extend(extra);
-                        idx = end;
-                    }
-                    continue;
-                }
-
-                let effective_inlines = trim_para_edges(p.inlines.clone());
-                if effective_inlines.is_empty() {
-                    blocks.extend(extra);
+            if is_source_code_style(&p.style_names) {
+                if self.keep_styles() {
+                    let code = stringify(&p.inlines);
+                    let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
+                    blocks.push(Block::div(
+                        Attr::new("", vec![], vec![("custom-style".into(), name.into())]),
+                        vec![Block::code_block(Attr::default(), code)],
+                    ));
                     if p.rule {
                         blocks.push(Block::HorizontalRule);
-                    } else if self.empty_paragraphs() {
-                        blocks.push(Block::Para(Vec::new()));
                     }
+                    blocks.extend(take_extra(&mut merged, idx));
                     idx += 1;
-                    continue;
-                }
-
-                if allow_meta && let Some(meta_key) = meta_style_key(&p.style_names) {
-                    blocks.push(Block::Div(
-                        Attr::new(
-                            "",
-                            vec!["__docx_meta".into()],
-                            vec![("key".into(), meta_key.into())],
-                        ),
-                        vec![Block::Para(p.inlines.clone())],
-                    ));
-                    blocks.extend(extra);
-                    idx += 1;
-                    continue;
-                }
-
-                if let Some((level, custom_class)) =
-                    heading_info(&p.style_names, p.props.outline_lvl)
-                {
-                    let classes = custom_class.into_iter().collect();
-                    blocks.push(Block::Header(
-                        level,
-                        Attr::new("", classes, vec![]),
-                        p.inlines.clone(),
-                    ));
-                    blocks.extend(extra);
-                    idx += 1;
-                    continue;
-                }
-
-                if is_def_term_style(&p.style_names) {
-                    let (dl, next_idx) = self.consume_definition_list(&merged, idx);
-                    blocks.push(dl);
-                    idx = next_idx;
-                    continue;
-                }
-
-                if allow_lists && let Some((num_id, ilvl, kind)) = self.para_list_info(p) {
-                    let (list_block, next_idx) = self.consume_list(
-                        &merged,
-                        idx,
-                        &num_id,
-                        ilvl,
-                        kind,
-                        &mut list_counters,
-                        0,
-                    )?;
-                    blocks.push(list_block);
-                    idx = next_idx;
-                    continue;
-                }
-
-                if is_blockquote_para(p) {
-                    let mut quote_paras = vec![Block::Para(p.inlines.clone())];
-                    let style_name = primary_style_name(&p.style_names).map(str::to_owned);
-                    let explicit = p.props.has_explicit_style;
+                } else {
+                    let mut joined = stringify(&p.inlines);
                     let mut end = idx + 1;
                     let mut rule = p.rule;
-                    if !self.keep_styles() {
-                        while !rule && let Some(BodyItem::Para(next_p)) = merged.get(end) {
-                            if is_blockquote_para(next_p) && !next_p.inlines.is_empty() {
-                                quote_paras.push(Block::Para(next_p.inlines.clone()));
-                                rule = next_p.rule;
-                                end += 1;
-                            } else {
-                                break;
-                            }
+                    while !rule && let Some(BodyItem::Para(next_p)) = merged.get(end) {
+                        if is_source_code_style(&next_p.style_names) {
+                            joined.push('\n');
+                            joined.push_str(&stringify(&next_p.inlines));
+                            rule = next_p.rule;
+                            end += 1;
+                        } else {
+                            break;
                         }
                     }
-                    let bq = Block::BlockQuote(quote_paras);
-                    if self.keep_styles()
-                        && explicit
-                        && let Some(sn) = style_name
-                        && !is_compact_style_name(&sn)
-                    {
-                        blocks.push(Block::Div(
-                            Attr::new("", vec![], vec![("custom-style".into(), sn)]),
-                            vec![bq],
-                        ));
-                    } else {
-                        blocks.push(bq);
+                    if !joined.is_empty() || self.empty_paragraphs() {
+                        blocks.push(Block::code_block(Attr::default(), joined));
                     }
                     if rule {
                         blocks.push(Block::HorizontalRule);
                     }
-                    blocks.extend(extra);
+                    blocks.extend(take_extra(&mut merged, idx));
                     idx = end;
-                    continue;
                 }
+                continue;
+            }
 
-                blocks.extend(extra);
-                let is_compact = is_compact_style(&p.style_names);
-                let para = if is_compact {
-                    Block::Plain(p.inlines.clone())
-                } else {
-                    Block::Para(p.inlines.clone())
-                };
-                if self.keep_styles()
-                    && p.props.has_explicit_style
-                    && !is_compact
-                    && let Some(sn) = primary_style_name(&p.style_names)
-                {
-                    blocks.push(Block::Div(
-                        Attr::new("", vec![], vec![("custom-style".into(), sn.into())]),
-                        vec![para],
-                    ));
-                } else {
-                    blocks.push(para);
-                }
-                if p.rule {
+            // `trim_para_edges` gives an empty list.
+            if p.inlines
+                .iter()
+                .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
+            {
+                let rule = p.rule;
+                blocks.extend(take_extra(&mut merged, idx));
+                if rule {
                     blocks.push(Block::HorizontalRule);
+                } else if self.empty_paragraphs() {
+                    blocks.push(Block::Para(Vec::new()));
                 }
                 idx += 1;
+                continue;
             }
+
+            if allow_meta && let Some(meta_key) = meta_style_key(&p.style_names) {
+                blocks.push(Block::div(
+                    Attr::new(
+                        "",
+                        vec!["__docx_meta".into()],
+                        vec![("key".into(), meta_key.into())],
+                    ),
+                    vec![Block::Para(take_inlines(&mut merged, idx))],
+                ));
+                blocks.extend(take_extra(&mut merged, idx));
+                idx += 1;
+                continue;
+            }
+
+            if let Some((level, custom_class)) = heading_info(&p.style_names) {
+                let classes = custom_class.into_iter().collect();
+                blocks.push(Block::header(
+                    level,
+                    Attr::new("", classes, vec![]),
+                    take_inlines(&mut merged, idx),
+                ));
+                blocks.extend(take_extra(&mut merged, idx));
+                idx += 1;
+                continue;
+            }
+
+            if is_def_term_style(&p.style_names) {
+                let (dl, next_idx) = self.consume_definition_list(&mut merged, idx);
+                blocks.push(dl);
+                idx = next_idx;
+                continue;
+            }
+
+            if allow_lists && let Some((num_id, ilvl, kind)) = self.para_list_info(p) {
+                let (list_block, next_idx) = self.consume_list(
+                    &mut merged,
+                    idx,
+                    &num_id,
+                    ilvl,
+                    kind,
+                    &mut list_counters,
+                    0,
+                )?;
+                blocks.push(list_block);
+                idx = next_idx;
+                continue;
+            }
+
+            if is_blockquote_para(p) {
+                let style_name = primary_style_name(&p.style_names).map(Text::new);
+                let explicit = p.props.has_explicit_style;
+                let mut rule = p.rule;
+                let mut quote_paras = vec![Block::Para(take_inlines(&mut merged, idx))];
+                let mut end = idx + 1;
+                if !self.keep_styles() {
+                    while !rule && let Some(BodyItem::Para(next_p)) = merged.get_mut(end) {
+                        if is_blockquote_para(next_p) && !next_p.inlines.is_empty() {
+                            quote_paras.push(Block::Para(std::mem::take(&mut next_p.inlines)));
+                            rule = next_p.rule;
+                            end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let bq = Block::BlockQuote(quote_paras);
+                if self.keep_styles()
+                    && explicit
+                    && let Some(sn) = style_name
+                    && !is_compact_style_name(&sn)
+                {
+                    blocks.push(Block::div(
+                        Attr::new("", vec![], vec![("custom-style".into(), sn)]),
+                        vec![bq],
+                    ));
+                } else {
+                    blocks.push(bq);
+                }
+                if rule {
+                    blocks.push(Block::HorizontalRule);
+                }
+                blocks.extend(take_extra(&mut merged, idx));
+                idx = end;
+                continue;
+            }
+
+            let is_compact = is_compact_style(&p.style_names);
+            let custom_style = if self.keep_styles() && p.props.has_explicit_style && !is_compact {
+                primary_style_name(&p.style_names).map(Text::from)
+            } else {
+                None
+            };
+            let rule = p.rule;
+            blocks.extend(take_extra(&mut merged, idx));
+            let inlines = take_inlines(&mut merged, idx);
+            let para = if is_compact {
+                Block::Plain(inlines)
+            } else {
+                Block::Para(inlines)
+            };
+            if let Some(sn) = custom_style {
+                blocks.push(Block::div(
+                    Attr::new("", vec![], vec![("custom-style".into(), sn)]),
+                    vec![para],
+                ));
+            } else {
+                blocks.push(para);
+            }
+            if rule {
+                blocks.push(Block::HorizontalRule);
+            }
+            idx += 1;
         }
         Ok(blocks)
     }
 
     /// Merges adjacent paragraphs for tracked paragraph-mark changes (with a Space)
     /// and drop-cap frames (without a Space), in O(n).
-    fn merge_tracked_and_dropcap_paragraphs(&self, items: Vec<BodyItem>) -> Vec<BodyItem> {
+    fn merge_tracked_and_dropcap_paragraphs(&self, mut items: Vec<BodyItem>) -> Vec<BodyItem> {
+        let needs_merge = items.iter().any(|item| match item {
+            BodyItem::Para(p) => {
+                p.props.drop_cap
+                    || matches!(
+                        (&self.options.track_changes, &p.mark_change),
+                        (TrackChanges::RejectChanges, ParaMarkChange::Inserted(_))
+                            | (TrackChanges::AcceptChanges, ParaMarkChange::Deleted(_))
+                    )
+            }
+            _ => false,
+        });
+        if !needs_merge {
+            for item in &mut items {
+                if let BodyItem::Para(p) = item {
+                    p.inlines = normalize_inline_list(std::mem::take(&mut p.inlines));
+                }
+            }
+            return items;
+        }
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum MergeMode {
             None,
@@ -307,8 +342,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         for inl in p.inlines {
                             push_normalized_inline(&mut prev.inlines, inl);
                         }
-                        prev.extra_blocks.extend(p.extra_blocks);
-                        prev.caption_blocks.extend(p.caption_blocks);
+                        prev.extend_extra(p.extra);
                         mode = next_mode;
                         if drop_cap_rule {
                             out.insert(
@@ -332,7 +366,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 
     pub(super) fn para_list_info(&self, p: &ParsedPara) -> Option<(Text, i64, ListKind)> {
-        if heading_info(&p.style_names, p.props.outline_lvl).is_some() {
+        if heading_info(&p.style_names).is_some() {
             return None;
         }
         let num_pr = p.props.num_pr.as_ref()?;
@@ -340,25 +374,26 @@ impl<'a, 'b> Converter<'a, 'b> {
         Some((num_pr.num_id.clone(), num_pr.ilvl, kind))
     }
 
-    fn consume_definition_list(&self, items: &[BodyItem], start_idx: usize) -> (Block, usize) {
+    fn consume_definition_list(&self, items: &mut [BodyItem], start_idx: usize) -> (Block, usize) {
         let mut entries: Vec<(Vec<Inline>, Vec<Vec<Block>>)> = Vec::new();
         let mut idx = start_idx;
         while idx < items.len() {
-            let BodyItem::Para(p) = &items[idx] else {
+            let BodyItem::Para(p) = &mut items[idx] else {
                 break;
             };
             if !is_def_term_style(&p.style_names) {
                 break;
             }
-            let term = p.inlines.clone();
+            let term = std::mem::take(&mut p.inlines);
             idx += 1;
             let mut def_blocks: Vec<Block> = Vec::new();
-            while let Some(BodyItem::Para(dp)) = items.get(idx) {
+            while let Some(BodyItem::Para(dp)) = items.get_mut(idx) {
                 if is_def_body_style(&dp.style_names) {
+                    let inlines = std::mem::take(&mut dp.inlines);
                     let b = if is_compact_style(&dp.style_names) {
-                        Block::Plain(dp.inlines.clone())
+                        Block::Plain(inlines)
                     } else {
-                        Block::Para(dp.inlines.clone())
+                        Block::Para(inlines)
                     };
                     def_blocks.push(b);
                     idx += 1;
@@ -379,7 +414,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     #[allow(clippy::too_many_arguments)]
     fn consume_list(
         &self,
-        items: &[BodyItem],
+        items: &mut [BodyItem],
         start_idx: usize,
         root_num_id: &str,
         root_ilvl: i64,
@@ -389,9 +424,9 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<(Block, usize)> {
         let max_depth = self.context.limits.max_nesting_depth;
         if list_depth >= max_depth {
-            return Err(Error::Parse(format!(
-                "DOCX list nesting exceeded limit of {max_depth} levels"
-            )));
+            return Err(Error::Parse(
+                format!("DOCX list nesting exceeded limit of {max_depth} levels").into(),
+            ));
         }
         let mut list_items: Vec<Vec<Block>> = Vec::new();
         let mut idx = start_idx;
@@ -422,7 +457,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         // style. `None` (no indent) does not match an explicit zero.
         let mut item_indent = None;
         while idx < items.len() {
-            let BodyItem::Para(p) = &items[idx] else {
+            let BodyItem::Para(p) = &mut items[idx] else {
                 break;
             };
             if let Some((num_id, ilvl, kind)) = self.para_list_info(p) {
@@ -456,7 +491,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         break;
                     }
                     reset_deeper_lists(counters, root_ilvl);
-                    let mut inlines = p.inlines.clone();
+                    let mut inlines = std::mem::take(&mut p.inlines);
                     if let ListKind::Bullet {
                         checkbox: Some(box_sym),
                     } = kind
@@ -474,7 +509,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     if p.rule {
                         entry.push(Block::HorizontalRule);
                     }
-                    entry.extend(p.extra_blocks.clone());
+                    entry.extend(p.take_extra_blocks());
                     list_items.push(entry);
                     item_indent = p
                         .props
@@ -502,7 +537,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
             } else if !self.empty_paragraphs()
                 && !p.rule
-                && p.extra_blocks.is_empty()
+                && !p.has_extra_blocks()
                 && !p.is_bibl_start
                 && !is_source_code_style(&p.style_names)
                 && p.inlines
@@ -511,7 +546,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             {
                 idx += 1;
             } else if !p.inlines.is_empty()
-                && heading_info(&p.style_names, p.props.outline_lvl).is_none()
+                && heading_info(&p.style_names).is_none()
                 && (p
                     .props
                     .num_pr
@@ -524,16 +559,17 @@ impl<'a, 'b> Converter<'a, 'b> {
                 // dummy bullet, or follow-up whose direct or style indent is
                 // the indent of the open item: an outer level takes the
                 // indent of its own item).
+                let inlines = std::mem::take(&mut p.inlines);
                 let cont = if is_compact_style(&p.style_names) {
-                    Block::Plain(p.inlines.clone())
+                    Block::Plain(inlines)
                 } else {
-                    Block::Para(p.inlines.clone())
+                    Block::Para(inlines)
                 };
                 last.push(cont);
                 if p.rule {
                     last.push(Block::HorizontalRule);
                 }
-                last.extend(p.extra_blocks.clone());
+                last.extend(p.take_extra_blocks());
                 idx += 1;
             } else {
                 break;
@@ -549,7 +585,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         .or_default()
                         .insert(Text::from(abstract_id), effective_start + item_count - 1);
                 }
-                Block::OrderedList(
+                Block::ordered_list(
                     ListAttributes {
                         start: effective_start,
                         style,
@@ -563,40 +599,68 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 }
 
+/// Takes the inlines of the paragraph at `idx`.
+fn take_inlines(items: &mut [BodyItem], idx: usize) -> Vec<Inline> {
+    match items.get_mut(idx) {
+        Some(BodyItem::Para(p)) => std::mem::take(&mut p.inlines),
+        _ => Vec::new(),
+    }
+}
+
+/// Takes the extra blocks of the paragraph at `idx`.
+fn take_extra(items: &mut [BodyItem], idx: usize) -> Vec<Block> {
+    match items.get_mut(idx) {
+        Some(BodyItem::Para(p)) => p.take_extra_blocks(),
+        _ => Vec::new(),
+    }
+}
+
+/// The part of `inlines` that `trim_para_edges` keeps.
+fn trimmed_para_edges(inlines: &[Inline]) -> &[Inline] {
+    let is_edge = |i: &Inline| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak);
+    let start = inlines.iter().take_while(|i| is_edge(i)).count();
+    let end = inlines.len()
+        - inlines[start..]
+            .iter()
+            .rev()
+            .take_while(|i| is_edge(i))
+            .count();
+    &inlines[start..end]
+}
+
 fn is_image_only_inlines(inlines: &[Inline]) -> bool {
-    let trimmed = trim_para_edges(inlines.to_vec());
-    trimmed.len() == 1 && matches!(trimmed[0], Inline::Image(..))
+    matches!(trimmed_para_edges(inlines), [Inline::Image(..)])
 }
 
 fn try_make_figure(inlines: &[Inline], caption_blocks: &[Block]) -> Option<Block> {
-    let trimmed = trim_para_edges(inlines.to_vec());
+    let trimmed = trimmed_para_edges(inlines);
     let has_image = trimmed.iter().any(|i| matches!(i, Inline::Image(..)));
     if !has_image {
         return None;
     }
-    Some(Block::Figure(
+    Some(Block::figure(
         Attr::default(),
         Caption {
             short: None,
             long: caption_blocks.to_vec(),
         },
-        vec![Block::Plain(trimmed)],
+        vec![Block::Plain(trimmed.to_vec())],
     ))
 }
 
-fn primary_style_name(names: &[Text]) -> Option<&str> {
-    names.first().map(String::as_str)
+fn primary_style_name(names: &StyleNames) -> Option<&str> {
+    names.first()
 }
 
 fn is_compact_style_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("Compact")
 }
 
-fn is_compact_style(names: &[Text]) -> bool {
-    names.first().is_some_and(|n| is_compact_style_name(n))
+fn is_compact_style(names: &StyleNames) -> bool {
+    names.first().is_some_and(is_compact_style_name)
 }
 
-pub(super) fn is_source_code_style(names: &[Text]) -> bool {
+pub(super) fn is_source_code_style(names: &StyleNames) -> bool {
     names
         .iter()
         .any(|n| n.eq_ignore_ascii_case("Source Code") || n.eq_ignore_ascii_case("SourceCode"))
@@ -608,20 +672,21 @@ fn caption_blocks(p: &ParsedPara) -> Vec<Block> {
     text.into_iter().chain(rule).collect()
 }
 
-pub(super) fn is_caption_style(names: &[Text]) -> bool {
+pub(super) fn is_caption_style(names: &StyleNames) -> bool {
     names.iter().any(|n| {
-        let l = n.to_ascii_lowercase();
-        l == "caption" || l == "table caption" || l == "image caption"
+        ["caption", "table caption", "image caption"]
+            .iter()
+            .any(|style| n.eq_ignore_ascii_case(style))
     })
 }
 
-fn is_def_term_style(names: &[Text]) -> bool {
+fn is_def_term_style(names: &StyleNames) -> bool {
     names
         .first()
         .is_some_and(|n| n.eq_ignore_ascii_case("Definition Term"))
 }
 
-fn is_def_body_style(names: &[Text]) -> bool {
+fn is_def_body_style(names: &StyleNames) -> bool {
     names
         .first()
         .is_some_and(|n| n.eq_ignore_ascii_case("Definition"))
@@ -629,10 +694,16 @@ fn is_def_body_style(names: &[Text]) -> bool {
 
 fn is_blockquote_para(p: &ParsedPara) -> bool {
     if p.style_names.iter().any(|n| {
-        matches!(
-            n.to_ascii_lowercase().as_str(),
-            "block text" | "quote" | "intense quote" | "quotation" | "blockquote" | "cita"
-        )
+        [
+            "block text",
+            "quote",
+            "intense quote",
+            "quotation",
+            "blockquote",
+            "cita",
+        ]
+        .iter()
+        .any(|style| n.eq_ignore_ascii_case(style))
     }) {
         return true;
     }
@@ -651,16 +722,10 @@ fn is_blockquote_para(p: &ParsedPara) -> bool {
     false
 }
 
-fn meta_style_key(names: &[Text]) -> Option<&'static str> {
-    for n in names {
-        match n.to_ascii_lowercase().as_str() {
-            "title" => return Some("title"),
-            "subtitle" => return Some("subtitle"),
-            "author" => return Some("author"),
-            "date" => return Some("date"),
-            "abstract" => return Some("abstract"),
-            _ => {}
-        }
-    }
-    None
+fn meta_style_key(names: &StyleNames) -> Option<&'static str> {
+    names.iter().find_map(|n| {
+        ["title", "subtitle", "author", "date", "abstract"]
+            .into_iter()
+            .find(|key| n.eq_ignore_ascii_case(key))
+    })
 }

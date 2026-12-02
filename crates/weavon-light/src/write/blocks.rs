@@ -17,13 +17,15 @@ impl<'a, 'd> State<'a, 'd> {
         let mut blocks = blocks.iter().peekable();
         while let Some(block) = blocks.next() {
             let next = if self.format == Format::T2t
-                && let Block::RawBlock(format, text) = block
-                && format.as_str() == "html"
+                && let Block::RawBlock(b) = block
+                && b.0.as_str() == "html"
             {
+                let (_, text) = &**b;
                 let mut raw = text.trim_end_matches('\n').to_owned();
-                while let Some(Block::RawBlock(format, extra)) = blocks.peek()
-                    && format.as_str() == "html"
+                while let Some(Block::RawBlock(b)) = blocks.peek()
+                    && b.0.as_str() == "html"
                 {
+                    let (_, extra) = &**b;
                     raw.push('\n');
                     raw.push_str(extra.trim_end_matches('\n'));
                     blocks.next();
@@ -34,7 +36,7 @@ impl<'a, 'd> State<'a, 'd> {
             };
             if next.is_empty() {
                 skipped_tex |= matches!(self.format, Format::Textile | Format::T2t)
-                    && matches!(block, Block::RawBlock(format, _) if matches!(format.as_str(), "tex" | "latex"));
+                    && matches!(block, Block::RawBlock(b) if matches!(b.0.as_str(), "tex" | "latex"));
                 continue;
             }
             let extra_blank = usize::from(std::mem::take(&mut skipped_tex));
@@ -59,9 +61,10 @@ impl<'a, 'd> State<'a, 'd> {
             } else {
                 let blanks = match (self.format, previous, block) {
                     (Format::Textile, Some(Block::Para(_)), _) if self.textile_definition => 0,
-                    (Format::Textile, Some(Block::CodeBlock(_, text)), _)
-                        if textile_native_code(text) =>
+                    (Format::Textile, Some(Block::CodeBlock(b)), _)
+                        if textile_native_code(&b.1) =>
                     {
+                        let (_, text) = &**b;
                         2 + usize::from(text.ends_with('\n'))
                     }
                     (Format::Textile, Some(Block::BlockQuote(quote)), _)
@@ -69,20 +72,16 @@ impl<'a, 'd> State<'a, 'd> {
                     {
                         3
                     }
-                    (Format::T2t, Some(Block::Figure(_, caption, _)), _)
-                        if !caption.long.is_empty() =>
-                    {
-                        2
-                    }
+                    (Format::T2t, Some(Block::Figure(b)), _) if !b.1.long.is_empty() => 2,
                     (Format::T2t, Some(_), Block::HorizontalRule) => 2,
                     (Format::T2t, Some(Block::Div(..)), Block::Div(..)) => 3,
-                    (Format::T2t, Some(Block::Div(_, children)), _)
-                        if matches!(children.as_slice(), [Block::Div(..)]) =>
+                    (Format::T2t, Some(Block::Div(b)), _)
+                        if matches!(b.1.as_slice(), [Block::Div(..)]) =>
                     {
                         3
                     }
-                    (Format::T2t, Some(Block::Div(_, children)), _)
-                        if children
+                    (Format::T2t, Some(Block::Div(b)), _)
+                        if b.1
                             .iter()
                             .any(|child| matches!(child, Block::Div(..) | Block::Para(_))) =>
                     {
@@ -125,7 +124,10 @@ impl<'a, 'd> State<'a, 'd> {
                 literal("<p>") + self.inlines(xs)? + literal("</p>")
             }
             Block::Plain(xs) | Block::Para(xs) => self.inlines(xs)?,
-            Block::Header(level, attr, xs) => self.header(*level, attr, xs)?,
+            Block::Header(b) => {
+                let (level, attr, xs) = &**b;
+                self.header(*level, attr, xs)?
+            }
             Block::HorizontalRule => literal(match f {
                 Textile => "<hr />".into(),
                 Muse => "----".into(),
@@ -134,8 +136,12 @@ impl<'a, 'd> State<'a, 'd> {
                 Vimdoc => self.vim_rule(),
                 Opml => String::new(),
             }),
-            Block::CodeBlock(attr, code) => self.code_block(attr, code),
-            Block::RawBlock(format, text) => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code_block(attr, code)
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
                 if f == Muse && format.as_str() != "muse" {
                     literal(format!(
                         "<literal style=\"{}\">\n{}\n</literal>",
@@ -190,20 +196,24 @@ impl<'a, 'd> State<'a, 'd> {
                     _ => body,
                 }
             }
-            Block::OrderedList(attr, items)
+            Block::OrderedList(bx)
                 if f == Textile
                     && (self.textile_definition
-                        || complex_list(items)
-                        || needs_textile_list_style(*attr)) =>
+                        || complex_list(&bx.1)
+                        || needs_textile_list_style(bx.0)) =>
             {
                 self.html_list(b)?
             }
             Block::BulletList(items) if f == Textile && complex_list(items) => self.html_list(b)?,
             Block::BulletList(items) => self.list(items, None)?,
-            Block::OrderedList(attr, items) => self.list(items, Some(*attr))?,
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.list(items, Some(*attr))?
+            }
             Block::DefinitionList(items) => self.definitions(items)?,
             Block::Table(table) => self.table(table)?,
-            Block::Figure(_, caption, contents) if f == Textile => {
+            Block::Figure(bx) if f == Textile => {
+                let (_, caption, contents) = &**bx;
                 let doc = self.html(b)?;
                 let html = self.render_unwrapped(&doc)?;
                 let start = html.lines().next().unwrap_or("<figure>");
@@ -223,10 +233,12 @@ impl<'a, 'd> State<'a, 'd> {
                     + layout::blanklines(blanks)
                     + literal("</figure>")
             }
-            Block::Figure(_, caption, blocks) if matches!(f, Haddock | Muse | T2t) => {
+            Block::Figure(b) if matches!(f, Haddock | Muse | T2t) => {
+                let (_, caption, blocks) = &**b;
                 self.blocks(blocks)?.above(self.blocks(&caption.long)?)
             }
-            Block::Div(attr, blocks) if f == Textile => {
+            Block::Div(b) if f == Textile => {
+                let (attr, blocks) = &**b;
                 let mut opening = String::from("<div");
                 if !attr.id.is_empty() {
                     html_attribute(&mut opening, "id", &attr.id);
@@ -247,7 +259,14 @@ impl<'a, 'd> State<'a, 'd> {
                     + layout::blanklines(blanks)
                     + literal("</div>")
             }
-            Block::Figure(_, _, blocks) | Block::Div(_, blocks) => self.blocks(blocks)?,
+            Block::Figure(b) => {
+                let (_, _, blocks) = &**b;
+                self.blocks(blocks)?
+            }
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
+                self.blocks(blocks)?
+            }
         })
     }
 
@@ -287,7 +306,8 @@ impl<'a, 'd> State<'a, 'd> {
                     for x in xs {
                         let part = self.inline(x)?;
                         let part = match x {
-                            Inline::Link(_, label, target) => {
+                            Inline::Link(b) => {
+                                let (_, label, target) = &**b;
                                 let label = {
                                     let doc = self.inlines(label)?;
                                     vim_heading_case(&self.render_unwrapped(&doc)?)
@@ -315,7 +335,7 @@ impl<'a, 'd> State<'a, 'd> {
     }
 
     fn code_block(&self, attr: &Attr, code: &str) -> Doc {
-        let lang = attr.classes.first().map_or("", String::as_str);
+        let lang = attr.classes.first().map_or("", weavon_ast::Text::as_str);
         literal(match self.format {
             Format::Textile if !textile_native_code(code) => {
                 let class = if lang.is_empty() {
@@ -465,11 +485,13 @@ impl<'a, 'd> State<'a, 'd> {
                 .any(|blocks| matches!(blocks.first(), Some(Block::Para(_))));
         for (term, definitions) in items {
             let term = match (self.format, term.as_slice()) {
-                (Format::Vimdoc, [Inline::Code(attr, code)]) if !attr.id.is_empty() => {
+                (Format::Vimdoc, [Inline::Code(b)]) if !b.0.id.is_empty() => {
+                    let (attr, code) = &**b;
                     self.charge_generated(self.columns)?;
                     literal(self.vim_tag(code, &attr.id, true))
                 }
-                (Format::Vimdoc, [Inline::Span(attr, xs)]) if !attr.id.is_empty() => {
+                (Format::Vimdoc, [Inline::Span(b)]) if !b.0.id.is_empty() => {
+                    let (attr, xs) = &**b;
                     let doc = self.inlines(xs)?;
                     let label = self.render_unwrapped(&doc)?;
                     self.charge_generated(self.columns)?;
@@ -630,15 +652,17 @@ impl<'a, 'd> State<'a, 'd> {
         let mut block = block.clone();
         weavon_ast::walk::walk_inlines_mut(&mut block, |inline| {
             if let Inline::Str(text) = inline {
-                *text = text.replace('’', "'");
+                *text = text.replace('’', "'").into();
             }
         });
         weavon_ast::walk::walk_blocks_mut(&mut block, |block| {
-            if let Block::CodeBlock(attr, code) = block
-                && textile_native_code(code)
+            if let Block::CodeBlock(b) = block
+                && textile_native_code(&b.1)
             {
+                let (attr, code) = &**b;
                 let raw = self.code_block(attr, code).render(None);
-                *block = Block::RawBlock(weavon_ast::Format::new("html"), format!("{raw}\n\n"));
+                *block =
+                    Block::raw_block(weavon_ast::Format::new("html"), format!("{raw}\n\n").into());
             }
         });
         let doc = self.html(&block)?;
@@ -669,7 +693,7 @@ pub(super) fn textile_note_spacing(last: Option<&Block>, compact: bool) -> usize
     match last {
         Some(Block::Plain(_)) => 1,
         Some(Block::Para(_)) if compact => 1,
-        Some(Block::CodeBlock(_, code)) if !code.contains("\n\n") => 3,
+        Some(Block::CodeBlock(b)) if !b.1.contains("\n\n") => 3,
         Some(Block::BlockQuote(quote))
             if matches!(quote.as_slice(), [Block::Plain(_)] | [Block::Para(_)]) =>
         {
@@ -779,12 +803,13 @@ fn needs_textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
 }
 
 fn ends_plain(mut block: &Block) -> bool {
-    while let Block::Div(_, blocks) = block {
+    while let Block::Div(b) = block {
+        let (_, blocks) = &**b;
         let Some(last) = blocks.last() else {
             return false;
         };
         block = last;
     }
     matches!(block, Block::Plain(_))
-        || matches!(block, Block::Figure(_, caption, _) if matches!(caption.long.last(), Some(Block::Plain(_))))
+        || matches!(block, Block::Figure(b) if matches!(b.1.long.last(), Some(Block::Plain(_))))
 }

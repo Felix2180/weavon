@@ -75,7 +75,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     format = DiagnosticFormat::parse(&value).ok_or_else(|| {
                         Error::Option(format!(
                             "weavon lint: unknown --diagnostics value '{value}'. The values are human, json and sarif."
-                        ))
+                        ).into())
                     })?;
                 }
                 "--disable" => {
@@ -101,7 +101,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                         _ => {
                             return Err(Error::Option(format!(
                                 "weavon lint: unknown --fail-on value '{value}'. The values are error, warning and never."
-                            )));
+                            ).into()));
                         }
                     };
                 }

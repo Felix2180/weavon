@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use weavon_ast::{Alignment, Attr, Block, Inline, MathType, Pandoc, QuoteType, Row, Table};
+use weavon_ast::{Alignment, Attr, Block, Inline, MathType, Pandoc, QuoteType, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
 use weavon_core::{Context, Error, Result, WrapOption, WriterOptions};
@@ -21,7 +21,7 @@ pub(super) fn write(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<Text> {
     let limit = context.limits.max_nesting_depth;
     let mut writer = Renderer {
         dialect,
@@ -66,7 +66,7 @@ pub(super) fn write(
         let output =
             template.render_limited_width(fields, None, work_limit, limit, context.deadline());
         context.check_deadline()?;
-        output.ok_or_else(output_error)
+        output.map(Into::into).ok_or_else(output_error)
     } else {
         let mut text = body.text;
         let final_break = if dialect == Dialect::XWiki {
@@ -76,7 +76,7 @@ pub(super) fn write(
         };
         writer.output_size(text.len().saturating_add(final_break))?;
         text.push_str(&"\n".repeat(final_break));
-        Ok(text)
+        Ok(text.into())
     }
 }
 
@@ -387,7 +387,8 @@ impl Renderer<'_> {
                 tasks.extend(lines.iter().rev().map(|items| Task::Inlines(items, depth)));
                 return Ok(());
             }
-            Block::Header(level, attr, items) => {
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
                 let count = if x {
                     *level
                 } else {
@@ -407,7 +408,8 @@ impl Renderer<'_> {
                 return Ok(());
             }
             Block::HorizontalRule => Piece::section("----", 2),
-            Block::CodeBlock(attr, code) => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
                 let lang = attr
                     .classes
                     .iter()
@@ -432,7 +434,8 @@ impl Renderer<'_> {
                 tasks.push(Task::Blocks(blocks, next));
                 return Ok(());
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 tasks.push(Task::Container(!x));
                 if x && !attr.id.is_empty() {
                     tasks.push(Task::Anchor(attr));
@@ -440,19 +443,19 @@ impl Renderer<'_> {
                 tasks.push(Task::Blocks(blocks, next));
                 return Ok(());
             }
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 tasks.push(Task::Figure(attr));
                 tasks.push(Task::Blocks(&caption.long, next));
                 tasks.push(Task::Blocks(blocks, next));
                 return Ok(());
             }
-            Block::BulletList(items) | Block::OrderedList(_, items) => {
-                tasks.push(Task::List(
-                    items,
-                    depth,
-                    matches!(block, Block::OrderedList(..)),
-                    String::new(),
-                ));
+            Block::BulletList(items) => {
+                tasks.push(Task::List(items, depth, false, String::new()));
+                return Ok(());
+            }
+            Block::OrderedList(b) => {
+                tasks.push(Task::List(&b.1, depth, true, String::new()));
                 return Ok(());
             }
             Block::DefinitionList(items) => {
@@ -468,14 +471,13 @@ impl Renderer<'_> {
                         tasks.push(Task::Join(blocks.len(), Join::Block));
                         for block in blocks.iter().rev() {
                             match block {
-                                Block::BulletList(items) | Block::OrderedList(_, items) if x => {
+                                Block::BulletList(items) if x => {
                                     tasks.push(Task::Decorate(String::new(), String::new(), 1));
-                                    tasks.push(Task::List(
-                                        items,
-                                        next,
-                                        matches!(block, Block::OrderedList(..)),
-                                        ";".into(),
-                                    ));
+                                    tasks.push(Task::List(items, next, false, ";".into()));
+                                }
+                                Block::OrderedList(b) if x => {
+                                    tasks.push(Task::Decorate(String::new(), String::new(), 1));
+                                    tasks.push(Task::List(&b.1, next, true, ";".into()));
                                 }
                                 _ => tasks.push(Task::Block(block, next)),
                             }
@@ -503,11 +505,12 @@ impl Renderer<'_> {
                 tasks.insert(start, Task::Table(table, rows));
                 return Ok(());
             }
-            Block::RawBlock(format, text) => {
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
                 if format.as_str() == if x { "xwiki" } else { "zimwiki" } {
                     Piece {
                         final_break: (!x).then_some(0),
-                        ..Piece::block(text, 2)
+                        ..Piece::block(text.as_str(), 2)
                     }
                 } else {
                     Piece {
@@ -550,10 +553,15 @@ impl Renderer<'_> {
                     ("_{", items, "}")
                 }
             }
-            Inline::SmallCaps(items) | Inline::Cite(_, items) => ("", items, ""),
+            Inline::SmallCaps(items) => ("", items, ""),
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                ("", items, "")
+            }
             Inline::Quoted(QuoteType::SingleQuote, items) => ("‘", items, "’"),
             Inline::Quoted(QuoteType::DoubleQuote, items) => ("“", items, "”"),
-            Inline::Span(attr, items) => {
+            Inline::Span(b) => {
+                let (attr, items) = &**b;
                 tasks.push(Task::Decorate(
                     if x { anchor(attr) } else { String::new() },
                     String::new(),
@@ -562,14 +570,15 @@ impl Renderer<'_> {
                 tasks.push(Task::Inlines(items, depth + 1));
                 return Ok(());
             }
-            Inline::Link(_, items, target) => {
+            Inline::Link(b) => {
+                let (_, items, target) = &**b;
                 let url = &target.url;
                 if x {
                     if matches!(items.as_slice(), [Inline::Str(text)] if text == url)
                         && url_start(url)
                     {
                         self.depth(depth + 1)?;
-                        tasks.push(Task::Emit(Piece::text(url)));
+                        tasks.push(Task::Emit(Piece::text(url.as_str())));
                     } else {
                         tasks.push(Task::Link(url));
                         tasks.push(Task::Inlines(items, depth + 1));
@@ -580,7 +589,7 @@ impl Renderer<'_> {
                         let out = if url.starts_with("mailto:") {
                             format!("<{label}>")
                         } else if label == url {
-                            label.clone()
+                            label.to_string()
                         } else if self.table_depth > 0 {
                             format!("[[{}]]", url.strip_prefix('/').unwrap_or(url))
                         } else {
@@ -594,7 +603,8 @@ impl Renderer<'_> {
                 }
                 return Ok(());
             }
-            Inline::Image(attr, items, target) => {
+            Inline::Image(b) => {
+                let (attr, items, target) = &**b;
                 tasks.push(Task::Image(attr, &target.url, &target.title));
                 tasks.push(Task::Inlines(items, depth + 1));
                 return Ok(());
@@ -627,7 +637,8 @@ impl Renderer<'_> {
                             "\n".into()
                         }
                     }
-                    Inline::Code(attr, text) => {
+                    Inline::Code(b) => {
+                        let (attr, text) = &**b;
                         if x {
                             let lang = attr
                                 .classes
@@ -653,10 +664,8 @@ impl Renderer<'_> {
                             format!("{mark}{text}{mark}")
                         }
                     }
-                    Inline::RawInline(format, text)
-                        if format.as_str() == if x { "xwiki" } else { "zimwiki" } =>
-                    {
-                        text.clone()
+                    Inline::RawInline(b) if b.0.as_str() == if x { "xwiki" } else { "zimwiki" } => {
+                        b.1.to_string()
                     }
                     _ => String::new(),
                 };
@@ -714,13 +723,11 @@ impl Renderer<'_> {
             ));
             for block in blocks.iter().rev() {
                 match block {
-                    Block::BulletList(children) | Block::OrderedList(_, children) => {
-                        tasks.push(Task::List(
-                            children,
-                            depth + 1,
-                            matches!(block, Block::OrderedList(..)),
-                            next_prefix.clone(),
-                        ));
+                    Block::BulletList(children) => {
+                        tasks.push(Task::List(children, depth + 1, false, next_prefix.clone()));
+                    }
+                    Block::OrderedList(b) => {
+                        tasks.push(Task::List(&b.1, depth + 1, true, next_prefix.clone()));
                     }
                     _ => tasks.push(Task::Block(block, depth + 1)),
                 }

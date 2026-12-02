@@ -174,8 +174,7 @@ impl Writer<'_> {
                     if !first && self.wiki != Wiki::Doku && !out.ends_with('\n') {
                         out.push('\n');
                     }
-                    if self.wiki == Wiki::Doku && !first && matches!(child, Block::CodeBlock(_, _))
-                    {
+                    if self.wiki == Wiki::Doku && !first && matches!(child, Block::CodeBlock(_)) {
                         if ordered && !out.ends_with('\n') {
                             out.push('\n');
                         }
@@ -260,7 +259,8 @@ impl Writer<'_> {
                         depth + 1,
                     )?);
                 }
-                Block::OrderedList(attr, items) => {
+                Block::OrderedList(b) => {
+                    let (attr, items) = &**b;
                     out.push_str(&self.html_list(
                         WikiList {
                             ordered: Some(attr),
@@ -291,10 +291,13 @@ impl<'a> WikiList<'a> {
                 ordered: None,
                 items,
             }),
-            Block::OrderedList(attr, items) => Some(Self {
-                ordered: Some(attr),
-                items,
-            }),
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                Some(Self {
+                    ordered: Some(attr),
+                    items,
+                })
+            }
             _ => None,
         }
     }

@@ -211,7 +211,7 @@ fn doc_lines(doc: &Doc, width: Option<usize>) -> Vec<Text> {
     if text.is_empty() {
         Vec::new()
     } else {
-        text.split('\n').map(|l| l.trim_end().to_owned()).collect()
+        text.split('\n').map(|l| Text::new(l.trim_end())).collect()
     }
 }
 
@@ -266,7 +266,7 @@ pub fn render_grid_table<'t>(
 ) -> Result<Text> {
     let column_count = table.col_specs.len();
     if column_count == 0 {
-        return Ok(Text::new());
+        return Ok(Text::default());
     }
     let rows = table.head.rows.len()
         + table
@@ -292,7 +292,7 @@ pub fn render_grid_table<'t>(
         header_rule,
         output_limit,
     )
-    .map(|lines| lines.join("\n"))
+    .map(|lines| lines.join("\n").into())
 }
 
 /// The plain-text table forms.
@@ -540,14 +540,14 @@ impl W<'_> {
                     .copied()
                     .unwrap_or(Alignment::AlignDefault);
                 let width = widths.get(index).copied().unwrap_or(0);
-                let text = cell.get(line).map_or("", String::as_str);
+                let text = cell.get(line).map_or("", Text::as_str);
                 parts.push(pad_text(align, width, text));
             }
             if let Some(last) = parts.last_mut() {
-                let trimmed = last.trim_end().to_owned();
+                let trimmed = Text::new(last.trim_end());
                 *last = trimmed;
             }
-            out.push(parts.join(" "));
+            out.push(parts.join(" ").into());
         }
         out
     }
@@ -561,8 +561,8 @@ impl W<'_> {
             .iter()
             .map(|w| w + 2)
             .collect();
-        let dashes: Vec<Text> = widths.iter().map(|w| "-".repeat(*w)).collect();
-        let dashes = dashes.join(" ");
+        let dashes: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+        let dashes: Text = dashes.join(" ").into();
         let mut lines = Vec::new();
         match &head {
             Some(cells) => {
@@ -626,14 +626,15 @@ impl W<'_> {
                 .collect(),
         };
         let total = widths.iter().sum::<usize>() + widths.len().saturating_sub(1);
-        let dashes = widths
+        let dashes: Text = widths
             .iter()
             .map(|w| "-".repeat(*w))
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(" ")
+            .into();
         // A headless table has no header line, so its borders show the columns.
-        let border = if head.is_some() {
-            "-".repeat(total)
+        let border: Text = if head.is_some() {
+            "-".repeat(total).into()
         } else {
             dashes.clone()
         };
@@ -644,12 +645,12 @@ impl W<'_> {
         }
         for (index, row) in body.iter().enumerate() {
             if index > 0 {
-                lines.push(Text::new());
+                lines.push(Text::default());
             }
             lines.extend(Self::aligned_row(g, &widths, row));
         }
         if body.len() == 1 {
-            lines.push(Text::new());
+            lines.push(Text::default());
         }
         lines.push(border);
         Ok(lines)
@@ -703,12 +704,12 @@ impl W<'_> {
                 let text = cells
                     .get(index)
                     .and_then(|c| c.first())
-                    .map_or("", String::as_str);
+                    .map_or("", Text::as_str);
                 let text = if padded {
                     let width = widths.get(index).copied().unwrap_or(3);
                     pad_text(align_of(index), width, text)
                 } else {
-                    text.to_owned()
+                    Text::new(text)
                 };
                 line.push_str(&format!(" {text} |"));
             }
@@ -738,11 +739,13 @@ impl W<'_> {
 fn pad_text(align: Alignment, width: usize, text: &str) -> Text {
     let gap = width.saturating_sub(real_length(text));
     match align {
-        Alignment::AlignRight => format!("{}{text}", " ".repeat(gap)),
+        Alignment::AlignRight => format!("{}{text}", " ".repeat(gap)).into(),
         Alignment::AlignCenter => {
             let left = gap / 2;
-            format!("{}{text}{}", " ".repeat(left), " ".repeat(gap - left))
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(gap - left)).into()
         }
-        Alignment::AlignLeft | Alignment::AlignDefault => format!("{text}{}", " ".repeat(gap)),
+        Alignment::AlignLeft | Alignment::AlignDefault => {
+            format!("{text}{}", " ".repeat(gap)).into()
+        }
     }
 }

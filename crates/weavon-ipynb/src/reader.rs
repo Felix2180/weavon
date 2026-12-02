@@ -8,7 +8,7 @@ use weavon_archive::media::{
     base64_decode_lenient, decode_percent_bytes, extension_for_mime, sha1_hex,
 };
 use weavon_ast::{
-    Attr, Block, Format, Inline, Meta, MetaValue, Pandoc, Target,
+    Attr, Block, Format, Inline, Meta, MetaValue, Pandoc, Target, Text,
     json::{JsonKind, JsonValue, parse_value},
     walk::walk_inlines_mut,
 };
@@ -135,11 +135,11 @@ pub(crate) fn read(
         .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     meta.insert(
         "nbformat".into(),
-        MetaValue::MetaString(version.to_string()),
+        MetaValue::MetaString(version.to_string().into()),
     );
     meta.insert(
         "nbformat_minor".into(),
-        MetaValue::MetaString(minor.to_string()),
+        MetaValue::MetaString(minor.to_string().into()),
     );
     let blocks = cells
         .into_iter()
@@ -158,15 +158,15 @@ struct Notebook<'a> {
 }
 
 impl Notebook<'_> {
-    fn attrs(&mut self, metadata: Object<'_>, strings: bool) -> Result<Vec<(String, String)>> {
+    fn attrs(&mut self, metadata: Object<'_>, strings: bool) -> Result<Vec<(Text, Text)>> {
         metadata
             .into_iter()
             .map(|(key, value)| {
                 let text = if let Some(text) = value.as_str().filter(|_| strings) {
                     charge(&mut self.budget, 1 + text.len())?;
-                    text.into()
+                    Text::new(text)
                 } else {
-                    encode(value, NumberFormat::Compact, &mut self.budget)?
+                    encode(value, NumberFormat::Compact, &mut self.budget)?.into()
                 };
                 Ok((key.into(), text))
             })
@@ -187,9 +187,9 @@ impl Notebook<'_> {
         let mut attr = Attr::new(id, vec!["cell".into(), kind.into()], Vec::new());
         let blocks = match kind {
             "markdown" if self.options.extensions.contains(Extension::RawMarkdown) => {
-                vec![Block::RawBlock(
+                vec![Block::raw_block(
                     Format("markdown".into()),
-                    text(required(cell, "source")?)?,
+                    text(required(cell, "source")?)?.into(),
                 )]
             }
             "markdown" | "heading" if kind == "markdown" || legacy => {
@@ -207,13 +207,13 @@ impl Notebook<'_> {
                 let mut media = Ok(());
                 let mut resolved = HashSet::new();
                 walk_inlines_mut(&mut blocks, |inline| {
-                    if let Inline::Image(_, _, target) = inline
-                        && let Some(name) = target.url.strip_prefix("attachment:")
+                    if let Inline::Image(b) = inline
+                        && let Some(name) = b.2.url.strip_prefix("attachment:")
                     {
                         let path = if attr.id.is_empty() {
-                            name.into()
+                            Text::new(name)
                         } else {
-                            format!("{}-{name}", attr.id)
+                            format!("{}-{name}", attr.id).into()
                         };
                         let name_decoded = decode_percent_bytes(name, name.len())
                             .and_then(|bytes| String::from_utf8(bytes).ok());
@@ -230,7 +230,7 @@ impl Notebook<'_> {
                                 Ok(())
                             })();
                         }
-                        target.url = path;
+                        b.2.url = path;
                     }
                 });
                 media?;
@@ -247,13 +247,14 @@ impl Notebook<'_> {
                     },
                 )? {
                     attr.attributes
-                        .push(("execution_count".into(), count.to_string()));
+                        .push(("execution_count".into(), count.to_string().into()));
                 }
                 if legacy && let Some(raw) = cell.get("language") {
                     attr.attributes
                         .push(("language".into(), as_string(*raw)?.into()));
                 }
-                let code = Block::CodeBlock(Attr::new("", vec![language.into()], vec![]), source);
+                let code =
+                    Block::code_block(Attr::new("", vec![language.into()], vec![]), source.into());
                 let mut blocks = vec![code];
                 for output in array(required(cell, "outputs")?)? {
                     blocks.push(self.output(&object(output)?, legacy)?);
@@ -265,15 +266,15 @@ impl Notebook<'_> {
                     .into_iter()
                     .find_map(|key| metadata.get(key).and_then(|value| value.as_str()))
                     .unwrap_or("ipynb");
-                vec![Block::RawBlock(
+                vec![Block::raw_block(
                     Format(raw_format(mime).unwrap_or(mime).into()),
-                    text(required(cell, "source")?)?,
+                    text(required(cell, "source")?)?.into(),
                 )]
             }
             _ => return Err(invalid()),
         };
         attr.attributes.extend(self.attrs(metadata, true)?);
-        Ok(Block::Div(attr, blocks))
+        Ok(Block::div(attr, blocks))
     }
 
     fn output(&mut self, output: &Object<'_>, legacy: bool) -> Result<Block> {
@@ -308,9 +309,13 @@ impl Notebook<'_> {
                 if none {
                     vec![]
                 } else {
-                    vec![Block::CodeBlock(
+                    vec![Block::code_block(
                         Attr::default(),
-                        if all { text } else { strip_terminal(&text) },
+                        if all {
+                            text.into()
+                        } else {
+                            strip_terminal(&text).into()
+                        },
                     )]
                 }
             }
@@ -325,7 +330,7 @@ impl Notebook<'_> {
                         },
                     )?)?;
                     attr.attributes
-                        .push(("execution_count".into(), count.to_string()));
+                        .push(("execution_count".into(), count.to_string().into()));
                 }
                 let metadata = if legacy {
                     optional_object(output, "metadata")?
@@ -377,20 +382,20 @@ impl Notebook<'_> {
                     let block = if mime == "application/pdf" || mime.starts_with("image/") {
                         let path = self.media(mime, raw, None)?;
                         let image_attr = self.attrs(optional_object(&metadata, mime)?, false)?;
-                        Block::Para(vec![Inline::Image(
+                        Block::Para(vec![Inline::image(
                             Attr::new("", vec![], image_attr),
                             vec![],
                             Target::new(path, ""),
                         )])
                     } else if let Some(format) = raw_format(mime) {
-                        Block::RawBlock(Format(format.into()), text(raw)?)
+                        Block::raw_block(Format(format.into()), text(raw)?.into())
                     } else if is_json(mime) {
-                        Block::CodeBlock(
+                        Block::code_block(
                             Attr::new("", vec!["json".into()], vec![]),
-                            encode(raw, NumberFormat::Compact, &mut self.budget)?,
+                            encode(raw, NumberFormat::Compact, &mut self.budget)?.into(),
                         )
                     } else if mime == "text/plain" {
-                        Block::CodeBlock(Attr::default(), text(raw)?)
+                        Block::code_block(Attr::default(), text(raw)?.into())
                     } else {
                         continue;
                     };
@@ -400,7 +405,7 @@ impl Notebook<'_> {
             }
             _ => return Err(invalid()),
         };
-        Ok(Block::Div(attr, blocks))
+        Ok(Block::div(attr, blocks))
     }
 
     fn media(&mut self, mime: &str, raw: JsonValue<'_>, path: Option<&str>) -> Result<String> {

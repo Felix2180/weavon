@@ -40,7 +40,7 @@ fn page_labels_follow_the_document_language() {
             for part in suffix.split(' ') {
                 inlines.extend([Inline::Space, Inline::Str(part.into())]);
             }
-            doc.blocks = vec![Block::Para(vec![Inline::Cite(
+            doc.blocks = vec![Block::Para(vec![Inline::cite(
                 vec![Citation {
                     id: "r".into(),
                     prefix: vec![],

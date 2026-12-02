@@ -14,6 +14,8 @@ import re
 import sys
 import unicodedata
 
+from rust_pack import pack, span, write_text
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(HERE, "..", "src", "shared", "tables.rs")
 
@@ -95,23 +97,30 @@ def ranges(codes):
     return out
 
 
-def rust_str(text):
-    out = []
-    for c in text:
-        if c in '"\\':
-            out.append("\\" + c)
-        elif 0x20 <= ord(c) < 0x7F:
-            out.append(c)
-        else:
-            out.append("\\u{%X}" % ord(c))
-    return '"' + "".join(out) + '"'
-
-
-def write_pairs(out, name, doc, pairs):
+def write_pairs(out, name, text_name, doc, pairs):
+    """Writes a packed table of pairs and returns the spans of its strings."""
+    text, spans = pack([s for pair in pairs for s in pair])
+    write_text(out, text_name, "The text of `%s`." % name, text)
     out.write("/// %s\n" % doc)
-    out.write("pub(super) static %s: [(&str, &str); %d] = [\n" % (name, len(pairs)))
-    for a, b in pairs:
-        out.write("    (%s, %s),\n" % (rust_str(a), rust_str(b)))
+    out.write("pub(super) static %s: [(Span, Span); %d] = [\n" % (name, len(pairs)))
+    for i in range(len(pairs)):
+        out.write("    (%s, %s),\n" % (span(spans[2 * i]), span(spans[2 * i + 1])))
+    out.write("];\n\n")
+
+
+def write_emoji(out, by_alias, by_emoji):
+    write_pairs(out, "EMOJI_BY_ALIAS", "EMOJI_TEXT", "Emoji aliases of `emojis` 0.1.5 and their emoji, sorted by alias.", by_alias)
+    rows = {pair: i for i, pair in enumerate(by_alias)}
+    order = []
+    for emoji, alias in by_emoji:
+        if (alias, emoji) not in rows:
+            raise SystemExit("the first alias of %r is not an alias of it in EMOJI_BY_ALIAS" % emoji)
+        order.append(rows[(alias, emoji)])
+    out.write("/// Each emoji of `emojis` 0.1.5 and its first alias, sorted by emoji: the\n")
+    out.write("/// index of the row of `EMOJI_BY_ALIAS` with them.\n")
+    out.write("pub(super) static ALIAS_BY_EMOJI: [u16; %d] = [\n" % len(order))
+    for index in order:
+        out.write("    %d,\n" % index)
     out.write("];\n\n")
 
 
@@ -175,9 +184,9 @@ def main():
     with open(OUTPUT, "w", encoding="utf-8") as out:
         out.write("//! Tables for `weavon_core::shared`.\n")
         out.write("//! `tools/shared_tables.py` writes this file. Do not edit it.\n\n")
-        write_pairs(out, "ENTITIES", "HTML named character references of `commonmark` 0.3.1, sorted by name.", entities(research))
-        write_pairs(out, "EMOJI_BY_ALIAS", "Emoji aliases of `emojis` 0.1.5 and their emoji, sorted by alias.", by_alias)
-        write_pairs(out, "ALIAS_BY_EMOJI", "Each emoji of `emojis` 0.1.5 and its first alias, sorted by emoji.", by_emoji)
+        out.write("use super::packed::Span;\n\n")
+        write_pairs(out, "ENTITIES", "ENTITIES_TEXT", "HTML named character references of `commonmark` 0.3.1, sorted by name.", entities(research))
+        write_emoji(out, by_alias, by_emoji)
         starts = sorted({emoji[0] for emoji, _ in by_emoji})
         out.write("/// The first character of each emoji in `ALIAS_BY_EMOJI`, sorted.\n")
         out.write("pub(super) static EMOJI_STARTS: [char; %d] = [\n" % len(starts))

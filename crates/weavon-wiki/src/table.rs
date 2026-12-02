@@ -538,11 +538,19 @@ fn plain_cell_block(block: &Block) -> bool {
             | Inline::Superscript(items)
             | Inline::Subscript(items)
             | Inline::SmallCaps(items)
-            | Inline::Cite(_, items)
-            | Inline::Quoted(_, items)
-            | Inline::Link(_, items, _)
-            | Inline::Image(_, items, _)
-            | Inline::Span(_, items) => pending.extend(items),
+            | Inline::Quoted(_, items) => pending.extend(items),
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                pending.extend(items)
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, items, _) = &**b;
+                pending.extend(items)
+            }
+            Inline::Span(b) => {
+                let (_, items) = &**b;
+                pending.extend(items)
+            }
             _ => {}
         }
     }

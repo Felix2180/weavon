@@ -65,7 +65,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             let s = input("s")?;
             let encoding = call.optional(1, "enc", |v| cx.text(v))?;
             let bytes = match encoding {
-                None => s.into_bytes(),
+                None => s.into_string().into_bytes(),
                 Some(name) => Encoding::parse(&name)?.encode(&s)?,
             };
             Ok(vec![Value::String(lua.create_string(bytes)?)])

@@ -40,7 +40,7 @@ pub fn writer(format: &str) -> Option<Writer> {
             return Some(Writer::Text(Arc::new(TemplateWriter(
                 move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
                     validate(doc, context)?;
-                    bbcode::write(dialect, doc, options, context)
+                    bbcode::write(dialect, doc, options, context).map(Into::into)
                 },
             ))));
         }
@@ -52,7 +52,7 @@ pub fn writer(format: &str) -> Option<Writer> {
             if output.len() as u64 > context.limits.max_input_size {
                 return Err(output_limit_error());
             }
-            Ok(output)
+            Ok(output.into())
         },
     ))))
 }
@@ -176,14 +176,14 @@ fn render_template_with(
 
 fn default_template(format: &str, depth: usize) -> Result<Template> {
     let source = weavon_data::default_template(format)
-        .ok_or_else(|| Error::Template(format!("No template is available for {format}.")))?;
+        .ok_or_else(|| Error::Template(format!("No template is available for {format}.").into()))?;
     Template::compile(format, source, depth, &mut |name: &str| {
         weavon_data::data_file(&format!("templates/{name}"))
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .map(str::to_owned)
             .ok_or_else(|| format!("The template partial {name} is unavailable."))
     })
-    .map_err(|error| Error::Template(error.to_string()))
+    .map_err(|error| Error::Template(error.to_string().into()))
 }
 
 fn rows(table: &weavon_ast::Table) -> impl Iterator<Item = (bool, &weavon_ast::Row)> {

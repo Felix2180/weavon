@@ -88,13 +88,13 @@ fn references_of(text: &str, max_depth: usize, pad: bool) -> Result<Vec<Referenc
         Json::Array(items) => (items.as_slice(), false),
         Json::Object(object) => match object.get("items") {
             None => {
-                return Err(Error::Parse(
+                return Err(Error::Parse(weavon_ast::Text::from(
                     DecodeError::new("key \"items\" not found").to_string(),
-                ));
+                )));
             }
             Some(items) => (
                 json::array(items)
-                    .map_err(|error| Error::Parse(error.at_key("items").to_string()))?,
+                    .map_err(|error| Error::Parse(error.at_key("items").to_string().into()))?,
                 true,
             ),
         },
@@ -107,7 +107,7 @@ fn references_of(text: &str, max_depth: usize, pad: bool) -> Result<Vec<Referenc
             reference::read_reference(item, max_depth).map_err(|error| {
                 let error = error_at(error, index, under_items);
                 match error {
-                    ReadError::Decode(error) => Error::Parse(error.to_string()),
+                    ReadError::Decode(error) => Error::Parse(error.to_string().into()),
                     ReadError::TooDeep => Error::Parse(TOO_DEEP.into()),
                 }
             })
@@ -140,12 +140,12 @@ fn parse_json_text(input: &str) -> Result<Json> {
     match weavon_ast::json::parse_value(input, MAX_JSON_DEPTH) {
         Ok(tape) => Ok(Json::from_value(tape.root())),
         Err(error) if error.is_too_deep() => Err(Error::Parse(TOO_DEEP.into())),
-        Err(error) => Err(Error::Parse(error.to_string())),
+        Err(error) => Err(Error::Parse(error.to_string().into())),
     }
 }
 
 fn nocite_all() -> MetaValue {
-    MetaValue::MetaInlines(vec![Inline::Cite(
+    MetaValue::MetaInlines(vec![Inline::cite(
         vec![Citation {
             id: "*".into(),
             prefix: Vec::new(),
@@ -161,17 +161,23 @@ fn nocite_all() -> MetaValue {
 /// The metadata map of a reference, as the oracle gives it.
 pub fn reference_to_meta(reference: &Reference<Vec<Markup>>) -> MetaValue {
     let mut map = BTreeMap::new();
-    map.insert("id".into(), MetaValue::MetaString(reference.id.clone()));
-    map.insert("type".into(), MetaValue::MetaString(reference.kind.clone()));
+    map.insert(
+        "id".into(),
+        MetaValue::MetaString(weavon_ast::Text::from(reference.id.clone())),
+    );
+    map.insert(
+        "type".into(),
+        MetaValue::MetaString(weavon_ast::Text::from(reference.kind.clone())),
+    );
     for (variable, value) in &reference.variables {
         let value = match value {
-            Val::Text(text) => MetaValue::MetaString(text.clone()),
+            Val::Text(text) => MetaValue::MetaString(text.clone().into()),
             Val::Fancy(markup) => MetaValue::MetaInlines(markup_to_inlines(markup)),
-            Val::Num(number) => MetaValue::MetaString(number.to_string()),
+            Val::Num(number) => MetaValue::MetaString(number.to_string().into()),
             Val::Names(names) => MetaValue::MetaList(names.iter().map(name_to_meta).collect()),
-            Val::Date(date) => MetaValue::MetaString(date_to_text(date)),
+            Val::Date(date) => MetaValue::MetaString(weavon_ast::Text::from(date_to_text(date))),
         };
-        map.insert(variable.as_str().to_owned(), value);
+        map.insert(weavon_ast::Text::new(variable.as_str()), value);
     }
     MetaValue::MetaMap(map)
 }
@@ -188,7 +194,7 @@ fn name_to_meta(name: &Name) -> MetaValue {
     ];
     for (key, value) in parts {
         if let Some(value) = value {
-            map.insert(key.into(), MetaValue::MetaString(value.clone()));
+            map.insert(key.into(), MetaValue::MetaString(value.clone().into()));
         }
     }
     if name.comma_suffix {
@@ -313,7 +319,7 @@ impl Inlines {
                 .unwrap_or(rest.len());
             let (piece, after) = rest.split_at(end);
             pieces.push(if !space {
-                Inline::Str(piece.to_owned())
+                Inline::Str(weavon_ast::Text::new(piece))
             } else if piece.contains(['\n', '\r']) {
                 Inline::SoftBreak
             } else {
@@ -349,7 +355,7 @@ fn markup_to_inlines(markup: &[Markup]) -> Vec<Inline> {
             Markup::Styled(style, parts) => {
                 let inner = markup_to_inlines(parts);
                 let span = |class: &str, inner| {
-                    Inline::Span(
+                    Inline::span(
                         weavon_ast::Attr::new("", vec![class.into()], Vec::new()),
                         inner,
                     )
@@ -364,15 +370,15 @@ fn markup_to_inlines(markup: &[Markup]) -> Vec<Inline> {
                     Style::Superscript => out.push(Inline::Superscript(inner)),
                     Style::Subscript => out.push(Inline::Subscript(inner)),
                     Style::NoCase => out.push(span("nocase", inner)),
-                    Style::PlainSpan => out.push(Inline::Span(Attr::default(), inner)),
+                    Style::PlainSpan => out.push(Inline::span(Attr::default(), inner)),
                     Style::Normal | Style::Baseline => out.extend(inner),
                 }
             }
-            Markup::Div(class, parts) => out.push(Inline::Span(
-                weavon_ast::Attr::new("", vec![format!("csl-{class}")], Vec::new()),
+            Markup::Div(class, parts) => out.push(Inline::span(
+                weavon_ast::Attr::new("", vec![format!("csl-{class}").into()], Vec::new()),
                 markup_to_inlines(parts),
             )),
-            Markup::Link(url, parts) => out.push(Inline::Link(
+            Markup::Link(url, parts) => out.push(Inline::link(
                 weavon_ast::Attr::default(),
                 markup_to_inlines(parts),
                 weavon_ast::Target::new(url.clone(), ""),
@@ -404,7 +410,7 @@ fn write(doc: &Pandoc, _: &WriterOptions, context: &mut Context) -> Result<Text>
     // (row I-CLI-52).
     let mut text = reference::write_pretty(&JsonOut::Array(out));
     text.push('\n');
-    Ok(text)
+    Ok(text.into())
 }
 
 /// The key of a variable in the output: lower case, except the variables
@@ -508,7 +514,7 @@ fn writer_kind(key: &str) -> WriterKind {
 
 fn meta_to_val(value: &MetaValue, max_depth: usize) -> Result<Val<Vec<Markup>>> {
     Ok(match value {
-        MetaValue::MetaString(text) => Val::Text(text.clone()),
+        MetaValue::MetaString(text) => Val::Text(text.to_string()),
         MetaValue::MetaBool(value) => Val::Text(value.to_string()),
         MetaValue::MetaInlines(inlines) => Val::Fancy(inlines_to_markup(inlines, max_depth)?),
         MetaValue::MetaBlocks(blocks) => Val::Fancy(blocks_to_markup(blocks, max_depth)?),
@@ -656,24 +662,35 @@ fn inlines_to_markup(inlines: &[Inline], depth: usize) -> Result<Vec<Markup>> {
             Inline::Subscript(i) => out.push(styled(Style::Subscript, i)?),
             Inline::SmallCaps(i) => out.push(styled(Style::SmallCaps, i)?),
             Inline::Quoted(_, i) => out.push(styled(Style::Quoted, i)?),
-            Inline::Strikeout(i)
-            | Inline::Cite(_, i)
-            | Inline::Link(_, i, _)
-            | Inline::Image(_, i, _) => {
+            Inline::Strikeout(i) => {
                 out.extend(inner(i)?);
             }
-            Inline::Code(_, code) => out.push(text(code.clone())),
+            Inline::Cite(b) => {
+                let (_, i) = &**b;
+                out.extend(inner(i)?);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, i, _) = &**b;
+                out.extend(inner(i)?);
+            }
+            Inline::Code(b) => {
+                let (_, code) = &**b;
+                out.push(text(code.clone()))
+            }
             Inline::Math(MathType::InlineMath, math) => out.push(text(format!("${math}$"))),
             Inline::Math(MathType::DisplayMath, math) => out.push(text(format!("$${math}$$"))),
             Inline::RawInline(..) | Inline::Note(_) => {}
-            Inline::Span(attr, i) => match attr.classes.as_slice() {
-                [] if *attr == Attr::default() => out.push(styled(Style::PlainSpan, i)?),
-                [class] if class == "nocase" => out.push(styled(Style::NoCase, i)?),
-                [class] if class.starts_with("csl-") => {
-                    out.push(Markup::Div(class.clone(), inner(i)?));
+            Inline::Span(b) => {
+                let (attr, i) = &**b;
+                match attr.classes.as_slice() {
+                    [] if *attr == Attr::default() => out.push(styled(Style::PlainSpan, i)?),
+                    [class] if class == "nocase" => out.push(styled(Style::NoCase, i)?),
+                    [class] if class.starts_with("csl-") => {
+                        out.push(Markup::Div(class.to_string(), inner(i)?));
+                    }
+                    _ => out.extend(inner(i)?),
                 }
-                _ => out.extend(inner(i)?),
-            },
+            }
         }
     }
     Ok(out)
@@ -701,7 +718,11 @@ fn block_to_markup(block: &Block, depth: usize) -> Result<Vec<Markup>> {
         Ok(out)
     };
     Ok(match block {
-        Block::Plain(i) | Block::Para(i) | Block::Header(_, _, i) => inlines_to_markup(i, inner)?,
+        Block::Plain(i) | Block::Para(i) => inlines_to_markup(i, inner)?,
+        Block::Header(b) => {
+            let (_, _, i) = &**b;
+            inlines_to_markup(i, inner)?
+        }
         Block::LineBlock(lines) => {
             let mut out = Vec::new();
             for (index, line) in lines.iter().enumerate() {
@@ -712,11 +733,24 @@ fn block_to_markup(block: &Block, depth: usize) -> Result<Vec<Markup>> {
             }
             out
         }
-        Block::CodeBlock(_, code) => vec![text(code.clone())],
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) | Block::Figure(_, _, blocks) => {
+        Block::CodeBlock(b) => {
+            let (_, code) = &**b;
+            vec![text(code.clone())]
+        }
+        Block::BlockQuote(blocks) => blocks_to_markup(blocks, inner)?,
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
             blocks_to_markup(blocks, inner)?
         }
-        Block::BulletList(list) | Block::OrderedList(_, list) => items(list)?,
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
+            blocks_to_markup(blocks, inner)?
+        }
+        Block::BulletList(list) => items(list)?,
+        Block::OrderedList(b) => {
+            let (_, list) = &**b;
+            items(list)?
+        }
         Block::DefinitionList(entries) => {
             let mut out = Vec::new();
             for (term, definitions) in entries {
@@ -768,7 +802,7 @@ mod tests {
 
     fn round_trip(text: &str) -> String {
         let doc = read_text(text).unwrap();
-        write(&doc, &WriterOptions::default(), &mut Context::pure()).unwrap()
+        (write(&doc, &WriterOptions::default(), &mut Context::pure()).unwrap()).into_string()
     }
 
     #[test]
@@ -922,7 +956,7 @@ mod tests {
                 attributes: Vec::new(),
             };
             markup::render(
-                &inlines_to_markup(&[Inline::Span(attr, vec![Inline::Str("x".into())])], 100)
+                &inlines_to_markup(&[Inline::span(attr, vec![Inline::Str("x".into())])], 100)
                     .unwrap(),
             )
         };
@@ -941,7 +975,7 @@ mod tests {
             MetaMap(
                 pairs
                     .iter()
-                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .map(|(k, v)| (weavon_ast::Text::new(k), v.clone()))
                     .collect(),
             )
         };

@@ -25,6 +25,10 @@ pub(crate) trait CellParser {
     fn blocks(&mut self, text: &str) -> Vec<Block>;
     /// Parses an attribute text such as `{#id .class key=value}` (with the braces). Returns None when the text is not valid attributes.
     fn attributes(&mut self, text: &str) -> Option<Attr>;
+    /// Returns `false` once the parser deadline or an abort condition has tripped.
+    fn can_read(&mut self) -> bool {
+        true
+    }
 }
 
 pub(crate) struct TableOptions {
@@ -98,7 +102,8 @@ pub(crate) fn parse_table<L: AsRef<str>>(
     }
     let (mut attr, caption) = build_caption(caption_text.as_deref(), options, parser);
     if form == TableForm::Grid {
-        attr.attributes.push((GRID_MARK.into(), String::new()));
+        attr.attributes
+            .push((GRID_MARK.into(), weavon_ast::Text::default()));
     }
     let empty_head = parts
         .head
@@ -269,113 +274,362 @@ fn split_attributes<'a>(text: &'a str, parser: &mut dyn CellParser) -> (&'a str,
     (text, Attr::default())
 }
 
-/// Splits a pipe table row at the pipes that are not escaped and not in a code span.
-/// Returns None when the line has no such pipe.
-fn split_pipes(line: &str, raw_html: bool) -> Option<Vec<String>> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut cells = vec![String::new()];
-    let mut pipes = 0;
-    let mut index = 0;
-    while let Some(&c) = chars.get(index) {
-        let mut take = 1;
-        if c == '\\' {
-            take = if chars.get(index + 1).is_some() { 2 } else { 1 };
-        } else if c == '`' {
-            let run = chars.iter().skip(index).take_while(|c| **c == '`').count();
-            take = run;
-            if let Some(close) = closing_backticks(&chars, index + run, run) {
-                take = close + run - index;
-            }
-        } else if c == '<'
-            && raw_html
-            && chars.get(index + 1) == Some(&'?')
-            && chars.get(index + 2).is_some_and(char::is_ascii_alphabetic)
-            && let Some(end) = chars[index + 3..].iter().position(|&ch| ch == '>')
-        {
-            take = 4 + end;
-        } else if c == '|' {
-            pipes += 1;
-            cells.push(String::new());
-            index += 1;
-            continue;
-        }
-        if let Some(cell) = cells.last_mut() {
-            cell.extend(chars.iter().skip(index).take(take));
-        }
-        index += take;
-    }
-    if pipes == 0 {
-        return None;
-    }
-    if cells.first().is_some_and(|cell| is_blank(cell)) {
-        cells.remove(0);
-    }
-    if cells.last().is_some_and(|cell| is_blank(cell)) {
-        cells.pop();
-    }
-    Some(cells)
+/// Small inline buffer for pipe-table columns/cells so tables with `<= 16`
+/// columns never heap-allocate temporary column vectors.
+enum SmallBuf<T: Copy> {
+    Inline { buf: [T; 16], len: usize },
+    Heap(Vec<T>),
 }
 
-/// Finds the start of a run of exactly `run` backticks at or after `from`.
-fn closing_backticks(chars: &[char], from: usize, run: usize) -> Option<usize> {
-    let mut index = from;
-    while index < chars.len() {
-        let length = chars.iter().skip(index).take_while(|c| **c == '`').count();
-        if length == run {
-            return Some(index);
+impl<T: Copy> SmallBuf<T> {
+    fn new(zero: T) -> Self {
+        SmallBuf::Inline {
+            buf: [zero; 16],
+            len: 0,
         }
-        index += length.max(1);
     }
-    None
+
+    fn clear(&mut self) {
+        match self {
+            SmallBuf::Inline { len, .. } => *len = 0,
+            SmallBuf::Heap(v) => v.clear(),
+        }
+    }
+
+    fn push(&mut self, value: T) {
+        match self {
+            SmallBuf::Inline { buf, len } => {
+                if *len < buf.len() {
+                    buf[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(32);
+                    v.extend_from_slice(&buf[..*len]);
+                    v.push(value);
+                    *self = SmallBuf::Heap(v);
+                }
+            }
+            SmallBuf::Heap(v) => v.push(value),
+        }
+    }
+
+    fn remove_first(&mut self) {
+        match self {
+            SmallBuf::Inline { buf, len } if *len > 0 => {
+                buf.copy_within(1..*len, 0);
+                *len -= 1;
+            }
+            SmallBuf::Inline { .. } => {}
+            SmallBuf::Heap(v) if !v.is_empty() => {
+                v.remove(0);
+            }
+            SmallBuf::Heap(_) => {}
+        }
+    }
+
+    fn pop(&mut self) {
+        match self {
+            SmallBuf::Inline { len, .. } if *len > 0 => *len -= 1,
+            SmallBuf::Inline { .. } => {}
+            SmallBuf::Heap(v) => {
+                v.pop();
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        match self {
+            SmallBuf::Inline { buf, len } => &buf[..*len],
+            SmallBuf::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Splits a pipe table row at the pipes that are not escaped and not in a code span,
+/// writing cell byte ranges `(start, end)` into `out`. Returns `false` when the line has no such pipe.
+fn split_pipes(
+    line: &str,
+    raw_html: bool,
+    parser: &mut dyn CellParser,
+    out: &mut SmallBuf<(usize, usize)>,
+) -> bool {
+    out.clear();
+    let bytes = line.as_bytes();
+    let mut cell_start = 0usize;
+    let mut pipes = 0usize;
+    let mut index = 0usize;
+    let mut no_more_gt = false;
+    let mut iter_steps = 0usize;
+    while let Some(&b) = bytes.get(index) {
+        crate::step(1);
+        if (iter_steps & 255) == 0 && !parser.can_read() {
+            return false;
+        }
+        iter_steps += 1;
+        match b {
+            b'\\' => {
+                index += 1;
+                if let Some(ch) = line.get(index..).and_then(|s| s.chars().next()) {
+                    index += ch.len_utf8();
+                }
+            }
+            b'`' => {
+                let mut run = 1;
+                while bytes.get(index + run) == Some(&b'`') {
+                    run += 1;
+                    if (run & 255) == 0 && !parser.can_read() {
+                        return false;
+                    }
+                }
+                match closing_backticks(bytes, index + run, run, parser) {
+                    Ok(Some(close)) => index = close + run,
+                    Ok(None) => index += run,
+                    Err(()) => return false,
+                }
+            }
+            b'<' if raw_html
+                && !no_more_gt
+                && bytes.get(index + 1) == Some(&b'?')
+                && bytes.get(index + 2).is_some_and(u8::is_ascii_alphabetic) =>
+            {
+                if let Some(rest) = bytes.get(index + 3..) {
+                    match find_gt_checked(rest, parser) {
+                        Ok(Some(end)) => {
+                            crate::step(end + 1);
+                            index += 4 + end;
+                        }
+                        Ok(None) => {
+                            crate::step(rest.len());
+                            no_more_gt = true;
+                            index += 1;
+                        }
+                        Err(()) => return false,
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+            b'|' => {
+                pipes += 1;
+                out.push((cell_start, index));
+                index += 1;
+                cell_start = index;
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    if pipes == 0 {
+        return false;
+    }
+    out.push((cell_start, line.len()));
+    if out
+        .as_slice()
+        .first()
+        .is_some_and(|&(s, e)| is_blank(line.get(s..e).unwrap_or("")))
+    {
+        out.remove_first();
+    }
+    if out
+        .as_slice()
+        .last()
+        .is_some_and(|&(s, e)| is_blank(line.get(s..e).unwrap_or("")))
+    {
+        out.pop();
+    }
+    true
+}
+
+/// Scans `bytes` for the next `>` in bounded chunks, aborting with `Err(())`
+/// when `parser.can_read()` expires.
+fn find_gt_checked(bytes: &[u8], parser: &mut dyn CellParser) -> Result<Option<usize>, ()> {
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        if !parser.can_read() {
+            return Err(());
+        }
+        let end = (offset + 256).min(bytes.len());
+        if let Some(rel) = bytes[offset..end].iter().position(|&ch| ch == b'>') {
+            return Ok(Some(offset + rel));
+        }
+        offset = end;
+    }
+    Ok(None)
+}
+
+/// Finds the start of a run of exactly `run` backticks at or after `from`,
+/// aborting with `Err(())` when `parser.can_read()` expires.
+fn closing_backticks(
+    bytes: &[u8],
+    from: usize,
+    run: usize,
+    parser: &mut dyn CellParser,
+) -> Result<Option<usize>, ()> {
+    let mut index = from;
+    while index < bytes.len() {
+        if !parser.can_read() {
+            return Err(());
+        }
+        let chunk_end = (index + 256).min(bytes.len());
+        let Some(rel) = bytes[index..chunk_end].iter().position(|&ch| ch == b'`') else {
+            index = chunk_end;
+            continue;
+        };
+        index += rel;
+        let mut length = 1;
+        while bytes.get(index + length) == Some(&b'`') {
+            length += 1;
+            if (length & 255) == 0 && !parser.can_read() {
+                return Err(());
+            }
+        }
+        if length == run {
+            return Ok(Some(index));
+        }
+        index += length;
+    }
+    Ok(None)
+}
+
+/// Scans `bytes` in 256-byte chunks for `needle`, aborting with `Err(())` when
+/// `parser.can_read()` expires.
+fn chunked_contains_byte(
+    bytes: &[u8],
+    needle: u8,
+    parser: &mut dyn CellParser,
+) -> Result<bool, ()> {
+    for chunk in bytes.chunks(256) {
+        if !parser.can_read() {
+            return Err(());
+        }
+        if chunk.contains(&needle) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Checks whether `line` contains only ASCII `SPACE` bytes in 256-byte chunks,
+/// aborting with `Err(())` when `parser.can_read()` expires.
+fn chunked_is_blank(line: &str, parser: &mut dyn CellParser) -> Result<bool, ()> {
+    for chunk in line.as_bytes().chunks(256) {
+        if !parser.can_read() {
+            return Err(());
+        }
+        if chunk
+            .iter()
+            .any(|&b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Finds the last `<?` in `line` by scanning backwards in 256-byte chunks,
+/// returning the slice after `<?` or aborting with `Err(())` when
+/// `parser.can_read()` expires.
+fn chunked_rsplit_once_pi<'a>(
+    line: &'a str,
+    parser: &mut dyn CellParser,
+) -> Result<Option<&'a str>, ()> {
+    let bytes = line.as_bytes();
+    let mut hi = bytes.len();
+    while hi >= 2 {
+        if !parser.can_read() {
+            return Err(());
+        }
+        let lo = hi.saturating_sub(256);
+        if let Some(rel) = bytes[lo..hi].windows(2).rposition(|w| w == b"<?") {
+            return Ok(line.get(lo + rel + 2..));
+        }
+        hi = if lo == 0 { 0 } else { lo + 1 };
+    }
+    Ok(None)
 }
 
 /// Parses the separator line of a pipe table. Returns the alignment and the width (dashes and colons) of each column.
-fn pipe_separator(line: &str) -> Option<Vec<(Alignment, usize)>> {
-    if !line.contains('|') || !line.contains('-') {
+fn pipe_separator(line: &str, parser: &mut dyn CellParser) -> Option<SmallBuf<(Alignment, usize)>> {
+    let bytes = line.as_bytes();
+    let (mut has_pipe, mut has_dash) = (false, false);
+    for chunk in bytes.chunks(256) {
+        if !parser.can_read() {
+            return None;
+        }
+        for &b in chunk {
+            match b {
+                b'|' => has_pipe = true,
+                b'-' => has_dash = true,
+                b' ' | b'+' | b':' => {}
+                _ => return None,
+            }
+        }
+    }
+    if !has_pipe || !has_dash {
         return None;
     }
-    if !line
-        .chars()
-        .all(|c| matches!(c, ' ' | '|' | '+' | ':' | '-'))
-    {
-        return None;
+    let mut parts = line.split(['|', '+']).peekable();
+    if parts.peek().is_some_and(|part| is_blank(part)) {
+        parts.next();
     }
-    let mut parts: Vec<&str> = line.split(['|', '+']).collect();
-    if parts.first().is_some_and(|part| is_blank(part)) {
-        parts.remove(0);
-    }
-    if parts.last().is_some_and(|part| is_blank(part)) {
-        parts.pop();
-    }
-    parts
-        .iter()
-        .map(|part| {
-            let part = part.trim_matches(SPACE);
-            let left = part.starts_with(':');
-            let right = part.ends_with(':') && part.len() > 1;
-            let dashes = part.trim_matches(':');
-            if dashes.is_empty() || !dashes.chars().all(|c| c == '-') {
+    let mut out = SmallBuf::new((Alignment::AlignDefault, 0));
+    let mut budget_bytes = 0usize;
+    while let Some(part) = parts.next() {
+        budget_bytes += part.len().max(1);
+        if budget_bytes >= 256 {
+            if !parser.can_read() {
                 return None;
             }
-            let align = match (left, right) {
-                (true, true) => Alignment::AlignCenter,
-                (true, false) => Alignment::AlignLeft,
-                (false, true) => Alignment::AlignRight,
-                (false, false) => Alignment::AlignDefault,
-            };
-            Some((align, part.chars().count()))
-        })
-        .collect()
+            budget_bytes = 0;
+        }
+        if parts.peek().is_none() && is_blank(part) {
+            break;
+        }
+        let part = part.trim_matches(SPACE);
+        let left = part.starts_with(':');
+        let right = part.ends_with(':') && part.len() > 1;
+        let dashes = part.trim_matches(':');
+        if dashes.is_empty() {
+            return None;
+        }
+        for (chunk_idx, chunk) in dashes.as_bytes().chunks(256).enumerate() {
+            if chunk_idx > 0 && !parser.can_read() {
+                return None;
+            }
+            if !chunk.iter().all(|&b| b == b'-') {
+                return None;
+            }
+        }
+        let align = match (left, right) {
+            (true, true) => Alignment::AlignCenter,
+            (true, false) => Alignment::AlignLeft,
+            (false, true) => Alignment::AlignRight,
+            (false, false) => Alignment::AlignDefault,
+        };
+        out.push((align, part.len()));
+    }
+    Some(out)
 }
 
 /// Makes a pipe table row with exactly `count` cells: missing cells are empty and extra cells are dropped.
-fn pipe_row(cells: &[String], count: usize, parser: &mut dyn CellParser) -> Row {
-    let cells = (0..count)
-        .map(|index| inline_cell(cells.get(index).map_or("", String::as_str), parser))
-        .collect();
+fn pipe_row(
+    line: &str,
+    cells: &[(usize, usize)],
+    count: usize,
+    parser: &mut dyn CellParser,
+) -> Row {
+    let mut row_cells = Vec::with_capacity(count);
+    for index in 0..count {
+        let slice = cells
+            .get(index)
+            .and_then(|&(s, e)| line.get(s..e))
+            .unwrap_or("");
+        row_cells.push(inline_cell(slice, parser));
+    }
     Row {
         attr: Attr::default(),
-        cells,
+        cells: row_cells,
     }
 }
 
@@ -389,57 +643,88 @@ fn pipe_table<L: AsRef<str>>(
     if indent(header_line) > 3 {
         return None;
     }
-    let header = split_pipes(header_line, options.extensions.contains(Extension::RawHtml))?;
+    // The separator check is cheap and fails for most lines, so it comes first.
     let separator_line = lines.get(1)?.as_ref();
-    let separator = pipe_separator(separator_line)?;
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let separator = pipe_separator(separator_line, parser)?;
+    let sep = separator.as_slice();
+    let raw_html = options.extensions.contains(Extension::RawHtml);
+    let count = sep.len();
+    let mut cells_buf = SmallBuf::new((0usize, 0usize));
+    if !split_pipes(header_line, raw_html, parser, &mut cells_buf) {
+        return None;
+    }
+    let head = vec![pipe_row(header_line, cells_buf.as_slice(), count, parser)];
+    let mut body: Vec<Row> = Vec::new();
     let mut pos = 2;
     let mut scanned_pi_end = false;
     while let Some(line) = lines.get(pos) {
+        if !parser.can_read() {
+            return None;
+        }
         let line = line.as_ref();
         if is_blank(line) {
             break;
         }
         let mut end = pos;
         let mut joined = String::new();
-        if options.extensions.contains(Extension::RawHtml)
-            && !scanned_pi_end
-            && let Some((_, tail)) = line.rsplit_once("<?")
-            && tail.starts_with(|ch: char| ch.is_ascii_alphabetic())
-            && !tail.contains('>')
-        {
-            for (offset, next) in lines.iter().enumerate().skip(pos + 1) {
-                let next = next.as_ref();
-                crate::step(next.len() + 1);
-                if is_blank(next) {
-                    break;
+        if raw_html && !scanned_pi_end {
+            let tail = match chunked_rsplit_once_pi(line, parser) {
+                Ok(tail) => tail,
+                Err(()) => return None,
+            };
+            if let Some(tail) = tail
+                && tail.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                && !match chunked_contains_byte(tail.as_bytes(), b'>', parser) {
+                    Ok(found) => found,
+                    Err(()) => return None,
                 }
-                if next.contains('>') {
-                    end = offset;
-                    for part in &lines[pos..=end] {
-                        if !joined.is_empty() {
-                            joined.push('\n');
-                        }
-                        joined.push_str(part.as_ref());
+            {
+                for (scanned_lines, next) in lines[pos + 1..].iter().enumerate() {
+                    if (scanned_lines & 255) == 0 && !parser.can_read() {
+                        return None;
                     }
-                    break;
+                    let offset = pos + 1 + scanned_lines;
+                    let next = next.as_ref();
+                    crate::step(next.len() + 1);
+                    match chunked_is_blank(next, parser) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(()) => return None,
+                    }
+                    match chunked_contains_byte(next.as_bytes(), b'>', parser) {
+                        Ok(true) => {
+                            end = offset;
+                            for (join_idx, part) in lines[pos..=end].iter().enumerate() {
+                                if (join_idx & 255) == 0 && !parser.can_read() {
+                                    return None;
+                                }
+                                if !joined.is_empty() {
+                                    joined.push('\n');
+                                }
+                                joined.push_str(part.as_ref());
+                            }
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(()) => return None,
+                    }
                 }
+                scanned_pi_end = end == pos;
             }
-            scanned_pi_end = end == pos;
         }
         let row = if joined.is_empty() { line } else { &joined };
-        let Some(cells) = split_pipes(row, options.extensions.contains(Extension::RawHtml)) else {
+        if !split_pipes(row, raw_html, parser, &mut cells_buf) {
             break;
-        };
-        rows.push(cells);
+        }
+        body.push(pipe_row(row, cells_buf.as_slice(), count, parser));
         pos = end + 1;
     }
     let used = lines.get(..pos).unwrap_or(&[]);
     let wide = used
         .iter()
         .any(|line| line.as_ref().chars().count() > options.columns);
-    let total: usize = separator.iter().map(|(_, width)| width).sum();
-    let col_specs = separator
+    let total: usize = sep.iter().map(|(_, width)| width).sum();
+    let col_specs = sep
         .iter()
         .map(|(align, width)| ColSpec {
             align: *align,
@@ -449,12 +734,6 @@ fn pipe_table<L: AsRef<str>>(
                 ColWidth::ColWidthDefault
             },
         })
-        .collect();
-    let count = separator.len();
-    let head = vec![pipe_row(&header, count, parser)];
-    let body = rows
-        .iter()
-        .map(|cells| pipe_row(cells, count, parser))
         .collect();
     let parts = Parts {
         col_specs,
@@ -492,7 +771,7 @@ impl CellParser for Parser {
             // is text and not an escaped line break.
             vec![self.placeholder(&format!("{t}\\"))]
         } else {
-            vec![self.placeholder(t)]
+            self.inline_or_placeholder(t)
         }
     }
 
@@ -504,5 +783,9 @@ impl CellParser for Parser {
 
     fn attributes(&mut self, text: &str) -> Option<Attr> {
         self.parse_attr(text.trim_matches(SPACE))
+    }
+
+    fn can_read(&mut self) -> bool {
+        Parser::can_read(self)
     }
 }

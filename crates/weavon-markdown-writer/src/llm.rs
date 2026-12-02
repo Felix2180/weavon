@@ -60,7 +60,9 @@ impl W<'_> {
         let marker = alert_marker(&callout.kind);
         let title = match callout.title.as_deref() {
             Some(title) if !title.trim().is_empty() => Some(Text::from(title)),
-            _ if !marker.eq_ignore_ascii_case(callout.kind.as_str()) => Some(callout.kind.title()),
+            _ if !marker.eq_ignore_ascii_case(callout.kind.as_str()) => {
+                Some(Text::from(callout.kind.title()))
+            }
             _ => None,
         };
         let mut inner = literal(format!("[!{marker}]")) + cr();

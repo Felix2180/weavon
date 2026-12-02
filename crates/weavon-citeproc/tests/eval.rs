@@ -28,17 +28,23 @@ fn plain(json: &str) -> Vec<Inline> {
 /// empty class list; the oracle output shows that step.
 fn drop_quoted_class(inlines: &mut [Inline]) {
     for inline in inlines {
-        if let Inline::Span(attr, _) = inline
-            && attr.classes == ["csl-quoted"]
+        if let Inline::Span(b) = inline
+            && b.0.classes == ["csl-quoted"]
         {
-            attr.classes.clear();
+            b.0.classes.clear();
         }
         match inline {
-            Inline::Span(_, parts)
-            | Inline::Emph(parts)
-            | Inline::Strong(parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Underline(parts) => drop_quoted_class(parts),
+            Inline::Emph(parts) | Inline::Strong(parts) | Inline::Underline(parts) => {
+                drop_quoted_class(parts)
+            }
+            Inline::Span(b) => {
+                let (_, parts) = &mut **b;
+                drop_quoted_class(parts)
+            }
+            Inline::Link(b) => {
+                let (_, parts, _) = &mut **b;
+                drop_quoted_class(parts)
+            }
             _ => {}
         }
     }

@@ -12,7 +12,7 @@ mod write;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use weavon_ast::{Citation, CitationMode, Inline, Meta, MetaValue, Pandoc};
+use weavon_ast::{Citation, CitationMode, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_citeproc::filter::BibFormat;
 use weavon_core::{
     Context, Error, Limits, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer,
@@ -20,7 +20,7 @@ use weavon_core::{
 };
 use weavon_latex_reader::{FieldOptions, parse_field_inlines};
 
-type Fields = BTreeMap<String, MetaValue>;
+type Fields = BTreeMap<Text, MetaValue>;
 
 /// Returns the text reader for BibTeX, BibLaTeX or RIS.
 pub fn reader(format: &str) -> Option<Reader> {
@@ -121,7 +121,7 @@ fn document(references: Vec<MetaValue>) -> Pandoc {
     };
     meta.insert(
         "nocite",
-        MetaValue::MetaInlines(vec![Inline::Cite(
+        MetaValue::MetaInlines(vec![Inline::cite(
             vec![citation],
             vec![Inline::Str("[@*]".into())],
         )]),
@@ -171,7 +171,7 @@ fn words(text: &str) -> Vec<Inline> {
     out
 }
 
-fn string(map: &mut Fields, key: &str, value: impl Into<String>) {
+fn string(map: &mut Fields, key: &str, value: impl Into<Text>) {
     map.insert(key.into(), MetaValue::MetaString(value.into()));
 }
 
@@ -225,8 +225,8 @@ fn diagnostic(
     }
     if let Locations::Bibliography(file) = locations {
         return Error::Bibliography {
-            file: format!("'{file}'"),
-            message,
+            file: format!("'{file}'").into(),
+            message: message.into(),
         };
     }
     let location = if name.is_empty() {
@@ -234,10 +234,13 @@ fn diagnostic(
     } else {
         format!("{name:?} ")
     };
-    Error::Parse(format!(
-        "Error at {location}{message}\n{source}\n{}",
-        format_args!("{:>column$}", "^")
-    ))
+    Error::Parse(
+        format!(
+            "Error at {location}{message}\n{source}\n{}",
+            format_args!("{:>column$}", "^")
+        )
+        .into(),
+    )
 }
 
 enum EndOfInput {
@@ -360,7 +363,7 @@ mod tests {
         for item in &items {
             assert_eq!(
                 map(item)["title"],
-                MetaValue::MetaInlines(vec![Inline::RawInline(
+                MetaValue::MetaInlines(vec![Inline::raw_inline(
                     weavon_ast::Format::new("latex"),
                     r"\zzu".into(),
                 )])
@@ -536,7 +539,10 @@ mod tests {
         let Writer::Text(writer) = writer(format).unwrap() else {
             panic!()
         };
-        writer.write(doc, options, &mut Context::pure()).unwrap()
+        writer
+            .write(doc, options, &mut Context::pure())
+            .unwrap()
+            .into_string()
     }
 
     fn standalone(format: &str, source: &str) -> WriterOptions {

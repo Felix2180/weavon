@@ -1,7 +1,8 @@
 //! Emoji and their aliases, from the `emojis` package 0.1.5 (BSD-3-Clause),
 //! with data from GitHub `gemoji` (MIT).
 
-use super::tables::{ALIAS_BY_EMOJI, EMOJI_BY_ALIAS, EMOJI_STARTS};
+use super::packed;
+use super::tables::{ALIAS_BY_EMOJI, EMOJI_BY_ALIAS, EMOJI_STARTS, EMOJI_TEXT};
 use weavon_ast::Text;
 
 /// The largest number of characters of an emoji in [`ALIAS_BY_EMOJI`].
@@ -16,7 +17,8 @@ const MAX_EMOJI_CHARS: usize = 8;
 /// assert_eq!(emoji_from_alias("nosuch"), None);
 /// ```
 pub fn emoji_from_alias(alias: &str) -> Option<&'static str> {
-    lookup(&EMOJI_BY_ALIAS, alias)
+    count_lookup();
+    packed::lookup(EMOJI_TEXT, &EMOJI_BY_ALIAS, alias)
 }
 
 /// Returns the first alias of an emoji.
@@ -28,7 +30,23 @@ pub fn emoji_from_alias(alias: &str) -> Option<&'static str> {
 /// assert_eq!(alias_from_emoji("a"), None);
 /// ```
 pub fn alias_from_emoji(emoji: &str) -> Option<&'static str> {
-    lookup(&ALIAS_BY_EMOJI, emoji)
+    count_lookup();
+    let index = ALIAS_BY_EMOJI
+        .binary_search_by(|&index| row(index).1.cmp(emoji))
+        .ok()?;
+    ALIAS_BY_EMOJI.get(index).map(|&index| row(index).0)
+}
+
+/// Returns the alias and the emoji of a row of [`EMOJI_BY_ALIAS`].
+fn row(index: u16) -> (&'static str, &'static str) {
+    EMOJI_BY_ALIAS
+        .get(usize::from(index))
+        .map_or(("", ""), |&(alias, emoji)| {
+            (
+                packed::text(EMOJI_TEXT, alias),
+                packed::text(EMOJI_TEXT, emoji),
+            )
+        })
 }
 
 /// Replaces each emoji in a text with its first alias.
@@ -80,27 +98,66 @@ thread_local! {
     static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn lookup(table: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+fn count_lookup() {
     #[cfg(test)]
     LOOKUPS.set(LOOKUPS.get() + 1);
-    let index = table.binary_search_by(|&(k, _)| k.cmp(key)).ok()?;
-    table.get(index).map(|&(_, value)| value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn by_alias() -> impl Iterator<Item = (&'static str, &'static str)> {
+        EMOJI_BY_ALIAS.iter().map(|&(alias, emoji)| {
+            (
+                packed::text(EMOJI_TEXT, alias),
+                packed::text(EMOJI_TEXT, emoji),
+            )
+        })
+    }
+
+    /// The emoji and the first alias of each row of [`ALIAS_BY_EMOJI`].
+    fn by_emoji() -> impl Iterator<Item = (&'static str, &'static str)> {
+        ALIAS_BY_EMOJI.iter().map(|&index| {
+            let (alias, emoji) = row(index);
+            (emoji, alias)
+        })
+    }
+
     #[test]
     fn tables_are_sorted_and_the_length_limit_holds() {
-        assert!(EMOJI_BY_ALIAS.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert!(ALIAS_BY_EMOJI.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        packed::assert_valid(EMOJI_TEXT, EMOJI_BY_ALIAS.iter().flat_map(|&(a, b)| [a, b]));
+        assert!(
+            ALIAS_BY_EMOJI
+                .iter()
+                .all(|&row| usize::from(row) < EMOJI_BY_ALIAS.len())
+        );
+        assert!(by_alias().zip(by_alias().skip(1)).all(|(a, b)| a.0 < b.0));
+        assert!(by_emoji().zip(by_emoji().skip(1)).all(|(a, b)| a.0 < b.0));
         assert!(EMOJI_STARTS.windows(2).all(|pair| pair[0] < pair[1]));
-        let longest = ALIAS_BY_EMOJI
-            .iter()
-            .map(|(emoji, _)| emoji.chars().count())
-            .max();
+        let longest = by_emoji().map(|(emoji, _)| emoji.chars().count()).max();
         assert_eq!(longest, Some(MAX_EMOJI_CHARS));
+    }
+
+    // The fingerprints of the two `[(&str, &str)]` tables before they were packed.
+    #[test]
+    fn each_alias_and_each_emoji_round_trip() {
+        let fields = by_alias().flat_map(|(alias, emoji)| [alias, emoji]);
+        assert_eq!(packed::fingerprint(fields), 0x4E02_6639_3D33_522F);
+        let fields = by_emoji().flat_map(|(emoji, alias)| [emoji, alias]);
+        assert_eq!(packed::fingerprint(fields), 0xBD36_AD21_256B_93A9);
+        assert_eq!(ALIAS_BY_EMOJI.len(), 1870);
+        for (alias, emoji) in by_alias() {
+            assert_eq!(emoji_from_alias(alias), Some(emoji));
+            assert_eq!(emoji_from_alias(&format!("{alias}\0")), None);
+        }
+        for (emoji, alias) in by_emoji() {
+            assert_eq!(alias_from_emoji(emoji), Some(alias));
+            assert_eq!(emoji_from_alias(alias), Some(emoji));
+            assert_eq!(alias_from_emoji(&format!("{emoji}\0")), None);
+        }
+        assert_eq!(emoji_from_alias(""), None);
+        assert_eq!(alias_from_emoji(""), None);
     }
 
     #[test]

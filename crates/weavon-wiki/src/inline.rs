@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use weavon_ast::{Attr, Block, Format, Inline, MathType, QuoteType, Target};
+use weavon_ast::{Attr, Block, Format, Inline, MathType, QuoteType, Target, Text};
 use weavon_core::Extension;
 use weavon_core::Result;
 use weavon_core::shared::{named_entity, numeric_entity, stringify};
@@ -62,7 +62,7 @@ impl Parser<'_> {
                         if index > 0 {
                             result.push(Inline::LineBreak);
                         }
-                        result.push(Inline::Code(Attr::default(), preformatted_text(line)));
+                        result.push(Inline::code(Attr::default(), preformatted_text(line)));
                     }
                 } else {
                     let items = self.inline_range(scan, at, next, depth, &delimiters)?;
@@ -181,7 +181,7 @@ impl Parser<'_> {
                         }
                     }
                     if self.wiki == Wiki::Doku && mark == "''" {
-                        Inline::Code(Attr::default(), stringify(&content))
+                        Inline::code(Attr::default(), stringify(&content))
                     } else {
                         wrap(mark, content)
                     }
@@ -332,7 +332,7 @@ impl Parser<'_> {
     ) -> Result<Parsed> {
         let color = &scan.text[at + 7..region.body - 1];
         let content = self.inlines(scan, region.body, region.close, depth)?;
-        let node = Inline::Span(
+        let node = Inline::span(
             Attr::new("", vec![], vec![("color".into(), color.into())]),
             content,
         );
@@ -351,7 +351,7 @@ impl Parser<'_> {
             "sup" => Inline::Superscript(content),
             "sub" => Inline::Subscript(content),
             "u" => Inline::Underline(content),
-            "mark" | "kbd" => Inline::Span(Attr::new("", vec![name.into()], vec![]), content),
+            "mark" | "kbd" => Inline::span(Attr::new("", vec![name.into()], vec![]), content),
             _ => Inline::Strikeout(content),
         };
         Ok(Some((region.end, Some(node))))
@@ -417,12 +417,12 @@ impl Parser<'_> {
             if tail.starts_with("{{") {
                 let node = match self.wiki {
                     Wiki::Media => {
-                        Inline::RawInline(Format("mediawiki".into()), scan.text[at..r.end].into())
+                        Inline::raw_inline(Format("mediawiki".into()), scan.text[at..r.end].into())
                     }
                     Wiki::Doku => return Ok(None),
-                    Wiki::Creole if r.body == at + 3 => Inline::Code(Attr::default(), inner.into()),
+                    Wiki::Creole if r.body == at + 3 => Inline::code(Attr::default(), inner.into()),
                     Wiki::Creole => creole_image(inner),
-                    Wiki::Jira => Inline::Code(Attr::default(), decode_entities(inner)),
+                    Wiki::Jira => Inline::code(Attr::default(), decode_entities(inner).into()),
                 };
                 return Ok(Some((r.end, Some(node))));
             }
@@ -435,7 +435,7 @@ impl Parser<'_> {
                 let id = &tail[8..8 + close];
                 return Ok(Some((
                     at + 9 + close,
-                    Some(Inline::Span(Attr::new(id, vec![], vec![]), vec![])),
+                    Some(Inline::span(Attr::new(id, vec![], vec![]), vec![])),
                 )));
             }
             if tail.starts_with('!')
@@ -459,7 +459,7 @@ impl Parser<'_> {
                 }
                 return Ok(Some((
                     at + close + 2,
-                    Some(Inline::Image(attr, vec![], Target::new(url, ""))),
+                    Some(Inline::image(attr, vec![], Target::new(url, ""))),
                 )));
             }
         }
@@ -556,20 +556,20 @@ impl Parser<'_> {
                 let node = match name.as_str() {
                     "nowiki" => {
                         let content = if self.wiki == Wiki::Media {
-                            decode_entities(body)
+                            decode_entities(body).into()
                         } else {
-                            body.into()
+                            Text::new(body)
                         };
                         Inline::Str(content)
                     }
                     "php" if self.wiki == Wiki::Doku => {
-                        Inline::RawInline(Format("html".into()), php(body))
+                        Inline::raw_inline(Format("html".into()), php(body).into())
                     }
                     "html" if self.wiki == Wiki::Doku => {
-                        Inline::RawInline(Format("html".into()), body.into())
+                        Inline::raw_inline(Format("html".into()), body.into())
                     }
                     "latex" if self.wiki == Wiki::Doku => {
-                        Inline::RawInline(Format("latex".into()), body.into())
+                        Inline::raw_inline(Format("latex".into()), body.into())
                     }
                     "math" => Inline::Math(MathType::InlineMath, body.trim().into()),
                     "code" | "tt" | "hask" | "samp" | "var" => {
@@ -582,11 +582,11 @@ impl Parser<'_> {
                         } {
                             attr.classes.push(class.into());
                         }
-                        let code = Inline::Code(attr, decode_entities(body));
+                        let code = Inline::code(attr, decode_entities(body).into());
                         let s = body.trim();
                         if let Some(value) = s.strip_prefix("''").and_then(|x| x.strip_suffix("''"))
                         {
-                            Inline::Emph(vec![Inline::Code(Attr::default(), value.into())])
+                            Inline::Emph(vec![Inline::code(Attr::default(), value.into())])
                         } else {
                             code
                         }
@@ -627,7 +627,7 @@ impl Parser<'_> {
         {
             return Ok(Some((
                 tag.end,
-                Some(Inline::RawInline(
+                Some(Inline::raw_inline(
                     Format("html".into()),
                     scan.text[at..tag.end].into(),
                 )),
@@ -650,7 +650,7 @@ impl Parser<'_> {
                 self.inlines(scan, start, stop, depth)?
             }
         } else {
-            vec![Inline::Str(url.clone())]
+            vec![Inline::Str(url.as_str().into())]
         };
         Ok(Some((r.end, Some(link(Attr::default(), label, &url, "")))))
     }
@@ -784,10 +784,10 @@ impl Parser<'_> {
                 preserve_edge_space(&mut content, &scan.text[start..end]);
                 content
             } else {
-                vec![Inline::Str(file.clone())]
+                vec![Inline::Str(file.as_str().into())]
             };
             let title = stringify(&content);
-            return Ok(Some(Inline::Image(attr, content, Target::new(file, title))));
+            return Ok(Some(Inline::image(attr, content, Target::new(file, title))));
         }
         Ok(None)
     }
@@ -824,7 +824,7 @@ impl Parser<'_> {
             }
             let label = if rest.trim().is_empty() {
                 self.external_count += 1;
-                vec![Inline::Str(self.external_count.to_string())]
+                vec![Inline::Str(self.external_count.to_string().into())]
             } else {
                 self.inlines(scan, r.body + size, r.close, depth)?
             };
@@ -852,7 +852,8 @@ impl Parser<'_> {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         if !query.is_empty() {
             dimensions(&mut attr, query.split('&').next().unwrap_or(""));
-            attr.attributes.push(("query".into(), format!("?{query}")));
+            attr.attributes
+                .push(("query".into(), format!("?{query}").into()));
         }
         let caption = if label.is_empty() {
             let name = path.rsplit([':', '/']).next().unwrap_or(path);
@@ -860,7 +861,7 @@ impl Parser<'_> {
         } else {
             self.inlines(scan, r.close - label.len(), r.close, depth)?
         };
-        Ok(Inline::Image(
+        Ok(Inline::image(
             attr,
             caption,
             Target::new(doku_target(path), ""),
@@ -887,7 +888,7 @@ fn creole_link(scan: &Scan<'_>, r: Region) -> Parsed {
 
 fn creole_image(text: &str) -> Inline {
     let (path, label) = text.split_once('|').unwrap_or((text, ""));
-    Inline::Image(
+    Inline::image(
         Attr::default(),
         vec![Inline::Str(label.into())],
         Target::new(path, ""),
@@ -949,12 +950,12 @@ fn preserve_edge_space(items: &mut Vec<Inline>, text: &str) {
 
 fn append_code(items: &mut Vec<Inline>, text: &str) {
     if !text.is_empty() {
-        items.push(Inline::Code(Attr::default(), preformatted_text(text)));
+        items.push(Inline::code(Attr::default(), preformatted_text(text)));
     }
 }
 
-fn preformatted_text(text: &str) -> String {
-    let mut result = String::new();
+fn preformatted_text(text: &str) -> Text {
+    let mut result = Text::default();
     let mut column = 0;
     for ch in decode_entities(text).chars() {
         if ch == '\t' {
@@ -971,7 +972,7 @@ fn preformatted_text(text: &str) -> String {
 
 pub(crate) fn code_runs(items: Vec<Inline>, attr: &Attr) -> Vec<Inline> {
     let mut result = Vec::new();
-    let mut run = String::new();
+    let mut run = Text::default();
     for item in items {
         let item = match item {
             Inline::Str(text) => {
@@ -984,16 +985,19 @@ pub(crate) fn code_runs(items: Vec<Inline>, attr: &Attr) -> Vec<Inline> {
             }
             Inline::Emph(items) => Inline::Emph(code_runs(items, attr)),
             Inline::Strong(items) => Inline::Strong(code_runs(items, attr)),
-            Inline::Link(tags, items, target) => Inline::Link(tags, code_runs(items, attr), target),
+            Inline::Link(b) => {
+                let (tags, items, target) = *b;
+                Inline::link(tags, code_runs(items, attr), target)
+            }
             item => item,
         };
         if !run.is_empty() {
-            result.push(Inline::Code(attr.clone(), std::mem::take(&mut run)));
+            result.push(Inline::code(attr.clone(), std::mem::take(&mut run)));
         }
         result.push(item);
     }
     if !run.is_empty() {
-        result.push(Inline::Code(attr.clone(), run));
+        result.push(Inline::code(attr.clone(), run));
     }
     result
 }
@@ -1032,7 +1036,7 @@ fn dimensions(attr: &mut Attr, size: &str) -> bool {
 }
 
 pub(crate) fn link(attr: Attr, content: Vec<Inline>, url: &str, title: &str) -> Inline {
-    Inline::Link(attr, content, Target::new(url, title))
+    Inline::link(attr, content, Target::new(url, title))
 }
 
 fn wide(ch: char) -> bool {
@@ -1183,7 +1187,7 @@ pub(crate) fn decode_entities(text: &str) -> String {
 #[derive(Default)]
 struct InlineBuffer {
     items: Vec<Inline>,
-    word: String,
+    word: Text,
 }
 
 impl InlineBuffer {

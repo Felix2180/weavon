@@ -28,8 +28,11 @@ pub fn inspect_tree<'a>(
             pending.extend(items.iter().map(|i| (child, I(i))));
         };
         match node {
-            B(Block::Para(items) | Block::Plain(items) | Block::Header(_, _, items)) => {
+            B(Block::Para(items) | Block::Plain(items)) => {
                 add_inlines(items);
+            }
+            B(Block::Header(b)) => {
+                add_inlines(&b.2);
             }
             B(Block::LineBlock(lines)) => lines.iter().for_each(|line| add_inlines(line)),
             B(Block::DefinitionList(items)) => {
@@ -38,15 +41,22 @@ pub fn inspect_tree<'a>(
                     pending.extend(defs.iter().flatten().map(|b| (child, B(b))));
                 }
             }
-            B(Block::BlockQuote(items) | Block::Div(_, items))
+            B(Block::BlockQuote(items))
             | I(Inline::Note(items))
             | M(MetaValue::MetaBlocks(items)) => {
                 pending.extend(items.iter().map(|b| (child, B(b))));
             }
-            B(Block::BulletList(items) | Block::OrderedList(_, items)) => {
+            B(Block::Div(b)) => {
+                pending.extend(b.1.iter().map(|b| (child, B(b))));
+            }
+            B(Block::BulletList(items)) => {
                 pending.extend(items.iter().flatten().map(|b| (child, B(b))));
             }
-            B(Block::Figure(_, caption, items)) => {
+            B(Block::OrderedList(b)) => {
+                pending.extend(b.1.iter().flatten().map(|b| (child, B(b))));
+            }
+            B(Block::Figure(bx)) => {
+                let (_, caption, items) = &**bx;
                 if let Some(short) = &caption.short {
                     add_inlines(short);
                 }
@@ -75,13 +85,13 @@ pub fn inspect_tree<'a>(
                 | Inline::Superscript(items)
                 | Inline::Subscript(items)
                 | Inline::SmallCaps(items)
-                | Inline::Quoted(_, items)
-                | Inline::Link(_, items, _)
-                | Inline::Image(_, items, _)
-                | Inline::Span(_, items),
+                | Inline::Quoted(_, items),
             )
             | M(MetaValue::MetaInlines(items)) => add_inlines(items),
-            I(Inline::Cite(citations, items)) => {
+            I(Inline::Link(b) | Inline::Image(b)) => add_inlines(&b.1),
+            I(Inline::Span(b)) => add_inlines(&b.1),
+            I(Inline::Cite(b)) => {
+                let (citations, items) = &**b;
                 add_inlines(items);
                 for citation in citations {
                     add_inlines(&citation.prefix);
@@ -113,10 +123,10 @@ fn rows(table: &Table) -> impl Iterator<Item = &Row> {
 /// Visits the attributes of a block and of its table parts, if it is a table.
 pub fn block_attrs(block: &mut Block, mut visit: impl FnMut(&mut Attr)) {
     match block {
-        Block::Header(_, attr, _)
-        | Block::Div(attr, _)
-        | Block::CodeBlock(attr, _)
-        | Block::Figure(attr, _, _) => visit(attr),
+        Block::Header(b) => visit(&mut b.1),
+        Block::Div(b) => visit(&mut b.0),
+        Block::CodeBlock(b) => visit(&mut b.0),
+        Block::Figure(b) => visit(&mut b.0),
         Block::Table(table) => {
             visit(&mut table.attr);
             visit(&mut table.head.attr);
@@ -149,10 +159,9 @@ pub fn block_attrs(block: &mut Block, mut visit: impl FnMut(&mut Attr)) {
 /// Returns the attributes of an inline element, if it has attributes.
 pub fn inline_attr(inline: &mut Inline) -> Option<&mut Attr> {
     match inline {
-        Inline::Code(attr, _)
-        | Inline::Span(attr, _)
-        | Inline::Image(attr, _, _)
-        | Inline::Link(attr, _, _) => Some(attr),
+        Inline::Code(b) => Some(&mut b.0),
+        Inline::Span(b) => Some(&mut b.0),
+        Inline::Image(b) | Inline::Link(b) => Some(&mut b.0),
         _ => None,
     }
 }

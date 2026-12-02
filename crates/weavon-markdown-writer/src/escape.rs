@@ -68,12 +68,12 @@ impl W<'_> {
                 }
                 out
             } else {
-                text.to_owned()
+                Text::new(text)
             };
             return ascii_text(text, self.opts.prefer_ascii);
         }
         if self.variant == Variant::Markua {
-            return text.replace("//", "~/~/");
+            return Text::from(text.replace("//", "~/~/"));
         }
         let commonmark = self.variant == Variant::Commonmark;
         let escapable = commonmark || self.has(Extension::AllSymbolsEscapable);
@@ -197,10 +197,10 @@ impl W<'_> {
             return escaped;
         }
         if raw == "-" || raw == "+" {
-            return format!("\\{raw}");
+            return format!("\\{raw}").into();
         }
         if alone && raw == "%" && self.has(Extension::PandocTitleBlock) {
-            return format!("\\{escaped}");
+            return format!("\\{escaped}").into();
         }
         if alone
             && let Some(label) = raw.strip_prefix("(@").and_then(|r| r.strip_suffix(')'))
@@ -208,7 +208,7 @@ impl W<'_> {
                 .chars()
                 .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
         {
-            return format!("\\(@{}\\)", self.escape_text(label));
+            return format!("\\(@{}\\)", self.escape_text(label)).into();
         }
         if raw
             .as_bytes()
@@ -220,7 +220,7 @@ impl W<'_> {
                 .is_some_and(|b| matches!(b, b'.' | b')'))
         {
             return match escaped.split_at_checked(9) {
-                Some((digits, suffix)) => format!("{digits}\\{suffix}"),
+                Some((digits, suffix)) => format!("{digits}\\{suffix}").into(),
                 None => escaped,
             };
         }
@@ -266,9 +266,9 @@ fn marker_parts(text: &str, loose: bool) -> Option<(bool, &str, char)> {
 pub(crate) fn ordered_marker(text: &str) -> Option<Text> {
     let (open, number, delim) = marker_parts(text, false)?;
     Some(if open {
-        format!("\\({number}\\{delim}")
+        format!("\\({number}\\{delim}").into()
     } else {
-        format!("{number}\\{delim}")
+        format!("{number}\\{delim}").into()
     })
 }
 

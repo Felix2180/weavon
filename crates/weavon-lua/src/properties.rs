@@ -106,78 +106,75 @@ pub(crate) fn get_property(lua: &Lua, node: &Node, key: &str) -> mlua::Result<Va
     match node {
         Node::Inline(inline) => match (key, inline) {
             ("tag", _) => push::text(lua, inline_tag(inline)),
-            ("attr", Inline::Code(attr, _))
-            | ("attr", Inline::Image(attr, ..))
-            | ("attr", Inline::Link(attr, ..))
-            | ("attr", Inline::Span(attr, _)) => push::attr(lua, attr),
-            ("caption", Inline::Image(_, caption, _)) => push::inlines(lua, caption),
-            ("citations", Inline::Cite(citations, _)) => push::list(lua, citations, push::citation),
-            ("content", Inline::Cite(_, content))
-            | ("content", Inline::Emph(content))
-            | ("content", Inline::Link(_, content, _))
+            ("attr", Inline::Code(b)) => push::attr(lua, &b.0),
+            ("attr", Inline::Image(b) | Inline::Link(b)) => push::attr(lua, &b.0),
+            ("attr", Inline::Span(b)) => push::attr(lua, &b.0),
+            ("caption", Inline::Image(b)) => push::inlines(lua, &b.1),
+            ("citations", Inline::Cite(b)) => push::list(lua, &b.0, push::citation),
+            ("content", Inline::Cite(b)) => push::inlines(lua, &b.1),
+            ("content", Inline::Link(b)) => push::inlines(lua, &b.1),
+            ("content", Inline::Span(b)) => push::inlines(lua, &b.1),
+            ("content", Inline::Emph(content))
             | ("content", Inline::Quoted(_, content))
             | ("content", Inline::SmallCaps(content))
-            | ("content", Inline::Span(_, content))
             | ("content", Inline::Strikeout(content))
             | ("content", Inline::Strong(content))
             | ("content", Inline::Subscript(content))
             | ("content", Inline::Superscript(content))
             | ("content", Inline::Underline(content)) => push::inlines(lua, content),
             ("content", Inline::Note(content)) => push::blocks(lua, content),
-            ("format", Inline::RawInline(format, _)) => push::text(lua, format.as_str()),
+            ("format", Inline::RawInline(b)) => push::text(lua, b.0.as_str()),
             ("mathtype", Inline::Math(math_type, _)) => {
                 push::text(lua, push::math_type_name(*math_type))
             }
             ("quotetype", Inline::Quoted(quote_type, _)) => {
                 push::text(lua, push::quote_type_name(*quote_type))
             }
-            ("src", Inline::Image(_, _, target)) => push::text(lua, &target.url),
-            ("target", Inline::Link(_, _, target)) => push::text(lua, &target.url),
-            ("title", Inline::Image(_, _, target)) | ("title", Inline::Link(_, _, target)) => {
-                push::text(lua, &target.title)
-            }
-            ("text", Inline::Code(_, text))
-            | ("text", Inline::Math(_, text))
-            | ("text", Inline::RawInline(_, text))
-            | ("text", Inline::Str(text)) => push::text(lua, text),
+            ("src", Inline::Image(b)) => push::text(lua, &b.2.url),
+            ("target", Inline::Link(b)) => push::text(lua, &b.2.url),
+            ("title", Inline::Image(b) | Inline::Link(b)) => push::text(lua, &b.2.title),
+            ("text", Inline::Code(b)) => push::text(lua, &b.1),
+            ("text", Inline::RawInline(b)) => push::text(lua, &b.1),
+            ("text", Inline::Math(_, text)) | ("text", Inline::Str(text)) => push::text(lua, text),
             _ => absent,
         },
         Node::Block(block) => match (key, block) {
             ("tag", _) => push::text(lua, block_tag(block)),
-            ("attr", Block::CodeBlock(attr, _))
-            | ("attr", Block::Div(attr, _))
-            | ("attr", Block::Figure(attr, ..))
-            | ("attr", Block::Header(_, attr, _)) => push::attr(lua, attr),
+            ("attr", Block::CodeBlock(b)) => push::attr(lua, &b.0),
+            ("attr", Block::Div(b)) => push::attr(lua, &b.0),
+            ("attr", Block::Figure(b)) => push::attr(lua, &b.0),
+            ("attr", Block::Header(b)) => push::attr(lua, &b.1),
             ("attr", Block::Table(table)) => push::attr(lua, &table.attr),
             ("bodies", Block::Table(table)) => push::list(lua, &table.bodies, push::table_body),
-            ("caption", Block::Figure(_, caption, _)) => push::caption(lua, caption),
+            ("caption", Block::Figure(b)) => push::caption(lua, &b.1),
             ("caption", Block::Table(table)) => push::caption(lua, &table.caption),
             ("colspecs", Block::Table(table)) => push::list(lua, &table.col_specs, push::col_spec),
-            ("content", Block::Para(content))
-            | ("content", Block::Plain(content))
-            | ("content", Block::Header(_, _, content)) => push::inlines(lua, content),
-            ("content", Block::BlockQuote(content))
-            | ("content", Block::Div(_, content))
-            | ("content", Block::Figure(_, _, content)) => push::blocks(lua, content),
+            ("content", Block::Para(content)) | ("content", Block::Plain(content)) => {
+                push::inlines(lua, content)
+            }
+            ("content", Block::Header(b)) => push::inlines(lua, &b.2),
+            ("content", Block::BlockQuote(content)) => push::blocks(lua, content),
+            ("content", Block::Div(b)) => push::blocks(lua, &b.1),
+            ("content", Block::Figure(b)) => push::blocks(lua, &b.2),
             ("content", Block::LineBlock(lines)) => {
                 push::list(lua, lines, |lua, line| push::inlines(lua, line))
             }
-            ("content", Block::BulletList(items)) | ("content", Block::OrderedList(_, items)) => {
+            ("content", Block::BulletList(items)) => {
                 push::list(lua, items, |lua, item| push::blocks(lua, item))
+            }
+            ("content", Block::OrderedList(b)) => {
+                push::list(lua, &b.1, |lua, item| push::blocks(lua, item))
             }
             ("content", Block::DefinitionList(items)) => {
                 push::list(lua, items, push::definition_item)
             }
             ("foot", Block::Table(table)) => push::table_foot(lua, &table.foot),
-            ("format", Block::RawBlock(format, _)) => push::text(lua, format.as_str()),
+            ("format", Block::RawBlock(b)) => push::text(lua, b.0.as_str()),
             ("head", Block::Table(table)) => push::table_head(lua, &table.head),
-            ("level", Block::Header(level, ..)) => push::integer(lua, *level),
-            ("listAttributes", Block::OrderedList(attributes, _)) => {
-                push::list_attributes(lua, attributes)
-            }
-            ("text", Block::CodeBlock(_, text)) | ("text", Block::RawBlock(_, text)) => {
-                push::text(lua, text)
-            }
+            ("level", Block::Header(b)) => push::integer(lua, b.0),
+            ("listAttributes", Block::OrderedList(b)) => push::list_attributes(lua, &b.0),
+            ("text", Block::CodeBlock(b)) => push::text(lua, &b.1),
+            ("text", Block::RawBlock(b)) => push::text(lua, &b.1),
             _ => absent,
         },
         Node::Pandoc(doc) => match key {
@@ -268,36 +265,63 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "attr" => {
             let attr = force(cx.attr(value))?;
             match inline {
-                Inline::Code(_, text) => Ok(Inline::Code(attr, text)),
-                Inline::Image(_, caption, target) => Ok(Inline::Image(attr, caption, target)),
-                Inline::Link(_, content, target) => Ok(Inline::Link(attr, content, target)),
-                Inline::Span(_, content) => Ok(Inline::Span(attr, content)),
+                Inline::Code(b) => {
+                    let (_, text) = *b;
+                    Ok(Inline::code(attr, text))
+                }
+                Inline::Image(b) => {
+                    let (_, caption, target) = *b;
+                    Ok(Inline::image(attr, caption, target))
+                }
+                Inline::Link(b) => {
+                    let (_, content, target) = *b;
+                    Ok(Inline::link(attr, content, target))
+                }
+                Inline::Span(b) => {
+                    let (_, content) = *b;
+                    Ok(Inline::span(attr, content))
+                }
                 _ => unavailable(key),
             }
         }
         "caption" => {
             let caption = force(cx.inlines_fuzzy(value))?;
             match inline {
-                Inline::Image(attr, _, target) => Ok(Inline::Image(attr, caption, target)),
+                Inline::Image(b) => {
+                    let (attr, _, target) = *b;
+                    Ok(Inline::image(attr, caption, target))
+                }
                 _ => unavailable(key),
             }
         }
         "citations" => {
             let citations = force(cx.list(value, |item| cx.citation(item)))?;
             match inline {
-                Inline::Cite(_, content) => Ok(Inline::Cite(citations, content)),
+                Inline::Cite(b) => {
+                    let (_, content) = *b;
+                    Ok(Inline::cite(citations, content))
+                }
                 _ => unavailable(key),
             }
         }
         "content" => {
             let content = force(peek_content(cx, value))?;
             match inline {
-                Inline::Cite(citations, _) => Ok(Inline::Cite(citations, content.inlines())),
+                Inline::Cite(b) => {
+                    let (citations, _) = *b;
+                    Ok(Inline::cite(citations, content.inlines()))
+                }
                 Inline::Emph(_) => Ok(Inline::Emph(content.inlines())),
-                Inline::Link(attr, _, target) => Ok(Inline::Link(attr, content.inlines(), target)),
+                Inline::Link(b) => {
+                    let (attr, _, target) = *b;
+                    Ok(Inline::link(attr, content.inlines(), target))
+                }
                 Inline::Quoted(quote_type, _) => Ok(Inline::Quoted(quote_type, content.inlines())),
                 Inline::SmallCaps(_) => Ok(Inline::SmallCaps(content.inlines())),
-                Inline::Span(attr, _) => Ok(Inline::Span(attr, content.inlines())),
+                Inline::Span(b) => {
+                    let (attr, _) = *b;
+                    Ok(Inline::span(attr, content.inlines()))
+                }
                 Inline::Strikeout(_) => Ok(Inline::Strikeout(content.inlines())),
                 Inline::Strong(_) => Ok(Inline::Strong(content.inlines())),
                 Inline::Subscript(_) => Ok(Inline::Subscript(content.inlines())),
@@ -310,7 +334,10 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "format" => {
             let format = force(cx.format(value))?;
             match inline {
-                Inline::RawInline(_, text) => Ok(Inline::RawInline(format, text)),
+                Inline::RawInline(b) => {
+                    let (_, text) = *b;
+                    Ok(Inline::raw_inline(format, text))
+                }
                 _ => unavailable(key),
             }
         }
@@ -331,8 +358,9 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "src" => {
             let url = force(cx.text(value))?;
             match inline {
-                Inline::Image(attr, caption, target) => {
-                    Ok(Inline::Image(attr, caption, Target::new(url, target.title)))
+                Inline::Image(b) => {
+                    let (attr, caption, target) = *b;
+                    Ok(Inline::image(attr, caption, Target::new(url, target.title)))
                 }
                 _ => unavailable(key),
             }
@@ -340,8 +368,9 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "target" => {
             let url = force(cx.text(value))?;
             match inline {
-                Inline::Link(attr, content, target) => {
-                    Ok(Inline::Link(attr, content, Target::new(url, target.title)))
+                Inline::Link(b) => {
+                    let (attr, content, target) = *b;
+                    Ok(Inline::link(attr, content, Target::new(url, target.title)))
                 }
                 _ => unavailable(key),
             }
@@ -349,11 +378,13 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "title" => {
             let title = force(cx.text(value))?;
             match inline {
-                Inline::Image(attr, caption, target) => {
-                    Ok(Inline::Image(attr, caption, Target::new(target.url, title)))
+                Inline::Image(b) => {
+                    let (attr, caption, target) = *b;
+                    Ok(Inline::image(attr, caption, Target::new(target.url, title)))
                 }
-                Inline::Link(attr, content, target) => {
-                    Ok(Inline::Link(attr, content, Target::new(target.url, title)))
+                Inline::Link(b) => {
+                    let (attr, content, target) = *b;
+                    Ok(Inline::link(attr, content, Target::new(target.url, title)))
                 }
                 _ => unavailable(key),
             }
@@ -361,9 +392,15 @@ fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline>
         "text" => {
             let text = force(cx.text(value))?;
             match inline {
-                Inline::Code(attr, _) => Ok(Inline::Code(attr, text)),
+                Inline::Code(b) => {
+                    let (attr, _) = *b;
+                    Ok(Inline::code(attr, text))
+                }
                 Inline::Math(math_type, _) => Ok(Inline::Math(math_type, text)),
-                Inline::RawInline(format, _) => Ok(Inline::RawInline(format, text)),
+                Inline::RawInline(b) => {
+                    let (format, _) = *b;
+                    Ok(Inline::raw_inline(format, text))
+                }
                 Inline::Str(_) => Ok(Inline::Str(text)),
                 _ => unavailable(key),
             }
@@ -389,10 +426,22 @@ fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
         "attr" => {
             let attr = force(cx.attr(value))?;
             match block {
-                Block::CodeBlock(_, text) => Ok(Block::CodeBlock(attr, text)),
-                Block::Div(_, content) => Ok(Block::Div(attr, content)),
-                Block::Figure(_, caption, content) => Ok(Block::Figure(attr, caption, content)),
-                Block::Header(level, _, content) => Ok(Block::Header(level, attr, content)),
+                Block::CodeBlock(b) => {
+                    let (_, text) = *b;
+                    Ok(Block::code_block(attr, text))
+                }
+                Block::Div(b) => {
+                    let (_, content) = *b;
+                    Ok(Block::div(attr, content))
+                }
+                Block::Figure(b) => {
+                    let (_, caption, content) = *b;
+                    Ok(Block::figure(attr, caption, content))
+                }
+                Block::Header(b) => {
+                    let (level, _, content) = *b;
+                    Ok(Block::header(level, attr, content))
+                }
                 other => set_table(other, key, |table| table.attr = attr),
             }
         }
@@ -403,7 +452,10 @@ fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
         "caption" => {
             let caption = force(cx.caption_fuzzy(value))?;
             match block {
-                Block::Figure(attr, _, content) => Ok(Block::Figure(attr, caption, content)),
+                Block::Figure(b) => {
+                    let (attr, _, content) = *b;
+                    Ok(Block::figure(attr, caption, content))
+                }
                 other => set_table(other, key, |table| table.caption = caption),
             }
         }
@@ -416,16 +468,24 @@ fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
             match block {
                 Block::Para(_) => Ok(Block::Para(content.inlines())),
                 Block::Plain(_) => Ok(Block::Plain(content.inlines())),
-                Block::Header(level, attr, _) => Ok(Block::Header(level, attr, content.inlines())),
+                Block::Header(b) => {
+                    let (level, attr, _) = *b;
+                    Ok(Block::header(level, attr, content.inlines()))
+                }
                 Block::BlockQuote(_) => Ok(Block::BlockQuote(content.blocks())),
-                Block::Div(attr, _) => Ok(Block::Div(attr, content.blocks())),
-                Block::Figure(attr, caption, _) => {
-                    Ok(Block::Figure(attr, caption, content.blocks()))
+                Block::Div(b) => {
+                    let (attr, _) = *b;
+                    Ok(Block::div(attr, content.blocks()))
+                }
+                Block::Figure(b) => {
+                    let (attr, caption, _) = *b;
+                    Ok(Block::figure(attr, caption, content.blocks()))
                 }
                 Block::LineBlock(_) => Ok(Block::LineBlock(content.lines())),
                 Block::BulletList(_) => Ok(Block::BulletList(content.list_items())),
-                Block::OrderedList(attributes, _) => {
-                    Ok(Block::OrderedList(attributes, content.list_items()))
+                Block::OrderedList(b) => {
+                    let (attributes, _) = *b;
+                    Ok(Block::ordered_list(attributes, content.list_items()))
                 }
                 Block::DefinitionList(_) => Ok(Block::DefinitionList(content.def_items())),
                 _ => unavailable(key),
@@ -438,7 +498,10 @@ fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
         "format" => {
             let format = force(cx.format(value))?;
             match block {
-                Block::RawBlock(_, text) => Ok(Block::RawBlock(format, text)),
+                Block::RawBlock(b) => {
+                    let (_, text) = *b;
+                    Ok(Block::raw_block(format, text))
+                }
                 _ => unavailable(key),
             }
         }
@@ -449,22 +512,34 @@ fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
         "level" => {
             let level = force(cx.integral(value))?;
             match block {
-                Block::Header(_, attr, content) => Ok(Block::Header(level, attr, content)),
+                Block::Header(b) => {
+                    let (_, attr, content) = *b;
+                    Ok(Block::header(level, attr, content))
+                }
                 _ => unavailable(key),
             }
         }
         "listAttributes" => {
             let attributes = force(cx.list_attributes(value))?;
             match block {
-                Block::OrderedList(_, items) => Ok(Block::OrderedList(attributes, items)),
+                Block::OrderedList(b) => {
+                    let (_, items) = *b;
+                    Ok(Block::ordered_list(attributes, items))
+                }
                 _ => unavailable(key),
             }
         }
         "text" => {
             let text = force(cx.text(value))?;
             match block {
-                Block::CodeBlock(attr, _) => Ok(Block::CodeBlock(attr, text)),
-                Block::RawBlock(format, _) => Ok(Block::RawBlock(format, text)),
+                Block::CodeBlock(b) => {
+                    let (attr, _) = *b;
+                    Ok(Block::code_block(attr, text))
+                }
+                Block::RawBlock(b) => {
+                    let (format, _) = *b;
+                    Ok(Block::raw_block(format, text))
+                }
                 _ => unavailable(key),
             }
         }

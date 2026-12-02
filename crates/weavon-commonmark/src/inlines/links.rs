@@ -56,13 +56,13 @@ impl<'a, 'e> Parser<'a, 'e> {
         let Some(end) = end else {
             return false;
         };
-        let text = self.slice(start, end).to_owned();
+        let slice = self.slice(start, end);
+        let label = crate::builder::text(slice);
+        let mut url = weavon_ast::Text::with_capacity(prefix.len() + slice.len());
+        url.push_str(prefix);
+        url.push_str(slice);
         self.pos = end;
-        self.append_inline(Inline::Link(
-            Attr::default(),
-            crate::builder::text(&text),
-            Target::new(format!("{prefix}{text}"), ""),
-        ));
+        self.append_inline(Inline::link(Attr::default(), label, Target::new(url, "")));
         true
     }
 
@@ -253,11 +253,13 @@ impl<'a, 'e> Parser<'a, 'e> {
         };
         let title = unescape(title.as_bytes());
         let url = unescape(url.as_bytes());
-        let trim = |s: &str| s.trim_matches([' ', '\t', '\n', '\r']).to_owned();
+        fn trim(s: &str) -> &str {
+            s.trim_matches([' ', '\t', '\n', '\r'])
+        }
         self.pos = close + 2;
-        self.append_inline(Inline::Link(
+        self.append_inline(Inline::link(
             Attr::new("", vec!["wikilink".into()], Vec::new()),
-            crate::builder::text(&trim(&title)),
+            crate::builder::text(trim(&title)),
             Target::new(trim(&url), ""),
         ));
         true
@@ -286,7 +288,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         };
         self.pos = end;
         if self.env.current_note.is_some() {
-            self.append_inline(Inline::Str(String::new()));
+            self.append_inline(Inline::Str(weavon_ast::Text::default()));
         } else {
             let blocks = blocks.clone();
             self.append_inline(Inline::Note(blocks));
@@ -309,7 +311,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             self.bracket_end = Some(end);
             let attr = crate::attrs::merge(pairs, Attr::default());
             self.finish_bracket(&opener, after, opener.image, |children| {
-                Inline::Span(attr, children)
+                Inline::span(attr, children)
             });
             return;
         }
@@ -359,7 +361,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         match found {
             Some((url, title, attr)) => {
                 self.bracket_end = Some(self.pos);
-                let target = Target::new(url, title);
+                let target = Target::new(url.as_str(), title.as_str());
                 let mut attr = attr;
                 if self.config().attributes
                     && let Some((end, extra)) = crate::attrs::parse_attributes(self.text, self.pos)
@@ -370,9 +372,9 @@ impl<'a, 'e> Parser<'a, 'e> {
                 let image = opener.image;
                 let made = self.finish_bracket(&opener, after, false, |children| {
                     if image {
-                        Inline::Image(attr, children, target)
+                        Inline::image(attr, children, target)
                     } else {
-                        Inline::Link(attr, children, target)
+                        Inline::link(attr, children, target)
                     }
                 });
                 if made && !image {

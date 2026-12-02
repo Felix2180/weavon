@@ -19,7 +19,7 @@
 //! call stack. Time is linear in the size of the tree.
 
 use super::emoji::replace_emoji_with_aliases;
-use weavon_ast::{Attr, Block, Caption, Format, Inline, MetaValue, QuoteType, Row, Text};
+use weavon_ast::{Attr, Block, Caption, Inline, MetaValue, QuoteType, Row, Text};
 
 /// Returns the value of a Roman numeral in one case, or `None` when `s` does
 /// not match `M* CM? D? CD? C* XC? L? XL? X* IX? V? IV? I*` (oracle probes:
@@ -133,7 +133,7 @@ pub fn stringify_meta(value: &MetaValue) -> Text {
 }
 
 fn collect(mut stack: Vec<Node<'_>>, purpose: Purpose) -> Text {
-    let mut out = Text::new();
+    let mut out = Text::default();
     while let Some(node) = stack.pop() {
         match node {
             Node::Literal(text) => out.push_str(text),
@@ -174,17 +174,23 @@ fn push_inline<'a>(
         Inline::Str(text) if purpose == Purpose::PandocIdentifier => {
             out.push_str(&replace_emoji_with_aliases(text));
         }
-        Inline::Str(text) | Inline::Code(_, text) | Inline::Math(_, text) => out.push_str(text),
+        Inline::Str(text) | Inline::Math(_, text) => out.push_str(text),
+        Inline::Code(b) => {
+            let (_, text) = &**b;
+            out.push_str(text)
+        }
         Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
-        Inline::RawInline(Format(format), text) if format == "html" && text.starts_with("<br") => {
+        Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
             out.push(' ');
         }
         Inline::RawInline(..) | Inline::Note(_) => {}
-        Inline::Span(attr, content) => match emoji_alias(attr).filter(|_| purpose != Purpose::Text)
-        {
-            Some(alias) => out.push_str(alias),
-            None => push_inlines(content, stack),
-        },
+        Inline::Span(b) => {
+            let (attr, content) = &**b;
+            match emoji_alias(attr).filter(|_| purpose != Purpose::Text) {
+                Some(alias) => out.push_str(alias),
+                None => push_inlines(content, stack),
+            }
+        }
         Inline::Quoted(kind, content) => {
             let (open, close) = match kind {
                 QuoteType::SingleQuote => ("\u{2018}", "\u{2019}"),
@@ -200,16 +206,25 @@ fn push_inline<'a>(
         | Inline::Strikeout(content)
         | Inline::Superscript(content)
         | Inline::Subscript(content)
-        | Inline::SmallCaps(content)
-        | Inline::Cite(_, content)
-        | Inline::Link(_, content, _)
-        | Inline::Image(_, content, _) => push_inlines(content, stack),
+        | Inline::SmallCaps(content) => push_inlines(content, stack),
+        Inline::Cite(b) => {
+            let (_, content) = &**b;
+            push_inlines(content, stack)
+        }
+        Inline::Link(b) | Inline::Image(b) => {
+            let (_, content, _) = &**b;
+            push_inlines(content, stack)
+        }
     }
 }
 
 fn push_block<'a>(block: &'a Block, stack: &mut Vec<Node<'a>>) {
     match block {
-        Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+        Block::Plain(inlines) | Block::Para(inlines) => {
+            push_inlines(inlines, stack);
+        }
+        Block::Header(b) => {
+            let (_, _, inlines) = &**b;
             push_inlines(inlines, stack);
         }
         Block::LineBlock(lines) => {
@@ -218,8 +233,18 @@ fn push_block<'a>(block: &'a Block, stack: &mut Vec<Node<'a>>) {
             }
         }
         Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
-        Block::BlockQuote(blocks) | Block::Div(_, blocks) => push_blocks(blocks, stack),
-        Block::OrderedList(_, items) | Block::BulletList(items) => {
+        Block::BlockQuote(blocks) => push_blocks(blocks, stack),
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
+            push_blocks(blocks, stack)
+        }
+        Block::BulletList(items) => {
+            for item in items.iter().rev() {
+                push_blocks(item, stack);
+            }
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
             for item in items.iter().rev() {
                 push_blocks(item, stack);
             }
@@ -232,7 +257,8 @@ fn push_block<'a>(block: &'a Block, stack: &mut Vec<Node<'a>>) {
                 push_inlines(term, stack);
             }
         }
-        Block::Figure(_, caption, blocks) => {
+        Block::Figure(b) => {
+            let (_, caption, blocks) = &**b;
             push_blocks(blocks, stack);
             push_caption(caption, stack);
         }
@@ -277,6 +303,8 @@ fn push_meta<'a>(value: &'a MetaValue, out: &mut Text, stack: &mut Vec<Node<'a>>
 
 #[cfg(test)]
 mod tests {
+    use weavon_ast::Format;
+
     use super::*;
 
     // pandoc.utils.stringify of Pandoc 3.13.
@@ -285,7 +313,7 @@ mod tests {
         let raw = |format: &str, text: &str| {
             vec![
                 Inline::Str("a".into()),
-                Inline::RawInline(Format(format.into()), text.into()),
+                Inline::raw_inline(Format(format.into()), text.into()),
                 Inline::Str("b".into()),
             ]
         };
@@ -301,13 +329,13 @@ mod tests {
     #[test]
     fn only_an_exact_emoji_span_gives_its_alias() {
         let span = |classes: &[&str], attributes: &[(&str, &str)]| {
-            Inline::Span(
+            Inline::span(
                 Attr {
-                    id: String::new(),
-                    classes: classes.iter().map(|c| c.to_string()).collect(),
+                    id: weavon_ast::Text::default(),
+                    classes: classes.iter().map(|c| Text::new(c)).collect(),
                     attributes: attributes
                         .iter()
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .map(|(k, v)| (Text::new(k), Text::new(v)))
                         .collect(),
                 },
                 vec![Inline::Str("x".into())],

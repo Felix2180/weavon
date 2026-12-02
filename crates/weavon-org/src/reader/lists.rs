@@ -183,7 +183,7 @@ impl Parser<'_> {
                 let is_list = |block: &Block| {
                     matches!(
                         block,
-                        Block::BulletList(_) | Block::OrderedList(_, _) | Block::DefinitionList(_)
+                        Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
                     )
                 };
                 loose |= (blank == 1 && next_item && !blocks.last().is_some_and(is_list))
@@ -212,7 +212,7 @@ impl Parser<'_> {
                         .collect(),
                 )
             } else if let Some((style, delim)) = first.ordering {
-                Block::OrderedList(
+                Block::ordered_list(
                     ListAttributes {
                         start,
                         style,

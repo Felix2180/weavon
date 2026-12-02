@@ -3,10 +3,10 @@ use std::rc::Rc;
 use crate::regex;
 use crate::syntax::{CharSet, KeywordList, Matcher, Re, Rule, fold_case};
 
-use super::{Attempt, CaptureSet, Captures, Dynamic, Tokenizer, is_space_byte};
+use super::{Attempt, CaptureSet, Captures, Dynamic, Span, Tokenizer, is_space_byte};
 
 impl<'s, 'l> Tokenizer<'s, 'l> {
-    pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<String> {
+    pub(super) fn match_text(&mut self, rule: &'s Rule, matcher: &'s Matcher) -> Attempt<Span> {
         let delims = &rule.word_delimiters;
         Ok(match matcher {
             Matcher::DetectChar(c) => self.detect_chars(rule.dynamic, &[*c]),
@@ -77,7 +77,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
 
     /// `detectChar` and `detect2Chars`. In a dynamic rule, a digit `N`
     /// stands for the first character of capture N.
-    fn detect_chars(&mut self, dynamic: bool, chars: &[char]) -> Option<String> {
+    fn detect_chars(&mut self, dynamic: bool, chars: &[char]) -> Option<Span> {
         let mut rest = self.rest().chars();
         for &c in chars {
             let want = if dynamic && c.is_ascii_digit() {
@@ -93,7 +93,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.take_chars(chars.len())
     }
 
-    fn range_detect(&mut self, c: char, d: char) -> Option<String> {
+    fn range_detect(&mut self, c: char, d: char) -> Option<Span> {
         if self.rest().chars().next()? != c {
             return None;
         }
@@ -119,7 +119,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         found
     }
 
-    fn reg_expr(&mut self, dynamic: bool, re: &'s Re) -> Attempt<String> {
+    fn reg_expr(&mut self, dynamic: bool, re: &'s Re) -> Attempt<Span> {
         let rest = self.rest();
         if re.source.starts_with("\\b")
             && let Some(d) = rest.chars().next()
@@ -237,7 +237,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
 
     /// `parseInt`, `parseOct`, `parseHex` and `parseFloat`: the previous
     /// character must be a word delimiter.
-    fn number(&mut self, delims: &CharSet, scan: fn(&[u8]) -> Option<usize>) -> Option<String> {
+    fn number(&mut self, delims: &CharSet, scan: fn(&[u8]) -> Option<usize>) -> Option<Span> {
         if !delims.contains(self.cursor.prev_char) {
             return None;
         }
@@ -246,12 +246,22 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.take_chars(n)
     }
 
-    fn keyword(&mut self, delims: &CharSet, contains: impl Fn(&str) -> bool) -> Option<String> {
+    fn keyword(&mut self, delims: &CharSet, contains: impl Fn(&str) -> bool) -> Option<Span> {
         if !delims.contains(self.cursor.prev_char) {
             return None;
         }
         let rest = self.rest();
-        let end = rest.find(|c| delims.contains(c)).unwrap_or(rest.len());
+        // The keyword rules of a context mostly share their delimiters, so
+        // the end of the word at the cursor is found once.
+        let pos = self.cursor.byte_pos;
+        let end = match (self.word_end, delims.ascii_only()) {
+            (Some((at, set, end)), Some(ascii)) if at == pos && set == ascii => end,
+            (_, ascii) => {
+                let end = rest.find(|c| delims.contains(c)).unwrap_or(rest.len());
+                self.word_end = ascii.map(|set| (pos, set, end));
+                end
+            }
+        };
         self.charge(end);
         let word = rest.get(..end)?;
         if word.is_empty() || !contains(word) {
@@ -263,21 +273,29 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     /// `subDynamicText`: the pieces of `s` with `%N` replaced by capture
     /// N. The pieces borrow the captures, so a long capture is not copied.
     fn sub_dynamic_text<'a>(&'a self, s: &'a str) -> Option<Vec<&'a str>> {
+        let mut out = Vec::new();
+        self.for_dynamic_pieces(s, |piece| out.push(piece))?;
+        Some(out)
+    }
+
+    /// Calls `f` with each piece of [`Self::sub_dynamic_text`] in order,
+    /// without a vector. `None` when a capture is missing.
+    fn for_dynamic_pieces<'a>(&'a self, s: &'a str, mut f: impl FnMut(&'a str)) -> Option<()> {
         let mut parts = s.split('%');
-        let mut out = vec![parts.next().unwrap_or("")];
+        f(parts.next().unwrap_or(""));
         for part in parts {
             match part.chars().next() {
                 Some(c) if c.is_ascii_digit() => {
-                    out.push(self.get_capture(c.to_digit(10)? as usize)?);
-                    out.push(part.get(1..).unwrap_or(""));
+                    f(self.get_capture(c.to_digit(10)? as usize)?);
+                    f(part.get(1..).unwrap_or(""));
                 }
                 _ => {
-                    out.push("%");
-                    out.push(part);
+                    f("%");
+                    f(part);
                 }
             }
         }
-        Some(out)
+        Some(())
     }
 
     fn prefix_chars(&self, n: usize) -> &'l str {
@@ -286,9 +304,25 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         rest.get(..end).unwrap_or("")
     }
 
-    fn string_detect(&mut self, dynamic: bool, case_sensitive: bool, s: &str) -> Option<String> {
+    fn string_detect(&mut self, dynamic: bool, case_sensitive: bool, s: &str) -> Option<Span> {
         if !dynamic && case_sensitive {
             let n = self.rest().starts_with(s).then(|| s.chars().count())?;
+            return self.take_chars(n);
+        }
+        if case_sensitive {
+            // A failed comparison stops at the first different byte. A
+            // missing capture gives no match, also after a difference.
+            let rest = self.rest();
+            let mut at = 0;
+            let mut equal = true;
+            self.for_dynamic_pieces(s, |piece| {
+                equal = equal && rest.get(at..).is_some_and(|tail| tail.starts_with(piece));
+                at += piece.len();
+            })?;
+            if !equal {
+                return None;
+            }
+            let n = rest.get(..at)?.chars().count();
             return self.take_chars(n);
         }
         let pieces = if dynamic {
@@ -296,29 +330,15 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         } else {
             vec![s]
         };
-        let rest = self.rest();
-        let n = if case_sensitive {
-            // A failed comparison stops at the first different byte.
-            let mut at = 0;
-            for piece in &pieces {
-                if !rest.get(at..)?.starts_with(piece) {
-                    return None;
-                }
-                at += piece.len();
-            }
-            rest.get(..at)?.chars().count()
-        } else {
-            let target: String = pieces.concat();
-            let n = target.chars().count();
-            if fold_case(&target) != fold_case(self.prefix_chars(n)) {
-                return None;
-            }
-            n
-        };
+        let target: String = pieces.concat();
+        let n = target.chars().count();
+        if fold_case(&target) != fold_case(self.prefix_chars(n)) {
+            return None;
+        }
         self.take_chars(n)
     }
 
-    fn word_detect(&mut self, case_sensitive: bool, delims: &CharSet, s: &str) -> Option<String> {
+    fn word_detect(&mut self, case_sensitive: bool, delims: &CharSet, s: &str) -> Option<Span> {
         let n = s.chars().count();
         let text = if case_sensitive {
             if !self.rest().starts_with(s) {
@@ -348,7 +368,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     /// The fallthrough of a context without a matching rule: a run of
     /// spaces, a word that starts with an ASCII letter or digit, or one
     /// character.
-    pub(super) fn normal_chunk(&mut self) -> Option<String> {
+    pub(super) fn normal_chunk(&mut self) -> Option<Span> {
         let rest = self.rest();
         let first = rest.chars().next()?;
         let n = if first == ' ' {

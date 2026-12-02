@@ -15,10 +15,15 @@ pub(super) fn evaluate(input: &str, integer: bool) -> Option<Text> {
         return Some("0".into());
     }
     if integer {
-        return Some(format!("{value:.0}"));
+        let mut out = Text::default();
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{value:.0}"));
+        return Some(out);
     }
     // The floating point command displays up to 16 significant digits.
-    Some(format!("{value:.15e}").parse::<f64>().ok()?.to_string())
+    let rounded = format!("{value:.15e}").parse::<f64>().ok()?;
+    let mut out = Text::default();
+    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{rounded}"));
+    Some(out)
 }
 
 struct Expression<'a> {

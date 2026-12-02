@@ -29,8 +29,8 @@ fn read_result(from: &str, input: &str, mut options: ReaderOptions) -> Result<St
     let mut context = Context::pure();
     context.limits.max_nesting_depth = 16384;
     let sources = Sources(vec![Source {
-        name: String::new(),
-        text: input.replace('\r', ""),
+        name: weavon_ast::Text::default(),
+        text: input.replace('\r', "").into(),
     }]);
     let doc = reader
         .read(&sources, &options, &mut context)

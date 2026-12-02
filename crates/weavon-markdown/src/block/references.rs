@@ -9,21 +9,21 @@ impl Parser {
         }
         let s = first.t().trim_start_matches(SPACE);
         // A label can continue on the next line.
-        let (label, rest, mut used) = match bracket_label(s) {
-            Some((label, rest)) => (label.to_string(), rest.to_string(), 1),
+        let owned_joined: String;
+        let (label, rest, mut used): (&str, &str, usize) = match bracket_label(s) {
+            Some((label, rest)) => (label, rest, 1),
             None => {
                 let next = lines
                     .get(1)
                     .filter(|l| s.starts_with('[') && !l.is_blank())?;
-                let joined = format!("{s}\n{}", next.t());
-                let (label, rest) = bracket_label(&joined)?;
+                owned_joined = format!("{s}\n{}", next.t());
+                let (label, rest) = bracket_label(&owned_joined)?;
                 if !label.contains('\n') {
                     return None;
                 }
-                (label.to_string(), rest.to_string(), 2)
+                (label, rest, 2)
             }
         };
-        let label = label.as_str();
         // A label that is a note key belongs to a note definition.
         if self.ext(Extension::Footnotes)
             && label
@@ -38,14 +38,17 @@ impl Parser {
             return None;
         }
         let rest = rest.strip_prefix(':')?;
-        let mut text = rest.to_string();
-        if blank(&text) {
+        let text: &str = if blank(rest) {
             // With no text on the next line, the destination is empty.
             if let Some(next) = lines.get(used).filter(|l| !l.is_blank()) {
-                text = next.t().to_string();
                 used += 1;
+                next.t()
+            } else {
+                rest
             }
-        }
+        } else {
+            rest
+        };
         let mut t = text.trim_matches(SPACE);
         if t.starts_with('[') || t.starts_with('\u{a0}') || t.ends_with('\u{a0}') {
             return None;
@@ -63,72 +66,70 @@ impl Parser {
         }
         let has_attributes = self.ext(Extension::LinkAttributes);
         let attr_only = has_attributes && t.starts_with('{') && self.parse_attr(t).is_some();
-        let (url, after) = if attr_only || title_of(t).is_some_and(|(_, rest)| blank(rest)) {
-            (Text::new(), t)
-        } else if let Some(inner) = t.strip_prefix('<')
-            && let Some(close) = inner.find('>')
-        {
-            (inner.get(..close)?.to_string(), inner.get(close + 1..)?)
-        } else {
-            // The destination can contain spaces. It ends where a title or
-            // attributes start after white space.
-            // A title ends at the end of the text, so only an opening mark
-            // that pairs with the last character can start it.
-            let last = t.trim_end_matches(SPACE).chars().last();
-            let pairs = move |c: char| {
-                last == Some('}')
-                    || match c {
-                        '"' => last == Some('"'),
-                        '\'' => last == Some('\''),
-                        '(' => last == Some(')'),
-                        _ => false,
-                    }
+        let (url_str, after_raw): (&str, &str) =
+            if attr_only || title_of_cow(t).is_some_and(|(_, rest)| blank(rest)) {
+                ("", t)
+            } else if let Some(inner) = t.strip_prefix('<')
+                && let Some(close) = inner.find('>')
+            {
+                (inner.get(..close)?, inner.get(close + 1..)?)
+            } else {
+                // The destination can contain spaces. It ends where a title or
+                // attributes start after white space.
+                // A title ends at the end of the text, so only an opening mark
+                // that pairs with the last character can start it.
+                let last = t.trim_end_matches(SPACE).chars().last();
+                let pairs_fn = move |c: char| {
+                    last == Some('}')
+                        || match c {
+                            '"' => last == Some('"'),
+                            '\'' => last == Some('\''),
+                            '(' => last == Some(')'),
+                            _ => false,
+                        }
+                };
+                let end = t
+                    .char_indices()
+                    .filter(|(i, c)| {
+                        *i > 0
+                            && matches!(c, '"' | '\'' | '(' | '{')
+                            && pairs_fn(*c)
+                            && t.get(..*i)
+                                .is_some_and(|b| b.ends_with(char::is_whitespace))
+                    })
+                    .map(|(i, _)| i)
+                    .find(|&i| {
+                        let tail = t.get(i..).unwrap_or("");
+                        title_of_cow(tail).is_some_and(|(_, r)| {
+                            let r = r.trim_matches(SPACE);
+                            r.is_empty() || r.starts_with('{')
+                        }) || (has_attributes
+                            && tail.starts_with('{')
+                            && self.parse_attr(tail.trim_matches(SPACE)).is_some())
+                    })
+                    .unwrap_or(t.len());
+                let destination = t.get(..end)?.trim_end_matches(SPACE);
+                // A closed title or attribute group in the middle of the
+                // destination makes the line no definition.
+                if self.has_inner_title(t, end) {
+                    return None;
+                }
+                (destination, t.get(end..)?)
             };
-            let starts: Vec<usize> = t
-                .char_indices()
-                .filter(|(i, c)| {
-                    *i > 0
-                        && matches!(c, '"' | '\'' | '(' | '{')
-                        && pairs(*c)
-                        && t.get(..*i)
-                            .is_some_and(|b| b.ends_with(char::is_whitespace))
-                })
-                .map(|(i, _)| i)
-                .collect();
-            let end = starts
-                .into_iter()
-                .find(|i| {
-                    let tail = t.get(*i..).unwrap_or("");
-                    title_of(tail).is_some_and(|(_, r)| {
-                        let r = r.trim_matches(SPACE);
-                        r.is_empty() || r.starts_with('{')
-                    }) || (has_attributes
-                        && tail.starts_with('{')
-                        && self.parse_attr(tail.trim_matches(SPACE)).is_some())
-                })
-                .unwrap_or(t.len());
-            let destination = t.get(..end)?.trim_end_matches(SPACE);
-            // A closed title or attribute group in the middle of the
-            // destination makes the line no definition.
-            if self.has_inner_title(t, end) {
-                return None;
-            }
-            (destination.to_string(), t.get(end..)?)
-        };
-        let mut after = after.trim_matches(SPACE).to_string();
+        let mut after: &str = after_raw.trim_matches(SPACE);
         if after.is_empty()
             && let Some(next) = lines.get(used)
             && !next.is_blank()
         {
             let nt = next.t().trim_matches(SPACE);
-            if nt.starts_with(['"', '\'', '(']) && title_of(nt).is_some_and(|(_, r)| blank(r)) {
-                after = nt.to_string();
+            if nt.starts_with(['"', '\'', '(']) && title_of_cow(nt).is_some_and(|(_, r)| blank(r)) {
+                after = nt;
                 used += 1;
             }
         }
-        let (title, mut after) = match title_of(&after) {
-            Some((title, rest)) => (title, rest.trim_matches(SPACE).to_string()),
-            None => (Text::new(), after),
+        let (title, mut after): (Cow<'_, str>, &str) = match title_of_cow(after) {
+            Some((title, rest)) => (title, rest.trim_matches(SPACE)),
+            None => (Cow::Borrowed(""), after),
         };
         if pairs.is_none()
             && after.is_empty()
@@ -153,7 +154,7 @@ impl Parser {
             if len != nt.len() {
                 return None;
             }
-            after = nt.to_string();
+            after = nt;
             used += 1;
         }
         let attr = if let Some(pairs) = pairs {
@@ -164,18 +165,21 @@ impl Parser {
         } else if after.is_empty() {
             Attr::default()
         } else if self.ext(Extension::LinkAttributes) && after.starts_with('{') {
-            self.parse_attr(&after)?
+            self.parse_attr(after)?
         } else {
             return None;
         };
         let key = normalize_key(label);
-        let url = escape_uri(&decode_entities(&crate::inline::unescape(&url)));
+        let unescaped_url = crate::inline::unescape_cow(url_str);
+        let decoded_url = crate::inline::decode_entities_cow(&unescaped_url);
+        let url = escape_uri(&decoded_url);
         let url = if self.ext(Extension::RebaseRelativePaths) {
             rebase_target(url, self.source_directory())
         } else {
             url
         };
-        let target = Target::new(url, decode_entities(&title));
+        let title = crate::inline::decode_entities_cow(&title);
+        let target = Target::new(url, title.as_ref());
         if self
             .refs
             .get(&key)
@@ -183,7 +187,7 @@ impl Parser {
         {
             let pos = self.pos(first.n);
             self.warn(LogMessage::DuplicateLinkReference(
-                format!("[{label}]"),
+                format!("[{label}]").into(),
                 pos,
             ));
         }
@@ -196,6 +200,14 @@ impl Parser {
     /// start after white space in `text`, not after `end`, and more text
     /// follows them. Such a line is no reference definition.
     fn has_inner_title(&self, text: &str, end: usize) -> bool {
+        let prefix_len = end.saturating_add(1).min(text.len());
+        let prefix = text.as_bytes().get(..prefix_len).unwrap_or(text.as_bytes());
+        if !prefix
+            .iter()
+            .any(|&b| matches!(b, b'"' | b'\'' | b'(' | b'{'))
+        {
+            return false;
+        }
         // For each closing character: the start of the last search and the
         // closer that it found. A later search finds the same closer while
         // it does not start past it.
@@ -284,13 +296,14 @@ impl Parser {
         // The first line keeps the spaces after the colon, less an indent
         // of four, so that a heading mark there is no heading.
         let first_text = rest.strip_prefix("    ").unwrap_or(rest);
-        let mut inner = vec![Ln::new(first_text, first.n)];
+        let mut inner = self.take_ln_buf();
+        inner.push(first.tail(first_text, first.n));
         let mut j = 1;
         let mut prev_blank = false;
         while let Some(line) = lines.get(j) {
             crate::step(1);
             if line.is_blank() {
-                inner.push(Ln::new("", line.n));
+                inner.push(line.as_empty());
                 prev_blank = true;
                 j += 1;
                 continue;
@@ -312,31 +325,70 @@ impl Parser {
             inner.push(line.clone());
             j += 1;
         }
-        let saved = std::mem::replace(&mut self.in_list, false);
-        let blocks = self.blocks_open(&inner, true);
-        self.in_list = saved;
-        let blocks = blocks?;
-        let key = key.to_string();
-        if self.notes.contains_key(&key) {
-            let pos = self.pos(first.n);
-            self.warn(LogMessage::DuplicateNoteReference(key.clone(), pos));
-        }
-        self.note_pos.push((key.clone(), self.pos(first.n)));
         let bytes = inner.iter().fold(0u64, |sum, line| {
             sum.saturating_add(line.t().len() as u64 + 1)
         });
-        self.notes.insert(key, (blocks, bytes));
+        let single_content_line = !inner.is_empty() && inner[1..].iter().all(|l| l.is_blank());
+        let note_body = if single_content_line
+            && !inner[0].is_blank()
+            && inner[0].indent() < 4
+            && !self.ext(Extension::LiterateHaskell)
+            && {
+                let t = inner[0].t();
+                let trimmed = t.trim_start_matches(SPACE);
+                let b0 = trimmed.as_bytes().first().copied().unwrap_or(0);
+                b0.is_ascii_alphabetic()
+                    && !t.contains('|')
+                    && self.marker(t, None).is_none()
+                    && self.can_parse_eagerly(trimmed)
+            } {
+            let trimmed = inner[0].t().trim_start_matches(SPACE);
+            let src_base = inner[0].src.as_ptr() as usize;
+            let t_ptr = trimmed.as_ptr() as usize;
+            if t_ptr >= src_base && t_ptr + trimmed.len() <= src_base + inner[0].src.len() {
+                let start = t_ptr - src_base;
+                let end = start + trimmed.len();
+                let src = Rc::clone(&inner[0].src);
+                self.put_ln_buf(inner);
+                NoteBody::PlainLine(src, start, end)
+            } else {
+                let saved = std::mem::replace(&mut self.in_list, false);
+                let blocks = self.blocks_open(&inner, true);
+                self.in_list = saved;
+                self.put_ln_buf(inner);
+                NoteBody::Blocks(blocks?)
+            }
+        } else {
+            let saved = std::mem::replace(&mut self.in_list, false);
+            let blocks = self.blocks_open(&inner, true);
+            self.in_list = saved;
+            self.put_ln_buf(inner);
+            NoteBody::Blocks(blocks?)
+        };
+        let key: Rc<str> = Rc::from(key);
+        if self.notes.contains_key(&key) {
+            let pos = self.pos(first.n);
+            self.warn(LogMessage::DuplicateNoteReference(
+                Text::new(key.as_ref()),
+                pos,
+            ));
+        }
+        self.note_pos.push((Rc::clone(&key), self.pos(first.n)));
+        self.notes.insert(key, (note_body, bytes));
         Ok(Some(j))
     }
 
-    pub(super) fn resolve_document(&mut self, blocks: Vec<Block>) -> Vec<Block> {
-        let blocks = self.resolve_blocks(blocks);
+    pub(super) fn resolve_document(&mut self, blocks: &mut Vec<Block>) {
+        self.resolve_blocks_in_place(blocks);
+        if self.note_pos.is_empty() && self.log.is_empty() {
+            return;
+        }
         let mut unused: Vec<(Text, SourcePos)> = Vec::new();
-        let mut seen = HashSet::new();
-        let used: HashSet<&Text> = self.used_notes.iter().collect();
+        let mut seen: HashSet<&str> = HashSet::with_capacity(self.note_pos.len());
+        let used: HashSet<&str> = self.used_notes.iter().map(|s| s.as_ref()).collect();
         for (key, pos) in self.note_pos.iter().rev() {
-            if seen.insert(key.clone()) && !used.contains(key) {
-                unused.push((key.clone(), pos.clone()));
+            if seen.insert(key.as_ref()) && !used.contains(key.as_ref()) {
+                unused.push((Text::new(key.as_ref()), pos.clone()));
             }
         }
         unused.reverse();
@@ -354,32 +406,53 @@ impl Parser {
         }
         others.extend(messages);
         self.log = others;
+    }
+
+    pub(crate) fn resolve_blocks(&mut self, mut blocks: Vec<Block>) -> Vec<Block> {
+        self.resolve_blocks_in_place(&mut blocks);
         blocks
     }
 
-    pub(crate) fn resolve_blocks(&mut self, blocks: Vec<Block>) -> Vec<Block> {
+    pub(crate) fn resolve_blocks_in_place(&mut self, blocks: &mut Vec<Block>) {
         if self.depth >= self.max_depth {
-            return blocks;
+            return;
         }
         self.depth += 1;
         let strip = self.strip_comments;
-        let mut out = Vec::new();
-        for block in blocks {
-            if !self.can_read() {
-                break;
+        if strip {
+            let mut write = 0;
+            for read in 0..blocks.len() {
+                if !self.can_read() {
+                    break;
+                }
+                if !crate::inline::is_comment_block(&blocks[read]) {
+                    if write != read {
+                        blocks.swap(write, read);
+                    }
+                    self.resolve_block_in_place(&mut blocks[write]);
+                    write += 1;
+                }
             }
-            if !(strip && crate::inline::is_comment_block(&block)) {
-                out.push(self.resolve_block(block));
+            blocks.truncate(write);
+        } else {
+            let mut processed = 0;
+            for block in blocks.iter_mut() {
+                if !self.can_read() {
+                    break;
+                }
+                self.resolve_block_in_place(block);
+                processed += 1;
             }
+            blocks.truncate(processed);
         }
         self.depth -= 1;
-        out
     }
 
     fn implicit_figure(&self, xs: &[Inline]) -> Option<Block> {
-        let [Inline::Image(attr, alt, target)] = xs else {
+        let [Inline::Image(b)] = xs else {
             return None;
         };
+        let (attr, alt, target) = &**b;
         if !self.ext(Extension::ImplicitFigures) || alt.is_empty() {
             return None;
         }
@@ -404,13 +477,13 @@ impl Parser {
         image_attr
             .attributes
             .retain(|(k, _)| k != "alt" && k != "latex-placement");
-        Some(Block::Figure(
+        Some(Block::figure(
             Attr::new(id, vec![], placement.into_iter().collect()),
             Caption {
                 short: None,
                 long: vec![Block::Plain(alt.clone())],
             },
-            vec![Block::Plain(vec![Inline::Image(
+            vec![Block::Plain(vec![Inline::image(
                 image_attr,
                 description,
                 target.clone(),
@@ -418,66 +491,109 @@ impl Parser {
         ))
     }
 
-    fn resolve_block(&mut self, block: Block) -> Block {
+    fn resolve_block_in_place(&mut self, block: &mut Block) {
         match block {
-            Block::RawBlock(format, raw) if format.as_str() == "tex" => {
-                let raw = if self.ext(Extension::LatexMacros) {
+            Block::RawBlock(b) if b.0.as_str() == "tex" => {
+                let (_, raw) = &mut **b;
+                if self.ext(Extension::LatexMacros) {
                     crate::step(raw.len());
-                    self.macros.expand_block(&raw)
-                } else {
-                    raw
-                };
-                Block::RawBlock(format, raw)
+                    *raw = self.macros.expand_block(raw);
+                }
             }
             // An image alone in a paragraph is a figure, also when the
             // paragraph is plain, as in a tight list item.
             Block::Para(xs) => {
-                let xs = self.resolve_inlines(xs);
-                self.implicit_figure(&xs).unwrap_or(Block::Para(xs))
-            }
-            Block::Plain(xs) => {
-                let xs = self.resolve_inlines(xs);
-                match self.inline_cells {
-                    true => Block::Plain(xs),
-                    false => self.implicit_figure(&xs).unwrap_or(Block::Plain(xs)),
+                if !self.strip_comments && !matches!(xs.last(), Some(Inline::RawInline(..))) {
+                    if xs.len() == 1
+                        && let Some(fig) = self.implicit_figure(xs)
+                    {
+                        *block = fig;
+                    }
+                    return;
+                }
+                let resolved = self.resolve_inlines(std::mem::take(xs));
+                if let Some(fig) = self.implicit_figure(&resolved) {
+                    *block = fig;
+                } else {
+                    *xs = resolved;
                 }
             }
-            Block::Header(level, mut attr, xs) => {
-                let xs = self.resolve_inlines(xs);
-                self.finish_header(&mut attr, &xs);
-                Block::Header(level, attr, xs)
+            Block::Plain(xs) => {
+                if !self.strip_comments && !matches!(xs.last(), Some(Inline::RawInline(..))) {
+                    if !self.inline_cells
+                        && xs.len() == 1
+                        && let Some(fig) = self.implicit_figure(xs)
+                    {
+                        *block = fig;
+                    }
+                    return;
+                }
+                let resolved = self.resolve_inlines(std::mem::take(xs));
+                if !self.inline_cells
+                    && let Some(fig) = self.implicit_figure(&resolved)
+                {
+                    *block = fig;
+                } else {
+                    *xs = resolved;
+                }
             }
-            Block::LineBlock(lines) => Block::LineBlock(
-                lines
-                    .into_iter()
-                    .map(|xs| self.resolve_inlines(xs))
-                    .collect(),
-            ),
-            Block::BlockQuote(xs) => Block::BlockQuote(self.resolve_blocks(xs)),
-            Block::Div(attr, xs) => Block::Div(attr, self.resolve_blocks(xs)),
+            Block::Header(b) => {
+                let (level, attr, xs) = &mut **b;
+                if !self.strip_comments && !matches!(xs.last(), Some(Inline::RawInline(..))) {
+                    if *level < 0 {
+                        self.finish_header(level, attr, xs);
+                    }
+                    return;
+                }
+                let resolved = self.resolve_inlines(std::mem::take(xs));
+                if *level < 0 {
+                    self.finish_header(level, attr, &resolved);
+                }
+                *xs = resolved;
+            }
+            Block::LineBlock(lines) => {
+                for line in lines.iter_mut() {
+                    if !self.strip_comments && !matches!(line.last(), Some(Inline::RawInline(..))) {
+                        continue;
+                    }
+                    *line = self.resolve_inlines(std::mem::take(line));
+                }
+            }
+            Block::BlockQuote(xs) => {
+                self.resolve_blocks_in_place(xs);
+            }
+            Block::Div(b) => {
+                let (_, xs) = &mut **b;
+                self.resolve_blocks_in_place(xs);
+            }
             Block::BulletList(items) => {
-                Block::BulletList(items.into_iter().map(|i| self.resolve_blocks(i)).collect())
+                for item in items.iter_mut() {
+                    self.resolve_blocks_in_place(item);
+                }
             }
-            Block::OrderedList(attrs, items) => Block::OrderedList(
-                attrs,
-                items.into_iter().map(|i| self.resolve_blocks(i)).collect(),
-            ),
-            Block::DefinitionList(items) => Block::DefinitionList(
-                items
-                    .into_iter()
-                    .map(|(term, defs)| {
-                        let term = self.resolve_inlines(term);
-                        let defs = defs.into_iter().map(|d| self.resolve_blocks(d)).collect();
-                        (term, defs)
-                    })
-                    .collect(),
-            ),
-            Block::Table(mut table) => {
-                let caption = std::mem::take(&mut table.caption.long);
-                table.caption.long = self.resolve_blocks(caption);
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
+                for item in items.iter_mut() {
+                    self.resolve_blocks_in_place(item);
+                }
+            }
+            Block::DefinitionList(items) => {
+                for (term, defs) in items.iter_mut() {
+                    if self.strip_comments || matches!(term.last(), Some(Inline::RawInline(..))) {
+                        *term = self.resolve_inlines(std::mem::take(term));
+                    }
+                    for def in defs.iter_mut() {
+                        self.resolve_blocks_in_place(def);
+                    }
+                }
+            }
+            Block::Table(table) => {
+                self.resolve_blocks_in_place(&mut table.caption.long);
                 let attributes = &mut table.attr.attributes;
                 let grid = attributes.iter().any(|(k, _)| k.as_str() == GRID_MARK);
-                attributes.retain(|(k, _)| k.as_str() != GRID_MARK);
+                if grid {
+                    attributes.retain(|(k, _)| k.as_str() != GRID_MARK);
+                }
                 let saved = std::mem::replace(&mut self.inline_cells, !grid);
                 for row in table
                     .head
@@ -492,45 +608,106 @@ impl Parser {
                     .chain(table.foot.rows.iter_mut())
                 {
                     for cell in &mut row.cells {
-                        let content = std::mem::take(&mut cell.content);
-                        cell.content = self.resolve_blocks(content);
+                        self.resolve_blocks_in_place(&mut cell.content);
                     }
                 }
                 self.inline_cells = saved;
-                Block::Table(table)
             }
             // A figure comes from a paragraph that is resolved already, for
             // example in a metadata value that is resolved a second time.
-            other => other,
+            _ => {}
         }
     }
 
-    pub(crate) fn resolve_inlines(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
+    pub(crate) fn resolve_inlines(&mut self, mut inlines: Vec<Inline>) -> Vec<Inline> {
+        // Fast path: single placeholder (the common case for almost every deferred block).
+        if inlines.len() == 1
+            && matches!(
+                inlines.first(),
+                Some(Inline::RawInline(b)) if is_placeholder_format(&b.0)
+            )
+        {
+            let Some(Inline::RawInline(b)) = inlines.pop() else {
+                return inlines;
+            };
+            let (format, text) = *b;
+            let parsed = if format.as_str().is_empty() {
+                self.parse_inlines(&text)
+            } else {
+                let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                let (line, directory) = position.split_once(':').unwrap_or_default();
+                let previous_line = self.source_line;
+                self.source_line = line.parse().unwrap_or(previous_line);
+                let previous = if directory.is_empty() && self.inline_directory.is_empty() {
+                    None
+                } else {
+                    Some(std::mem::replace(
+                        &mut self.inline_directory,
+                        directory.into(),
+                    ))
+                };
+                let parsed = self.parse_inlines(&text);
+                if let Some(prev) = previous {
+                    self.inline_directory = prev;
+                }
+                self.source_line = previous_line;
+                parsed
+            };
+            if !self.strip_comments {
+                return parsed;
+            }
+            let out = crate::inline::strip_comments(parsed);
+            return if self.inline_cells {
+                out
+            } else {
+                crate::inline::normalize(out)
+            };
+        }
+        // Fast path: already resolved inlines with no raw elements.
+        if !self.strip_comments && !inlines.iter().any(|x| matches!(x, Inline::RawInline(..))) {
+            return inlines;
+        }
         let mut out = Vec::new();
         for inline in inlines {
             match inline {
-                Inline::RawInline(format, text) if format.as_str().starts_with(PLACEHOLDER) => {
-                    let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
-                    let (line, directory) = position.split_once(':').unwrap_or_default();
-                    let previous_line = self.source_line;
-                    self.source_line = line.parse().unwrap_or(previous_line);
-                    let previous = std::mem::replace(&mut self.inline_directory, directory.into());
+                Inline::RawInline(b) if is_placeholder_format(&b.0) => {
+                    let (format, text) = *b;
+                    let parsed = if format.as_str().is_empty() {
+                        self.parse_inlines(&text)
+                    } else {
+                        let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                        let (line, directory) = position.split_once(':').unwrap_or_default();
+                        let previous_line = self.source_line;
+                        self.source_line = line.parse().unwrap_or(previous_line);
+                        let previous = if directory.is_empty() && self.inline_directory.is_empty() {
+                            None
+                        } else {
+                            Some(std::mem::replace(
+                                &mut self.inline_directory,
+                                directory.into(),
+                            ))
+                        };
+                        let parsed = self.parse_inlines(&text);
+                        if let Some(prev) = previous {
+                            self.inline_directory = prev;
+                        }
+                        self.source_line = previous_line;
+                        parsed
+                    };
                     // The first text takes the list of its inlines, which
                     // has the exact size, as it is.
-                    let parsed = self.parse_inlines(&text);
                     if out.is_empty() {
                         out = parsed;
                     } else {
                         out.extend(parsed);
                     }
-                    self.inline_directory = previous;
-                    self.source_line = previous_line;
                 }
                 // A raw TeX block of the metadata is a raw inline here. Its
                 // macro definitions apply to the body (oracle: 4667).
-                Inline::RawInline(format, text) if format.as_str() == "tex" => {
+                Inline::RawInline(b) if b.0.as_str() == "tex" => {
+                    let (format, text) = *b;
                     self.define_macros(&text);
-                    out.push(Inline::RawInline(format, text));
+                    out.push(Inline::raw_inline(format, text));
                 }
                 other => out.push(other),
             }
@@ -600,7 +777,12 @@ pub(super) fn rebase_target(target: Text, directory: &str) -> Text {
     {
         return target;
     }
-    format!("{}/{target}", directory.trim_end_matches('/'))
+    let dir = directory.trim_end_matches('/');
+    let mut out = Text::with_capacity(dir.len() + 1 + target.len());
+    out.push_str(dir);
+    out.push('/');
+    out.push_str(&target);
+    out
 }
 /// Returns the length of the MultiMarkdown attribute key at the start of
 /// `s` when an `=` follows it: a letter, then letters, digits and `-_:.`.
@@ -666,7 +848,7 @@ fn mmd_pairs(first: &str, next: &[Ln]) -> Option<(Vec<(Text, Text)>, usize)> {
         let rest = line.get(pos..)?;
         let value = match rest.chars().next() {
             Some(quote @ ('"' | '\'')) => {
-                let mut value = String::new();
+                let mut value = Text::default();
                 let mut part = rest.get(1..)?;
                 loop {
                     crate::step(part.len());
@@ -690,10 +872,10 @@ fn mmd_pairs(first: &str, next: &[Ln]) -> Option<(Vec<(Text, Text)>, usize)> {
             _ => {
                 let len = rest.find(SPACE).unwrap_or(rest.len());
                 pos += len;
-                rest.get(..len)?.to_string()
+                Text::new(rest.get(..len)?)
             }
         };
-        pairs.push((key.to_string(), value));
+        pairs.push((Text::new(key), value));
     }
 }
 
@@ -760,8 +942,8 @@ fn bracket_label(s: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Parses a link title at the start of `s` and returns it with the text after it.
-pub(crate) fn title_of(s: &str) -> Option<(Text, &str)> {
+/// Parses a link title at the start of `s`, borrowing when no backslash escapes appear.
+fn title_of_cow(s: &str) -> Option<(Cow<'_, str>, &str)> {
     let open = s.chars().next()?;
     let close = match open {
         '"' => '"',
@@ -787,29 +969,78 @@ pub(crate) fn title_of(s: &str) -> Option<(Text, &str)> {
         }
     }
     let end = last?;
-    let title = crate::inline::unescape(inner.get(..end)?);
+    let title = crate::inline::unescape_cow(inner.get(..end)?);
     Some((title, inner.get(end + 1..)?))
+}
+
+/// Parses a link title at the start of `s` and returns it with the text after it.
+pub(crate) fn title_of(s: &str) -> Option<(Text, &str)> {
+    let (title, rest) = title_of_cow(s)?;
+    Some((Text::new(title.as_ref()), rest))
+}
+
+/// Normalizes a reference label into `out`: lowercase, with runs of white space as one space.
+pub(crate) fn normalize_key_into(label: &str, out: &mut Text) {
+    out.clear();
+    let mut need_space = false;
+    for c in label.chars() {
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                need_space = true;
+            }
+        } else {
+            if need_space {
+                out.push(' ');
+                need_space = false;
+            }
+            if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
+            } else {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
 }
 
 /// Normalizes a reference label: lowercase, with runs of white space as one space.
 pub(crate) fn normalize_key(label: &str) -> Text {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let mut out = Text::with_capacity(label.len());
+    normalize_key_into(label, &mut out);
+    out
+}
+
+/// Escapes the characters of a URL that Pandoc escapes, borrowing when unchanged.
+pub(crate) fn escape_uri_cow(url: &str) -> Cow<'_, str> {
+    let needs_escape = url.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '<' | '>' | '|' | '"' | '{' | '}' | '[' | ']' | '^' | '`')
+    });
+    if !needs_escape {
+        return Cow::Borrowed(url);
+    }
+    Cow::Owned(escape_uri(url).into_string())
 }
 
 /// Escapes the characters of a URL that Pandoc escapes.
 pub(crate) fn escape_uri(url: &str) -> Text {
-    let mut out = Text::new();
+    let needs_escape = url.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '<' | '>' | '|' | '"' | '{' | '}' | '[' | ']' | '^' | '`')
+    });
+    if !needs_escape {
+        return Text::new(url);
+    }
+    let mut out = Text::with_capacity(url.len() + 8);
     for c in url.chars() {
         if c.is_whitespace()
             || matches!(c, '<' | '>' | '|' | '"' | '{' | '}' | '[' | ']' | '^' | '`')
         {
             let mut buf = [0u8; 4];
             for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 0x0f)]));
             }
         } else {
             out.push(c);

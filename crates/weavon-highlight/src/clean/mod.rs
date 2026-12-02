@@ -1,85 +1,12 @@
-//! Clean-room syntax definitions, written in Rust (`MIT OR Apache-2.0`).
-//!
-//! A builder makes each language into the [`Syntax`] model of a KDE
-//! definition, so the tokenizer runs it like an embedded definition. The
-//! rules come from public language references and from black-box runs of
-//! the oracle. No KDE or skylighting definition file is a source. Keyword
-//! lists are in alphabetical order.
+//! Clean-room syntax definitions (`MIT OR Apache-2.0`), encoded by `build.rs`
+//! into per-language zlib streams and decoded lazily on first use.
 
-mod apache;
-mod asm;
-mod awk;
-mod bash;
-mod bibtex;
-mod c;
-mod clojure;
-mod cmake;
-mod common;
-mod cpp;
-mod cs;
-mod css;
-mod d;
-mod diff;
-mod dosbat;
-mod dot;
-mod dtd;
-mod elixir;
-mod erlang;
-mod fsharp;
-mod glsl;
-mod go;
-mod groovy;
-mod haml;
-mod hamlet;
-mod haskell;
-mod html;
-mod ini;
-mod java;
-mod javadoc;
-mod javascript;
-mod json;
-mod kotlin;
-mod latex;
-mod literate_haskell;
-mod lua;
-mod makefile;
-mod markdown;
-mod matlab;
-mod notebook;
-mod objectivec;
-mod objectivecpp;
-mod ocaml;
-mod octave;
-mod opencl;
-mod perl;
-mod php;
-mod prolog;
-mod protobuf;
-mod python;
-mod r;
-mod rest;
-mod rhtml;
-mod ruby;
-mod scala;
-mod scss;
-mod sed;
-mod sql;
-mod systemverilog;
-mod tcl;
-mod tcsh;
-mod toml;
-mod verilog;
-mod vhdl;
-mod vue;
-mod xml;
-mod xslt;
-mod yaml;
-
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 use crate::syntax::{
-    CharSet, Context, ContextName, ContextSwitch, KeywordAttr, KeywordList, ListItem, Matcher, Re,
-    Rule, RuleIndex, Syntax, standard_delims,
+    CharSet, Context, ContextName, ContextSwitch, KeywordAttr, KeywordList, ListItem, Matcher,
+    NameMap, Re, Rule, RuleIndex, Syntax, standard_delims,
 };
 use crate::token::TokenType;
 
@@ -89,384 +16,222 @@ const LICENSE: &str = "MIT OR Apache-2.0";
 /// The author of each clean-room syntax.
 const AUTHOR: &str = "Weavon contributors (clean-room)";
 
-#[derive(Clone, Copy)]
-pub(crate) struct Language {
+/// Per-language compressed binary streams built from `clean_defs/`.
+static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clean-syntaxes.zlib"));
+
+/// Metadata for one clean-room syntax definition.
+#[derive(Debug)]
+pub(crate) struct CleanMetadata {
     pub(crate) name: &'static str,
     pub(crate) short_name: &'static str,
     pub(crate) extensions: &'static [&'static str],
+    range: Range<usize>,
+    len: usize,
 }
 
-type Definition = (Language, fn() -> Syntax);
+/// The index of all bundled clean-room syntax definitions.
+pub(crate) const DEFINITIONS: &[CleanMetadata] =
+    &include!(concat!(env!("OUT_DIR"), "/clean-index.rs"));
 
-macro_rules! definitions {
-    ($($id:ident: $build:path, $name:literal, $short:literal, $extensions:expr;)*) => {
-        $(const $id: Language = Language {
-            name: $name,
-            short_name: $short,
-            extensions: $extensions,
-        };)*
-        pub(crate) const DEFINITIONS: &[Definition] = &[$(($id, $build)),*];
+/// Inflates and decodes one clean-room syntax definition.
+pub(crate) fn load(metadata: &CleanMetadata) -> Option<Syntax> {
+    let stream = EMBEDDED.get(metadata.range.clone())?;
+    let bytes = crate::inflate_bytes(stream, metadata.len)?;
+    decode(metadata, &bytes)
+}
+
+fn decode(metadata: &CleanMetadata, bytes: &[u8]) -> Option<Syntax> {
+    let mut r = Reader(bytes);
+    let mut delims = standard_delims();
+    delims.extend(r.str()?.chars());
+    for c in r.str()?.chars() {
+        delims.remove(c);
+    }
+
+    let list_count = r.usize()?;
+    // Each encoded keyword list needs at least two length-prefixed strings.
+    if list_count > r.0.len() / 2 {
+        return None;
+    }
+    let mut lists = BTreeMap::new();
+    for _ in 0..list_count {
+        let name = r.str()?.to_string();
+        let joined = r.str()?;
+        let items = if joined.is_empty() {
+            Vec::new()
+        } else {
+            joined
+                .split('\0')
+                .map(|word| ListItem::Item(word.to_string()))
+                .collect()
+        };
+        lists.insert(name, items);
+    }
+
+    let ctx_count = r.usize()?;
+    // Each encoded context needs at least name, attribute, flags, line_end switch, and rule_count.
+    if ctx_count > r.0.len() / 5 {
+        return None;
+    }
+    let mut contexts = NameMap::default();
+    let mut starting_context = String::new();
+    for _ in 0..ctx_count {
+        let context = decode_context(&mut r, metadata.name, &delims)?;
+        if starting_context.is_empty() {
+            starting_context.clone_from(&context.name);
+        }
+        contexts.insert(context.name.clone(), context);
+    }
+
+    if !r.0.is_empty() {
+        return None;
+    }
+
+    Some(Syntax {
+        name: metadata.name.to_string(),
+        filename: format!("{}.rs", metadata.short_name.to_lowercase()),
+        short_name: metadata.short_name.to_string(),
+        lists,
+        contexts,
+        author: AUTHOR.to_string(),
+        version: "1".to_string(),
+        license: LICENSE.to_string(),
+        extensions: metadata
+            .extensions
+            .iter()
+            .map(|e| (*e).to_string())
+            .collect(),
+        starting_context,
+    })
+}
+
+fn decode_context(r: &mut Reader<'_>, syntax: &str, delims: &CharSet) -> Option<Context> {
+    let name = r.str()?.to_string();
+    let attribute = r.token()?;
+    let ctx_flags = r.u8()?;
+    let fallthrough = ctx_flags & 1 != 0;
+    let dynamic = ctx_flags & 2 != 0;
+    let has_line_empty = ctx_flags & 4 != 0;
+    let line_end_context = r.switch(syntax)?;
+    let line_empty_context = if has_line_empty {
+        r.switch(syntax)?
+    } else {
+        line_end_context.clone()
     };
-}
-
-definitions! {
-    APACHE: apache::syntax, "Apache Configuration", "apache", &[];
-    AWK: awk::syntax, "AWK", "awk", &["*.awk"];
-    BASH: bash::syntax, "Bash",
-        "bash",
-        &[
-            "*.sh",
-            "*.bash",
-            "*.ebuild",
-            "*.eclass",
-            "*.exheres-0",
-            "*.exlib",
-        ];
-    BIBTEX: bibtex::syntax, "BibTeX", "bibtex", &["*.bib"];
-    C: c::syntax, "C", "c", &["*.c", "*.h"];
-    CPP: cpp::syntax, "C++",
-            "cpp",
-            &["*.cpp", "*.hpp", "*.cc", "*.hh", "*.cxx", "*.hxx"];
-    CLOJURE: clojure::syntax, "Clojure", "clojure", &["*.clj", "*.cljs", "*.cljc"];
-    CMAKE: cmake::syntax, "CMake", "cmake", &["*.cmake"];
-    GCC: cpp::gcc_extensions, "GCCExtensions", "gcc", &[];
-    ISO_CPP: cpp::iso_cpp, "ISO C++", "isocpp", &[];
-    CS: cs::syntax, "C#", "cs", &["*.cs", "*.ascx"];
-    CSS: css::syntax, "CSS", "css", &["*.css"];
-    D: d::syntax, "D", "d", &["*.d", "*.di"];
-    DIFF: diff::syntax, "Diff", "diff", &["*.diff", "*.patch"];
-    DOSBAT: dosbat::syntax, "MS-DOS Batch", "dosbat", &["*.bat", "*.cmd"];
-    DOT: dot::syntax, "dot", "dot", &["*.dot"];
-    DTD: dtd::syntax, "DTD", "dtd", &["*.dtd"];
-    ELIXIR: elixir::syntax, "Elixir", "elixir", &["*.ex", "*.exs"];
-    ERLANG: erlang::syntax, "Erlang", "erlang", &["*.erl"];
-    FASM: asm::fasm, "Intel x86 (FASM)", "fasm", &["*.fasm", "*.asm"];
-    FSHARP: fsharp::syntax, "FSharp", "fsharp", &["*.fs", "*.fsi", "*.fsx"];
-    GLSL: glsl::syntax, "GLSL", "glsl", &["*.glsl", "*.vert", "*.frag", "*.geom"];
-    GNUASSEMBLER: asm::gnu_assembler, "GNU Assembler", "gnuassembler", &["*.s", "*.S"];
-    GO: go::syntax, "Go", "go", &["*.go"];
-    GROOVY: groovy::syntax, "Groovy", "groovy", &["*.groovy", "*.gradle", "*.gvy"];
-    HAML: haml::syntax, "Haml", "haml", &["*.haml"];
-    HAMLET: hamlet::syntax, "Hamlet", "hamlet", &["*.hamlet"];
-    HASKELL: haskell::syntax, "Haskell", "haskell", &["*.hs"];
-    HTML: html::syntax, "HTML", "html", &["*.html", "*.shtml", "*.shtm"];
-    INI: ini::syntax, "INI Files", "ini", &["*.ini", "*.cfg", "*.pls", "*.kcfgc"];
-    JAVA: java::syntax, "Java", "java", &["*.java"];
-    JAVADOC: javadoc::syntax, "Javadoc", "javadoc", &[];
-    JAVASCRIPT: javascript::syntax, "JavaScript", "javascript", javascript::EXTENSIONS;
-    JSON: json::syntax, "JSON",
-        "json",
-        &["*.json", "*.geojson", "*.gltf", "*.jsonl", "*.ndjson"];
-    KOTLIN: kotlin::syntax, "Kotlin", "kotlin", &["*.kt", "*.kts"];
-    LATEX: latex::syntax, "LaTeX",
-        "latex",
-        &[
-            "*.tex", "*.ltx", "*.dtx", "*.sty", "*.cls", "*.bbx", "*.cbx", "*.lbx", "*.tikz",
-            "*.pgf",
-        ];
-    LITERATE_HASKELL: literate_haskell::syntax, "Literate Haskell", "literatehaskell", &["*.lhs"];
-    LUA: lua::syntax, "Lua", "lua", &["*.lua", "*.rockspec"];
-    MAKEFILE: makefile::syntax, "Makefile", "makefile", &["*.mk"];
-    MARKDOWN: markdown::syntax, "Markdown", "markdown", &["*.md", "*.markdown", "*.mmd"];
-    MATLAB: matlab::syntax, "Matlab", "matlab", &["*.m"];
-    NASM: asm::nasm, "Intel x86 (NASM)", "nasm", &["*.nasm"];
-    OBJECTIVEC: objectivec::syntax, "Objective-C", "objectivec", &["*.m"];
-    OBJECTIVECPP: objectivecpp::syntax, "Objective-C++", "objectivecpp", &["*.mm"];
-    OCAML: ocaml::syntax, "Objective Caml", "ocaml", &["*.ml", "*.mli"];
-    OCTAVE: octave::syntax, "Octave", "octave", &["*.octave", "*.m"];
-    OPENCL: opencl::syntax, "OpenCL", "opencl", &["*.cl"];
-    PERL: perl::syntax, "Perl", "perl", &["*.pl", "*.PL", "*.pm"];
-    PHP: php::syntax, "PHP/PHP",
-        "php",
-        &[
-            "*.php", "*.php3", "*.wml", "*.phtml", "*.phtm", "*.inc", "*.ctp",
-        ];
-    PROLOG: prolog::syntax, "Prolog", "prolog", &["*.prolog", "*.pro"];
-    PROTOBUF: protobuf::syntax, "Protobuf", "protobuf", &["*.proto"];
-    PYTHON: python::syntax, "Python", "python", &["*.py", "*.pyi", "*.pyw"];
-    QUARTO: notebook::quarto, "Quarto", "quarto", &["*.qmd"];
-    R: r::syntax, "R Script", "r", &["*.r", "*.R"];
-    REST: rest::syntax, "reStructuredText", "rest", &["*.rst", "*.rest"];
-    RHTML: rhtml::syntax, "Ruby/Rails/RHTML", "rhtml", &["*.rhtml", "*.erb"];
-    RMARKDOWN: notebook::rmarkdown, "R Markdown", "rmarkdown", &["*.Rmd", "*.rmd"];
-    RUBY: ruby::syntax, "Ruby",
-        "ruby",
-        &["*.rb", "*.rjs", "*.rxml", "*.gemspec", "*.rake"];
-    SCALA: scala::syntax, "Scala", "scala", &["*.scala", "*.sbt"];
-    SCSS: scss::syntax, "SCSS", "scss", &["*.scss"];
-    SED: sed::syntax, "sed", "sed", &["*.sed"];
-    SQL: sql::sql, "SQL", "sql", sql::EXTENSIONS;
-    MYSQL: sql::mysql, "SQL (MySQL)", "sqlmysql", sql::EXTENSIONS;
-    POSTGRESQL: sql::postgresql, "SQL (PostgreSQL)", "sqlpostgresql", sql::EXTENSIONS;
-    SYSTEMVERILOG: systemverilog::syntax, "SystemVerilog", "systemverilog", &["*.sv", "*.svh"];
-    TCL: tcl::syntax, "Tcl/Tk", "tcl", &["*.tcl", "*.tk"];
-    TCSH: tcsh::syntax, "Tcsh", "tcsh", &["*.tcsh", "*.csh"];
-    TOML: toml::syntax, "TOML", "toml", &["*.toml", "*.conf", "*.cnf", "*.rc"];
-    VERILOG: verilog::syntax, "Verilog", "verilog", &["*.v", "*.vl"];
-    VHDL: vhdl::syntax, "VHDL", "vhdl", &["*.vhd", "*.vhdl"];
-    VUE: vue::syntax, "Vue", "vue", &["*.vue"];
-    XML: xml::syntax, "XML",
-        "xml",
-        &[
-            "*.xml",
-            "*.xsd",
-            "*.svg",
-            "*.rss",
-            "*.xbel",
-            "*.xspf",
-            "*.wsdl",
-            "*.ui",
-            "*.rdf",
-            "*.docbook",
-            "*.kcfg",
-            "*.qrc",
-            "*.page",
-            "*.sch",
-        ];
-    XSLT: xslt::syntax, "xslt", "xslt", &["*.xsl", "*.xslt"];
-    YAML: yaml::syntax, "YAML", "yaml", &["*.yaml", "*.yml", "*.ksy"];
-}
-
-/// A context switch after a rule or at a line end. A target is a context
-/// name of the same language, or `Name##Syntax`, or `##Syntax` for the
-/// starting context of a different language.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Switch {
-    Stay,
-    Pop(u8),
-    Push(&'static str),
-    PopPush(u8, &'static str),
-}
-
-impl Switch {
-    fn switches(self, syntax: &str) -> Vec<ContextSwitch> {
-        let pops = |n: u8| (0..n).map(|_| ContextSwitch::Pop);
-        match self {
-            Switch::Stay => Vec::new(),
-            Switch::Pop(n) => pops(n).collect(),
-            Switch::Push(target) => vec![ContextSwitch::Push(context_name(syntax, target))],
-            Switch::PopPush(n, target) => pops(n)
-                .chain([ContextSwitch::Push(context_name(syntax, target))])
-                .collect(),
-        }
+    let fallthrough_context = if fallthrough {
+        r.switch(syntax)?
+    } else {
+        Vec::new()
+    };
+    let rule_count = r.usize()?;
+    // Every encoded rule consumes at least two bytes (tag plus payload/attribute).
+    if rule_count > r.0.len() / 2 {
+        return None;
     }
-}
-
-fn context_name(syntax: &str, target: &str) -> ContextName {
-    match target.split_once("##") {
-        Some((context, other)) => (other.to_string(), context.to_string()),
-        None => (syntax.to_string(), target.to_string()),
+    let mut rules = Vec::new();
+    rules.try_reserve_exact(rule_count).ok()?;
+    for _ in 0..rule_count {
+        rules.push(decode_rule(r, syntax, attribute, delims)?);
     }
+    Some(Context {
+        name,
+        syntax: syntax.to_string(),
+        rules,
+        attribute,
+        line_empty_context,
+        line_end_context,
+        fallthrough,
+        fallthrough_context,
+        dynamic,
+        index: RuleIndex::default(),
+    })
 }
 
-/// What a rule matches. Each variant is one KDE rule element.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum M {
-    /// `DetectChar`.
-    Char(char),
-    /// `Detect2Chars`.
-    Char2(char, char),
-    /// `AnyChar`: one of the characters.
-    AnyOf(&'static str),
-    /// `StringDetect`.
-    Str(&'static str),
-    /// `WordDetect`.
-    Word(&'static str),
-    /// `RegExpr`. A leading `^` means column 0, as in a KDE file.
-    Re(&'static str),
-    /// `keyword`: a word of the named list of the language.
-    Kw(&'static str),
-    /// `keyword` without case: a word of the named list of the language.
-    KwI(&'static str),
-    /// `LineContinue`.
-    LineContinue(char),
-    /// `DetectSpaces`.
-    Spaces,
-    /// `DetectIdentifier`.
-    Ident,
-    /// `Int`: decimal digits after a word delimiter.
-    Int,
-    /// `Float`: a decimal fraction after a word delimiter.
-    Float,
-}
-
-/// The rule attributes that are not the matcher, the token type and the
-/// context switch.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RuleOpts {
-    first_non_space: bool,
-    column: Option<usize>,
-    dynamic: bool,
-    insensitive: bool,
-    lookahead: bool,
-}
-
-impl RuleOpts {
-    /// Match only at the first character of the line that is not a space.
-    pub(crate) const fn first_non_space(mut self) -> RuleOpts {
-        self.first_non_space = true;
-        self
+fn decode_rule(
+    r: &mut Reader<'_>,
+    syntax: &str,
+    ctx_attr: TokenType,
+    delims: &CharSet,
+) -> Option<Rule> {
+    let tag = r.u8()?;
+    if tag == 13 {
+        let target = r.str()?;
+        return Some(Rule {
+            matcher: Matcher::IncludeRules(context_name(syntax, target)),
+            attribute: ctx_attr,
+            include_attribute: false,
+            word_delimiters: delims.clone(),
+            dynamic: false,
+            case_sensitive: true,
+            children: Vec::new(),
+            lookahead: false,
+            first_non_space: false,
+            column: None,
+            context_switch: Vec::new(),
+        });
     }
 
-    /// Match only at the character column `n`.
-    pub(crate) const fn column(mut self, n: usize) -> RuleOpts {
-        self.column = Some(n);
-        self
-    }
-
-    /// Replace `%N` (and a digit in `DetectChar`) with capture N of the
-    /// rule that pushed the context.
-    pub(crate) const fn dynamic(mut self) -> RuleOpts {
-        self.dynamic = true;
-        self
-    }
-
-    /// Compare without case.
-    pub(crate) const fn insensitive(mut self) -> RuleOpts {
-        self.insensitive = true;
-        self
-    }
-
-    /// Match without consuming the text: only the context switch applies.
-    pub(crate) const fn lookahead(mut self) -> RuleOpts {
-        self.lookahead = true;
-        self
-    }
-}
-
-/// No options.
-pub(crate) const fn opts() -> RuleOpts {
-    RuleOpts {
-        first_non_space: false,
-        column: None,
-        dynamic: false,
-        insensitive: false,
-        lookahead: false,
-    }
-}
-
-/// A language under construction. The first context is the starting
-/// context. Words end at the standard word delimiters, less the weak
-/// delimiters of the language.
-///
-/// The builder methods are not inlined, and the state is boxed so that a
-/// call moves one pointer: the 74 languages call them thousands of times,
-/// and each call site stays a few instructions long.
-pub(crate) struct Lang(Box<LangState>);
-
-struct LangState {
-    syntax: Syntax,
-    delims: CharSet,
-}
-
-impl Lang {
-    /// A language with its full name, its short name (the lookup name in
-    /// lower case) and its file name patterns.
-    #[inline(never)]
-    pub(crate) fn new(language: Language) -> Lang {
-        let Language {
-            name,
-            short_name,
-            extensions,
-        } = language;
-        Lang(Box::new(LangState {
-            syntax: Syntax {
-                name: name.to_string(),
-                filename: format!("{}.rs", short_name.to_lowercase()),
-                short_name: short_name.to_string(),
-                lists: BTreeMap::new(),
-                contexts: HashMap::new(),
-                author: AUTHOR.to_string(),
-                version: "1".to_string(),
-                license: LICENSE.to_string(),
-                extensions: extensions.iter().map(|e| (*e).to_string()).collect(),
-                starting_context: String::new(),
+    let raw_re = if tag == 5 { Some(r.str()?) } else { None };
+    let matcher_without_re = match tag {
+        0 => Some(Matcher::DetectChar(r.char()?)),
+        1 => Some(Matcher::Detect2Chars(r.char()?, r.char()?)),
+        2 => Some(Matcher::AnyChar(r.str()?.chars().collect())),
+        3 => Some(Matcher::StringDetect(r.str()?.to_string())),
+        4 => Some(Matcher::WordDetect(r.str()?.to_string())),
+        5 => None,
+        6 | 7 => Some(Matcher::Keyword(
+            KeywordAttr {
+                case_sensitive: tag == 6,
+                delims: delims.clone(),
             },
-            delims: standard_delims(),
-        }))
-    }
+            KeywordList::Unresolved(r.str()?.to_string()),
+        )),
+        8 => Some(Matcher::LineContinue(r.char()?)),
+        9 => Some(Matcher::DetectSpaces),
+        10 => Some(Matcher::DetectIdentifier),
+        11 => Some(Matcher::Int),
+        12 => Some(Matcher::Float),
+        _ => return None,
+    };
 
-    /// Characters that also end a word in this language. Call it before
-    /// the contexts.
-    #[inline(never)]
-    pub(crate) fn additional_delims(mut self, chars: &str) -> Lang {
-        self.0.delims.extend(chars.chars());
-        self
-    }
+    let attribute = r.token()?;
+    let flags = r.u8()?;
+    let first_non_space = flags & 1 != 0;
+    let dynamic = flags & 2 != 0;
+    let insensitive = flags & 4 != 0;
+    let lookahead = flags & 8 != 0;
+    let mut column = if flags & 16 != 0 {
+        Some(r.usize()?)
+    } else {
+        None
+    };
+    let context_switch = r.switch(syntax)?;
 
-    /// Characters that do not end a word in this language, for example
-    /// `-` in `ssh-add`. Call it before the contexts.
-    #[inline(never)]
-    pub(crate) fn weak_delims(mut self, chars: &str) -> Lang {
-        for c in chars.chars() {
-            self.0.delims.remove(c);
+    let matcher = match (matcher_without_re, raw_re) {
+        (Some(m), None) => m,
+        (None, Some(pattern)) => {
+            let (m, at) = reg_expr(pattern, !insensitive);
+            column = at.or(column);
+            m
         }
-        self
-    }
+        _ => return None,
+    };
 
-    /// A keyword list.
-    #[inline(never)]
-    pub(crate) fn list(mut self, name: &str, words: &[&str]) -> Lang {
-        let items = words.iter().map(|w| ListItem::Item((*w).to_string()));
-        self.0
-            .syntax
-            .lists
-            .insert(name.to_string(), items.collect());
-        self
-    }
-
-    /// A context with its attribute (the token type of text that no rule
-    /// matches) and its rules.
-    pub(crate) fn context(self, name: &str, attr: TokenType, f: impl FnOnce(Ctx) -> Ctx) -> Lang {
-        let context = self.open(name, attr);
-        self.close(f(context))
-    }
-
-    #[inline(never)]
-    fn open(&self, name: &str, attr: TokenType) -> Ctx {
-        Ctx(Box::new(CtxState {
-            context: Context {
-                name: name.to_string(),
-                syntax: self.0.syntax.name.clone(),
-                rules: Vec::new(),
-                attribute: attr,
-                line_empty_context: Vec::new(),
-                line_end_context: Vec::new(),
-                fallthrough: false,
-                fallthrough_context: Vec::new(),
-                dynamic: false,
-                index: RuleIndex::default(),
-            },
-            delims: self.0.delims.clone(),
-            line_empty: None,
-        }))
-    }
-
-    #[inline(never)]
-    fn close(mut self, context: Ctx) -> Lang {
-        let CtxState {
-            mut context,
-            line_empty,
-            ..
-        } = *context.0;
-        context.line_empty_context = line_empty.unwrap_or_else(|| context.line_end_context.clone());
-        let syntax = &mut self.0.syntax;
-        if syntax.starting_context.is_empty() {
-            syntax.starting_context.clone_from(&context.name);
-        }
-        syntax.contexts.insert(context.name.clone(), context);
-        self
-    }
-
-    #[inline(never)]
-    pub(crate) fn build(self) -> Syntax {
-        self.0.syntax
-    }
+    Some(Rule {
+        matcher,
+        attribute,
+        include_attribute: false,
+        word_delimiters: delims.clone(),
+        dynamic,
+        case_sensitive: !insensitive,
+        children: Vec::new(),
+        lookahead,
+        first_non_space,
+        column,
+        context_switch,
+    })
 }
 
-/// A `RegExpr` matcher and its column. The tokenizer matches a pattern on
-/// the rest of the line, so a leading `^` would also match after earlier
-/// tokens. The builder therefore turns a leading `^` into column 0.
 fn reg_expr(pattern: &str, case_sensitive: bool) -> (Matcher, Option<usize>) {
     let (source, column) = match pattern.strip_prefix('^') {
         Some(rest) => (rest, Some(0)),
@@ -476,148 +241,79 @@ fn reg_expr(pattern: &str, case_sensitive: bool) -> (Matcher, Option<usize>) {
     (Matcher::RegExpr(Box::new(re)), column)
 }
 
-/// A context under construction. As [`Lang`], it is boxed, and its
-/// methods are not inlined.
-pub(crate) struct Ctx(Box<CtxState>);
-
-struct CtxState {
-    context: Context,
-    delims: CharSet,
-    line_empty: Option<Vec<ContextSwitch>>,
+fn context_name(syntax: &str, target: &str) -> ContextName {
+    match target.split_once("##") {
+        Some((context, other)) => (other.to_string(), context.to_string()),
+        None => (syntax.to_string(), target.to_string()),
+    }
 }
 
-impl Ctx {
-    /// A rule without options.
-    #[inline(never)]
-    pub(crate) fn rule(self, m: M, attr: TokenType, then: Switch) -> Ctx {
-        self.rule_with(m, attr, then, opts())
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        let (&first, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(first)
     }
 
-    /// A rule with options.
-    #[inline(never)]
-    pub(crate) fn rule_with(self, m: M, attr: TokenType, then: Switch, o: RuleOpts) -> Ctx {
-        let mut column = o.column;
-        let matcher = match m {
-            M::Char(c) => Matcher::DetectChar(c),
-            M::Char2(c, d) => Matcher::Detect2Chars(c, d),
-            M::AnyOf(s) => Matcher::AnyChar(s.chars().collect()),
-            M::Str(s) => Matcher::StringDetect(s.to_string()),
-            M::Word(s) => Matcher::WordDetect(s.to_string()),
-            M::Re(s) => {
-                let (matcher, at) = reg_expr(s, !o.insensitive);
-                column = at.or(column);
-                matcher
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let byte = self.u8()?;
+            if shift >= 64 {
+                return None;
             }
-            M::Kw(list) | M::KwI(list) => Matcher::Keyword(
-                KeywordAttr {
-                    case_sensitive: matches!(m, M::Kw(_)),
-                    delims: self.0.delims.clone(),
-                },
-                KeywordList::Unresolved(list.to_string()),
-            ),
-            M::LineContinue(c) => Matcher::LineContinue(c),
-            M::Spaces => Matcher::DetectSpaces,
-            M::Ident => Matcher::DetectIdentifier,
-            M::Int => Matcher::Int,
-            M::Float => Matcher::Float,
-        };
-        self.push_rule(matcher, attr, then, RuleOpts { column, ..o })
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+            shift += 7;
+        }
     }
 
-    fn push_rule(mut self, matcher: Matcher, attr: TokenType, then: Switch, o: RuleOpts) -> Ctx {
-        let state = &mut *self.0;
-        let context_switch = then.switches(&state.context.syntax);
-        state.context.rules.push(Rule {
-            matcher,
-            attribute: attr,
-            include_attribute: false,
-            word_delimiters: state.delims.clone(),
-            dynamic: o.dynamic,
-            case_sensitive: !o.insensitive,
-            children: Vec::new(),
-            lookahead: o.lookahead,
-            first_non_space: o.first_non_space,
-            column: o.column,
-            context_switch,
-        });
-        self
+    fn usize(&mut self) -> Option<usize> {
+        usize::try_from(self.varint()?).ok()
     }
 
-    /// A `RegExpr` rule whose pattern the language builds, for example
-    /// from a word list.
-    #[inline(never)]
-    pub(crate) fn rule_pattern(self, pattern: String, attr: TokenType, then: Switch) -> Ctx {
-        self.push_pattern(pattern, attr, then, false)
+    fn char(&mut self) -> Option<char> {
+        let code = u32::try_from(self.varint()?).ok()?;
+        char::from_u32(code)
     }
 
-    #[inline(never)]
-    pub(crate) fn lookahead_pattern(self, pattern: String, attr: TokenType, then: Switch) -> Ctx {
-        self.push_pattern(pattern, attr, then, true)
+    fn str(&mut self) -> Option<&'a str> {
+        let len = self.usize()?;
+        let (head, tail) = self.0.split_at_checked(len)?;
+        self.0 = tail;
+        std::str::from_utf8(head).ok()
     }
 
-    fn push_pattern(self, pattern: String, attr: TokenType, then: Switch, lookahead: bool) -> Ctx {
-        let (matcher, column) = reg_expr(&pattern, true);
-        self.push_rule(
-            matcher,
-            attr,
-            then,
-            RuleOpts {
-                column,
-                lookahead,
-                ..opts()
-            },
-        )
+    fn token(&mut self) -> Option<TokenType> {
+        let index = usize::from(self.u8()?);
+        TokenType::ALL.get(index).copied()
     }
 
-    /// The rules of a different context at this place: `Name`,
-    /// `Name##Syntax` or `##Syntax`.
-    #[inline(never)]
-    pub(crate) fn include(mut self, target: &'static str) -> Ctx {
-        let state = &mut *self.0;
-        state.context.rules.push(Rule {
-            matcher: Matcher::IncludeRules(context_name(&state.context.syntax, target)),
-            attribute: state.context.attribute,
-            include_attribute: false,
-            word_delimiters: state.delims.clone(),
-            dynamic: false,
-            case_sensitive: true,
-            children: Vec::new(),
-            lookahead: false,
-            first_non_space: false,
-            column: None,
-            context_switch: Vec::new(),
-        });
-        self
-    }
-
-    /// The switch at the end of each line, also of an empty line.
-    #[inline(never)]
-    pub(crate) fn line_end(mut self, s: Switch) -> Ctx {
-        self.0.context.line_end_context = s.switches(&self.0.context.syntax);
-        self
-    }
-
-    /// The switch at an empty line, when it differs from the line end.
-    #[inline(never)]
-    pub(crate) fn line_empty(mut self, s: Switch) -> Ctx {
-        self.0.line_empty = Some(s.switches(&self.0.context.syntax));
-        self
-    }
-
-    /// When no rule matches, apply `s` instead of giving one character the
-    /// context attribute.
-    #[inline(never)]
-    pub(crate) fn fallthrough(mut self, s: Switch) -> Ctx {
-        self.0.context.fallthrough = true;
-        self.0.context.fallthrough_context = s.switches(&self.0.context.syntax);
-        self
-    }
-
-    /// The context uses the captures of the rule that pushed it.
-    #[inline(never)]
-    pub(crate) fn dynamic(mut self) -> Ctx {
-        self.0.context.dynamic = true;
-        self
+    fn switch(&mut self, syntax: &str) -> Option<Vec<ContextSwitch>> {
+        match self.u8()? {
+            0 => Some(Vec::new()),
+            1 => {
+                let n = self.u8()?;
+                Some(vec![ContextSwitch::Pop; usize::from(n)])
+            }
+            2 => {
+                let target = self.str()?;
+                Some(vec![ContextSwitch::Push(context_name(syntax, target))])
+            }
+            3 => {
+                let n = self.u8()?;
+                let target = self.str()?;
+                let mut out = vec![ContextSwitch::Pop; usize::from(n)];
+                out.push(ContextSwitch::Push(context_name(syntax, target)));
+                Some(out)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -626,7 +322,10 @@ mod tests {
     use super::*;
     use crate::regex::Regex;
     use crate::registry::Registry;
-    use crate::tokenizer::{REGEX_STEPS_PER_BYTE, lookup_context, worst_regex_steps_per_byte};
+    use crate::token::TokenType::{DecVal, Normal, Operator};
+    use crate::tokenizer::{
+        REGEX_STEPS_PER_BYTE, lookup_context, tokenize, worst_regex_steps_per_byte,
+    };
 
     /// Each rule of a syntax, with the child rules.
     fn rules(syntax: &Syntax) -> Vec<(&Context, &Rule)> {
@@ -697,14 +396,41 @@ mod tests {
         out
     }
 
+    fn all_clean_syntaxes() -> Vec<Syntax> {
+        DEFINITIONS
+            .iter()
+            .map(|meta| load(meta).unwrap_or_else(|| unreachable!("decode failed: {}", meta.name)))
+            .collect()
+    }
+
+    fn words_of<'a>(syntax: &'a Syntax, list: &str) -> Vec<&'a str> {
+        let Some(items) = syntax.lists.get(list) else {
+            unreachable!("missing list {list}");
+        };
+        items
+            .iter()
+            .filter_map(|item| match item {
+                ListItem::Item(word) => Some(word.as_str()),
+                ListItem::IncludeList(_, _) => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn stylesheet_keyword_order_matches_the_original_lists() {
+        let registry = Registry::embedded();
+        let Some(css) = registry.get("CSS") else {
+            unreachable!("missing CSS syntax");
+        };
+        let Some(scss) = registry.get("SCSS") else {
+            unreachable!("missing SCSS syntax");
+        };
         for (words, expected) in [
-            (scss::COLORS, 0xbcb897b2d891019e),
-            (css::VALUES, 0xd5984f20b96c16d4),
-            (scss::VALUES, 0xab972bfbc127f9d0),
-            (css::PROPERTIES, 0x7d9f4d71cb48910d),
-            (scss::PROPERTIES, 0xd9a975cc6ac341eb),
+            (words_of(scss, "colors"), 0xbcb897b2d891019e),
+            (words_of(css, "values"), 0xd5984f20b96c16d4),
+            (words_of(scss, "values"), 0xab972bfbc127f9d0),
+            (words_of(css, "properties"), 0x7d9f4d71cb48910d),
+            (words_of(scss, "properties"), 0xd9a975cc6ac341eb),
         ] {
             let bytes = words.iter().flat_map(|word| word.bytes().chain([0]));
             let hash = bytes.fold(0xcbf29ce484222325u64, |hash, byte| {
@@ -716,7 +442,7 @@ mod tests {
 
     #[test]
     fn clean_syntaxes_have_the_clean_room_licence() {
-        for syntax in DEFINITIONS.iter().map(|(_, build)| build()) {
+        for syntax in all_clean_syntaxes() {
             assert_eq!(syntax.license(), "MIT OR Apache-2.0", "{}", syntax.name);
             assert_eq!(syntax.author, "Weavon contributors (clean-room)");
             assert!(syntax.context(&syntax.starting_context).is_some());
@@ -729,7 +455,7 @@ mod tests {
     fn clean_targets_and_keyword_lists_resolve() {
         let registry = Registry::embedded();
         let mut missing = Vec::new();
-        for syntax in DEFINITIONS.iter().map(|(_, build)| build()) {
+        for syntax in all_clean_syntaxes() {
             missing.extend(dangling(registry, &syntax));
             for (context, rule) in rules(&syntax) {
                 if let Matcher::Keyword(_, KeywordList::Unresolved(list)) = &rule.matcher
@@ -782,7 +508,7 @@ mod tests {
     #[test]
     fn clean_regexes_compile_without_nested_repetition() {
         let mut bad = Vec::new();
-        for syntax in DEFINITIONS.iter().map(|(_, build)| build()) {
+        for syntax in all_clean_syntaxes() {
             for (context, rule) in rules(&syntax) {
                 let Matcher::RegExpr(re) = &rule.matcher else {
                     continue;
@@ -807,6 +533,260 @@ mod tests {
             &crate::regex::compile_expression("(a+)*b", true, false).unwrap_or(Regex::MatchNull),
             false
         ));
+    }
+
+    /// A named fence opens its language only at the start of a line.
+    #[test]
+    fn named_fences_start_at_column_zero() {
+        let registry = Registry::embedded();
+        let second_line = |text: &str| -> Vec<TokenType> {
+            let lines = registry
+                .get("Markdown")
+                .and_then(|syntax| tokenize(registry, syntax, text, 128).ok())
+                .unwrap_or_default();
+            lines
+                .get(1)
+                .map(|line| line.iter().map(|t| t.0).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            second_line("```python\nx = 1\n```\n"),
+            [Normal, Operator, Normal, DecVal]
+        );
+        assert_eq!(second_line("a ```python\nx = 1\n"), [Normal]);
+    }
+
+    /// Representative sample snippets for all 58 newly added clean-room languages.
+    const NEW_LANGUAGE_SAMPLES: &[(&str, &str)] = &[
+        ("abc", "X:1\nT:Scale\nK:C\n% comment\n|C D E F|G A B c|\n"),
+        (
+            "actionscript",
+            "package { public class A { var x:int = 42; } }\n",
+        ),
+        (
+            "ada",
+            "-- comment\nprocedure Main is\n  X : Integer := 16#FF#;\nbegin\n  null;\nend Main;\n",
+        ),
+        (
+            "agda",
+            "module Main where\ndata Nat : Set where\n  zero : Nat\n",
+        ),
+        (
+            "asn1",
+            "Example DEFINITIONS ::= BEGIN\n  Item ::= SEQUENCE { id INTEGER }\nEND\n",
+        ),
+        (
+            "asp",
+            "<html><% Dim x : x = 1 : If x > 0 Then Response.Write(\"ok\") End If %></html>\n",
+        ),
+        (
+            "ats",
+            "fun fact (n: int): int = if n <= 1 then 1 else n * fact(n - 1)\n",
+        ),
+        (
+            "boo",
+            "# comment\ndef greet(name as string):\n    print \"hello\"\n",
+        ),
+        (
+            "coldfusion",
+            "<!--- comment ---><cfset x = 1><cfoutput>#x#</cfoutput>\n",
+        ),
+        (
+            "context",
+            "% comment\n\\starttext\nHello $x^2$.\n\\stoptext\n",
+        ),
+        (
+            "crystal",
+            "class Point\n  def initialize(@x : Int32)\n  end\nend\n",
+        ),
+        (
+            "curry",
+            "module Main where\nmain :: IO ()\nmain = putStrLn \"hi\"\n",
+        ),
+        (
+            "debiancontrol",
+            "Source: demo\nDepends: libc6 (>= 2.31), ${shlibs:Depends}\n",
+        ),
+        (
+            "desktop",
+            "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo %F\n",
+        ),
+        (
+            "djangotemplate",
+            "{# note #}{% if user %}<p>{{ user.name|upper }}</p>{% endif %}\n",
+        ),
+        (
+            "eiffel",
+            "class HELLO\nfeature\n  make do print (\"hi\") end\nend\n",
+        ),
+        ("gap", "# comment\nf := function(x) return x + 1; end;\n"),
+        (
+            "gdscript",
+            "@export var speed: float = 10.0\nfunc _ready() -> void:\n    pass\n",
+        ),
+        (
+            "idl",
+            "module Demo { interface Echo { string ping(in long n); }; };\n",
+        ),
+        (
+            "idris",
+            "module Main\nmain : IO ()\nmain = putStrLn \"hi\"\n",
+        ),
+        (
+            "j",
+            "NB. factorial\nf =: 3 : 'if. y <: 1 do. 1 else. y * f y - 1 end.'\n",
+        ),
+        (
+            "jira",
+            "h1. Title\n* item with {{code}} and [link|https://example.com]\n",
+        ),
+        ("jsp", "<%-- note --%><% String s = \"hi\"; %><p>${s}</p>\n"),
+        ("k", "/ comment\nf:{if[x>0; x+1; 0]}\ns:`sym\n"),
+        (
+            "lex",
+            "%{\n#include <stdio.h>\n%}\n%%\n[0-9]+ { return 1; }\n",
+        ),
+        (
+            "lilypond",
+            "\\version \"2.24.0\"\n\\relative c' { c4 d e f }\n",
+        ),
+        (
+            "literatecurry",
+            "Prose line\n> module Demo where\n> x :: Int\n> x = 1\n",
+        ),
+        (
+            "mandoc",
+            ".Dd December 1, 2026\n.Sh NAME\n.Nm demo\n.Nd example tool\n",
+        ),
+        (
+            "mathematica",
+            "(* comment *)\nf[x_] := Module[{y = 1}, Simplify[x + y]]\n",
+        ),
+        (
+            "maxima",
+            "/* comment */\nf(x) := if x > 0 then integrate(x^2, x) else %pi;\n",
+        ),
+        (
+            "mediawiki",
+            "== Heading ==\n[[Link|text]] {{Template|arg}} <!-- note -->\n",
+        ),
+        (
+            "meson",
+            "project('demo', 'c')\nexecutable('demo', 'main.c')\n",
+        ),
+        (
+            "metafont",
+            "% comment\nbeginchar(65, 10pt#, 10pt#, 0);\nnumeric x; x := 1;\nend;\n",
+        ),
+        (
+            "modula3",
+            "MODULE Main;\nVAR x: INTEGER := 42;\nBEGIN\nEND Main.\n",
+        ),
+        (
+            "monobasic",
+            "' comment\nModule Main\n  Sub Main()\n    Dim x As Integer = 1\n  End Sub\nEnd Module\n",
+        ),
+        ("noweb", "Prose [[x]]\n<<main>>=\nint x = 1;\n@\n"),
+        (
+            "ocamllex",
+            "(* lex *)\nrule token = parse\n  | ['0'-'9']+ { 1 }\n  | eof { 0 }\n",
+        ),
+        (
+            "ocamlyacc",
+            "%token INT\n%start main\n%%\nmain: INT { $1 }\n",
+        ),
+        (
+            "pascal",
+            "program Demo;\nvar x: Integer;\nbegin\n  x := $10;\nend.\n",
+        ),
+        ("pike", "int main() { string s = \"hi\"; return 0; }\n"),
+        (
+            "postscript",
+            "%%Title: Demo\n/inch { 72 mul } def\n1 inch 2 inch moveto showpage\n",
+        ),
+        (
+            "povray",
+            "#declare R = 1.5;\nsphere { <0, 1, 2>, R pigment { color rgb <1, 0, 0> } }\n",
+        ),
+        (
+            "pure",
+            "// comment\nlet x = 42;\nfact n = if n <= 1 then 1 else n * fact (n - 1);\n",
+        ),
+        (
+            "purebasic",
+            "; comment\nProcedure.i Add(a, b)\n  ProcedureReturn a + b\nEndProcedure\n",
+        ),
+        (
+            "q",
+            "/ comment\nt:([]a:1 2; b:`x`y)\nselect sum a by b from t\n",
+        ),
+        (
+            "relaxng",
+            "<!-- schema --><grammar><start><element name=\"doc\"><text/></element></start></grammar>\n",
+        ),
+        ("relaxngcompact", "# schema\nstart = element doc { text }\n"),
+        (
+            "roff",
+            ".\\\" comment\n.TH DEMO 1\n.SH NAME\n\\fBdemo\\fR \\- tool\n",
+        ),
+        ("rtf", "{\\rtf1\\ansi{\\b Hello} \\'e9}\n"),
+        (
+            "sci",
+            "// comment\nfunction y = f(x)\n  y = x' + %pi;\nendfunction\n",
+        ),
+        (
+            "sgml",
+            "<!DOCTYPE doc><!-- note --><doc id=\"1\">hi &amp; bye</doc>\n",
+        ),
+        (
+            "stata",
+            "* comment\nlocal n = 10\ngenerate double y = `n' + 1\n",
+        ),
+        (
+            "texinfo",
+            "@c comment\n@node Top\n@chapter Intro\nUse @code{weavon}.\n",
+        ),
+        ("textile", "h1. Heading\n* item with @code@ and [1]\n"),
+        (
+            "tlaplus",
+            "---- MODULE Demo ----\nVARIABLE x\nInit == x = 0 /\\ TRUE\n====\n",
+        ),
+        (
+            "xorg",
+            "# config\nSection \"Device\"\n  Identifier \"GPU0\"\n  Option \"DRI\" \"true\"\nEndSection\n",
+        ),
+        (
+            "xul",
+            "<!-- ui --><window title=\"Demo\"><button label=\"OK\"/></window>\n",
+        ),
+        (
+            "yacc",
+            "%{\nint yylex(void);\n%}\n%token NUM\n%%\nexpr: NUM { $$ = $1; };\n",
+        ),
+    ];
+
+    #[test]
+    fn all_new_languages_resolve_and_tokenize_cleanly() {
+        let registry = Registry::embedded();
+        assert_eq!(NEW_LANGUAGE_SAMPLES.len(), 58);
+        assert_eq!(registry.language_names().len(), 194);
+        for &(lang, sample) in NEW_LANGUAGE_SAMPLES {
+            let syntax = registry
+                .lookup(lang)
+                .unwrap_or_else(|| unreachable!("missing language: {lang}"));
+            assert_eq!(syntax.short_name().to_lowercase(), lang);
+            let lines = tokenize(registry, syntax, sample, 128)
+                .unwrap_or_else(|e| unreachable!("tokenize failed for {lang}: {e}"));
+            assert!(!lines.is_empty(), "{lang}: produced no lines");
+            let has_styled = lines
+                .iter()
+                .flatten()
+                .any(|(kind, text)| *kind != Normal && !text.is_empty());
+            assert!(
+                has_styled,
+                "{lang}: tokenized only Normal tokens: {lines:?}"
+            );
+        }
     }
 
     /// The units of the adversarial lines. They open the constructs of the
@@ -909,7 +889,7 @@ mod tests {
         lines.push(("all units".to_string(), mixed));
         let names: Vec<String> = DEFINITIONS
             .iter()
-            .map(|(language, _)| language.name.to_string())
+            .map(|meta| meta.name.to_string())
             .collect();
         // Each syntax runs in its own thread.
         let bad: Vec<String> = std::thread::scope(|scope| {
@@ -942,5 +922,38 @@ mod tests {
                 .collect()
         });
         assert_eq!(bad, Vec::<String>::new());
+    }
+
+    #[test]
+    fn corrupt_header_with_huge_rule_count_returns_none_without_panicking() {
+        let meta = CleanMetadata {
+            name: "Corrupt",
+            short_name: "corrupt",
+            extensions: &[],
+            range: 0..0,
+            len: 0,
+        };
+        // delims_add="", delims_rem="", list_count=0, ctx_count=1,
+        // ctx_name="a", attr=0 (Normal), ctx_flags=0, line_end_switch=0 (Stay),
+        // rule_count = 0x00ff_ffff_ffff (encoded as 7-byte varint, far larger than remaining bytes).
+        let corrupt = [
+            0,    // delims_add len = 0
+            0,    // delims_rem len = 0
+            0,    // list_count = 0
+            1,    // ctx_count = 1
+            1,    // ctx_name len = 1
+            b'a', // ctx_name = "a"
+            0,    // attribute = Normal
+            0,    // ctx_flags = 0
+            0,    // line_end_context = Stay
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f, // huge rule_count
+        ];
+        assert!(decode(&meta, &corrupt).is_none());
+
+        // Also reject out-of-range list_count and ctx_count cleanly.
+        let huge_lists = [0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        assert!(decode(&meta, &huge_lists).is_none());
+        let huge_ctxs = [0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        assert!(decode(&meta, &huge_ctxs).is_none());
     }
 }

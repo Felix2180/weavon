@@ -358,7 +358,7 @@ impl Reader<'_, '_> {
                 previous = Some(run);
             }
         }
-        out.push(Block::CodeBlock(Attr::default(), text));
+        out.push(Block::code_block(Attr::default(), text.into()));
         end - start
     }
 
@@ -375,7 +375,7 @@ impl Reader<'_, '_> {
         let runs = self.runs(start..end);
         let inlines = assemble(&runs, Ignore::uniform(&runs));
         if !inlines.is_empty() {
-            out.push(Block::Header(level, Attr::default(), inlines));
+            out.push(Block::header(level, Attr::default(), inlines));
         }
         end - start
     }
@@ -420,7 +420,7 @@ impl Reader<'_, '_> {
             .collect();
         tighten(&mut bodies);
         out.push(match first {
-            Marker::Number(start_number, delim) => Block::OrderedList(
+            Marker::Number(start_number, delim) => Block::ordered_list(
                 ListAttributes {
                     start: start_number,
                     style: ListNumberStyle::Decimal,

@@ -8,12 +8,13 @@ pub(super) fn registry(options: &WriterOptions) -> Result<Cow<'static, Registry>
     let mut registry = Cow::Borrowed(Registry::embedded());
     if !options.syntax_definitions.is_empty() {
         for file in &options.syntax_definitions {
-            let text = std::str::from_utf8(&file.bytes)
-                .map_err(|error| Error::App(weavon_highlight::utf8_message(&file.bytes, &error)))?;
+            let text = std::str::from_utf8(&file.bytes).map_err(|error| {
+                Error::App(weavon_highlight::utf8_message(&file.bytes, &error).into())
+            })?;
             registry
                 .to_mut()
                 .add_definition(&file.path, text)
-                .map_err(Error::App)?;
+                .map_err(|e| Error::App(e.into()))?;
         }
     }
     Ok(registry)
@@ -34,12 +35,14 @@ pub(super) fn code(
 
 pub(super) fn theme(options: &WriterOptions) -> Result<Style> {
     if let Some(file) = &options.highlight_theme {
-        let text = std::str::from_utf8(&file.bytes)
-            .map_err(|error| Error::App(weavon_highlight::utf8_message(&file.bytes, &error)))?;
-        Style::from_json(text).map_err(Error::App)
+        let text = std::str::from_utf8(&file.bytes).map_err(|error| {
+            Error::App(weavon_highlight::utf8_message(&file.bytes, &error).into())
+        })?;
+        Style::from_json(text).map_err(|e| Error::App(e.into()))
     } else {
         let name = options.highlight_style.as_deref().unwrap_or("pygments");
-        Style::builtin(name).ok_or_else(|| Error::App(format!("Unknown highlight style {name}.")))
+        Style::builtin(name)
+            .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.").into()))
     }
 }
 

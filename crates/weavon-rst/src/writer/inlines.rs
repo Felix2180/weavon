@@ -162,11 +162,16 @@ impl Writer<'_> {
             Inline::Strikeout(ils) => wrap("[STRIKEOUT:", literal(escape(&stringify(ils))), "]"),
             Inline::Subscript(ils) => wrap(":sub:`", literal(escape(&stringify(ils))), "`"),
             Inline::Superscript(ils) => wrap(":sup:`", literal(escape(&stringify(ils))), "`"),
-            Inline::Span(attr, ils) if attr.has_class("mark") => {
-                wrap(":mark:`", self.inlines(ils, depth)?, "`")
+            Inline::Span(b) if b.0.has_class("mark") => {
+                wrap(":mark:`", self.inlines(&b.1, depth)?, "`")
             }
-            Inline::Span(_, ils) | Inline::SmallCaps(ils) => self.inlines(ils, depth)?,
-            Inline::Cite(_, ils) => {
+            Inline::SmallCaps(ils) => self.inlines(ils, depth)?,
+            Inline::Span(b) => {
+                let (_, ils) = &**b;
+                self.inlines(ils, depth)?
+            }
+            Inline::Cite(b) => {
+                let (_, ils) = &**b;
                 let was_in_citation = std::mem::replace(&mut self.in_citation, true);
                 let body = self.inlines(ils, depth);
                 self.in_citation = was_in_citation;
@@ -182,7 +187,8 @@ impl Writer<'_> {
                 };
                 wrap(start, self.inlines(ils, depth)?, end)
             }
-            Inline::Code(attr, text) => {
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
                 if let Some(role) = attr
                     .get("role")
                     .filter(|_| attr.has_class("interpreted-text"))
@@ -203,10 +209,10 @@ impl Writer<'_> {
                 };
                 blankline() + math + blankline()
             }
-            Inline::RawInline(format, text) if format == "rst" => literal(text),
-            Inline::RawInline(format, text) if format == "tex" || format == "latex" => {
+            Inline::RawInline(b) if b.0 == "rst" => literal(&b.1),
+            Inline::RawInline(b) if b.0 == "tex" || b.0 == "latex" => {
                 self.raw_tex = true;
-                literal(format!(":raw-latex:`{text}`"))
+                literal(format!(":raw-latex:`{}`", b.1))
             }
             Inline::RawInline(..) => {
                 let text =
@@ -214,14 +220,19 @@ impl Writer<'_> {
                 self.context.report(LogMessage::InlineNotRendered(text));
                 Doc::default()
             }
-            Inline::Link(_, label, target) => {
-                if let [Inline::Image(a, alt, image)] = label.as_slice() {
+            Inline::Link(b) => {
+                let (_, label, target) = &**b;
+                if let [Inline::Image(b)] = label.as_slice() {
+                    let (a, alt, image) = &**b;
                     self.image(a, alt, image, Some(&target.url))
                 } else {
                     self.link(label, target, depth)?
                 }
             }
-            Inline::Image(a, label, target) => self.image(a, label, target, None),
+            Inline::Image(b) => {
+                let (a, label, target) = &**b;
+                self.image(a, label, target, None)
+            }
             Inline::Note(blocks) => {
                 let number = self.notes.len() + 1;
                 self.check_depth(depth)?;
@@ -315,9 +326,16 @@ impl Writer<'_> {
         }
         if self.options.reference_links
             && !plain.is_empty()
-            && self.link_urls.get(&plain).is_none_or(|old| old == url)
+            && self
+                .link_urls
+                .get(plain.as_str())
+                .is_none_or(|old| old == url.as_str())
         {
-            if self.link_urls.insert(plain, url.clone()).is_none() {
+            if self
+                .link_urls
+                .insert(plain.into_string(), url.to_string())
+                .is_none()
+            {
                 self.links
                     .push(literal(".. _") + text.clone() + literal(format!(": {url}")));
             }
@@ -329,21 +347,24 @@ impl Writer<'_> {
     fn image(&mut self, a: &Attr, label: &[Inline], target: &Target, link: Option<&str>) -> Doc {
         let image = Image {
             attr: a.clone(),
-            url: target.url.clone(),
+            url: target.url.to_string(),
             target: link.map(str::to_owned),
         };
         let mut name = stringify(label);
-        let generated =
-            name.is_empty() || self.image_ids.get(&name).is_some_and(|old| *old != image);
+        let generated = name.is_empty()
+            || self
+                .image_ids
+                .get(name.as_str())
+                .is_some_and(|old| *old != image);
         if generated {
             self.image_number += 1;
-            name = format!("image{}", self.image_number);
+            name = format!("image{}", self.image_number).into();
         }
-        if generated || !self.image_ids.contains_key(&name) {
+        if generated || !self.image_ids.contains_key(name.as_str()) {
             let definition = literal(format!(".. |{name}| image:: {}", target.url));
             let options = image_options(a, None, None, link);
             self.images.push(definition.above(vcat(options)));
-            self.image_ids.insert(name.clone(), image);
+            self.image_ids.insert(name.to_string(), image);
         }
         wrap("|", literal(name), "|")
     }

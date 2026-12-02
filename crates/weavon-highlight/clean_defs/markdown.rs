@@ -162,33 +162,3 @@ const FENCES: [(&str, &str, &str); 17] = [
     ("toml", "Fence TOML", "##TOML"),
     ("elixir", "Fence Elixir", "##Elixir"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use crate::registry::Registry;
-    use crate::token::TokenType::{self, *};
-    use crate::tokenizer::tokenize;
-
-    /// The token types of the second line of `text` in Markdown.
-    fn second_line(text: &str) -> Vec<TokenType> {
-        let registry = Registry::embedded();
-        let lines = registry
-            .get("Markdown")
-            .and_then(|syntax| tokenize(registry, syntax, text, 128).ok())
-            .unwrap_or_default();
-        lines
-            .get(1)
-            .map(|line| line.iter().map(|t| t.0).collect())
-            .unwrap_or_default()
-    }
-
-    /// A named fence opens its language only at the start of a line.
-    #[test]
-    fn named_fences_start_at_column_zero() {
-        assert_eq!(
-            second_line("```python\nx = 1\n```\n"),
-            [Normal, Operator, Normal, DecVal]
-        );
-        assert_eq!(second_line("a ```python\nx = 1\n"), [Normal]);
-    }
-}

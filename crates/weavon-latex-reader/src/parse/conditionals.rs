@@ -1,15 +1,19 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     /// The value of a TeX conditional: `\iftrue`, `\iffalse`, and with
     /// `latex_macros` a conditional of `\newif`. Other `\if` words are not
     /// conditionals for Pandoc.
+    #[inline]
     pub(super) fn condition_value(&self, name: &str, macros: bool) -> Option<bool> {
+        if !name.starts_with("if") {
+            return None;
+        }
         match name {
             "iftrue" => Some(true),
             "iffalse" => Some(false),
             "ifmmode" => self.math_mode,
-            _ if macros => name
+            _ if macros && !self.flags.is_empty() => name
                 .strip_prefix("if")
                 .and_then(|flag| self.flags.get(flag).copied()),
             _ => None,
@@ -18,16 +22,16 @@ impl<'c> Parser<'c> {
 
     /// `\newif\ifNAME`, `\NAMEtrue` and `\NAMEfalse`. Returns false for
     /// other words.
+    #[inline]
     pub(super) fn flag_command(&mut self, name: &str) -> bool {
         if name == "newif" {
             let flag = self
                 .ahead()
                 .skip(1)
                 .find(|tok| tok.kind != Kind::Space)
-                .and_then(|tok| match &tok.kind {
-                    Kind::Word(word) => word.strip_prefix("if").map(Text::from),
-                    _ => None,
-                });
+                .and_then(|tok| self.tok_word(tok))
+                .and_then(|word| word.strip_prefix("if"))
+                .map(Text::from);
             let Some(flag) = flag else {
                 return false;
             };
@@ -38,11 +42,14 @@ impl<'c> Parser<'c> {
             self.flags.define(flag, false, self.group_level, false);
             return true;
         }
+        if self.flags.is_empty() {
+            return false;
+        }
         match self.flag_setting(name) {
             Some((flag, value)) if self.flags.contains_key(flag) => {
                 let global = std::mem::take(&mut self.global);
                 self.flags
-                    .define(flag.to_owned(), value, self.group_level, global);
+                    .define(weavon_ast::Text::new(flag), value, self.group_level, global);
                 self.bump();
                 true
             }
@@ -50,6 +57,7 @@ impl<'c> Parser<'c> {
         }
     }
 
+    #[inline]
     pub(super) fn toggle_command(&mut self, name: &str, depth: u32) -> R<bool> {
         let arguments = match name {
             "newtoggle" | "toggletrue" | "togglefalse" => 1,
@@ -90,14 +98,20 @@ impl<'c> Parser<'c> {
 
     /// The flag and the value of `\NAMEtrue` or `\NAMEfalse`.
     fn flag_setting<'n>(&self, name: &'n str) -> Option<(&'n str, bool)> {
-        [("true", true), ("false", false)]
-            .into_iter()
-            .find_map(|(suffix, value)| Some((name.strip_suffix(suffix)?, value)))
+        if let Some(flag) = name.strip_suffix("true") {
+            Some((flag, true))
+        } else if let Some(flag) = name.strip_suffix("false") {
+            Some((flag, false))
+        } else {
+            None
+        }
     }
 
     pub(super) fn is_flag_setter(&self, name: &str) -> bool {
-        self.flag_setting(name)
-            .is_some_and(|(flag, _)| self.flags.contains_key(flag))
+        !self.flags.is_empty()
+            && self
+                .flag_setting(name)
+                .is_some_and(|(flag, _)| self.flags.contains_key(flag))
     }
 
     /// Replaces the conditional at the next token with the branch that
@@ -131,7 +145,7 @@ impl<'c> Parser<'c> {
             after_word = Some(offset) == else_at || skipped;
             if !skipped && ((value && in_true) || (!value && in_false)) {
                 chosen.push(Tok {
-                    depth: depth + 1,
+                    depth: (depth + 1) as u16,
                     ..tok
                 });
             }
@@ -147,7 +161,10 @@ impl<'c> Parser<'c> {
     /// conditionals copy no tokens.
     fn conditional_in_input(&mut self, value: bool) -> bool {
         let at = self.raw_position();
-        let Some(&(else_at, fi_at)) = self.conditionals.get(&at) else {
+        let conditionals = self
+            .conditionals
+            .get_or_init(|| match_conditionals(&self.tokens, self.input, &self.pool));
+        let Some(&(else_at, fi_at)) = conditionals.get(&at) else {
             return false;
         };
         let mut after_fi = fi_at + 1;
@@ -207,10 +224,10 @@ impl<'c> Parser<'c> {
         let mut else_at = None;
         let expanded = self.pending.len();
         for (offset, tok) in self.scan().enumerate().take(expanded).skip(1) {
-            let Kind::Word(word) = &tok.kind else {
+            let Some(word) = self.tok_word(tok) else {
                 continue;
             };
-            match word.as_str() {
+            match word {
                 "fi" if nesting == 0 => return Some((else_at, offset)),
                 "fi" => nesting -= 1,
                 "else" if nesting == 0 && else_at.is_none() => else_at = Some(offset),
@@ -228,9 +245,11 @@ impl<'c> Parser<'c> {
         if plain_scans() {
             return true;
         }
-        let weight = |tok: &Tok| match &tok.kind {
-            Kind::Word(word) if word == "fi" => 1,
-            Kind::Word(word) if word.starts_with("if") => -1,
+        let input = self.input;
+        let pool = &self.pool;
+        let weight = |tok: &Tok| match tok.word(input, pool) {
+            Some("fi") => 1,
+            Some(word) if word.starts_with("if") => -1,
             _ => 0,
         };
         let keep = self.profile_valid.min(self.pending.len());
@@ -265,14 +284,18 @@ impl<'c> Parser<'c> {
 
 /// The `\else` and the `\fi` of each word that starts with `if`, in one
 /// pass with a stack.
-pub(super) fn match_conditionals(tokens: &[Tok]) -> HashMap<usize, (Option<usize>, usize)> {
+pub(super) fn match_conditionals(
+    tokens: &[Tok],
+    input: &str,
+    pool: &TextPool,
+) -> HashMap<usize, (Option<usize>, usize)> {
     let mut open: Vec<(usize, Option<usize>)> = Vec::new();
     let mut matches = HashMap::new();
     for (index, tok) in tokens.iter().enumerate() {
-        let Kind::Word(word) = &tok.kind else {
+        let Some(word) = tok.word(input, pool) else {
             continue;
         };
-        match word.as_str() {
+        match word {
             "fi" => {
                 if let Some((start, else_at)) = open.pop() {
                     matches.insert(start, (else_at, index));

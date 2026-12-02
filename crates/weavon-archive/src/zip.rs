@@ -281,8 +281,8 @@ impl<'a> Archive<'a> {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|err| match err {
             zip::result::ZipError::InvalidArchive(_) => ArchiveError::NoCentralDirectory,
             other => ArchiveError::Corrupt {
-                name: Text::new(),
-                detail: other.to_string(),
+                name: Text::default(),
+                detail: other.to_string().into(),
             },
         })?;
         let count = zip.len();
@@ -414,8 +414,8 @@ impl<'a> Archive<'a> {
             .zip
             .by_index(idx)
             .map_err(|err| ArchiveError::Corrupt {
-                name: display_name.clone(),
-                detail: err.to_string(),
+                name: display_name.clone().into(),
+                detail: err.to_string().into(),
             })?;
 
         let data_start = file.data_start().unwrap_or(self.entry_ends[idx]);
@@ -427,7 +427,8 @@ impl<'a> Archive<'a> {
 
         // Pre-allocate conservatively (never trusting a huge declared size).
         let declared = file.size();
-        let initial_cap = usize::try_from(declared.min(read_cap).min(1 << 20)).unwrap_or(0);
+        let initial_cap =
+            usize::try_from(declared.min(read_cap).min(MAX_PREALLOC_BYTES)).unwrap_or(0);
         let mut buf = Vec::with_capacity(initial_cap);
         let mut actual: u64 = 0;
         let mut chunk = [0u8; 32 * 1024];
@@ -441,8 +442,8 @@ impl<'a> Archive<'a> {
             let n = file
                 .read(&mut chunk[..chunk_len])
                 .map_err(|err| ArchiveError::Corrupt {
-                    name: display_name.clone(),
-                    detail: err.to_string(),
+                    name: display_name.clone().into(),
+                    detail: err.to_string().into(),
                 })?;
             if n == 0 {
                 break;
@@ -455,7 +456,7 @@ impl<'a> Archive<'a> {
 
             if actual > self.limits.max_entry {
                 return Err(ArchiveError::EntryTooLarge {
-                    name: display_name,
+                    name: display_name.into(),
                     limit: self.limits.max_entry,
                 });
             }
@@ -466,7 +467,7 @@ impl<'a> Archive<'a> {
                 let ratio = actual.div_ceil(denom);
                 if ratio > max_ratio {
                     return Err(ArchiveError::CompressionRatioExceeded {
-                        name: display_name,
+                        name: display_name.into(),
                         ratio,
                         limit: max_ratio,
                     });
@@ -477,25 +478,33 @@ impl<'a> Archive<'a> {
                     limit: self.limits.max_total,
                 });
             }
+            if buf.len().saturating_add(n) > buf.capacity()
+                && let Some(extra) = next_zip_buffer_extra(buf.len(), n, declared, read_cap)
+            {
+                buf.reserve_exact(extra);
+            }
             buf.extend_from_slice(&chunk[..n]);
         }
 
         if actual != declared {
             return Err(ArchiveError::Corrupt {
-                name: display_name,
-                detail: "entry size does not match the declared uncompressed size".to_owned(),
+                name: display_name.into(),
+                detail: "entry size does not match the declared uncompressed size".into(),
             });
         }
         // The ZIP reader probes at most one byte past the declared size in
-        // read_to_end. It preserves that byte in the buffer even on error.
-        let result = file.read_to_end(&mut buf);
-        self.used = self
-            .used
-            .saturating_add((buf.len() as u64).saturating_sub(actual));
+        // read_to_end. Probing into a tiny tail buffer preserves that byte
+        // accounting while avoiding doubling `buf` when it is at exact capacity.
+        let mut tail = Vec::new();
+        let result = file.read_to_end(&mut tail);
+        self.used = self.used.saturating_add(tail.len() as u64);
         result.map_err(|error| ArchiveError::Corrupt {
-            name: display_name,
-            detail: error.to_string(),
+            name: display_name.into(),
+            detail: error.to_string().into(),
         })?;
+        if !tail.is_empty() {
+            buf.extend_from_slice(&tail);
+        }
         Ok(buf)
     }
 
@@ -507,6 +516,27 @@ impl<'a> Archive<'a> {
             None
         }
     }
+}
+
+/// Maximum initial pre-allocation and minimum geometric growth step when reading a ZIP entry.
+const MAX_PREALLOC_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Computes the next geometric growth increment for a ZIP decompression buffer.
+///
+/// Grows by `buf.len().max(4 MiB)` (doubling once past 4 MiB) while never
+/// exceeding `min(declared, read_cap)` so accurate declared sizes avoid
+/// overshooting and huge bogus declared sizes stay within archive limits.
+fn next_zip_buffer_extra(
+    cur_len: usize,
+    needed: usize,
+    declared: u64,
+    read_cap: u64,
+) -> Option<usize> {
+    let cur = cur_len as u64;
+    let remaining = declared.min(read_cap).saturating_sub(cur);
+    let step = cur.max(MAX_PREALLOC_BYTES).min(remaining);
+    let extra = usize::try_from(step).ok()?;
+    (extra >= needed).then_some(extra)
 }
 
 /// Deterministic ZIP archive writer supporting uncompressed `Stored` first
@@ -581,7 +611,7 @@ impl ArchiveWriter {
         trial.write_deflated_with_time(name, bytes, unix_seconds)?;
         let remaining = trial.remaining_input;
         let zip_error = |error: zip::result::ZipError| ArchiveError::Write {
-            detail: error.to_string(),
+            detail: error.to_string().into(),
         };
         let mut trial = ZipArchive::new(Cursor::new(trial.finish()?)).map_err(zip_error)?;
         let entry = trial.by_index_raw(0).map_err(zip_error)?;
@@ -616,12 +646,12 @@ impl ArchiveWriter {
         self.zip
             .start_file(name, options)
             .map_err(|err| ArchiveError::Write {
-                detail: err.to_string(),
+                detail: err.to_string().into(),
             })?;
         self.zip
             .write_all(bytes)
             .map_err(|err| ArchiveError::Write {
-                detail: err.to_string(),
+                detail: err.to_string().into(),
             })?;
         self.remaining_input = remaining;
         Ok(())
@@ -630,7 +660,7 @@ impl ArchiveWriter {
     /// Finishes the ZIP archive and returns the complete byte buffer.
     pub fn finish(self) -> Result<Vec<u8>, ArchiveError> {
         let cursor = self.zip.finish().map_err(|err| ArchiveError::Write {
-            detail: err.to_string(),
+            detail: err.to_string().into(),
         })?;
         Ok(cursor.into_inner())
     }
@@ -1041,5 +1071,47 @@ mod tests {
             arc.read("bad.bin"),
             Err(ArchiveError::TotalTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn buffer_growth_is_geometric_and_bounded_by_declared_and_cap() {
+        let mib = 1024 * 1024usize;
+        // 100 MiB entry under a 128 MiB cap doubles: 4 -> 8 -> 16 -> 32 -> 64 -> 100 MiB.
+        let mut cap = 4 * mib;
+        let mut steps = Vec::new();
+        while cap < 100 * mib {
+            let extra = next_zip_buffer_extra(cap, 32 * 1024, 100 * mib as u64, 128 * mib as u64)
+                .expect("growth step");
+            steps.push(extra / mib);
+            cap += extra;
+        }
+        assert_eq!(steps, vec![4, 8, 16, 32, 36]);
+        assert_eq!(cap, 100 * mib);
+
+        // Huge bogus declared size stays strictly capped at read_cap (20 MiB).
+        let mut cap = 4 * mib;
+        let mut capped_steps = Vec::new();
+        while cap < 20 * mib {
+            let extra = next_zip_buffer_extra(cap, 32 * 1024, u64::MAX, 20 * mib as u64)
+                .expect("capped growth step");
+            capped_steps.push(extra / mib);
+            cap += extra;
+        }
+        assert_eq!(capped_steps, vec![4, 8, 4]);
+        assert_eq!(cap, 20 * mib);
+
+        // End-to-end read of a 10 MiB stored entry hits exact capacity without overshoot.
+        let payload = vec![b'a'; 10 * mib];
+        let bytes = make_zip(&[("large.bin", &payload, true)]);
+        let limits = ArchiveLimits {
+            max_entry: 16 * mib as u64,
+            max_total: 16 * mib as u64,
+            max_ratio: None,
+            ..ArchiveLimits::default()
+        };
+        let mut arc = Archive::open(&bytes, limits).expect("open");
+        let read = arc.read("large.bin").expect("read").expect("present");
+        assert_eq!(read.len(), payload.len());
+        assert_eq!(read.capacity(), payload.len());
     }
 }

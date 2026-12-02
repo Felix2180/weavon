@@ -12,7 +12,10 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use super::nfc_tables::{COMBINING_CLASSES, COMPOSITIONS, DECOMPOSITIONS, UNSAFE};
+use super::nfc_tables::{
+    COMBINING_CLASSES, COMPOSITIONS, DECOMPOSITIONS, DECOMPOSITIONS_TEXT, UNSAFE,
+};
+use super::packed;
 
 const S_BASE: u32 = 0xAC00;
 const L_BASE: u32 = 0x1100;
@@ -120,7 +123,9 @@ fn decompose(c: char, out: &mut Vec<(char, u8)>) {
     }
     match DECOMPOSITIONS.binary_search_by_key(&c, |&(from, _)| from) {
         Ok(index) => {
-            let parts = DECOMPOSITIONS.get(index).map_or("", |&(_, parts)| parts);
+            let parts = DECOMPOSITIONS
+                .get(index)
+                .map_or("", |&(_, parts)| packed::text(DECOMPOSITIONS_TEXT, parts));
             out.extend(parts.chars().map(|part| (part, combining_class(part))));
         }
         Err(_) => out.push((c, combining_class(c))),
@@ -194,12 +199,37 @@ mod tests {
                 .all(|pair| pair[0].1 < pair[1].0)
         );
         assert!(DECOMPOSITIONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        packed::assert_valid(
+            DECOMPOSITIONS_TEXT,
+            DECOMPOSITIONS.iter().map(|&(_, parts)| parts),
+        );
         assert!(
             COMPOSITIONS
                 .windows(2)
                 .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1))
         );
         assert!(UNSAFE.windows(2).all(|pair| pair[0].1 < pair[1].0));
+    }
+
+    // The fingerprint of the `[(char, &str)]` table before it was packed.
+    #[test]
+    fn each_decomposition_is_the_one_of_the_unpacked_table() {
+        let rows: Vec<_> = DECOMPOSITIONS
+            .iter()
+            .map(|&(c, parts)| (c.to_string(), packed::text(DECOMPOSITIONS_TEXT, parts)))
+            .collect();
+        let fields = rows.iter().flat_map(|(c, parts)| [c.as_str(), parts]);
+        assert_eq!(packed::fingerprint(fields), 0xC5AF_D30C_2077_9C2A);
+        assert_eq!(DECOMPOSITIONS.len(), 2081);
+        for &(c, parts) in &DECOMPOSITIONS {
+            let mut out = Vec::new();
+            decompose(c, &mut out);
+            let text: String = out.iter().map(|&(part, _)| part).collect();
+            assert_eq!(text, packed::text(DECOMPOSITIONS_TEXT, parts), "{c:?}");
+        }
+        let mut out = Vec::new();
+        decompose('a', &mut out);
+        assert_eq!(out, [('a', 0)]);
     }
 
     #[test]

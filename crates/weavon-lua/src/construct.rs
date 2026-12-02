@@ -75,7 +75,7 @@ impl Call<'_> {
         self.required(index, parameter, |v| self.cx.blocks_fuzzy(v))
     }
 
-    fn text(&self, index: usize, parameter: &str) -> Peek<String> {
+    fn text(&self, index: usize, parameter: &str) -> Peek<weavon_ast::Text> {
         self.required(index, parameter, |v| self.cx.text(v))
     }
 
@@ -170,11 +170,11 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         "Cite" => {
             let content = call.inlines(0, "content")?;
             let citations = call.required(1, "citations", |v| cx.list(v, |c| cx.citation(c)))?;
-            inline(call, Inline::Cite(citations, content))
+            inline(call, Inline::cite(citations, content))
         }
         "Code" => {
             let text = call.text(0, "code")?;
-            inline(call, Inline::Code(call.attr(1)?, text))
+            inline(call, Inline::code(call.attr(1)?, text))
         }
         "Emph" => inline(call, Inline::Emph(call.inlines(0, "content")?)),
         "Image" => {
@@ -184,7 +184,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
                 .optional(2, "title", |v| cx.text(v))?
                 .unwrap_or_default();
             let attr = call.attr(3)?;
-            inline(call, Inline::Image(attr, caption, Target::new(src, title)))
+            inline(call, Inline::image(attr, caption, Target::new(src, title)))
         }
         "LineBreak" => inline(call, Inline::LineBreak),
         "Link" => {
@@ -196,7 +196,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let attr = call.attr(3)?;
             inline(
                 call,
-                Inline::Link(attr, content, Target::new(target, title)),
+                Inline::link(attr, content, Target::new(target, title)),
             )
         }
         "Math" => {
@@ -213,14 +213,14 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         }
         "RawInline" => {
             let format = call.required(0, "format", |v| cx.format(v))?;
-            inline(call, Inline::RawInline(format, call.text(1, "text")?))
+            inline(call, Inline::raw_inline(format, call.text(1, "text")?))
         }
         "SmallCaps" => inline(call, Inline::SmallCaps(call.inlines(0, "content")?)),
         "SoftBreak" => inline(call, Inline::SoftBreak),
         "Space" => inline(call, Inline::Space),
         "Span" => {
             let content = call.inlines(0, "content")?;
-            inline(call, Inline::Span(call.attr(1)?, content))
+            inline(call, Inline::span(call.attr(1)?, content))
         }
         "Str" => inline(call, Inline::Str(call.text(0, "text")?)),
         "Strikeout" => inline(call, Inline::Strikeout(call.inlines(0, "content")?)),
@@ -239,7 +239,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         }
         "CodeBlock" => {
             let text = call.text(0, "text")?;
-            block(call, Block::CodeBlock(call.attr(1)?, text))
+            block(call, Block::code_block(call.attr(1)?, text))
         }
         "DefinitionList" => {
             let items = call.required(0, "content", |v| {
@@ -252,19 +252,19 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
         }
         "Div" => {
             let content = call.blocks(0, "content")?;
-            block(call, Block::Div(call.attr(1)?, content))
+            block(call, Block::div(call.attr(1)?, content))
         }
         "Figure" => {
             let content = call.blocks(0, "content")?;
             let caption = call
                 .optional(1, "caption", |v| cx.caption_fuzzy(v))?
                 .unwrap_or_default();
-            block(call, Block::Figure(call.attr(2)?, caption, content))
+            block(call, Block::figure(call.attr(2)?, caption, content))
         }
         "Header" => {
             let level = call.required(0, "level", |v| cx.integral(v))?;
             let content = call.inlines(1, "content")?;
-            block(call, Block::Header(level, call.attr(2)?, content))
+            block(call, Block::header(level, call.attr(2)?, content))
         }
         "HorizontalRule" => block(call, Block::HorizontalRule),
         "LineBlock" => {
@@ -276,13 +276,13 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let attributes = call
                 .optional(1, "listAttributes", |v| cx.list_attributes(v))?
                 .unwrap_or_default();
-            block(call, Block::OrderedList(attributes, items))
+            block(call, Block::ordered_list(attributes, items))
         }
         "Para" => block(call, Block::Para(call.inlines(0, "content")?)),
         "Plain" => block(call, Block::Plain(call.inlines(0, "content")?)),
         "RawBlock" => {
             let format = call.required(0, "format", |v| cx.format(v))?;
-            block(call, Block::RawBlock(format, call.text(1, "text")?))
+            block(call, Block::raw_block(format, call.text(1, "text")?))
         }
         "Table" => {
             let caption = call.required(0, "caption", |v| cx.caption_fuzzy(v))?;

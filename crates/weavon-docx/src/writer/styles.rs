@@ -322,11 +322,11 @@ pub(super) fn registry(options: &WriterOptions) -> Result<Cow<'static, Registry>
     let mut registry = Registry::embedded().clone();
     for definition in &options.syntax_definitions {
         let source = std::str::from_utf8(&definition.bytes).map_err(|error| {
-            Error::SyntaxMap(weavon_highlight::utf8_message(&definition.bytes, &error))
+            Error::SyntaxMap(weavon_highlight::utf8_message(&definition.bytes, &error).into())
         })?;
         registry
             .add_definition(&definition.path, source)
-            .map_err(Error::SyntaxMap)?;
+            .map_err(|error| Error::SyntaxMap(error.into()))?;
     }
     Ok(Cow::Owned(registry))
 }
@@ -336,9 +336,11 @@ fn highlight_theme(options: &WriterOptions) -> Result<Option<Style>> {
         return Ok(None);
     }
     if let Some(file) = &options.highlight_theme {
-        let source =
-            std::str::from_utf8(&file.bytes).map_err(|error| Error::App(error.to_string()))?;
-        return Style::from_json(source).map(Some).map_err(Error::App);
+        let source = std::str::from_utf8(&file.bytes)
+            .map_err(|error| Error::App(error.to_string().into()))?;
+        return Style::from_json(source)
+            .map(Some)
+            .map_err(|error| Error::App(error.into()));
     }
     Ok(options.highlight_style.as_deref().and_then(Style::builtin))
 }

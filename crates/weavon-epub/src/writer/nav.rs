@@ -111,10 +111,11 @@ fn without_links(inlines: &[weavon_ast::Inline]) -> Vec<weavon_ast::Inline> {
     use weavon_ast::Inline;
     let mut inlines = inlines.to_vec();
     weavon_ast::walk::walk_inlines_mut(&mut inlines, |inline| match inline {
-        Inline::Link(_, text, _) => {
-            *inline = Inline::Span(Default::default(), std::mem::take(text))
+        Inline::Link(b) => {
+            let (_, text, _) = &mut **b;
+            *inline = Inline::span(Default::default(), std::mem::take(text))
         }
-        Inline::Note(_) => *inline = Inline::Str(String::new()),
+        Inline::Note(_) => *inline = Inline::Str(Default::default()),
         _ => {}
     });
     inlines

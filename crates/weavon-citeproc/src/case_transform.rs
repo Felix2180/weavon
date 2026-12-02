@@ -38,7 +38,7 @@ pub fn add_text_case(
     let turkish = lang.is_some_and(|lang| lang.language == "tr");
     let transform = match case {
         TextCase::PreserveCase => {
-            return Ok(vec![Inline::Span(
+            return Ok(vec![Inline::span(
                 Attr::new("", vec!["nocase".into()], Vec::new()),
                 inlines,
             )]);
@@ -114,28 +114,37 @@ impl Walk {
                 self.skip(&inline);
                 inline
             }
-            Inline::Span(attr, parts) if attr.classes.iter().any(|c| c == "nocase") => {
+            Inline::Span(b) if b.0.classes.iter().any(|c| c == "nocase") => {
+                let (attr, parts) = *b;
                 let plain = self.state == State::AfterWordChar && attr.classes == ["nocase"];
                 let span = if plain {
-                    Inline::Span(Attr::default(), parts)
+                    Inline::span(Attr::default(), parts)
                 } else {
-                    Inline::Span(attr, parts)
+                    Inline::span(attr, parts)
                 };
                 self.skip(&span);
                 span
             }
-            Inline::Span(attr, parts) => Inline::Span(attr, self.list(parts, inner)?),
+            Inline::Span(b) => {
+                let (attr, parts) = *b;
+                Inline::span(attr, self.list(parts, inner)?)
+            }
             Inline::Emph(parts) => Inline::Emph(self.list(parts, inner)?),
             Inline::Underline(parts) => Inline::Underline(self.list(parts, inner)?),
             Inline::Strong(parts) => Inline::Strong(self.list(parts, inner)?),
             Inline::Strikeout(parts) => Inline::Strikeout(self.list(parts, inner)?),
             Inline::Quoted(kind, parts) => Inline::Quoted(kind, self.list(parts, inner)?),
-            Inline::Cite(citations, parts) => Inline::Cite(citations, self.list(parts, inner)?),
-            Inline::Link(attr, parts, target) => {
-                Inline::Link(attr, self.list(parts, inner)?, target)
+            Inline::Cite(b) => {
+                let (citations, parts) = *b;
+                Inline::cite(citations, self.list(parts, inner)?)
             }
-            Inline::Image(attr, parts, target) => {
-                Inline::Image(attr, self.list(parts, inner)?, target)
+            Inline::Link(b) => {
+                let (attr, parts, target) = *b;
+                Inline::link(attr, self.list(parts, inner)?, target)
+            }
+            Inline::Image(b) => {
+                let (attr, parts, target) = *b;
+                Inline::image(attr, self.list(parts, inner)?, target)
             }
             other => other,
         })
@@ -188,11 +197,19 @@ fn str_text(inline: &Inline) -> String {
             | Inline::Superscript(parts)
             | Inline::Subscript(parts)
             | Inline::SmallCaps(parts)
-            | Inline::Quoted(_, parts)
-            | Inline::Cite(_, parts)
-            | Inline::Link(_, parts, _)
-            | Inline::Image(_, parts, _)
-            | Inline::Span(_, parts) => parts,
+            | Inline::Quoted(_, parts) => parts,
+            Inline::Cite(b) => {
+                let (_, parts) = &**b;
+                parts
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, parts, _) = &**b;
+                parts
+            }
+            Inline::Span(b) => {
+                let (_, parts) = &**b;
+                parts
+            }
             // `query` also reaches the text of a note; CSL output has no notes.
             _ => continue,
         };
@@ -371,115 +388,135 @@ fn title_case(turkish: bool, state: State, run: &str) -> String {
 /// and digits, so the upstream words with a space, an apostrophe or a
 /// period never match and are left out.
 fn is_stop_word(run: &str) -> bool {
-    STOP_WORDS.binary_search(&run).is_ok()
+    STOP_WORDS
+        .binary_search_by(|&span| stop_word_text(span).cmp(run))
+        .is_ok()
 }
 
-const STOP_WORDS: [&str; 98] = [
-    "a",
-    "about",
-    "across",
-    "afore",
-    "after",
-    "against",
-    "along",
-    "alongside",
-    "amid",
-    "amidst",
-    "among",
-    "amongst",
-    "an",
-    "and",
-    "anenst",
-    "apropos",
-    "apud",
-    "around",
-    "as",
-    "aside",
-    "astride",
-    "at",
-    "athwart",
-    "atop",
-    "barring",
-    "before",
-    "behind",
-    "below",
-    "beneath",
-    "beside",
-    "besides",
-    "between",
-    "beyond",
-    "but",
-    "by",
-    "c",
-    "ca",
-    "circa",
-    "d",
-    "de",
-    "despite",
-    "down",
-    "during",
-    "et",
-    "except",
-    "for",
-    "forenenst",
-    "from",
-    "given",
-    "in",
-    "inside",
-    "into",
-    "l",
-    "lest",
-    "like",
-    "modulo",
-    "near",
-    "next",
-    "nor",
-    "notwithstanding",
-    "of",
-    "off",
-    "on",
-    "onto",
-    "or",
-    "out",
-    "over",
-    "per",
-    "plus",
-    "pro",
-    "qua",
-    "sans",
-    "since",
-    "so",
-    "than",
-    "the",
-    "through",
-    "throughout",
-    "thru",
-    "thruout",
-    "till",
-    "to",
-    "toward",
-    "towards",
-    "under",
-    "underneath",
-    "until",
-    "unto",
-    "up",
-    "upon",
-    "van",
-    "versus",
-    "via",
-    "von",
-    "with",
-    "within",
-    "without",
-    "yet",
+/// A string of `STOP_WORD_TEXT`: its start and end byte offsets.
+type Span = (u16, u16);
+
+fn stop_word_text((start, end): Span) -> &'static str {
+    STOP_WORD_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+/// The text of `STOP_WORDS`.
+const STOP_WORD_TEXT: &str = concat!(
+    "notwithstandingthroughoutunderneathalongsideforenenstagainstamongstaproposastrideathwart",
+    "barringbeneathbesidesbetweendespitethruouttowardswithoutacrossamidstanenstaroundbeforebe",
+    "hindbeyondduringexceptinsidemoduloversuswithinaboutaforeafterasidebelowcircagivensinceun",
+    "tilapudatopdownfromintolestlikenearnextontoplussansthantilluntouponbutnoroffperquathevan",
+    "viavonyetbyso",
+);
+
+static STOP_WORDS: [Span; 98] = [
+    (9, 10),
+    (222, 227),
+    (144, 150),
+    (227, 232),
+    (232, 237),
+    (53, 60),
+    (35, 40),
+    (35, 44),
+    (150, 154),
+    (150, 156),
+    (60, 65),
+    (60, 67),
+    (9, 11),
+    (9, 12),
+    (156, 162),
+    (67, 74),
+    (267, 271),
+    (162, 168),
+    (74, 76),
+    (237, 242),
+    (74, 81),
+    (32, 34),
+    (81, 88),
+    (271, 275),
+    (88, 95),
+    (168, 174),
+    (174, 180),
+    (242, 247),
+    (95, 102),
+    (102, 108),
+    (102, 109),
+    (109, 116),
+    (180, 186),
+    (331, 334),
+    (361, 363),
+    (145, 146),
+    (250, 252),
+    (247, 252),
+    (11, 12),
+    (27, 29),
+    (116, 123),
+    (275, 279),
+    (186, 192),
+    (110, 112),
+    (192, 198),
+    (44, 47),
+    (44, 53),
+    (279, 283),
+    (252, 257),
+    (12, 14),
+    (198, 204),
+    (283, 287),
+    (36, 37),
+    (287, 291),
+    (291, 295),
+    (204, 210),
+    (295, 299),
+    (299, 303),
+    (334, 337),
+    (0, 15),
+    (337, 339),
+    (337, 340),
+    (37, 39),
+    (303, 307),
+    (45, 47),
+    (22, 25),
+    (209, 213),
+    (340, 343),
+    (307, 311),
+    (68, 71),
+    (343, 346),
+    (311, 315),
+    (257, 262),
+    (363, 365),
+    (315, 319),
+    (346, 349),
+    (15, 22),
+    (15, 25),
+    (123, 127),
+    (123, 130),
+    (319, 323),
+    (130, 132),
+    (130, 136),
+    (130, 137),
+    (25, 30),
+    (25, 35),
+    (262, 267),
+    (323, 327),
+    (327, 329),
+    (327, 331),
+    (349, 352),
+    (210, 216),
+    (352, 355),
+    (355, 358),
+    (3, 7),
+    (216, 222),
+    (137, 144),
+    (358, 361),
 ];
 
 #[cfg(test)]
 mod tests {
     use weavon_ast::Inline;
 
-    use super::add_text_case;
+    use super::{STOP_WORD_TEXT, STOP_WORDS, add_text_case, is_stop_word, stop_word_text};
     use crate::types::TextCase;
 
     fn cased(case: TextCase, text: &str) -> Vec<Inline> {
@@ -498,5 +535,27 @@ mod tests {
             cased(TextCase::CapitalizeAll, "a\u{1C89}"),
             text("A\u{1C89}")
         );
+    }
+
+    #[test]
+    fn stop_words_match_pre_pack_fingerprint() {
+        assert!(
+            STOP_WORDS
+                .windows(2)
+                .all(|pair| stop_word_text(pair[0]) < stop_word_text(pair[1]))
+        );
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for &span in &STOP_WORDS {
+            let w = STOP_WORD_TEXT
+                .get(usize::from(span.0)..usize::from(span.1))
+                .expect("valid span");
+            assert!(is_stop_word(w), "{w}");
+            for byte in w.bytes().chain([0xFF]) {
+                fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(fp, 0xa3e5_5773_3880_336e);
+        assert!(!is_stop_word(""));
+        assert!(!is_stop_word("notastopword"));
     }
 }

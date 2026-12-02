@@ -13,7 +13,7 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
     limits.max_entity_bytes = limits.max_entity_bytes.min(budget);
     limits.max_dom_bytes = limits.max_dom_bytes.min(budget);
     let doc = xml::parse(input, &limits, XmlOptions::default()).map_err(|error| Error::Xml {
-        file: String::new(),
+        file: Default::default(),
         message: error.format_pandoc(),
     })?;
     let mut meta = Meta::default();
@@ -66,13 +66,13 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
                 .attr_unqualified("type")
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("link"))
             {
-                xs = vec![Inline::Link(
+                xs = vec![Inline::link(
                     Attr::default(),
                     xs,
                     Target::new(element.attr_unqualified("url").unwrap_or(""), ""),
                 )];
             }
-            blocks.push(Block::Header(
+            blocks.push(Block::header(
                 i64::try_from(depth).unwrap_or(i64::MAX),
                 Attr::default(),
                 xs,
@@ -132,7 +132,7 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
                 && !matches!(tag, "html" | "head" | "body")
                 && (closing || !matches!(tag, "div" | "p"))
             {
-                vec![Inline::RawInline(
+                vec![Inline::raw_inline(
                     weavon_ast::Format::new("html"),
                     token.into(),
                 )]
@@ -158,7 +158,10 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
                 .strip_prefix('<')
                 .is_some_and(|text| text.starts_with(tag));
         if text.ends_with(&closing) || self_closing {
-            xs.push(Inline::RawInline(weavon_ast::Format::new("html"), closing));
+            xs.push(Inline::raw_inline(
+                weavon_ast::Format::new("html"),
+                closing.as_str().into(),
+            ));
         }
     }
     Ok(xs)
@@ -258,7 +261,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                     name: QName {
                         ns: None,
                         prefix: None,
-                        local: tag.clone(),
+                        local: tag.as_str().into(),
                     },
                     attrs: Vec::new(),
                     ns_decls: Vec::new(),
@@ -285,7 +288,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                     name: QName {
                         ns: None,
                         prefix: None,
-                        local: String::new(),
+                        local: Default::default(),
                     },
                     attrs: Vec::new(),
                     ns_decls: Vec::new(),
@@ -306,19 +309,20 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                 .last_mut()
                 .map_or(&mut root, |element| &mut element.children);
             let escaped = plain.replace('<', "&lt;");
-            let decoded = xml::parse_fragment(&escaped, limits, options).map_or_else(
-                |_| plain.to_owned(),
-                |fragment| {
-                    fragment
-                        .nodes
-                        .into_iter()
-                        .filter_map(|node| match node {
-                            XmlNode::Text(text) => Some(text),
-                            XmlNode::Element(_) => None,
-                        })
-                        .collect()
-                },
-            );
+            let decoded: weavon_ast::Text = xml::parse_fragment(&escaped, limits, options)
+                .map_or_else(
+                    |_| plain.into(),
+                    |fragment| {
+                        fragment
+                            .nodes
+                            .into_iter()
+                            .filter_map(|node| match node {
+                                XmlNode::Text(text) => Some(text),
+                                XmlNode::Element(_) => None,
+                            })
+                            .collect()
+                    },
+                );
             if let Some(XmlNode::Text(previous)) = content.last_mut() {
                 previous.push_str(&decoded);
             } else {
@@ -430,7 +434,7 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
             XmlNode::Element(element) => {
                 let tag = element.name.local.to_ascii_lowercase();
                 if tag.is_empty() {
-                    out.push(Inline::RawInline(
+                    out.push(Inline::raw_inline(
                         weavon_ast::Format::new("html"),
                         element.all_text(),
                     ));
@@ -458,9 +462,9 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                     "s" | "del" | "strike" => out.push(Inline::Strikeout(xs)),
                     "sup" => out.push(Inline::Superscript(xs)),
                     "sub" => out.push(Inline::Subscript(xs)),
-                    "code" => out.push(Inline::Code(Attr::default(), element.all_text())),
+                    "code" => out.push(Inline::code(Attr::default(), element.all_text())),
                     "br" => out.push(Inline::LineBreak),
-                    "a" if element.attr_local("href").is_some() => out.push(Inline::Link(
+                    "a" if element.attr_local("href").is_some() => out.push(Inline::link(
                         label_attributes(element, &["href", "title"]),
                         xs,
                         Target::new(
@@ -468,7 +472,7 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                             element.attr_local("title").unwrap_or(""),
                         ),
                     )),
-                    "img" => out.push(Inline::Image(
+                    "img" => out.push(Inline::image(
                         label_attributes(element, &["src", "title", "alt"]),
                         inline::words(element.attr_local("alt").unwrap_or("")),
                         Target::new(
@@ -477,7 +481,7 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                         ),
                     )),
                     "span" | "a" => {
-                        out.push(Inline::Span(label_attributes(element, &[]), xs));
+                        out.push(Inline::span(label_attributes(element, &[]), xs));
                     }
                     "p" | "div" | "body" | "blockquote" | "ul" | "ol" | "h1" | "h2" | "h3"
                     | "h4" | "h5" | "h6" => {
@@ -495,16 +499,19 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                         let (start, end) = label_tags(element);
                         let content = element.all_text();
                         let end = end.unwrap_or_default();
-                        out.push(Inline::RawInline(
+                        out.push(Inline::raw_inline(
                             weavon_ast::Format::new("html"),
-                            format!("{start}{content}{end}"),
+                            format!("{start}{content}{end}").into(),
                         ));
                     }
                     "html" | "head" => out.append(&mut xs),
                     _ => {
                         if !tag.is_empty() {
                             let (opening, closing) = label_tags(element);
-                            out.push(Inline::RawInline(weavon_ast::Format::new("html"), opening));
+                            out.push(Inline::raw_inline(
+                                weavon_ast::Format::new("html"),
+                                opening.into(),
+                            ));
                             if matches!(tag.as_str(), "title" | "li") {
                                 label_break(&mut out);
                             }
@@ -513,9 +520,9 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                                 label_break(&mut out);
                             }
                             if let Some(closing) = closing {
-                                out.push(Inline::RawInline(
+                                out.push(Inline::raw_inline(
                                     weavon_ast::Format::new("html"),
-                                    closing,
+                                    closing.into(),
                                 ));
                             }
                         }
@@ -531,7 +538,7 @@ pub(crate) fn write(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<weavon_ast::Text> {
     let budget = document_budget(doc, context)?;
     let mut output = String::new();
     let mut stack = Vec::new();
@@ -542,7 +549,8 @@ pub(crate) fn write(
     while let Some((parent, children)) = scan.pop() {
         for block in children {
             match block {
-                Block::Div(_, contents) => {
+                Block::Div(b) => {
+                    let (_, contents) = &**b;
                     let id = parents.len();
                     parents.push((parent, std::ptr::from_ref(block)));
                     scan.push((Some(id), contents));
@@ -566,10 +574,12 @@ pub(crate) fn write(
     let mut note = Vec::new();
     while let Some(block) = blocks.pop() {
         match block {
-            Block::Div(_, children) if heading_divs.contains(&std::ptr::from_ref(block)) => {
+            Block::Div(b) if heading_divs.contains(&std::ptr::from_ref(block)) => {
+                let (_, children) = &**b;
                 blocks.extend(children.iter().rev())
             }
-            Block::Header(level, _, xs) => {
+            Block::Header(b) => {
+                let (level, _, xs) = &**b;
                 if let Some(label) = heading.take() {
                     open_outline(
                         &mut output,
@@ -606,7 +616,7 @@ pub(crate) fn write(
     }
     output.pop();
     let Some(template) = &options.template else {
-        return Ok(output);
+        return Ok(output.into());
     };
     let mut vars = meta_context::meta_to_context(
         &doc.meta,
@@ -625,6 +635,7 @@ pub(crate) fn write(
     vars.insert("body", Val::text(output));
     template
         .render_limited(&vars, budget, budget)
+        .map(weavon_ast::Text::from)
         .ok_or_else(|| Error::App("The outline output is too large.".into()))
 }
 
@@ -732,7 +743,7 @@ fn label_attributes(element: &XmlElement, consumed: &[&str]) -> Attr {
             "id" | "name" => {}
             "class" => attr
                 .classes
-                .extend(value.split_whitespace().map(str::to_owned)),
+                .extend(value.split_whitespace().map(weavon_ast::Text::new)),
             key if !consumed.contains(&key) => attr.attributes.push((
                 key.strip_prefix("data-").unwrap_or(key).into(),
                 value.clone(),

@@ -41,7 +41,7 @@ fn reports_svg_image_size_failures() -> Result<()> {
                 mime_type: "image/svg+xml".into(),
             },
         );
-        blocks.push(Block::Para(vec![Inline::Image(
+        blocks.push(Block::Para(vec![Inline::image(
             Attr::default(),
             Vec::new(),
             Target::new(name, ""),
@@ -92,7 +92,7 @@ fn packaged_formula_and_image_round_trip() -> Result<()> {
     let doc = Pandoc {
         blocks: vec![
             Block::Para(vec![Inline::Math(MathType::InlineMath, "x^2".into())]),
-            Block::Para(vec![Inline::Image(
+            Block::Para(vec![Inline::image(
                 Attr::default(),
                 Vec::new(),
                 Target::new("image.gif", ""),
@@ -143,7 +143,7 @@ fn packaged_formula_and_image_round_trip() -> Result<()> {
             doc.blocks,
             vec![
                 Block::Para(vec![Inline::Math(MathType::DisplayMath, "x^{2}".into())]),
-                Block::Para(vec![Inline::Image(
+                Block::Para(vec![Inline::image(
                     Attr::new(
                         "",
                         Vec::new(),
@@ -168,8 +168,8 @@ fn xml_part(archive: &mut Archive<'_>, name: &str) -> Result<String> {
     let bytes = archive
         .read(name)
         .map_err(zip_error)?
-        .ok_or_else(|| Error::App(format!("Missing {name}")))?;
-    String::from_utf8(bytes).map_err(|error| Error::App(error.to_string()))
+        .ok_or_else(|| Error::App(format!("Missing {name}").into()))?;
+    String::from_utf8(bytes).map_err(|error| Error::App(error.to_string().into()))
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn odt_prefixes_relative_links_at_every_output_path() -> Result<()> {
             links
                 .iter()
                 .map(|(href, _)| {
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![Inline::Str("link".into())],
                         Target::new(*href, ""),
@@ -204,7 +204,7 @@ fn odt_prefixes_relative_links_at_every_output_path() -> Result<()> {
     };
     for output in [None, Some("out.odt"), Some("a/b/out.odt")] {
         let mut context = Context::pure();
-        context.state.output_file = output.map(str::to_owned);
+        context.state.output_file = output.map(weavon_ast::Text::new);
         let odt = write_odt(&doc, &WriterOptions::default(), &mut context)?;
         let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
         let content = xml_part(&mut zip, "content.xml")?;
@@ -234,7 +234,7 @@ fn data_uri_images_use_intrinsic_size_without_description() -> Result<()> {
         base64_encode(png).replace('/', "%2F")
     );
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![Inline::Str("Alt text".into())],
             Target::new(data, ""),
@@ -254,7 +254,7 @@ fn data_uri_images_use_intrinsic_size_without_description() -> Result<()> {
     let fodt = write_fodt(&doc, &options, &mut context)?;
     assert!(content.contains("xlink:href=\"Pictures/0.png\""));
     assert!(fodt.contains("<office:binary-data>"));
-    for xml in [content, fodt] {
+    for xml in [content.as_str(), fodt.as_str()] {
         assert!(xml.contains("svg:width=\"20.0pt\" svg:height=\"10.0pt\""));
         assert!(!xml.contains("<svg:desc"));
     }
@@ -264,7 +264,7 @@ fn data_uri_images_use_intrinsic_size_without_description() -> Result<()> {
 #[test]
 fn pdf_data_uri_has_a_pdf_entry() -> Result<()> {
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![Inline::Str("PDF".into())],
             Target::new("data:application/pdf;base64,JVBERg==", ""),
@@ -340,7 +340,7 @@ fn manifest_uses_application_xml_and_styles_use_document_language() -> Result<()
     }
     let styles = xml_part(&mut zip, "styles.xml")?;
     let fodt = write_fodt(&doc, &WriterOptions::default(), &mut context)?;
-    for xml in [styles, fodt] {
+    for xml in [styles.as_str(), fodt.as_str()] {
         assert!(xml.contains(r#"fo:language="de" fo:country="DE""#));
     }
     Ok(())
@@ -388,7 +388,7 @@ fn reference_documents_use_resource_lookup_and_size_limit() -> Result<()> {
 #[test]
 fn flat_document_sorts_root_attributes_and_merges_font_faces() -> Result<()> {
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Code(Attr::default(), "x".into())])],
+        blocks: vec![Block::Para(vec![Inline::code(Attr::default(), "x".into())])],
         ..Pandoc::default()
     };
     let fodt = write_fodt(&doc, &WriterOptions::default(), &mut Context::pure())?;
@@ -417,11 +417,11 @@ fn languages_and_formats_style_each_run_of_words() -> Result<()> {
     };
     let word = |text: &str| Inline::Str(text.into());
     let doc = Pandoc {
-        blocks: vec![Block::Div(
+        blocks: vec![Block::div(
             attr("fr-CA"),
             vec![Block::Para(vec![
-                Inline::Span(Attr::new("s", Vec::new(), Vec::new()), vec![word("a")]),
-                Inline::Emph(vec![word("b"), Inline::Code(Attr::default(), "c".into())]),
+                Inline::span(Attr::new("s", Vec::new(), Vec::new()), vec![word("a")]),
+                Inline::Emph(vec![word("b"), Inline::code(Attr::default(), "c".into())]),
                 Inline::Note(vec![Block::Para(vec![word("n")])]),
             ])],
         )],
@@ -451,7 +451,7 @@ fn languages_and_formats_style_each_run_of_words() -> Result<()> {
 #[test]
 fn a_final_line_break_in_code_adds_no_paragraph() -> Result<()> {
     let doc = Pandoc {
-        blocks: vec![Block::CodeBlock(Attr::default(), "a\n\nb\n".into())],
+        blocks: vec![Block::code_block(Attr::default(), "a\n\nb\n".into())],
         ..Pandoc::default()
     };
     let mut options = WriterOptions::default();

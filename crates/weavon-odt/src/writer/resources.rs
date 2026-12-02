@@ -115,7 +115,7 @@ impl Renderer<'_> {
                     let size = size.filter(|&(w, h)| w > 0 && h > 0);
                     let mime = detected
                         .map(str::to_owned)
-                        .or(mime)
+                        .or_else(|| mime.map(weavon_ast::Text::into_string))
                         .unwrap_or_else(|| "application/octet-stream".into());
                     if let Some((w, h)) = size {
                         let ratio = f64::from(w) / f64::from(h);
@@ -150,7 +150,7 @@ impl Renderer<'_> {
                         };
                         self.context.report(LogMessage::CouldNotDetermineImageSize(
                             target.url.clone(),
-                            reason,
+                            reason.into(),
                         ));
                         width.get_or_insert_with(|| "100.0pt".into());
                         height.get_or_insert_with(|| "100.0pt".into());
@@ -180,7 +180,7 @@ impl Renderer<'_> {
                 None => {
                     self.context.report(LogMessage::CouldNotFetchResource(
                         target.url.clone(),
-                        format!("PandocResourceNotFound {:?}", target.url),
+                        format!("PandocResourceNotFound {:?}", target.url).into(),
                     ));
                     return Ok(if alt.is_empty() {
                         Doc::default()
@@ -399,7 +399,7 @@ fn scaled(dimension: &str, ratio: f64) -> Option<String> {
     value.is_finite().then(|| format!("{value:.1}{unit}"))
 }
 
-fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<String>)> {
+fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<weavon_ast::Text>)> {
     let max = context.limits.max_resource_size;
     if let Some(item) = context.media.get(url) {
         return (item.contents.len() as u64 <= max)
@@ -407,7 +407,7 @@ fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<String>)> 
     }
     if url.starts_with("data:") {
         let (mime, bytes) = decode_data_uri(url, max)?;
-        return Some((bytes, Some(mime)));
+        return Some((bytes, Some(weavon_ast::Text::new(&mime))));
     }
     if url.starts_with("https://") || url.starts_with("http://") {
         let headers = context.state.request_headers.clone();

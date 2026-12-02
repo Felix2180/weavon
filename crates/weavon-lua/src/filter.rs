@@ -106,12 +106,12 @@ impl FilterEnvironment {
             format,
             input_files: Vec::new(),
             output_file: None,
-            resource_path: vec![".".to_string()],
+            resource_path: vec![".".into()],
             source_url: None,
             user_data_dir: None,
-            request_headers: vec![("User-Agent".to_string(), "pandoc/3.13".to_string())],
+            request_headers: vec![("User-Agent".into(), "pandoc/3.13".into())],
             trace: false,
-            verbosity: "WARNING".to_string(),
+            verbosity: "WARNING".into(),
             mode: Mode::Full,
             limits: RuntimeLimits::for_mode(Mode::Full),
             readers: convert::no_reader,
@@ -157,8 +157,8 @@ pub fn apply_filter(
         stopped_or(
             context,
             Error::Filter {
-                filter: filter.path.to_string(),
-                message: error.text(),
+                filter: weavon_ast::Text::from(filter.path.to_string()),
+                message: error.text().into(),
             },
         )
     })
@@ -367,7 +367,7 @@ pub(crate) fn in_scope<T>(
                 let cx = Cx { lua, max_depth };
                 let (name, rest) = match arguments.split_first() {
                     Some((Value::String(name), rest)) => (name.text(), rest),
-                    _ => (String::new(), &arguments[..0]),
+                    _ => (weavon_ast::Text::default(), &arguments[..0]),
                 };
                 let result = system::call(&cx, &mut weavon_core::NativeHost, &mut os, &name, rest);
                 system_result(lua, result)
@@ -398,7 +398,7 @@ pub(crate) const BUSY: &str =
 /// The message of an error of the runtime, without the prefix of its kind.
 fn lua_error_text(error: &Error) -> String {
     match error {
-        Error::Lua(message) => message.clone(),
+        Error::Lua(message) => message.to_string(),
         other => other.to_string(),
     }
 }
@@ -436,8 +436,8 @@ pub fn apply_filter_files(
 ) -> Result<(), Error> {
     for path in paths {
         let source = std::fs::read(path).map_err(|error| Error::Filter {
-            filter: (*path).to_string(),
-            message: open_error(path, &error),
+            filter: weavon_ast::Text::from((*path).to_string()),
+            message: weavon_ast::Text::from(open_error(path, &error)),
         })?;
         let filter = LuaFilter {
             path,
@@ -610,7 +610,7 @@ pub(crate) fn run_chunk(cx: &Cx, chunk: Function, env: Table) -> Peek<Vec<Filter
     let mut results = call_traced.call::<MultiValue>(chunk)?.into_iter();
     if results.next() != Some(Value::Boolean(true)) {
         return Err(PeekError::Thrown(match results.next() {
-            Some(Value::String(message)) => message.text(),
+            Some(Value::String(message)) => (message.text()).into_string(),
             _ => "the filter failed with an error that is not a string".to_string(),
         }));
     }

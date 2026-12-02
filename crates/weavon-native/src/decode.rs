@@ -251,12 +251,12 @@ pub(crate) fn block(value: &Value) -> Decoded<Block> {
         ("Plain", [content]) => Block::Plain(inlines(content)?),
         ("Para", [content]) => Block::Para(inlines(content)?),
         ("LineBlock", [lines]) => Block::LineBlock(list_of(lines, inlines)?),
-        ("CodeBlock", [a, text]) => Block::CodeBlock(attr(a)?, string(text)?),
-        ("RawBlock", [f, text]) => Block::RawBlock(format(f)?, string(text)?),
+        ("CodeBlock", [a, text]) => Block::code_block(attr(a)?, string(text)?),
+        ("RawBlock", [f, text]) => Block::raw_block(format(f)?, string(text)?),
         ("BlockQuote", [content]) => Block::BlockQuote(blocks(content)?),
         ("OrderedList", [attrs, items]) => {
             let [start, style, delim] = tuple(attrs)?;
-            Block::OrderedList(
+            Block::ordered_list(
                 ListAttributes {
                     start: int(start)?,
                     style: style_from(nullary(style)?)?,
@@ -270,7 +270,7 @@ pub(crate) fn block(value: &Value) -> Decoded<Block> {
             let [term, definitions] = tuple(item)?;
             Some((inlines(term)?, block_lists(definitions)?))
         })?),
-        ("Header", [level, a, content]) => Block::Header(int(level)?, attr(a)?, inlines(content)?),
+        ("Header", [level, a, content]) => Block::header(int(level)?, attr(a)?, inlines(content)?),
         ("HorizontalRule", []) => Block::HorizontalRule,
         ("Table", [a, cap, specs, head, bodies, foot]) => Block::Table(Box::new(Table {
             attr: attr(a)?,
@@ -280,8 +280,8 @@ pub(crate) fn block(value: &Value) -> Decoded<Block> {
             bodies: list_of(bodies, table_body)?,
             foot: table_foot(foot)?,
         })),
-        ("Figure", [a, cap, content]) => Block::Figure(attr(a)?, caption(cap)?, blocks(content)?),
-        ("Div", [a, content]) => Block::Div(attr(a)?, blocks(content)?),
+        ("Figure", [a, cap, content]) => Block::figure(attr(a)?, caption(cap)?, blocks(content)?),
+        ("Div", [a, content]) => Block::div(attr(a)?, blocks(content)?),
         _ => return None,
     })
 }
@@ -386,18 +386,18 @@ pub(crate) fn inline(value: &Value) -> Decoded<Inline> {
             Inline::Quoted(quote_from(nullary(kind)?)?, inlines(content)?)
         }
         ("Cite", [citations, content]) => {
-            Inline::Cite(list_of(citations, citation)?, inlines(content)?)
+            Inline::cite(list_of(citations, citation)?, inlines(content)?)
         }
-        ("Code", [a, text]) => Inline::Code(attr(a)?, string(text)?),
+        ("Code", [a, text]) => Inline::code(attr(a)?, string(text)?),
         ("Space", []) => Inline::Space,
         ("SoftBreak", []) => Inline::SoftBreak,
         ("LineBreak", []) => Inline::LineBreak,
         ("Math", [kind, text]) => Inline::Math(math_from(nullary(kind)?)?, string(text)?),
-        ("RawInline", [f, text]) => Inline::RawInline(format(f)?, string(text)?),
-        ("Link", [a, content, t]) => Inline::Link(attr(a)?, inlines(content)?, target(t)?),
-        ("Image", [a, content, t]) => Inline::Image(attr(a)?, inlines(content)?, target(t)?),
+        ("RawInline", [f, text]) => Inline::raw_inline(format(f)?, string(text)?),
+        ("Link", [a, content, t]) => Inline::link(attr(a)?, inlines(content)?, target(t)?),
+        ("Image", [a, content, t]) => Inline::image(attr(a)?, inlines(content)?, target(t)?),
         ("Note", [content]) => Inline::Note(blocks(content)?),
-        ("Span", [a, content]) => Inline::Span(attr(a)?, inlines(content)?),
+        ("Span", [a, content]) => Inline::span(attr(a)?, inlines(content)?),
         _ => return None,
     })
 }

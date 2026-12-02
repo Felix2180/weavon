@@ -55,7 +55,7 @@ pub(crate) fn call(
         }
         "list_directory" => {
             let directory = call.optional(0, "directory", |v| cx.text(v))?;
-            let directory = directory.unwrap_or_else(|| ".".to_string());
+            let directory = directory.unwrap_or_else(|| ".".into());
             let names = host.list_directory(&directory).map_err(|e| {
                 ghc_error(
                     Some(&directory),
@@ -199,8 +199,10 @@ pub(crate) fn call(
             };
             callback(&call, function)?;
             let parent = parent.unwrap_or_else(|| {
-                os.variable_text("TMPDIR")
-                    .unwrap_or_else(|| "/tmp".to_string())
+                weavon_ast::Text::from(
+                    os.variable_text("TMPDIR")
+                        .unwrap_or_else(|| "/tmp".to_string()),
+                )
             });
             let directory = host
                 .create_temporary_directory(&parent, &template)
@@ -233,7 +235,9 @@ pub(crate) fn call(
         }
         "command" | "pipe" => {
             let program = path(0, "command")?;
-            let arguments = call.required(1, "args", |v| cx.list(v, |item| cx.text(item)))?;
+            let arguments = call.required(1, "args", |v| {
+                cx.list(v, |item| Ok(cx.text(item)?.into_string()))
+            })?;
             let (input, options, errors, operation) = if name == "pipe" {
                 let input = call.required(2, "input", |v| bytes(cx, v))?;
                 (
@@ -317,7 +321,7 @@ fn callback(call: &Call, index: usize) -> Peek<()> {
 fn bytes(cx: &Cx, value: &Value) -> Peek<Vec<u8>> {
     match value {
         Value::String(text) => Ok(text.as_bytes().to_vec()),
-        Value::Integer(_) | Value::Number(_) => Ok(cx.text(value)?.into_bytes()),
+        Value::Integer(_) | Value::Number(_) => Ok(cx.text(value)?.into_string().into_bytes()),
         _ => Err(mismatch("string", value)),
     }
 }
@@ -332,8 +336,8 @@ fn string_pairs(cx: &Cx, value: &Value) -> Peek<Vec<(String, String)>> {
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair?;
         let read = || {
-            let key = retrieving("key", cx.text(&key))?;
-            let value = retrieving("value", cx.text(&value))?;
+            let key = retrieving("key", cx.text(&key))?.into_string();
+            let value = retrieving("value", cx.text(&value))?.into_string();
             Ok((key, value))
         };
         pairs.push(retrieving("key-value pair", read())?);
@@ -371,7 +375,7 @@ fn process_options(cx: &Cx, value: &Value) -> Peek<ProcessOptions> {
     };
     let cwd = match field("cwd")? {
         Value::Nil => None,
-        value => Some(within_field("cwd", cx.text(&value))?),
+        value => Some(within_field("cwd", cx.text(&value))?.into_string()),
     };
     Ok(ProcessOptions {
         cwd,
@@ -487,8 +491,10 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         };
         match &file {
             Some(file) if file.starts_with('/') => file.clone(),
-            Some(file) if !file.is_empty() => format!("{}/{file}", base.trim_end_matches('/')),
-            _ => base,
+            Some(file) if !file.is_empty() => {
+                format!("{}/{file}", base.trim_end_matches('/')).into()
+            }
+            _ => base.into(),
         }
     };
     let list = |name: &str, defaults: &[&str], variable: &mut dyn FnMut(&str) -> Option<String>| {

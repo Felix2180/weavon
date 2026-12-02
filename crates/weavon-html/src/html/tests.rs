@@ -11,8 +11,8 @@ fn render(blocks: Vec<Block>, options: &WriterOptions) -> Result<Text> {
 #[test]
 fn literate_haskell_blocks_keep_bird_tracks_with_or_without_highlighting() {
     let code = |classes: [&str; 2], text: &str| {
-        Block::CodeBlock(
-            Attr::new("", classes.map(String::from).to_vec(), Vec::new()),
+        Block::code_block(
+            Attr::new("", classes.map(Text::from).to_vec(), Vec::new()),
             text.into(),
         )
     };
@@ -46,7 +46,7 @@ fn title_slides_keep_the_final_break() {
     ] {
         let doc = Pandoc {
             blocks: vec![
-                Block::Header(level, Attr::default(), vec![Inline::Str("A".into())]),
+                Block::header(level, Attr::default(), vec![Inline::Str("A".into())]),
                 Block::Para(vec![Inline::Str("B".into())]),
             ],
             ..Pandoc::default()
@@ -65,10 +65,10 @@ fn title_slides_keep_the_final_break() {
 
 #[test]
 fn dropped_raw_nodes_are_reported_in_order() {
-    let raw = |text: &str| Inline::RawInline(Format::new("tex"), text.into());
+    let raw = |text: &str| Inline::raw_inline(Format::new("tex"), text.into());
     let doc = Pandoc {
         blocks: vec![
-            Block::RawBlock(Format::new("latex"), "ä\n".into()),
+            Block::raw_block(Format::new("latex"), "ä\n".into()),
             Block::Plain(vec![raw("x")]),
             Block::BlockQuote(vec![
                 Block::Para(vec![raw("y")]),
@@ -108,7 +108,7 @@ fn abbreviation_preserves_attributes_and_nests_special_classes() {
             .to_vec(),
         vec![("title".into(), "Doctor".into())],
     );
-    let span = Inline::Span(attr, vec![Inline::Str("Dr.".into())]);
+    let span = Inline::span(attr, vec![Inline::Str("Dr.".into())]);
     assert_eq!(
         render(vec![Block::Para(vec![span])], &options).unwrap(),
         r#"<p><abbr id="name" class="last first" title="Doctor"><kbd>Dr.</kbd></abbr></p>"#,
@@ -119,12 +119,12 @@ fn abbreviation_preserves_attributes_and_nests_special_classes() {
 fn media_links_use_plain_labels_and_keep_size_attributes() {
     let mut options = WriterOptions::default();
     options.wrap_text = WrapOption::WrapNone;
-    let video = Inline::Image(
+    let video = Inline::image(
         Attr::new("clip", vec![], vec![("width".into(), "24px".into())]),
         vec![Inline::Emph(vec![Inline::Str("Show clip".into())])],
         Target::new("a.MP4?x=1&y=2#t=1", "Clip"),
     );
-    let audio = Inline::Image(Attr::default(), vec![], Target::new("b.oga", ""));
+    let audio = Inline::image(Attr::default(), vec![], Target::new("b.oga", ""));
     assert_eq!(
         render(
             vec![Block::Para(vec![video]), Block::Para(vec![audio])],
@@ -181,7 +181,7 @@ fn set_other_options(options: &mut WriterOptions, opts: &serde_json::Value) {
         options.number_sections = true;
     }
     if let Some(prefix) = opts["id_prefix"].as_str() {
-        options.identifier_prefix = prefix.to_owned();
+        options.identifier_prefix = weavon_ast::Text::new(prefix);
     }
     if let Some(columns) = opts["columns"].as_i64() {
         options.columns = columns;
@@ -192,8 +192,8 @@ fn set_other_options(options: &mut WriterOptions, opts: &serde_json::Value) {
         _ => WrapOption::WrapAuto,
     };
     options.html_math_method = match opts["math"].as_str() {
-        Some("mathjax") => HtmlMathMethod::MathJax(String::new()),
-        Some("katex") => HtmlMathMethod::KaTex(String::new()),
+        Some("mathjax") => HtmlMathMethod::MathJax(weavon_ast::Text::default()),
+        Some("katex") => HtmlMathMethod::KaTex(weavon_ast::Text::default()),
         Some("gladtex") => HtmlMathMethod::GladTex,
         Some("plain") => HtmlMathMethod::PlainMath,
         Some("webtex") => HtmlMathMethod::WebTex("https://latex.codecogs.com/png.latex?".into()),
@@ -286,13 +286,13 @@ fn a_caption_of_two_blocks_repeats_the_joined_alt_text() {
 #[test]
 fn citation_links_to_entries_get_a_role_in_html5() {
     let link = |url: &str| {
-        Inline::Link(
+        Inline::link(
             Attr::default(),
             vec![Inline::Str("x".into())],
             weavon_ast::Target::new(url, ""),
         )
     };
-    let cite = Block::Para(vec![Inline::Cite(
+    let cite = Block::Para(vec![Inline::cite(
         Vec::new(),
         vec![link("#ref-z"), link("http://a")],
     )]);
@@ -336,8 +336,8 @@ fn a_document_deeper_than_the_limit_is_an_error() {
 fn a_huge_heading_level_gets_no_number() {
     let mut options = WriterOptions::default();
     options.number_sections = true;
-    let first = Block::Header(1, Attr::default(), vec![]);
-    let huge = Block::Header(1 << 40, Attr::new("h", vec![], vec![]), vec![]);
+    let first = Block::header(1, Attr::default(), vec![]);
+    let huge = Block::header(1 << 40, Attr::new("h", vec![], vec![]), vec![]);
     let output = render(vec![first, huge], &options).unwrap();
     assert!(
         output.ends_with("<p class=\"heading\" id=\"h\"></p>"),
@@ -413,7 +413,7 @@ fn nested(kind: &str, levels: usize) -> Vec<Block> {
     let para = |inlines| Block::Para(inlines);
     if kind == "headings" {
         return (1..=levels)
-            .map(|level| Block::Header(level as i64, Attr::default(), text()))
+            .map(|level| Block::header(level as i64, Attr::default(), text()))
             .collect();
     }
     let block_kinds = [
@@ -431,15 +431,15 @@ fn nested(kind: &str, levels: usize) -> Vec<Block> {
     let block_kind = |inner: Block| -> Block {
         match kind {
             "blockquote" | "div-in-quote" => Block::BlockQuote(vec![inner]),
-            "div" => Block::Div(Attr::default(), vec![inner]),
-            "section-div" => Block::Div(
+            "div" => Block::div(Attr::default(), vec![inner]),
+            "section-div" => Block::div(
                 Attr::new("", vec!["c".into()], vec![]),
-                vec![Block::Header(1, Attr::default(), text()), inner],
+                vec![Block::header(1, Attr::default(), text()), inner],
             ),
             "bullet" => Block::BulletList(vec![vec![inner]]),
-            "ordered" => Block::OrderedList(ListAttributes::default(), vec![vec![inner]]),
+            "ordered" => Block::ordered_list(ListAttributes::default(), vec![vec![inner]]),
             "deflist" => Block::DefinitionList(vec![(text(), vec![vec![inner]])]),
-            "figure" => Block::Figure(Attr::default(), Caption::default(), vec![inner]),
+            "figure" => Block::figure(Attr::default(), Caption::default(), vec![inner]),
             "table" => Block::Table(Box::new(weavon_ast::Table {
                 col_specs: vec![weavon_ast::ColSpec::default()],
                 bodies: vec![weavon_ast::TableBody {
@@ -461,13 +461,13 @@ fn nested(kind: &str, levels: usize) -> Vec<Block> {
         match kind {
             "emph" => Inline::Emph(vec![inner]),
             "strong" => Inline::Strong(vec![inner]),
-            "span" => Inline::Span(Attr::default(), vec![inner]),
-            "special-span" => Inline::Span(Attr::new("", vec!["mark".into()], vec![]), vec![inner]),
-            "link" => Inline::Link(Attr::default(), vec![inner], Target::default()),
+            "span" => Inline::span(Attr::default(), vec![inner]),
+            "special-span" => Inline::span(Attr::new("", vec!["mark".into()], vec![]), vec![inner]),
+            "link" => Inline::link(Attr::default(), vec![inner], Target::default()),
             "quoted" => Inline::Quoted(QuoteType::DoubleQuote, vec![inner]),
-            "cite" => Inline::Cite(vec![], vec![inner]),
+            "cite" => Inline::cite(vec![], vec![inner]),
             "superscript" => Inline::Superscript(vec![inner]),
-            _ => Inline::Image(Attr::default(), vec![inner], Target::default()),
+            _ => Inline::image(Attr::default(), vec![inner], Target::default()),
         }
     };
     if block_kinds.contains(&kind) {
@@ -476,7 +476,7 @@ fn nested(kind: &str, levels: usize) -> Vec<Block> {
             block = block_kind(block);
         }
         if kind == "div-in-quote" {
-            return vec![Block::BlockQuote(vec![Block::Div(
+            return vec![Block::BlockQuote(vec![Block::div(
                 Attr::default(),
                 vec![block],
             )])];
@@ -567,9 +567,11 @@ fn many_classes_and_keys_take_one_set_operation_each() {
     let options = WriterOptions::default();
     let html = Html::new(&options, Version::Html5, &Context::pure(), 1);
     let count = 40_000;
-    let classes = (0..count).map(|i| format!("c{}", i % 30_000)).collect();
+    let classes = (0..count)
+        .map(|i| format!("c{}", i % 30_000).into())
+        .collect();
     let pairs = (0..count)
-        .map(|i| (format!("k{}", i % 30_000), "v".to_owned()))
+        .map(|i| (format!("k{}", i % 30_000).into(), "v".into()))
         .collect();
     crate::table::steps::take();
     let attrs = html.attrs(&Attr::new("", classes, pairs));
@@ -589,7 +591,7 @@ fn a_div_chain_with_a_div_first_walks_each_div_once() {
             .spawn(move || {
                 let mut block = Block::Para(vec![Inline::Str("x".into())]);
                 for _ in 0..levels {
-                    block = Block::Div(
+                    block = Block::div(
                         Attr::default(),
                         vec![block, Block::Para(vec![Inline::Str("p".into())])],
                     );
@@ -633,7 +635,7 @@ fn a_heading_chain_gets_its_section_spans_once() {
             .spawn(move || {
                 let blocks: Vec<Block> = (1..=levels)
                     .map(|level| {
-                        Block::Header(
+                        Block::header(
                             i64::try_from(level).unwrap(),
                             Attr::default(),
                             vec![Inline::Str("h".into())],
@@ -725,9 +727,12 @@ fn obfuscation_uses_hex_for_odd_and_decimal_for_even_code_points() {
 }
 
 #[test]
-fn attribute_lists_are_sorted() {
-    assert!(HTML5_ATTRIBUTES.windows(2).all(|w| w[0] < w[1]));
-    assert!(HTML4_HEADING_ATTRIBUTES.windows(2).all(|w| w[0] < w[1]));
+fn attribute_lists_are_checked() {
+    assert!(is_html5_attribute_name("href"));
+    assert!(is_html5_attribute_name("onclick"));
+    assert!(!is_html5_attribute_name("not-an-attr"));
+    assert!(is_html4_heading_attribute("align"));
+    assert!(!is_html4_heading_attribute("href"));
 }
 
 /// Review Neon 1.3.4: the fragment output, without a template, keeps to the
@@ -780,13 +785,13 @@ fn render_native(blocks: Vec<Block>) -> Text {
 }
 
 fn callout_div(pairs: &[(&str, &str)], body: Vec<Block>) -> Block {
-    Block::Div(
+    Block::div(
         Attr::new(
             "",
             vec!["callout".into()],
             pairs
                 .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .map(|(key, value)| (Text::new(key), Text::new(value)))
                 .collect(),
         ),
         body,
@@ -810,7 +815,8 @@ fn native_callouts_are_aside_elements() {
          <div class=\"callout-body\">\n<p>Body</p>\n</div>\n</aside>"
     );
     let mut untitled = callout_div(&[("kind", "Hint"), ("data-x", "1"), ("k", "v")], vec![]);
-    if let Block::Div(attr, body) = &mut untitled {
+    if let Block::Div(b) = &mut untitled {
+        let (attr, body) = &mut **b;
         attr.id = "c1".into();
         attr.classes.push("wide".into());
         body.push(text_para("A"));
@@ -850,13 +856,13 @@ fn native_callouts_that_fold_are_details_elements() {
 #[test]
 fn native_tracked_changes_are_ins_and_del_elements() {
     let span = |class: &str, pairs: &[(&str, &str)]| {
-        Inline::Span(
+        Inline::span(
             Attr::new(
                 "",
                 vec![class.into()],
                 pairs
                     .iter()
-                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .map(|(key, value)| (Text::new(key), Text::new(value)))
                     .collect(),
             ),
             vec![Inline::Str("w".into())],
@@ -910,7 +916,7 @@ fn native_callouts_and_changes_are_safe_on_a_small_stack() {
         }
         let mut inline = Inline::Str("x".into());
         for _ in 0..levels {
-            inline = Inline::Span(
+            inline = Inline::span(
                 Attr::new("", vec!["insertion".into()], vec![]),
                 vec![inline],
             );

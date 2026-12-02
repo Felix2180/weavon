@@ -1,0 +1,503 @@
+name: Publish
+
+# Top-level publishing workflow for PyPI, npm, crates.io, and the VS Code
+# Marketplace. Tag pushes (`v*`) run the registries whose repository variable
+# is "true" (PUBLISH_PYPI, PUBLISH_NPM, PUBLISH_CRATES, PUBLISH_VSCODE) and
+# skip prerelease tags containing "-". Manual runs (`workflow_dispatch`) run
+# only the selected registries and require an exact vX.Y.Z tag when dry-run is
+# false.
+#
+# PyPI and npm use Trusted Publishing through OpenID Connect, which requires
+# publish.yml to run as a top-level workflow (never via workflow_call).
+# Register publish.yml and each job's environment as a trusted publisher on the
+# registry first. crates.io uses CARGO_REGISTRY_TOKEN, the VS Code Marketplace
+# uses VSCE_PAT, and npm also accepts NPM_TOKEN when Trusted Publishing is not
+# configured.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (required when dry-run is false, for example v0.1.0)
+        type: string
+        required: false
+        default: ""
+      pypi:
+        description: Publish the Python package to PyPI
+        type: boolean
+        default: false
+      npm:
+        description: Publish the Node package to npm
+        type: boolean
+        default: false
+      crates:
+        description: Publish the crates to crates.io
+        type: boolean
+        default: false
+      vscode:
+        description: Package the VS Code extension and publish it when VSCE_PAT is set
+        type: boolean
+        default: false
+      dry-run:
+        description: Check each package without an upload
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # A tag push publishes for real. A manual run follows its dry-run input.
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run && 'true' || 'false' }}
+
+jobs:
+  verify-version:
+    # Prerelease tag pushes (for example v0.1.0-rc.1) never publish to stable
+    # registries; skip cleanly instead of failing.
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify release tag and manifest versions
+        id: verify
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys, tomllib
+          from pathlib import Path
+
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          ref_type = os.environ.get("REF_TYPE", "").strip()
+          ref_name = os.environ.get("REF_NAME", "").strip()
+
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if not re.fullmatch(r"[0-9a-f]{40}", head):
+              sys.exit(f"Unexpected HEAD commit SHA '{head}'.")
+
+          tag = ""
+          if event_name == "push":
+              if ref_type != "tag":
+                  sys.exit(f"Refusing to publish from non-tag push ref '{ref_name}'.")
+              tag = ref_name
+          elif event_name == "workflow_dispatch":
+              if input_tag:
+                  tag = input_tag
+              elif not dry_run:
+                  sys.exit(
+                      "workflow_dispatch with dry-run=false requires an exact vX.Y.Z tag input "
+                      "(never publish untagged branch commits)."
+                  )
+              elif ref_type == "tag":
+                  tag = ref_name
+          else:
+              sys.exit(f"Unsupported event '{event_name}'.")
+
+          expected = None
+          if tag:
+              if "-" in tag:
+                  sys.exit(f"Refusing to publish prerelease tag '{tag}' to stable registries.")
+              if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+                  sys.exit(f"Release tag '{tag}' must match vX.Y.Z (for example v0.1.0).")
+              resolved = subprocess.run(
+                  ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+                  capture_output=True,
+                  text=True,
+              )
+              if resolved.returncode != 0:
+                  sys.exit(f"Tag '{tag}' does not resolve to an existing git tag.")
+              tag_commit = resolved.stdout.strip()
+              if tag_commit != head:
+                  sys.exit(
+                      f"Tag '{tag}' resolves to {tag_commit}, which does not match HEAD ({head})."
+                  )
+              expected = tag[1:]
+
+          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          pyproject = tomllib.loads(Path("bindings/python/pyproject.toml").read_text(encoding="utf-8"))
+          node_pkg = json.loads(Path("bindings/node/package.json").read_text(encoding="utf-8"))
+          vscode_pkg = json.loads(Path("plugins/vscode/package.json").read_text(encoding="utf-8"))
+
+          manifests = {
+              "Cargo.toml [workspace.package]": cargo["workspace"]["package"]["version"],
+              "bindings/python/pyproject.toml [project]": pyproject["project"]["version"],
+              "bindings/node/package.json": node_pkg["version"],
+              "plugins/vscode/package.json": vscode_pkg["version"],
+          }
+
+          for name, version in manifests.items():
+              print(f"{name}: {version}")
+              if "-" in version and not dry_run:
+                  sys.exit(f"Refusing to publish prerelease manifest version '{version}' in {name}.")
+              if expected is not None and version != expected:
+                  sys.exit(
+                      f"Version mismatch in {name}: expected '{expected}' (from tag '{tag}'), found '{version}'."
+                  )
+
+          unique = set(manifests.values())
+          if len(unique) != 1:
+              sys.exit(f"Manifest versions disagree across packages: {manifests}")
+          print(f"Verified all manifests match version {next(iter(unique))} at commit {head}.")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"sha={head}\n")
+          PY
+
+  build-python-wheels:
+    needs: [verify-version]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pypi) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_PYPI == 'true')
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            lib_name: libweavon_c.dylib
+            platform_tag: macosx_12_0_arm64
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            lib_name: libweavon_c.dylib
+            platform_tag: macosx_12_0_x86_64
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            lib_name: libweavon_c.so
+            platform_tag: manylinux_2_35_x86_64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            lib_name: libweavon_c.so
+            platform_tag: manylinux_2_35_aarch64
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            lib_name: weavon_c.dll
+            platform_tag: win_amd64
+    env:
+      TARGET: ${{ matrix.target }}
+      LIB_NAME: ${{ matrix.lib_name }}
+      PLATFORM_TAG: ${{ matrix.platform_tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - name: Install the Rust toolchain and target
+        shell: bash
+        run: |
+          rustup show
+          rustup target add "$TARGET"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build libweavon_c with unwind support
+        shell: bash
+        run: |
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+          fi
+          cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
+          cp "target/$TARGET/dist-lib/$LIB_NAME" "bindings/python/weavon/$LIB_NAME"
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
+      - name: Verify Linux PEP 600 shared libraries and build platform wheel
+        shell: bash
+        run: |
+          platform_tag="$PLATFORM_TAG"
+          if [[ "$TARGET" == *-unknown-linux-gnu ]]; then
+            glibc_ver="$(ldd --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+            if [[ -z "$glibc_ver" ]]; then
+              echo "Could not determine glibc version from ldd --version."
+              exit 1
+            fi
+            glibc_major="${glibc_ver%%.*}"
+            glibc_minor="${glibc_ver#*.}"
+            arch="${TARGET%%-*}"
+            platform_tag="manylinux_${glibc_major}_${glibc_minor}_${arch}"
+            echo "Detected glibc ${glibc_ver}; tagging wheel as ${platform_tag}"
+            python - "bindings/python/weavon/$LIB_NAME" <<'PY'
+          import os, re, subprocess, sys
+
+          lib_path = sys.argv[1]
+          out = subprocess.check_output(["ldd", lib_path], text=True)
+          print(out)
+          allowed = re.compile(
+              r"^(libc|libm|libdl|libpthread|librt|libgcc_s|linux-vdso|linux-gate)\.so\.[0-9]+$"
+              r"|^ld-linux(-[a-z0-9_-]+)?\.so\.[0-9]+$"
+          )
+          for raw_line in out.splitlines():
+              line = raw_line.strip()
+              if not line:
+                  continue
+              if "not found" in line:
+                  sys.exit(f"Missing shared library dependency: {line}")
+              token = line.split()[0]
+              name = os.path.basename(token)
+              if not allowed.match(name):
+                  sys.exit(f"Non-PEP-600 shared library dependency in {lib_path}: {line}")
+          PY
+          fi
+          python - <<'PY'
+          from pathlib import Path
+
+          pyproject = Path("bindings/python/pyproject.toml")
+          text = pyproject.read_text(encoding="utf-8")
+          marker = 'license = "MIT OR Apache-2.0"\n'
+          addition = 'license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"]\n'
+          assert marker in text, "expected license line in pyproject.toml"
+          if addition not in text:
+              pyproject.write_text(text.replace(marker, marker + addition, 1), encoding="utf-8")
+          PY
+          python -m pip install --upgrade build "wheel<0.46" twine
+          python -m build --wheel bindings/python --outdir dist
+          python -m wheel tags --remove --platform-tag "$platform_tag" dist/*.whl
+          ls -la dist/
+          if ls dist/*none-any.whl >/dev/null 2>&1; then
+            echo "Refusing to ship a py3-none-any wheel containing native binaries."
+            exit 1
+          fi
+          python - "$LIB_NAME" <<'PY'
+          import glob, sys, zipfile
+
+          lib_name = sys.argv[1]
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+          for required in (f"weavon/{lib_name}", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"):
+              if not any(name == required or name.endswith(f"/{required}") for name in names):
+                  sys.exit(f"Built wheel {wheels[0]} is missing {required}")
+          print(f"Verified native library and license files inside {wheels[0]}")
+          PY
+          python -m twine check --strict dist/*.whl
+      - name: Smoke-test the built wheel in a clean environment
+        shell: bash
+        run: |
+          venv="$RUNNER_TEMP/wheel-test"
+          rm -rf "$venv"
+          python -m venv "$venv"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            venv_python="$venv/Scripts/python.exe"
+          else
+            venv_python="$venv/bin/python"
+          fi
+          "$venv_python" -m pip install --no-index --find-links dist weavon
+          (
+            cd "$RUNNER_TEMP"
+            unset WEAVON_LIB_PATH
+            "$venv_python" -c 'import weavon; html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); print(weavon.version(), html.strip())'
+          )
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-wheel-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish-pypi:
+    needs: [verify-version, build-python-wheels]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pypi) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_PYPI == 'true')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: python-wheel-*
+          path: dist
+          merge-multiple: true
+      - name: Validate all platform wheels
+        run: |
+          python -m pip install --upgrade twine
+          ls -la dist/
+          if ls dist/*.tar.gz >/dev/null 2>&1; then
+            echo "Refusing to publish an sdist without native libweavon_c."
+            exit 1
+          fi
+          if ls dist/*none-any.whl >/dev/null 2>&1; then
+            echo "Refusing to publish an untagged py3-none-any wheel."
+            exit 1
+          fi
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if (( ${#wheels[@]} != 5 )); then
+            echo "Expected 5 platform wheels in dist/, found ${#wheels[@]}."
+            exit 1
+          fi
+          python -m twine check --strict dist/*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-dist
+          path: dist/*.whl
+          if-no-files-found: error
+      - name: Publish to PyPI with Trusted Publishing
+        if: env.DRY_RUN != 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+
+  publish-npm:
+    needs: [verify-version]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.npm) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_NPM == 'true')
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - name: Install the Rust toolchain and the WebAssembly target
+        run: |
+          rustup show
+          rustup target add wasm32-unknown-unknown
+      - name: Build the WebAssembly module
+        run: |
+          cargo build --locked -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
+          cp target/wasm32-unknown-unknown/dist/weavon_wasm.wasm bindings/node/
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/node/
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Test the package with the packaged module (no WEAVON_WASM_PATH)
+        working-directory: bindings/node
+        run: |
+          unset WEAVON_WASM_PATH
+          node --test tests/test_node.mjs tests/test_vite.mjs
+          node -e 'import("./index.mjs").then(async ({ loadWeavon }) => { const w = await loadWeavon(); const h = w.convert({ input: "**hello**", from: "markdown", to: "html" }); if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h); })'
+      # The module and licence files are added only in this job, so the
+      # repository does not hold build outputs or duplicate notice files.
+      - name: Add the module and licence files to the package
+        working-directory: bindings/node
+        run: |
+          npm pkg set 'files[]=weavon_wasm.wasm' 'files[]=LICENSE-MIT' 'files[]=LICENSE-APACHE' 'files[]=THIRD_PARTY_NOTICES.md'
+          pack_out="$(npm pack --dry-run 2>&1)"
+          printf '%s\n' "$pack_out"
+          for required in weavon_wasm.wasm LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md; do
+            if ! grep -Fq "$required" <<<"$pack_out"; then
+              echo "npm pack output is missing $required"
+              exit 1
+            fi
+          done
+      # Trusted Publishing needs npm 11.5.1 or later. Node 22 comes with npm 10.
+      - name: Install npm 11
+        run: npm install --global npm@11
+      - name: Publish to npm with provenance
+        working-directory: bindings/node
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          flags=(--provenance --access public)
+          if [[ "$DRY_RUN" == true ]]; then
+            flags+=(--dry-run)
+          fi
+          npm publish "${flags[@]}"
+
+  publish-crates:
+    needs: [verify-version]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.crates) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_CRATES == 'true')
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      # `cargo publish --workspace` orders the crates by their dependencies
+      # and skips each crate with `publish = false`. A dry run checks each
+      # crate against the crates that the run would publish before it.
+      - name: Publish the crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          flags=(--workspace --locked --exclude weavon-harness)
+          if [[ "$DRY_RUN" == true ]]; then
+            flags+=(--dry-run)
+          elif [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
+            echo "Set the secret CARGO_REGISTRY_TOKEN to publish the crates."
+            exit 1
+          fi
+          cargo publish "${flags[@]}"
+
+  publish-vscode:
+    needs: [verify-version]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.vscode) ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_VSCODE == 'true')
+    runs-on: ubuntu-latest
+    environment: vscode-marketplace
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Package the extension
+        working-directory: plugins/vscode
+        run: |
+          node --check extension.js
+          node --test test/extension.test.js
+          npx --yes @vscode/vsce@3.6.0 package --out weavon.vsix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: weavon-vscode
+          path: plugins/vscode/weavon.vsix
+          if-no-files-found: error
+      - name: Publish to the VS Code Marketplace
+        working-directory: plugins/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "Dry run. The extension is in the weavon-vscode artifact."
+          elif [[ -z "$VSCE_PAT" ]]; then
+            echo "VSCE_PAT is not set. The extension is in the weavon-vscode artifact."
+          else
+            npx --yes @vscode/vsce@3.6.0 publish --packagePath weavon.vsix
+          fi

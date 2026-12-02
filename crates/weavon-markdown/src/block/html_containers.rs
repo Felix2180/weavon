@@ -205,7 +205,7 @@ impl Parser {
             return Ok(None);
         }
         if closing {
-            out.push(Block::RawBlock(Format::new("html"), tag.to_string()));
+            out.push(Block::raw_block(Format::new("html"), Text::new(tag)));
             return Ok(Some(self.rest_after(
                 lines,
                 tag_lines,
@@ -275,7 +275,7 @@ impl Parser {
                 && (NON_INTERRUPTING_TAGS.contains(&name.as_str())
                     || MID_LINE_INLINE_TAGS.contains(&name.as_str()));
             let Some(end) = end.filter(|_| !inline_element) else {
-                out.push(Block::RawBlock(Format::new("html"), tag.to_string()));
+                out.push(Block::raw_block(Format::new("html"), Text::new(tag)));
                 return Ok(Some(self.rest_after(
                     lines,
                     tag_lines,
@@ -287,7 +287,7 @@ impl Parser {
             let raw = text.get(..end).unwrap_or("");
             let used_lines = raw.matches('\n').count();
             let after = text.get(end..).unwrap_or("");
-            out.push(Block::RawBlock(Format::new("html"), raw.to_string()));
+            out.push(Block::raw_block(Format::new("html"), Text::new(raw)));
             return Ok(Some(self.rest_after(
                 lines,
                 used_lines,
@@ -380,11 +380,11 @@ impl Parser {
                     let mut open = self.pos(first.n);
                     open.column = u32::try_from(column).unwrap_or(1);
                     self.warn(LogMessage::UnclosedDiv(open, close.clone()));
-                    blocks = vec![Block::Div(attr, blocks)];
+                    blocks = vec![Block::div(attr, blocks)];
                 }
                 out.extend(blocks);
             } else {
-                out.push(Block::RawBlock(Format::new("html"), tag.to_string()));
+                out.push(Block::raw_block(Format::new("html"), Text::new(tag)));
                 out.extend(blocks);
             }
             return Ok(Some(lines.len()));
@@ -439,7 +439,7 @@ impl Parser {
             .unwrap_or("");
         let tag_end = close_text.find('>').map_or(close_text.len(), |k| k + 1);
         let close = Some((
-            close_text.get(..tag_end).unwrap_or("").to_string(),
+            Text::new(close_text.get(..tag_end).unwrap_or("")),
             close_text.get(tag_end..).unwrap_or(""),
         ));
         let j = close_line + 1;
@@ -464,17 +464,17 @@ impl Parser {
         let blocks = blocks?;
         if native_div {
             let attr = html_attr(tag);
-            out.push(Block::Div(attr, blocks));
+            out.push(Block::div(attr, blocks));
         } else {
             let start = if tag.ends_with("/>") {
-                tag.to_string()
+                Text::new(tag)
             } else {
                 render_start_tag(tag)
             };
-            out.push(Block::RawBlock(Format::new("html"), start));
+            out.push(Block::raw_block(Format::new("html"), start));
             out.extend(blocks);
             if let Some((closer, _)) = &close {
-                out.push(Block::RawBlock(Format::new("html"), closer.clone()));
+                out.push(Block::raw_block(Format::new("html"), closer.clone()));
             }
         }
         if let Some((_, rest)) = close
@@ -580,7 +580,7 @@ impl Parser {
         if end_line == 0 && lines.get(1).is_some_and(|l| is_setext_underline(l.t())) {
             return Ok(None);
         }
-        let mut raw = String::new();
+        let mut raw = Text::default();
         for (k, line) in lines.iter().take(end_line + 1).enumerate() {
             if k > 0 {
                 raw.push('\n');
@@ -593,7 +593,7 @@ impl Parser {
             });
         }
         crate::step(raw.len());
-        out.push(Block::RawBlock(Format::new("html"), raw));
+        out.push(Block::raw_block(Format::new("html"), raw));
         let last = lines.get(end_line).map_or(0, |l| l.t().len());
         Ok(Some(self.rest_after(
             lines,

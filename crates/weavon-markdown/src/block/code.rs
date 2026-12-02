@@ -45,14 +45,18 @@ impl Parser {
             return None;
         }
         let end = range.end;
-        let text: Vec<&str> = lines.get(range)?.iter().map(|l| l.t()).collect();
+        let slice = lines.get(range)?;
+        if !slice.iter().any(|l| l.t().contains("\\begin{")) {
+            return None;
+        }
+        let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();
         let text = text.join("\n");
         crate::step(text.len());
         let name = text.match_indices("\\begin{").find_map(|(k, _)| {
             let rest = text.get(k + 7..)?;
             let name = rest.get(..rest.find('}')?)?;
             let marker = format!("\\end{{{name}}}");
-            (!name.is_empty() && !rest.contains(&marker)).then(|| name.to_string())
+            (!name.is_empty() && !rest.contains(&marker)).then(|| Text::new(name))
         })?;
         let marker = format!("\\end{{{name}}}");
         let from = at + end + 1;
@@ -91,9 +95,7 @@ impl Parser {
         );
         if fences
             .tokens
-            .fences
-            .borrow()
-            .covers(FenceSearch::Block, c, from, n, end)
+            .fences_cover(FenceSearch::Block, c, from, n, end)
         {
             #[cfg(test)]
             crate::check_cache(&false, || {
@@ -143,9 +145,9 @@ impl Parser {
             attr.classes.insert(0, language_id(word));
             attr
         };
-        let mut body = Vec::new();
         let mut j = 1;
         let mut closed = false;
+        let mut total_len = 0usize;
         while let Some(line) = lines.get(j) {
             crate::step(1);
             let t = line.t();
@@ -154,18 +156,28 @@ impl Parser {
                 j += 1;
                 break;
             }
-            body.push(line.code_text(ind, self.tab_stop, false));
+            if j > 1 {
+                total_len += 1;
+            }
+            total_len += t.len();
             j += 1;
         }
         if !closed {
-            let mut failures = fences.tokens.fences.borrow_mut();
+            let mut failures = fences.tokens.ensure_fences().borrow_mut();
             failures.record(FenceSearch::Block, c, from, n, end);
             return None;
         }
-        let text = body.join("\n");
+        let body_end = j - 1;
+        let mut text = Text::with_capacity(total_len);
+        for (idx, line) in lines.get(1..body_end).unwrap_or(&[]).iter().enumerate() {
+            if idx > 0 {
+                text.push('\n');
+            }
+            text.push_str(&line.code_text(ind, self.tab_stop, false));
+        }
         match raw_format {
-            Some(format) => out.push(Block::RawBlock(self.raw_format(&format, &text), text)),
-            None => out.push(Block::CodeBlock(attr, text)),
+            Some(format) => out.push(Block::raw_block(self.raw_format(&format, &text), text)),
+            None => out.push(Block::code_block(attr, text)),
         }
         Some(j)
     }
@@ -183,7 +195,7 @@ impl Parser {
             && name
                 .chars()
                 .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
-        .then(|| name.to_string())
+        .then(|| Text::new(name))
     }
 
     pub(super) fn indented_code(&mut self, lines: &[Ln], out: &mut Vec<Block>) -> usize {
@@ -206,7 +218,14 @@ impl Parser {
         }
         body.truncate(last_text);
         let attr = Attr::new("", self.indented_code_classes.clone(), vec![]);
-        out.push(Block::CodeBlock(attr, body.join("\n")));
+        let mut text = Text::default();
+        for (idx, line) in body.iter().enumerate() {
+            if idx > 0 {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        out.push(Block::code_block(attr, text));
         last_text
     }
 
@@ -239,9 +258,9 @@ impl Parser {
             } else {
                 vec!["haskell".into()]
             };
-            out.push(Block::CodeBlock(
+            out.push(Block::code_block(
                 Attr::new("", classes, vec![]),
-                body.join("\n"),
+                Text::new(body.join("\n")),
             ));
             return Some(j);
         }
@@ -267,9 +286,9 @@ impl Parser {
         body.push(last.get(..end)?);
         let body = body.join("\n");
         let classes = vec!["haskell".into(), "literate".into()];
-        out.push(Block::CodeBlock(
+        out.push(Block::code_block(
             Attr::new("", classes, vec![]),
-            body.trim_end_matches('\n').to_string(),
+            Text::new(body.trim_end_matches('\n')),
         ));
         Some(end_line + 1)
     }
@@ -280,7 +299,7 @@ impl Parser {
     fn marker_below(&mut self, lines: &[Ln], marker: &str) -> Option<(usize, usize)> {
         let last = lines.last()?;
         let end_key = (last.src_id(), last.text_start());
-        let key = |line: &Ln| (line.src_id(), line.text_start(), marker.to_string());
+        let key = |line: &Ln| (line.src_id(), line.text_start(), Text::new(marker));
         for (k, line) in lines.iter().enumerate().skip(1) {
             crate::step(1);
             if self.no_marker_below.get(&key(line)) == Some(&end_key) {
@@ -322,12 +341,11 @@ impl Parser {
                 break;
             };
             used += more;
-            let [Block::RawBlock(_, first), Block::RawBlock(_, second), ..] = &mut out[start..]
-            else {
+            let [Block::RawBlock(first), Block::RawBlock(second), ..] = &mut out[start..] else {
                 break;
             };
-            first.push('\n');
-            first.push_str(second);
+            first.1.push('\n');
+            first.1.push_str(&second.1);
             out.remove(start + 1);
         }
         Ok(Some(used))
@@ -381,7 +399,7 @@ impl Parser {
         let line = before.matches('\n').count();
         let line_text = parts.get(line).copied().unwrap_or("");
         let col = end - before.rfind('\n').map_or(0, |k| k + 1);
-        out.push(Block::RawBlock(Format::new("tex"), raw));
+        out.push(Block::raw_block(Format::new("tex"), raw));
         let rest_len = line_text.len().saturating_sub(col);
         Ok(Some(self.rest_after(lines, line, rest_len, false, out)?))
     }
@@ -449,7 +467,10 @@ impl Parser {
             .take(j)
             .collect();
             body.push(t.get(..close_at).unwrap_or(t));
-            out.push(Block::RawBlock(Format::new("tex"), body.join("\n")));
+            out.push(Block::raw_block(
+                Format::new("tex"),
+                Text::new(body.join("\n")),
+            ));
             let rest_len = t.len().saturating_sub(close_at);
             return Ok(Some(self.rest_after(lines, j, rest_len, false, out)?));
         }
@@ -484,7 +505,7 @@ impl Parser {
     /// Expands the macros of the raw TeX read so far.
     pub(crate) fn expand_math(&mut self, math: &str) -> Text {
         if !self.ext(Extension::LatexMacros) {
-            return math.to_string();
+            return Text::new(math);
         }
         self.macros.expand_math(math)
     }
@@ -558,10 +579,10 @@ pub(super) fn tex_block_at<'t>(
 }
 
 fn language_id(word: &str) -> Text {
-    let lower = word.to_lowercase();
+    let lower: Text = word.chars().flat_map(char::to_lowercase).collect();
     match lower.as_str() {
-        "c++" => "cpp".into(),
-        "objective-c" => "objectivec".into(),
+        "c++" => Text::new("cpp"),
+        "objective-c" => Text::new("objectivec"),
         _ => lower,
     }
 }

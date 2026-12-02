@@ -22,13 +22,13 @@
 
 use std::cell::RefCell;
 
+use crate::frag::Doc;
 use weavon_ast::walk::query_inlines;
 use weavon_ast::{Attr, Block, Caption, Inline, Meta, MetaValue, Pandoc, Row};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify_meta;
 use weavon_core::{CiteMethod, Context, Error, LogMessage, Result, TopLevelDivision};
 use weavon_highlight::Style;
-use weavon_layout::Doc;
 use weavon_templates::{Context as TemplateContext, Val};
 
 use crate::LatexWriter;
@@ -92,7 +92,9 @@ pub(crate) fn document_class(meta: &Meta, variables: &TemplateContext) -> Option
         value = items.first()?;
     }
     Some(match value {
-        MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => stringify_meta(value),
+        MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => {
+            (stringify_meta(value)).into_string()
+        }
         _ => String::new(),
     })
 }
@@ -180,9 +182,12 @@ fn pdf_standard(value: &Val, warnings: &mut Vec<LogMessage>) -> Val {
             "a-4" | "a-4e" | "a-4f" | "x-4" | "x-4p" | "x-5g" | "x-5n" | "x-5pg" | "x-6"
             | "x-6p" | "x-6n" => {}
             _ => {
-                warnings.push(LogMessage::MakePdfWarning(format!(
-                    "PDF standard '{standard}' is not supported by LaTeX and will be ignored."
-                )));
+                warnings.push(LogMessage::MakePdfWarning(
+                    format!(
+                        "PDF standard '{standard}' is not supported by LaTeX and will be ignored."
+                    )
+                    .into(),
+                ));
                 continue;
             }
         }
@@ -210,8 +215,18 @@ impl LatexWriter<'_> {
             meta,
             variables,
             max_depth,
-            &mut |blocks| writer.borrow_mut().blocks(blocks),
-            &mut |inlines| writer.borrow_mut().inlines(inlines),
+            &mut |blocks| {
+                writer
+                    .borrow_mut()
+                    .blocks(blocks)
+                    .map(|doc| doc.to_layout())
+            },
+            &mut |inlines| {
+                writer
+                    .borrow_mut()
+                    .inlines(inlines)
+                    .map(|doc| doc.to_layout())
+            },
         )
     }
 
@@ -248,7 +263,7 @@ impl LatexWriter<'_> {
                 .0
                 .values()
                 .any(|value| stringify_meta(value).contains('\u{200C}'));
-        new.push(("body", Val::Simple(body)));
+        new.push(("body", Val::Simple(body.to_layout())));
         for (name, key) in [("title-meta", "title"), ("subtitle-meta", "subtitle")] {
             if let Some(value) = meta.get(key) {
                 let text = self.escape(StringContext::Text, &stringify_meta(value));
@@ -336,12 +351,16 @@ impl LatexWriter<'_> {
         ));
         if options.cite_method != CiteMethod::Citeproc {
             if let Some(title) = bibliography_title(&doc.blocks) {
-                new.push(("biblio-title", Val::Simple(self.inlines(title)?)));
+                new.push((
+                    "biblio-title",
+                    Val::Simple(self.inlines(title)?.to_layout()),
+                ));
             }
             if let Some(nocite) = meta.get("nocite") {
                 let mut ids = Vec::new();
                 query_inlines(nocite, |inline| {
-                    if let Inline::Cite(citations, _) = inline {
+                    if let Inline::Cite(b) = inline {
+                        let (citations, _) = &**b;
                         ids.extend(citations.iter().map(|c| Val::text(c.id.clone())));
                     }
                 });
@@ -475,7 +494,7 @@ fn decimal_digits(digits: &str, radix: u32) -> Option<String> {
 fn author_text(value: &MetaValue) -> Option<String> {
     match value {
         MetaValue::MetaString(_) | MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_) => {
-            Some(stringify_meta(value))
+            Some((stringify_meta(value)).into_string())
         }
         _ => None,
     }
@@ -487,9 +506,12 @@ fn author_text(value: &MetaValue) -> Option<String> {
 fn bibliography_title(blocks: &[Block]) -> Option<&[Inline]> {
     let mut kept = blocks
         .iter()
-        .filter(|block| !matches!(block, Block::Div(attr, _) if attr.id == "refs"));
+        .filter(|block| !matches!(block, Block::Div(b) if b.0.id == "refs"));
     match kept.next_back()? {
-        Block::Header(1, _, inlines) => Some(inlines),
+        Block::Header(b) if b.0 == 1 => {
+            let (_, _, inlines) = &**b;
+            Some(inlines)
+        }
         _ => None,
     }
 }
@@ -540,7 +562,11 @@ fn attribute_languages(blocks: &[Block], max_depth: usize) -> Result<(Vec<String
         let inner = depth + 1;
         match node {
             Node::Block(block) => match block {
-                Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+                Block::Plain(inlines) | Block::Para(inlines) => {
+                    push_inlines(&mut stack, inlines, inner);
+                }
+                Block::Header(b) => {
+                    let (_, _, inlines) = &**b;
                     push_inlines(&mut stack, inlines, inner);
                 }
                 Block::LineBlock(lines) => {
@@ -548,12 +574,19 @@ fn attribute_languages(blocks: &[Block], max_depth: usize) -> Result<(Vec<String
                         push_inlines(&mut stack, line, inner);
                     }
                 }
-                Block::Div(attr, blocks) => {
+                Block::Div(b) => {
+                    let (attr, blocks) = &**b;
                     note(attr);
                     push_blocks(&mut stack, blocks, inner);
                 }
                 Block::BlockQuote(blocks) => push_blocks(&mut stack, blocks, inner),
-                Block::OrderedList(_, items) | Block::BulletList(items) => {
+                Block::BulletList(items) => {
+                    for item in items.iter().rev() {
+                        push_blocks(&mut stack, item, inner);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     for item in items.iter().rev() {
                         push_blocks(&mut stack, item, inner);
                     }
@@ -575,14 +608,16 @@ fn attribute_languages(blocks: &[Block], max_depth: usize) -> Result<(Vec<String
                     push_rows(&mut stack, &table.head.rows, inner);
                     push_caption(&mut stack, &table.caption, inner);
                 }
-                Block::Figure(_, caption, blocks) => {
+                Block::Figure(b) => {
+                    let (_, caption, blocks) = &**b;
                     push_blocks(&mut stack, blocks, inner);
                     push_caption(&mut stack, caption, inner);
                 }
                 Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
             },
             Node::Inline(inline) => match inline {
-                Inline::Span(attr, inlines) => {
+                Inline::Span(b) => {
+                    let (attr, inlines) = &**b;
                     note(attr);
                     push_inlines(&mut stack, inlines, inner);
                 }
@@ -593,10 +628,13 @@ fn attribute_languages(blocks: &[Block], max_depth: usize) -> Result<(Vec<String
                 | Inline::Superscript(inlines)
                 | Inline::Subscript(inlines)
                 | Inline::SmallCaps(inlines)
-                | Inline::Quoted(_, inlines)
-                | Inline::Link(_, inlines, _)
-                | Inline::Image(_, inlines, _) => push_inlines(&mut stack, inlines, inner),
-                Inline::Cite(citations, inlines) => {
+                | Inline::Quoted(_, inlines) => push_inlines(&mut stack, inlines, inner),
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, inlines, _) = &**b;
+                    push_inlines(&mut stack, inlines, inner)
+                }
+                Inline::Cite(b) => {
+                    let (citations, inlines) = &**b;
                     push_inlines(&mut stack, inlines, inner);
                     for citation in citations.iter().rev() {
                         push_inlines(&mut stack, &citation.suffix, inner);
@@ -639,7 +677,7 @@ fn load_style(
     std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| Style::from_json(text).ok())
-        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {name}")))
+        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {name}").into()))
 }
 
 /// Fails when the template variables are nested deeper than `max_depth`.
@@ -684,7 +722,7 @@ mod tests {
                 .insert("SOURCE_DATE_EPOCH".into(), epoch.into());
         }
         let mut context = Context::new(Box::new(host));
-        crate::write_latex(&doc, &options, &mut context).unwrap_or_default()
+        (crate::write_latex(&doc, &options, &mut context).unwrap_or_default()).into_string()
     }
 
     const EMPTY: &str = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
@@ -882,7 +920,7 @@ mod tests {
                 shallow.variables.insert("documentclass", deep_list(3));
                 let text = crate::write_latex(
                     &weavon_ast::Pandoc {
-                        blocks: vec![weavon_ast::Block::Header(
+                        blocks: vec![weavon_ast::Block::header(
                             1,
                             weavon_ast::Attr::default(),
                             vec![weavon_ast::Inline::Str("H".into())],
@@ -908,7 +946,7 @@ mod tests {
             .stack_size(2 * 1024 * 1024)
             .spawn(|| {
                 let refs =
-                    |content: Vec<Block>| Block::Div(Attr::new("refs", vec![], vec![]), content);
+                    |content: Vec<Block>| Block::div(Attr::new("refs", vec![], vec![]), content);
                 let mut options = WriterOptions::default();
                 options.cite_method = weavon_core::CiteMethod::Natbib;
                 options.template = Template::compile(
@@ -918,7 +956,7 @@ mod tests {
                     &mut |_| Err::<String, ()>(()),
                 )
                 .ok();
-                let span = Inline::Span(
+                let span = Inline::span(
                     Attr::new("", vec![], vec![("lang".into(), "de".into())]),
                     vec![Inline::Str("x".into())],
                 );
@@ -930,7 +968,7 @@ mod tests {
                 assert_eq!(text.ok().as_deref(), Some("ngerman"));
                 let mut deep = Block::Para(vec![Inline::Str("x".into())]);
                 for _ in 0..200_000 {
-                    deep = Block::Div(Attr::default(), vec![deep]);
+                    deep = Block::div(Attr::default(), vec![deep]);
                 }
                 let doc = Pandoc {
                     blocks: vec![refs(vec![deep])],

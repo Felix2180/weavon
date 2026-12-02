@@ -193,8 +193,8 @@ mod tests {
                     doc.blocks.as_slice(),
                     [Block::Para(inlines)]
                         if matches!(inlines.as_slice(), [Inline::Str(_), Inline::Superscript(body)]
-                            if matches!(body.first(), Some(Inline::Span(attr, _))
-                                if attr.attributes.first().is_some_and(|(key, _)| key == "a")))
+                            if matches!(body.first(), Some(Inline::Span(b))
+                                if b.0.attributes.first().is_some_and(|(key, _)| key == "a")))
                 ),
                 "{markup}"
             );
@@ -231,8 +231,8 @@ mod tests {
                 matches!(
                     doc.blocks.as_slice(),
                     [Block::Para(inlines)]
-                        if matches!(inlines.as_slice(), [Inline::Link(_, _, target)]
-                            if *target == Target::new(url, title))
+                        if matches!(inlines.as_slice(), [Inline::Link(b)]
+                            if b.2 == Target::new(url, title))
                 ),
                 "{source}: {:?}",
                 doc.blocks
@@ -250,8 +250,8 @@ mod tests {
             let doc = read_with(source, "markdown");
             assert!(
                 matches!(doc.blocks.last(), Some(Block::Para(inlines))
-                if matches!(inlines.as_slice(), [Inline::Cite(citations, _)]
-                    if citations.first().is_some_and(|cite| cite.note_num == expected))),
+                if matches!(inlines.as_slice(), [Inline::Cite(b)]
+                    if b.0.first().is_some_and(|cite| cite.note_num == expected))),
                 "{source}: {:?}",
                 doc.blocks
             );
@@ -295,10 +295,10 @@ mod tests {
             doc.blocks.as_slice(),
             [Block::Para(inlines)] if matches!(
                 inlines.as_slice(),
-                [Inline::Cite(first, _), Inline::Str(period), Inline::Space,
-                 Inline::Cite(second, _), Inline::Str(last_period)]
-                    if first[0].id == "url:http://example.org/article"
-                        && second[0].id == "url:https://example.org/path"
+                [Inline::Cite(first), Inline::Str(period), Inline::Space,
+                 Inline::Cite(second), Inline::Str(last_period)]
+                    if first.0[0].id == "url:http://example.org/article"
+                        && second.0[0].id == "url:https://example.org/path"
                         && period == "." && last_period == "."
             )
         ));
@@ -324,9 +324,10 @@ mod tests {
             let [Block::Para(inlines)] = doc.blocks.as_slice() else {
                 panic!("Expected one paragraph");
             };
-            let [Inline::Cite(citations, _)] = inlines.as_slice() else {
+            let [Inline::Cite(bx)] = inlines.as_slice() else {
                 panic!("Expected one citation group");
             };
+            let (citations, _) = &**bx;
             let [first, second] = citations.as_slice() else {
                 panic!("Expected two citations");
             };
@@ -361,8 +362,8 @@ mod tests {
         let doc = read_with("1. First\n    * Nested\n\n1. Second\n", "markdown");
         assert!(matches!(
             doc.blocks.as_slice(),
-            [Block::OrderedList(_, items)]
-                if matches!(items.as_slice(), [first, second]
+            [Block::OrderedList(b)]
+                if matches!(b.1.as_slice(), [first, second]
                     if matches!(first.as_slice(), [Block::Plain(_), Block::BulletList(_)])
                         && matches!(second.as_slice(), [Block::Plain(_)]))
         ));
@@ -377,11 +378,12 @@ mod tests {
             "---\nnocite: '@*'\n---\n\nA @* and [@*] and [-@*] and @*x and @**\n",
             "markdown",
         );
-        let keys = |inlines: &[Inline]| -> Vec<(String, CitationMode)> {
+        let keys = |inlines: &[Inline]| -> Vec<(weavon_ast::Text, CitationMode)> {
             inlines
                 .iter()
                 .filter_map(|inline| match inline {
-                    Inline::Cite(citations, _) => {
+                    Inline::Cite(b) => {
+                        let (citations, _) = &**b;
                         Some((citations[0].id.clone(), citations[0].mode))
                     }
                     _ => None,
@@ -430,6 +432,43 @@ mod tests {
         assert_eq!(
             weavon_ast::json::to_json(&doc),
             r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Emph","c":[{"t":"Str","c":"a"}]}]}]}"#
+        );
+    }
+
+    #[test]
+    fn mmd_header_identifier_and_title_block_lowercase_greek_sigma_per_char() {
+        let mut opts = ReaderOptions::default();
+        opts.extensions = default_extensions("markdown");
+        opts.extensions
+            .enable(weavon_core::Extension::MmdHeaderIdentifiers);
+        let doc_ext =
+            read_markdown("# Heading [ΟΣ]\n", "", &opts, &mut Context::pure()).unwrap_or_default();
+        assert!(
+            matches!(
+                doc_ext.blocks.as_slice(),
+                [weavon_ast::Block::Header(b)] if b.1.id == "οσ"
+            ),
+            "unexpected blocks for markdown+mmd_header_identifiers: {:?}",
+            doc_ext.blocks
+        );
+
+        for (input, expected_id) in [("# Heading [ΟΣ]\n", "οσ"), ("# Heading [AΣ]\n", "aσ")] {
+            let doc = read_with(input, "markdown_mmd");
+            assert!(
+                matches!(
+                    doc.blocks.as_slice(),
+                    [weavon_ast::Block::Header(b)] if b.1.id == expected_id
+                ),
+                "unexpected blocks for {input:?} (markdown_mmd): {:?}",
+                doc.blocks
+            );
+        }
+
+        let title_doc = read_with("ΟΣ: hello\n\nBody\n", "markdown_mmd");
+        assert!(
+            title_doc.meta.get("οσ").is_some(),
+            "expected per-char lowercased MMD title key 'οσ', got: {:?}",
+            title_doc.meta
         );
     }
 }

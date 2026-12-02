@@ -85,10 +85,10 @@ the repository; the behaviour was found with the oracle.
 | Tree rules of the HTML reader | none: found with oracle probes | not applicable | Observed | `crates/weavon-html-reader/src/parse.rs`, `src/table.rs` | ADR 13 |
 | Rules of the HTML writer (elements, attributes, sections, notes, tables) | none: found with oracle probes | not applicable | Observed | `crates/weavon-html/src/` | none (no reuse) |
 | Syntax highlighting engine | `skylighting-core` 0.15, `skylighting-format-blaze-html` 0.1.2.2, `skylighting-format-latex` 0.1 | BSD-3-Clause | Port | `crates/weavon-highlight/src/` | ADR 20 |
-| 63 KDE syntax definitions with a permissive licence | `skylighting-core` 0.15 `xml/` (from KDE syntax-highlighting) | MIT, BSD-3-Clause, NCSA, WTFPL (per file) | Data | `crates/weavon-highlight/data/syntax-definitions.txt` | ADR 20 |
+| 63 permissive KDE syntax XML files (62 language definitions plus the shared Alerts helper) | `skylighting-core` 0.15 `xml/` (from KDE syntax-highlighting) | MIT, BSD-3-Clause, NCSA, WTFPL (per file) | Data | `crates/weavon-highlight/data/syntax-definitions.txt` | ADR 20 |
 | Skip offset for regular expression rules | KSyntaxHighlighting 6.8.0 (`src/lib/abstracthighlighter.cpp`, `src/lib/rule.cpp`) | MIT (SPDX header of both files) | Studied, not used | none | ADR 20 |
 | Document labels and LaTeX language aliases | Linguistic knowledge, standard captions, and Babel and Polyglossia documentation | MIT OR Apache-2.0 | Weavon-written data | [`terms.tsv`](../crates/weavon-data/data/terms.tsv), [`babel_aliases.tsv`](../crates/weavon-data/data/babel_aliases.tsv) | ADR 24 |
-| Clean-room syntax definitions (74 languages) | Public language references and black-box Pandoc output | MIT OR Apache-2.0 | Rules in a Rust definition language. No KDE or skylighting XML file was read. | [`crates/weavon-highlight/src/clean/`](../crates/weavon-highlight/src/clean/) | ADR 25 |
+| Clean-room syntax definitions (132 Rust definitions, covering all 194 Pandoc 3.13 highlight languages alongside the 62 KDE language definitions and shared Alerts helper) | Public language references and black-box Pandoc output | MIT OR Apache-2.0 | Rules in a Rust definition language. No KDE or skylighting XML file was read. | [`crates/weavon-highlight/clean_defs/`](../crates/weavon-highlight/clean_defs/) | ADR 25 |
 | HTTP/1.1 transport, framing, and CGI mode | `std::net` and black-box Pandoc output | MIT OR Apache-2.0 | Weavon-written HTTP and CGI layer with no external HTTP library | [`weavon-server`](../crates/weavon-server/) | ADR 26 |
 | Built-in CSL locale tables and Weavon Author-Date style | CSL 1.0.2 specification, linguistic knowledge, bibliographic conventions, and black-box Pandoc output | MIT OR Apache-2.0 | Weavon-written data | [`crates/weavon-data/data/csl/`](../crates/weavon-data/data/csl/) | ADR 27 |
 | Unicode Common Locale Data Repository (CLDR) | Unicode CLDR | Unicode-3.0 | Eligible CSL reference. The current tables use linguistic and observed values. | [Unicode licence](../third_party/licences/Unicode.txt) | ADR 27 |
@@ -109,6 +109,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
+| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast` (`Text` small-string storage; ADR 35) |
 
 ## Material in use (merged from earlier workstreams)
 

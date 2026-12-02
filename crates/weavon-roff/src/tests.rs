@@ -32,7 +32,7 @@ fn render(
         .unwrap()
         .write(doc, options, ctx)
         .map(|output| match output {
-            Output::Text(text) => text,
+            Output::Text(text) => text.into_string(),
             Output::Binary(_) => unreachable!(),
         })
 }
@@ -113,7 +113,7 @@ fn man_reads_include_from_resource_path() {
     let mut ctx = Context::new(Box::new(host));
     ctx.state.resource_path = vec!["docs".into()];
     let doc = read("man", &Sources::from_text(".so section.1\n"), &mut ctx).unwrap();
-    assert!(matches!(&doc.blocks[..], [Block::Header(1, attr, _)] if attr.id == "heading"));
+    assert!(matches!(&doc.blocks[..], [Block::Header(b)] if b.0 == 1 && b.1.id == "heading"));
     assert!(ctx.log().is_empty());
 }
 
@@ -191,7 +191,7 @@ fn writers_apply_the_cell_limit_before_padding_tables() {
 fn man_writer_uses_math_inlines_and_restores_the_font() {
     let doc = Pandoc {
         blocks: vec![Block::Para(vec![Inline::Strong(vec![
-            Inline::Code(Attr::default(), "-n".into()),
+            Inline::code(Attr::default(), "-n".into()),
             Inline::Space,
             Inline::Math(MathType::InlineMath, "x^2".into()),
         ])])],
@@ -209,7 +209,7 @@ fn ms_writer_renders_eqn_and_highlighting() {
         blocks: vec![
             Block::Para(vec![Inline::Math(MathType::InlineMath, "x^2".into())]),
             Block::Para(vec![Inline::Math(MathType::DisplayMath, "y^2".into())]),
-            Block::CodeBlock(super::escape::attr("rust"), "let n = 1;".into()),
+            Block::code_block(super::escape::attr("rust"), "let n = 1;".into()),
         ],
         ..Pandoc::default()
     };
@@ -462,7 +462,7 @@ fn ms_keeps_first_paragraph_state_across_blocks() {
             ".LP\np\n.HLINE\n.PP\nq",
         ),
         (
-            vec![Block::OrderedList(
+            vec![Block::ordered_list(
                 weavon_ast::ListAttributes::default(),
                 vec![vec![p("one"), p("continued")], vec![p("two")]],
             )],
@@ -470,7 +470,7 @@ fn ms_keeps_first_paragraph_state_across_blocks() {
         ),
         (
             vec![
-                Block::RawBlock(weavon_ast::Format::new("ms"), ".sp".into()),
+                Block::raw_block(weavon_ast::Format::new("ms"), ".sp".into()),
                 p("q"),
             ],
             ".sp\n.LP\nq",
@@ -490,7 +490,7 @@ fn ms_keeps_first_paragraph_state_across_blocks() {
 #[test]
 fn ms_uses_plain_code_for_an_unknown_language() {
     let doc = Pandoc {
-        blocks: vec![Block::CodeBlock(
+        blocks: vec![Block::code_block(
             super::escape::attr("unknown-language"),
             "print(1)".into(),
         )],
@@ -612,7 +612,7 @@ fn man_writer_links_images_only_for_known_schemes() {
         } else {
             vec![Inline::Str(alt.into())]
         };
-        Inline::Image(Attr::default(), alt, weavon_ast::Target::new(url, ""))
+        Inline::image(Attr::default(), alt, weavon_ast::Target::new(url, ""))
     };
     let man = |inline: Inline| {
         let doc = Pandoc {
@@ -631,7 +631,7 @@ fn man_writer_links_images_only_for_known_schemes() {
     );
     assert_eq!(man(image("alt", "foo:b-ar.png")), ".PP\n[IMAGE: alt]");
     assert_eq!(man(image("", "a.png")), ".PP\n[IMAGE: image]");
-    let link = Inline::Link(
+    let link = Inline::link(
         Attr::default(),
         vec![Inline::Str("a".into())],
         weavon_ast::Target::new("foo:bar", ""),

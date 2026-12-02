@@ -75,7 +75,7 @@ pub(crate) fn write(
 fn attributes<'a>(attr: &'a Attr, properties: Attributes<'a>) -> Attributes<'a> {
     let mut attrs = Vec::new();
     if !attr.id.is_empty() {
-        attrs.push(("id", attr.id.clone()));
+        attrs.push(("id", attr.id.to_string()));
     }
     if !attr.classes.is_empty() {
         attrs.push(("class", attr.classes.join(" ")));
@@ -84,7 +84,7 @@ fn attributes<'a>(attr: &'a Attr, properties: Attributes<'a>) -> Attributes<'a> 
     attrs.extend(
         attr.attributes
             .iter()
-            .map(|(key, value)| (key.as_str(), value.clone())),
+            .map(|(key, value)| (key.as_str(), value.to_string())),
     );
     attrs
 }
@@ -206,7 +206,7 @@ impl<'a> XmlWriter<'a> {
     fn entries(
         &mut self,
         name: &'static str,
-        entries: &'a BTreeMap<String, MetaValue>,
+        entries: &'a BTreeMap<Text, MetaValue>,
     ) -> Result<()> {
         self.elements(
             name,
@@ -326,7 +326,7 @@ impl<'a> XmlWriter<'a> {
                 }
                 Event::Citation(citation) => {
                     let properties = vec![
-                        ("id", citation.id.clone()),
+                        ("id", citation.id.to_string()),
                         ("mode", format!("{:?}", citation.mode)),
                         ("note-num", citation.note_num.to_string()),
                         ("hash", citation.hash.to_string()),
@@ -354,39 +354,52 @@ impl<'a> XmlWriter<'a> {
         match block {
             Block::Plain(items) => self.mixed("Plain", vec![], items),
             Block::Para(items) => self.mixed("Para", vec![], items),
-            Block::Header(level, attr, items) => self.mixed(
-                "Header",
-                attributes(attr, vec![])
-                    .into_iter()
-                    .chain([("level", level.to_string())])
-                    .collect(),
-                items,
-            ),
+            Block::Header(b) => {
+                let (level, attr, items) = &**b;
+                self.mixed(
+                    "Header",
+                    attributes(attr, vec![])
+                        .into_iter()
+                        .chain([("level", level.to_string())])
+                        .collect(),
+                    items,
+                )
+            }
             Block::LineBlock(lines) => self.elements(
                 "LineBlock",
                 vec![],
                 lines.iter().map(|line| Event::Line(line)),
             ),
-            Block::CodeBlock(attr, text) => self.leaf("CodeBlock", attributes(attr, vec![]), text),
-            Block::RawBlock(format, text) => {
-                self.leaf("RawBlock", vec![("format", format.0.clone())], text)
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
+                self.leaf("CodeBlock", attributes(attr, vec![]), text)
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                self.leaf("RawBlock", vec![("format", format.0.to_string())], text)
             }
             Block::BlockQuote(blocks) => self.blocks("BlockQuote", vec![], blocks),
-            Block::Div(attr, blocks) => self.blocks("Div", attributes(attr, vec![]), blocks),
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
+                self.blocks("Div", attributes(attr, vec![]), blocks)
+            }
             Block::BulletList(items) => self.elements(
                 "BulletList",
                 vec![],
                 items.iter().map(|item| Event::ListItem(item)),
             ),
-            Block::OrderedList(attr, items) => self.elements(
-                "OrderedList",
-                vec![
-                    ("start", attr.start.to_string()),
-                    ("number-style", format!("{:?}", attr.style)),
-                    ("number-delim", format!("{:?}", attr.delim)),
-                ],
-                items.iter().map(|item| Event::ListItem(item)),
-            ),
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.elements(
+                    "OrderedList",
+                    vec![
+                        ("start", attr.start.to_string()),
+                        ("number-style", format!("{:?}", attr.style)),
+                        ("number-delim", format!("{:?}", attr.delim)),
+                    ],
+                    items.iter().map(|item| Event::ListItem(item)),
+                )
+            }
             Block::DefinitionList(items) => self.elements(
                 "DefinitionList",
                 vec![],
@@ -395,11 +408,14 @@ impl<'a> XmlWriter<'a> {
                     .map(|(term, defs)| Event::Definition(term, defs)),
             ),
             Block::HorizontalRule => self.leaf("HorizontalRule", vec![], ""),
-            Block::Figure(attr, caption, items) => self.elements(
-                "Figure",
-                attributes(attr, vec![]),
-                std::iter::once(Event::Caption(caption)).chain(items.iter().map(Event::Block)),
-            ),
+            Block::Figure(b) => {
+                let (attr, caption, items) = &**b;
+                self.elements(
+                    "Figure",
+                    attributes(attr, vec![]),
+                    std::iter::once(Event::Caption(caption)).chain(items.iter().map(Event::Block)),
+                )
+            }
             Block::Table(table) => self.elements(
                 "Table",
                 attributes(&table.attr, vec![]),
@@ -477,14 +493,19 @@ impl<'a> XmlWriter<'a> {
             Inline::Quoted(kind, items) => {
                 self.mixed("Quoted", vec![("quote-type", format!("{kind:?}"))], items)
             }
-            Inline::Code(attr, text) => self.leaf("Code", attributes(attr, vec![]), text),
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
+                self.leaf("Code", attributes(attr, vec![]), text)
+            }
             Inline::Math(kind, text) => {
                 self.leaf("Math", vec![("math-type", format!("{kind:?}"))], text)
             }
-            Inline::RawInline(format, text) => {
-                self.leaf("RawInline", vec![("format", format.0.clone())], text)
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
+                self.leaf("RawInline", vec![("format", format.0.to_string())], text)
             }
-            Inline::Link(attr, items, target) | Inline::Image(attr, items, target) => {
+            Inline::Link(b) | Inline::Image(b) => {
+                let (attr, items, target) = &**b;
                 let (name, key) = if matches!(inline, Inline::Link(..)) {
                     ("Link", "href")
                 } else {
@@ -492,10 +513,10 @@ impl<'a> XmlWriter<'a> {
                 };
                 let mut props = Vec::new();
                 if !target.url.is_empty() {
-                    props.push((key, target.url.clone()));
+                    props.push((key, target.url.to_string()));
                 }
                 if !target.title.is_empty() {
-                    props.push(("title", target.title.clone()));
+                    props.push(("title", target.title.to_string()));
                 }
                 self.mixed(
                     name,
@@ -503,9 +524,13 @@ impl<'a> XmlWriter<'a> {
                     items,
                 )
             }
-            Inline::Span(attr, items) => self.mixed("Span", attributes(attr, vec![]), items),
+            Inline::Span(b) => {
+                let (attr, items) = &**b;
+                self.mixed("Span", attributes(attr, vec![]), items)
+            }
             Inline::Note(blocks) => self.blocks("Note", vec![], blocks),
-            Inline::Cite(cites, items) => {
+            Inline::Cite(b) => {
+                let (cites, items) = &**b;
                 self.open("Cite", vec![])?;
                 self.stack.push(Event::Close("Cite"));
                 self.stack.push(Event::Inlines(items));

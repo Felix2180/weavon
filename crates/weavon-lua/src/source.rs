@@ -26,14 +26,14 @@ fn source(cx: &Cx, value: &Value) -> Peek<Source> {
     }
     if let Ok(text) = cx.text(value) {
         return Ok(Source {
-            name: String::new(),
+            name: weavon_ast::Text::default(),
             text,
         });
     }
     let Value::Table(table) = value else {
         return Err(PeekError::failure("all choices failed"));
     };
-    let text_field = |key: &str, index: i64| -> Peek<String> {
+    let text_field = |key: &str, index: i64| -> Peek<weavon_ast::Text> {
         let value: Value = table.raw_get(key)?;
         let value = if matches!(value, Value::Nil) {
             table.raw_get(index)?
@@ -48,7 +48,10 @@ fn source(cx: &Cx, value: &Value) -> Peek<Source> {
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         + "\n";
-    Ok(Source { name, text })
+    Ok(Source {
+        name,
+        text: text.into(),
+    })
 }
 
 pub(crate) fn read(value: &Value) -> Peek<Option<Source>> {

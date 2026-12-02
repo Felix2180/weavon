@@ -14,9 +14,10 @@ pub trait PdfHost: Host {
 
 impl PdfHost for NativeHost {
     fn create_new_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
-        let mut file = std::fs::File::create_new(path)?;
-        let result = file.write_all(contents);
-        drop(file);
+        let result = {
+            let mut file = std::fs::File::create_new(path)?;
+            file.write_all(contents)
+        };
         if result.is_err() {
             let _ = self.remove_file(path);
         }
@@ -87,7 +88,7 @@ impl<'a> Staging<'a> {
             .create_new_file(&path, bytes)
             .map_err(|err| file_error(&path, err))?;
         self.caller_files.push(path);
-        Ok(format!("./{filename}"))
+        Ok(format!("./{filename}").into())
     }
 }
 
@@ -101,7 +102,7 @@ impl Drop for Staging<'_> {
 }
 
 pub(crate) fn join(dir: &str, path: &str) -> Text {
-    Path::new(dir).join(path).to_string_lossy().into_owned()
+    Path::new(dir).join(path).to_string_lossy().as_ref().into()
 }
 
 pub(crate) fn read_optional(

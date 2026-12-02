@@ -10,6 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+compact_str = { workspace = true }
 
 [lints]
 workspace = true

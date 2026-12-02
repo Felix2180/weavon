@@ -421,14 +421,14 @@ impl Parser<'_> {
                 let body = self.blocks(&lines[index + 1..end], depth + 1)?;
                 let mut attr = Attr::new("", vec![name.into()], vec![]);
                 attr.attributes.extend(block_parameters(args));
-                output.push(Block::Div(attr, body));
+                output.push(Block::div(attr, body));
                 index = end + 1;
                 continue;
             }
             if start < index {
                 if line.trim_start().starts_with("[[") && line.trim_end().ends_with("]]") {
                     let inlines = self.inlines(line.trim(), depth + 1)?;
-                    if let [Inline::Image(_, _, _)] = inlines.as_slice() {
+                    if let [Inline::Image(_)] = inlines.as_slice() {
                         output.push(self.figure(inlines, &affiliated, depth)?);
                         index += 1;
                         continue;
@@ -478,8 +478,8 @@ impl Parser<'_> {
                     || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
                 {
                     let contents = self.blocks(&lines[index + 1..end], depth + 1)?;
-                    output.push(Block::Div(
-                        Attr::new("", vec![name, "drawer".into()], vec![]),
+                    output.push(Block::div(
+                        Attr::new("", vec![name.into(), "drawer".into()], vec![]),
                         contents,
                     ));
                 }
@@ -493,7 +493,7 @@ impl Parser<'_> {
                     text.push('\n');
                     index += 1;
                 }
-                output.push(Block::CodeBlock(Attr::default(), text));
+                output.push(Block::code_block(Attr::default(), text.into()));
                 continue;
             }
             if rule(line) {
@@ -513,7 +513,10 @@ impl Parser<'_> {
             {
                 if self.setting("tex", "t") != "nil" {
                     let text = lines[index..=end].join("\n");
-                    output.push(Block::RawBlock(Format::new("latex"), format!("{text}\n")));
+                    output.push(Block::raw_block(
+                        Format::new("latex"),
+                        format!("{text}\n").into(),
+                    ));
                 }
                 index = end + 1;
                 continue;
@@ -533,9 +536,11 @@ impl Parser<'_> {
         let mut blocks = output.into_iter().peekable();
         let mut flattened = Vec::new();
         while let Some(block) = blocks.next() {
-            if let Block::Header(level, _, _) = &block {
+            if let Block::Header(b) = &block {
+                let (level, _, _) = &**b;
                 if *level > maximum {
-                    if let Block::Header(_, _, text) = block {
+                    if let Block::Header(b) = block {
+                        let (_, _, text) = *b;
                         flattened.push(Block::Para(text));
                     }
                     continue;
@@ -545,12 +550,11 @@ impl Parser<'_> {
                 if can_list {
                     while blocks
                         .peek()
-                        .is_some_and(|block| !matches!(block, Block::Header(_, _, _)))
+                        .is_some_and(|block| !matches!(block, Block::Header(_)))
                     {
                         flattened.extend(blocks.next());
                     }
-                    if matches!(blocks.peek(), Some(Block::Header(level, _, _)) if *level > maximum)
-                    {
+                    if matches!(blocks.peek(), Some(Block::Header(b)) if b.0 > maximum) {
                         flattened.push(self.section_list(&mut blocks, maximum, depth + 1)?);
                     }
                 }
@@ -610,23 +614,24 @@ impl Parser<'_> {
     ) -> Result<Block> {
         self.check_depth(depth)?;
         let mut items = Vec::new();
-        while matches!(blocks.peek(), Some(Block::Header(level, _, _)) if *level > parent) {
-            let Some(Block::Header(level, _, title)) = blocks.next() else {
+        while matches!(blocks.peek(), Some(Block::Header(b)) if b.0 > parent) {
+            let Some(Block::Header(b)) = blocks.next() else {
                 break;
             };
+            let (level, _, title) = *b;
             let mut item = vec![Block::Para(title)];
             while blocks
                 .peek()
-                .is_some_and(|block| !matches!(block, Block::Header(_, _, _)))
+                .is_some_and(|block| !matches!(block, Block::Header(_)))
             {
                 item.extend(blocks.next());
             }
-            if matches!(blocks.peek(), Some(Block::Header(child, _, _)) if *child > level) {
+            if matches!(blocks.peek(), Some(Block::Header(b)) if b.0 > level) {
                 item.push(self.section_list(blocks, level, depth + 1)?);
             }
             items.push(item);
         }
-        Ok(Block::OrderedList(ListAttributes::default(), items))
+        Ok(Block::ordered_list(ListAttributes::default(), items))
     }
 
     fn selected_headings(&self, lines: &[&str], boundaries: &Boundaries) -> Vec<bool> {
@@ -691,7 +696,7 @@ impl Parser<'_> {
         }
         let mut content = Vec::new();
         if let Some(done) = keyword.filter(|_| self.setting("todo", "t") != "nil") {
-            content.push(Inline::Span(
+            content.push(Inline::span(
                 Attr::new(
                     "",
                     vec![if done { "done" } else { "todo" }.into(), word.into()],
@@ -710,7 +715,7 @@ impl Parser<'_> {
                 if i > 0 {
                     content.push(Inline::Str("\u{a0}".into()));
                 }
-                content.push(Inline::Span(
+                content.push(Inline::span(
                     Attr::new(
                         "",
                         vec!["tag".into()],
@@ -720,7 +725,7 @@ impl Parser<'_> {
                 ));
             }
         }
-        Ok(Block::Header(
+        Ok(Block::header(
             level.saturating_add(self.heading_shift).max(1),
             attr,
             content,
@@ -746,13 +751,14 @@ impl Parser<'_> {
         depth: usize,
     ) -> Result<Block> {
         if !affiliated.caption.is_empty() {
-            return Ok(Block::Figure(
+            return Ok(Block::figure(
                 affiliated.attr(),
                 self.caption(affiliated, depth)?,
                 vec![Block::Plain(inlines)],
             ));
         }
-        if let Some(Inline::Image(attr, _, _)) = inlines.first_mut() {
+        if let Some(Inline::Image(b)) = inlines.first_mut() {
+            let (attr, _, _) = &mut **b;
             *attr = affiliated.attr();
         }
         Ok(Block::Para(inlines))
@@ -779,7 +785,10 @@ impl Parser<'_> {
                 } else {
                     kind
                 };
-                Block::RawBlock(Format::new(format), block_text(lines, false, false))
+                Block::raw_block(
+                    Format::new(format),
+                    weavon_ast::Text::from(block_text(lines, false, false)),
+                )
             }
             "src" | "example" => {
                 let (mut attr, preserve) =
@@ -790,15 +799,18 @@ impl Parser<'_> {
                 if attr.id.is_empty() {
                     attr.id = affiliated.id.into();
                 }
-                let code = Block::CodeBlock(attr, block_text(lines, preserve, true));
+                let code = Block::code_block(
+                    attr,
+                    weavon_ast::Text::from(block_text(lines, preserve, true)),
+                );
                 if affiliated.caption.is_empty() {
                     code
                 } else {
-                    let title = Block::Div(
+                    let title = Block::div(
                         Attr::new("", vec!["caption".into()], vec![]),
                         self.caption(affiliated, depth)?.long,
                     );
-                    Block::Div(
+                    Block::div(
                         Attr::new("", vec!["captioned-content".into()], vec![]),
                         vec![title, code],
                     )
@@ -814,7 +826,10 @@ impl Parser<'_> {
                     if indent > 0 && !inlines.is_empty() {
                         match inlines.first_mut() {
                             Some(Inline::Str(str)) => str.insert_str(0, &"\u{a0}".repeat(indent)),
-                            _ => inlines.insert(0, Inline::Str("\u{a0}".repeat(indent))),
+                            _ => inlines.insert(
+                                0,
+                                Inline::Str(weavon_ast::Text::from("\u{a0}".repeat(indent))),
+                            ),
                         }
                     }
                     verse.push(inlines);
@@ -830,7 +845,7 @@ impl Parser<'_> {
                 let mut body = self.blocks(lines, depth + 1)?;
                 let mut attr = affiliated.attr();
                 if let Some(class) = attr.get("class") {
-                    attr.classes = class.split_whitespace().map(str::to_owned).collect();
+                    attr.classes = class.split_whitespace().map(Into::into).collect();
                     attr.attributes.retain(|(key, _)| key != "class");
                 }
                 if matches!(
@@ -840,17 +855,17 @@ impl Parser<'_> {
                     let title = format!("{}{}", kind[..1].to_ascii_uppercase(), &kind[1..]);
                     body.insert(
                         0,
-                        Block::Div(
+                        Block::div(
                             Attr::new("", vec!["title".into()], vec![]),
-                            vec![Block::Para(vec![Inline::Str(title)])],
+                            vec![Block::Para(vec![Inline::Str(title.into())])],
                         ),
                     );
-                    attr.classes.push(kind);
+                    attr.classes.push(kind.into());
                 } else {
                     attr.classes.push(name.into());
                     attr.attributes.extend(block_parameters(args));
                 }
-                Block::Div(attr, body)
+                Block::div(attr, body)
             }
         };
         Ok(vec![block])
@@ -871,7 +886,7 @@ fn planning_block(entries: Vec<(&str, &str)>) -> Block {
 }
 
 fn raw_org(line: &str) -> Block {
-    Block::RawBlock(Format::new("org"), line.trim_start().into())
+    Block::raw_block(Format::new("org"), line.trim_start().into())
 }
 
 /// Returns the lines of the results of a source block: the element after a
@@ -964,7 +979,7 @@ fn heading_properties(lines: &[&str]) -> Attr {
                 "id" => id = value,
                 "class" => attr
                     .classes
-                    .extend(value.split_whitespace().map(str::to_owned)),
+                    .extend(value.split_whitespace().map(Into::into)),
                 "unnumbered" if value != "nil" => attr.classes.push("unnumbered".into()),
                 "unnumbered" => {}
                 key => attr.attributes.push((key.into(), value.into())),

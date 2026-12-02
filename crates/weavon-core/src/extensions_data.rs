@@ -762,3 +762,171 @@ pub const FORMAT_EXTENSIONS: [FormatExtensions; 89] = [
         supported: &[Extension::EastAsianLineBreaks],
     },
 ];
+
+/// Packed extension name blob (zero pointers in `__DATA_CONST`).
+/// The text of `EXTENSION_NAME_SPANS`.
+pub(crate) const EXTENSION_NAMES_TEXT: &str = concat!(
+    "lists_without_preceding_blanklinewikilinks_title_before_pipeimplicit_header_referenceswi",
+    "kilinks_title_after_pipetex_math_double_backslashtex_math_single_backslashangle_brackets",
+    "_escapableshortcut_reference_linksblank_before_blockquotemarkdown_in_html_blockseast_asi",
+    "an_line_breaksfenced_code_attributesinline_code_attributesmmd_header_identifiersspaced_r",
+    "eference_linksall_symbols_escapableintraword_underscoresrebase_relative_pathsshort_subsu",
+    "perscriptsbacktick_code_blocksgfm_auto_identifiersblank_before_headerescaped_line_breaks",
+    "mmd_link_attributesspace_in_atx_headeryaml_metadata_blockautolink_bare_urisfenced_code_b",
+    "locksignore_line_breaksmarkdown_attributepandoc_title_blockascii_identifierselement_cita",
+    "tionsheader_attributesdefinition_listsempty_paragraphshard_line_breaksimplicit_figuresli",
+    "terate_haskellmultiline_tablesnative_numberingtable_attributestex_math_dollarsbracketed_",
+    "spansfour_space_rulemmd_title_blockspecial_stringsepub_html_extstable_captionsabbreviati",
+    "onsexample_listsraw_attributesimple_tablesinline_noteslatex_macrosnative_spansraw_markdo",
+    "wnsmart_quotestex_math_gfmxrefs_numberfancy_listsfenced_divsgrid_tablesline_blocksnative",
+    "_divspipe_tablesold_dashestask_listsxrefs_namefootnotesgutenbergsourceposstrikeoutsubscr",
+    "iptraw_htmlstartnumraw_textaggingalertsstylesamuseemojintb",
+);
+
+/// Each Pandoc extension with its name span in `EXTENSION_NAMES_TEXT`.
+pub(crate) static EXTENSION_NAME_SPANS: [(Extension, (u16, u16)); 90] = [
+    (Extension::Abbreviations, (958, 971)),
+    (Extension::Alerts, (1265, 1271)),
+    (Extension::AllSymbolsEscapable, (366, 387)),
+    (Extension::Amuse, (1277, 1282)),
+    (Extension::AngleBracketsEscapable, (162, 186)),
+    (Extension::AsciiIdentifiers, (675, 692)),
+    (Extension::Attributes, (290, 300)),
+    (Extension::AutoIdentifiers, (474, 490)),
+    (Extension::AutolinkBareUris, (585, 603)),
+    (Extension::BacktickCodeBlocks, (450, 470)),
+    (Extension::BlankBeforeBlockquote, (210, 233)),
+    (Extension::BlankBeforeHeader, (490, 509)),
+    (Extension::BracketedSpans, (870, 885)),
+    (Extension::Citations, (700, 709)),
+    (Extension::DefinitionLists, (726, 742)),
+    (Extension::EastAsianLineBreaks, (256, 278)),
+    (Extension::ElementCitations, (692, 709)),
+    (Extension::Emoji, (1282, 1287)),
+    (Extension::EmptyParagraphs, (742, 758)),
+    (Extension::EpubHtmlExts, (930, 944)),
+    (Extension::EscapedLineBreaks, (509, 528)),
+    (Extension::ExampleLists, (971, 984)),
+    (Extension::FancyLists, (1094, 1105)),
+    (Extension::FencedCodeAttributes, (278, 300)),
+    (Extension::FencedCodeBlocks, (603, 621)),
+    (Extension::FencedDivs, (1105, 1116)),
+    (Extension::Footnotes, (1190, 1199)),
+    (Extension::FourSpaceRule, (885, 900)),
+    (Extension::GfmAutoIdentifiers, (470, 490)),
+    (Extension::GridTables, (1116, 1127)),
+    (Extension::Gutenberg, (1199, 1208)),
+    (Extension::HardLineBreaks, (758, 774)),
+    (Extension::HeaderAttributes, (709, 726)),
+    (Extension::IgnoreLineBreaks, (621, 639)),
+    (Extension::ImplicitFigures, (774, 790)),
+    (Extension::ImplicitHeaderReferences, (60, 86)),
+    (Extension::InlineCodeAttributes, (300, 322)),
+    (Extension::InlineNotes, (1010, 1022)),
+    (Extension::IntrawordUnderscores, (387, 408)),
+    (Extension::LatexMacros, (1022, 1034)),
+    (Extension::LineBlocks, (1127, 1138)),
+    (Extension::LinkAttributes, (532, 547)),
+    (Extension::ListsWithoutPrecedingBlankline, (0, 33)),
+    (Extension::LiterateHaskell, (790, 806)),
+    (Extension::Mark, (233, 237)),
+    (Extension::MarkdownAttribute, (639, 657)),
+    (Extension::MarkdownInHtmlBlocks, (233, 256)),
+    (Extension::MmdHeaderIdentifiers, (322, 344)),
+    (Extension::MmdLinkAttributes, (528, 547)),
+    (Extension::MmdTitleBlock, (900, 915)),
+    (Extension::MultilineTables, (806, 822)),
+    (Extension::NativeDivs, (1138, 1149)),
+    (Extension::NativeNumbering, (822, 838)),
+    (Extension::NativeSpans, (1034, 1046)),
+    (Extension::Ntb, (1287, 1290)),
+    (Extension::OldDashes, (1160, 1170)),
+    (Extension::PandocTitleBlock, (657, 675)),
+    (Extension::PipeTables, (1149, 1160)),
+    (Extension::RawAttribute, (984, 997)),
+    (Extension::RawHtml, (1235, 1243)),
+    (Extension::RawMarkdown, (1046, 1058)),
+    (Extension::RawTex, (1251, 1258)),
+    (Extension::RebaseRelativePaths, (408, 429)),
+    (Extension::ShortSubsuperscripts, (429, 450)),
+    (Extension::ShortcutReferenceLinks, (186, 210)),
+    (Extension::SimpleTables, (997, 1010)),
+    (Extension::Smart, (1058, 1063)),
+    (Extension::SmartQuotes, (1058, 1070)),
+    (Extension::Sourcepos, (1208, 1217)),
+    (Extension::SpaceInAtxHeader, (547, 566)),
+    (Extension::SpacedReferenceLinks, (344, 366)),
+    (Extension::SpecialStrings, (915, 930)),
+    (Extension::Startnum, (1243, 1251)),
+    (Extension::Strikeout, (1217, 1226)),
+    (Extension::Styles, (1271, 1277)),
+    (Extension::Subscript, (1226, 1235)),
+    (Extension::Superscript, (438, 449)),
+    (Extension::TableAttributes, (838, 854)),
+    (Extension::TableCaptions, (944, 958)),
+    (Extension::Tagging, (1258, 1265)),
+    (Extension::TaskLists, (1170, 1180)),
+    (Extension::TexMathDollars, (854, 870)),
+    (Extension::TexMathDoubleBackslash, (112, 137)),
+    (Extension::TexMathGfm, (1070, 1082)),
+    (Extension::TexMathSingleBackslash, (137, 162)),
+    (Extension::WikilinksTitleAfterPipe, (86, 112)),
+    (Extension::WikilinksTitleBeforePipe, (33, 60)),
+    (Extension::XrefsName, (1180, 1190)),
+    (Extension::XrefsNumber, (1082, 1094)),
+    (Extension::YamlMetadataBlock, (566, 585)),
+];
+
+/// The text of `FORMAT_EXTENSION_MASKS`.
+pub(crate) const FORMAT_NAMES_TEXT: &str = concat!(
+    "jats_articleauthoringmarkdown_phpextraasciidoc_legacybbcode_hubzillajats_publishingmarkd",
+    "own_githubmarkdown_strictbbcode_xenforojats_archivingbbcode_fluxbbbbcode_phpbbbbcode_ste",
+    "amcommonmark_xmarkdown_mmdopendocumentasciidoctorchunkedhtmlendnotexmlmediawikibiblatexd",
+    "ocbook4docbook5dokuwikidzslidesrevealjsslideoustikiwikicontextcsljsonhaddocktexinfotexti",
+    "levimwikizimwikibeamerbibtexcreolemarkuanativevimdocepub2epub3html4html5ipynbplainslidyt",
+    "wikitypstxwikiansibitsdjotdocxfodticmljiramuseopmlpptxxlsxcsvfb2gfmmanorgpdfpodrisrstrtf",
+    "t2tteitsvmss5",
+);
+
+const fn extension_mask(list: &[Extension]) -> u128 {
+    let mut mask = 0u128;
+    let mut index = 0;
+    while index < list.len() {
+        mask |= 1u128 << (list[index] as u8);
+        index += 1;
+    }
+    mask
+}
+
+const FORMAT_NAME_SPANS: [(u16, u16); 89] = [
+    (454, 458), (38, 46), (38, 53), (214, 225), (53, 59), (141, 154), (53, 68), (154, 166),
+    (166, 178), (113, 127), (368, 374), (255, 263), (374, 380), (458, 462), (225, 236), (178, 188),
+    (178, 190), (319, 326), (380, 386), (326, 333), (498, 501), (462, 466), (263, 270), (263, 271),
+    (271, 279), (466, 470), (279, 287), (287, 295), (236, 246), (404, 408), (404, 409), (409, 414),
+    (501, 504), (470, 474), (504, 507), (333, 340), (232, 236), (414, 419), (419, 424), (474, 478),
+    (424, 429), (0, 4), (127, 141), (0, 21), (68, 83), (478, 482), (329, 333), (258, 263),
+    (507, 510), (21, 29), (83, 98), (190, 202), (21, 38), (98, 113), (386, 392), (400, 404),
+    (246, 255), (537, 539), (482, 486), (392, 398), (471, 474), (202, 214), (486, 490), (510, 513),
+    (513, 516), (429, 434), (516, 519), (490, 494), (295, 303), (519, 522), (522, 525), (525, 528),
+    (539, 541), (303, 311), (434, 439), (528, 531), (531, 534), (340, 347), (347, 354), (311, 319),
+    (534, 537), (439, 444), (444, 449), (398, 404), (354, 361), (494, 498), (243, 246), (449, 454),
+    (361, 368),
+];
+
+const fn build_format_masks() -> [((u16, u16), u128, u128); 89] {
+    let mut out = [((0u16, 0u16), 0u128, 0u128); 89];
+    let mut index = 0;
+    while index < FORMAT_EXTENSIONS.len() {
+        let entry = &FORMAT_EXTENSIONS[index];
+        out[index] = (
+            FORMAT_NAME_SPANS[index],
+            extension_mask(entry.default),
+            extension_mask(entry.supported),
+        );
+        index += 1;
+    }
+    out
+}
+
+/// Packed format extension bitmasks, sorted by format name (zero pointers in `__DATA_CONST`).
+pub(crate) static FORMAT_EXTENSION_MASKS: [((u16, u16), u128, u128); 89] = build_format_masks();

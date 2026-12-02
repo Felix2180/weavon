@@ -7,7 +7,7 @@
 
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Inline, ListAttributes, Pandoc, Row, Table, TableBody,
-    Target,
+    Target, Text,
 };
 use weavon_core::{Context, Result, WriterOptions, default_extensions};
 
@@ -37,8 +37,8 @@ fn nested_inlines(kind: &str, depth: usize) -> Inline {
     for _ in 0..depth {
         inline = match kind {
             "emphasis" => Inline::Emph(vec![inline]),
-            "span" => Inline::Span(Attr::default(), vec![inline]),
-            "link" => Inline::Link(Attr::default(), vec![inline], Target::new("u", "")),
+            "span" => Inline::span(Attr::default(), vec![inline]),
+            "link" => Inline::link(Attr::default(), vec![inline], Target::new("u", "")),
             _ => Inline::Note(vec![Block::Para(vec![inline])]),
         };
     }
@@ -67,14 +67,14 @@ fn document(kind: &str, depth: usize) -> Pandoc {
         "emphasis" | "span" | "link" | "note" => {
             vec![Block::Para(vec![nested_inlines(kind, depth)])]
         }
-        "image-description" => vec![Block::Para(vec![Inline::Image(
+        "image-description" => vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![nested_inlines("emphasis", depth)],
             Target::new("a.png", ""),
         )])],
         "sections" => {
             let mut blocks: Vec<Block> = (1..=depth)
-                .map(|level| Block::Header(level as i64, Attr::default(), vec![text()]))
+                .map(|level| Block::header(level as i64, Attr::default(), vec![text()]))
                 .collect();
             blocks.push(Block::Para(vec![text()]));
             blocks
@@ -85,15 +85,15 @@ fn document(kind: &str, depth: usize) -> Pandoc {
                 block = match kind {
                     "bullet-list" => Block::BulletList(vec![vec![block]]),
                     "ordered-list" => {
-                        Block::OrderedList(ListAttributes::default(), vec![vec![block]])
+                        Block::ordered_list(ListAttributes::default(), vec![vec![block]])
                     }
                     "block-quote" => Block::BlockQuote(vec![block]),
-                    "div" => Block::Div(Attr::default(), vec![block]),
+                    "div" => Block::div(Attr::default(), vec![block]),
                     "table-cell" => one_cell(block),
                     "definition-list" => {
                         Block::DefinitionList(vec![(vec![text()], vec![vec![block]])])
                     }
-                    _ => Block::Figure(Attr::default(), Caption::default(), vec![block]),
+                    _ => Block::figure(Attr::default(), Caption::default(), vec![block]),
                 };
             }
             vec![block]
@@ -107,7 +107,7 @@ fn document(kind: &str, depth: usize) -> Pandoc {
 
 /// Writes the document on a thread with a 2 MB stack. The input is not
 /// dropped there, because the drop of the input tree is not under test.
-fn write_on_small_stack(kind: &'static str, depth: usize, beamer: bool) -> Result<String> {
+fn write_on_small_stack(kind: &'static str, depth: usize, beamer: bool) -> Result<Text> {
     std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {

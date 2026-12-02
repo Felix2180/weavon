@@ -12,7 +12,7 @@ fn read(text: &str, context: &mut Context) -> Pandoc {
 fn native(files: &[&str]) -> Context {
     let mut host = PureHost::sandboxed();
     for path in files {
-        host.files.insert((*path).to_owned(), b"x".to_vec());
+        host.files.insert((*path).into(), b"x".to_vec());
     }
     Context::new(Box::new(host)).with_compat(CompatMode::Native)
 }

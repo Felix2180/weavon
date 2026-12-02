@@ -15,131 +15,197 @@ pub enum Arg {
     Optional(&'static str),
 }
 
-/// One row of the option table.
-#[derive(Debug)]
+/// A byte span into `OPTIONS_TEXT`.
+type Span = (u16, u16);
+
+fn opt_text((start, end): Span) -> &'static str {
+    OPTIONS_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgKind {
+    None,
+    Required,
+    Optional,
+}
+
+/// One row of the option table (zero pointers in `__DATA_CONST`).
+#[derive(Debug, Clone, Copy)]
 pub struct OptDef {
     /// The option.
     pub id: Opt,
-    /// The short names, one character each.
-    pub short: &'static str,
-    /// The long names without the leading `--`.
-    pub long: &'static [&'static str],
-    /// The argument.
-    pub arg: Arg,
+    short: Span,
+    long1: Span,
+    long2: Span,
+    arg_kind: ArgKind,
+    arg_name: Span,
 }
+
+impl OptDef {
+    /// Returns the short option characters, one character each.
+    pub fn short(&self) -> &'static str {
+        opt_text(self.short)
+    }
+
+    /// Returns the long names without the leading `--`.
+    pub fn long_names(&self) -> impl Iterator<Item = &'static str> {
+        let first = opt_text(self.long1);
+        let second = (self.long2.1 > self.long2.0).then(|| opt_text(self.long2));
+        std::iter::once(first).chain(second)
+    }
+
+    /// Returns the primary long name without the leading `--`.
+    pub fn first_long(&self) -> &'static str {
+        opt_text(self.long1)
+    }
+
+    /// Returns the argument specification of the option.
+    pub fn arg(&self) -> Arg {
+        match self.arg_kind {
+            ArgKind::None => Arg::None,
+            ArgKind::Required => Arg::Required(opt_text(self.arg_name)),
+            ArgKind::Optional => Arg::Optional(opt_text(self.arg_name)),
+        }
+    }
+}
+
+/// The packed text of `OPTIONS`.
+const OPTIONS_TEXT: &str = concat!(
+    "none|default|idiomatic|<stylename>|<themepath>none|javascript|referenceslist-highlight-l",
+    "anguagesdefault-image-extensionfigure-caption-positionprint-default-data-fileblock|secti",
+    "on|documentcitation-abbreviationsprint-default-templateshift-heading-level-bytable-capti",
+    "on-positionindented-code-classeslist-highlight-stylesprint-highlight-styleno-check-certi",
+    "ficatesection|chapter|partinclude-before-bodylist-output-formatssyntax-highlightingauto|",
+    "none|preserveepub-chapter-levelinclude-after-bodylist-input-formatsreference-locationtop",
+    "-level-divisionaccept|reject|allbase-header-levelemail-obfuscationepub-subdirectoryinclu",
+    "de-in-headermarkdown-headingssyntax-definitiontable-of-contentsepub-cover-imagefail-if-w",
+    "arningsbash-completionembed-resourcesepub-embed-fontepub-title-pagelist-extensionslist-o",
+    "f-figuresnumber-sectionsreference-linkschunk-templatecrlf|lf|nativelist-of-tablespdf-eng",
+    "ine-optrequest-headerself-containedstrip-commentsall|none|bestepub-metadataextract-media",
+    "metadata-filenumber-offsetpreserve-tabsreference-docresource-pathtrack-changesvariable-j",
+    "sonPATHTEMPLATEbibliographyipynb-outputno-highlightsection-divstitle-prefixKEY[=VALUE]ab",
+    "ove|belowhtml-q-tagsignore-argsincrementallink-imageslist-tablesmath-methodslide-levelsp",
+    "lit-leveltypst-inputKEY[:JSON]NAME=VALUESCRIPTPATHSEARCHPATHSTYLE|FILEfile-scopelua-filt",
+    "ersetext|atxstandalonetrue|falseDIRECTORYKEY=VALUEdump-argsid-prefixtoc-depthbiblatexcit",
+    "eprocdata-dirdefaultslistingstab-stopDIRNAMENUMBERSPROGRAMcolumnsgladtexmathjaxsandboxve",
+    "rboseversionFORMATMETHODSTRINGmathmlnatbibwebtexSHELLasciikatexquiettracewritefromhelpre",
+    "adwrapURLcslcssdpieollofloglottw",
+);
 
 /// The options in the order of `pandoc --help`.
 #[rustfmt::skip]
 pub const OPTIONS: &[OptDef] = &[
-    OptDef { id: Opt::From, short: "fr", long: &["from", "read"], arg: Arg::Required("FORMAT") },
-    OptDef { id: Opt::To, short: "tw", long: &["to", "write"], arg: Arg::Required("FORMAT") },
-    OptDef { id: Opt::Output, short: "o", long: &["output"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::DataDir, short: "", long: &["data-dir"], arg: Arg::Required("DIRECTORY") },
-    OptDef { id: Opt::Metadata, short: "M", long: &["metadata"], arg: Arg::Required("KEY[=VALUE]") },
-    OptDef { id: Opt::MetadataFile, short: "", long: &["metadata-file"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::Defaults, short: "d", long: &["defaults"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::FileScope, short: "", long: &["file-scope"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Sandbox, short: "", long: &["sandbox"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Standalone, short: "s", long: &["standalone"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Template, short: "", long: &["template"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::Variable, short: "V", long: &["variable"], arg: Arg::Required("KEY[=VALUE]") },
-    OptDef { id: Opt::VariableJson, short: "", long: &["variable-json"], arg: Arg::Required("KEY[:JSON]") },
-    OptDef { id: Opt::Wrap, short: "", long: &["wrap"], arg: Arg::Required("auto|none|preserve") },
-    OptDef { id: Opt::Ascii, short: "", long: &["ascii"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Toc, short: "", long: &["toc", "table-of-contents"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::TocDepth, short: "", long: &["toc-depth"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::Lof, short: "", long: &["lof", "list-of-figures"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Lot, short: "", long: &["lot", "list-of-tables"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::NumberSections, short: "N", long: &["number-sections"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::NumberOffset, short: "", long: &["number-offset"], arg: Arg::Required("NUMBERS") },
-    OptDef { id: Opt::TopLevelDivision, short: "", long: &["top-level-division"], arg: Arg::Required("section|chapter|part") },
-    OptDef { id: Opt::ExtractMedia, short: "", long: &["extract-media"], arg: Arg::Required("PATH") },
-    OptDef { id: Opt::ResourcePath, short: "", long: &["resource-path"], arg: Arg::Required("SEARCHPATH") },
-    OptDef { id: Opt::IncludeInHeader, short: "H", long: &["include-in-header"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::IncludeBeforeBody, short: "B", long: &["include-before-body"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::IncludeAfterBody, short: "A", long: &["include-after-body"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::NoHighlight, short: "", long: &["no-highlight"], arg: Arg::None },
-    OptDef { id: Opt::HighlightStyle, short: "", long: &["highlight-style"], arg: Arg::Required("STYLE|FILE") },
-    OptDef { id: Opt::SyntaxDefinition, short: "", long: &["syntax-definition"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::SyntaxHighlighting, short: "", long: &["syntax-highlighting"], arg: Arg::Required("none|default|idiomatic|<stylename>|<themepath>") },
-    OptDef { id: Opt::Dpi, short: "", long: &["dpi"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::Eol, short: "", long: &["eol"], arg: Arg::Required("crlf|lf|native") },
-    OptDef { id: Opt::Columns, short: "", long: &["columns"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::PreserveTabs, short: "p", long: &["preserve-tabs"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::TabStop, short: "", long: &["tab-stop"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::PdfEngine, short: "", long: &["pdf-engine"], arg: Arg::Required("PROGRAM") },
-    OptDef { id: Opt::PdfEngineOpt, short: "", long: &["pdf-engine-opt"], arg: Arg::Required("STRING") },
-    OptDef { id: Opt::ReferenceDoc, short: "", long: &["reference-doc"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::SelfContained, short: "", long: &["self-contained"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::EmbedResources, short: "", long: &["embed-resources"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::LinkImages, short: "", long: &["link-images"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::RequestHeader, short: "", long: &["request-header"], arg: Arg::Required("NAME=VALUE") },
-    OptDef { id: Opt::NoCheckCertificate, short: "", long: &["no-check-certificate"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Abbreviations, short: "", long: &["abbreviations"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::TypstInput, short: "", long: &["typst-input"], arg: Arg::Required("KEY=VALUE") },
-    OptDef { id: Opt::IndentedCodeClasses, short: "", long: &["indented-code-classes"], arg: Arg::Required("STRING") },
-    OptDef { id: Opt::DefaultImageExtension, short: "", long: &["default-image-extension"], arg: Arg::Required("extension") },
-    OptDef { id: Opt::Filter, short: "F", long: &["filter"], arg: Arg::Required("PROGRAM") },
-    OptDef { id: Opt::LuaFilter, short: "L", long: &["lua-filter"], arg: Arg::Required("SCRIPTPATH") },
-    OptDef { id: Opt::ShiftHeadingLevelBy, short: "", long: &["shift-heading-level-by"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::BaseHeaderLevel, short: "", long: &["base-header-level"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::TrackChanges, short: "", long: &["track-changes"], arg: Arg::Required("accept|reject|all") },
-    OptDef { id: Opt::StripComments, short: "", long: &["strip-comments"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::ReferenceLinks, short: "", long: &["reference-links"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::ReferenceLocation, short: "", long: &["reference-location"], arg: Arg::Required("block|section|document") },
-    OptDef { id: Opt::FigureCaptionPosition, short: "", long: &["figure-caption-position"], arg: Arg::Required("above|below") },
-    OptDef { id: Opt::TableCaptionPosition, short: "", long: &["table-caption-position"], arg: Arg::Required("above|below") },
-    OptDef { id: Opt::MarkdownHeadings, short: "", long: &["markdown-headings"], arg: Arg::Required("setext|atx") },
-    OptDef { id: Opt::ListTables, short: "", long: &["list-tables"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Listings, short: "", long: &["listings"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Incremental, short: "i", long: &["incremental"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::SlideLevel, short: "", long: &["slide-level"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::SectionDivs, short: "", long: &["section-divs"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::HtmlQTags, short: "", long: &["html-q-tags"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::EmailObfuscation, short: "", long: &["email-obfuscation"], arg: Arg::Required("none|javascript|references") },
-    OptDef { id: Opt::IdPrefix, short: "", long: &["id-prefix"], arg: Arg::Required("STRING") },
-    OptDef { id: Opt::TitlePrefix, short: "T", long: &["title-prefix"], arg: Arg::Required("STRING") },
-    OptDef { id: Opt::Css, short: "c", long: &["css"], arg: Arg::Required("URL") },
-    OptDef { id: Opt::EpubSubdirectory, short: "", long: &["epub-subdirectory"], arg: Arg::Required("DIRNAME") },
-    OptDef { id: Opt::EpubCoverImage, short: "", long: &["epub-cover-image"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::EpubTitlePage, short: "", long: &["epub-title-page"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::EpubMetadata, short: "", long: &["epub-metadata"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::EpubEmbedFont, short: "", long: &["epub-embed-font"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::SplitLevel, short: "", long: &["split-level"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::ChunkTemplate, short: "", long: &["chunk-template"], arg: Arg::Required("PATHTEMPLATE") },
-    OptDef { id: Opt::EpubChapterLevel, short: "", long: &["epub-chapter-level"], arg: Arg::Required("NUMBER") },
-    OptDef { id: Opt::IpynbOutput, short: "", long: &["ipynb-output"], arg: Arg::Required("all|none|best") },
-    OptDef { id: Opt::Citeproc, short: "C", long: &["citeproc"], arg: Arg::None },
-    OptDef { id: Opt::Bibliography, short: "", long: &["bibliography"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::Csl, short: "", long: &["csl"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::CitationAbbreviations, short: "", long: &["citation-abbreviations"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::Natbib, short: "", long: &["natbib"], arg: Arg::None },
-    OptDef { id: Opt::Biblatex, short: "", long: &["biblatex"], arg: Arg::None },
-    OptDef { id: Opt::MathMethod, short: "", long: &["math-method"], arg: Arg::Required("METHOD") },
-    OptDef { id: Opt::Mathml, short: "", long: &["mathml"], arg: Arg::None },
-    OptDef { id: Opt::Webtex, short: "", long: &["webtex"], arg: Arg::Optional("URL") },
-    OptDef { id: Opt::Mathjax, short: "", long: &["mathjax"], arg: Arg::Optional("URL") },
-    OptDef { id: Opt::Katex, short: "", long: &["katex"], arg: Arg::Optional("URL") },
-    OptDef { id: Opt::Gladtex, short: "", long: &["gladtex"], arg: Arg::None },
-    OptDef { id: Opt::Trace, short: "", long: &["trace"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::DumpArgs, short: "", long: &["dump-args"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::IgnoreArgs, short: "", long: &["ignore-args"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Verbose, short: "", long: &["verbose"], arg: Arg::None },
-    OptDef { id: Opt::Quiet, short: "", long: &["quiet"], arg: Arg::None },
-    OptDef { id: Opt::FailIfWarnings, short: "", long: &["fail-if-warnings"], arg: Arg::Optional("true|false") },
-    OptDef { id: Opt::Log, short: "", long: &["log"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::Completion, short: "", long: &["completion"], arg: Arg::Required("SHELL") },
-    OptDef { id: Opt::BashCompletion, short: "", long: &["bash-completion"], arg: Arg::None },
-    OptDef { id: Opt::ListInputFormats, short: "", long: &["list-input-formats"], arg: Arg::None },
-    OptDef { id: Opt::ListOutputFormats, short: "", long: &["list-output-formats"], arg: Arg::None },
-    OptDef { id: Opt::ListExtensions, short: "", long: &["list-extensions"], arg: Arg::Optional("FORMAT") },
-    OptDef { id: Opt::ListHighlightLanguages, short: "", long: &["list-highlight-languages"], arg: Arg::None },
-    OptDef { id: Opt::ListHighlightStyles, short: "", long: &["list-highlight-styles"], arg: Arg::None },
-    OptDef { id: Opt::PrintDefaultTemplate, short: "D", long: &["print-default-template"], arg: Arg::Required("FORMAT") },
-    OptDef { id: Opt::PrintDefaultDataFile, short: "", long: &["print-default-data-file"], arg: Arg::Required("FILE") },
-    OptDef { id: Opt::PrintHighlightStyle, short: "", long: &["print-highlight-style"], arg: Arg::Required("STYLE|FILE") },
-    OptDef { id: Opt::Version, short: "v", long: &["version"], arg: Arg::None },
-    OptDef { id: Opt::Help, short: "h", long: &["help"], arg: Arg::None },
+    OptDef { id: Opt::From, short: (1574, 1576), long1: (1574, 1578), long2: (1582, 1586), arg_kind: ArgKind::Required, arg_name: (1508, 1514) },
+    OptDef { id: Opt::To, short: (1614, 1616), long1: (437, 439), long2: (1569, 1574), arg_kind: ArgKind::Required, arg_name: (1508, 1514) },
+    OptDef { id: Opt::Output, short: (1, 2), long1: (402, 408), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::DataDir, short: (0, 0), long1: (1413, 1421), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1352, 1361) },
+    OptDef { id: Opt::Metadata, short: (1065, 1066), long1: (947, 955), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1131, 1142) },
+    OptDef { id: Opt::MetadataFile, short: (0, 0), long1: (968, 981), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::Defaults, short: (5, 6), long1: (1421, 1429), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::FileScope, short: (0, 0), long1: (1302, 1312), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Sandbox, short: (0, 0), long1: (1487, 1494), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Standalone, short: (24, 25), long1: (1332, 1342), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Template, short: (0, 0), long1: (223, 231), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::Variable, short: (1136, 1137), long1: (1046, 1054), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1131, 1142) },
+    OptDef { id: Opt::VariableJson, short: (0, 0), long1: (1046, 1059), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1252, 1262) },
+    OptDef { id: Opt::Wrap, short: (0, 0), long1: (1586, 1590), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (435, 453) },
+    OptDef { id: Opt::Ascii, short: (0, 0), long1: (1549, 1554), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Toc, short: (0, 0), long1: (1388, 1391), long2: (662, 679), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::TocDepth, short: (0, 0), long1: (1388, 1397), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::Lof, short: (0, 0), long1: (1605, 1608), long2: (786, 801), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Lot, short: (0, 0), long1: (1611, 1614), long2: (859, 873), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::NumberSections, short: (1260, 1261), long1: (801, 816), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::NumberOffset, short: (0, 0), long1: (981, 994), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1459) },
+    OptDef { id: Opt::TopLevelDivision, short: (0, 0), long1: (525, 543), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (358, 378) },
+    OptDef { id: Opt::ExtractMedia, short: (0, 0), long1: (955, 968), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1059, 1063) },
+    OptDef { id: Opt::ResourcePath, short: (0, 0), long1: (1020, 1033), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1282, 1292) },
+    OptDef { id: Opt::IncludeInHeader, short: (1062, 1063), long1: (611, 628), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::IncludeBeforeBody, short: (1455, 1456), long1: (378, 397), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::IncludeAfterBody, short: (1060, 1061), long1: (471, 489), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::NoHighlight, short: (0, 0), long1: (1095, 1107), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::HighlightStyle, short: (0, 0), long1: (301, 316), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1292, 1302) },
+    OptDef { id: Opt::SyntaxDefinition, short: (0, 0), long1: (645, 662), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::SyntaxHighlighting, short: (0, 0), long1: (416, 435), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (0, 46) },
+    OptDef { id: Opt::Dpi, short: (0, 0), long1: (1599, 1602), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::Eol, short: (0, 0), long1: (1602, 1605), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (845, 859) },
+    OptDef { id: Opt::Columns, short: (0, 0), long1: (1466, 1473), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::PreserveTabs, short: (41, 42), long1: (994, 1007), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::TabStop, short: (0, 0), long1: (1437, 1445), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::PdfEngine, short: (0, 0), long1: (873, 883), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1459, 1466) },
+    OptDef { id: Opt::PdfEngineOpt, short: (0, 0), long1: (873, 887), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1520, 1526) },
+    OptDef { id: Opt::ReferenceDoc, short: (0, 0), long1: (1007, 1020), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::SelfContained, short: (0, 0), long1: (901, 915), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::EmbedResources, short: (0, 0), long1: (726, 741), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::LinkImages, short: (0, 0), long1: (1186, 1197), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::RequestHeader, short: (0, 0), long1: (887, 901), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1262, 1272) },
+    OptDef { id: Opt::NoCheckCertificate, short: (0, 0), long1: (338, 358), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Abbreviations, short: (0, 0), long1: (196, 209), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::TypstInput, short: (0, 0), long1: (1241, 1252), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1361, 1370) },
+    OptDef { id: Opt::IndentedCodeClasses, short: (0, 0), long1: (275, 296), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1520, 1526) },
+    OptDef { id: Opt::DefaultImageExtension, short: (0, 0), long1: (96, 119), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (110, 119) },
+    OptDef { id: Opt::Filter, short: (1298, 1299), long1: (1316, 1322), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1459, 1466) },
+    OptDef { id: Opt::LuaFilter, short: (1067, 1068), long1: (1312, 1322), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1272, 1282) },
+    OptDef { id: Opt::ShiftHeadingLevelBy, short: (0, 0), long1: (231, 253), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::BaseHeaderLevel, short: (0, 0), long1: (560, 577), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::TrackChanges, short: (0, 0), long1: (1033, 1046), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (543, 560) },
+    OptDef { id: Opt::StripComments, short: (0, 0), long1: (915, 929), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::ReferenceLinks, short: (0, 0), long1: (816, 831), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::ReferenceLocation, short: (0, 0), long1: (507, 525), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (165, 187) },
+    OptDef { id: Opt::FigureCaptionPosition, short: (0, 0), long1: (119, 142), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1142, 1153) },
+    OptDef { id: Opt::TableCaptionPosition, short: (0, 0), long1: (253, 275), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1142, 1153) },
+    OptDef { id: Opt::MarkdownHeadings, short: (0, 0), long1: (628, 645), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1322, 1332) },
+    OptDef { id: Opt::ListTables, short: (0, 0), long1: (1197, 1208), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Listings, short: (0, 0), long1: (1429, 1437), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Incremental, short: (13, 14), long1: (1175, 1186), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::SlideLevel, short: (0, 0), long1: (1219, 1230), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::SectionDivs, short: (0, 0), long1: (1107, 1119), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::HtmlQTags, short: (0, 0), long1: (1153, 1164), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::EmailObfuscation, short: (0, 0), long1: (577, 594), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (46, 72) },
+    OptDef { id: Opt::IdPrefix, short: (0, 0), long1: (1379, 1388), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1520, 1526) },
+    OptDef { id: Opt::TitlePrefix, short: (1061, 1062), long1: (1119, 1131), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1520, 1526) },
+    OptDef { id: Opt::Css, short: (21, 22), long1: (1596, 1599), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1590, 1593) },
+    OptDef { id: Opt::EpubSubdirectory, short: (0, 0), long1: (594, 611), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1445, 1452) },
+    OptDef { id: Opt::EpubCoverImage, short: (0, 0), long1: (679, 695), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::EpubTitlePage, short: (0, 0), long1: (756, 771), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::EpubMetadata, short: (0, 0), long1: (942, 955), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::EpubEmbedFont, short: (0, 0), long1: (741, 756), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::SplitLevel, short: (0, 0), long1: (1230, 1241), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::ChunkTemplate, short: (0, 0), long1: (831, 845), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1059, 1071) },
+    OptDef { id: Opt::EpubChapterLevel, short: (0, 0), long1: (453, 471), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1452, 1458) },
+    OptDef { id: Opt::IpynbOutput, short: (0, 0), long1: (1083, 1095), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (929, 942) },
+    OptDef { id: Opt::Citeproc, short: (1273, 1274), long1: (1405, 1413), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Bibliography, short: (0, 0), long1: (1071, 1083), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::Csl, short: (0, 0), long1: (1593, 1596), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::CitationAbbreviations, short: (0, 0), long1: (187, 209), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::Natbib, short: (0, 0), long1: (1532, 1538), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Biblatex, short: (0, 0), long1: (1397, 1405), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::MathMethod, short: (0, 0), long1: (1208, 1219), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1514, 1520) },
+    OptDef { id: Opt::Mathml, short: (0, 0), long1: (1526, 1532), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Webtex, short: (0, 0), long1: (1538, 1544), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1590, 1593) },
+    OptDef { id: Opt::Mathjax, short: (0, 0), long1: (1480, 1487), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1590, 1593) },
+    OptDef { id: Opt::Katex, short: (0, 0), long1: (1554, 1559), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1590, 1593) },
+    OptDef { id: Opt::Gladtex, short: (0, 0), long1: (1473, 1480), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Trace, short: (0, 0), long1: (1564, 1569), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::DumpArgs, short: (0, 0), long1: (1370, 1379), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::IgnoreArgs, short: (0, 0), long1: (1164, 1175), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Verbose, short: (0, 0), long1: (1494, 1501), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Quiet, short: (0, 0), long1: (1559, 1564), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::FailIfWarnings, short: (0, 0), long1: (695, 711), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1342, 1352) },
+    OptDef { id: Opt::Log, short: (0, 0), long1: (1608, 1611), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::Completion, short: (0, 0), long1: (716, 726), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1544, 1549) },
+    OptDef { id: Opt::BashCompletion, short: (0, 0), long1: (711, 726), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::ListInputFormats, short: (0, 0), long1: (489, 507), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::ListOutputFormats, short: (0, 0), long1: (397, 416), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::ListExtensions, short: (0, 0), long1: (771, 786), long2: (0, 0), arg_kind: ArgKind::Optional, arg_name: (1508, 1514) },
+    OptDef { id: Opt::ListHighlightLanguages, short: (0, 0), long1: (72, 96), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::ListHighlightStyles, short: (0, 0), long1: (296, 317), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::PrintDefaultTemplate, short: (1352, 1353), long1: (209, 231), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1508, 1514) },
+    OptDef { id: Opt::PrintDefaultDataFile, short: (0, 0), long1: (142, 165), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1298, 1302) },
+    OptDef { id: Opt::PrintHighlightStyle, short: (0, 0), long1: (317, 338), long2: (0, 0), arg_kind: ArgKind::Required, arg_name: (1292, 1302) },
+    OptDef { id: Opt::Version, short: (53, 54), long1: (1501, 1508), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
+    OptDef { id: Opt::Help, short: (37, 38), long1: (1578, 1582), long2: (0, 0), arg_kind: ArgKind::None, arg_name: (0, 0) },
 ];
 
 /// Each option of the command line.
@@ -268,8 +334,8 @@ impl Opt {
     /// message about the value, for example `--toc/--table-of-contents`.
     pub fn spellings(self) -> String {
         let def = self.def();
-        let mut names: Vec<String> = def.long.iter().map(|name| format!("--{name}")).collect();
-        names.extend(def.short.chars().map(|c| format!("-{c}")));
+        let mut names: Vec<String> = def.long_names().map(|name| format!("--{name}")).collect();
+        names.extend(def.short().chars().map(|c| format!("-{c}")));
         names.join("/")
     }
 }
@@ -325,16 +391,19 @@ pub struct NativeAction {
 }
 
 fn find_short(c: char) -> Option<&'static OptDef> {
-    OPTIONS.iter().find(|def| def.short.contains(c))
+    OPTIONS.iter().find(|def| def.short().contains(c))
 }
 
 fn find_long(name: &str) -> Result<&'static OptDef, Vec<&'static OptDef>> {
-    if let Some(def) = OPTIONS.iter().find(|def| def.long.contains(&name)) {
+    if let Some(def) = OPTIONS
+        .iter()
+        .find(|def| def.long_names().any(|long| long == name))
+    {
         return Ok(def);
     }
     let candidates: Vec<&OptDef> = OPTIONS
         .iter()
-        .filter(|def| def.long.iter().any(|long| long.starts_with(name)))
+        .filter(|def| def.long_names().any(|long| long.starts_with(name)))
         .collect();
     match candidates.as_slice() {
         [one] => Ok(one),
@@ -419,7 +488,7 @@ fn parse_long<'a>(
             return;
         }
     };
-    let value = match (def.arg, inline) {
+    let value = match (def.arg(), inline) {
         (Arg::None, Some(_)) => {
             parsed
                 .errors
@@ -484,7 +553,7 @@ fn parse_short<'a>(
             }
             continue;
         };
-        match def.arg {
+        match def.arg() {
             Arg::None => {
                 split = false;
                 parsed.actions.push(Action {
@@ -540,19 +609,19 @@ pub fn usage_lines(defs: &[&OptDef]) -> Vec<String> {
     let columns: Vec<(String, String)> = defs
         .iter()
         .map(|def| {
+            let arg = def.arg();
             let shorts: Vec<String> = def
-                .short
+                .short()
                 .chars()
-                .map(|c| match def.arg {
+                .map(|c| match arg {
                     Arg::None => format!("-{c}"),
                     Arg::Required(a) => format!("-{c} {a}"),
                     Arg::Optional(a) => format!("-{c}[{a}]"),
                 })
                 .collect();
             let longs: Vec<String> = def
-                .long
-                .iter()
-                .map(|name| match def.arg {
+                .long_names()
+                .map(|name| match arg {
                     Arg::None => format!("--{name}"),
                     Arg::Required(a) => format!("--{name}={a}"),
                     Arg::Optional(a) => format!("--{name}[={a}]"),
@@ -602,6 +671,33 @@ mod tests {
             assert_eq!(def.id as usize, index, "{def:?}");
         }
         assert_eq!(OPTIONS.len(), 109);
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |s: &str| {
+            for b in s.bytes().chain([0xFF]) {
+                fp = (fp ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for def in OPTIONS {
+            mix(&format!("{:?}", def.id));
+            mix(def.short());
+            let longs: Vec<&str> = def.long_names().collect();
+            mix(&longs.join(","));
+            match def.arg() {
+                Arg::None => {
+                    mix("None");
+                    mix("");
+                }
+                Arg::Required(name) => {
+                    mix("Required");
+                    mix(name);
+                }
+                Arg::Optional(name) => {
+                    mix("Optional");
+                    mix(name);
+                }
+            }
+        }
+        assert_eq!(fp, 0x038b_b7d6_9918_3914);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod readability;
 mod table;
 mod text;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use crate::parse::{NOTE_REF_FORMAT, Parser, Stop};
 pub use crate::readability::{
     MainContentOptions, extract_main_html, read_html_main_content, read_html_main_content_with,
 };
-use weavon_tagsoup::{Token, TokenKind};
+use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens};
 
 /// Returns the reader when the format name is `html`.
 pub fn reader(format: &str) -> Option<Reader> {
@@ -70,30 +71,51 @@ fn read_document(
     limits: weavon_core::Limits,
     iframes: &mut iframe::Iframes<'_>,
 ) -> Result<(Pandoc, Vec<LogMessage>)> {
-    let mut tokens = weavon_tagsoup::tokenize(input);
+    // Declared first, so dropped last: the free list buffers go after the parse.
+    let _release = text::ReleaseBuffers;
+    let mut tokens = weavon_tagsoup::tokenize_borrowed(input);
     canonicalize(&mut tokens);
     let extensions = options.extensions;
     let mut read_iframe = |src: &str, depth| iframes.read(src, options, depth);
-    let mut parser = Parser::new(input, &tokens, extensions, source.to_owned(), &limits);
+    let mut parser = Parser::new(
+        input,
+        &tokens,
+        extensions,
+        weavon_ast::Text::new(source),
+        &limits,
+    );
     parser.read_iframe = Some(&mut read_iframe);
     let mut blocks = parser.document().map_err(|stop| {
         Error::Parse(match stop {
-            Stop::TooDeep => Text::from("the document is nested too deeply"),
-            Stop::TooLarge => format!(
-                "the tables need more than {} cells that the input does not write",
-                limits.max_table_cells
-            ),
-            Stop::Fail | Stop::Budget => Text::from("the document needs too much backtracking"),
+            Stop::TooDeep => Text::new("the document is nested too deeply"),
+            Stop::TooLarge => {
+                use std::fmt::Write as _;
+                let mut msg = Text::default();
+                let _ = write!(
+                    msg,
+                    "the tables need more than {} cells that the input does not write",
+                    limits.max_table_cells
+                );
+                msg
+            }
+            Stop::Fail | Stop::Budget => Text::new("the document needs too much backtracking"),
             Stop::Fatal(index) => tokens
+                .tokens
                 .get(index)
-                .map(|token| weavon_tagsoup::show_token(&token.kind))
+                .map(|token| {
+                    Text::new(weavon_tagsoup::show_borrowed_token(
+                        &token.kind,
+                        &tokens.attrs,
+                    ))
+                })
                 .unwrap_or_default(),
         })
     })?;
     let position = |index: usize| {
         let (line, column) = tokens
+            .tokens
             .get(index)
-            .or(tokens.last())
+            .or(tokens.tokens.last())
             .map_or((1, 1), |token| (token.line, token.column));
         SourcePos::new(source, line, column)
     };
@@ -141,9 +163,7 @@ fn main_content(mut blocks: Vec<Block>) -> Vec<Block> {
     match mains.len() {
         0 => blocks,
         1 => match mains.pop() {
-            Some(Block::Div(attr, content)) if attr.id.is_empty() && attr.classes.is_empty() => {
-                content
-            }
+            Some(Block::Div(b)) if b.0.id.is_empty() && b.0.classes.is_empty() => b.1,
             Some(main) => vec![main],
             None => blocks,
         },
@@ -155,17 +175,28 @@ fn main_content(mut blocks: Vec<Block>) -> Vec<Block> {
 /// document order. The depth of the tree is below the nesting limit.
 fn take_mains(blocks: &mut [Block], mains: &mut Vec<Block>) {
     for block in blocks {
-        if matches!(block, Block::Div(attr, _) if attr.get("role") == Some("main")) {
+        if matches!(block, Block::Div(b) if b.0.get("role") == Some("main")) {
             mains.push(std::mem::replace(block, Block::HorizontalRule));
             continue;
         }
         match block {
-            Block::BlockQuote(inner) | Block::Div(_, inner) => take_mains(inner, mains),
-            Block::Figure(_, caption, inner) => {
+            Block::BlockQuote(inner) => take_mains(inner, mains),
+            Block::Div(b) => {
+                let (_, inner) = &mut **b;
+                take_mains(inner, mains)
+            }
+            Block::Figure(b) => {
+                let (_, caption, inner) = &mut **b;
                 take_mains(&mut caption.long, mains);
                 take_mains(inner, mains);
             }
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BulletList(items) => {
+                for item in items {
+                    take_mains(item, mains);
+                }
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
                 for item in items {
                     take_mains(item, mains);
                 }
@@ -195,10 +226,10 @@ fn take_mains(blocks: &mut [Block], mains: &mut Vec<Block>) {
 
 /// Makes the names of tags and attributes canonical, as Pandoc does: lower
 /// case, a declaration name in upper case, and no namespace prefix on a tag.
-fn canonicalize(tokens: &mut [Token]) {
+fn canonicalize(tokens: &mut BorrowedTokens<'_>) {
     // The simple lower case of Unicode, as `toLower` of Haskell. U+0130 is
     // the one letter whose full lower case has two characters.
-    let lower = |text: &str| -> Text {
+    let lower = |text: &str| -> String {
         text.chars()
             .map(|c| {
                 let mut lowered = c.to_lowercase();
@@ -210,37 +241,52 @@ fn canonicalize(tokens: &mut [Token]) {
             })
             .collect()
     };
-    let tag_name = |name: &str| -> Text {
-        let name = lower(name);
-        match name.rsplit_once(':') {
-            Some((_, local)) => local.to_owned(),
-            None => name,
-        }
-    };
     // Most names are already ASCII lower case without a prefix: they stay.
     let canonical = |text: &str| {
         text.bytes()
             .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
     };
     let canonical_tag = |name: &str| canonical(name) && !name.contains(':');
-    for token in tokens {
+    let canonicalize_tag = |name: &mut Cow<'_, str>| {
+        if canonical_tag(name) {
+            return;
+        }
+        if let Cow::Borrowed(raw) = *name
+            && let Some((_, local)) = raw.rsplit_once(':')
+            && canonical(local)
+        {
+            *name = Cow::Borrowed(local);
+            return;
+        }
+        let lowered = lower(name);
+        *name = Cow::Owned(match lowered.rsplit_once(':') {
+            Some((_, local)) => local.to_owned(),
+            None => lowered,
+        });
+    };
+    for token in &mut tokens.tokens {
         match &mut token.kind {
-            TokenKind::Open(name, attributes) => {
+            BorrowedTokenKind::Open(name, attr_range) => {
                 if let Some(declaration) = name.strip_prefix('!') {
-                    *name = format!("!{}", declaration.to_uppercase());
-                } else {
-                    if !canonical_tag(name) {
-                        *name = tag_name(name);
+                    if !declaration
+                        .bytes()
+                        .all(|b| b.is_ascii() && !b.is_ascii_lowercase())
+                    {
+                        *name = Cow::Owned(format!("!{}", declaration.to_uppercase()));
                     }
-                    for (key, _) in attributes {
-                        if !canonical(key) {
-                            *key = lower(key);
+                } else {
+                    canonicalize_tag(name);
+                    if let Some(slice) = tokens.attrs.get_mut(attr_range.as_range()) {
+                        for (key, _) in slice {
+                            if !canonical(key) {
+                                *key = Cow::Owned(lower(key));
+                            }
                         }
                     }
                 }
             }
-            TokenKind::Close(name) if !canonical_tag(name) => *name = tag_name(name),
-            TokenKind::Close(_) | TokenKind::Text(_) | TokenKind::Comment(_) => {}
+            BorrowedTokenKind::Close(name) => canonicalize_tag(name),
+            BorrowedTokenKind::Text(_) | BorrowedTokenKind::Comment(_) => {}
         }
     }
 }
@@ -251,8 +297,18 @@ fn canonicalize(tokens: &mut [Token]) {
 fn walk_blocks_only(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
     for block in blocks {
         match block {
-            Block::BlockQuote(inner) | Block::Div(_, inner) => walk_blocks_only(inner, f),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(inner) => walk_blocks_only(inner, f),
+            Block::Div(b) => {
+                let (_, inner) = &mut **b;
+                walk_blocks_only(inner, f)
+            }
+            Block::BulletList(items) => {
+                for item in items {
+                    walk_blocks_only(item, f);
+                }
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &mut **b;
                 for item in items {
                     walk_blocks_only(item, f);
                 }
@@ -275,7 +331,8 @@ fn walk_blocks_only(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
                     walk_blocks_only(&mut cell.content, f);
                 }
             }
-            Block::Figure(_, caption, inner) => {
+            Block::Figure(b) => {
+                let (_, caption, inner) = &mut **b;
                 walk_blocks_only(&mut caption.long, f);
                 walk_blocks_only(inner, f);
             }
@@ -302,7 +359,7 @@ fn resolve_notes(
     for (id, mut content, _) in notes {
         // A note is not read a second time, so a reference inside a note is empty.
         walk_inlines_mut(&mut content, |inline| {
-            if matches!(inline, Inline::RawInline(Format(format), _) if format == NOTE_REF_FORMAT) {
+            if matches!(inline, Inline::RawInline(b) if b.0.0 == NOTE_REF_FORMAT) {
                 *inline = Inline::Note(Vec::new());
             }
         });
@@ -310,9 +367,10 @@ fn resolve_notes(
         table.insert(id, content);
     }
     walk_inlines_mut(blocks, |inline| {
-        let Inline::RawInline(Format(format), reference) = inline else {
+        let Inline::RawInline(b) = inline else {
             return;
         };
+        let (Format(format), reference) = &**b;
         if format != NOTE_REF_FORMAT {
             return;
         }
@@ -325,7 +383,7 @@ fn resolve_notes(
                 let index = index.parse::<usize>().unwrap_or(0);
                 missing.push((
                     index,
-                    LogMessage::ReferenceNotFound(id.to_owned(), position(index)),
+                    LogMessage::ReferenceNotFound(weavon_ast::Text::new(id), position(index)),
                 ));
                 Vec::new()
             }
@@ -397,6 +455,15 @@ fn identify_headings(
     position: &dyn Fn(usize) -> SourcePos,
     logs: &mut Vec<(usize, LogMessage)>,
 ) {
+    if ends.is_empty() {
+        return;
+    }
+    enum HeadingId {
+        Explicit(Text),
+        Auto(Text),
+        None,
+    }
+    let automatic = options.extensions.contains(Extension::AutoIdentifiers);
     let owner = heading_owners(
         ends.len(),
         notes.iter().map(|(_, _, headings)| headings.clone()),
@@ -407,56 +474,65 @@ fn identify_headings(
             list.push(heading);
         }
     }
-    // The identifier and the base of an automatic identifier of each heading.
-    let mut found: Vec<Option<(Text, Text)>> = vec![None; ends.len()];
+    // The explicit identifier or the base of an automatic identifier of each heading.
+    let mut found: Vec<HeadingId> = (0..ends.len()).map(|_| HeadingId::None).collect();
     let mut containers: Vec<&mut Vec<Block>> = vec![blocks];
     containers.extend(notes.iter_mut().map(|(_, content, _)| content));
     for (container, list) in containers.iter_mut().zip(&order) {
         let mut list = list.iter();
         walk_blocks_only(container, &mut |block: &mut Block| {
-            if let Block::Header(_, attr, inlines) = block
+            if let Block::Header(b) = block
                 && let Some(slot) = list.next().and_then(|heading| found.get_mut(*heading))
             {
-                let base = auto_identifier(inlines, options.extensions);
-                *slot = Some((attr.id.clone(), base));
+                let (_, attr, inlines) = &**b;
+                *slot = if !attr.id.is_empty() {
+                    HeadingId::Explicit(attr.id.clone())
+                } else if automatic {
+                    HeadingId::Auto(auto_identifier(inlines, options.extensions))
+                } else {
+                    HeadingId::None
+                };
             }
         });
     }
-    let automatic = options.extensions.contains(Extension::AutoIdentifiers);
     let mut ids = IdentifierSet::new();
-    let assigned: Vec<Text> = found
+    let mut assigned: Vec<Option<Text>> = found
         .into_iter()
         .zip(ends)
         .map(|(heading, end)| match heading {
-            Some((id, _)) if !id.is_empty() => {
+            HeadingId::Explicit(id) => {
                 if !ids.register(&id) {
-                    logs.push((
-                        *end,
-                        LogMessage::DuplicateIdentifier(id.clone(), position(*end)),
-                    ));
+                    logs.push((*end, LogMessage::DuplicateIdentifier(id, position(*end))));
                 }
-                id
+                None
             }
-            Some((_, base)) if automatic => ids.unique(&base),
-            _ => Text::new(),
+            HeadingId::Auto(base) => Some(ids.unique(&base)),
+            HeadingId::None => Some(Text::default()),
         })
         .collect();
     for (container, list) in containers.iter_mut().zip(&order) {
         let mut list = list.iter();
         // The walk visits a division after its content.
         walk_blocks_only(container, &mut |block: &mut Block| match block {
-            Block::Header(_, attr, _) => {
-                if let Some(id) = list.next().and_then(|heading| assigned.get(*heading)) {
-                    attr.id.clone_from(id);
+            Block::Header(b) => {
+                let (_, attr, _) = &mut **b;
+                if let Some(Some(id)) = list
+                    .next()
+                    .and_then(|heading| assigned.get_mut(*heading))
+                    .map(Option::take)
+                {
+                    attr.id = id;
                 }
             }
             // Pandoc does not give a heading the identifier of the division
             // around it: the section division of its HTML writer has the
             // identifier of its heading.
-            Block::Div(attr, content) if !attr.id.is_empty() => {
-                if let Some(Block::Header(_, heading, _)) = content.first_mut()
-                    && heading.id == attr.id
+            Block::Div(b) if !b.0.id.is_empty() => {
+                let (attr, content) = &mut **b;
+                if let Some(Block::Header(b)) = content.first_mut()
+                    && b.1.id == attr.id
                 {
+                    let (_, heading, _) = &mut **b;
                     heading.id.clear();
                 }
             }
@@ -691,9 +767,9 @@ mod tests {
             read_html(&input, SOURCE_NAME, &ReaderOptions::default(), &mut context).unwrap();
         assert_eq!(
             document.blocks,
-            [Block::Div(
+            [Block::div(
                 weavon_ast::Attr::new("", vec!["iframe".into()], Vec::new()),
-                vec![Block::Plain(vec![Inline::Image(
+                vec![Block::Plain(vec![Inline::image(
                     weavon_ast::Attr::default(),
                     Vec::new(),
                     weavon_ast::Target::new(src, "")
@@ -734,10 +810,8 @@ mod tests {
         context.limits.max_nesting_depth = 2;
         let input = format!("<h1>Example</h1>{INPUT}");
         let doc = read_html(&input, SOURCE_NAME, &options, &mut context).unwrap();
-        assert!(
-            matches!(&doc.blocks[..], [Block::Header(_, a, _), Block::Div(_, child)]
-            if matches!(&child[..], [Block::Header(_, b, _)] if a.id == "example" && a.id == b.id))
-        );
+        assert!(matches!(&doc.blocks[..], [Block::Header(h), Block::Div(d)]
+            if matches!(&d.1[..], [Block::Header(bx)] if h.1.id == "example" && h.1.id == bx.1.id)));
         assert!(context.log().iter().any(|log| matches!(
             log,
             LogMessage::CouldNotFetchResource(url, detail)
@@ -805,9 +879,10 @@ mod tests {
                 &mut Context::pure(),
             )
             .unwrap();
-            let [Block::OrderedList(attrs, _)] = doc.blocks.as_slice() else {
+            let [Block::OrderedList(bx)] = doc.blocks.as_slice() else {
                 panic!("expected one ordered list");
             };
+            let (attrs, _) = &**bx;
             assert_eq!(attrs.style, expected);
         }
     }
@@ -1092,14 +1167,14 @@ mod tests {
     /// Returns the parser steps for an input that repeats `unit` `count` times.
     fn steps(unit: &str, count: usize) -> u64 {
         let input = unit.repeat(count);
-        let mut tokens = weavon_tagsoup::tokenize(&input);
+        let mut tokens = weavon_tagsoup::tokenize_borrowed(&input);
         canonicalize(&mut tokens);
         let extensions = Extensions::from_list(&[Extension::NativeDivs, Extension::NativeSpans]);
         let mut parser = Parser::new(
             &input,
             &tokens,
             extensions,
-            Text::new(),
+            Text::default(),
             &weavon_core::Limits::default(),
         );
         let result = parser.document();
@@ -1139,13 +1214,19 @@ mod tests {
     /// code element and a formatting element.
     fn code_visits(count: usize) -> u64 {
         let input = format!("{}x{}", "<tt><b>".repeat(count), "</b></tt>".repeat(count));
-        let mut tokens = weavon_tagsoup::tokenize(&input);
+        let mut tokens = weavon_tagsoup::tokenize_borrowed(&input);
         canonicalize(&mut tokens);
         let limits = weavon_core::Limits {
             max_nesting_depth: 4 * count,
             ..Default::default()
         };
-        let mut parser = Parser::new(&input, &tokens, Extensions::empty(), Text::new(), &limits);
+        let mut parser = Parser::new(
+            &input,
+            &tokens,
+            Extensions::empty(),
+            Text::default(),
+            &limits,
+        );
         parse::CODIFY_VISITS.with(|visits| visits.set(0));
         let blocks = parser.document();
         assert!(blocks.is_ok_and(|blocks| !json::value_to_json(&blocks).contains("Cite")));

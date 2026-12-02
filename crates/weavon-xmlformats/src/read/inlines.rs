@@ -94,14 +94,14 @@ impl<'a> Read<'a, '_> {
             "indexterm" if docbook => {
                 let mut fields = Vec::new();
                 for child in el.elements() {
-                    fields.push((name(child).to_owned(), child.all_text()));
+                    fields.push((weavon_ast::Text::new(name(child)), child.all_text()));
                 }
-                Inline::Span(Attr::new("", vec!["indexterm".into()], fields), Vec::new())
+                Inline::span(Attr::new("", vec!["indexterm".into()], fields), Vec::new())
             }
-            "anchor" if docbook => Inline::Span(id(el), Vec::new()),
+            "anchor" if docbook => Inline::span(id(el), Vec::new()),
             "phrase" if docbook && el.attr_local("role").is_some() => {
                 let role = attr(el, "role");
-                Inline::Span(
+                Inline::span(
                     Attr::new(
                         attr(el, "id"),
                         vec![role.into()],
@@ -112,7 +112,7 @@ impl<'a> Read<'a, '_> {
             }
             "email" => {
                 let addr = el.all_text();
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     words(&addr),
                     Target::new(format!("mailto:{addr}"), ""),
@@ -121,7 +121,7 @@ impl<'a> Read<'a, '_> {
             "equation" | "informalequation" if docbook => {
                 let math = self.docbook_equation(el);
                 if let Some(role) = el.attr_local("role") {
-                    out.push(Inline::Span(docbook::role_wrapper(role), math));
+                    out.push(Inline::span(docbook::role_wrapper(role), math));
                 } else {
                     out.extend(math);
                 }
@@ -195,10 +195,12 @@ impl<'a> Read<'a, '_> {
                     .child_local("manvolnum")
                     .map(Element::all_text)
                     .unwrap_or_default();
-                Inline::Code(class("citerefentry"), format!("{title}({volume})"))
+                Inline::code(class("citerefentry"), format!("{title}({volume})").into())
             }
-            _ if docbook && docbook_code(tag) => Inline::Code(Attr::default(), docbook_literal(el)),
-            "monospace" | "code" | "literal" => Inline::Code(Attr::default(), el.all_text()),
+            _ if docbook && docbook_code(tag) => {
+                Inline::code(Attr::default(), weavon_ast::Text::from(docbook_literal(el)))
+            }
+            "monospace" | "code" | "literal" => Inline::code(Attr::default(), el.all_text()),
             _ => {
                 if let Some(wrap) = inline_wrapper(el) {
                     wrap(self.inline_content(&el.children, depth)?)
@@ -241,7 +243,7 @@ impl<'a> Read<'a, '_> {
         } else {
             mathml_to_tex(math?, self.depth)?
         };
-        Some(Inline::Math(kind, value))
+        Some(Inline::Math(kind, value.into()))
     }
 
     fn link(&mut self, el: &'a Element, depth: usize) -> Result<Inline> {
@@ -265,9 +267,9 @@ impl<'a> Read<'a, '_> {
         if let Some((href, fragment, title)) = destination {
             let target = href.map_or_else(|| format!("#{fragment}"), str::to_owned);
             if label.is_empty() {
-                label.push(Inline::Str(target.clone()));
+                label.push(Inline::Str(target.clone().into()));
             }
-            return Ok(Inline::Link(id(el), label, Target::new(target, title)));
+            return Ok(Inline::link(id(el), label, Target::new(target, title)));
         }
 
         let href = el
@@ -288,12 +290,12 @@ impl<'a> Read<'a, '_> {
                 return Ok(note);
             }
             if href.is_empty() && tag == "uri" {
-                el.all_text()
+                el.all_text().into_string()
             } else {
                 href.into()
             }
         };
-        Ok(Inline::Link(
+        Ok(Inline::link(
             id(el),
             label,
             Target::new(target, attr(el, "title")),
@@ -306,7 +308,7 @@ impl<'a> Read<'a, '_> {
             .or_else(|| el.attr_local("rid"))
             .unwrap_or_default();
         if self.dialect.docbook() {
-            return Ok(Inline::Link(
+            return Ok(Inline::link(
                 Attr::default(),
                 self.docbook_label(el, key)?,
                 Target::new(format!("#{key}"), ""),
@@ -326,7 +328,7 @@ impl<'a> Read<'a, '_> {
                     hash: 0,
                 })
                 .collect();
-            return Ok(Inline::Cite(citations, label));
+            return Ok(Inline::cite(citations, label));
         }
         if typ == "fn"
             && let Some(note) = self.note(key, depth)?
@@ -340,7 +342,7 @@ impl<'a> Read<'a, '_> {
         if !typ.is_empty() {
             attributes.attributes.push(("ref-type".into(), typ.into()));
         }
-        Ok(Inline::Link(
+        Ok(Inline::link(
             attributes,
             label,
             Target::new(format!("#{key}"), ""),
@@ -358,7 +360,7 @@ impl<'a> Read<'a, '_> {
                     return "???".into();
                 };
                 if explicit {
-                    return target.all_text();
+                    return (target.all_text()).into_string();
                 }
                 if let Some(label) = target.attr_local("xreflabel") {
                     return label.into();
@@ -373,7 +375,7 @@ impl<'a> Read<'a, '_> {
                     "funcsynopsis" => descendant(target, "function"),
                     _ => return format!("{tag}_title"),
                 };
-                label.map_or_else(|| "???".into(), Element::all_text)
+                (label.map_or_else(|| "???".into(), Element::all_text)).into_string()
             });
         consume_expansion(&mut self.expansions_left, label.len())?;
         Ok(words(label))
@@ -429,9 +431,11 @@ impl<'a> Read<'a, '_> {
         };
         let mut attributes = id(graphic);
         if self.dialect.jats() {
-            attributes
-                .classes
-                .extend(attr(graphic, "role").split_whitespace().map(str::to_owned));
+            attributes.classes.extend(
+                attr(graphic, "role")
+                    .split_whitespace()
+                    .map(weavon_ast::Text::new),
+            );
         }
         for (field, key) in [
             ("width", "width"),
@@ -449,7 +453,7 @@ impl<'a> Read<'a, '_> {
         } else {
             attr(graphic, "title").into()
         };
-        Ok(Some(Inline::Image(
+        Ok(Some(Inline::image(
             attributes,
             alt,
             Target::new(url, title),
@@ -476,7 +480,7 @@ fn inline_wrapper(el: &Element) -> Option<fn(Vec<Inline>) -> Inline> {
 fn docbook_literal(el: &Element) -> String {
     let text = el.all_text();
     if !text.contains(['\r', '\n']) {
-        return text;
+        return text.into_string();
     }
     text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
 }

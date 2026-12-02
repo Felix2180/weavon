@@ -471,12 +471,14 @@ impl<'a> Iterator for EdgeChars<'a> {
             };
             match inline {
                 Inline::Space | Inline::SoftBreak | Inline::LineBreak => self.current = " ".chars(),
-                Inline::Str(text) | Inline::Code(_, text) | Inline::Math(_, text) => {
+                Inline::Str(text) | Inline::Math(_, text) => {
                     self.current = text.chars();
                 }
-                Inline::RawInline(format, text)
-                    if format.0 == "html" && text.starts_with("<br") =>
-                {
+                Inline::Code(b) => {
+                    let (_, text) = &**b;
+                    self.current = text.chars();
+                }
+                Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
                     self.current = " ".chars();
                 }
                 Inline::Quoted(kind, parts) => {
@@ -598,7 +600,7 @@ pub fn markup_to_inlines(
                     MarkupStyle::SmallCaps => add_font_variant(FontVariant::SmallCaps, inner),
                     MarkupStyle::Superscript => add_vertical_align(VerticalAlign::Sup, inner),
                     MarkupStyle::Subscript => add_vertical_align(VerticalAlign::Sub, inner),
-                    MarkupStyle::PlainSpan => vec![Inline::Span(Attr::default(), inner)],
+                    MarkupStyle::PlainSpan => vec![Inline::span(Attr::default(), inner)],
                     MarkupStyle::NoCase => add_text_case(
                         locale.language.as_ref(),
                         TextCase::PreserveCase,
@@ -634,7 +636,7 @@ pub fn finish(
 }
 
 fn span(class: &str, inlines: Vec<Inline>) -> Vec<Inline> {
-    vec![Inline::Span(
+    vec![Inline::span(
         Attr::new("", vec![class.into()], Vec::new()),
         inlines,
     )]
@@ -717,7 +719,7 @@ pub fn in_note(inlines: Vec<Inline>) -> Vec<Inline> {
 
 /// `addHyperlink`.
 pub fn add_hyperlink(url: &str, inlines: Vec<Inline>) -> Vec<Inline> {
-    vec![Inline::Link(
+    vec![Inline::link(
         Attr::default(),
         inlines,
         Target::new(url.to_owned(), ""),
@@ -733,11 +735,19 @@ fn children(inline: &Inline) -> Option<&Vec<Inline>> {
         | Inline::Superscript(parts)
         | Inline::Subscript(parts)
         | Inline::SmallCaps(parts)
-        | Inline::Quoted(_, parts)
-        | Inline::Cite(_, parts)
-        | Inline::Link(_, parts, _)
-        | Inline::Image(_, parts, _)
-        | Inline::Span(_, parts) => Some(parts),
+        | Inline::Quoted(_, parts) => Some(parts),
+        Inline::Cite(b) => {
+            let (_, parts) = &**b;
+            Some(parts)
+        }
+        Inline::Link(b) | Inline::Image(b) => {
+            let (_, parts, _) = &**b;
+            Some(parts)
+        }
+        Inline::Span(b) => {
+            let (_, parts) = &**b;
+            Some(parts)
+        }
         _ => None,
     }
 }
@@ -751,11 +761,19 @@ fn children_mut(inline: &mut Inline) -> Option<&mut Vec<Inline>> {
         | Inline::Superscript(parts)
         | Inline::Subscript(parts)
         | Inline::SmallCaps(parts)
-        | Inline::Quoted(_, parts)
-        | Inline::Cite(_, parts)
-        | Inline::Link(_, parts, _)
-        | Inline::Image(_, parts, _)
-        | Inline::Span(_, parts) => Some(parts),
+        | Inline::Quoted(_, parts) => Some(parts),
+        Inline::Cite(b) => {
+            let (_, parts) = &mut **b;
+            Some(parts)
+        }
+        Inline::Link(b) | Inline::Image(b) => {
+            let (_, parts, _) = &mut **b;
+            Some(parts)
+        }
+        Inline::Span(b) => {
+            let (_, parts) = &mut **b;
+            Some(parts)
+        }
         _ => None,
     }
 }
@@ -771,7 +789,7 @@ fn map_text(inlines: &mut [Inline], f: &dyn Fn(&str) -> String) {
     let mut pending: Vec<&mut Inline> = inlines.iter_mut().collect();
     while let Some(inline) = pending.pop() {
         if let Inline::Str(text) = inline {
-            *text = f(text);
+            *text = weavon_ast::Text::from(f(text));
         } else if let Some(parts) = children_mut(inline) {
             pending.extend(parts.iter_mut());
         }
@@ -819,7 +837,7 @@ fn drop_start(
             }
             Inline::Space | Inline::SoftBreak => {
                 if f(' ') {
-                    *inline = Inline::Str(String::new());
+                    *inline = Inline::Str(weavon_ast::Text::default());
                     emptied = true;
                     *changed = true;
                 } else {
@@ -875,7 +893,7 @@ fn drop_end(
             }
             Inline::Space | Inline::SoftBreak => {
                 if f(' ') {
-                    *inline = Inline::Str(String::new());
+                    *inline = Inline::Str(weavon_ast::Text::default());
                     emptied = true;
                     *changed = true;
                 } else {
@@ -938,11 +956,12 @@ fn convert_quotes(
 ) {
     for inline in inlines {
         match inline {
-            Inline::Span(attr, parts) if is_csl_quoted(attr) => {
+            Inline::Span(b) if is_csl_quoted(&b.0) => {
+                let (_, parts) = &mut **b;
                 let (open, close) = if outer_level { outer } else { inner };
                 convert_quotes(parts, !outer_level, outer, inner);
-                parts.insert(0, Inline::Str(open.clone()));
-                parts.push(Inline::Str(close.clone()));
+                parts.insert(0, Inline::Str(weavon_ast::Text::new(open)));
+                parts.push(Inline::Str(weavon_ast::Text::new(close)));
             }
             Inline::Span(..)
             | Inline::Quoted(..)
@@ -993,7 +1012,7 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
     let mut rest = inlines.into_iter().peekable();
     while let Some(inline) = rest.next() {
-        let quoted = matches!(&inline, Inline::Span(attr, _) if is_csl_quoted(attr))
+        let quoted = matches!(&inline, Inline::Span(b) if is_csl_quoted(&b.0))
             || matches!(inline, Inline::Quoted(..));
         let movable = matches!(rest.peek(), Some(Inline::Str(t)) if t.starts_with(['.', ',']));
         if !(quoted && movable) {
@@ -1005,8 +1024,9 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
             continue;
         };
         let mut chars = text.chars();
-        let first: String = chars.next().into_iter().collect();
-        let after = chars.as_str().to_owned();
+        let first_len = chars.next().map_or(0, char::len_utf8);
+        let first = weavon_ast::Text::new(&text[..first_len]);
+        let after = weavon_ast::Text::new(chars.as_str());
         let add = |mut parts: Vec<Inline>| {
             if !ends_with_punctuation(&parts) {
                 parts.push(Inline::Str(first.clone()));
@@ -1014,7 +1034,10 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
             parts
         };
         out.push(match inline {
-            Inline::Span(attr, parts) => Inline::Span(attr, add(parts)),
+            Inline::Span(b) => {
+                let (attr, parts) = *b;
+                Inline::span(attr, add(parts))
+            }
             Inline::Quoted(kind, parts) => Inline::Quoted(kind, add(parts)),
             other => other,
         });
@@ -1051,10 +1074,14 @@ pub fn stringify(inlines: &[Inline]) -> String {
         };
         match inline {
             Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
-            Inline::Str(text) | Inline::Code(_, text) | Inline::Math(_, text) => {
+            Inline::Str(text) | Inline::Math(_, text) => {
                 out.push_str(text);
             }
-            Inline::RawInline(format, text) if format.0 == "html" && text.starts_with("<br") => {
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                out.push_str(text);
+            }
+            Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
                 out.push(' ');
             }
             Inline::Quoted(kind, parts) => {

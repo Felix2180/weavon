@@ -116,25 +116,54 @@ export async function createWeavon(source) {
   return new WeavonClient(await createCoreWeavon(source));
 }
 
+const DEV_WASM_PATHS = [
+  "../../target/wasm32-unknown-unknown/dist/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/dist-wasm/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/release/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/debug/weavon_wasm.wasm",
+];
+
+async function resolveDefaultWasmPath() {
+  const envPath = globalThis.process?.env?.WEAVON_WASM_PATH;
+  if (envPath) {
+    return envPath;
+  }
+  if (import.meta.url.startsWith("file:")) {
+    const { stat } = await import("node:fs/promises");
+    const candidates = [
+      new URL("./weavon_wasm.wasm", import.meta.url),
+      ...DEV_WASM_PATHS.map((relative) => new URL(relative, import.meta.url)),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if ((await stat(candidate)).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Candidate does not exist; try the next location.
+      }
+    }
+  }
+  throw new WeavonError(
+    "loadWeavon could not find weavon_wasm.wasm next to the package or in WEAVON_WASM_PATH. " +
+      "Give the path, set WEAVON_WASM_PATH, or build the module with " +
+      "`cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf`.",
+    ResultCode.INVALID_ARG,
+  );
+}
+
 /**
  * Loads the module in Node.js and returns a `WeavonClient`.
  *
  * `source` is a file path, a `file:` URL, or a value that `createWeavon`
- * accepts. With no `source`, the function reads the path in the
- * `WEAVON_WASM_PATH` environment variable.
+ * accepts. With no `source`, the function checks `WEAVON_WASM_PATH`, then the
+ * packaged `weavon_wasm.wasm` next to this module, then workspace build
+ * outputs.
  */
 export async function loadWeavon(source) {
   let resolved = await source;
   if (resolved === undefined || resolved === null) {
-    resolved = globalThis.process?.env?.WEAVON_WASM_PATH;
-    if (!resolved) {
-      throw new WeavonError(
-        "loadWeavon needs the path of weavon_wasm.wasm. Give the path, or set WEAVON_WASM_PATH. " +
-          "Build the file with `cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf`. " +
-          "The build writes target/wasm32-unknown-unknown/dist/weavon_wasm.wasm.",
-        ResultCode.INVALID_ARG,
-      );
-    }
+    resolved = await resolveDefaultWasmPath();
   }
   if (typeof resolved === "string" || resolved instanceof URL) {
     const { readFile } = await import("node:fs/promises");

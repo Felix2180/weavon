@@ -34,7 +34,7 @@
 //!         if !inlines.is_empty() {
 //!             inlines.push(Inline::Space);
 //!         }
-//!         inlines.push(Inline::Str(word.to_string()));
+//!         inlines.push(Inline::Str((*word).into()));
 //!     }
 //!     Pandoc { meta: Default::default(), blocks: vec![Block::Para(inlines)] }
 //! }
@@ -492,17 +492,18 @@ impl Words {
 impl Visitor for Words {
     fn inline(&mut self, inline: &Inline) {
         match inline {
-            Inline::Str(text)
-            | Inline::Code(_, text)
-            | Inline::Math(_, text)
-            | Inline::RawInline(_, text) => self.add(text),
+            Inline::Str(text) | Inline::Math(_, text) => self.add(text),
+            Inline::Code(b) => self.add(&b.1),
+            Inline::RawInline(b) => self.add(&b.1),
             _ => {}
         }
     }
 
     fn block(&mut self, block: &Block) {
-        if let Block::CodeBlock(_, text) | Block::RawBlock(_, text) = block {
-            self.add(text);
+        match block {
+            Block::CodeBlock(b) => self.add(&b.1),
+            Block::RawBlock(b) => self.add(&b.1),
+            _ => {}
         }
     }
 }
@@ -569,13 +570,13 @@ impl Differ<'_, '_> {
     fn removed_blocks(&mut self, blocks: &[Block]) -> Block {
         self.changes += 1;
         self.words_removed += word_count(blocks);
-        Block::Div(self.mark(DELETION_CLASS), blocks.to_vec())
+        Block::div(self.mark(DELETION_CLASS), blocks.to_vec())
     }
 
     fn added_blocks(&mut self, blocks: &[Block]) -> Block {
         self.changes += 1;
         self.words_added += word_count(blocks);
-        Block::Div(self.mark(INSERTION_CLASS), blocks.to_vec())
+        Block::div(self.mark(INSERTION_CLASS), blocks.to_vec())
     }
 
     fn blocks(&mut self, old: &[Block], new: &[Block]) -> (Vec<Block>, Counts) {
@@ -621,20 +622,16 @@ impl Differ<'_, '_> {
         let block = match (old, new) {
             (Block::Para(a), Block::Para(b)) if word_level => Block::Para(self.inlines(a, b)),
             (Block::Plain(a), Block::Plain(b)) if word_level => Block::Plain(self.inlines(a, b)),
-            (Block::Header(old_level, _, a), Block::Header(level, attr, b))
-                if word_level && old_level == level =>
-            {
-                Block::Header(*level, attr.clone(), self.inlines(a, b))
+            (Block::Header(a), Block::Header(b)) if word_level && a.0 == b.0 => {
+                Block::header(b.0, b.1.clone(), self.inlines(&a.2, &b.2))
             }
-            (Block::Div(old_attr, a), Block::Div(attr, b)) if old_attr == attr => {
-                Block::Div(attr.clone(), self.blocks(a, b).0)
+            (Block::Div(a), Block::Div(b)) if a.0 == b.0 => {
+                Block::div(b.0.clone(), self.blocks(&a.1, &b.1).0)
             }
             (Block::BlockQuote(a), Block::BlockQuote(b)) => Block::BlockQuote(self.blocks(a, b).0),
             (Block::BulletList(a), Block::BulletList(b)) => Block::BulletList(self.items(a, b)),
-            (Block::OrderedList(old_attrs, a), Block::OrderedList(attrs, b))
-                if old_attrs == attrs =>
-            {
-                Block::OrderedList(*attrs, self.items(a, b))
+            (Block::OrderedList(a), Block::OrderedList(b)) if a.0 == b.0 => {
+                Block::ordered_list(b.0, self.items(&a.1, &b.1))
             }
             (Block::Table(a), Block::Table(b)) if same_table_shape(a, b) => {
                 Block::Table(Box::new(self.table(a, b)))
@@ -782,7 +779,7 @@ impl Differ<'_, '_> {
         if !deleted.is_empty() {
             self.changes += 1;
             self.words_removed += word_count(deleted.as_slice());
-            out.push(Inline::Span(
+            out.push(Inline::span(
                 self.mark(DELETION_CLASS),
                 std::mem::take(deleted),
             ));
@@ -790,7 +787,7 @@ impl Differ<'_, '_> {
         if !inserted.is_empty() {
             self.changes += 1;
             self.words_added += word_count(inserted.as_slice());
-            out.push(Inline::Span(
+            out.push(Inline::span(
                 self.mark(INSERTION_CLASS),
                 std::mem::take(inserted),
             ));
@@ -809,8 +806,8 @@ impl Differ<'_, '_> {
             Inline::Subscript(_) => Inline::Subscript(content),
             Inline::SmallCaps(_) => Inline::SmallCaps(content),
             Inline::Quoted(quote, _) => Inline::Quoted(*quote, content),
-            Inline::Span(attr, _) => Inline::Span(attr.clone(), content),
-            Inline::Link(attr, _, target) => Inline::Link(attr.clone(), content, target.clone()),
+            Inline::Span(b) => Inline::span(b.0.clone(), content),
+            Inline::Link(b) => Inline::link(b.0.clone(), content, b.2.clone()),
             _ => new.clone(),
         }
     }
@@ -839,9 +836,9 @@ fn inline_children(inline: &Inline) -> &[Inline] {
         | Inline::Superscript(c)
         | Inline::Subscript(c)
         | Inline::SmallCaps(c)
-        | Inline::Quoted(_, c)
-        | Inline::Span(_, c)
-        | Inline::Link(_, c, _) => c,
+        | Inline::Quoted(_, c) => c,
+        Inline::Span(b) => &b.1,
+        Inline::Link(b) => &b.1,
         _ => &[],
     }
 }
@@ -858,8 +855,8 @@ fn same_inline_shape(a: &Inline, b: &Inline) -> bool {
         | (Inline::Subscript(_), Inline::Subscript(_))
         | (Inline::SmallCaps(_), Inline::SmallCaps(_)) => true,
         (Inline::Quoted(q1, _), Inline::Quoted(q2, _)) => q1 == q2,
-        (Inline::Span(a1, _), Inline::Span(a2, _)) => a1 == a2,
-        (Inline::Link(a1, _, t1), Inline::Link(a2, _, t2)) => a1 == a2 && t1 == t2,
+        (Inline::Span(a), Inline::Span(b)) => a.0 == b.0,
+        (Inline::Link(a), Inline::Link(b)) => a.0 == b.0 && a.2 == b.2,
         _ => false,
     }
 }
@@ -944,7 +941,8 @@ fn prefix_lines(text: &str, first: &str, rest: &str) -> String {
 fn block_text(block: &Block) -> String {
     match block {
         Block::Plain(inlines) | Block::Para(inlines) => inlines_text(inlines),
-        Block::Header(level, _, inlines) => {
+        Block::Header(b) => {
+            let (level, _, inlines) = &**b;
             let marks = "#".repeat(usize::try_from(*level).unwrap_or(1).max(1));
             format!("{marks} {}", inlines_text(inlines))
         }
@@ -952,8 +950,8 @@ fn block_text(block: &Block) -> String {
             let lines: Vec<String> = lines.iter().map(|line| inlines_text(line)).collect();
             lines.join("\n")
         }
-        Block::CodeBlock(_, text) => format!("```\n{text}\n```"),
-        Block::RawBlock(_, text) => text.clone(),
+        Block::CodeBlock(b) => format!("```\n{}\n```", b.1),
+        Block::RawBlock(b) => b.1.to_string(),
         Block::BlockQuote(blocks) => prefix_lines(&blocks_text(blocks), "> ", "> "),
         Block::BulletList(items) => {
             let items: Vec<String> = items
@@ -962,7 +960,8 @@ fn block_text(block: &Block) -> String {
                 .collect();
             items.join("\n")
         }
-        Block::OrderedList(attrs, items) => {
+        Block::OrderedList(b) => {
+            let (attrs, items) = &**b;
             let items: Vec<String> = items
                 .iter()
                 .zip(attrs.start..)
@@ -990,17 +989,20 @@ fn block_text(block: &Block) -> String {
         }
         Block::HorizontalRule => "---".into(),
         Block::Table(table) => table_text(table),
-        Block::Figure(_, _, blocks) => blocks_text(blocks),
-        Block::Div(attr, blocks) => match change_class(attr) {
-            Some(added) => {
-                let parts: Vec<String> = blocks
-                    .iter()
-                    .map(|block| wrap(&block_text(block), added))
-                    .collect();
-                parts.join("\n\n")
+        Block::Figure(b) => blocks_text(&b.2),
+        Block::Div(b) => {
+            let (attr, blocks) = &**b;
+            match change_class(attr) {
+                Some(added) => {
+                    let parts: Vec<String> = blocks
+                        .iter()
+                        .map(|block| wrap(&block_text(block), added))
+                        .collect();
+                    parts.join("\n\n")
+                }
+                None => blocks_text(blocks),
             }
-            None => blocks_text(blocks),
-        },
+        }
     }
 }
 
@@ -1049,17 +1051,17 @@ fn inlines_text(inlines: &[Inline]) -> String {
     while index < inlines.len() {
         let inline = &inlines[index];
         index += 1;
-        if let Inline::Span(attr, content) = inline
-            && change_class(attr) == Some(false)
-            && let Some(Inline::Span(next_attr, next)) = inlines.get(index)
-            && change_class(next_attr) == Some(true)
+        if let Inline::Span(b) = inline
+            && change_class(&b.0) == Some(false)
+            && let Some(Inline::Span(next_b)) = inlines.get(index)
+            && change_class(&next_b.0) == Some(true)
         {
             index += 1;
             let _ = write!(
                 out,
                 "{{~~{}~>{}~~}}",
-                inlines_text(content),
-                inlines_text(next)
+                inlines_text(&b.1),
+                inlines_text(&next_b.1)
             );
             continue;
         }
@@ -1070,32 +1072,29 @@ fn inlines_text(inlines: &[Inline]) -> String {
 
 fn inline_text(inline: &Inline) -> String {
     match inline {
-        Inline::Str(text) => text.clone(),
+        Inline::Str(text) => text.to_string(),
         Inline::Space | Inline::SoftBreak => " ".into(),
         Inline::LineBreak => "\n".into(),
-        Inline::Code(_, text) => format!("`{text}`"),
+        Inline::Code(b) => format!("`{}`", b.1),
         Inline::Math(_, text) => format!("${text}$"),
-        Inline::RawInline(_, text) => text.clone(),
+        Inline::RawInline(b) => b.1.to_string(),
         Inline::Emph(content) => format!("_{}_", inlines_text(content)),
         Inline::Strong(content) => format!("**{}**", inlines_text(content)),
         Inline::Strikeout(content) => format!("~~{}~~", inlines_text(content)),
         Inline::Superscript(content) => format!("^{}^", inlines_text(content)),
         Inline::Subscript(content) => format!("~{}~", inlines_text(content)),
-        Inline::Underline(content) | Inline::SmallCaps(content) | Inline::Cite(_, content) => {
-            inlines_text(content)
-        }
+        Inline::Underline(content) | Inline::SmallCaps(content) => inlines_text(content),
+        Inline::Cite(b) => inlines_text(&b.1),
         Inline::Quoted(QuoteType::DoubleQuote, content) => {
             format!("\"{}\"", inlines_text(content))
         }
         Inline::Quoted(QuoteType::SingleQuote, content) => format!("'{}'", inlines_text(content)),
-        Inline::Link(_, content, target) => format!("[{}]({})", inlines_text(content), target.url),
-        Inline::Image(_, content, target) => {
-            format!("![{}]({})", inlines_text(content), target.url)
-        }
+        Inline::Link(b) => format!("[{}]({})", inlines_text(&b.1), b.2.url),
+        Inline::Image(b) => format!("![{}]({})", inlines_text(&b.1), b.2.url),
         Inline::Note(blocks) => format!("^[{}]", blocks_text(blocks)),
-        Inline::Span(attr, content) => match change_class(attr) {
-            Some(added) => wrap(&inlines_text(content), added),
-            None => inlines_text(content),
+        Inline::Span(b) => match change_class(&b.0) {
+            Some(added) => wrap(&inlines_text(&b.1), added),
+            None => inlines_text(&b.1),
         },
     }
 }

@@ -132,7 +132,7 @@ fn entry(host: &Host, call: &Call) -> Peek<Value> {
         Some(time) => time,
         None => host.system(|context| Ok(context.host().current_time().unix_seconds))?,
     };
-    new_entry(cx.lua, path, contents, time)
+    new_entry(cx.lua, path.into_string(), contents, time)
 }
 
 struct EntryContents {
@@ -159,7 +159,7 @@ fn read_entry_value(cx: &Cx, value: &Value) -> Peek<EntryContents> {
     let path = cx.text(&entry_field(cx, &data, "path")?)?;
     let modtime = cx.integral(&entry_field(cx, &data, "modtime")?)?;
     Ok(EntryContents {
-        path,
+        path: path.into_string(),
         modtime,
         contents: data.borrow::<LuaEntry>()?.0.contents.clone(),
     })
@@ -217,7 +217,9 @@ fn option_text(cx: &Cx, opts: Option<&Table>, key: &str, default: &str) -> Peek<
     if matches!(value, Value::Nil) {
         Ok(default.into())
     } else {
-        cx.text(&value).map_err(PeekError::thrown)
+        cx.text(&value)
+            .map(weavon_ast::Text::into_string)
+            .map_err(PeekError::thrown)
     }
 }
 
@@ -366,7 +368,11 @@ fn read_paths(host: &Host, call: &Call) -> Peek<Value> {
                         .into_iter()
                         .rev()
                         .filter(|child| !child.starts_with("._"))
-                        .map(|child| Path::new(&path).join(child).to_string_lossy().into_owned()),
+                        .map(|child| {
+                            weavon_ast::Text::new(
+                                Path::new(&path).join(child).to_string_lossy().as_ref(),
+                            )
+                        }),
                 );
             }
             files.push(file);

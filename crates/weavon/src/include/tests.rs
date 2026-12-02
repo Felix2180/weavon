@@ -7,8 +7,7 @@ use crate::util::stringify_blocks;
 fn context(files: &[(&str, &str)]) -> Context {
     let mut host = PureHost::sandboxed();
     for (path, text) in files {
-        host.files
-            .insert((*path).to_owned(), text.as_bytes().to_vec());
+        host.files.insert((*path).into(), text.as_bytes().to_vec());
     }
     Context::new(Box::new(host)).with_compat(CompatMode::Native)
 }
@@ -41,7 +40,7 @@ fn a_fenced_div_includes_a_file() {
     );
     assert_eq!(included, ["part.md"]);
     assert_eq!(doc.blocks.len(), 4);
-    assert!(matches!(&doc.blocks[1], Block::Header(1, _, _)));
+    assert!(matches!(&doc.blocks[1], Block::Header(b) if b.0 == 1));
     assert_eq!(
         stringify_blocks(&doc.blocks),
         "Before Part Part text. After"
@@ -78,7 +77,7 @@ fn line_ranges_select_lines() {
         );
         assert_eq!(
             doc.blocks,
-            [Block::CodeBlock(
+            [Block::code_block(
                 Attr::new("", vec!["text".into()], vec![]),
                 expected.into()
             )],
@@ -96,7 +95,7 @@ fn snippet_markers_code_and_dedent() {
     );
     assert_eq!(
         doc.blocks,
-        [Block::CodeBlock(
+        [Block::code_block(
             Attr::new("", vec!["rust".into()], vec![]),
             "fn main() {\n    run();\n}".into()
         )]
@@ -113,7 +112,10 @@ fn headings_shift_and_clamp() {
         .blocks
         .iter()
         .filter_map(|block| match block {
-            Block::Header(level, _, _) => Some(*level),
+            Block::Header(b) => {
+                let (level, _, _) = &**b;
+                Some(*level)
+            }
             _ => None,
         })
         .collect();

@@ -115,7 +115,7 @@ impl Renderer<'_> {
             let value = doc.meta.0.get("toc-title");
             let default_title = [Inline::Str(match value {
                 Some(MetaValue::MetaString(text)) => text.clone(),
-                _ => gallery.to_owned(),
+                _ => weavon_ast::Text::new(gallery),
             })];
             let title = match value {
                 Some(MetaValue::MetaString(text)) if text.is_empty() => &[][..],
@@ -155,7 +155,8 @@ impl Renderer<'_> {
                     .translations
                     .as_ref()
                     .and_then(|translations| translations.get(term))
-                    .map_or_else(|| gallery.to_owned(), String::to_owned);
+                    .cloned()
+                    .unwrap_or_else(|| weavon_ast::Text::new(gallery));
                 let instruction = format!(r#"TOC \h \z \t "{style}" \c"#);
                 fields.insert(
                     field,
@@ -172,11 +173,11 @@ impl Renderer<'_> {
             let source = weavon_data::default_template("docx")
                 .ok_or_else(|| Error::Template("The DOCX template is missing.".into()))?;
             fallback = Template::compile("default.openxml", source, 128, &mut |path| {
-                Err::<String, _>(Error::Template(format!(
-                    "The template partial {path} is missing."
-                )))
+                Err::<String, _>(Error::Template(
+                    format!("The template partial {path} is missing.").into(),
+                ))
             })
-            .map_err(|error| Error::Template(error.to_string()))?;
+            .map_err(|error| Error::Template(error.to_string().into()))?;
             &fallback
         };
         let limit = self
@@ -299,7 +300,7 @@ fn property(value: &MetaValue) -> String {
         MetaValue::MetaBool(true) => "True".into(),
         MetaValue::MetaBool(false) => "False".into(),
         MetaValue::MetaList(_) | MetaValue::MetaMap(_) => String::new(),
-        _ => stringify_meta(value),
+        _ => (stringify_meta(value)).into_string(),
     }
 }
 

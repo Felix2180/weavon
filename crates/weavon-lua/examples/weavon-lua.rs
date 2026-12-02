@@ -14,7 +14,8 @@ use weavon_core::{Context, Error};
 use weavon_lua::{FilterEnvironment, LuaFilter, LuaRuntime, Mode, apply_filter};
 
 fn run(args: &[String]) -> Result<(), Error> {
-    let read = |file: &String| std::fs::read(file).map_err(|e| Error::Io(format!("{file}: {e}")));
+    let read =
+        |file: &String| std::fs::read(file).map_err(|e| Error::Io(format!("{file}: {e}").into()));
     match args {
         [command, file] if command == "lua" || command == "restricted" => {
             let mode = if command == "lua" {
@@ -29,8 +30,9 @@ fn run(args: &[String]) -> Result<(), Error> {
             let mut input = String::new();
             std::io::stdin()
                 .read_to_string(&mut input)
-                .map_err(|e| Error::Io(e.to_string()))?;
-            let mut doc = json::from_json(&input).map_err(|e| Error::Parse(e.to_string()))?;
+                .map_err(|e| Error::Io(e.to_string().into()))?;
+            let mut doc =
+                json::from_json(&input).map_err(|e| Error::Parse(e.to_string().into()))?;
             let format = rest.first().map_or("json", String::as_str);
             let filter = LuaFilter {
                 path: file,
@@ -45,10 +47,10 @@ fn run(args: &[String]) -> Result<(), Error> {
             text.push('\n');
             std::io::stdout()
                 .write_all(text.as_bytes())
-                .map_err(|e| Error::Io(e.to_string()))
+                .map_err(|e| Error::Io(e.to_string().into()))
         }
         _ => Err(Error::Option(
-            "usage: weavon-lua lua|restricted FILE, or weavon-lua filter FILE [FORMAT]".to_string(),
+            "usage: weavon-lua lua|restricted FILE, or weavon-lua filter FILE [FORMAT]".into(),
         )),
     }
 }

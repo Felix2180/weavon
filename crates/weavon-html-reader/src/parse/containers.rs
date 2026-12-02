@@ -6,19 +6,19 @@ impl<'a> Parser<'a> {
         let content = self.inlines_in("div")?;
         let mut lines: Vec<Vec<Inline>> = Vec::new();
         let mut line = Inlines::new();
-        for inline in content.0 {
+        for inline in content.into_exact() {
             if inline == Inline::LineBreak {
-                lines.push(std::mem::take(&mut line).0);
+                lines.push(std::mem::take(&mut line).into_exact());
             } else {
                 line.0.push(inline);
             }
         }
-        lines.push(line.0);
+        lines.push(line.into_exact());
         let lines = lines
             .into_iter()
             .map(|line| {
                 // A newline inside a line is not kept.
-                let mut line = Inlines(line).trimmed().0;
+                let mut line = Inlines(line).trimmed().into_exact();
                 line.retain(|inline| *inline != Inline::SoftBreak);
                 line
             })
@@ -28,16 +28,20 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn figure(&mut self, out: &mut Vec<Block>) -> Parse<()> {
-        let Some(TokenKind::Open(_, attributes)) = self.peek() else {
+        let Some(BorrowedTokenKind::Open(_, attr_range)) = self.peek() else {
             return Err(Stop::Fail);
         };
+        let attributes = self.attrs(*attr_range);
         let attr = to_attr(&clean_attributes(attributes));
         let (content, caption) = self.nested(|parser| {
             parser.pos += 1;
             let mut content = Vec::new();
             let mut caption = Vec::new();
             while !parser.ends("figure") {
-                if matches!(parser.peek(), Some(TokenKind::Open(name, _)) if name == "figcaption") {
+                if matches!(
+                    parser.peek(),
+                    Some(BorrowedTokenKind::Open(name, _)) if name == "figcaption"
+                ) {
                     caption.append(&mut parser.blocks_in("figcaption")?);
                 } else {
                     parser.block(&mut content)?;
@@ -49,16 +53,19 @@ impl<'a> Parser<'a> {
             short: None,
             long: caption,
         };
-        out.push(Block::Figure(attr, caption, content));
+        out.push(Block::figure(attr, caption, content));
         Ok(())
     }
 
     pub(super) fn pre(&mut self, out: &mut Vec<Block>) -> Parse<()> {
-        let Some(TokenKind::Open(_, pre_attributes)) = self.peek() else {
+        let Some(BorrowedTokenKind::Open(_, pre_range)) = self.peek() else {
             return Err(Stop::Fail);
         };
+        let pre_attributes = self.attrs(*pre_range);
         let code = match self.toks.get(self.pos + 1).map(|token| &token.kind) {
-            Some(TokenKind::Open(name, attributes)) if name == "code" => Some(attributes),
+            Some(BorrowedTokenKind::Open(name, code_range)) if name == "code" => {
+                Some(self.attrs(*code_range))
+            }
             _ => None,
         };
         let Some(code_attributes) = code else {
@@ -70,18 +77,30 @@ impl<'a> Parser<'a> {
             out.append(&mut content?);
             return Ok(());
         };
-        let mut joined = pre_attributes.clone();
-        joined.extend(code_attributes.iter().cloned());
-        let mut attr = to_attr(&clean_attributes(&joined));
+        let clean = clean_attributes_iter(
+            pre_attributes
+                .iter()
+                .chain(code_attributes.iter())
+                .map(|(k, v)| (k.as_ref(), v.as_ref())),
+        );
+        let mut attr = to_attr(&clean);
         for class in &mut attr.classes {
             if let Some(language) = class.strip_prefix("language-") {
-                *class = language.to_owned();
+                *class = weavon_ast::Text::new(language);
             }
         }
         let end = self.element_end("pre");
-        let mut text = String::new();
-        for token in self.toks.get(self.pos..end).unwrap_or_default() {
-            if let TokenKind::Text(piece) = &token.kind {
+        let slice = self.toks.get(self.pos..end).unwrap_or_default();
+        let cap: usize = slice
+            .iter()
+            .filter_map(|token| match &token.kind {
+                BorrowedTokenKind::Text(piece) => Some(piece.len()),
+                _ => None,
+            })
+            .sum();
+        let mut text = Text::with_capacity(cap);
+        for token in slice {
+            if let BorrowedTokenKind::Text(piece) = &token.kind {
                 text.push_str(piece);
             }
         }
@@ -89,14 +108,15 @@ impl<'a> Parser<'a> {
             text.pop();
         }
         self.pos = end;
-        out.push(Block::CodeBlock(attr, text));
+        out.push(Block::code_block(attr, text));
         Ok(())
     }
 
     pub(super) fn list(&mut self, out: &mut Vec<Block>) -> Parse<()> {
-        let Some(TokenKind::Open(name, attributes)) = self.peek() else {
+        let Some(BorrowedTokenKind::Open(name, attr_range)) = self.peek() else {
             return Err(Stop::Fail);
         };
+        let attributes = self.attrs(*attr_range);
         let ordered = name == "ol";
         let clean = clean_attributes(attributes);
         let items = self.nested(|parser| {
@@ -105,13 +125,14 @@ impl<'a> Parser<'a> {
             while !parser.ends(name) {
                 parser.step()?;
                 match parser.peek() {
-                    Some(TokenKind::Open(tag, item_attributes)) if tag == "li" => {
+                    Some(BorrowedTokenKind::Open(tag, item_range)) if tag == "li" => {
+                        let item_attributes = parser.attrs(*item_range);
                         let item = parser.list_item(item_attributes)?;
                         items.push(item);
                     }
-                    Some(TokenKind::Text(text)) if is_blank(text) => parser.pos += 1,
-                    Some(TokenKind::Comment(_)) => parser.pos += 1,
-                    Some(TokenKind::Close(_)) => return Err(Stop::Fail),
+                    Some(BorrowedTokenKind::Text(text)) if is_blank(text) => parser.pos += 1,
+                    Some(BorrowedTokenKind::Comment(_)) => parser.pos += 1,
+                    Some(BorrowedTokenKind::Close(_)) => return Err(Stop::Fail),
                     _ => {
                         let mut blocks = Vec::new();
                         parser.block(&mut blocks)?;
@@ -133,21 +154,19 @@ impl<'a> Parser<'a> {
             .map(|item| fix_plains(item, true))
             .collect();
         out.push(if ordered {
-            Block::OrderedList(list_attributes(&clean), items)
+            Block::ordered_list(list_attributes(&clean), items)
         } else {
             Block::BulletList(items)
         });
         Ok(())
     }
 
-    fn list_item(&mut self, attributes: &[(Text, Text)]) -> Parse<Vec<Block>> {
+    fn list_item(&mut self, attributes: &[BorrowedAttr<'_>]) -> Parse<Vec<Block>> {
         let was = std::mem::replace(&mut self.in_list_item, true);
         let content = self.blocks_in("li");
         self.in_list_item = was;
         let mut content = content?;
-        let id = attribute(&clean_attributes(attributes), "id")
-            .unwrap_or_default()
-            .to_owned();
+        let id = Text::new(attribute(&clean_attributes(attributes), "id").unwrap_or_default());
         if id.is_empty() {
             return Ok(content);
         }
@@ -155,10 +174,10 @@ impl<'a> Parser<'a> {
         match content.first_mut() {
             Some(Block::Plain(inlines)) => {
                 let inner = std::mem::take(inlines);
-                inlines.push(Inline::Span(attr, inner));
+                inlines.push(Inline::span(attr, inner));
                 Ok(content)
             }
-            _ => Ok(vec![Block::Div(attr, content)]),
+            _ => Ok(vec![Block::div(attr, content)]),
         }
     }
 
@@ -226,7 +245,7 @@ impl<'a> Parser<'a> {
             if definitions.is_empty() {
                 return Err(Stop::Fail);
             }
-            items.push((term.0, definitions));
+            items.push((term.into_exact(), definitions));
         }
     }
 
@@ -234,7 +253,7 @@ impl<'a> Parser<'a> {
     /// definition list, which it consumes.
     fn ends_definition_list(&mut self) -> bool {
         match self.peek() {
-            Some(TokenKind::Close(name)) if name == "dl" => {
+            Some(BorrowedTokenKind::Close(name)) if name == "dl" => {
                 self.pos += 1;
                 true
             }
@@ -243,7 +262,7 @@ impl<'a> Parser<'a> {
     }
 
     fn at_open(&self, tag: &str) -> bool {
-        matches!(self.peek(), Some(TokenKind::Open(name, _)) if name == tag)
+        matches!(self.peek(), Some(BorrowedTokenKind::Open(name, _)) if name == tag)
     }
 
     /// Moves to the next `dt` or `dd` open tag or to the `dl` close tag.
@@ -277,7 +296,7 @@ pub(crate) fn fix_plains(mut blocks: Vec<Block>, in_list: bool) -> Vec<Block> {
 }
 
 /// The attributes of an ordered list: the start number and the number style.
-fn list_attributes(clean: &[(Text, Text)]) -> ListAttributes {
+fn list_attributes(clean: &[(&str, &str)]) -> ListAttributes {
     let start = attribute(clean, "start")
         .and_then(read_integer)
         .unwrap_or(1);

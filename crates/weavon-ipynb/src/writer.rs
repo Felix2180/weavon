@@ -13,7 +13,7 @@ use weavon_archive::media::{
     base64_encode, decode_data_uri, decode_percent_bytes, mime_from_extension,
 };
 use weavon_ast::{
-    Attr, Block, Inline, Meta, MetaValue, Pandoc, json::parse_value, walk::walk_inlines_mut,
+    Attr, Block, Inline, Meta, MetaValue, Pandoc, Text, json::parse_value, walk::walk_inlines_mut,
 };
 use weavon_core::{
     Context, Error, Result, WriterOptions,
@@ -89,11 +89,7 @@ enum CellOutput {
     },
 }
 
-pub(crate) fn write(
-    doc: &Pandoc,
-    options: &WriterOptions,
-    context: &mut Context,
-) -> Result<String> {
+pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Text> {
     let limit = usize::try_from(
         context
             .limits
@@ -110,11 +106,11 @@ pub(crate) fn write(
             .blocks
             .iter()
             .filter_map(|block| {
-                if let Block::Div(attr, _) = block
+                if let Block::Div(b) = block
                     && cell_kind(block).is_some()
-                    && valid_id(&attr.id)
+                    && valid_id(&b.0.id)
                 {
-                    return Some(attr.id.clone());
+                    return Some(b.0.id.to_string());
                 }
                 None
             })
@@ -145,7 +141,7 @@ pub(crate) fn write(
             .filter(|(key, _)| !matches!(key.as_str(), "nbformat" | "nbformat_minor"))
             .map(|(key, value)| {
                 Ok((
-                    key.clone(),
+                    key.to_string(),
                     meta_json(value, 0, writer.context.limits.max_nesting_depth)?,
                 ))
             })
@@ -172,7 +168,9 @@ pub(crate) fn write(
         ))
         .map_err(|_| budget_error())?;
     output.bytes.push(b'\n');
-    String::from_utf8(output.bytes).map_err(|_| budget_error())
+    String::from_utf8(output.bytes)
+        .map(Into::into)
+        .map_err(|_| budget_error())
 }
 
 // Serde formats the notebook structure. Raw values use the same indentation,
@@ -318,9 +316,10 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
 }
 
 fn cell_kind(block: &Block) -> Option<&'static str> {
-    let Block::Div(attr, _) = block else {
+    let Block::Div(b) = block else {
         return None;
     };
+    let (attr, _) = &**b;
     if !attr.has_class("cell") {
         return None;
     }
@@ -360,14 +359,18 @@ impl NotebookWriter<'_> {
     }
 
     fn cell(&mut self, block: &Block) -> Result<Option<Cell>> {
-        let Block::Div(attr, blocks) = block else {
+        let Block::Div(b) = block else {
             return Ok(None);
         };
+        let (attr, blocks) = &**b;
         let cell = match cell_kind(block) {
             Some("markdown") => self.markdown(attr, blocks)?,
             Some("code") => {
                 let (source, body) = match blocks.split_first() {
-                    Some((Block::CodeBlock(_, source), remainder)) => (source.as_str(), remainder),
+                    Some((Block::CodeBlock(b), remainder)) => {
+                        let (_, source) = &**b;
+                        (source.as_str(), remainder)
+                    }
                     _ => ("", blocks.as_slice()),
                 };
                 charge(&mut self.budget, source.len())?;
@@ -386,9 +389,10 @@ impl NotebookWriter<'_> {
                 }
             }
             Some("raw") => {
-                let [Block::RawBlock(format, source)] = blocks.as_slice() else {
+                let [Block::RawBlock(b)] = blocks.as_slice() else {
                     return Ok(None);
                 };
+                let (format, source) = &**b;
                 charge(&mut self.budget, source.len())?;
                 let mut metadata = Map::new();
                 if format.0 != "ipynb" {
@@ -414,7 +418,7 @@ impl NotebookWriter<'_> {
             .filter(|(key, _)| !skip_count || key != "execution_count")
             .map(|(key, value)| {
                 charge(&mut self.budget, key.len())?;
-                Ok((key.clone(), self.attr_value(value)?))
+                Ok((key.to_string(), self.attr_value(value)?))
             })
             .collect()
     }
@@ -445,13 +449,14 @@ impl NotebookWriter<'_> {
         let mut attachments = BTreeMap::new();
         let mut status = Ok(());
         walk_inlines_mut(&mut doc, |inline| {
-            if let Inline::Image(_, _, target) = inline
+            if let Inline::Image(b) = inline
                 && status.is_ok()
-                && !target.url.starts_with("data:")
+                && !b.2.url.starts_with("data:")
             {
-                if !attachments.contains_key(&target.url) {
+                let (_, _, target) = &mut **b;
+                if !attachments.contains_key(target.url.as_str()) {
                     status = self.image(&target.url).map(|(mime, data)| {
-                        attachments.insert(target.url.clone(), [(mime, data)].into());
+                        attachments.insert(target.url.to_string(), [(mime, data)].into());
                     });
                 }
                 target.url.insert_str(0, "attachment:");
@@ -474,15 +479,19 @@ impl NotebookWriter<'_> {
     }
 
     fn output(&mut self, block: &Block) -> Result<Option<CellOutput>> {
-        let Block::Div(attr, blocks) = block else {
+        let Block::Div(b) = block else {
             return Ok(None);
         };
+        let (attr, blocks) = &**b;
         if !attr.has_class("output") {
             return Ok(None);
         }
         if attr.has_class("stream") || attr.has_class("error") {
             let Some(code) = blocks.iter().find_map(|block| match block {
-                Block::CodeBlock(_, code) => Some(code),
+                Block::CodeBlock(b) => {
+                    let (_, code) = &**b;
+                    Some(code)
+                }
                 _ => None,
             }) else {
                 return Ok(None);
@@ -497,7 +506,7 @@ impl NotebookWriter<'_> {
                     return Ok(None);
                 };
                 return Ok(Some(CellOutput::Stream {
-                    name: name.clone(),
+                    name: name.to_string(),
                     text: lines(code),
                 }));
             }
@@ -515,23 +524,27 @@ impl NotebookWriter<'_> {
         let mut data = Map::new();
         for block in blocks {
             match block {
-                Block::CodeBlock(attr, source) if attr.has_class("json") => {
+                Block::CodeBlock(b) if b.0.has_class("json") => {
+                    let (_, source) = &**b;
                     if let Some(json) = self.parse_json(source)? {
                         data.insert("application/json".into(), json);
                     }
                 }
-                Block::CodeBlock(_, source) => {
+                Block::CodeBlock(b) => {
+                    let (_, source) = &**b;
                     charge(&mut self.budget, source.len())?;
                     data.insert("text/plain".into(), json_lines(source));
                 }
-                Block::RawBlock(format, source) => {
+                Block::RawBlock(b) => {
+                    let (format, source) = &**b;
                     if let Some(mime) = mime_for_format(&format.0) {
                         charge(&mut self.budget, source.len())?;
                         data.insert(mime.into(), json_lines(source));
                     }
                 }
                 Block::Para(inlines) | Block::Plain(inlines) => {
-                    if let [Inline::Image(attr, _, target)] = inlines.as_slice() {
+                    if let [Inline::Image(b)] = inlines.as_slice() {
+                        let (attr, _, target) = &**b;
                         let (mime, value) = self.image(&target.url)?;
                         data.insert(mime, value);
                         metadata.extend(self.attrs(attr, false)?);
@@ -561,18 +574,22 @@ impl NotebookWriter<'_> {
             if media.contents.len() as u64 > limit {
                 return Err(budget_error());
             }
-            (media.mime_type.clone(), media.contents.clone())
+            (media.mime_type.to_string(), media.contents.clone())
         } else if let Some(media) = decode_data_uri(url, limit) {
             media
         } else if url.starts_with("http://") || url.starts_with("https://") {
             let (bytes, mime) = self.context.host().fetch_url(url, &[])?;
-            (mime.unwrap_or_else(|| guess_mime(url).into()), bytes)
+            (
+                mime.map(|m| m.into_string())
+                    .unwrap_or_else(|| guess_mime(url).into()),
+                bytes,
+            )
         } else {
             let path = decode_percent_bytes(url, url.len()).and_then(|b| String::from_utf8(b).ok());
             let path = path.as_deref().unwrap_or(url);
             let mut contents = None;
             for folder in self.context.state.resource_path.clone() {
-                let candidate = Path::new(&folder).join(path);
+                let candidate = Path::new(folder.as_str()).join(path);
                 if let Ok(bytes) = self.context.read_file_limited(
                     &candidate.to_string_lossy(),
                     usize::try_from(limit).unwrap_or(usize::MAX),
@@ -638,7 +655,7 @@ fn meta_json(value: &MetaValue, depth: usize, max_depth: usize) -> Result<Json> 
     Ok(match value {
         MetaValue::MetaMap(map) => Json::Object(
             map.iter()
-                .map(|(key, value)| Ok((key.clone(), meta_json(value, depth + 1, max_depth)?)))
+                .map(|(key, value)| Ok((key.to_string(), meta_json(value, depth + 1, max_depth)?)))
                 .collect::<Result<_>>()?,
         ),
         MetaValue::MetaList(values) => Json::Array(
@@ -648,7 +665,7 @@ fn meta_json(value: &MetaValue, depth: usize, max_depth: usize) -> Result<Json> 
                 .collect::<Result<_>>()?,
         ),
         MetaValue::MetaBool(value) => Json::Bool(*value),
-        _ => Json::String(stringify_meta(value)),
+        _ => Json::String(stringify_meta(value).into_string()),
     })
 }
 
@@ -676,14 +693,24 @@ fn check_depth(doc: &Pandoc, limit: usize) -> Result<()> {
             Blocks(blocks) => {
                 for block in blocks {
                     match block {
-                        Block::Plain(nodes) | Block::Para(nodes) | Block::Header(_, _, nodes) => {
+                        Block::Plain(nodes) | Block::Para(nodes) => push(Inlines(nodes)),
+                        Block::Header(b) => {
+                            let (_, _, nodes) = &**b;
                             push(Inlines(nodes))
                         }
-                        Block::BlockQuote(blocks) | Block::Div(_, blocks) => push(Blocks(blocks)),
+                        Block::BlockQuote(blocks) => push(Blocks(blocks)),
+                        Block::Div(b) => {
+                            let (_, blocks) = &**b;
+                            push(Blocks(blocks))
+                        }
                         Block::LineBlock(lines) => {
                             lines.iter().for_each(|line| push(Inlines(line)))
                         }
-                        Block::OrderedList(_, items) | Block::BulletList(items) => {
+                        Block::BulletList(items) => {
+                            items.iter().for_each(|item| push(Blocks(item)))
+                        }
+                        Block::OrderedList(b) => {
+                            let (_, items) = &**b;
                             items.iter().for_each(|item| push(Blocks(item)))
                         }
                         Block::DefinitionList(items) => {
@@ -707,7 +734,8 @@ fn check_depth(doc: &Pandoc, limit: usize) -> Result<()> {
                                 push(Blocks(&cell.content));
                             }
                         }
-                        Block::Figure(_, caption, body) => {
+                        Block::Figure(b) => {
+                            let (_, caption, body) = &**b;
                             push(Blocks(body));
                             push(Blocks(&caption.long));
                             if let Some(short) = &caption.short {
@@ -728,11 +756,17 @@ fn check_depth(doc: &Pandoc, limit: usize) -> Result<()> {
                         | Inline::Superscript(nodes)
                         | Inline::Subscript(nodes)
                         | Inline::SmallCaps(nodes)
-                        | Inline::Quoted(_, nodes)
-                        | Inline::Link(_, nodes, _)
-                        | Inline::Image(_, nodes, _)
-                        | Inline::Span(_, nodes) => push(Inlines(nodes)),
-                        Inline::Cite(citations, nodes) => {
+                        | Inline::Quoted(_, nodes) => push(Inlines(nodes)),
+                        Inline::Link(b) | Inline::Image(b) => {
+                            let (_, nodes, _) = &**b;
+                            push(Inlines(nodes))
+                        }
+                        Inline::Span(b) => {
+                            let (_, nodes) = &**b;
+                            push(Inlines(nodes))
+                        }
+                        Inline::Cite(b) => {
+                            let (citations, nodes) = &**b;
                             push(Inlines(nodes));
                             for citation in citations {
                                 push(Inlines(&citation.prefix));

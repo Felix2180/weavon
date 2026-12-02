@@ -28,7 +28,9 @@ fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result
         return Err(weavon_core::Error::App("Missing Org writer.".into()));
     };
     assert!(writer.renders_template());
-    writer.write(doc, options, context)
+    writer
+        .write(doc, options, context)
+        .map(weavon_ast::Text::into_string)
 }
 
 #[test]
@@ -37,9 +39,9 @@ fn headings_tables_and_figures() -> Result<()> {
     let doc = read(input, &mut Context::pure())?;
     assert_eq!(doc.blocks.len(), 3);
     assert!(
-        matches!(&doc.blocks[0], Block::Header(1, attr, text) if attr.id == "chosen" && stringify(text) == "TODO Heading tag")
+        matches!(&doc.blocks[0], Block::Header(b) if b.0 == 1 && b.1.id == "chosen" && stringify(&b.2) == "TODO Heading tag")
     );
-    assert!(matches!(&doc.blocks[1], Block::Figure(_, caption, _) if caption.long.len() == 1));
+    assert!(matches!(&doc.blocks[1], Block::Figure(b) if b.1.long.len() == 1));
     assert!(
         matches!(&doc.blocks[2], Block::Table(table) if table.head.rows.len() == 1 && table.bodies[0].body[0].cells.len() == 2)
     );
@@ -157,7 +159,7 @@ fn nested_content_stays_within_a_two_mib_stack() -> std::thread::Result<()> {
 
                 let mut blocks = vec![Block::Plain(vec![Inline::Str("text".into())])];
                 for _ in 0..depth {
-                    blocks = vec![Block::Div(Attr::default(), blocks)];
+                    blocks = vec![Block::div(Attr::default(), blocks)];
                 }
                 let doc = Pandoc {
                     blocks,
@@ -250,10 +252,8 @@ fn include_byte_limit_applies_before_line_slicing() -> Result<()> {
     let mut context = Context::new(Box::new(host));
     let input = "#+include: \"one\" src text :lines \"2-3\"";
     let doc = read(input, &mut context)?;
-    assert!(
-        matches!(doc.blocks.as_slice(), [Block::CodeBlock(attr, text)] if
-        attr.classes == ["text"] && text == "line two\n")
-    );
+    assert!(matches!(doc.blocks.as_slice(), [Block::CodeBlock(b)] if
+        b.0.classes == ["text"] && b.1 == "line two\n"));
     context.limits.max_input_size = input.len() as u64 + 10;
     assert!(read(input, &mut context)?.blocks.is_empty());
     Ok(())
@@ -299,8 +299,8 @@ fn link_expansion_charges_encoded_bytes_before_allocation() -> Result<()> {
     context.limits.max_input_size = (input.len() + destination.len() * 2) as u64;
     let doc = read(input, &mut context)?;
     assert!(matches!(doc.blocks.as_slice(), [Block::Para(text)] if
-        matches!(text.as_slice(), [Inline::Link(_, _, a), Inline::Space, Inline::Link(_, _, b)]
-        if a.url == destination && b.url == destination)));
+        matches!(text.as_slice(), [Inline::Link(a), Inline::Space, Inline::Link(b)]
+        if a.2.url == destination && b.2.url == destination)));
     context.limits.max_input_size -= 1;
     assert!(matches!(read(input, &mut context), Err(Error::Parse(_))));
     Ok(())
@@ -355,9 +355,12 @@ fn invalid_and_missing_includes_warn_and_keep_literal_blocks() -> Result<()> {
     assert_eq!(
         doc.blocks,
         [
-            Block::CodeBlock(Attr::new("", vec!["sh".into()], vec![]), String::new()),
-            Block::CodeBlock(Attr::default(), String::new()),
-            Block::RawBlock(Format::new("html"), String::new()),
+            Block::code_block(
+                Attr::new("", vec!["sh".into()], vec![]),
+                weavon_ast::Text::default()
+            ),
+            Block::code_block(Attr::default(), weavon_ast::Text::default()),
+            Block::raw_block(Format::new("html"), weavon_ast::Text::default()),
         ]
     );
     assert_eq!(context.log().len(), 4);
@@ -423,9 +426,11 @@ fn run_writer(name: &str, doc: &Pandoc, options: &WriterOptions) -> Result<Strin
         writer(name)
     };
     let Some(Writer::Text(writer)) = writer else {
-        return Err(Error::App(format!("Missing writer {name}.")));
+        return Err(Error::App(format!("Missing writer {name}.").into()));
     };
-    writer.write(doc, options, &mut Context::pure())
+    writer
+        .write(doc, options, &mut Context::pure())
+        .map(weavon_ast::Text::into_string)
 }
 
 #[test]
@@ -498,7 +503,7 @@ fn abstract_block_goes_to_the_metadata() -> Result<()> {
         doc.meta.get("abstract"),
         Some(weavon_ast::MetaValue::MetaBlocks(blocks)) if matches!(blocks.as_slice(), [Block::Para(_)])
     ));
-    assert!(matches!(doc.blocks.as_slice(), [Block::Div(attr, _)] if attr.classes == ["ABSTRACT"]));
+    assert!(matches!(doc.blocks.as_slice(), [Block::Div(b)] if b.0.classes == ["ABSTRACT"]));
     Ok(())
 }
 
@@ -555,7 +560,7 @@ fn grid_cells_keep_text_after_a_leading_no_break_space() -> Result<()> {
 #[test]
 fn locator_labels_use_a_normal_space() -> Result<()> {
     let cite = |suffix: Vec<Inline>| {
-        Inline::Cite(
+        Inline::cite(
             vec![weavon_ast::Citation {
                 id: "k".into(),
                 prefix: Vec::new(),

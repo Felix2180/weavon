@@ -160,58 +160,68 @@ impl LogMessage {
             }
         };
         match self {
-            SkippedContent(content, pos) => format!("Skipped '{content}' at {pos}"),
-            IgnoredElement(element) => format!("Ignored element {element}"),
+            SkippedContent(content, pos) => format!("Skipped '{content}' at {pos}").into(),
+            IgnoredElement(element) => format!("Ignored element {element}").into(),
             DuplicateLinkReference(key, pos) => {
-                format!("Duplicate link reference '{key}' at {pos}")
+                format!("Duplicate link reference '{key}' at {pos}").into()
             }
             DuplicateNoteReference(key, pos) => {
-                format!("Duplicate note reference '{key}' at {pos}")
+                format!("Duplicate note reference '{key}' at {pos}").into()
             }
             NoteDefinedButNotUsed(key, pos) => {
-                format!("Note with key '{key}' defined at {pos} but not used.")
+                format!("Note with key '{key}' defined at {pos} but not used.").into()
             }
-            DuplicateIdentifier(id, pos) => format!("Duplicate identifier '{id}' at {pos}"),
-            ReferenceNotFound(key, pos) => format!("Reference not found for '{key}' at {pos}"),
-            CircularReference(key, pos) => format!("Circular reference '{key}' at {pos}"),
-            UndefinedToggle(name, pos) => format!("Undefined toggle '{name}' at {pos}"),
-            ParsingUnescaped(text, pos) => format!("Parsing unescaped '{text}' at {pos}"),
+            DuplicateIdentifier(id, pos) => format!("Duplicate identifier '{id}' at {pos}").into(),
+            ReferenceNotFound(key, pos) => {
+                format!("Reference not found for '{key}' at {pos}").into()
+            }
+            CircularReference(key, pos) => format!("Circular reference '{key}' at {pos}").into(),
+            UndefinedToggle(name, pos) => format!("Undefined toggle '{name}' at {pos}").into(),
+            ParsingUnescaped(text, pos) => format!("Parsing unescaped '{text}' at {pos}").into(),
             CouldNotLoadIncludeFile(file, pos) => {
-                format!("Could not load include file {file} at {pos}")
+                format!("Could not load include file {file} at {pos}").into()
             }
             CouldNotParseIncludeFile(file, pos) => {
-                format!("Parsing error in include file {file} at {pos}")
+                format!("Parsing error in include file {file} at {pos}").into()
             }
             MacroAlreadyDefined(name, pos) => {
-                format!("Macro '{name}' already defined, ignoring at {pos}")
+                format!("Macro '{name}' already defined, ignoring at {pos}").into()
             }
-            InlineNotRendered(shown) | BlockNotRendered(shown) => format!("Not rendering {shown}"),
-            DocxParserWarning(detail) => format!("Docx parser warning: {detail}"),
-            PowerpointTemplateWarning(detail) => format!("Powerpoint template warning: {detail}"),
-            IgnoredIoError(detail) => format!("IO Error (ignored): {detail}"),
-            CouldNotFetchResource(resource, detail) => {
-                with_detail(format!("Could not fetch resource {resource}"), detail)
+            InlineNotRendered(shown) | BlockNotRendered(shown) => {
+                format!("Not rendering {shown}").into()
             }
-            CouldNotDetermineImageSize(image, detail) => with_detail(
+            DocxParserWarning(detail) => format!("Docx parser warning: {detail}").into(),
+            PowerpointTemplateWarning(detail) => {
+                format!("Powerpoint template warning: {detail}").into()
+            }
+            IgnoredIoError(detail) => format!("IO Error (ignored): {detail}").into(),
+            CouldNotFetchResource(resource, detail) => weavon_ast::Text::from(with_detail(
+                format!("Could not fetch resource {resource}"),
+                detail,
+            )),
+            CouldNotDetermineImageSize(image, detail) => weavon_ast::Text::from(with_detail(
                 format!("Could not determine image size for {image}"),
                 detail,
-            ),
-            CouldNotConvertImage(image, detail) => {
-                with_detail(format!("Could not convert image {image}"), detail)
+            )),
+            CouldNotConvertImage(image, detail) => weavon_ast::Text::from(with_detail(
+                format!("Could not convert image {image}"),
+                detail,
+            )),
+            CouldNotDetermineMimeType(file) => {
+                format!("Could not determine mime type for {file}").into()
             }
-            CouldNotDetermineMimeType(file) => format!("Could not determine mime type for {file}"),
             CouldNotConvertTexMath(math, detail) => {
                 let head = format!("Could not convert TeX math {math}, rendering as TeX");
                 if detail.is_empty() {
-                    head
+                    head.into()
                 } else {
-                    format!("{head}:\n{detail}")
+                    format!("{head}:\n{detail}").into()
                 }
             }
-            CouldNotParseCss(detail) => format!("Could not parse CSS:\n{detail}"),
-            Fetching(resource) => format!("Fetching {resource}..."),
-            Extracting(file) => format!("Extracting {file}..."),
-            LoadedResource(original, found) => format!("Loaded {original} from {found}"),
+            CouldNotParseCss(detail) => format!("Could not parse CSS:\n{detail}").into(),
+            Fetching(resource) => format!("Fetching {resource}...").into(),
+            Extracting(file) => format!("Extracting {file}...").into(),
+            LoadedResource(original, found) => format!("Loaded {original} from {found}").into(),
             ScriptingInfo(detail, pos) | ScriptingWarning(detail, pos) => {
                 let label = if matches!(self, ScriptingInfo(..)) {
                     "Scripting info"
@@ -219,50 +229,55 @@ impl LogMessage {
                     "Scripting warning"
                 };
                 match pos {
-                    Some(pos) => format!("{label} at {pos}: {detail}"),
-                    None => format!("{label}: {detail}"),
+                    Some(pos) => format!("{label} at {pos}: {detail}").into(),
+                    None => format!("{label}: {detail}").into(),
                 }
             }
             NoTitleElement(fallback) => format!(
                 "This document format requires a nonempty <title> element.\n\
                  Defaulting to '{fallback}' as the title.\n\
                  To specify a title, use --variable pagetitle=\"...\"."
-            ),
+            )
+            .into(),
             NoLangSpecified => "No value for 'lang' was specified in the metadata.\n\
                  It is recommended that lang be specified for this format."
-                .to_owned(),
+                .into(),
             InvalidLang(lang) => {
                 format!("Invalid 'lang' value '{lang}'.\nUse an IETF language tag like 'en-US'.")
+                    .into()
             }
-            CouldNotHighlight(detail) => format!("Could not highlight code block:\n{detail}"),
-            MissingCharacter(detail) => format!("Missing character: {detail}"),
-            Deprecated(thing, detail) if detail.is_empty() => format!("Deprecated: {thing}"),
-            Deprecated(thing, detail) => format!("Deprecated: {thing}. {detail}"),
-            NoTranslation(term) => format!("The term {term} has no translation defined."),
+            CouldNotHighlight(detail) => {
+                format!("Could not highlight code block:\n{detail}").into()
+            }
+            MissingCharacter(detail) => format!("Missing character: {detail}").into(),
+            Deprecated(thing, detail) if detail.is_empty() => format!("Deprecated: {thing}").into(),
+            Deprecated(thing, detail) => format!("Deprecated: {thing}. {detail}").into(),
+            NoTranslation(term) => format!("The term {term} has no translation defined.").into(),
             CouldNotLoadTranslations(lang, detail) => {
                 let head = format!("Could not load translations for {lang}");
                 if detail.is_empty() {
-                    head
+                    head.into()
                 } else {
-                    format!("{head}\n{detail}")
+                    format!("{head}\n{detail}").into()
                 }
             }
-            UnusualConversion(detail) => format!("Unusual conversion: {detail}"),
+            UnusualConversion(detail) => format!("Unusual conversion: {detail}").into(),
             UnexpectedXmlElement(element, parent) => {
-                format!("Unexpected XML element {element} in {parent}")
+                format!("Unexpected XML element {element} in {parent}").into()
             }
             UnknownOrgExportOption(option) => {
-                format!("Ignoring unknown Org export option: {option}")
+                format!("Ignoring unknown Org export option: {option}").into()
             }
             CouldNotDeduceFormat(extensions, format) => format!(
                 "Could not deduce format from file extension {}\nDefaulting to {format}",
                 extensions.join(" or ")
-            ),
-            RunningFilter(filter) => format!("Running filter {filter}"),
+            )
+            .into(),
+            RunningFilter(filter) => format!("Running filter {filter}").into(),
             FilterCompleted(filter, milliseconds) => {
-                format!("Completed filter {filter} in {milliseconds} ms")
+                format!("Completed filter {filter} in {milliseconds} ms").into()
             }
-            CiteprocWarning(detail) => format!("Citeproc: {detail}"),
+            CiteprocWarning(detail) => format!("Citeproc: {detail}").into(),
             AtxHeadingInLhs(level, contents) => format!(
                 "Rendering heading '{contents}' as a paragraph.\n\
                  ATX headings cannot be used in literate Haskell, because '#' is not\n\
@@ -272,31 +287,32 @@ impl LogMessage {
                 } else {
                     ""
                 }
-            ),
+            )
+            .into(),
             EnvironmentVariableUndefined(name) => {
-                format!("Undefined environment variable {name} in defaults file.")
+                format!("Undefined environment variable {name} in defaults file.").into()
             }
             DuplicateAttribute(name, value) => {
-                format!("Ignoring duplicate attribute {name}={value:?}.")
+                format!("Ignoring duplicate attribute {name}={value:?}.").into()
             }
             NotUtf8Encoded(source) => {
-                format!("{source} is not UTF-8 encoded: falling back to latin1.")
+                format!("{source} is not UTF-8 encoded: falling back to latin1.").into()
             }
             MakePdfInfo(head, detail) => {
                 if detail.is_empty() {
                     head.clone()
                 } else {
-                    format!("{head}\n{detail}")
+                    format!("{head}\n{detail}").into()
                 }
             }
             MakePdfWarning(detail) => detail.clone(),
             UnclosedDiv(open, close) => {
-                format!("Div at {open} unclosed at {close}, closing implicitly.")
+                format!("Div at {open} unclosed at {close}, closing implicitly.").into()
             }
             UnsupportedCodePage(page) => {
-                format!("Unsupported code page {page}. Text will likely be garbled.")
+                format!("Unsupported code page {page}. Text will likely be garbled.").into()
             }
-            YamlWarning(pos, detail) => format!("YAML warning ({pos}): {detail}"),
+            YamlWarning(pos, detail) => format!("YAML warning ({pos}): {detail}").into(),
         }
     }
 
@@ -314,7 +330,7 @@ impl LogMessage {
             out.push_str(line);
         }
         out.push('\n');
-        out
+        out.into()
     }
 }
 
@@ -388,7 +404,7 @@ mod tests {
     #[test]
     fn optional_details_are_left_out_when_empty() {
         assert_eq!(
-            LogMessage::CouldNotFetchResource("a.png".into(), String::new()).text(),
+            LogMessage::CouldNotFetchResource("a.png".into(), weavon_ast::Text::default()).text(),
             "Could not fetch resource a.png"
         );
         assert_eq!(
@@ -396,11 +412,11 @@ mod tests {
             "Could not fetch resource a.png: gone"
         );
         assert_eq!(
-            LogMessage::CouldNotConvertTexMath("x".into(), String::new()).text(),
+            LogMessage::CouldNotConvertTexMath("x".into(), weavon_ast::Text::default()).text(),
             "Could not convert TeX math x, rendering as TeX"
         );
         assert_eq!(
-            LogMessage::Deprecated("a".into(), String::new()).text(),
+            LogMessage::Deprecated("a".into(), weavon_ast::Text::default()).text(),
             "Deprecated: a"
         );
         assert_eq!(

@@ -138,7 +138,7 @@ impl<'doc> Renderer<'_, 'doc> {
                     {
                         out.push(cr());
                     } else if self.format == Format::Man
-                        && matches!(iter.peek(), Some(Inline::RawInline(format, _)) if format != "man")
+                        && matches!(iter.peek(), Some(Inline::RawInline(b)) if (&b.0) != "man")
                     {
                         out.push(literal(" "));
                     } else {
@@ -154,7 +154,8 @@ impl<'doc> Renderer<'_, 'doc> {
                 Inline::Strong(value) => {
                     self.with_font(value, font, Font::BOLD, level, wrap, out)?
                 }
-                Inline::Code(attr, value) => {
+                Inline::Code(b) => {
+                    let (attr, value) = &**b;
                     let code = (self.format == Format::Ms)
                         .then(|| self.highlighted(attr, value))
                         .flatten()
@@ -167,7 +168,15 @@ impl<'doc> Renderer<'_, 'doc> {
                     self.small_caps = was_small_caps;
                     result?;
                 }
-                Inline::SmallCaps(value) | Inline::Span(_, value) | Inline::Cite(_, value) => {
+                Inline::SmallCaps(value) => {
+                    self.inlines(value, font, level + 1, wrap, out)?;
+                }
+                Inline::Span(b) => {
+                    let (_, value) = &**b;
+                    self.inlines(value, font, level + 1, wrap, out)?;
+                }
+                Inline::Cite(b) => {
+                    let (_, value) = &**b;
                     self.inlines(value, font, level + 1, wrap, out)?;
                 }
                 Inline::Quoted(quote, value) => {
@@ -211,7 +220,7 @@ impl<'doc> Renderer<'_, 'doc> {
                             Err(err) => {
                                 self.ctx.report(LogMessage::CouldNotConvertTexMath(
                                     tex.clone(),
-                                    err.detail(tex),
+                                    err.detail(tex).into(),
                                 ));
                                 out.push(literal(self.escape(&format!("${tex}$"))));
                             }
@@ -222,7 +231,7 @@ impl<'doc> Renderer<'_, 'doc> {
                             Err(err) => {
                                 self.ctx.report(LogMessage::CouldNotConvertTexMath(
                                     tex.clone(),
-                                    err.detail(tex),
+                                    err.detail(tex).into(),
                                 ));
                                 let delimiter = if *kind == MathType::DisplayMath {
                                     "$$"
@@ -240,12 +249,14 @@ impl<'doc> Renderer<'_, 'doc> {
                         }
                     }
                 }
-                Inline::RawInline(format, value) => {
+                Inline::RawInline(b) => {
+                    let (format, value) = &**b;
                     if format == self.format.name() {
                         out.push(literal(value));
                     }
                 }
-                Inline::Link(_, label, Target { url, .. }) => {
+                Inline::Link(b) => {
+                    let (_, label, Target { url, .. }) = &**b;
                     if self.format == Format::Man && super::uri::is_uri(url) {
                         let (start, end, target) = man_link(url);
                         let mut request = format!("\\c\n{start}\n");
@@ -274,7 +285,8 @@ impl<'doc> Renderer<'_, 'doc> {
                         self.inlines(label, font, level + 1, wrap, out)?;
                     }
                 }
-                Inline::Image(attr, label, Target { url: src, .. }) => {
+                Inline::Image(b) => {
+                    let (attr, label, Target { url: src, .. }) = &**b;
                     let mut text = self.render_inlines(label, font, level + 1, false)?;
                     if self.format == Format::Man {
                         if text.is_empty() {

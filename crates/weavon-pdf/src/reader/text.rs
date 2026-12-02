@@ -29,7 +29,7 @@ pub(crate) fn text_string(bytes: &[u8]) -> String {
 /// Splits text into `Str` and `Space` inlines.
 pub(crate) fn words(text: &str) -> Vec<Inline> {
     let mut out = Vec::new();
-    let mut word = String::new();
+    let mut word = weavon_ast::Text::default();
     for c in text.chars() {
         if c.is_whitespace() {
             if !word.is_empty() {
@@ -176,7 +176,7 @@ fn styled(out: &mut Vec<Inline>, style: Style, text: &str) {
         out.push(Inline::Space);
     }
     if style.monospace {
-        out.push(Inline::Code(Attr::default(), core.to_owned()));
+        out.push(Inline::code(Attr::default(), core.into()));
     } else {
         let mut inner = words(core);
         if style.italic {
@@ -225,7 +225,11 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for inline in inlines {
         match inline {
-            Inline::Str(text) | Inline::Code(_, text) => out.push_str(text),
+            Inline::Str(text) => out.push_str(text),
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                out.push_str(text)
+            }
             Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
             Inline::Emph(inner)
             | Inline::Strong(inner)
@@ -234,9 +238,15 @@ pub(crate) fn plain(inlines: &[Inline]) -> String {
             | Inline::Superscript(inner)
             | Inline::Subscript(inner)
             | Inline::SmallCaps(inner)
-            | Inline::Span(_, inner)
-            | Inline::Link(_, inner, _)
             | Inline::Quoted(_, inner) => out.push_str(&plain(inner)),
+            Inline::Span(b) => {
+                let (_, inner) = &**b;
+                out.push_str(&plain(inner))
+            }
+            Inline::Link(b) => {
+                let (_, inner, _) = &**b;
+                out.push_str(&plain(inner))
+            }
             _ => {}
         }
     }

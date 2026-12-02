@@ -20,7 +20,7 @@ fn write(doc: &Pandoc, context: &mut Context) -> weavon_core::Result<String> {
     let mut options = WriterOptions::default();
     options.extensions = default_extensions("ipynb");
     options.wrap_text = WrapOption::WrapNone;
-    super::writer::write(doc, &options, context)
+    super::writer::write(doc, &options, context).map(weavon_ast::Text::into_string)
 }
 
 #[test]
@@ -124,25 +124,29 @@ fn exact_numbers_in_metadata_and_outputs() {
         values,
         &cases.map(|(_, meta, _, _)| MetaValue::MetaString(meta.into()))
     );
-    let [Block::Div(cell, body)] = doc.blocks.as_mut_slice() else {
+    let [Block::Div(b)] = doc.blocks.as_mut_slice() else {
         unreachable!()
     };
-    let [_, Block::Div(_, outputs)] = body.as_mut_slice() else {
+    let (cell, body) = &mut **b;
+    let [_, Block::Div(b)] = body.as_mut_slice() else {
         unreachable!()
     };
-    let [Block::CodeBlock(_, json), Block::Para(image)] = outputs.as_mut_slice() else {
+    let (_, outputs) = &mut **b;
+    let [Block::CodeBlock(b), Block::Para(image)] = outputs.as_mut_slice() else {
         unreachable!()
     };
-    let [Inline::Image(image, _, _)] = image.as_mut_slice() else {
+    let (_, json) = &mut **b;
+    let [Inline::Image(b)] = image.as_mut_slice() else {
         unreachable!()
     };
+    let (image, _, _) = &mut **b;
     let compact = format!("[{compact}]");
     assert_eq!(cell.get("x"), Some(compact.as_str()));
     assert_eq!(image.get("x"), Some(compact.as_str()));
     assert_eq!(*json, compact);
 
     // Give the writer the original tokens to test its own number rules.
-    let raw = format!("[{raw}]");
+    let raw = weavon_ast::Text::from(format!("[{raw}]"));
     cell.attributes[0].1.clone_from(&raw);
     image.attributes[0].1.clone_from(&raw);
     *json = raw;
@@ -250,16 +254,19 @@ fn legacy_schema() {
          "outputs":[{"output_type":"pyout","prompt_number":1,"text":["x","\n"]}]}
     ]}]}"#;
     let doc = read(input, &mut Context::pure()).unwrap();
-    let [Block::Div(_, heading), Block::Div(attr, code)] = doc.blocks.as_slice() else {
+    let [Block::Div(heading_div), Block::Div(code_div)] = doc.blocks.as_slice() else {
         unreachable!()
     };
-    assert!(matches!(heading.as_slice(), [Block::Header(2, ..)]));
+    let (_, heading) = &**heading_div;
+    let (attr, code) = &**code_div;
+    assert!(matches!(heading.as_slice(), [Block::Header(b)] if b.0 == 2));
     assert_eq!(attr.get("execution_count"), Some("0"));
-    let [Block::CodeBlock(_, _), Block::Div(attr, blocks)] = code.as_slice() else {
+    let [Block::CodeBlock(_), Block::Div(out_div)] = code.as_slice() else {
         unreachable!()
     };
+    let (attr, blocks) = &**out_div;
     assert_eq!(attr.get("execution_count"), Some("1"));
-    assert_eq!(blocks, &[Block::CodeBlock(Attr::default(), "x\n".into())]);
+    assert_eq!(blocks, &[Block::code_block(Attr::default(), "x\n".into())]);
 }
 
 #[test]
@@ -289,18 +296,18 @@ fn raw_precedence_and_separate_cells() {
         {"cell_type":"markdown","metadata":{},"source":"# Hi"}
     ]}"##, &mut Context::pure()).unwrap();
     let [
-        Block::Div(_, raw),
-        Block::Div(_, first),
-        Block::Div(_, second),
+        Block::Div(raw_div),
+        Block::Div(first_div),
+        Block::Div(second_div),
     ] = doc.blocks.as_slice()
     else {
         unreachable!()
     };
     assert_eq!(
-        raw,
-        &[Block::RawBlock(Format("latex".into()), String::new())]
+        raw_div.1,
+        [Block::raw_block(Format("latex".into()), Default::default())]
     );
-    assert_eq!(first, second);
+    assert_eq!(first_div.1, second_div.1);
 }
 
 #[test]
@@ -319,15 +326,17 @@ fn output_modes_and_media() {
         options.ipynb_output = mode;
         options.output_format = Some(format.into());
         let doc = super::reader::read(&Sources::from_text(source), &options, &mut context).unwrap();
-        let [Block::Div(_, blocks)] = doc.blocks.as_slice() else {
+        let [Block::Div(bx)] = doc.blocks.as_slice() else {
             unreachable!()
         };
-        let Block::Div(_, output) = &blocks[1] else {
+        let (_, blocks) = &**bx;
+        let Block::Div(bx) = &blocks[1] else {
             unreachable!()
         };
+        let (_, output) = &**bx;
         assert_eq!(output.len(), len);
         if format == "html" {
-            assert!(matches!(output.as_slice(), [Block::RawBlock(_, _)]));
+            assert!(matches!(output.as_slice(), [Block::RawBlock(_)]));
         } else if len != 0 {
             assert_eq!(
                 context
@@ -384,7 +393,7 @@ fn attachment_names_without_ids_use_the_last_payload() {
 #[test]
 fn markdown_cells_keep_internal_line_breaks_and_trim_the_end() {
     let doc = Pandoc {
-        blocks: vec![Block::RawBlock(
+        blocks: vec![Block::raw_block(
             Format("markdown".into()),
             "  x\n  y\u{85}\u{a0}\t\n\n".into(),
         )],
@@ -420,7 +429,7 @@ fn writer_keeps_base64_images_and_traceback_lines() {
 #[test]
 fn missing_resources_and_uuid() {
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![],
             Target::new("missing.png", ""),
@@ -468,7 +477,7 @@ fn reader_on_two_mib_stack() {
                 };
                 value = &items[0];
             }
-            assert_eq!(*value, MetaValue::MetaString(String::new()));
+            assert_eq!(*value, MetaValue::MetaString(Default::default()));
             assert!(read(&source(999), &mut context).is_err());
         })
         .unwrap()
@@ -505,19 +514,23 @@ fn writer_json_depth_on_two_mib_stack() {
         .stack_size(2 << 20)
         .spawn(|| {
             for depth in [128, 1000] {
-                let raw = format!("{}1.0{}", "[".repeat(depth), "]".repeat(depth));
+                let raw = weavon_ast::Text::from(format!(
+                    "{}1.0{}",
+                    "[".repeat(depth),
+                    "]".repeat(depth)
+                ));
                 let doc = Pandoc {
-                    blocks: vec![Block::Div(
+                    blocks: vec![Block::div(
                         Attr::new(
                             "code",
                             vec!["cell".into(), "code".into()],
                             vec![("x".into(), raw.clone())],
                         ),
                         vec![
-                            Block::CodeBlock(Attr::default(), String::new()),
-                            Block::Div(
+                            Block::code_block(Attr::default(), Default::default()),
+                            Block::div(
                                 Attr::new("", vec!["output".into(), "display_data".into()], vec![]),
-                                vec![Block::CodeBlock(
+                                vec![Block::code_block(
                                     Attr::new("", vec!["json".into()], vec![]),
                                     raw,
                                 )],

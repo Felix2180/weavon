@@ -4,10 +4,10 @@ use super::*;
 
 const MAX_ARGUMENTS: usize = 9;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Signature(Vec<Parameter>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Parameter {
     kind: ParameterKind,
     long: bool,
@@ -15,21 +15,59 @@ struct Parameter {
     processors: Vec<Processor>,
 }
 
-#[derive(Debug)]
-enum ParameterKind {
-    Mandatory,
-    Delimited(Kind, Kind, Option<Vec<Tok>>),
-    Test(Kind),
-    Verbatim,
-    Body(bool),
-    Embellishments(Vec<(Kind, Option<Vec<Tok>>)>),
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TokenPattern {
+    Kind(Kind),
+    Word(Text),
+    Letters(Text),
 }
 
-#[derive(Debug)]
+impl TokenPattern {
+    fn from_tok(tok: &Tok, input: &str, pool: &TextPool) -> Self {
+        match tok.kind {
+            Kind::Word => Self::Word(weavon_ast::Text::new(
+                tok.word(input, pool).unwrap_or_default(),
+            )),
+            Kind::Letters => Self::Letters(weavon_ast::Text::new(tok.text(input, pool))),
+            other => Self::Kind(other),
+        }
+    }
+
+    fn matches(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool {
+        match self {
+            Self::Kind(k) => tok.kind == *k,
+            Self::Word(word) => tok.is_word(word, input, pool),
+            Self::Letters(letters) => {
+                tok.kind == Kind::Letters && tok.text(input, pool) == letters.as_str()
+            }
+        }
+    }
+
+    fn matches_marker(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool {
+        match self {
+            Self::Letters(letter) => {
+                tok.kind == Kind::Letters && tok.text(input, pool).starts_with(letter.as_str())
+            }
+            _ => self.matches(tok, input, pool),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum ParameterKind {
+    Mandatory,
+    Delimited(TokenPattern, TokenPattern, Option<Vec<Tok>>),
+    Test(TokenPattern),
+    Verbatim,
+    Body(bool),
+    Embellishments(Vec<(TokenPattern, Option<Vec<Tok>>)>),
+}
+
+#[derive(Debug, Clone)]
 enum Processor {
     Trim,
     Reverse,
-    Split(Kind, Option<usize>),
+    Split(TokenPattern, Option<usize>),
 }
 
 #[derive(Clone, Copy)]
@@ -67,8 +105,62 @@ pub(super) fn definition_kind(name: &str) -> Option<Definition> {
 }
 
 impl Signature {
-    fn read(tokens: Vec<Tok>) -> Option<Self> {
-        let mut tokens = spec_tokens(tokens).into_iter().peekable();
+    pub(super) fn intern_tokens(
+        &mut self,
+        input: &str,
+        pool: &mut TextPool,
+    ) -> Result<(), SpanLimit> {
+        for parameter in &mut self.0 {
+            match &mut parameter.kind {
+                ParameterKind::Delimited(_, _, Some(default)) => {
+                    for tok in default {
+                        pool.intern_tok(input, tok)?;
+                    }
+                }
+                ParameterKind::Embellishments(entries) => {
+                    for (_, default) in entries {
+                        if let Some(tokens) = default {
+                            for tok in tokens {
+                                pool.intern_tok(input, tok)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn remap_tokens(
+        &mut self,
+        arena_delta: u32,
+        code_delta: u32,
+    ) -> Result<(), SpanLimit> {
+        for parameter in &mut self.0 {
+            match &mut parameter.kind {
+                ParameterKind::Delimited(_, _, Some(default)) => {
+                    for tok in default {
+                        TextPool::remap_tok(tok, arena_delta, code_delta)?;
+                    }
+                }
+                ParameterKind::Embellishments(entries) => {
+                    for (_, default) in entries {
+                        if let Some(tokens) = default {
+                            for tok in tokens {
+                                TextPool::remap_tok(tok, arena_delta, code_delta)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn read(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Option<Self> {
+        let mut tokens = spec_tokens(tokens, input, pool).into_iter().peekable();
         let mut signature = Vec::new();
         let mut count = 0;
         let mut long = false;
@@ -78,7 +170,8 @@ impl Signature {
             if blank(&token) {
                 continue;
             }
-            let kind = match token.text.as_str() {
+            let text = token.text(input, pool);
+            let kind = match text {
                 "+" => {
                     long = true;
                     continue;
@@ -92,7 +185,9 @@ impl Signature {
                     continue;
                 }
                 ">" => {
-                    if let Some(processor) = Processor::read(spec_argument(&mut tokens)?) {
+                    if let Some(processor) =
+                        Processor::read(spec_argument(&mut tokens)?, input, pool)
+                    {
                         if processors.len() == MAX_OPTION_TOKENS {
                             return None;
                         }
@@ -102,30 +197,30 @@ impl Signature {
                 }
                 "m" => ParameterKind::Mandatory,
                 "o" | "O" => ParameterKind::Delimited(
-                    Kind::Other('['),
-                    Kind::Other(']'),
-                    if token.text == "O" {
+                    TokenPattern::Kind(Kind::Other('[')),
+                    TokenPattern::Kind(Kind::Other(']')),
+                    if text == "O" {
                         Some(spec_argument(&mut tokens)?)
                     } else {
                         None
                     },
                 ),
-                "s" => ParameterKind::Test(Kind::Other('*')),
-                "t" => ParameterKind::Test(tokens.next()?.kind),
+                "s" => ParameterKind::Test(TokenPattern::Kind(Kind::Other('*'))),
+                "t" => ParameterKind::Test(TokenPattern::from_tok(&tokens.next()?, input, pool)),
                 "d" | "D" | "r" | "R" => ParameterKind::Delimited(
-                    tokens.next()?.kind,
-                    tokens.next()?.kind,
-                    if matches!(token.text.as_str(), "D" | "R") {
+                    TokenPattern::from_tok(&tokens.next()?, input, pool),
+                    TokenPattern::from_tok(&tokens.next()?, input, pool),
+                    if matches!(text, "D" | "R") {
                         Some(spec_argument(&mut tokens)?)
                     } else {
                         None
                     },
                 ),
                 "v" => ParameterKind::Verbatim,
-                "b" | "c" => ParameterKind::Body(token.text == "c"),
+                "b" | "c" => ParameterKind::Body(text == "c"),
                 "e" | "E" => {
-                    let markers = spec_tokens(spec_argument(&mut tokens)?);
-                    let mut defaults = if token.text == "E" {
+                    let markers = spec_tokens(spec_argument(&mut tokens)?, input, pool);
+                    let mut defaults = if text == "E" {
                         spec_argument(&mut tokens)?
                     } else {
                         Vec::new()
@@ -135,7 +230,12 @@ impl Signature {
                         .into_iter()
                         .filter(|token| !blank(token))
                         .take(MAX_ARGUMENTS + 1)
-                        .map(|token| (token.kind, spec_argument(&mut defaults)))
+                        .map(|token| {
+                            (
+                                TokenPattern::from_tok(&token, input, pool),
+                                spec_argument(&mut defaults),
+                            )
+                        })
                         .collect::<Vec<_>>();
                     count += entries.len().saturating_sub(1);
                     ParameterKind::Embellishments(entries)
@@ -158,24 +258,29 @@ impl Signature {
 }
 
 /// Split letter runs between specifiers. Keep tokens inside groups intact.
-fn spec_tokens(tokens: Vec<Tok>) -> Vec<Tok> {
+fn spec_tokens(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Vec<Tok> {
     let mut level = 0usize;
     let mut out = Vec::new();
     for token in tokens {
-        match &token.kind {
+        match token.kind {
             Kind::Open => level += 1,
             Kind::Close => level = level.saturating_sub(1),
-            Kind::Letters(text) if level == 0 => {
+            Kind::Letters if level == 0 => {
                 // A parameter uses at most three letters. Keep one extra
                 // letter so the parser can reject a longer run.
-                out.extend(text.chars().take(3 * MAX_ARGUMENTS + 1).map(|ch| Tok {
-                    kind: Kind::Letters(ch.to_string()),
-                    text: ch.to_string(),
-                    line: token.line,
-                    column: token.column,
-                    depth: token.depth,
-                    frozen: token.frozen,
-                }));
+                let text = token.text(input, pool);
+                out.extend(
+                    text.char_indices()
+                        .take(3 * MAX_ARGUMENTS + 1)
+                        .map(|(offset, ch)| Tok {
+                            kind: Kind::Letters,
+                            span: token.span.slice(offset, ch.len_utf8()),
+                            line: token.line,
+                            column: token.column,
+                            depth: token.depth,
+                            frozen: token.frozen,
+                        }),
+                );
                 continue;
             }
             _ => {}
@@ -205,18 +310,17 @@ fn spec_argument(tokens: &mut impl Iterator<Item = Tok>) -> Option<Vec<Tok>> {
 }
 
 impl Processor {
-    fn read(tokens: Vec<Tok>) -> Option<Self> {
+    fn read(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Option<Self> {
         let mut tokens = tokens.into_iter().filter(|tok| !blank(tok));
-        let Kind::Word(word) = tokens.next()?.kind else {
-            return None;
-        };
-        match word.as_str() {
+        let first = tokens.next()?;
+        let word = first.word(input, pool)?;
+        match word {
             "TrimSpaces" => Some(Self::Trim),
             "ReverseBoolean" => Some(Self::Reverse),
             "SplitList" | "SplitArgument" => {
                 let count = if word == "SplitArgument" {
                     Some(
-                        tokens_text(&spec_argument(&mut tokens)?)
+                        tokens_text_in(&spec_argument(&mut tokens)?, input, pool)
                             .parse::<usize>()
                             .ok()?
                             .checked_add(1)?
@@ -229,7 +333,10 @@ impl Processor {
                 let [token] = delimiter.as_slice() else {
                     return None;
                 };
-                Some(Self::Split(token.kind.clone(), count))
+                Some(Self::Split(
+                    TokenPattern::from_tok(token, input, pool),
+                    count,
+                ))
             }
             _ => None,
         }
@@ -262,17 +369,17 @@ impl Argument {
     fn or_default(
         value: Option<Vec<Tok>>,
         default: &Option<Vec<Tok>>,
-        parser: &Parser<'_>,
-    ) -> Self {
-        match (value, default) {
+        parser: &mut Parser<'_, '_>,
+    ) -> R<Self> {
+        Ok(match (value, default) {
             (Some(value), _) => Self::Value(value),
             (None, Some(default)) => Self::Default(default.clone()),
-            (None, None) => Self::Value(parser.no_value()),
-        }
+            (None, None) => Self::Value(parser.no_value()?),
+        })
     }
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(super) fn document_definition(&mut self, definition: Definition, pos: SourcePos) -> R<()> {
         let level = self.group_level;
         match definition {
@@ -285,12 +392,15 @@ impl Parser<'_> {
                 }
                 if self.macros.contains_key(&name) && !matches!(mode, Redefinition::Replace) {
                     if matches!(mode, Redefinition::New) {
+                        let mut msg = Text::with_capacity(1 + name.len());
+                        msg.push('\\');
+                        msg.push_str(&name);
                         self.context
-                            .report(LogMessage::MacroAlreadyDefined(format!("\\{name}"), pos));
+                            .report(LogMessage::MacroAlreadyDefined(msg, pos));
                     }
                     return Ok(());
                 }
-                if let Some(signature) = Signature::read(spec) {
+                if let Some(signature) = Signature::read(spec, self.input, &self.pool) {
                     self.macros.define(
                         name,
                         Macro {
@@ -306,7 +416,7 @@ impl Parser<'_> {
                 }
             }
             Definition::Environment(mode) => {
-                let name = self.argument_source_text().trim().to_owned();
+                let name = Text::new(self.argument_source_text().trim());
                 let spec = self.argument_tokens().unwrap_or_default();
                 let begin = self.argument_tokens().unwrap_or_default();
                 let end = self.argument_tokens().unwrap_or_default();
@@ -317,7 +427,7 @@ impl Parser<'_> {
                 {
                     return Ok(());
                 }
-                if let Some(signature) = Signature::read(spec) {
+                if let Some(signature) = Signature::read(spec, self.input, &self.pool) {
                     self.environments.define(
                         name,
                         EnvironmentMacro {
@@ -336,28 +446,32 @@ impl Parser<'_> {
                 let name = self.defined_name();
                 let target = self.defined_name();
                 if self.field.is_none() && !name.is_empty() && !target.is_empty() {
-                    let definition = self.macros.get(&target).cloned().unwrap_or_else(|| Macro {
-                        parameters: 0,
-                        default: None,
-                        signature: None,
-                        body: vec![self.word_token(&target)].into(),
-                        delimiters: None,
-                    });
+                    let definition = match self.macros.get(&target).cloned() {
+                        Some(existing) => existing,
+                        None => Macro {
+                            parameters: 0,
+                            default: None,
+                            signature: None,
+                            body: vec![self.word_token(&target)?].into(),
+                            delimiters: None,
+                        },
+                    };
                     self.macros.define(name, definition, level, false);
                 }
             }
             Definition::CopyEnvironment => {
-                let name = self.argument_source_text().trim().to_owned();
-                let target = self.argument_source_text().trim().to_owned();
+                let name = Text::new(self.argument_source_text().trim());
+                let target = Text::new(self.argument_source_text().trim());
                 if self.field.is_none() && !name.is_empty() && !target.is_empty() {
-                    let definition =
-                        self.environments.get(&target).cloned().unwrap_or_else(|| {
-                            let mut begin = vec![self.word_token("begin")];
-                            begin.extend(self.braced(vec![
-                                self.synthetic(Kind::Letters(target.clone()), &target),
-                            ]));
-                            let mut end = vec![self.word_token("end")];
-                            end.extend(begin[1..].iter().cloned());
+                    let definition = match self.environments.get(&target).cloned() {
+                        Some(existing) => existing,
+                        None => {
+                            let target_tok = self.synthetic(Kind::Letters, &target)?;
+                            let mut begin = vec![self.word_token("begin")?];
+                            let braced = self.braced(vec![target_tok])?;
+                            begin.extend(braced);
+                            let mut end = vec![self.word_token("end")?];
+                            end.extend_from_slice(&begin[1..]);
                             EnvironmentMacro {
                                 parameters: 0,
                                 default: None,
@@ -365,7 +479,8 @@ impl Parser<'_> {
                                 begin,
                                 end,
                             }
-                        });
+                        }
+                    };
                     self.environments.define(name, definition, level, false);
                 }
             }
@@ -382,7 +497,7 @@ impl Parser<'_> {
     ) -> R<()> {
         let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
         let origin = self.expansion_call.take();
-        let call = origin.or_else(|| self.peek_raw().cloned());
+        let call = origin.or_else(|| self.peek_raw().copied());
         self.bump();
         self.skip_word_spaces();
         let arguments = self.document_arguments(signature, None)?;
@@ -422,69 +537,65 @@ impl Parser<'_> {
     ) -> R<Option<Vec<Vec<Tok>>>> {
         let mut entries = Vec::new();
         for parameter in &signature.0 {
-            let argument =
-                match &parameter.kind {
-                    ParameterKind::Mandatory => {
-                        if parameter.long {
-                            self.skip_blank();
-                        }
-                        let Some(tokens) = self.argument_tokens() else {
-                            return Ok(None);
+            let argument = match &parameter.kind {
+                ParameterKind::Mandatory => {
+                    if parameter.long {
+                        self.skip_blank();
+                    }
+                    let Some(tokens) = self.argument_tokens() else {
+                        return Ok(None);
+                    };
+                    if !parameter.long && tokens.iter().any(|tok| tok.kind == Kind::Par) {
+                        return Ok(None);
+                    }
+                    Argument::Value(tokens)
+                }
+                ParameterKind::Delimited(open, close, default) => {
+                    let value = if self.take_marker(open, parameter.adjacent) {
+                        self.document_delimited(open, close, parameter.long)
+                    } else {
+                        None
+                    };
+                    Argument::or_default(value, default, self)?
+                }
+                ParameterKind::Test(marker) => {
+                    let yes = self.take_marker(marker, parameter.adjacent);
+                    Argument::Value(self.boolean(yes)?)
+                }
+                ParameterKind::Verbatim => Argument::Value(self.document_verbatim()?),
+                ParameterKind::Body(verbatim) => {
+                    let Some(name) = environment else {
+                        return Ok(None);
+                    };
+                    let (mut body, _) = self.environment_body_tokens(name);
+                    if *verbatim {
+                        let text = self.tokens_text(&body);
+                        body = self.verbatim_body(&text)?;
+                    } else {
+                        trim(&mut body);
+                    }
+                    Argument::Value(body)
+                }
+                ParameterKind::Embellishments(markers) => {
+                    let mut values = vec![None; markers.len()];
+                    loop {
+                        let next = markers.iter().enumerate().position(|(index, (kind, _))| {
+                            values[index].is_none()
+                                && self.marker_gap(kind, parameter.adjacent).is_some()
+                        });
+                        let Some(index) = next else {
+                            break;
                         };
-                        if !parameter.long && tokens.iter().any(|tok| tok.kind == Kind::Par) {
-                            return Ok(None);
-                        }
-                        Argument::Value(tokens)
+                        self.take_marker(&markers[index].0, parameter.adjacent);
+                        values[index] = Some(self.argument_tokens().unwrap_or_default());
                     }
-                    ParameterKind::Delimited(open, close, default) => {
-                        let value = if self.take_marker(open, parameter.adjacent) {
-                            self.document_delimited(open, close, parameter.long)
-                        } else {
-                            None
-                        };
-                        Argument::or_default(value, default, self)
+                    for (value, (_, default)) in values.into_iter().zip(markers) {
+                        let arg = Argument::or_default(value, default, self)?;
+                        entries.push((arg, &parameter.processors));
                     }
-                    ParameterKind::Test(marker) => {
-                        let yes = self.take_marker(marker, parameter.adjacent);
-                        Argument::Value(self.boolean(yes))
-                    }
-                    ParameterKind::Verbatim => Argument::Value(self.document_verbatim()),
-                    ParameterKind::Body(verbatim) => {
-                        let Some(name) = environment else {
-                            return Ok(None);
-                        };
-                        let (mut body, _) = self.environment_body_tokens(name);
-                        if *verbatim {
-                            body = self.verbatim_body(&tokens_text(&body));
-                        } else {
-                            trim(&mut body);
-                        }
-                        Argument::Value(body)
-                    }
-                    ParameterKind::Embellishments(markers) => {
-                        let mut values = vec![None; markers.len()];
-                        loop {
-                            let next = markers.iter().enumerate().position(|(index, (kind, _))| {
-                                values[index].is_none()
-                                    && self.marker_gap(kind, parameter.adjacent).is_some()
-                            });
-                            let Some(index) = next else {
-                                break;
-                            };
-                            self.take_marker(&markers[index].0, parameter.adjacent);
-                            values[index] = Some(self.argument_tokens().unwrap_or_default());
-                        }
-                        entries.extend(values.into_iter().zip(markers).map(
-                            |(value, (_, default))| {
-                                (
-                                    Argument::or_default(value, default, self),
-                                    &parameter.processors,
-                                )
-                            },
-                        ));
-                        continue;
-                    }
-                };
+                    continue;
+                }
+            };
             entries.push((argument, &parameter.processors));
         }
         // A default can refer to another argument. Resolve each default once
@@ -509,29 +620,24 @@ impl Parser<'_> {
         Ok(Some(arguments))
     }
 
-    fn marker_gap(&self, marker: &Kind, adjacent: bool) -> Option<usize> {
+    fn marker_gap(&self, marker: &TokenPattern, adjacent: bool) -> Option<usize> {
         let max = if adjacent { 1 } else { MAX_OPTION_TOKENS };
         self.scan()
             .take(max)
             .enumerate()
             .find(|(_, tok)| !matches!(tok.kind, Kind::Space | Kind::Comment | Kind::Newline))
-            .filter(|(_, tok)| {
-                &tok.kind == marker
-                    || matches!((&tok.kind, marker),
-                        (Kind::Letters(run), Kind::Letters(letter)) if run.starts_with(letter)
-                    )
-            })
+            .filter(|(_, tok)| marker.matches_marker(tok, self.input, &self.pool))
             .map(|(gap, _)| gap)
     }
 
-    fn take_marker(&mut self, marker: &Kind, adjacent: bool) -> bool {
+    fn take_marker(&mut self, marker: &TokenPattern, adjacent: bool) -> bool {
         let Some(gap) = self.marker_gap(marker, adjacent) else {
             return false;
         };
         for _ in 0..gap {
             self.bump();
         }
-        if matches!(marker, Kind::Letters(_)) {
+        if matches!(marker, TokenPattern::Letters(_)) {
             self.argument_tokens();
         } else {
             self.bump();
@@ -539,24 +645,31 @@ impl Parser<'_> {
         true
     }
 
-    fn document_delimited(&mut self, open: &Kind, close: &Kind, long: bool) -> Option<Vec<Tok>> {
+    fn document_delimited(
+        &mut self,
+        open: &TokenPattern,
+        close: &TokenPattern,
+        long: bool,
+    ) -> Option<Vec<Tok>> {
         let mut braces = 0usize;
         let mut delimiters = 0usize;
         let mut out = Vec::new();
-        while let Some(token) = self.peek_raw() {
+        while let Some(&token) = self.peek_raw() {
             match token.kind {
                 Kind::Par if !long => return None,
                 Kind::Open => braces += 1,
                 Kind::Close if braces == 0 => return None,
                 Kind::Close => braces -= 1,
-                _ if braces == 0 && &token.kind == close => {
+                _ if braces == 0 && close.matches(&token, self.input, &self.pool) => {
                     if delimiters == 0 {
                         self.bump();
                         return Some(out);
                     }
                     delimiters -= 1;
                 }
-                _ if braces == 0 && &token.kind == open => delimiters += 1,
+                _ if braces == 0 && open.matches(&token, self.input, &self.pool) => {
+                    delimiters += 1;
+                }
                 _ => {}
             }
             out.extend(self.bump());
@@ -564,30 +677,32 @@ impl Parser<'_> {
         None
     }
 
-    fn document_verbatim(&mut self) -> Vec<Tok> {
+    fn document_verbatim(&mut self) -> R<Vec<Tok>> {
         self.skip_spaces();
-        let Some(start) = self.peek_raw().cloned() else {
-            return Vec::new();
+        let Some(&start) = self.peek_raw() else {
+            return Ok(Vec::new());
         };
         let text = if start.kind == Kind::Open {
             self.argument_source_text()
         } else {
-            let Some(delimiter) = start.text.chars().next() else {
-                return Vec::new();
+            let start_text = self.tok_text(&start);
+            let Some(delimiter) = start_text.chars().next() else {
+                return Ok(Vec::new());
             };
-            let mut text = Text::new();
+            let mut part = start_text[delimiter.len_utf8()..].to_owned();
+            let mut text = Text::default();
             // The closing character can be inside a token, for example a
             // comment. Tokenize only the suffix that follows it.
             self.bump();
-            let mut part = start.text[delimiter.len_utf8()..].to_owned();
             loop {
                 if let Some((body, tail)) = part.split_once(delimiter) {
                     text.push_str(body);
-                    self.pending.extend(
-                        tokenize(tail, self.extensions.contains(Extension::LiterateHaskell))
-                            .into_iter()
-                            .rev(),
-                    );
+                    let rest = tokenize_into_arena(
+                        tail,
+                        &mut self.pool,
+                        self.extensions.contains(Extension::LiterateHaskell),
+                    )?;
+                    self.pending.extend(rest.into_iter().rev());
                     break;
                 }
                 text.push_str(&part);
@@ -598,31 +713,37 @@ impl Parser<'_> {
                     break;
                 }
                 let Some(token) = self.bump() else { break };
-                part = token.text;
+                part = self.tok_text(&token).to_owned();
             }
             text
         };
-        vec![self.synthetic(Kind::Letters(text.clone()), &text)]
+        Ok(vec![self.synthetic(Kind::Letters, &text)?])
     }
 
-    fn verbatim_body(&self, body: &str) -> Vec<Tok> {
+    fn verbatim_body(&mut self, body: &str) -> R<Vec<Tok>> {
         let mut tokens = Vec::new();
         for line in body.trim_matches(['\n', '\r']).lines() {
             if !tokens.is_empty() {
-                tokens.push(self.synthetic(Kind::Symbol('\\'), "\\\\"));
+                tokens.push(self.synthetic(Kind::Symbol('\\'), "\\\\")?);
             }
             let text = line.replace(' ', "␣");
-            tokens.push(self.synthetic(Kind::Verb(text.clone()), &text));
+            tokens.push(self.synthetic(
+                Kind::Verb {
+                    trim_start: 0,
+                    trim_end: 0,
+                },
+                &text,
+            )?);
         }
-        tokens
+        Ok(tokens)
     }
 
-    fn process_argument(&self, processor: &Processor, argument: &mut Vec<Tok>) -> R<()> {
+    fn process_argument(&mut self, processor: &Processor, argument: &mut Vec<Tok>) -> R<()> {
         match processor {
             Processor::Trim => trim(argument),
             Processor::Reverse => {
-                if let Some(value) = boolean_value(argument) {
-                    *argument = self.boolean(!value);
+                if let Some(value) = boolean_value(argument, self.input, &self.pool) {
+                    *argument = self.boolean(!value)?;
                 }
             }
             Processor::Split(delimiter, count) => {
@@ -635,7 +756,10 @@ impl Parser<'_> {
                         Kind::Close => level = level.saturating_sub(1),
                         _ => {}
                     }
-                    if level == 0 && &tok.kind == delimiter && remaining > 0 {
+                    if level == 0
+                        && delimiter.matches(&tok, self.input, &self.pool)
+                        && remaining > 0
+                    {
                         parts.push(Vec::new());
                         remaining -= 1;
                     } else if let Some(part) = parts.last_mut() {
@@ -646,35 +770,46 @@ impl Parser<'_> {
                     trim(part);
                 }
                 if let Some(count) = count {
-                    parts.resize_with(*count, || self.no_value());
+                    while parts.len() < *count {
+                        parts.push(self.no_value()?);
+                    }
                 }
                 if parts.iter().map(|part| token_cost(part) + 2).sum::<usize>()
                     > self.expansion_limit()
                 {
                     return Err(self.budget_spent("document argument"));
                 }
-                argument.extend(parts.into_iter().flat_map(|part| self.braced(part)));
+                for part in parts {
+                    let braced = self.braced(part)?;
+                    argument.extend(braced);
+                }
             }
         }
         Ok(())
     }
 
-    fn word_token(&self, word: &str) -> Tok {
-        self.synthetic(Kind::Word(word.into()), &format!("\\{word}"))
+    fn word_token(&mut self, word: &str) -> R<Tok> {
+        self.synthetic(Kind::Word, &format!("\\{word}"))
     }
 
-    fn boolean(&self, value: bool) -> Vec<Tok> {
-        vec![self.word_token(if value { "BooleanTrue" } else { "BooleanFalse" })]
+    fn boolean(&mut self, value: bool) -> R<Vec<Tok>> {
+        Ok(vec![self.word_token(if value {
+            "BooleanTrue"
+        } else {
+            "BooleanFalse"
+        })?])
     }
 
-    fn no_value(&self) -> Vec<Tok> {
-        vec![self.synthetic(Kind::Letters("-NoValue-".into()), "-NoValue-")]
+    fn no_value(&mut self) -> R<Vec<Tok>> {
+        Ok(vec![self.synthetic(Kind::Letters, "-NoValue-")?])
     }
 
-    fn braced(&self, mut body: Vec<Tok>) -> Vec<Tok> {
-        body.insert(0, self.synthetic(Kind::Open, "{"));
-        body.push(self.synthetic(Kind::Close, "}"));
-        body
+    fn braced(&mut self, mut body: Vec<Tok>) -> R<Vec<Tok>> {
+        let open = self.synthetic(Kind::Open, "{")?;
+        let close = self.synthetic(Kind::Close, "}")?;
+        body.insert(0, open);
+        body.push(close);
+        Ok(body)
     }
 
     pub(super) fn expand_document_helper(&mut self, name: &str, depth: u32) -> R<bool> {
@@ -696,9 +831,9 @@ impl Parser<'_> {
         self.bump();
         let test = self.argument_tokens().unwrap_or_default();
         let answer = match condition {
-            "Boolean" => boolean_value(&test).unwrap_or(false),
+            "Boolean" => boolean_value(&test, self.input, &self.pool).unwrap_or(false),
             "Blank" => test.iter().all(blank),
-            _ => (tokens_text(&test).trim() == "-NoValue-") == (condition == "NoValue"),
+            _ => (self.tokens_text(&test).trim() == "-NoValue-") == (condition == "NoValue"),
         };
         let yes = true_branch.then(|| self.argument_tokens().unwrap_or_default());
         let no = false_branch.then(|| self.argument_tokens().unwrap_or_default());
@@ -728,7 +863,8 @@ impl Parser<'_> {
             "UseName" => {
                 self.bump();
                 let target = self.nested(Self::argument_text)?;
-                self.push_tokens(name, depth, vec![self.word_token(target.trim())])?;
+                let tok = self.word_token(target.trim())?;
+                self.push_tokens(name, depth, vec![tok])?;
             }
             "ExpandArgs" => {
                 self.bump();
@@ -738,7 +874,7 @@ impl Parser<'_> {
                     match kind {
                         'c' => {
                             let target = self.nested(Self::argument_text)?;
-                            out.push(self.word_token(target.trim()));
+                            out.push(self.word_token(target.trim())?);
                         }
                         'N' => out.extend(self.argument_tokens().unwrap_or_default()),
                         _ => break,
@@ -760,8 +896,9 @@ impl Parser<'_> {
                     if cost > limit {
                         return Err(self.budget_spent(name));
                     }
-                    out.extend(command.iter().cloned());
-                    out.extend(self.braced(item));
+                    out.extend_from_slice(&command);
+                    let braced = self.braced(item)?;
+                    out.extend(braced);
                 }
                 self.push_tokens(name, depth, out)?;
             }
@@ -770,9 +907,13 @@ impl Parser<'_> {
                 let input = self.nested(Self::argument_text)?;
                 let result = super::eval::evaluate(input.trim(), name == "inteval");
                 let out = if let Some(result) = result {
-                    vec![self.synthetic(Kind::Letters(result.clone()), &result)]
+                    vec![self.synthetic(Kind::Letters, &result)?]
                 } else {
-                    tokenize(&input, self.extensions.contains(Extension::LiterateHaskell))
+                    tokenize_into_arena(
+                        &input,
+                        &mut self.pool,
+                        self.extensions.contains(Extension::LiterateHaskell),
+                    )?
                 };
                 self.push_tokens(name, depth, out)?;
             }
@@ -791,15 +932,15 @@ impl Parser<'_> {
     }
 }
 
-fn boolean_value(tokens: &[Tok]) -> Option<bool> {
+fn boolean_value(tokens: &[Tok], input: &str, pool: &TextPool) -> Option<bool> {
     let mut tokens = tokens.iter().filter(|tok| !blank(tok));
     let token = tokens.next()?;
     if tokens.next().is_some() {
         return None;
     }
-    match &token.kind {
-        Kind::Word(word) if word == "BooleanTrue" => Some(true),
-        Kind::Word(word) if word == "BooleanFalse" => Some(false),
+    match token.word(input, pool) {
+        Some("BooleanTrue") => Some(true),
+        Some("BooleanFalse") => Some(false),
         _ => None,
     }
 }

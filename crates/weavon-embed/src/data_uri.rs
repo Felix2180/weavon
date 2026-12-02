@@ -4,9 +4,10 @@ use weavon_core::{Error, Result};
 pub(crate) fn to_text(bytes: &[u8]) -> Result<String> {
     let text = std::str::from_utf8(bytes).map_err(|error| {
         let byte = bytes[error.valid_up_to()];
-        Error::Io(format!(
-            "Cannot decode byte '\\x{byte:02x}': Data.Text.Encoding: Invalid UTF-8 stream"
-        ))
+        Error::Io(
+            format!("Cannot decode byte '\\x{byte:02x}': Data.Text.Encoding: Invalid UTF-8 stream")
+                .into(),
+        )
     })?;
     Ok(text
         .strip_prefix('\u{feff}')

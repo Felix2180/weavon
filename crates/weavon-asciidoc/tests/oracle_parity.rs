@@ -330,8 +330,8 @@ for case in result.cases:
             &dir,
             &args,
             Source {
-                name: String::new(),
-                text: input,
+                name: "".into(),
+                text: input.into(),
             },
         )?;
         if compare(
@@ -368,7 +368,7 @@ fn old_fixtures() -> TestResult {
         &args,
         Source {
             name: name.into(),
-            text: input,
+            text: input.into(),
         },
     )?;
     passed += usize::from(compare(name, &expected, &actual, false)?);
@@ -388,7 +388,7 @@ fn old_fixtures() -> TestResult {
                 &args,
                 Source {
                     name: file.into(),
-                    text: input.clone(),
+                    text: input.as_str().into(),
                 },
             )?;
             passed += usize::from(compare(
@@ -425,8 +425,8 @@ fn corpus() -> TestResult {
             &dir,
             &args,
             Source {
-                name: name.clone(),
-                text,
+                name: name.as_str().into(),
+                text: text.into(),
             },
         )?;
         passed += usize::from(compare(&name, &expected, &actual, true)?);
@@ -468,7 +468,7 @@ fn error_and_dialect_cases() -> TestResult {
             &dir,
             &args,
             Source {
-                name: String::new(),
+                name: "".into(),
                 text: text.into(),
             },
         )?;
@@ -490,7 +490,7 @@ fn error_and_dialect_cases() -> TestResult {
             &dir,
             &args,
             Source {
-                name: String::new(),
+                name: "".into(),
                 text: text.into(),
             },
         )?;
@@ -595,7 +595,7 @@ fn review_cases() -> TestResult {
             &dir,
             &args,
             Source {
-                name: String::new(),
+                name: "".into(),
                 text: content.into(),
             },
         )?;
@@ -610,7 +610,7 @@ fn review_cases() -> TestResult {
         &dir,
         &args,
         Source {
-            name: String::new(),
+            name: "".into(),
             text: content.into(),
         },
     )?;
@@ -646,7 +646,7 @@ fn longtail_writer_parity() -> TestResult {
                     root,
                     &args,
                     Source {
-                        name: String::new(),
+                        name: "".into(),
                         text: source.into()
                     }
                 )?,

@@ -175,33 +175,22 @@ enum Part {
     },
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+const MONTHS_TEXT: &str = "January\nFebruary\nMarch\nApril\nMay\nJune\nJuly\nAugust\nSeptember\nOctober\nNovember\nDecember\n";
 
 /// The formats in the order that Pandoc tries them. The oracle gave the
 /// parts: for example `3/5/2021` and `5 Mar 2021` give no date, and
 /// `05 Mar 2021` and `202103` do.
-const DATE_FORMATS: &[&[Part]] = {
+const DATE_FORMAT_COUNT: usize = 10;
+
+fn date_format(index: usize) -> &'static [Part] {
     use Part::*;
-    &[
-        &[Month, Char('/'), Day, Char('/'), ShortYear],
-        &[Month, Char('/'), Day, Char('/'), Year],
-        &[Year, Char('-'), Month, Char('-'), Day],
-        &[Day, Space, MonthName { full: false }, Space, Year],
-        &[PaddedDay, Space, MonthName { full: true }, Space, Year],
-        &[
+    match index {
+        0 => &[Month, Char('/'), Day, Char('/'), ShortYear],
+        1 => &[Month, Char('/'), Day, Char('/'), Year],
+        2 => &[Year, Char('-'), Month, Char('-'), Day],
+        3 => &[Day, Space, MonthName { full: false }, Space, Year],
+        4 => &[PaddedDay, Space, MonthName { full: true }, Space, Year],
+        5 => &[
             MonthName { full: false },
             Char('.'),
             Space,
@@ -210,7 +199,7 @@ const DATE_FORMATS: &[&[Part]] = {
             Space,
             Year,
         ],
-        &[
+        6 => &[
             MonthName { full: true },
             Space,
             PaddedDay,
@@ -218,20 +207,20 @@ const DATE_FORMATS: &[&[Part]] = {
             Space,
             Year,
         ],
-        &[Year, Month, Day],
-        &[Year, Month],
-        &[Year],
-    ]
-};
+        7 => &[Year, Month, Day],
+        8 => &[Year, Month],
+        _ => &[Year],
+    }
+}
 
 /// Returns a date as `YYYY-MM-DD`, or `None` when the text has none of the
 /// date forms of Pandoc or the year is outside 1601 to 9999. White space
 /// around the date is permitted, and month names ignore case.
 pub fn normalize_date(text: &str) -> Option<String> {
     let chars: Vec<char> = text.trim().chars().collect();
-    DATE_FORMATS.iter().find_map(|format| {
+    (0..DATE_FORMAT_COUNT).find_map(|index| {
         let mut date = (None, None, None);
-        parse_date(format, &chars, &mut date)
+        parse_date(date_format(index), &chars, &mut date)
             .then_some(date)
             .and_then(|(year, month, day)| valid_date(year?, month.unwrap_or(1), day.unwrap_or(1)))
     })
@@ -287,7 +276,7 @@ fn parse_date(format: &[Part], chars: &[char], date: &mut DateParts) -> bool {
                 parse_date(rest, &tail[n..], date)
             })
         }
-        Part::MonthName { full } => MONTHS.iter().zip(1..).any(|(name, month)| {
+        Part::MonthName { full } => MONTHS_TEXT.lines().zip(1..).any(|(name, month)| {
             let name: Vec<char> = if full {
                 name.chars().collect()
             } else {

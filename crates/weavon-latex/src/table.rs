@@ -1,8 +1,8 @@
 //! Tables as `longtable` or floating `tabular` environments.
 
+use crate::frag::{Doc, cr, hsep, literal, vcat};
 use weavon_ast::{Alignment, Block, Cell, ColWidth, Inline, Row, Table};
 use weavon_core::{CaptionPosition, Result};
-use weavon_layout::{Doc, cr, hsep, literal, vcat};
 
 use crate::LatexWriter;
 use crate::shared::blocks_any;

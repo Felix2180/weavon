@@ -44,7 +44,8 @@ impl Renderer<'_> {
                 }
                 verse + literal("\n--")
             }
-            Block::Header(level, attr, title) => {
+            Block::Header(b) => {
+                let (level, attr, title) = &**b;
                 let extension = self.options.extensions;
                 let id = if (extension.contains(Extension::AutoIdentifiers)
                     || self.dialect != Dialect::Modern)
@@ -55,7 +56,7 @@ impl Renderer<'_> {
                     let candidate = shared::auto_identifier(title, extensions);
                     self.ids.unique(&candidate)
                 } else {
-                    String::new()
+                    weavon_ast::Text::default()
                 };
                 let markers = "=".repeat((level.saturating_add(1)).clamp(1, 64) as usize);
                 vcat([
@@ -67,11 +68,13 @@ impl Renderer<'_> {
                 ])
             }
             Block::HorizontalRule => literal("'''''"),
-            Block::RawBlock(format, value) if format.0.eq_ignore_ascii_case("asciidoc") => {
+            Block::RawBlock(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
+                let (_, value) = &**b;
                 literal(value)
             }
             Block::RawBlock(..) => empty(),
-            Block::CodeBlock(attr, code) => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
                 let classes = attr
                     .classes
                     .iter()
@@ -110,9 +113,15 @@ impl Renderer<'_> {
                 };
                 vcat([literal("____"), body, literal("____")])
             }
-            Block::Div(attr, blocks) => self.division(attr, blocks, list, table),
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
+                self.division(attr, blocks, list, table)
+            }
             Block::BulletList(items) => self.list(items, None, list, table),
-            Block::OrderedList(options, items) => self.list(items, Some(options), list, table),
+            Block::OrderedList(b) => {
+                let (options, items) = &**b;
+                self.list(items, Some(options), list, table)
+            }
             Block::DefinitionList(items) => {
                 let marker = ["::", ";;", ":::", ":::;"]
                     [(list.ordered + list.bullet + list.definition).min(3)];
@@ -135,10 +144,12 @@ impl Renderer<'_> {
                     vcat(docs)
                 }))
             }
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 if let [Block::Plain(inlines) | Block::Para(inlines)] = blocks.as_slice()
-                    && let [Inline::Image(image_attr, label, target)] = inlines.as_slice()
+                    && let [Inline::Image(b)] = inlines.as_slice()
                 {
+                    let (image_attr, label, target) = &**b;
                     let caption = self.caption(caption, table);
                     let image = self.image(image_attr, label, target, true, false, false);
                     let id = if attr.id.is_empty() {
@@ -192,9 +203,10 @@ impl Renderer<'_> {
         };
         let mut body = blocks;
         let mut title = empty();
-        if let Some((Block::Div(attr, title_blocks), rest)) = blocks.split_first()
-            && attr.has_class("title")
+        if let Some((Block::Div(b), rest)) = blocks.split_first()
+            && b.0.has_class("title")
         {
+            let (_, title_blocks) = &**b;
             body = rest;
             let value = shared::stringify_blocks(title_blocks);
             if !value.eq_ignore_ascii_case(style) {
@@ -263,10 +275,13 @@ impl Renderer<'_> {
     fn definition(&mut self, blocks: &[Block], level: ListDepth, table: usize) -> Doc {
         vcat(blocks.iter().enumerate().map(|(index, block)| {
             let body = match block {
-                Block::OrderedList(options, items) => nest(
-                    2,
-                    self.list(items, Some(options), ListDepth::default(), table),
-                ),
+                Block::OrderedList(b) => {
+                    let (options, items) = &**b;
+                    nest(
+                        2,
+                        self.list(items, Some(options), ListDepth::default(), table),
+                    )
+                }
                 Block::BulletList(items) => {
                     nest(2, self.list(items, None, ListDepth::default(), table))
                 }
@@ -308,7 +323,10 @@ impl Renderer<'_> {
                     }
                 }
                 Block::BulletList(items) => self.list(items, None, level, table),
-                Block::OrderedList(options, items) => self.list(items, Some(options), level, table),
+                Block::OrderedList(b) => {
+                    let (options, items) = &**b;
+                    self.list(items, Some(options), level, table)
+                }
                 _ => self.block(block, level, table),
             };
             if index == 0 {
@@ -317,7 +335,8 @@ impl Renderer<'_> {
             match block {
                 Block::BulletList(_) | Block::OrderedList(..) | Block::DefinitionList(_) => {
                     let plain = match block {
-                        Block::OrderedList(options, _) => {
+                        Block::OrderedList(b) => {
+                            let (options, _) = &**b;
                             options.start == 1 && options.style == ListNumberStyle::DefaultStyle
                         }
                         _ => true,

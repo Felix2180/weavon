@@ -144,13 +144,25 @@ impl<'a> Render<'a> {
                     })
                     .collect::<Result<Vec<_>>>()?,
             ),
-            Block::CodeBlock(attr, content) => block_attr(attr).above(code_block(content, "")),
-            Block::RawBlock(format, content) => code_block(content, &format!("={}", format.0)),
-            Block::Header(level, attr, nodes) => self.heading(*level, attr, nodes, next)?,
+            Block::CodeBlock(b) => {
+                let (attr, content) = &**b;
+                block_attr(attr).above(code_block(content, ""))
+            }
+            Block::RawBlock(b) => {
+                let (format, content) = &**b;
+                code_block(content, &format!("={}", format.0))
+            }
+            Block::Header(b) => {
+                let (level, attr, nodes) = &**b;
+                self.heading(*level, attr, nodes, next)?
+            }
             Block::HorizontalRule => layout::literal("* * * *"),
             Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
             Block::BulletList(items) => self.list(items, None, bullet, next)?,
-            Block::OrderedList(attr, items) => self.list(items, Some(*attr), bullet, next)?,
+            Block::OrderedList(b) => {
+                let (attr, items) = &**b;
+                self.list(items, Some(*attr), bullet, next)?
+            }
             Block::DefinitionList(items) => {
                 let tight = items
                     .iter()
@@ -172,18 +184,19 @@ impl<'a> Render<'a> {
                 }
             }
             Block::Table(table) => self.table(table, next)?,
-            Block::Div(attr, children) => {
+            Block::Div(b) => {
+                let (attr, children) = &**b;
                 if attr.get("wrapper") == Some("1") && children.len() == 1 {
                     let mut attr = attr.clone();
                     attr.attributes.retain(|(k, _)| k != "wrapper");
                     block_attr(&attr).above(self.blocks(children, next)?)
                 } else if attr.has_class("section")
-                    && let Some((Block::Header(level, head_attr, nodes), rest)) =
-                        children.split_first()
+                    && let Some((Block::Header(b), rest)) = children.split_first()
                     && !rest
                         .iter()
-                        .any(|block| matches!(block, Block::Header(child, ..) if child <= level))
+                        .any(|block| matches!(block, Block::Header(child) if child.0 <= b.0))
                 {
+                    let (level, head_attr, nodes) = &**b;
                     let mut attr = attr.clone();
                     attr.classes.retain(|class| class != "section");
                     crate::attrs::merge(&mut attr, head_attr.clone());
@@ -196,7 +209,8 @@ impl<'a> Render<'a> {
                     self.div(attr, contents, saved)
                 }
             }
-            Block::Figure(attr, caption, children) => {
+            Block::Figure(b) => {
+                let (attr, caption, children) = &**b;
                 let saved = self.fence;
                 self.fence = 2;
                 let body = self.blocks(children, next)?;
@@ -341,8 +355,14 @@ impl<'a> Render<'a> {
                 };
                 wrapped(q, q, self.inlines(nodes, next)?)
             }
-            Inline::Cite(_, nodes) => self.inlines(nodes, next)?,
-            Inline::Code(attr, text) => code_inline(text) + layout::literal(attributes(attr)),
+            Inline::Cite(b) => {
+                let (_, nodes) = &**b;
+                self.inlines(nodes, next)?
+            }
+            Inline::Code(b) => {
+                let (attr, text) = &**b;
+                code_inline(text) + layout::literal(attributes(attr))
+            }
             Inline::Math(kind, text) => {
                 layout::literal(if *kind == MathType::InlineMath {
                     "$"
@@ -350,10 +370,12 @@ impl<'a> Render<'a> {
                     "$$"
                 }) + code_inline(text)
             }
-            Inline::RawInline(format, text) => {
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
                 code_inline(text) + layout::literal(format!("{{={}}}", format.0))
             }
-            Inline::Span(attr, nodes) => {
+            Inline::Span(b) => {
+                let (attr, nodes) = &**b;
                 let contents = self.inlines(nodes, next)?;
                 if attr.get("wrapper") == Some("1") {
                     let mut attr = attr.clone();
@@ -370,8 +392,14 @@ impl<'a> Render<'a> {
                     wrapped("[", &format!("]{}", attributes(attr)), contents)
                 }
             }
-            Inline::Link(attr, nodes, target) => self.link(false, attr, nodes, target, next)?,
-            Inline::Image(attr, nodes, target) => self.link(true, attr, nodes, target, next)?,
+            Inline::Link(b) => {
+                let (attr, nodes, target) = &**b;
+                self.link(false, attr, nodes, target, next)?
+            }
+            Inline::Image(b) => {
+                let (attr, nodes, target) = &**b;
+                self.link(true, attr, nodes, target, next)?
+            }
             Inline::Note(blocks) => {
                 self.depth(next)?;
                 self.notes.push((blocks, next));

@@ -22,26 +22,91 @@ pub fn format_from_extension(path: &str) -> Option<&'static str> {
     }
     EXTENSION_FORMATS
         .iter()
-        .find(|(ext, _)| *ext == extension)
-        .map(|(_, format)| *format)
+        .find(|&&(ext, _)| extension_format_text(ext) == extension)
+        .map(|&(_, format)| extension_format_text(format))
 }
 
 /// The file extensions that Pandoc 3.13 knows and their formats. Each entry
 /// is checked with the oracle; a digit extension (`.1` to `.9`) is `man`.
-#[rustfmt::skip]
-pub(super) const EXTENSION_FORMATS: [(&str, &str); 55] = [
-    ("adoc", "asciidoc"), ("asciidoc", "asciidoc"), ("bib", "biblatex"), ("context", "context"),
-    ("ctx", "context"), ("csv", "csv"), ("db", "docbook"), ("dj", "djot"), ("docx", "docx"),
-    ("dokuwiki", "dokuwiki"), ("epub", "epub"), ("fb2", "fb2"), ("fodt", "fodt"),
-    ("htm", "html"), ("html", "html"), ("xhtml", "html"), ("icml", "icml"), ("ipynb", "ipynb"),
-    ("json", "json"), ("latex", "latex"), ("ltx", "latex"), ("tex", "latex"),
-    ("markdown", "markdown"), ("md", "markdown"), ("mkd", "markdown"), ("mkdn", "markdown"),
-    ("mdwn", "markdown"), ("mdown", "markdown"), ("text", "markdown"), ("txt", "markdown"),
-    ("markua", "markua"), ("ms", "ms"), ("roff", "ms"), ("muse", "muse"), ("native", "native"),
-    ("odt", "odt"), ("opml", "opml"), ("org", "org"), ("pdf", "pdf"), ("pod", "pod"), ("pptx", "pptx"),
-    ("ris", "ris"), ("rst", "rst"), ("rtf", "rtf"), ("s5", "s5"), ("t2t", "t2t"), ("tei", "tei"),
-    ("texi", "texinfo"), ("texinfo", "texinfo"), ("textile", "textile"), ("tsv", "tsv"),
-    ("typ", "typst"), ("wiki", "mediawiki"), ("xlsx", "xlsx"), ("xml", "xml"),
+/// A string of `EXTENSION_FORMAT_TEXT`: its start and end byte offsets.
+type Span = (u16, u16);
+
+fn extension_format_text((start, end): Span) -> &'static str {
+    EXTENSION_FORMAT_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(super) fn extension_formats() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EXTENSION_FORMATS
+        .iter()
+        .map(|&(ext, format)| (extension_format_text(ext), extension_format_text(format)))
+}
+
+/// The text of `EXTENSION_FORMATS`.
+const EXTENSION_FORMAT_TEXT: &str = concat!(
+    "mediawikiasciidocbiblatexdokuwikimarkdowncontextdocbooktexinfotextilemarkuanativeipynbmd",
+    "owntypstxhtmladocdjotdocxepubfodticmljsonmdwnmkdnmuseopmlpptxroffxlsxcsvctxfb2ltxorgpdfp",
+    "odrisrstrtft2tteitsvtxtxmldbmss5",
+);
+
+static EXTENSION_FORMATS: [(Span, Span); 55] = [
+    ((101, 105), (9, 17)),
+    ((9, 17), (9, 17)),
+    ((17, 20), (17, 25)),
+    ((41, 48), (41, 48)),
+    ((160, 163), (41, 48)),
+    ((157, 160), (157, 160)),
+    ((202, 204), (48, 55)),
+    ((105, 107), (105, 109)),
+    ((109, 113), (109, 113)),
+    ((25, 33), (25, 33)),
+    ((113, 117), (113, 117)),
+    ((163, 166), (163, 166)),
+    ((117, 121), (117, 121)),
+    ((97, 100), (97, 101)),
+    ((97, 101), (97, 101)),
+    ((96, 101), (97, 101)),
+    ((121, 125), (121, 125)),
+    ((81, 86), (81, 86)),
+    ((125, 129), (125, 129)),
+    ((20, 25), (20, 25)),
+    ((166, 169), (20, 25)),
+    ((22, 25), (20, 25)),
+    ((33, 41), (33, 41)),
+    ((86, 88), (33, 41)),
+    ((133, 136), (33, 41)),
+    ((133, 137), (33, 41)),
+    ((129, 133), (33, 41)),
+    ((86, 91), (33, 41)),
+    ((44, 48), (33, 41)),
+    ((196, 199), (33, 41)),
+    ((69, 75), (69, 75)),
+    ((204, 206), (204, 206)),
+    ((149, 153), (204, 206)),
+    ((137, 141), (137, 141)),
+    ((75, 81), (75, 81)),
+    ((118, 121), (118, 121)),
+    ((141, 145), (141, 145)),
+    ((169, 172), (169, 172)),
+    ((172, 175), (172, 175)),
+    ((175, 178), (175, 178)),
+    ((145, 149), (145, 149)),
+    ((178, 181), (178, 181)),
+    ((181, 184), (181, 184)),
+    ((184, 187), (184, 187)),
+    ((206, 208), (206, 208)),
+    ((187, 190), (187, 190)),
+    ((190, 193), (190, 193)),
+    ((55, 59), (55, 62)),
+    ((55, 62), (55, 62)),
+    ((62, 69), (62, 69)),
+    ((193, 196), (193, 196)),
+    ((91, 94), (91, 96)),
+    ((5, 9), (0, 9)),
+    ((153, 157), (153, 157)),
+    ((199, 202), (199, 202)),
 ];
 
 pub(super) fn extension_of(path: &str) -> String {
@@ -61,8 +126,11 @@ pub(super) fn guess_format(inputs: &[String], default: &str, context: &mut Conte
         return format.to_owned();
     }
     context.report(LogMessage::CouldNotDeduceFormat(
-        inputs.iter().map(|path| extension_of(path)).collect(),
-        default.to_owned(),
+        inputs
+            .iter()
+            .map(|path| extension_of(path).into())
+            .collect(),
+        default.into(),
     ));
     default.to_owned()
 }
@@ -76,7 +144,7 @@ pub(super) fn guess_output_format(path: Option<&str>, context: &Context) -> Stri
     if let Some(format) = format_from_extension(path) {
         return format.to_owned();
     }
-    let message = LogMessage::CouldNotDeduceFormat(vec![extension_of(path)], "html".to_owned());
+    let message = LogMessage::CouldNotDeduceFormat(vec![extension_of(path).into()], "html".into());
     if message.level() <= context.state.verbosity {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), message.render().as_bytes());
     }
@@ -91,9 +159,10 @@ pub(super) fn format_spec(spec: &str) -> Result<FormatSpec> {
         Some(_) => None,
     };
     if let Some(unexpected) = unexpected {
-        return Err(Error::Format(format!(
-            "Error parsing format '{spec}': (line 1, column 1):\nunexpected {unexpected}"
-        )));
+        return Err(Error::Format(
+            format!("Error parsing format '{spec}': (line 1, column 1):\nunexpected {unexpected}")
+                .into(),
+        ));
     }
     Ok(FormatSpec::parse(spec))
 }
@@ -179,7 +248,7 @@ pub(crate) fn decode_owned(name: &str, mut bytes: Vec<u8>, context: &mut Context
         Ok(text) => text,
         Err(error) => {
             let source = if name.is_empty() { "input" } else { name };
-            context.report(LogMessage::NotUtf8Encoded(source.to_owned()));
+            context.report(LogMessage::NotUtf8Encoded(source.into()));
             error.as_bytes().iter().map(|&b| char::from(b)).collect()
         }
     };
@@ -194,7 +263,7 @@ pub(crate) fn read_stdin() -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::io::stdin()
         .read_to_end(&mut bytes)
-        .map_err(|error| Error::Io(format!("<stdin>: {error}")))?;
+        .map_err(|error| Error::Io(format!("<stdin>: {error}").into()))?;
     Ok(bytes)
 }
 
@@ -216,7 +285,7 @@ pub(super) fn read_inputs(
         if path == "-" {
             if stdin_used {
                 return Err(Error::Io(
-                    "<stdin>: hGetBuf: illegal operation (handle is closed)".to_owned(),
+                    "<stdin>: hGetBuf: illegal operation (handle is closed)".into(),
                 ));
             }
             stdin_used = true;
@@ -254,11 +323,19 @@ pub(super) fn reader_options(
     options.standalone = standalone;
     options.columns = settings.columns;
     options.tab_stop = settings.tab_stop;
-    options.indented_code_classes = settings.indented_code_classes.clone();
-    options.default_image_extension = settings.default_image_extension.clone();
+    options.indented_code_classes = settings
+        .indented_code_classes
+        .iter()
+        .map(|s| s.as_str().into())
+        .collect();
+    options.default_image_extension = settings.default_image_extension.as_str().into();
     options.track_changes = settings.track_changes;
     options.strip_comments = settings.strip_comments;
-    options.typst_inputs = settings.typst_inputs.clone();
+    options.typst_inputs = settings
+        .typst_inputs
+        .iter()
+        .map(|(k, v)| (k.as_str().into(), v.as_str().into()))
+        .collect();
     options.ipynb_output = settings.ipynb_output;
     options
 }
@@ -274,7 +351,7 @@ pub(crate) fn check_utf8(name: &str, bytes: &[u8]) -> Result<()> {
 pub(super) fn utf8_decoding_error(name: &str, bytes: &[u8], error: std::str::Utf8Error) -> Error {
     let offset = utf8_error_offset(bytes, error.valid_up_to());
     Error::Utf8Decoding {
-        source: format!("'{name}'"),
+        source: format!("'{name}'").into(),
         offset: offset as u64,
         byte: bytes.get(offset).copied().unwrap_or(0),
     }
@@ -314,7 +391,7 @@ pub(super) fn utf8_error_offset(bytes: &[u8], valid: usize) -> usize {
 }
 
 fn file_scope_prefix(path: &str) -> Text {
-    let name = Inline::Str(path.replace('/', "__"));
+    let name = Inline::Str(path.replace('/', "__").into());
     weavon::shared::auto_identifier(&[name], weavon::Extensions::default())
 }
 
@@ -326,7 +403,7 @@ struct FileScope<'a> {
 impl FileScope<'_> {
     fn prefix_id(&self, attr: &mut Attr) {
         if !self.prefix.is_empty() && !attr.id.is_empty() {
-            attr.id = format!("{}__{}", self.prefix, attr.id);
+            attr.id = format!("{}__{}", self.prefix, attr.id).into();
         }
     }
 
@@ -334,16 +411,16 @@ impl FileScope<'_> {
         let (path, id) = url.split_once('#').unwrap_or((url, ""));
         let prefix = if path.is_empty() {
             self.prefix
-        } else if let Some(prefix) = self.paths.get(&percent_decode(path)) {
+        } else if let Some(prefix) = self.paths.get(percent_decode(path).as_str()) {
             prefix
         } else {
             return;
         };
         let id = percent_decode(id);
         *url = match (prefix.is_empty(), id.is_empty()) {
-            (true, _) => format!("#{id}"),
-            (_, true) => format!("#{prefix}"),
-            _ => format!("#{prefix}__{id}"),
+            (true, _) => format!("#{id}").into(),
+            (_, true) => format!("#{prefix}").into(),
+            _ => format!("#{prefix}__{id}").into(),
         };
     }
 }
@@ -351,7 +428,16 @@ impl FileScope<'_> {
 impl VisitorMut for FileScope<'_> {
     fn block(&mut self, block: &mut Block) {
         match block {
-            Block::Header(_, attr, _) | Block::Div(attr, _) | Block::CodeBlock(attr, _) => {
+            Block::Header(b) => {
+                let (_, attr, _) = &mut **b;
+                self.prefix_id(attr);
+            }
+            Block::Div(b) => {
+                let (attr, _) = &mut **b;
+                self.prefix_id(attr);
+            }
+            Block::CodeBlock(b) => {
+                let (attr, _) = &mut **b;
                 self.prefix_id(attr);
             }
             Block::Table(table) => self.prefix_id(&mut table.attr),
@@ -361,8 +447,16 @@ impl VisitorMut for FileScope<'_> {
 
     fn inline(&mut self, inline: &mut Inline) {
         match inline {
-            Inline::Span(attr, _) | Inline::Code(attr, _) => self.prefix_id(attr),
-            Inline::Link(attr, _, target) | Inline::Image(attr, _, target) => {
+            Inline::Span(b) => {
+                let (attr, _) = &mut **b;
+                self.prefix_id(attr)
+            }
+            Inline::Code(b) => {
+                let (attr, _) = &mut **b;
+                self.prefix_id(attr)
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (attr, _, target) = &mut **b;
                 self.prefix_id(attr);
                 self.rewrite_target(&mut target.url);
             }
@@ -388,7 +482,7 @@ pub(super) enum InputReader {
 
 pub(super) enum ReaderSource<R: ?Sized> {
     Builtin(std::sync::Arc<R>),
-    Script(crate::lua::CustomScript, Vec<String>),
+    Script(crate::lua::CustomScript, Vec<Text>),
 }
 
 impl ReaderSource<dyn weavon::TextReader> {
@@ -484,13 +578,19 @@ impl InputReader {
                         text.push('\n');
                     }
                     let text = expand_tabs_owned(text, tab_stop, max_len).ok_or_else(|| {
-                            Error::App(format!(
+                        Error::App(
+                            format!(
                                 "The tab expansion of {} with --tab-stop={} is larger than {max_len} bytes.",
                                 if name.is_empty() { "<stdin>" } else { name.as_str() },
                                 settings.tab_stop
-                            ))
-                        })?;
-                    sources.push(Source { name, text });
+                            )
+                            .into(),
+                        )
+                    })?;
+                    sources.push(Source {
+                        name: name.into(),
+                        text: text.into(),
+                    });
                 }
                 let sources = Sources(sources);
                 if context.compat_mode().is_native() && context.source_map().is_empty() {

@@ -14,7 +14,7 @@ impl CellParser for WordParser {
                 if word_index > 0 {
                     out.push(Inline::Space);
                 }
-                out.push(Inline::Str(word.to_string()));
+                out.push(Inline::Str(word.into()));
             }
         }
         out
@@ -32,15 +32,15 @@ impl CellParser for WordParser {
         let mut attr = Attr::default();
         for word in inner.split_whitespace() {
             if let Some(id) = word.strip_prefix('#') {
-                attr.id = id.to_string();
+                attr.id = id.into();
             } else if let Some(class) = word.strip_prefix('.') {
-                attr.classes.push(class.to_string());
+                attr.classes.push(class.into());
             } else {
                 let (key, value) = word.split_once('=')?;
                 if key.is_empty() || value.is_empty() {
                     return None;
                 }
-                attr.attributes.push((key.to_string(), value.to_string()));
+                attr.attributes.push((key.into(), value.into()));
             }
         }
         Some(attr)
@@ -66,7 +66,7 @@ fn inline_text(inlines: &[Inline]) -> String {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Str(text) => text.clone(),
+            Inline::Str(text) => text.to_string(),
             Inline::Space => " ".to_string(),
             Inline::SoftBreak => "/".to_string(),
             _ => "<other>".to_string(),
@@ -1279,4 +1279,88 @@ fn grid_cell_text_keeps_indentation_after_one_space() {
     assert!(parse_table(&lines, &options(), &mut recorder).is_some());
     assert!(parse_table(&lines2, &options(), &mut recorder).is_some());
     assert_eq!(recorder.0, vec!["    x".to_string(), "x\n  y".to_string()]);
+}
+
+#[test]
+fn pipe_table_inner_scans_abort_immediately_on_expired_deadline() {
+    struct BudgetParser {
+        remaining: usize,
+        checks: usize,
+    }
+    impl CellParser for BudgetParser {
+        fn inlines(&mut self, _: &str) -> Vec<Inline> {
+            Vec::new()
+        }
+        fn blocks(&mut self, _: &str) -> Vec<Block> {
+            Vec::new()
+        }
+        fn attributes(&mut self, _: &str) -> Option<Attr> {
+            None
+        }
+        fn can_read(&mut self) -> bool {
+            self.checks += 1;
+            if self.remaining == 0 {
+                return false;
+            }
+            self.remaining -= 1;
+            true
+        }
+    }
+
+    // 1. Long HTML processing-instruction `>` scan aborts when deadline expires mid-scan.
+    let pi_line = format!("| <?a{}> |", "x".repeat(4096));
+    let mut out = SmallBuf::new((0, 0));
+    let mut parser = BudgetParser {
+        remaining: 2,
+        checks: 0,
+    };
+    assert!(!split_pipes(&pi_line, true, &mut parser, &mut out));
+    assert_eq!(parser.checks, 3);
+
+    // 2. Long closing-backtick scan aborts when deadline expires mid-scan.
+    let backtick_line = format!("| `{}` |", "x".repeat(4096));
+    let mut parser = BudgetParser {
+        remaining: 2,
+        checks: 0,
+    };
+    assert!(!split_pipes(&backtick_line, true, &mut parser, &mut out));
+    assert_eq!(parser.checks, 3);
+
+    // 3. Long opening-backtick run aborts when deadline expires mid-run.
+    let run_line = format!("| {} |", "`".repeat(4096));
+    let mut parser = BudgetParser {
+        remaining: 2,
+        checks: 0,
+    };
+    assert!(!split_pipes(&run_line, true, &mut parser, &mut out));
+    assert_eq!(parser.checks, 3);
+
+    // 4. Long pipe-table separator line aborts cleanly when deadline expires mid-scan.
+    let sep_line = format!("|{}|", "-".repeat(4096));
+    let mut parser = BudgetParser {
+        remaining: 2,
+        checks: 0,
+    };
+    assert!(pipe_separator(&sep_line, &mut parser).is_none());
+    assert_eq!(parser.checks, 3);
+
+    // 5. Multiline processing-instruction scan aborts cleanly when deadline expires mid-scan.
+    let mut opts = options();
+    opts.extensions.enable(Extension::RawHtml);
+    let long_continuation = "x".repeat(4096);
+    let pi_table_lines = vec![
+        "| a |".to_string(),
+        "| - |".to_string(),
+        "| <?pi start".to_string(),
+        long_continuation,
+        "end ?> |".to_string(),
+    ];
+    // Header + separator + row check + rsplit_once_pi + tail `>` check consume a small
+    // fixed number of checks before entering the 4096-byte continuation line.
+    let mut parser = BudgetParser {
+        remaining: 7,
+        checks: 0,
+    };
+    assert!(pipe_table(&pi_table_lines, &opts, &mut parser).is_none());
+    assert_eq!(parser.checks, 8);
 }

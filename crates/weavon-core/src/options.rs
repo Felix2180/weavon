@@ -85,7 +85,7 @@ impl Default for ReaderOptions {
                 .iter()
                 .map(|text| Text::from(*text))
                 .collect(),
-            default_image_extension: Text::new(),
+            default_image_extension: Text::default(),
             track_changes: TrackChanges::default(),
             strip_comments: false,
             typst_inputs: Vec::new(),
@@ -355,7 +355,7 @@ impl Default for WriterOptions {
             wrap_text: WrapOption::default(),
             columns: 72,
             email_obfuscation: ObfuscationMethod::default(),
-            identifier_prefix: Text::new(),
+            identifier_prefix: Text::default(),
             cite_method: CiteMethod::default(),
             html_q_tags: false,
             slide_level: None,

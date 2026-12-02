@@ -50,13 +50,27 @@ fn inline_text(inlines: &[Inline]) -> String {
     let mut out = String::new();
     for inline in inlines {
         match inline {
-            Inline::Str(text) | Inline::Code(_, text) => out.push_str(text),
+            Inline::Str(text) => out.push_str(text),
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                out.push_str(text)
+            }
             Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
-            Inline::Emph(inner) | Inline::Strong(inner) | Inline::Span(_, inner) => {
+            Inline::Emph(inner) | Inline::Strong(inner) => {
                 out.push_str(&inline_text(inner));
             }
-            Inline::Link(_, inner, _) => out.push_str(&inline_text(inner)),
-            Inline::Image(_, alt, _) => out.push_str(&inline_text(alt)),
+            Inline::Span(b) => {
+                let (_, inner) = &**b;
+                out.push_str(&inline_text(inner));
+            }
+            Inline::Link(b) => {
+                let (_, inner, _) = &**b;
+                out.push_str(&inline_text(inner))
+            }
+            Inline::Image(b) => {
+                let (_, alt, _) = &**b;
+                out.push_str(&inline_text(alt))
+            }
             _ => {}
         }
     }
@@ -68,18 +82,38 @@ fn block_text(blocks: &[Block]) -> String {
     let mut out = String::new();
     for block in blocks {
         match block {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+            Block::Plain(inlines) | Block::Para(inlines) => {
                 out.push_str(&inline_text(inlines));
                 out.push('\n');
             }
-            Block::CodeBlock(_, text) => {
+            Block::Header(b) => {
+                let (_, _, inlines) = &**b;
+                out.push_str(&inline_text(inlines));
+                out.push('\n');
+            }
+            Block::CodeBlock(b) => {
+                let (_, text) = &**b;
                 out.push_str(text);
                 out.push('\n');
             }
-            Block::BlockQuote(inner) | Block::Div(_, inner) | Block::Figure(_, _, inner) => {
+            Block::BlockQuote(inner) => {
                 out.push_str(&block_text(inner));
             }
-            Block::BulletList(items) | Block::OrderedList(_, items) => {
+            Block::Div(b) => {
+                let (_, inner) = &**b;
+                out.push_str(&block_text(inner));
+            }
+            Block::Figure(b) => {
+                let (_, _, inner) = &**b;
+                out.push_str(&block_text(inner));
+            }
+            Block::BulletList(items) => {
+                for item in items {
+                    out.push_str(&block_text(item));
+                }
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
                 for item in items {
                     out.push_str(&block_text(item));
                 }
@@ -242,7 +276,7 @@ fn rich_document() -> Pandoc {
         Inline::Space,
         Inline::Str("with".into()),
         Inline::Space,
-        Inline::Code(Attr::default(), "inline_code".into()),
+        Inline::code(Attr::default(), "inline_code".into()),
         Inline::Space,
         Inline::Str("inside.".into()),
     ]);
@@ -263,14 +297,14 @@ fn rich_document() -> Pandoc {
     Pandoc {
         meta,
         blocks: vec![
-            Block::Header(1, Attr::new("intro", vec![], vec![]), words("Introduction")),
+            Block::header(1, Attr::new("intro", vec![], vec![]), words("Introduction")),
             Block::Para(paragraph),
-            Block::Header(2, Attr::new("details", vec![], vec![]), words("Details")),
+            Block::header(2, Attr::new("details", vec![], vec![]), words("Details")),
             Block::BulletList(vec![
                 vec![Block::Plain(words("First item"))],
                 vec![Block::Plain(words("Second item"))],
             ]),
-            Block::OrderedList(
+            Block::ordered_list(
                 ListAttributes::default(),
                 vec![
                     vec![Block::Plain(words("Step one"))],
@@ -279,11 +313,11 @@ fn rich_document() -> Pandoc {
             ),
             Block::Table(Box::new(table)),
             Block::BlockQuote(vec![Block::Para(words("Quoted wisdom stays here."))]),
-            Block::CodeBlock(
+            Block::code_block(
                 Attr::default(),
                 "fn main() {\n    println!(\"hi\");\n}".into(),
             ),
-            Block::Para(vec![Inline::Image(
+            Block::Para(vec![Inline::image(
                 Attr::default(),
                 words("A tiny square"),
                 Target::new("square.png", ""),
@@ -299,7 +333,13 @@ fn find_block<'a>(blocks: &'a [Block], test: &dyn Fn(&Block) -> bool) -> Option<
             return Some(block);
         }
         let inner: Option<&[Block]> = match block {
-            Block::BlockQuote(inner) | Block::Div(_, inner) | Block::Figure(_, _, inner) => {
+            Block::BlockQuote(inner) => Some(inner),
+            Block::Div(b) => {
+                let (_, inner) = &**b;
+                Some(inner)
+            }
+            Block::Figure(b) => {
+                let (_, _, inner) = &**b;
                 Some(inner)
             }
             _ => None,
@@ -315,7 +355,9 @@ fn has_inline(inlines: &[Inline], test: &dyn Fn(&Inline) -> bool) -> bool {
     inlines.iter().any(|inline| {
         test(inline)
             || match inline {
-                Inline::Emph(inner) | Inline::Strong(inner) | Inline::Span(_, inner) => {
+                Inline::Emph(inner) | Inline::Strong(inner) => has_inline(inner, test),
+                Inline::Span(b) => {
+                    let (_, inner) = &**b;
                     has_inline(inner, test)
                 }
                 _ => false,
@@ -362,10 +404,10 @@ fn embedded_pdf_round_trip_keeps_structure() {
     // The title block on the page repeats the metadata, so it goes.
     assert_eq!(
         blocks[0],
-        Block::Header(1, Attr::default(), words("Introduction")),
+        Block::header(1, Attr::default(), words("Introduction")),
         "{blocks:#?}"
     );
-    assert!(blocks.contains(&Block::Header(2, Attr::default(), words("Details"))));
+    assert!(blocks.contains(&Block::header(2, Attr::default(), words("Details"))));
 
     let Some(Block::Para(paragraph)) = find_block(
         blocks,
@@ -383,7 +425,7 @@ fn embedded_pdf_round_trip_keeps_structure() {
         == Inline::Strong(words("strong words"))));
     assert!(has_inline(
         paragraph,
-        &|inline| matches!(inline, Inline::Code(_, code) if code == "inline_code")
+        &|inline| matches!(inline, Inline::Code(b) if (&b.1) == "inline_code")
     ));
 
     assert!(
@@ -393,11 +435,12 @@ fn embedded_pdf_round_trip_keeps_structure() {
         ])),
         "{blocks:#?}"
     );
-    let Some(Block::OrderedList(attributes, items)) =
+    let Some(Block::OrderedList(b)) =
         find_block(blocks, &|block| matches!(block, Block::OrderedList(..)))
     else {
         panic!("no ordered list in {blocks:#?}");
     };
+    let (attributes, items) = &**b;
     assert_eq!(attributes.start, 1);
     assert_eq!(
         items,
@@ -425,7 +468,7 @@ fn embedded_pdf_round_trip_keeps_structure() {
         "Quoted wisdom stays here."
     ))])));
     assert!(
-        blocks.contains(&Block::CodeBlock(
+        blocks.contains(&Block::code_block(
             Attr::default(),
             "fn main() {\n    println!(\"hi\");\n}".into()
         )),
@@ -437,7 +480,7 @@ fn embedded_pdf_round_trip_keeps_structure() {
     ) else {
         panic!("no figure in {blocks:#?}");
     };
-    assert!(matches!(&figure[..], [Inline::Image(_, alt, _)] if *alt == words("A tiny square")));
+    assert!(matches!(&figure[..], [Inline::Image(b)] if b.1 == words("A tiny square")));
     assert_eq!(
         blocks.last(),
         Some(&Block::Para(words("The final paragraph.")))
@@ -467,7 +510,7 @@ fn untagged_pdf_recovers_headings_paragraphs_lists_and_tables() {
     let blocks = doc.blocks;
     assert_eq!(
         blocks[0],
-        Block::Header(1, Attr::default(), words("Annual Report"))
+        Block::header(1, Attr::default(), words("Annual Report"))
     );
     assert_eq!(
         blocks[1],
@@ -499,12 +542,13 @@ fn untagged_pdf_recovers_headings_paragraphs_lists_and_tables() {
     assert_eq!(body, [["Apple", "1.20"], ["Pear", "0.90"]]);
     assert_eq!(
         blocks[5],
-        Block::Header(2, Attr::default(), words("Summary"))
+        Block::header(2, Attr::default(), words("Summary"))
     );
     assert_eq!(blocks[6], Block::Para(words("Kerned text")));
-    let Block::OrderedList(attributes, items) = &blocks[7] else {
+    let Block::OrderedList(bx) = &blocks[7] else {
         panic!("no ordered list in {blocks:#?}");
     };
+    let (attributes, items) = &**bx;
     assert_eq!(attributes.start, 1);
     assert_eq!(
         items,

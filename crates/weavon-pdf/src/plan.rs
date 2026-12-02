@@ -140,10 +140,13 @@ impl PdfPlan {
 /// Checks a program from `--pdf-engine` and returns the option error for an unknown engine.
 pub fn validate_pdf_engine(program: &str) -> Result<()> {
     Engine::from_program(program).map(|_| ()).ok_or_else(|| {
-        Error::Option(format!(
-            "Argument of --pdf-engine must be one of\n\t{}\n",
-            PDF_ENGINES.join("\n\t")
-        ))
+        Error::Option(
+            format!(
+                "Argument of --pdf-engine must be one of\n\t{}\n",
+                PDF_ENGINES.join("\n\t")
+            )
+            .into(),
+        )
     })
 }
 
@@ -168,10 +171,9 @@ pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<P
         let (program, engine) = match (program, explicit_engine) {
             (Some(program), Some(engine)) => (program, engine),
             (Some(program), None) => {
-                return Err(Error::App(format!(
-                    "pdf-engine {} not known",
-                    program_stem(program)
-                )));
+                return Err(Error::App(
+                    format!("pdf-engine {} not known", program_stem(program)).into(),
+                ));
             }
             (None, _) => family.default_program(),
         };
@@ -187,14 +189,14 @@ pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<P
     let (program, engine) = match (program, explicit_engine) {
         (Some(program), Some(engine)) if family == Some(engine.family()) => (program, engine),
         (Some(program), _) => {
-            return Err(Error::App(format!(
-                "pdf-engine {program} is not compatible with output format {base}"
-            )));
+            return Err(Error::App(
+                format!("pdf-engine {program} is not compatible with output format {base}").into(),
+            ));
         }
         (None, _) if base == "pdf" => return Err(Error::App("pdf writer".into())),
         (None, _) => family
             .map(Family::default_program)
-            .ok_or_else(|| Error::App(format!("cannot produce pdf output from {base}")))?,
+            .ok_or_else(|| Error::App(format!("cannot produce pdf output from {base}").into()))?,
     };
 
     Ok(PdfPlan {

@@ -204,7 +204,7 @@ pub fn resolve_mode(
             value.to_owned()
         } else if arg == "--compat" {
             iter.next().cloned().ok_or_else(|| {
-                Error::Option("option `--compat' requires an argument MODE".to_owned())
+                Error::Option("option `--compat' requires an argument MODE".into())
             })?
         } else {
             rest.push(arg.clone());
@@ -224,7 +224,7 @@ fn parse_mode(value: &str, origin: &str) -> Result<CompatMode> {
     CompatMode::parse(value).ok_or_else(|| {
         Error::Option(format!(
             "Unknown {origin} value '{value}'. The values are pandoc-3.13, pandoc, native and weavon."
-        ))
+        ).into())
     })
 }
 
@@ -240,7 +240,7 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
             native.diagnostics = Some(DiagnosticFormat::parse(&value).ok_or_else(|| {
                 Error::Option(format!(
                     "Unknown --diagnostics value '{value}'. The values are human, json and sarif."
-                ))
+                ).into())
             })?);
         }
         "clean" => native.clean = true,
@@ -262,7 +262,7 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
             native.resolve_citations = ResolveCitationsMode::parse(&value).ok_or_else(|| {
                 Error::Option(format!(
                     "Unknown --resolve-citations value '{value}'. The values are off, lockfile and update."
-                ))
+                ).into())
             })?;
         }
         "citations-lockfile" => native.citations_lockfile = Some(value),
@@ -280,9 +280,7 @@ pub(crate) fn parse_jobs(value: &str) -> Result<usize> {
         .ok()
         .filter(|jobs| *jobs > 0)
         .ok_or_else(|| {
-            Error::Option(format!(
-                "--jobs must be a whole number from 1, not '{value}'"
-            ))
+            Error::Option(format!("--jobs must be a whole number from 1, not '{value}'").into())
         })
 }
 

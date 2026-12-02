@@ -1,47 +1,58 @@
 use super::*;
 
-impl Inl<'_> {
+impl Inl<'_, '_> {
     pub(super) fn code_closer(&mut self, after: usize, n: usize) -> Option<usize> {
-        if self.ix.tables.borrow().code_runs.is_none() {
-            let runs = self.widened(Self::backtick_runs);
-            self.ix.tables.borrow_mut().code_runs = Some(runs);
+        if !self.ix.tables.borrow().code_runs_ready {
+            self.widened(Self::fill_backtick_runs);
         }
         let tables = self.ix.tables.borrow();
-        let starts = tables.code_runs.as_ref()?.get(&n)?;
+        let starts = tables.code_runs.get(&n)?;
         let index = starts.partition_point(|s| *s <= after);
         starts.get(index).copied().filter(|k| *k < self.s.hi)
     }
 
-    fn backtick_runs(&mut self) -> HashMap<usize, Vec<usize>> {
-        {
-            let mut runs: HashMap<usize, Vec<usize>> = HashMap::new();
-            let mut k = 0;
-            while k < self.s.len() {
-                if self.s.get(k) == Some(&'`') {
-                    let start = k;
-                    while self.s.get(k) == Some(&'`') {
-                        k += 1;
-                    }
-                    runs.entry(k - start).or_default().push(start);
-                } else {
+    fn fill_backtick_runs(&mut self) {
+        let mut tables = self.ix.tables.borrow_mut();
+        if tables.code_runs.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
+            tables.code_runs = HashMap::new();
+        } else {
+            for runs in tables.code_runs.values_mut() {
+                crate::step(1);
+                runs.clear();
+            }
+        }
+        let mut k = 0;
+        while k < self.s.len() {
+            if self.s.get(k) == Some(&'`') {
+                let start = k;
+                while self.s.get(k) == Some(&'`') {
                     k += 1;
                 }
+                tables.code_runs.entry(k - start).or_default().push(start);
+            } else {
+                k += 1;
             }
-            runs
         }
+        tables.code_runs_ready = true;
     }
 
     /// Parses an emphasis opener. An emphasis writes its result into one
     /// buffer that nested emphasis shares, so that a failed attempt (a
     /// literal opener and its contents) is not copied again by each level
     /// around it. An emphasis loop reads the buffer directly.
-    pub(super) fn enclosure(&mut self, c: char, destination: InlineDestination) -> Vec<Inline> {
+    pub(super) fn enclosure(
+        &mut self,
+        c: char,
+        destination: InlineDestination,
+        out: &mut Vec<Inline>,
+    ) {
         if c == '_' && self.ext(Extension::IntrawordUnderscores) && is_alnum(self.prev()) {
             let start = self.i;
             while self.cur() == Some('_') {
                 self.i += 1;
             }
-            return vec![Inline::Str(self.text(start, self.i))];
+            out.push(Inline::Str(self.text(start, self.i)));
+            return;
         }
         let start = self.i;
         let mut n = 0;
@@ -50,7 +61,8 @@ impl Inl<'_> {
             self.i += 1;
         }
         if matches!(self.cur(), None | Some(' ' | '\t')) || n > 3 {
-            return vec![Inline::Str(self.text(start, self.i))];
+            out.push(Inline::Str(self.text(start, self.i)));
+            return;
         }
         let construct = Construct::Emphasis(c, n);
         // An emphasis that failed here before runs to the end of the text
@@ -58,7 +70,7 @@ impl Inl<'_> {
         if self.closing > 0 && self.failed_before(start, construct) {
             self.p.emphasis_failures += 1;
             self.i = self.s.len();
-            return Vec::new();
+            return;
         }
         let note_number = self.p.note_number;
         let mark = self.buf.len();
@@ -80,28 +92,34 @@ impl Inl<'_> {
             self.buf.truncate(mark);
             self.p.note_number = note_number;
             self.i = start + n;
-            return vec![Inline::Str(self.text(start, start + n))];
+            out.push(Inline::Str(self.text(start, start + n)));
+            return;
         }
-        if destination == InlineDestination::EmphasisBuffer {
-            Vec::new()
-        } else {
-            self.buf.drain(mark..).collect()
+        if destination == InlineDestination::Result {
+            if self.buf.len() == mark + 1 {
+                if let Some(item) = self.buf.pop() {
+                    out.push(item);
+                }
+            } else {
+                out.extend(self.buf.drain(mark..));
+            }
         }
     }
 
-    /// Replaces the buffer from `mark` (the literal opener) with `make` of the contents.
+    /// Replaces the buffer from `mark` with `make` of the merged contents.
     fn close_emphasis(&mut self, mark: usize, make: fn(Vec<Inline>) -> Inline) {
-        let contents: Vec<Inline> = self.buf.drain(mark + 1..).collect();
-        self.buf.truncate(mark);
-        self.buf.push(make(merge(contents)));
+        let contents = drain_merged(&mut self.buf, mark);
+        self.buf.push(make(contents));
     }
 
     fn one(&mut self, c: char, prefix: Option<Inline>) -> bool {
         let mark = self.buf.len();
-        self.buf.push(Inline::Str(c.to_string()));
         self.buf.extend(prefix);
         loop {
             if self.i >= self.s.len() {
+                let mut t = Text::default();
+                t.push(c);
+                self.buf.insert(mark, Inline::Str(t));
                 return false;
             }
             if self.ender_at(self.i, c, 1) {
@@ -124,7 +142,6 @@ impl Inl<'_> {
 
     fn two(&mut self, c: char, prefix: Option<Inline>) -> bool {
         let mark = self.buf.len();
-        self.buf.push(Inline::Str(format!("{c}{c}")));
         self.buf.extend(prefix);
         loop {
             if self.ender_at(self.i, c, 2) {
@@ -133,6 +150,10 @@ impl Inl<'_> {
                 return true;
             }
             if self.i >= self.s.len() {
+                let mut t = Text::default();
+                t.push(c);
+                t.push(c);
+                self.buf.insert(mark, Inline::Str(t));
                 return false;
             }
             if self.at_limit() {
@@ -145,7 +166,6 @@ impl Inl<'_> {
 
     fn three(&mut self, c: char) -> bool {
         let mark = self.buf.len();
-        self.buf.push(Inline::Str(format!("{c}{c}{c}")));
         while self.i < self.s.len() && !self.ender_at(self.i, c, 1) {
             if self.at_limit() {
                 self.literal_to_ender(c, 1);
@@ -160,20 +180,23 @@ impl Inl<'_> {
         }
         if self.ender_at(self.i, c, 2) {
             self.i += 2;
-            let contents: Vec<Inline> = self.buf.drain(mark + 1..).collect();
-            self.buf.truncate(mark);
+            let contents: Vec<Inline> = self.buf.drain(mark..).collect();
             return self.one(c, Some(Inline::Strong(contents)));
         }
         if self.ender_at(self.i, c, 1) {
             self.i += 1;
-            let contents: Vec<Inline> = self.buf.drain(mark + 1..).collect();
-            self.buf.truncate(mark);
+            let contents: Vec<Inline> = self.buf.drain(mark..).collect();
             return self.two(c, Some(Inline::Emph(contents)));
         }
+        let mut t = Text::default();
+        t.push(c);
+        t.push(c);
+        t.push(c);
+        self.buf.insert(mark, Inline::Str(t));
         false
     }
 
-    pub(super) fn code(&mut self) -> Vec<Inline> {
+    pub(super) fn code(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         let mut run = 0;
         while self.s.get(start + run) == Some(&'`') {
@@ -187,24 +210,45 @@ impl Inl<'_> {
             let Some(k) = self.code_closer(open + n - 1, n) else {
                 continue;
             };
-            let body = self.text(open + n, k);
+            let raw = self.s.get(open + n..k).unwrap_or(&[]);
+            crate::step(raw.len());
+            // Trim leading/trailing ASCII space or newline (newlines become spaces).
+            let mut lo = 0;
+            while lo < raw.len() && matches!(raw[lo], ' ' | '\n') {
+                lo += 1;
+            }
+            let mut hi = raw.len();
+            while hi > lo && matches!(raw[hi - 1], ' ' | '\n') {
+                hi -= 1;
+            }
+            let slice = &raw[lo..hi];
+            let byte_len: usize = slice.iter().map(|c| c.len_utf8()).sum();
+            let mut body = Text::with_capacity(byte_len);
+            for &ch in slice {
+                body.push(if ch == '\n' { ' ' } else { ch });
+            }
             self.i = k + n;
-            let body: Text = body.split('\n').collect::<Vec<_>>().join(" ");
-            let body = body.trim_matches(|c| c == ' ').to_string();
             let attr = self.trailing_attr(Extension::InlineCodeAttributes);
-            let mut out = Vec::new();
             if skip > 0 {
-                out.push(Inline::Str("`".repeat(skip)));
+                let mut ticks = Text::with_capacity(skip);
+                for _ in 0..skip {
+                    ticks.push('`');
+                }
+                out.push(Inline::Str(ticks));
             }
             if let Some(format) = self.trailing_raw_attr() {
-                out.push(Inline::RawInline(self.p.raw_format(&format, &body), body));
+                out.push(Inline::raw_inline(self.p.raw_format(&format, &body), body));
             } else {
-                out.push(Inline::Code(attr.unwrap_or_default(), body));
+                out.push(Inline::code(attr.unwrap_or_default(), body));
             }
-            return out;
+            return;
         }
         self.i = start + run;
-        vec![Inline::Str("`".repeat(run))]
+        let mut ticks = Text::with_capacity(run);
+        for _ in 0..run {
+            ticks.push('`');
+        }
+        out.push(Inline::Str(ticks));
     }
 
     fn trailing_raw_attr(&mut self) -> Option<Text> {
@@ -238,16 +282,18 @@ impl Inl<'_> {
         Some(name)
     }
 
-    pub(super) fn caret(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn caret(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.peek(1) == Some('[') && self.ext(Extension::InlineNotes) {
-            let close = self.matching_bracket(self.i + 1)?;
+            let Some(close) = self.matching_bracket(self.i + 1) else {
+                return false;
+            };
             let after = self.s.get(close + 1).copied();
             if matches!(after, Some('(')) && self.paren_close(close + 1).is_some()
                 || matches!(after, Some('{'))
                     && self.ext(Extension::BracketedSpans)
                     && self.attrs_at(close + 1).is_some()
             {
-                return self.long_script('^', Inline::Superscript);
+                return self.long_script('^', Inline::Superscript, out);
             }
             let start = self.i + 2;
             self.i = close + 1;
@@ -255,17 +301,15 @@ impl Inl<'_> {
             let saved_in_note = std::mem::replace(&mut self.p.in_note, true);
             let inner = self.sub_window(start..close, false, Window::Content);
             self.p.in_note = saved_in_note;
-            if self.p.counting {
-                return Some(Vec::new());
+            if !self.p.counting {
+                out.push(Inline::Note(vec![Block::Para(inner)]));
             }
-            return Some(vec![Inline::Note(vec![Block::Para(inner)])]);
+            return true;
         }
-        if self.ext(Extension::Superscript)
-            && let Some(out) = self.long_script('^', Inline::Superscript)
-        {
-            return Some(out);
+        if self.ext(Extension::Superscript) && self.long_script('^', Inline::Superscript, out) {
+            return true;
         }
-        self.short_script(Inline::Superscript)
+        self.short_script(Inline::Superscript, out)
     }
 
     fn delimited(
@@ -273,7 +317,8 @@ impl Inl<'_> {
         n: usize,
         stop: Stop,
         make: fn(Vec<Inline>) -> Inline,
-    ) -> Option<Vec<Inline>> {
+        out: &mut Vec<Inline>,
+    ) -> bool {
         let start = self.i;
         let closer = match stop {
             Stop::Strikeout => Find::DoubleTilde,
@@ -282,12 +327,12 @@ impl Inl<'_> {
         if self.failed_before(start, Construct::Opener(stop))
             || self.find(closer, start + n).is_none()
         {
-            return None;
+            return false;
         }
         self.i += n;
         if is_space(self.cur()) {
             self.i = start;
-            return None;
+            return false;
         }
         let contents = self.seq_closing(stop);
         if let Some(mut contents) = contents {
@@ -295,27 +340,26 @@ impl Inl<'_> {
             if stop == Stop::Strikeout {
                 contents = trim_inlines(contents);
             }
-            return Some(vec![make(merge(contents))]);
+            out.push(make(merge(contents)));
+            return true;
         }
         self.i = start;
         self.remember_failure(start, Construct::Opener(stop));
-        None
+        false
     }
 
-    pub(super) fn tilde(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn tilde(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.starts_with("~~")
             && self.ext(Extension::Strikeout)
             && self.peek(2) != Some('~')
-            && let Some(out) = self.delimited(2, Stop::Strikeout, Inline::Strikeout)
+            && self.delimited(2, Stop::Strikeout, Inline::Strikeout, out)
         {
-            return Some(out);
+            return true;
         }
-        if self.ext(Extension::Subscript)
-            && let Some(out) = self.long_script('~', Inline::Subscript)
-        {
-            return Some(out);
+        if self.ext(Extension::Subscript) && self.long_script('~', Inline::Subscript, out) {
+            return true;
         }
-        self.short_script(Inline::Subscript)
+        self.short_script(Inline::Subscript, out)
     }
 
     fn script_end(&mut self, mut from: usize, delimiter: char) -> Option<usize> {
@@ -355,12 +399,15 @@ impl Inl<'_> {
         &mut self,
         delimiter: char,
         make: fn(Vec<Inline>) -> Inline,
-    ) -> Option<Vec<Inline>> {
+        out: &mut Vec<Inline>,
+    ) -> bool {
         if delimiter == '^' && !self.ext(Extension::Superscript) {
-            return None;
+            return false;
         }
         let mut start = self.i + 1;
-        let mut end = self.script_end(start, delimiter)?;
+        let Some(mut end) = self.script_end(start, delimiter) else {
+            return false;
+        };
         // Pandoc permits an extra pair of tildes on either side of a subscript.
         if delimiter == '~'
             && end == start
@@ -377,6 +424,7 @@ impl Inl<'_> {
         inner.window = self.window;
         inner.scripts = self.scripts + 1;
         let contents = merge(inner.seq());
+        inner.recycle_buffers();
         self.i = end + 1;
         if (delimiter == '~' || start == end)
             && self
@@ -391,12 +439,13 @@ impl Inl<'_> {
         {
             self.i += 2;
         }
-        Some(vec![make(contents)])
+        out.push(make(contents));
+        true
     }
 
-    fn short_script(&mut self, make: fn(Vec<Inline>) -> Inline) -> Option<Vec<Inline>> {
+    fn short_script(&mut self, make: fn(Vec<Inline>) -> Inline, out: &mut Vec<Inline>) -> bool {
         if !self.ext(Extension::ShortSubsuperscripts) {
-            return None;
+            return false;
         }
         let start = self.i + 1;
         let mut k = start;
@@ -404,22 +453,26 @@ impl Inl<'_> {
             k += 1;
         }
         if k == start {
-            return None;
+            return false;
         }
         let text = self.text(start, k);
         self.i = k;
-        Some(vec![make(vec![Inline::Str(text)])])
+        out.push(make(vec![Inline::Str(text)]));
+        true
     }
 
-    pub(super) fn mark(&mut self) -> Option<Vec<Inline>> {
-        self.delimited(2, Stop::Mark, |xs| {
-            Inline::Span(Attr::new("", vec!["mark".into()], vec![]), xs)
-        })
+    pub(super) fn mark(&mut self, out: &mut Vec<Inline>) -> bool {
+        self.delimited(
+            2,
+            Stop::Mark,
+            |xs| Inline::span(Attr::new("", vec!["mark".into()], vec![]), xs),
+            out,
+        )
     }
 
-    pub(super) fn double_quoted(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn double_quoted(&mut self, out: &mut Vec<Inline>) -> bool {
         if is_space(self.peek(1)) {
-            return None;
+            return false;
         }
         let start = self.i;
         if self.failed_before(start, Construct::Opener(Stop::DoubleQuote))
@@ -430,10 +483,11 @@ impl Inl<'_> {
                 .is_some();
             self.note_crossing(crosses);
             self.i = start + 1;
-            return Some(vec![Inline::Str("\u{201c}".into())]);
+            out.push(Inline::Str("\u{201c}".into()));
+            return true;
         }
         if self.quotes & 2 != 0 {
-            return None;
+            return false;
         }
         self.i += 1;
         self.quotes |= 2;
@@ -444,17 +498,20 @@ impl Inl<'_> {
             // and the next `"` is read again.
             if contents.is_empty() {
                 self.i = start + 1;
-                return Some(vec![Inline::Str("\u{201c}".into())]);
+                out.push(Inline::Str("\u{201c}".into()));
+                return true;
             }
             self.i += 1;
-            return Some(vec![Inline::Quoted(
+            out.push(Inline::Quoted(
                 QuoteType::DoubleQuote,
                 trim_inlines(merge(contents)),
-            )]);
+            ));
+            return true;
         }
         self.remember_failure(start, Construct::Opener(Stop::DoubleQuote));
         self.i = start + 1;
-        Some(vec![Inline::Str("\u{201c}".into())])
+        out.push(Inline::Str("\u{201c}".into()));
+        true
     }
 
     /// Tells whether a closing single quote follows `start` in the window,
@@ -478,7 +535,7 @@ impl Inl<'_> {
         }
     }
 
-    pub(super) fn single_quote(&mut self) -> Vec<Inline> {
+    pub(super) fn single_quote(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         if !is_alnum(self.prev())
             && !is_space(self.peek(1))
@@ -497,38 +554,43 @@ impl Inl<'_> {
                 && !contents.is_empty()
             {
                 self.i += 1;
-                return vec![Inline::Quoted(
+                out.push(Inline::Quoted(
                     QuoteType::SingleQuote,
                     trim_inlines(merge(contents)),
-                )];
+                ));
+                return;
             }
             self.remember_failure(start, Construct::Opener(Stop::SingleQuote));
             self.i = start;
         }
         self.i = start + 1;
-        vec![Inline::Str("\u{2019}".into())]
+        out.push(Inline::Str("\u{2019}".into()));
     }
 
-    pub(super) fn dash(&mut self) -> Option<Vec<Inline>> {
+    pub(super) fn dash(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.ext(Extension::OldDashes) {
             if self.starts_with("--") {
                 self.i += 2;
-                return Some(vec![Inline::Str("\u{2014}".into())]);
+                out.push(Inline::Str("\u{2014}".into()));
+                return true;
             }
             if self.peek(1).is_some_and(|c| c.is_ascii_digit()) {
                 self.i += 1;
-                return Some(vec![Inline::Str("\u{2013}".into())]);
+                out.push(Inline::Str("\u{2013}".into()));
+                return true;
             }
-            return None;
+            return false;
         }
         if self.starts_with("---") {
             self.i += 3;
-            return Some(vec![Inline::Str("\u{2014}".into())]);
+            out.push(Inline::Str("\u{2014}".into()));
+            return true;
         }
         if self.starts_with("--") {
             self.i += 2;
-            return Some(vec![Inline::Str("\u{2013}".into())]);
+            out.push(Inline::Str("\u{2013}".into()));
+            return true;
         }
-        None
+        false
     }
 }

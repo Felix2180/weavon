@@ -80,7 +80,7 @@ fn writers_render_at_depth_limit_on_two_mib_stacks() {
                     assert!(read_xml(text, &mut context).is_err());
                     context.limits.max_nesting_depth = depth;
                 }
-                doc.blocks = vec![Block::Div(Attr::default(), doc.blocks)];
+                doc.blocks = vec![Block::div(Attr::default(), doc.blocks)];
                 assert!(write(format, &doc, &options, &mut context).is_err());
             })
             .expect("test thread")
@@ -103,7 +103,7 @@ fn chunked_html_renders_at_depth_limit_on_two_mib_stack() {
                     .expect("write at the limit")
                     .is_empty()
             );
-            doc.blocks = vec![Block::Div(Attr::default(), doc.blocks)];
+            doc.blocks = vec![Block::div(Attr::default(), doc.blocks)];
             assert!(write("chunkedhtml", &doc, &options, &mut context).is_err());
             context.limits.max_nesting_depth = 256;
             let error = write("chunkedhtml", &deep_document(256), &options, &mut context)
@@ -160,10 +160,10 @@ fn xml_rejects_unexpected_content_and_excessive_whitespace_counts() {
 #[test]
 fn bbcode_dialects_use_their_own_heading_and_code_tags() {
     let doc = Pandoc {
-        blocks: vec![Block::Header(
+        blocks: vec![Block::header(
             1,
             Attr::default(),
-            vec![Inline::Code(Attr::default(), "Example".into())],
+            vec![Inline::code(Attr::default(), "Example".into())],
         )],
         ..Pandoc::default()
     };
@@ -189,7 +189,7 @@ fn bbcode_dialects_use_their_own_heading_and_code_tags() {
 #[test]
 fn texinfo_resolves_duplicate_node_names_in_document_order() {
     let title = |level, id| {
-        Block::Header(
+        Block::header(
             level,
             Attr::new(id, vec![], vec![]),
             vec![Inline::Str("A".into())],
@@ -200,7 +200,7 @@ fn texinfo_resolves_duplicate_node_names_in_document_order() {
             title(1, "a"),
             title(2, "b"),
             title(1, "c"),
-            Block::Para(vec![Inline::Link(
+            Block::Para(vec![Inline::link(
                 Attr::default(),
                 vec![Inline::Str("first".into())],
                 Target::new("#b", ""),
@@ -225,17 +225,17 @@ fn texinfo_resolves_duplicate_node_names_in_document_order() {
 fn chunked_html_has_navigation_and_resolves_local_links() {
     let doc = Pandoc {
         blocks: vec![
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("first", vec![], vec![]),
                 vec![Inline::Str("First".into())],
             ),
-            Block::Para(vec![Inline::Link(
+            Block::Para(vec![Inline::link(
                 Attr::default(),
                 vec![Inline::Str("Second".into())],
                 Target::new("#second", ""),
             )]),
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("second", vec![], vec![]),
                 vec![Inline::Str("Second".into())],
@@ -416,7 +416,7 @@ fn ansi_charges_table_padding_without_charging_existing_cells() {
 
 #[test]
 fn chunked_html_adds_resources_and_reports_missing_files() {
-    let img = Block::Plain(vec![Inline::Image(
+    let img = Block::Plain(vec![Inline::image(
         Attr::default(),
         vec![],
         Target::new("photo.png", ""),
@@ -506,7 +506,7 @@ fn chunked_html_uses_source_date_epoch_for_zip_entries() {
 #[test]
 fn chunked_html_splits_nested_sections_and_keeps_the_first_duplicate_path() {
     let heading = |level, id: &str, title: &str| {
-        Block::Header(
+        Block::header(
             level,
             Attr::new(id, vec![], vec![]),
             vec![Inline::Str(title.into())],
@@ -677,7 +677,7 @@ fn chunked_html_ignores_unsafe_image_targets() {
         blocks: urls
             .iter()
             .map(|url| {
-                Block::Plain(vec![Inline::Image(
+                Block::Plain(vec![Inline::image(
                     Attr::default(),
                     vec![],
                     Target::new(*url, ""),
@@ -706,12 +706,12 @@ fn chunked_html_flattens_chunk_names_and_hashes_unsafe_names() {
     let doc = Pandoc {
         blocks: vec![
             Block::Plain(vec![Inline::Str("pre".into())]),
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("a", vec![], vec![]),
                 vec![Inline::Str("A".into())],
             ),
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("b", vec![], vec![]),
                 vec![Inline::Str("B".into())],
@@ -754,7 +754,7 @@ fn chunked_html_flattens_chunk_names_and_hashes_unsafe_names() {
 fn chunked_html_checks_entry_and_cumulative_output_limits() {
     let mut context = Context::pure();
     let mut doc = Pandoc {
-        blocks: vec![Block::Plain(vec![Inline::Image(
+        blocks: vec![Block::Plain(vec![Inline::image(
             Attr::default(),
             vec![],
             Target::new("missing.png", ""),
@@ -798,7 +798,7 @@ fn icml_warns_when_it_cannot_read_image_dimensions() {
     };
     let mut context = Context::new(Box::new(host));
     let doc = Pandoc {
-        blocks: vec![Block::Para(vec![Inline::Image(
+        blocks: vec![Block::Para(vec![Inline::image(
             Attr::default(),
             vec![],
             Target::new(path, ""),
@@ -821,8 +821,8 @@ fn icml_warns_when_it_cannot_read_image_dimensions() {
 #[test]
 fn text_writers_limit_high_amplification() {
     for (format, mut items) in [
-        ("context", vec![Inline::Str("\\".repeat(130))]),
-        ("texinfo", vec![Inline::Str("@".repeat(130))]),
+        ("context", vec![Inline::Str("\\".repeat(130).into())]),
+        ("texinfo", vec![Inline::Str("@".repeat(130).into())]),
         (
             "icml",
             (0..80)
@@ -842,7 +842,7 @@ fn text_writers_limit_high_amplification() {
         ),
     ] {
         if format == "icml" {
-            items.push(Inline::Image(
+            items.push(Inline::image(
                 Attr::default(),
                 vec![],
                 Target::new("missing-after-limit.png", ""),
@@ -900,7 +900,7 @@ fn writers_render_mixed_trees_on_two_mib_stacks() {
                 let mut context = Context::pure();
                 let depth = context.limits.max_nesting_depth;
                 let mut doc = deep_document(depth - 5);
-                doc.blocks = vec![Block::Figure(
+                doc.blocks = vec![Block::figure(
                     Attr::default(),
                     Caption::default(),
                     vec![Block::Table(Box::new(Table {

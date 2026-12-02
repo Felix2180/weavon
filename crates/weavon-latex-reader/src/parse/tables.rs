@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn tabular_environment(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
         if name != "tabular" && name != "longtable" {
             self.argument_tokens();
@@ -28,7 +28,9 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn figure(&mut self, name: &str) -> R<Block> {
-        let mut placement = self.bracket_tokens().map(|tokens| tokens_text(&tokens));
+        let mut placement = self
+            .bracket_tokens()
+            .map(|tokens| self.tokens_text(&tokens));
         if name == "subfigure" {
             self.argument_tokens();
             placement = None;
@@ -56,17 +58,13 @@ impl<'c> Parser<'c> {
         let mut content = content;
         walk_blocks_mut(&mut content, |block| {
             if let Block::Para(inlines) = block
-                && let [Inline::Image(attr, alt, target)] = inlines.as_slice()
-                && matches!(alt.as_slice(), [Inline::Str(text)] if text == "image")
+                && let [Inline::Image(b)] = inlines.as_slice()
+                && matches!(b.1.as_slice(), [Inline::Str(text)] if text == "image")
             {
-                *block = Block::Plain(vec![Inline::Image(
-                    attr.clone(),
-                    Vec::new(),
-                    target.clone(),
-                )]);
+                *block = Block::Plain(vec![Inline::image(b.0.clone(), Vec::new(), b.2.clone())]);
             }
         });
-        Ok(Block::Figure(attr, caption, content))
+        Ok(Block::figure(attr, caption, content))
     }
 
     pub(super) fn table_float(&mut self, name: &str) -> R<Vec<Block>> {
@@ -110,7 +108,13 @@ impl<'c> Parser<'c> {
         self.skip_options()?;
         let spec = self.argument_tokens().unwrap_or_default();
         let cell_limit = self.context.limits.max_table_cells;
-        let specifications = column_specifications(&spec, cell_limit, self.max_depth.min(64))?;
+        let specifications = column_specifications(
+            &spec,
+            cell_limit,
+            self.max_depth.min(64),
+            self.input,
+            &self.pool,
+        )?;
         let columns = specifications.len();
         let mut rows = Vec::new();
         let mut head_rows = None;
@@ -143,11 +147,12 @@ impl<'c> Parser<'c> {
                                 Kind::Space | Kind::Newline | Kind::Par | Kind::Comment
                             )
                         })
-                        .is_some_and(|tok| tok.is_word("caption")));
+                        .is_some_and(|tok| self.is_word(tok, "caption")));
             let mut cells = Vec::new();
             for (index, tokens) in row.into_iter().enumerate() {
                 if specifications.get(index).is_some_and(|(_, math)| *math) {
-                    let text = tokens_text(&self.expand_tokens(tokens)?);
+                    let expanded = self.expand_tokens(tokens)?;
+                    let text = self.tokens_text(&expanded);
                     cells.push(Cell {
                         content: vec![Block::Para(vec![Inline::Math(
                             MathType::InlineMath,
@@ -201,7 +206,7 @@ impl<'c> Parser<'c> {
 
     /// True when the next tokens are `\end{NAME}`.
     fn at_end_of(&self, name: &str) -> bool {
-        self.peek_raw().is_some_and(|tok| tok.is_word("end"))
+        self.peek_raw().is_some_and(|tok| self.is_word(tok, "end"))
             && self.environment_name_ahead().as_deref() == Some(name)
     }
 
@@ -211,26 +216,29 @@ impl<'c> Parser<'c> {
     fn row_tokens(&mut self, name: &str, cell_limit: usize) -> R<Vec<Vec<Tok>>> {
         let mut cells = vec![Vec::new()];
         let mut open: Vec<Text> = Vec::new();
-        while let Some(tok) = self.peek_raw() {
-            match &tok.kind {
-                Kind::Word(word) if word == "begin" && self.begin_is_closed() => {
-                    open.push(self.environment_name_ahead().unwrap_or_default());
-                }
-                Kind::Word(word) if word == "end" => {
-                    let ahead = self.environment_name_ahead();
-                    if open.is_empty() && ahead.as_deref() == Some(name) {
-                        break;
+        while let Some(&tok) = self.peek_raw() {
+            match tok.kind {
+                Kind::Word => match self.tok_word(&tok) {
+                    Some("begin") if self.begin_is_closed() => {
+                        open.push(self.environment_name_ahead().unwrap_or_default());
                     }
-                    if open.last() == ahead.as_ref() {
-                        open.pop();
+                    Some("end") => {
+                        let ahead = self.environment_name_ahead();
+                        if open.is_empty() && ahead.as_deref() == Some(name) {
+                            break;
+                        }
+                        if open.last() == ahead.as_ref() {
+                            open.pop();
+                        }
                     }
-                }
-                Kind::Word(word) if word == "parbox" && open.is_empty() => {
-                    if let Some(cell) = cells.last_mut() {
-                        self.unknown_command_tokens(cell);
+                    Some("parbox") if open.is_empty() => {
+                        if let Some(cell) = cells.last_mut() {
+                            self.unknown_command_tokens(cell);
+                        }
+                        continue;
                     }
-                    continue;
-                }
+                    _ => {}
+                },
                 Kind::Tab if open.is_empty() => {
                     if cells.len() == cell_limit {
                         return Err(Stop::TableLimit);
@@ -264,7 +272,13 @@ impl<'c> Parser<'c> {
     /// True when the next `\begin` has its `\end` in the input. A token of a
     /// macro expansion counts as closed.
     fn begin_is_closed(&self) -> bool {
-        !self.pending.is_empty() || self.closed_begins.contains(&self.raw_position())
+        if !self.pending.is_empty() {
+            return true;
+        }
+        let closed = self
+            .closed_begins
+            .get_or_init(|| match_environments(&self.tokens, self.input, &self.pool));
+        closed.contains(&self.raw_position())
     }
 
     /// One cell. A parse error inside ends the cell: the cell keeps the
@@ -285,38 +299,46 @@ impl<'c> Parser<'c> {
         let mut cell = Cell::default();
         self.skip_spaces();
         let first = self.peek_kind()?;
-        if first == Some(Kind::Word("label".into())) && !self.raw_tex() {
-            self.check_argument("label", 1)?;
-            self.bump();
-            self.star();
-            let label = self.argument_text()?;
-            if let Some(float) = self.floats.last_mut() {
-                float.label = Some(label);
+        if first == Some(Kind::Word) {
+            let word = self
+                .peek_raw()
+                .and_then(|tok| self.tok_word_cow(tok))
+                .unwrap_or_default();
+            if word == "label" && !self.raw_tex() {
+                self.check_argument("label", 1)?;
+                self.bump();
+                self.star();
+                let label = self.argument_text()?;
+                if let Some(float) = self.floats.last_mut() {
+                    float.label = Some(label);
+                }
+            } else if word == "multirow" {
+                self.bump();
+                self.skip_options()?;
+                self.argument_tokens();
+                self.argument_tokens();
+                self.skip_options()?;
+                let content = self.argument_tokens().unwrap_or_default();
+                self.unread(content);
+            } else if word == "tabularnewline" {
+                self.bump();
+            } else if word == "multicolumn" {
+                self.bump();
+                let span = self.argument_text()?;
+                let spec = self.argument_tokens().unwrap_or_default();
+                cell.col_span = span.trim().parse().unwrap_or(1);
+                cell.align = column_specifications(
+                    &spec,
+                    self.context.limits.max_table_cells,
+                    self.max_depth.min(64),
+                    self.input,
+                    &self.pool,
+                )?
+                .first()
+                .map_or(Alignment::AlignDefault, |(spec, _)| spec.align);
+                let content = self.argument_tokens().unwrap_or_default();
+                self.unread(content);
             }
-        } else if first == Some(Kind::Word("multirow".into())) {
-            self.bump();
-            self.skip_options()?;
-            self.argument_tokens();
-            self.argument_tokens();
-            self.skip_options()?;
-            let content = self.argument_tokens().unwrap_or_default();
-            self.unread(content);
-        } else if first == Some(Kind::Word("tabularnewline".into())) {
-            self.bump();
-        } else if first == Some(Kind::Word("multicolumn".into())) {
-            self.bump();
-            let span = self.argument_text()?;
-            let spec = self.argument_tokens().unwrap_or_default();
-            cell.col_span = span.trim().parse().unwrap_or(1);
-            cell.align = column_specifications(
-                &spec,
-                self.context.limits.max_table_cells,
-                self.max_depth.min(64),
-            )?
-            .first()
-            .map_or(Alignment::AlignDefault, |(spec, _)| spec.align);
-            let content = self.argument_tokens().unwrap_or_default();
-            self.unread(content);
         }
         match self.blocks_into(&mut cell.content, End::Input) {
             Ok(()) | Err(Stop::Unexpected(_)) => Ok(cell),
@@ -332,10 +354,13 @@ impl<'c> Parser<'c> {
         loop {
             self.round(&mut rounds)?;
             self.skip_blank();
-            let Some(Kind::Word(word)) = self.peek_kind()? else {
+            if self.peek_kind()? != Some(Kind::Word) {
+                return Ok(rule);
+            }
+            let Some(word) = self.peek_raw().and_then(|tok| self.tok_word(tok)) else {
                 return Ok(rule);
             };
-            match word.as_str() {
+            match word {
                 "hline" | "toprule" | "midrule" | "bottomrule" => {
                     self.bump();
                     rule = true;
@@ -375,7 +400,13 @@ fn fit_row(cells: Vec<Cell>, columns: usize, simple: bool) -> Vec<Cell> {
     fitted
 }
 
-fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(ColSpec, bool)>> {
+fn column_specifications(
+    spec: &[Tok],
+    limit: usize,
+    depth: usize,
+    input: &str,
+    pool: &TextPool,
+) -> R<Vec<(ColSpec, bool)>> {
     if depth == 0 {
         return Err(Stop::TooDeep);
     }
@@ -384,9 +415,9 @@ fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(Col
     let mut math_prefix = false;
     let mut math_suffix = false;
     while let Some(tok) = iter.next() {
-        match &tok.kind {
-            Kind::Letters(letters) => {
-                for letter in letters.chars() {
+        match tok.kind {
+            Kind::Letters => {
+                for letter in tok.text(input, pool).chars() {
                     let align = match letter {
                         'l' | 'X' | 'p' | 'm' | 'b' => Alignment::AlignLeft,
                         'c' => Alignment::AlignCenter,
@@ -394,8 +425,8 @@ fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(Col
                         _ => continue,
                     };
                     let width = if matches!(letter, 'p' | 'm' | 'b') {
-                        let mut text = Text::new();
-                        read_token_group(&mut iter, |tok| text.push_str(&tok.text));
+                        let mut text = Text::default();
+                        read_token_group(&mut iter, |tok| text.push_str(tok.text(input, pool)));
                         relative_column_width(&text)
                     } else {
                         ColWidth::ColWidthDefault
@@ -408,10 +439,10 @@ fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(Col
                 }
             }
             Kind::Other('*') => {
-                let mut count = Text::new();
-                read_token_group(&mut iter, |tok| count.push_str(&tok.text));
+                let mut count = Text::default();
+                read_token_group(&mut iter, |tok| count.push_str(tok.text(input, pool)));
                 let mut repeating = Vec::new();
-                read_token_group(&mut iter, |tok| repeating.push(tok.clone()));
+                read_token_group(&mut iter, |tok| repeating.push(*tok));
                 let Some(count) = count
                     .trim()
                     .parse::<usize>()
@@ -421,7 +452,8 @@ fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(Col
                     continue;
                 };
                 let available = limit - columns.len();
-                let repeating = column_specifications(&repeating, available / count, depth - 1)?;
+                let repeating =
+                    column_specifications(&repeating, available / count, depth - 1, input, pool)?;
                 if !repeating.is_empty() {
                     columns.reserve(repeating.len() * count);
                     for _ in 0..count {
@@ -430,8 +462,8 @@ fn column_specifications(spec: &[Tok], limit: usize, depth: usize) -> R<Vec<(Col
                 }
             }
             Kind::Other('>' | '<') => {
-                let mut text = Text::new();
-                read_token_group(&mut iter, |tok| text.push_str(&tok.text));
+                let mut text = Text::default();
+                read_token_group(&mut iter, |tok| text.push_str(tok.text(input, pool)));
                 let math = text.trim() == "$";
                 if tok.kind == Kind::Other('>') {
                     math_prefix = math;

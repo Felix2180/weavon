@@ -1,63 +1,120 @@
 # Benchmarks
 
-The benchmark tool measures how much CPU time a Weavon program needs. It also
-compares two programs, for example a branch and `main`. Gate 6 of
-`docs/CONTRIBUTING.md` uses it: the benchmarks of the changed paths must not be
-more than 5% slower than `main`.
+The benchmark tool measures how much CPU time a Weavon program needs, and it
+can also compare two programs, for example a branch and `main`. Gate 6 of
+`docs/CONTRIBUTING.md` uses this comparison, and the gate requires that the
+benchmarks of the changed paths are not more than 5% slower than `main`.
 
 ## Size and speed of v0.1.0
 
-The last size and speed work before the `v0.1.0` tag made the `dist` binary
-smaller and the main conversions faster.
-These are wall-time measurements of the command-line program, not CPU time, so
-they include the process start.
+These measurements compare the tuned `dist` build of Weavon v0.1.0 against
+Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13 on a quiet Apple M1. Every time
+is wall time of the command-line program, so it includes process startup.
 
 ### Method
 
 | Item | Value |
 | --- | --- |
-| Computer | MacBookPro17,1, Apple M1, 16 GiB memory, external exFAT drive |
+| Computer | MacBookPro17,1, Apple M1, 16 GiB memory, quiet machine (load average 3.15 at start to 2.25 at end) |
 | Operating system | macOS 27.0.1 (arm64) |
-| Date | 2026-12-01 |
-| Weavon | `dist` profile with `opt-level = "z"`, fat LTO, `codegen-units = 1`, stripped, `panic = "unwind"`. The crates on the benchmark paths keep `opt-level = 3`. |
-| Pandoc | `pandoc 3.13`, the official `arm64` macOS release binary, run with `env -u GHCRTS` |
-| Runs | 2 warm-up runs, then 15 timed runs that alternate between the programs. The table gives the median. Peak RSS is the median of 5 runs under `/usr/bin/time -l`. |
-| Binary location | A copy in `/tmp` (APFS). The inputs are on the exFAT drive. |
-| Output | `--compat=pandoc-3.13` output is byte-equal to Pandoc 3.13 in each case. |
+| Date | 2026-12-02 |
+| Weavon | `MACOSX_DEPLOYMENT_TARGET=12.0`, `dist` profile (`opt-level = "z"` default, `opt-level = "s"` on 11 hot crates, `opt-level = 3` on `zlib-rs`, fat LTO, `codegen-units = 1`, stripped, `panic = "abort"` with exit code 62 on internal error) |
+| Competitors | Carta 0.0.16 (staged with its required 4.85 MB `syntax/` directory of 117 KDE XML files), ferrodoc 1.0.1 (omits LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and server), and official Pandoc 3.13 arm64 release binary (`env -u GHCRTS`) |
+| Runs | 2 warm-up runs followed by 21 interleaved `posix_spawn` timed runs rotating tool order every round (1 warm-up and 3 timed runs for Pandoc 3.13). Peak RSS, page reclaims, and instructions retired come from `/usr/bin/time -l`. |
+| Binary location | Stripped binaries staged in `/tmp` on APFS. |
+| Output | `--compat=pandoc-3.13` output is byte-equal (`cmp`) to Pandoc 3.13 in all 11 conversion cases. |
 
-### Binary size
+The `dist` CLI profile and the published `ghcr.io/weavon/weavon` container
+image set `panic = "abort"`, which saves about 2.2 MB and exits with code 62
+on an internal error (run `weavon server` with `--restart` or behind a
+supervisor). The `dist-lib` profile keeps `panic = "unwind"` for the C ABI
+(`weavon-c`), Python bindings, and source-built Docker images
+(`docker build --build-arg WEAVON_SOURCE=source .`), and can also be used to
+build `weavon server` when in-process `catch_unwind` HTTP 500 recovery is
+preferred over supervisor restarts (see [`docs/SERVER.md`](SERVER.md)). The
+Node bindings (`bindings/node`) run the `dist` WebAssembly module, where a
+panic traps inside the WebAssembly instance while the Node process continues,
+and the Vite plugin resets automatically.
 
-| Build | Size (bytes) | Size (MiB) |
-| --- | ---: | ---: |
-| First 0.1.0 measurement (`dist`) | 20,328,976 | 19.4 |
-| Before the size and speed work (`dist`) | 22,165,024 | 21.14 |
-| `v0.1.0` (`dist`) | 13,360,368 | 12.74 |
+### Binary size (stripped ARM64)
 
-The embedded data (syntax definitions, CSL styles and locales, templates) is
-compressed in the binary and decompressed on first use.
+| Tool | Version | Stripped bytes | Size (MiB) | Size (MB) | Comparison vs Weavon |
+| --- | --- | ---: | ---: | ---: | --- |
+| Weavon (`dist`, stripped ARM64) | 0.1.0 | 9,377,504 | 8.94 | 9.38 | Self-contained (`+server +lua`, 129 formats, all 194 highlight languages). Shipped ARM64 binary before `strip` is 9,432,128 bytes (9.43 MB). Down 29.5% from earlier 13.30 MB build. |
+| Carta (binary only) | 0.0.16 | 11,523,152 | 10.99 | 11.52 | Weavon is 18.6% smaller. Binary alone highlights 0 code blocks. |
+| Carta (binary plus `syntax/`) | 0.0.16 | 16,372,808 | 15.61 | 16.37 | Weavon is 42.7% smaller. Includes required 4.85 MB `syntax/` directory. |
+| ferrodoc | 1.0.1 | 4,915,952 | 4.69 | 4.92 | Narrower scope (no LaTeX reader, Lua, citeproc, PDF, Office, or server). |
+| Pandoc (oracle) | 3.13 | 195,352,064 | 186.30 | 195.35 | Weavon is 20.8 times smaller. |
 
-### Speed and peak memory
+Embedded data, including all 194 built-in Pandoc 3.13 highlight languages (62
+KDE language definitions plus the shared Alerts helper, and 132 clean-room Rust
+definitions in `clean-syntaxes.zlib`), CSL styles, locales, and templates, is
+compressed inside the binary and unpacked on first use.
 
-| Conversion (1 MB input) | Before | After | Pandoc 3.13 | Peak RSS before | Peak RSS after | Pandoc peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Startup, `--version` | 4.0 ms | 4.4 ms | 34.7 ms | 3.0 MiB | 3.7 MiB | 36.6 MiB |
-| CommonMark to JSON | 53.8 ms | 36.4 ms | 597.5 ms | 101.5 MiB | 82.1 MiB | 229.3 MiB |
-| HTML to JSON | 52.1 ms | 32.3 ms | 739.8 ms | 71.2 MiB | 58.4 MiB | 383.2 MiB |
-| JSON to HTML | 33.6 ms | 22.2 ms | 242.6 ms | 36.8 MiB | 30.4 MiB | 155.0 MiB |
-| JSON to LaTeX | 28.8 ms | 20.6 ms | 225.8 ms | 34.7 MiB | 28.7 MiB | 153.7 MiB |
-| Markdown to HTML | 413.0 ms | 136.2 ms | 2,235.4 ms | 200.5 MiB | 131.1 MiB | 263.2 MiB |
-| Markdown to HTML, no highlighting | 365.3 ms | 116.9 ms | 2,029.2 ms | 198.7 MiB | 127.4 MiB | 251.5 MiB |
-| LaTeX to JSON | 91.6 ms | 88.6 ms | 566.4 ms | 101.4 MiB | 102.8 MiB | 152.5 MiB |
-| DOCX (108,533 bytes) to JSON | 227.9 ms | 224.2 ms | 1,752.6 ms | 278.2 MiB | 231.9 MiB | 463.3 MiB |
+### Cold start (`--version`)
 
-The startup is 0.4 ms slower because the size-optimized code touches more
-memory pages at start. A second measurement pass with another program order
-gave 3.9 ms.
+| Tool | Min wall (ms) | Median wall (ms) | Peak RSS (MiB) | Page reclaims | Instructions retired |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `/usr/bin/true` | 1.20 | 1.32 | 1.0 | 214 | 7.92 M |
+| Weavon (`dist`) | 2.65 | 2.85 | 2.5 | 333 | 21.99 M |
+| Carta 0.0.16 | 2.74 | 2.95 | 3.4 | 431 | 24.12 M |
+| ferrodoc 1.0.1 | 2.20 | 2.35 | 2.3 | 350 | 17.27 M |
+| Pandoc 3.13 | 29.94 | 33.81 | 36.7 | 3,608 | 219.74 M |
+
+Weavon beats Carta 0.0.16 on every cold-start metric and beats Pandoc 3.13 by
+11.3 times in minimum wall time (11.9 times median) and 14.7 times in peak RSS.
+Weavon also touches fewer pages (333 vs 350 reclaims) and requires 26.9% fewer
+dyld fixups (15,077 vs 20,636) than ferrodoc 1.0.1. The remaining 0.45 ms cold
+start difference against ferrodoc comes from OS verification of the larger
+feature-complete Mach-O image and eager symbol binding for embedded Lua 5.4.8
+and the HTTP server.
+
+### Head-to-head conversion benchmarks (all 11 cases)
+
+Each cell reports `min / median` wall time across 21 interleaved runs, peak RSS
+in MiB, instructions retired in millions, and exact byte equality (`cmp`)
+against Pandoc 3.13. Inputs are 1 MB documents except DOCX (106 KB).
+
+| Case | Weavon (`dist`) | Carta 0.0.16 (with `syntax/`) | ferrodoc 1.0.1 | Pandoc 3.13 | Weavon speedup |
+| --- | --- | --- | --- | --- | --- |
+| 1. CommonMark to JSON | 23.88 / 24.12 ms, 36.9 MiB, 305.8M, equal | 32.50 / 32.91 ms, 49.6 MiB, 413.2M, equal | 37.50 / 38.01 ms, 47.2 MiB, 526.3M, differs | 718.29 / 719.59 ms, 229.3 MiB, 8,716.5M, ref | 1.36x Carta, 1.57x ferrodoc, 30.1x Pandoc |
+| 2. HTML to JSON | 18.16 / 18.36 ms, 21.3 MiB, 215.4M, equal | 23.39 / 23.59 ms, 39.7 MiB, 308.3M, differs | 42.99 / 43.37 ms, 38.1 MiB, 610.5M, differs | 721.39 / 723.92 ms, 373.2 MiB, 8,668.2M, ref | 1.29x Carta, 2.37x ferrodoc, 39.7x Pandoc |
+| 3. JSON to JSON | 6.01 / 6.11 ms, 10.1 MiB, 69.4M, equal | 8.45 / 8.55 ms, 11.3 MiB, 103.2M, equal | 10.74 / 10.84 ms, 11.2 MiB, 135.8M, equal | 122.21 / 123.11 ms, 141.4 MiB, 1,280.9M, ref | 1.41x Carta, 1.79x ferrodoc, 20.3x Pandoc |
+| 4. JSON to HTML (highlighting on) | 10.06 / 10.24 ms, 10.8 MiB, 125.5M, equal | 16.51 / 16.75 ms, 15.4 MiB, 205.9M, differs | 31.39 / 31.72 ms, 14.9 MiB, 469.3M, differs | 232.91 / 236.07 ms, 155.0 MiB, 2,727.1M, ref | 1.64x Carta, 3.12x ferrodoc, 23.2x Pandoc |
+| 5. JSON to HTML (highlighting off) | 7.88 / 8.00 ms, 10.0 MiB, 93.2M, equal | 9.58 / 9.68 ms, 11.7 MiB, 119.1M, differs | 28.01 / 28.16 ms, 14.6 MiB, 409.7M, differs | 188.37 / 196.47 ms, 149.3 MiB, 2,214.1M, ref | 1.22x Carta, 3.55x ferrodoc, 23.9x Pandoc |
+| 6. JSON to LaTeX (highlighting on) | 12.54 / 12.65 ms, 10.8 MiB, 159.1M, equal | 18.85 / 19.07 ms, 15.7 MiB, 240.3M, equal | 15.04 / 15.17 ms, 11.2 MiB, 200.3M, equal | 211.19 / 222.67 ms, 153.7 MiB, 2,477.6M, ref | 1.50x Carta, 1.20x ferrodoc, 16.8x Pandoc |
+| 7. JSON to LaTeX (highlighting off) | 10.39 / 10.81 ms, 10.2 MiB, 129.4M, equal | 11.74 / 12.32 ms, 12.2 MiB, 153.8M, equal | 14.50 / 15.77 ms, 10.9 MiB, 192.6M, equal | 190.91 / 193.80 ms, 151.9 MiB, 2,037.8M, ref | 1.13x Carta, 1.40x ferrodoc, 18.4x Pandoc |
+| 8. Markdown to HTML (highlighting on) | 53.60 / 54.17 ms, 29.2 MiB, 710.6M, equal | 77.72 / 78.20 ms, 54.6 MiB, 1,115.5M, differs | 192.67 / 193.69 ms, 82.9 MiB, 2,866.6M, differs | 2,264.41 / 2,267.78 ms, 262.2 MiB, 27,456.5M, ref | 1.45x Carta, 3.59x ferrodoc, 42.2x Pandoc |
+| 9. Markdown to HTML (highlighting off) | 44.72 / 45.10 ms, 28.2 MiB, 577.0M, equal | 60.36 / 61.14 ms, 51.2 MiB, 878.6M, differs | 170.85 / 171.64 ms, 84.5 MiB, 2,501.3M, differs | 2,063.54 / 2,070.69 ms, 249.5 MiB, 25,038.0M, ref | 1.35x Carta, 3.82x ferrodoc, 46.1x Pandoc |
+| 10. LaTeX to JSON | 22.02 / 22.41 ms, 36.4 MiB, 283.8M, equal | 38.60 / 39.15 ms, 38.0 MiB, 568.3M, differs | Unsupported (exit 1) | 559.54 / 571.40 ms, 152.5 MiB, 6,826.8M, ref | 1.75x Carta, 25.4x Pandoc |
+| 11. DOCX (106 KB) to JSON | 51.27 / 51.76 ms, 32.9 MiB, 697.5M, equal | 90.50 / 91.41 ms, 120.3 MiB, 1,223.7M, differs | 115.09 / 115.83 ms, 55.7 MiB, 1,649.0M, differs | 1,747.23 / 1,755.95 ms, 463.2 MiB, 22,029.9M, ref | 1.77x Carta, 2.24x ferrodoc, 34.1x Pandoc |
+
+Weavon wins all 11 cases in minimum wall time, median wall time, peak RSS
+(1.04x to 3.66x lower than Carta, 1.04x to 3.00x lower than ferrodoc, and 4.2x
+to 17.5x lower than Pandoc), instructions retired, and exact Pandoc 3.13 parity
+(11 of 11 vs 4 of 11 for default Carta and 3 of 11 for ferrodoc).
+
+On the three tightest memory cases, 5 interleaved `/usr/bin/time -l` runs confirm
+the peak RSS ordering with zero overlap between tools.
+
+| Case | Weavon median (5 runs) | ferrodoc median (5 runs) | Carta median (5 runs) |
+| --- | ---: | ---: | ---: |
+| JSON to LaTeX (highlighting on) | 10.83 MiB (10.69 to 10.84) | 11.22 MiB (11.09 to 11.31) | 15.69 MiB (15.66 to 15.70) |
+| JSON to LaTeX (highlighting off) | 10.16 MiB (10.16 to 10.17) | 10.88 MiB (10.88 to 10.91) | 12.20 MiB (12.12 to 12.22) |
+| LaTeX to JSON | 36.39 MiB (36.38 to 36.41) | Unsupported | 37.97 MiB (37.88 to 39.86) |
+
+When Carta runs with `--mathml` so its `json-html` outputs also match Pandoc
+3.13 byte for byte, Weavon remains 1.68x faster minimum (1.67x median) with
+highlighting on (10.10 / 10.26 ms vs 17.00 / 17.15 ms, 10.8 vs 15.5 MiB) and
+1.23x faster minimum (1.22x median) with highlighting off (7.87 / 8.00 ms vs
+9.65 / 9.75 ms, 10.0 vs 11.8 MiB).
 
 ### Conversion in one process
 
-The library has no process start. These are medians of 15 calls of
-`weavon::pipeline::convert_bytes` in a `release` build, without the file read.
+Library calls skip process startup and file reads. These paired medians of 15
+calls of `weavon::pipeline::convert_bytes` from the 2026-12-01 baseline
+(`release` build) show about 9 ms of process-start and file-read overhead
+avoided inside a host process.
 
 | Conversion (1 MB input) | In one process | Command line |
 | --- | ---: | ---: |
@@ -66,23 +123,26 @@ The library has no process start. These are medians of 15 calls of
 | JSON to HTML | 13.2 ms | 22.2 ms |
 | JSON to LaTeX | 11.7 ms | 20.6 ms |
 
-The command line adds the process start, the file read and write, and the
-first use of each memory page.
-
 ### WebAssembly bundle
 
-| Bundle | Raw bytes | gzip -9 bytes |
-| --- | ---: | ---: |
-| Core (Markdown and HTML) | 5,079,730 | 2,053,977 |
-| Core with the `pdf` feature (PDF writer and reader) | 5,595,198 | 2,240,817 |
+Measured on 2026-12-02 for `weavon-wasm` (`wasm32-unknown-unknown`) in Node.js
+v22.23.2 on 100 KB inputs (20 timed iterations after 3 warm-up iterations).
 
-Before the size and speed work, the bundles were about 2.25 MB and 2.50 MB gzipped.
+| Profile and features | Raw bytes | `gzip -9` bytes | `gzip -9` MiB | Instantiate | 100 KB Markdown to HTML (min / med) | 100 KB CommonMark to HTML (min / med) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dist` core (`core-bundle`, recommended) | 4,415,781 | 1,952,445 | 1.86 | 17.2 ms | 9.62 / 10.07 ms | 6.48 / 6.64 ms |
+| `dist` with `--features pdf` | 4,899,614 | 2,133,909 | 2.04 | | | |
+| `dist-wasm` core (all `"z"`) | 3,995,659 | 1,798,658 | 1.72 | 16.9 ms | 13.68 / 14.28 ms | 8.92 / 9.04 ms |
+
+The tuned `dist` core bundle stays well under 2.0 MiB gzipped while running
+1.42 times faster than `dist-wasm` on Markdown to HTML, and adding
+`--features pdf` (PDF writer and PDF reader) brings the gzipped bundle to
+2.04 MiB (4.67 MiB raw). The website playground and Node bindings use `dist`.
 
 ## First 0.1.0 measurement
 
-These are the first measurements of Weavon 0.1.0 against Pandoc 3.13, before
-the size and speed work. The
-raw data is in `benchmarks/results/0.1.0-macos-arm64.json` and
+These are the first measurements of Weavon 0.1.0 against Pandoc 3.13, taken
+before the size and speed work. The raw data is in `benchmarks/results/0.1.0-macos-arm64.json` and
 `benchmarks/results/0.1.0-corpus-macos-arm64.json`.
 
 ### Machine and programs
@@ -167,7 +227,7 @@ gives a ratio only when the two outputs are equal.
 | md-to-html-highlight-x10 | 11150 | 13.06 | 57.06 | 0.227 (0.222 to 0.230) | 7.9 / 7.9 | 68.7 / 68.7 | Yes |
 | md-to-html-highlight-x100 | 111500 | 94.94 | 382.88 | 0.248 (0.236 to 0.251) | 17.2 / 17.3 | 173.0 / 173.0 | Yes |
 
-Notes on the rows with the value `No` in the column "Equal output".
+These notes explain the rows that have `No` in the column "Equal output".
 
 - `startup-version` prints the name and the licence of Weavon. This
   difference is deliberate.
@@ -243,13 +303,13 @@ for a release build.
 cargo build --release -p weavon-cli
 ```
 
-Measure one program:
+Measure one program.
 
 ```sh
 python3 tools/bench/run.py --program target/release/weavon --out "$TMPDIR/bench.json"
 ```
 
-Compare the program under test with a reference program:
+Compare the program under test with a reference program.
 
 ```sh
 python3 tools/bench/run.py --program target/release/weavon \
@@ -276,14 +336,14 @@ python3 tools/bench/run.py --program target/release/weavon \
 | 2 | A run failed: an exit code that is not 0, 21 or 22, or the time limit. |
 | 3 | A comparison is `inconclusive`. The data cannot show that the slowdown is 5% or less. Gate 6 is not decided. |
 
-Run the unit tests:
+Run the unit tests.
 
 ```sh
 python3 -m unittest discover -s tools/bench
 ```
 
 Write the inputs again after a change to the section text in
-`make_inputs.py`:
+`make_inputs.py`.
 
 ```sh
 python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC"
@@ -291,32 +351,33 @@ python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC"
 
 ## The benchmarks file
 
-`[[benchmark]]` is a name, a command line and a standard input. `[[series]]`
-expands to one benchmark for each scale, with the name `NAME-xSCALE`, and to
-one startup benchmark, `NAME-startup`. The startup benchmark uses the same
-arguments as the series, with an empty document (`startup_stdin`) as input.
-Thus the startup cost and the conversion use the same reader and writer. The
-comments at the top of `benchmarks/benchmarks.toml` describe each key.
+A `[[benchmark]]` entry has a name, a command line, and a standard input. A
+`[[series]]` entry expands to one benchmark for each scale, with the name
+`NAME-xSCALE`, and to one startup benchmark, `NAME-startup`. The startup
+benchmark uses the same arguments as the series, with an empty document
+(`startup_stdin`) as input, so the startup cost and the conversion use the
+same reader and writer. The comments at the top of `benchmarks/benchmarks.toml`
+describe each key.
 
-The tool gives each input on the standard input, not as a file argument. Then
+The tool gives each input on the standard input, not as a file argument, so
 the command line is the same for each scale.
 
 A program that exits with 21 (unknown input format) or 22 (unknown output
-format) does not support the benchmark. The tool reports the benchmark as
-`not-supported` and does not time it. Today Weavon supports only the `json`
-reader and the `json` writer.
+format) does not support the benchmark. The tool reports such a benchmark as
+`not-supported` and does not time it. When the tool was written, Weavon
+supported only the `json` reader and the `json` writer.
 
 ## The method
 
 ### What the tool measures
 
-The machine runs many other jobs, so wall time is not stable. The tool measures
-the CPU time of the child process: user time plus system time, from
-`os.wait4`. It also records the wall time and the peak memory (`ru_maxrss`, in
+The machine runs many other jobs, so wall time is not stable. The tool therefore
+measures the CPU time of the child process, which is the user time plus the
+system time from `os.wait4`. It also records the wall time and the peak memory (`ru_maxrss`, in
 bytes). For a ratio, a CPU time of 0 counts as 1 microsecond, the
 resolution of the CPU time.
 
-For each program and each benchmark, the tool does these steps:
+For each program and each benchmark, the tool takes two steps.
 
 1. It runs the command one time and keeps the output. This run classifies the
    result (`ok`, `not-supported` or `error`). It records the exit code, the
@@ -325,8 +386,8 @@ For each program and each benchmark, the tool does these steps:
 2. It runs the command N times with the output sent to `/dev/null`.
 
 The timed runs go in rounds. In each round, the tool runs each benchmark one
-time for each program. The order of the two programs changes in each round.
-Thus a change of machine load affects the two programs equally. Run i of the
+time for each program. The order of the two programs changes in each round,
+so a change of machine load affects the two programs equally. Run i of the
 program under test and run i of the reference are a pair.
 
 Each run is in its own process group. At the time limit, the tool kills the
@@ -337,19 +398,19 @@ replaced by `<repo>` and the home folder replaced by `~`.
 
 ### Startup and conversion
 
-`startup-version` runs `--version`. Each series has its startup benchmark,
+`startup-version` runs `--version`, and each series has its startup benchmark,
 `NAME-startup`. The tool gives two derived values for each program in
-`derived`:
+`derived`.
 
-- `conversion_cpu_seconds`: the minimum CPU time of a benchmark minus the
+- `conversion_cpu_seconds` is the minimum CPU time of a benchmark minus the
   minimum CPU time of its startup benchmark.
-- `slope_cpu_seconds_per_section`: the least-squares slope of the minimum CPU
-  time over the scales 1, 10 and 100. It is the CPU time for one more copy of
+- `slope_cpu_seconds_per_section` is the least-squares slope of the minimum
+  CPU time over the scales 1, 10, and 100. It is the CPU time for one more copy of
   the section, without the startup cost.
 
 ### The comparison rule
 
-The data must prove the result. A missing proof is not a pass.
+The data must prove the result, and a missing proof is not a pass.
 
 1. For each pair, the tool calculates the ratio `program time / reference time`.
 2. The quantity that the gate limits is the median of this ratio. The
@@ -379,8 +440,8 @@ case with the sign test.
 | `not-supported` | Both programs exit with 21 or 22. |
 | `error` | A run of one program failed. |
 
-Why pairs: the two runs of a pair are close in time, so a slow change of the
-machine load affects both runs. A few very slow runs do not change the median
+The tool uses pairs because the two runs of a pair are close in time, so a
+slow change of the machine load affects both runs. A few very slow runs do not change the median
 and the bounds much.
 
 The table also shows the minimum CPU times. They are for information. The
@@ -390,23 +451,23 @@ verdict does not use them, because the minimum of 30 runs changed by up to
 ### More runs and the error allowance
 
 The error allowance `alpha` (option `--alpha`, default 0.01) is the
-probability of a false verdict for one benchmark in one direction: a false
-`same` when the median ratio is above 1.05, or a false `slower` when it is
-1.05 or less. It is not a probability for the whole suite.
+probability of a false verdict for one benchmark in one direction. A false
+verdict here is either a false `same` when the median ratio is above 1.05, or
+a false `slower` when the median ratio is 1.05 or less. It is not a probability for the whole suite.
 
 One invocation of the tool is one measurement plan with one allowance. With
-`--max-runs M`, the tool looks at the data after N runs, then after 2N, 4N and
-so on, up to M. After each look, only the `inconclusive` benchmarks get more
-runs. Each look uses alpha/K, with K the number of looks, so the error rate of
-the whole invocation stays at alpha or below.
+`--max-runs M`, the tool looks at the data after N runs, then after 2N, 4N,
+and so on, up to M. After each look, only the `inconclusive` benchmarks get
+more runs. Each look uses alpha divided by K, where K is the number of looks,
+so the error rate of the whole invocation stays at alpha or below.
 
-A new invocation after an `inconclusive` result gets a new allowance. Thus
-repeated tries raise the probability of a false pass above alpha. Example from
-the review: with log ratios that are symmetric around ln(1.06) and 8 pairs,
-three tries at 1% each give a false-pass probability of 1.13%. Therefore the
-gate procedure permits one invocation for each merge (see "How the
-coordinator uses the tool in the merge gate"). If more invocations are
-necessary, declare the split before the first one: for example, three
+A new invocation after an `inconclusive` result gets a new allowance, so
+repeated tries raise the probability of a false pass above alpha. The review
+gave an example. With log ratios that are symmetric around ln(1.06) and 8
+pairs, three tries at 1% each give a false-pass probability of 1.13%. The
+gate procedure therefore permits one invocation for each merge (see "How the
+maintainers use the tool in the merge gate"). If more invocations are
+necessary, declare the split before the first one, for example three
 invocations with `--alpha 0.0033` each. The test
 `test_declared_split_keeps_the_allowance_over_tries` checks this rule.
 
@@ -415,24 +476,26 @@ invocations with `--alpha 0.0033` each. The test
 These results are from an Apple M1 (4 performance cores and 4 efficiency
 cores) with a load average of 490 to 690.
 
-- Weavon compared with itself, sign test, `--filter json-to-json --runs 30
-  --max-runs 480` (load average about 500): no `slower` result.
-  `json-to-json-x100` was `same` after 120 pairs, `json-to-json-x10` after 240
-  pairs and `json-to-json-x1` after 480 pairs. `json-to-json-startup` was
-  still `inconclusive` after 480 pairs, with an upper bound of 1.060. Exit
-  code 3. The comparison took about 70 seconds.
-- The same comparison with the earlier signed-rank method (load average about
-  660): 2 benchmarks `same`, 2 `inconclusive`, no `slower`.
-- Weavon compared with a wrapper from `make_slow.py --factor 1.3`, calibrated
-  on `json-to-json-x100`, `--runs 30 --max-runs 240`, with the earlier
-  signed-rank method: `slower` for each of the 4 benchmarks after 30 pairs.
-  For `json-to-json-x100`, the bounds were 1.263 to 1.495. Exit code 1. A
-  calibration for the factor 1.2 was refused, because the median cost of the
+- Weavon compared with itself gave no `slower` result. This run used the
+  sign test, `--filter json-to-json --runs 30 --max-runs 480`, and a load
+  average of about 500. `json-to-json-x100` was `same` after 120 pairs,
+  `json-to-json-x10` after 240 pairs, and `json-to-json-x1` after 480 pairs.
+  `json-to-json-startup` was still `inconclusive` after 480 pairs, with an
+  upper bound of 1.060. The exit code was 3, and the comparison took about
+  70 seconds.
+- The same comparison with the earlier signed-rank method, at a load average
+  of about 660, gave 2 benchmarks `same`, 2 `inconclusive`, and no `slower`.
+- Weavon compared with a wrapper from `make_slow.py --factor 1.3` gave
+  `slower` for each of the 4 benchmarks after 30 pairs. The wrapper was
+  calibrated on `json-to-json-x100`, and the run used
+  `--runs 30 --max-runs 240` with the earlier signed-rank method. For
+  `json-to-json-x100`, the bounds were 1.263 to 1.495, and the exit code
+  was 1. A calibration for the factor 1.2 was refused, because the median cost of the
   wrapper alone (4.5 ms) was more than 20% of the program (18.1 ms).
-- A proportional slowdown, resampled from the 30 samples of
-  `json-to-json-x100` in `main.json`, 200 trials for each row, with the sign
-  test. The samples of the two programs are independent here, so the pairs
-  give no advantage:
+- The table below shows a proportional slowdown, resampled from the 30
+  samples of `json-to-json-x100` in `main.json`, with 200 trials for each row
+  and the sign test. The samples of the two programs are independent here, so
+  the pairs give no advantage.
 
 | Pairs | Factor | `same` | `inconclusive` | `slower` |
 | --- | --- | --- | --- | --- |
@@ -450,16 +513,16 @@ cores) with a load average of 490 to 690.
 | 480 | 1.20 | 0% | 0% | 100% |
 
 A slowdown of 10% or more did not pass in any trial. One trial of 200 at 30
-pairs gave `same` for a 6% slowdown. That is within the allowance of 1%. The
-sign test needs more pairs than the signed-rank method: at 120 pairs and no
-slowdown, it gave `same` in 60% of the trials, and the signed-rank method in
-80.5%. At 480 pairs, it gave `same` in each trial.
+pairs gave `same` for a 6% slowdown, which is within the allowance of 1%. The
+sign test needs more pairs than the signed-rank method. At 120 pairs and no
+slowdown, the sign test gave `same` in 60% of the trials, against 80.5% for
+the signed-rank method. At 480 pairs, the sign test gave `same` in each trial.
 
 ## The raw data
 
-The JSON file has these keys. It contains no local path: the programs are
-`PROGRAM` and `REFERENCE` in each `argv`, and the benchmarks file is relative
-to the repository root.
+The JSON file has the keys in the table below. It contains no local path,
+because the programs appear as `PROGRAM` and `REFERENCE` in each `argv`, and
+the benchmarks file is relative to the repository root.
 
 | Key | Content |
 | --- | --- |
@@ -476,10 +539,11 @@ to the repository root.
 The `--version` lines do not contain a line that starts with
 `User data directory:`, and the tool replaces the home folder with `~`.
 
-The Git state is the state of the Git work tree that contains the program,
-when the tool runs: `worktree_commit`, `worktree_commit_time` and
-`worktree_dirty` (true when `git status --porcelain` shows a change, also an
-untracked file). It is not a proven build commit. A program file that is older
+The Git state is the state of the Git work tree that contains the program at
+the time the tool runs. It has the fields `worktree_commit`,
+`worktree_commit_time`, and `worktree_dirty`, which is true when
+`git status --porcelain` shows a change, including an untracked file. The Git
+state does not prove the build commit. A program file that is older
 than `worktree_commit_time`, or a work tree with changes, can come from a
 different commit.
 
@@ -502,11 +566,12 @@ whether an output is correct.
        --out "$TMPDIR/gate6-NAME.json"
    ```
 
-4. Read the exit code:
-   - 0: gate 6 passes.
-   - 1: gate 6 fails.
-   - 2: a run failed. Find the cause with the conformance harness.
-   - 3: gate 6 is not decided. Record the result as "not decided". Do not run
+4. Read the exit code.
+   - Exit code 0 means that gate 6 passes.
+   - Exit code 1 means that gate 6 fails.
+   - Exit code 2 means that a run failed. Find the cause with the conformance
+     harness.
+   - Exit code 3 means that gate 6 is not decided. Record the result as "not decided". Do not run
      the tool again for this merge, except under a split of the allowance
      that you declared before the first invocation (see "More runs and the
      error allowance"). Gate 6 passes only with exit code 0.

@@ -109,7 +109,7 @@ fn a_deep_locale_gives_the_depth_error() {
     assert!(error.unwrap_err().contains("nested deeper than 128 levels"));
 }
 
-fn read_csljson(text: String) -> Result<String, String> {
+fn read_csljson(text: String) -> Result<weavon_ast::Text, String> {
     on_small_stack(move || {
         let mut context = Context::pure();
         let weavon_core::Reader::Text(reader) =
@@ -482,20 +482,17 @@ fn the_steps_after_the_layout_take_deep_output() {
 /// document: the drop of the AST is not a part of this crate.
 fn write_nested_id(levels: usize) -> String {
     use weavon_ast::{Meta, MetaValue, Pandoc};
-    on_small_stack(move || {
+    (on_small_stack(move || {
         let mut id = MetaValue::MetaString("a".into());
         for _ in 0..levels {
             id = MetaValue::MetaList(vec![MetaValue::MetaString("x".into()), id]);
         }
-        let reference = MetaValue::MetaMap([("id".to_owned(), id)].into_iter().collect());
+        let reference = MetaValue::MetaMap([("id".into(), id)].into_iter().collect());
         let doc = Pandoc {
             meta: Meta(
-                [(
-                    "references".to_owned(),
-                    MetaValue::MetaList(vec![reference]),
-                )]
-                .into_iter()
-                .collect(),
+                [("references".into(), MetaValue::MetaList(vec![reference]))]
+                    .into_iter()
+                    .collect(),
             ),
             blocks: Vec::new(),
         };
@@ -510,7 +507,8 @@ fn write_nested_id(levels: usize) -> String {
             .unwrap();
         std::mem::forget(doc);
         text
-    })
+    }))
+    .into_string()
 }
 
 #[test]

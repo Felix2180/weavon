@@ -30,18 +30,13 @@ pub(crate) fn validate(
         bytes = bytes.saturating_add(1);
         let child = depth + 1;
         let attributes = match &node {
-            Ast::Block(
-                Block::Header(_, a, _)
-                | Block::Div(a, _)
-                | Block::CodeBlock(a, _)
-                | Block::Figure(a, _, _),
-            ) => Some(a),
-            Ast::Inline(
-                Inline::Code(a, _)
-                | Inline::Link(a, ..)
-                | Inline::Image(a, ..)
-                | Inline::Span(a, _),
-            ) => Some(a),
+            Ast::Block(Block::Header(b)) => Some(&b.1),
+            Ast::Block(Block::Div(b)) => Some(&b.0),
+            Ast::Block(Block::CodeBlock(b)) => Some(&b.0),
+            Ast::Block(Block::Figure(b)) => Some(&b.0),
+            Ast::Inline(Inline::Code(b)) => Some(&b.0),
+            Ast::Inline(Inline::Link(b) | Inline::Image(b)) => Some(&b.0),
+            Ast::Inline(Inline::Span(b)) => Some(&b.0),
             _ => None,
         };
         if let Some(a) = attributes {
@@ -64,7 +59,9 @@ pub(crate) fn validate(
                 MetaValue::MetaInlines(inlines) => add_inlines(&mut pending, child, inlines),
             },
             Ast::Block(block) => match block {
-                Block::Plain(lines) | Block::Para(lines) | Block::Header(_, _, lines) => {
+                Block::Plain(lines) | Block::Para(lines) => add_inlines(&mut pending, child, lines),
+                Block::Header(b) => {
+                    let (_, _, lines) = &**b;
                     add_inlines(&mut pending, child, lines)
                 }
                 Block::LineBlock(lines) => {
@@ -72,13 +69,26 @@ pub(crate) fn validate(
                         add_inlines(&mut pending, child, line);
                     }
                 }
-                Block::CodeBlock(_, text) | Block::RawBlock(_, text) => {
+                Block::CodeBlock(b) => {
+                    let (_, text) = &**b;
                     bytes = bytes.saturating_add(text.len())
                 }
-                Block::BlockQuote(blocks) | Block::Div(_, blocks) => {
+                Block::RawBlock(b) => {
+                    let (_, text) = &**b;
+                    bytes = bytes.saturating_add(text.len())
+                }
+                Block::BlockQuote(blocks) => add_blocks(&mut pending, child, blocks),
+                Block::Div(b) => {
+                    let (_, blocks) = &**b;
                     add_blocks(&mut pending, child, blocks)
                 }
-                Block::OrderedList(_, items) | Block::BulletList(items) => {
+                Block::BulletList(items) => {
+                    for blocks in items {
+                        add_blocks(&mut pending, child, blocks);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     for blocks in items {
                         add_blocks(&mut pending, child, blocks);
                     }
@@ -91,7 +101,8 @@ pub(crate) fn validate(
                         }
                     }
                 }
-                Block::Figure(_, caption, blocks) => {
+                Block::Figure(b) => {
+                    let (_, caption, blocks) = &**b;
                     add_caption(&mut pending, child, caption);
                     add_blocks(&mut pending, child, blocks);
                 }
@@ -142,10 +153,15 @@ pub(crate) fn validate(
                 Block::HorizontalRule => {}
             },
             Ast::Inline(inline) => match inline {
-                Inline::Str(text)
-                | Inline::Code(_, text)
-                | Inline::Math(_, text)
-                | Inline::RawInline(_, text) => {
+                Inline::Str(text) | Inline::Math(_, text) => {
+                    bytes = bytes.saturating_add(text.len());
+                }
+                Inline::Code(b) => {
+                    let (_, text) = &**b;
+                    bytes = bytes.saturating_add(text.len());
+                }
+                Inline::RawInline(b) => {
+                    let (_, text) = &**b;
                     bytes = bytes.saturating_add(text.len());
                 }
                 Inline::Emph(xs)
@@ -155,15 +171,20 @@ pub(crate) fn validate(
                 | Inline::Superscript(xs)
                 | Inline::Subscript(xs)
                 | Inline::SmallCaps(xs)
-                | Inline::Quoted(_, xs)
-                | Inline::Span(_, xs) => add_inlines(&mut pending, child, xs),
-                Inline::Image(_, xs, target) | Inline::Link(_, xs, target) => {
+                | Inline::Quoted(_, xs) => add_inlines(&mut pending, child, xs),
+                Inline::Span(b) => {
+                    let (_, xs) = &**b;
+                    add_inlines(&mut pending, child, xs)
+                }
+                Inline::Image(b) | Inline::Link(b) => {
+                    let (_, xs, target) = &**b;
                     bytes = bytes
                         .saturating_add(target.url.len())
                         .saturating_add(target.title.len());
                     add_inlines(&mut pending, child, xs);
                 }
-                Inline::Cite(cites, xs) => {
+                Inline::Cite(b) => {
+                    let (cites, xs) = &**b;
                     add_inlines(&mut pending, child, xs);
                     for cite in cites {
                         bytes = bytes.saturating_add(cite.id.len());

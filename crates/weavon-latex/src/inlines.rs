@@ -2,11 +2,11 @@
 
 use std::collections::HashSet;
 
+use crate::frag::{Doc, cr, empty, literal, nest, space};
 use weavon_ast::{
     Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target,
 };
 use weavon_core::{CiteMethod, LogMessage, Result, WrapOption};
-use weavon_layout::{Doc, cr, empty, literal, nest, space};
 
 use crate::LatexWriter;
 use crate::blocks::Highlight;
@@ -74,9 +74,37 @@ impl LatexWriter<'_> {
                 out += literal("\\strut ");
             }
             after_break = matches!(inline, Inline::LineBreak);
-            out += self.inline(inline)?;
+            if !self.push_word(&mut out, inline) {
+                out += self.inline(inline)?;
+            }
         }
         Ok(out)
+    }
+
+    /// Appends a word or a space to `out` at once, and returns `false` for
+    /// other inlines. `inline` gives the same result with one more part.
+    /// A separate frame keeps the recursive frame of the sequence small.
+    #[inline(never)]
+    fn push_word(&mut self, out: &mut Doc, inline: &Inline) -> bool {
+        if self.depth >= self.max_depth {
+            return false;
+        }
+        match inline {
+            Inline::Str(text) => {
+                self.empty_line = false;
+                if !self.options.prefer_ascii && is_plain_text(text) {
+                    out.push_text(text);
+                } else {
+                    out.push_text(&self.escape(StringContext::Text, text));
+                }
+                true
+            }
+            Inline::Space => {
+                out.push_space();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn command(&mut self, name: &str, inlines: &[Inline]) -> Result<Doc> {
@@ -230,7 +258,10 @@ impl LatexWriter<'_> {
             | Inline::Link(..)
             | Inline::Quoted(..)
             | Inline::Cite(..) => true,
-            Inline::RawInline(format, _) => !self.is_raw_tex(format),
+            Inline::RawInline(b) => {
+                let (format, _) = &**b;
+                !self.is_raw_tex(format)
+            }
             _ => false,
         };
         if !keeps_line_start {
@@ -256,8 +287,12 @@ impl LatexWriter<'_> {
             Inline::Subscript(inlines) => self.command("textsubscript", inlines)?,
             Inline::SmallCaps(inlines) => self.command("textsc", inlines)?,
             Inline::Quoted(kind, inlines) => self.quoted(*kind, inlines)?,
-            Inline::Cite(citations, inlines) => self.cite(citations, inlines)?,
-            Inline::Code(attr, code) => {
+            Inline::Cite(b) => {
+                let (citations, inlines) = &**b;
+                self.cite(citations, inlines)?
+            }
+            Inline::Code(b) => {
+                let (attr, code) = &**b;
                 self.saw_code = true;
                 let code = self.code(attr, code);
                 if self.in_soul {
@@ -290,7 +325,8 @@ impl LatexWriter<'_> {
                     MathType::DisplayMath => literal(format!("\\[{math}\\]")),
                 }
             }
-            Inline::RawInline(format, text) => {
+            Inline::RawInline(b) => {
+                let (format, text) = &**b;
                 if self.is_raw_tex(format) {
                     literal(text.clone())
                 } else {
@@ -302,10 +338,12 @@ impl LatexWriter<'_> {
                     empty()
                 }
             }
-            Inline::Link(_, inlines, _) if self.links_as_groups => {
+            Inline::Link(b) if self.links_as_groups => {
+                let (_, inlines, _) = &**b;
                 literal("{") + self.inlines(inlines)? + literal("}")
             }
-            Inline::Link(attr, inlines, target) => {
+            Inline::Link(b) => {
+                let (attr, inlines, target) = &**b;
                 let link = self.link(attr, inlines, target)?;
                 if self.in_soul && !target.url.starts_with('#') {
                     literal("\\mbox{") + link + literal("}")
@@ -313,9 +351,15 @@ impl LatexWriter<'_> {
                     link
                 }
             }
-            Inline::Image(attr, inlines, target) => self.image(attr, inlines, target)?,
+            Inline::Image(b) => {
+                let (attr, inlines, target) = &**b;
+                self.image(attr, inlines, target)?
+            }
             Inline::Note(blocks) => self.note(blocks)?,
-            Inline::Span(attr, inlines) => self.span(attr, inlines)?,
+            Inline::Span(b) => {
+                let (attr, inlines) = &**b;
+                self.span(attr, inlines)?
+            }
         })
     }
 
@@ -484,7 +528,7 @@ impl LatexWriter<'_> {
         let source = if url.contains("://") {
             url.clone()
         } else {
-            unescape_uri(url)
+            weavon_ast::Text::from(unescape_uri(url))
         };
         let source = self.escape(StringContext::Url, &encode_image_path(&source));
         let protect = if self.in_heading { "\\protect" } else { "" };
@@ -770,7 +814,10 @@ fn quoted_at_edge(mut inlines: &[Inline], edge: fn(&[Inline]) -> Option<&Inline>
     loop {
         match edge(inlines) {
             Some(Inline::Quoted(..)) => return true,
-            Some(Inline::Span(_, children)) => inlines = children,
+            Some(Inline::Span(b)) => {
+                let (_, children) = &**b;
+                inlines = children
+            }
             _ => return false,
         }
     }
@@ -946,7 +993,10 @@ fn mark_split_emphasis(
 pub(crate) fn is_invalid_in_bookmark(inline: &Inline) -> bool {
     match inline {
         Inline::Note(_) | Inline::Image(..) => true,
-        Inline::Span(attr, _) => !attr.id.is_empty(),
+        Inline::Span(b) => {
+            let (attr, _) = &**b;
+            !attr.id.is_empty()
+        }
         _ => false,
     }
 }

@@ -390,10 +390,10 @@ impl BatchCache {
         };
         let template = Template::compile(path, &text, max_depth, &mut counting).map_err(
             |error| match error {
-                CompileError::Syntax(text) => Error::Template(format!("'{text}'")),
+                CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
                 CompileError::Partial(error) => error,
                 CompileError::TooDeep => {
-                    Error::Template(format!("'{path}': the template is nested too deeply"))
+                    Error::Template(format!("'{path}': the template is nested too deeply").into())
                 }
             },
         )?;

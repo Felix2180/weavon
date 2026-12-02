@@ -152,11 +152,16 @@ struct Node<'a> {
 }
 
 fn section(block: &Block) -> Option<(i64, &str, &[Inline], &[Block])> {
-    if let Block::Div(attr, blocks) = block
-        && attr.classes.first().is_some_and(|class| class == "section")
-        && let Some((Block::Header(level, _, title), rest)) = blocks.split_first()
+    if let Block::Div(div) = block
+        && div
+            .0
+            .classes
+            .first()
+            .is_some_and(|class| class == "section")
+        && let Some((Block::Header(header), rest)) = div.1.split_first()
     {
-        Some((*level, &attr.id, title, rest))
+        let (level, _, title) = &**header;
+        Some((*level, &div.0.id, title, rest))
     } else {
         None
     }
@@ -267,7 +272,10 @@ impl Renderer<'_> {
             Block::Plain(items) => self.inlines(items) + cr(),
             Block::Para(items) if is_example(items) => {
                 let lines = items.iter().filter_map(|inline| match inline {
-                    Inline::Code(_, text) => Some(literal(text)),
+                    Inline::Code(b) => {
+                        let (_, text) = &**b;
+                        Some(literal(text))
+                    }
                     _ => None,
                 });
                 text("@example") + cr() + vcat(lines) + cr() + text("@end example") + blankline()
@@ -283,16 +291,20 @@ impl Renderer<'_> {
                     }
                 })) + cr()
             }
-            Block::Header(_, _, items) => self.inlines(items) + cr(),
-            Block::CodeBlock(_, code) => {
+            Block::Header(b) => {
+                let (_, _, items) = &**b;
+                self.inlines(items) + cr()
+            }
+            Block::CodeBlock(b) => {
+                let (_, code) = &**b;
                 let code = code.strip_suffix('\n').unwrap_or(code);
                 return (
                     literal(format!("@verbatim\n{code}\n@end verbatim")) + blankline(),
                     true,
                 );
             }
-            Block::RawBlock(format, raw) if format == "texinfo" => literal(raw.clone()) + cr(),
-            Block::RawBlock(format, raw) if format == "tex" || format == "latex" => tex(raw) + cr(),
+            Block::RawBlock(b) if b.0 == "texinfo" => literal(b.1.as_str()) + cr(),
+            Block::RawBlock(b) if b.0 == "tex" || b.0 == "latex" => tex(&b.1) + cr(),
             Block::RawBlock(..) => Doc::default(),
             Block::BlockQuote(blocks) => {
                 text("@quotation")
@@ -302,7 +314,8 @@ impl Renderer<'_> {
                     + text("@end quotation")
                     + cr()
             }
-            Block::Div(_, blocks) => {
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
                 let (body, line) = self.document_blocks(blocks);
                 return (chomp(body) + cr(), line);
             }
@@ -317,7 +330,8 @@ impl Renderer<'_> {
             Block::BulletList(items) => {
                 return (self.list("@itemize", "@end itemize", items), true);
             }
-            Block::OrderedList(attrs, items) => {
+            Block::OrderedList(bx) => {
+                let (attrs, items) = &**bx;
                 let start = match attrs.style {
                     ListNumberStyle::LowerAlpha => alpha(attrs.start, b'a'),
                     ListNumberStyle::UpperAlpha => alpha(attrs.start, b'A'),
@@ -341,14 +355,15 @@ impl Renderer<'_> {
                 return (hcat(out), true);
             }
             Block::Table(table) => return self.table_with_caption(table, None),
-            Block::Figure(_, caption, blocks) => {
+            Block::Figure(b) => {
+                let (_, caption, blocks) = &**b;
                 let title = chomp(self.blocks(&caption.long));
                 if let [Block::Table(table)] = blocks.as_slice() {
                     return self.table_with_caption(table, Some(title));
                 }
                 let float = if !title.is_empty()
                     && matches!(blocks.as_slice(),
-                    [Block::Para(items) | Block::Plain(items)] if matches!(items.as_slice(), [Inline::Image(_, _, target)] if target.title == "fig:"))
+                    [Block::Para(items) | Block::Plain(items)] if matches!(items.as_slice(), [Inline::Image(b)] if b.2.title == "fig:"))
                 {
                     "@float Figure"
                 } else {
@@ -490,8 +505,16 @@ impl Renderer<'_> {
                 };
                 inside(text(open), text(close), self.inlines(items))
             }
-            Inline::Span(_, items) | Inline::Cite(_, items) => self.inlines(items),
-            Inline::Code(attr, code) => {
+            Inline::Span(b) => {
+                let (_, items) = &**b;
+                self.inlines(items)
+            }
+            Inline::Cite(b) => {
+                let (_, items) = &**b;
+                self.inlines(items)
+            }
+            Inline::Code(b) => {
+                let (attr, code) = &**b;
                 let code = escape(code);
                 let body = text(if self.link_label {
                     argument(&code)
@@ -515,11 +538,12 @@ impl Renderer<'_> {
                     body
                 }
             }
-            Inline::RawInline(format, raw) if format == "texinfo" => literal(raw.clone()),
-            Inline::RawInline(format, raw) if format == "tex" || format == "latex" => tex(raw),
+            Inline::RawInline(b) if b.0 == "texinfo" => literal(b.1.as_str()),
+            Inline::RawInline(b) if b.0 == "tex" || b.0 == "latex" => tex(&b.1),
             Inline::RawInline(..) => Doc::default(),
             Inline::Note(blocks) => command("footnote", chomp(self.blocks(blocks))),
-            Inline::Link(_, items, target) => {
+            Inline::Link(b) => {
+                let (_, items, target) = &**b;
                 let previous = std::mem::replace(&mut self.link_label, true);
                 let label = self.inlines(items);
                 self.link_label = previous;
@@ -533,7 +557,8 @@ impl Renderer<'_> {
                     command("uref", text(format!("{url},")) + label)
                 }
             }
-            Inline::Image(attr, items, target) => {
+            Inline::Image(b) => {
+                let (attr, items, target) = &**b;
                 let (base, ext) = target
                     .url
                     .rsplit_once('.')
@@ -550,9 +575,9 @@ impl Renderer<'_> {
                     if let Inline::Str(text) = item
                         && text.contains(',')
                     {
-                        *item = Inline::RawInline(
+                        *item = Inline::raw_inline(
                             weavon_ast::Format("texinfo".into()),
-                            argument(&escape(text)),
+                            argument(&escape(text)).into(),
                         );
                     }
                 });

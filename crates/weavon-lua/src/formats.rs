@@ -104,67 +104,83 @@ fn all(format: &str) -> Extensions {
     }
 }
 
+/// A string of `EXTENSION_TEXT`: its start and end byte offsets.
+type Span = (u16, u16);
+
+fn extension_text((start, end): Span) -> &'static str {
+    EXTENSION_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+/// The text of `BY_EXTENSION`.
+const EXTENSION_TEXT: &str = concat!(
+    "mediawikiasciidocbiblatexdokuwikimarkdowncontextdocbooktexinfotextilemarkuanativeipynbmd",
+    "owntypstxhtmladocdjotdocxepubicmljsonmdwnmkdnmuseopmlpptxroffxlsxcsvctxfb2lhsltxodpodsod",
+    "torgpdfrisrstrtft2tteitsvtxtxmlzipdbmss5",
+);
+
 /// The formats of file extensions, from the oracle.
-const BY_EXTENSION: [(&str, &str); 59] = [
-    ("adoc", "asciidoc"),
-    ("asciidoc", "asciidoc"),
-    ("bib", "biblatex"),
-    ("context", "context"),
-    ("ctx", "context"),
-    ("csv", "csv"),
-    ("db", "docbook"),
-    ("dj", "djot"),
-    ("doc", "doc"),
-    ("docx", "docx"),
-    ("dokuwiki", "dokuwiki"),
-    ("epub", "epub"),
-    ("fb2", "fb2"),
-    ("htm", "html"),
-    ("html", "html"),
-    ("xhtml", "html"),
-    ("icml", "icml"),
-    ("ipynb", "ipynb"),
-    ("json", "json"),
-    ("latex", "latex"),
-    ("ltx", "latex"),
-    ("tex", "latex"),
-    ("lhs", "markdown"),
-    ("md", "markdown"),
-    ("markdown", "markdown"),
-    ("mkd", "markdown"),
-    ("mkdn", "markdown"),
-    ("mdwn", "markdown"),
-    ("mdown", "markdown"),
-    ("text", "markdown"),
-    ("txt", "markdown"),
-    ("ms", "ms"),
-    ("roff", "ms"),
-    ("muse", "muse"),
-    ("native", "native"),
-    ("odt", "odt"),
-    ("opml", "opml"),
-    ("org", "org"),
-    ("pdf", "pdf"),
-    ("pod", "pod"),
-    ("pptx", "pptx"),
-    ("xlsx", "xlsx"),
-    ("rst", "rst"),
-    ("rtf", "rtf"),
-    ("s5", "s5"),
-    ("t2t", "t2t"),
-    ("tei", "tei"),
-    ("texi", "texinfo"),
-    ("texinfo", "texinfo"),
-    ("textile", "textile"),
-    ("tsv", "tsv"),
-    ("typ", "typst"),
-    ("wiki", "mediawiki"),
-    ("xml", "xml"),
-    ("markua", "markua"),
-    ("ris", "ris"),
-    ("zip", "zip"),
-    ("odp", "odp"),
-    ("ods", "ods"),
+static BY_EXTENSION: [(Span, Span); 59] = [
+    ((101, 105), (9, 17)),
+    ((9, 17), (9, 17)),
+    ((17, 20), (17, 25)),
+    ((41, 48), (41, 48)),
+    ((156, 159), (41, 48)),
+    ((153, 156), (153, 156)),
+    ((210, 212), (48, 55)),
+    ((105, 107), (105, 109)),
+    ((14, 17), (14, 17)),
+    ((109, 113), (109, 113)),
+    ((25, 33), (25, 33)),
+    ((113, 117), (113, 117)),
+    ((159, 162), (159, 162)),
+    ((97, 100), (97, 101)),
+    ((97, 101), (97, 101)),
+    ((96, 101), (97, 101)),
+    ((117, 121), (117, 121)),
+    ((81, 86), (81, 86)),
+    ((121, 125), (121, 125)),
+    ((20, 25), (20, 25)),
+    ((165, 168), (20, 25)),
+    ((22, 25), (20, 25)),
+    ((162, 165), (33, 41)),
+    ((86, 88), (33, 41)),
+    ((33, 41), (33, 41)),
+    ((129, 132), (33, 41)),
+    ((129, 133), (33, 41)),
+    ((125, 129), (33, 41)),
+    ((86, 91), (33, 41)),
+    ((44, 48), (33, 41)),
+    ((201, 204), (33, 41)),
+    ((212, 214), (212, 214)),
+    ((145, 149), (212, 214)),
+    ((133, 137), (133, 137)),
+    ((75, 81), (75, 81)),
+    ((174, 177), (174, 177)),
+    ((137, 141), (137, 141)),
+    ((177, 180), (177, 180)),
+    ((180, 183), (180, 183)),
+    ((170, 173), (170, 173)),
+    ((141, 145), (141, 145)),
+    ((149, 153), (149, 153)),
+    ((186, 189), (186, 189)),
+    ((189, 192), (189, 192)),
+    ((214, 216), (214, 216)),
+    ((192, 195), (192, 195)),
+    ((195, 198), (195, 198)),
+    ((55, 59), (55, 62)),
+    ((55, 62), (55, 62)),
+    ((62, 69), (62, 69)),
+    ((198, 201), (198, 201)),
+    ((91, 94), (91, 96)),
+    ((5, 9), (0, 9)),
+    ((204, 207), (204, 207)),
+    ((69, 75), (69, 75)),
+    ((183, 186), (183, 186)),
+    ((207, 210), (207, 210)),
+    ((168, 171), (168, 171)),
+    ((171, 174), (171, 174)),
 ];
 
 /// The format of a file path, from its extension. An absolute URI gives
@@ -183,8 +199,8 @@ fn from_path(path: &str) -> Option<&'static str> {
     }
     BY_EXTENSION
         .iter()
-        .find(|(known, _)| *known == extension)
-        .map(|(_, format)| *format)
+        .find(|&&(known, _)| extension_text(known) == extension)
+        .map(|&(_, format)| extension_text(format))
 }
 
 /// The path of an absolute URI of RFC 3986 with an optional fragment, or
@@ -283,4 +299,28 @@ fn is_sub_delim(byte: u8) -> bool {
 
 fn is_pchar(byte: u8) -> bool {
     is_unreserved(byte) || is_sub_delim(byte) || matches!(byte, b':' | b'@')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn by_extension_table_matches_pre_pack_fingerprint() {
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for &(k, v) in &BY_EXTENSION {
+            let ks = EXTENSION_TEXT
+                .get(usize::from(k.0)..usize::from(k.1))
+                .expect("span");
+            let vs = EXTENSION_TEXT
+                .get(usize::from(v.0)..usize::from(v.1))
+                .expect("span");
+            assert_eq!(from_path(&format!("doc.{ks}")), Some(vs));
+            for byte in ks.bytes().chain([0xFF]).chain(vs.bytes()).chain([0xFF]) {
+                fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(fp, 0x1827_53fd_19e2_8cfd);
+        assert_eq!(from_path("doc.unknownext"), None);
+    }
 }

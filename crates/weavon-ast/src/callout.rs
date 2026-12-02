@@ -12,7 +12,7 @@
 //! use weavon_ast::callout::{Callout, CalloutKind};
 //! use weavon_ast::{Attr, Block};
 //!
-//! let div = Block::Div(
+//! let div = Block::div(
 //!     Attr::new("", vec!["callout".into()], vec![("kind".into(), "tip".into())]),
 //!     vec![],
 //! );
@@ -83,7 +83,7 @@ impl CalloutKind {
             "bug" => CalloutKind::Bug,
             "example" => CalloutKind::Example,
             "quote" | "cite" => CalloutKind::Quote,
-            _ => CalloutKind::Custom(name),
+            _ => CalloutKind::Custom(Text::new(&name)),
         }
     }
 
@@ -172,7 +172,7 @@ impl Callout {
     /// Makes a callout with no title, no fold and no extra attributes.
     pub fn new(kind: CalloutKind, body: Vec<Block>) -> Self {
         Callout {
-            id: Text::new(),
+            id: Text::default(),
             extra_classes: Vec::new(),
             extra_attrs: Vec::new(),
             kind,
@@ -187,9 +187,10 @@ impl Callout {
     /// Returns `None` when `block` is not a `Div` with the class `callout`
     /// and a `kind` pair that is not empty.
     pub fn from_block(block: &Block) -> Option<Self> {
-        let Block::Div(attr, body) = block else {
+        let Block::Div(b) = block else {
             return None;
         };
+        let (attr, body) = &**b;
         let mut callout = Self::from_attr(attr)?;
         callout.body = body.clone();
         Some(callout)
@@ -197,20 +198,16 @@ impl Callout {
 
     /// Reads a callout from a block, and returns the block unchanged when it
     /// is not a callout.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error gives the caller its block back without a copy"
-    )]
     pub fn try_from_block(block: Block) -> Result<Self, Block> {
-        let Block::Div(attr, body) = block else {
+        let Block::Div(b) = block else {
             return Err(block);
         };
-        match Self::from_attr(&attr) {
+        match Self::from_attr(&b.0) {
             Some(mut callout) => {
-                callout.body = body;
+                callout.body = b.1;
                 Ok(callout)
             }
-            None => Err(Block::Div(attr, body)),
+            None => Err(Block::Div(b)),
         }
     }
 
@@ -231,7 +228,7 @@ impl Callout {
             attributes.push(("collapse".into(), collapse.into()));
         }
         attributes.extend(self.extra_attrs);
-        Block::Div(Attr::new(self.id, classes, attributes), self.body)
+        Block::div(Attr::new(self.id, classes, attributes), self.body)
     }
 
     /// Reads all parts except the body. The first `kind`, `title` and
@@ -281,13 +278,13 @@ mod tests {
     }
 
     fn div(classes: &[&str], pairs: &[(&str, &str)]) -> Block {
-        Block::Div(
+        Block::div(
             Attr::new(
                 "c1",
-                classes.iter().map(|c| c.to_string()).collect(),
+                classes.iter().map(|c| Text::new(c)).collect(),
                 pairs
                     .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .map(|(k, v)| (Text::new(k), Text::new(v)))
                     .collect(),
             ),
             body(),
@@ -324,7 +321,7 @@ mod tests {
             extra_classes: vec!["a".into(), "callout".into()],
             extra_attrs: vec![("kind".into(), "second".into()), ("k".into(), "v".into())],
             kind: CalloutKind::Custom("recipe".into()),
-            title: Some(String::new()),
+            title: Some(Text::default()),
             collapse: CalloutCollapse::Open,
             body: body(),
         };

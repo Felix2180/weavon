@@ -40,7 +40,7 @@ fn short_message(message: &LogMessage) -> String {
         LogMessage::DuplicateIdentifier(id, pos) => {
             format!("duplicate-identifier {id} {}:{}", pos.line, pos.column)
         }
-        other => other.render(),
+        other => other.render().into_string(),
     }
 }
 
@@ -198,7 +198,7 @@ fn four_space_rule_continues_wide_ordered_list_at_four_spaces() {
     let doc = crate::read_markdown(input, "", &opts, &mut ctx).unwrap();
     assert_eq!(
         doc.blocks,
-        vec![Block::OrderedList(
+        vec![Block::ordered_list(
             ListAttributes {
                 start: 1000,
                 style: ListNumberStyle::Decimal,
@@ -216,7 +216,7 @@ fn four_space_rule_continues_wide_ordered_list_at_four_spaces() {
     let mut ctx2 = Context::pure();
     let doc2 = crate::read_markdown(input, "", &default_opts, &mut ctx2).unwrap();
     assert_eq!(doc2.blocks.len(), 2);
-    assert!(matches!(doc2.blocks[1], Block::CodeBlock(_, _)));
+    assert!(matches!(doc2.blocks[1], Block::CodeBlock(_)));
 }
 
 #[test]

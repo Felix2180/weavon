@@ -54,7 +54,12 @@ impl TextWriter for XmlWriter {
         self.0 != Dialect::Fb2
     }
 
-    fn write(&self, doc: &Pandoc, opts: &WriterOptions, context: &mut Context) -> Result<String> {
+    fn write(
+        &self,
+        doc: &Pandoc,
+        opts: &WriterOptions,
+        context: &mut Context,
+    ) -> Result<weavon_ast::Text> {
         let depth = context.limits.max_nesting_depth;
         let input = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
         validate(doc, depth, input, context.limits.max_table_cells)?;
@@ -83,11 +88,11 @@ impl TextWriter for XmlWriter {
             fb2_layout_left: input,
         };
         if self.0 == Dialect::Fb2 {
-            return writer.fb2(doc, &blocks);
+            return writer.fb2(doc, &blocks).map(weavon_ast::Text::from);
         }
         let body = writer.blocks(&blocks, 0)?;
         let Some(template) = &opts.template else {
-            return Ok(writer.render(body));
+            return Ok(writer.render(body).into());
         };
         let state = RefCell::new(&mut writer);
         let mut vars = meta_to_context(
@@ -163,7 +168,7 @@ impl TextWriter for XmlWriter {
                 "The output exceeds the output limit.".into(),
             ));
         }
-        Ok(text)
+        Ok(text.into())
     }
 }
 
@@ -174,7 +179,7 @@ struct Write<'a> {
     depth: usize,
     notes: Vec<Doc>,
     refs: Vec<Doc>,
-    bibliography: Vec<(String, &'a Fields)>,
+    bibliography: Vec<(weavon_ast::Text, &'a Fields)>,
     binaries: Vec<Doc>,
     remaining_media: usize,
     remaining_encoded_media: usize,
@@ -305,9 +310,10 @@ impl Write<'_> {
         let previous = self.raw_table;
         for block in blocks {
             if self.dialect.docbook()
-                && let Block::RawBlock(format, raw) = block
-                && format == "html"
+                && let Block::RawBlock(b) = block
+                && b.0 == "html"
             {
+                let raw = &b.1;
                 if raw.trim_start().starts_with("<table>") {
                     self.raw_table = true;
                 }
@@ -330,9 +336,10 @@ impl Write<'_> {
         let jats = self.dialect.jats();
         let output = match block {
             Block::Plain(inlines) | Block::Para(inlines) => {
-                if let [Inline::Image(a, alt, target)] = inlines.as_slice()
+                if let [Inline::Image(b)] = inlines.as_slice()
                     && (self.fb() || jats)
                 {
+                    let (a, alt, target) = &**b;
                     return self.image(a, alt, target, true);
                 }
                 if let [Inline::Math(MathType::DisplayMath, value)] = inlines.as_slice()
@@ -348,13 +355,16 @@ impl Write<'_> {
                     self.paragraph(inlines)?
                 }
             }
-            Block::Header(level, a, title) => {
+            Block::Header(b) => {
+                let (level, a, title) = &**b;
                 self.section(*level, a, title, &[], level.unsigned_abs() as usize)?
             }
-            Block::Div(a, children) => {
+            Block::Div(b) => {
+                let (a, children) = &**b;
                 if a.has_class("section")
-                    && let Some((Block::Header(heading, _, title), rest)) = children.split_first()
+                    && let Some((Block::Header(b), rest)) = children.split_first()
                 {
+                    let (heading, _, title) = &**b;
                     return self.section(*heading, a, title, rest, level);
                 }
                 if docbook
@@ -365,11 +375,10 @@ impl Write<'_> {
                         )
                     })
                 {
-                    let (title, rest) = if let Some((Block::Div(a, title), rest)) =
-                        children.split_first()
-                        && a.has_class("title")
+                    let (title, rest) = if let Some((Block::Div(b), rest)) = children.split_first()
+                        && b.0.has_class("title")
                     {
-                        (tagged("title", "", self.caption(title)?), rest)
+                        (tagged("title", "", self.caption(&b.1)?), rest)
                     } else {
                         (Doc::default(), children.as_slice())
                     };
@@ -419,9 +428,15 @@ impl Write<'_> {
                     container(tag, "", contents)
                 }
             }
-            Block::CodeBlock(a, code) => self.code(a, code)?,
+            Block::CodeBlock(b) => {
+                let (a, code) = &**b;
+                self.code(a, code)?
+            }
             Block::BulletList(items) => self.list(None, items, level)?,
-            Block::OrderedList(a, items) => self.list(Some(*a), items, level)?,
+            Block::OrderedList(b) => {
+                let (a, items) = &**b;
+                self.list(Some(*a), items, level)?
+            }
             Block::DefinitionList(items) => self.definitions(items, level)?,
             Block::HorizontalRule if self.fb() => empty_tag("empty-line", ""),
             Block::HorizontalRule => empty_tag(
@@ -439,8 +454,12 @@ impl Write<'_> {
                 self.paragraph(&joined)?
             }
             Block::Table(table) => self.table(table, level)?,
-            Block::Figure(a, caption, body) => self.figure(a, caption, body, level)?,
-            Block::RawBlock(format, raw) if self.fb() && format == "fb2" => {
+            Block::Figure(b) => {
+                let (a, caption, body) = &**b;
+                self.figure(a, caption, body, level)?
+            }
+            Block::RawBlock(b) if self.fb() && b.0 == "fb2" => {
+                let raw = &b.1;
                 let mut limits = XmlLimits::from_limits(&self.context.limits);
                 limits.max_depth = self.depth;
                 let body =
@@ -454,7 +473,7 @@ impl Write<'_> {
                 }
                 literal(out)
             }
-            Block::RawBlock(format, raw) if self.raw(format, false) => literal(raw.clone()),
+            Block::RawBlock(b) if self.raw(&b.0, false) => literal(b.1.clone()),
             Block::RawBlock(..) => Doc::default(),
         };
         Ok(output)
@@ -593,8 +612,9 @@ impl Write<'_> {
         }
         for block in blocks {
             if let Block::Para(content) | Block::Plain(content) = block
-                && let [Inline::Image(a, alt, target)] = content.as_slice()
+                && let [Inline::Image(b)] = content.as_slice()
             {
+                let (a, alt, target) = &**b;
                 let images = self.binaries.len();
                 children.push(self.image(
                     a,

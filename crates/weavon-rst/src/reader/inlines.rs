@@ -204,7 +204,7 @@ fn autolink(label: &str, email: bool) -> Inline {
     } else {
         label.to_owned()
     };
-    Inline::Link(
+    Inline::link(
         Attr::default(),
         vec![str_inline(label)],
         Target::new(url, ""),
@@ -438,7 +438,10 @@ impl Parser<'_> {
                             let inline = match kind {
                                 0 => Inline::Strong(words(value, ealb)),
                                 1 => Inline::Emph(words(value, ealb)),
-                                2 => Inline::Code(Attr::default(), value.trim().replace('\n', " ")),
+                                2 => Inline::code(
+                                    Attr::default(),
+                                    value.trim().replace('\n', " ").into(),
+                                ),
                                 3 if internal => self.internal_target(value),
                                 3 if role.is_none() && suffix.starts_with('_') => {
                                     let anonymous = suffix.starts_with("__");
@@ -559,7 +562,7 @@ impl Parser<'_> {
         let id = weavon_core::shared::auto_identifier(&label, self.options.extensions);
         self.targets
             .insert(key(value), super::TargetDef::Url(format!("#{id}")));
-        Inline::Span(attr(id, &[]), label)
+        Inline::span(attr(id, &[]), label)
     }
 
     fn phrase_link(&mut self, value: &str, anonymous: bool, pos: &SourcePos) -> Inline {
@@ -582,7 +585,7 @@ impl Parser<'_> {
                 self.targets
                     .insert(key(name), super::TargetDef::Url(url.clone()));
             }
-            return Inline::Link(Attr::default(), label, Target::new(url, ""));
+            return Inline::link(Attr::default(), label, Target::new(url, ""));
         }
         let label = words(value, false);
         let reference = if anonymous {
@@ -597,7 +600,7 @@ impl Parser<'_> {
         let mut base = role;
         let mut format = None;
         let mut assigned = std::collections::HashSet::new();
-        let mut classes: Vec<String> = Vec::new();
+        let mut classes: Vec<weavon_ast::Text> = Vec::new();
         for _ in 0..self.context.limits.max_nesting_depth.min(128) {
             let Some(custom) = self.roles.get(base) else {
                 break;
@@ -608,7 +611,7 @@ impl Parser<'_> {
                 .chain(field(&custom.fields, "language"))
             {
                 if assigned.insert(class) {
-                    classes.push(class.to_owned());
+                    classes.push(class.into());
                 }
             }
             format = format.or_else(|| field(&custom.fields, "format"));
@@ -621,12 +624,12 @@ impl Parser<'_> {
             "sub" | "subscript" => Inline::Subscript(text()),
             "sup" | "superscript" => Inline::Superscript(text()),
             "title" | "t" | "title-reference" | "title-ref" => {
-                Inline::Span(attr("", &["title-ref"]), text())
+                Inline::span(attr("", &["title-ref"]), text())
             }
-            "literal" | "code" => Inline::Code(Attr::new("", classes, Vec::new()), value.into()),
-            "raw" => Inline::RawInline(Format::new(format.unwrap_or_default()), value.into()),
+            "literal" | "code" => Inline::code(Attr::new("", classes, Vec::new()), value.into()),
+            "raw" => Inline::raw_inline(Format::new(format.unwrap_or_default()), value.into()),
             "math" => Inline::Math(MathType::InlineMath, value.into()),
-            "mark" => Inline::Span(attr("", &["mark"]), text()),
+            "mark" => Inline::span(attr("", &["mark"]), text()),
             "RFC" | "PEP" | "rfc-reference" | "pep-reference" if value.parse::<u64>().is_ok() => {
                 let rfc = matches!(base, "RFC" | "rfc-reference");
                 let name = format!("{} {value}", if rfc { "RFC" } else { "PEP" });
@@ -635,15 +638,15 @@ impl Parser<'_> {
                 } else {
                     format!("http://www.python.org/dev/peps/pep-{value:0>4}/")
                 };
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     vec![str_inline(&name)],
                     Target::new(url, name),
                 )
             }
             role if role.starts_with("cite") => citation(role, value),
-            "" => Inline::Span(Attr::new("", classes, Vec::new()), text()),
-            _ => Inline::Code(
+            "" => Inline::span(Attr::new("", classes, Vec::new()), text()),
+            _ => Inline::code(
                 Attr::new(
                     "",
                     vec!["interpreted-text".into()],
@@ -684,7 +687,7 @@ fn citation(role: &str, value: &str) -> Inline {
             }
         })
         .collect();
-    Inline::Cite(citations, vec![str_inline(value)])
+    Inline::cite(citations, vec![str_inline(value)])
 }
 
 #[cfg(test)]

@@ -63,20 +63,27 @@ impl Slides {
             .enumerate()
             .filter(|(index, block)| {
                 !matches!(block, Block::HorizontalRule)
-                    || !matches!(blocks.get(index + 1), Some(Block::Header(level, ..)) if *level == self.level)
+                    || !matches!(blocks.get(index + 1), Some(Block::Header(b)) if b.0 == self.level)
             })
             .map(|(_, block)| block)
             .collect();
-        let heading = |level| Block::Header(level, Attr::default(), Vec::new());
+        let heading = |level| Block::header(level, Attr::default(), Vec::new());
         let shape = |block: &Block| match block {
-            Block::Header(level, ..) => heading(*level),
+            Block::Header(b) => {
+                let (level, ..) = &**b;
+                heading(*level)
+            }
             Block::HorizontalRule => Block::HorizontalRule,
-            Block::Div(_, blocks) => {
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
                 let children = match blocks.first() {
-                    Some(Block::Header(level, ..)) => vec![heading(*level)],
+                    Some(Block::Header(b)) => {
+                        let (level, ..) = &**b;
+                        vec![heading(*level)]
+                    }
                     _ => Vec::new(),
                 };
-                Block::Div(Attr::default(), children)
+                Block::div(Attr::default(), children)
             }
             _ => Block::Plain(Vec::new()),
         };
@@ -89,7 +96,7 @@ impl Slides {
         let originals = retained.into_iter().zip(prepared.iter().skip(added));
         Ok(std::iter::repeat_n(untitled, added)
             .chain(originals.map(|(original, shape)| match shape {
-                Block::Header(_, _, text) if self::untitled(text) => untitled,
+                Block::Header(b) if self::untitled(&b.2) => untitled,
                 _ => original,
             }))
             .collect())
@@ -128,13 +135,14 @@ pub(crate) fn dzslides_core(context: &mut Context) -> Result<String> {
         let max_bytes = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
         let bytes = context.read_file_limited(&path, max_bytes)?;
         let asset = std::str::from_utf8(&bytes)
-            .map_err(|_| weavon_core::Error::App(format!("Invalid UTF-8 in {path}.")))?;
+            .map_err(|_| weavon_core::Error::App(format!("Invalid UTF-8 in {path}.").into()))?;
         return Ok(suffix(asset));
     }
-    let bytes = weavon_data::data_file(PATH)
-        .ok_or_else(|| weavon_core::Error::App(format!("Missing embedded data file {PATH}.")))?;
+    let bytes = weavon_data::data_file(PATH).ok_or_else(|| {
+        weavon_core::Error::App(format!("Missing embedded data file {PATH}.").into())
+    })?;
     let asset = std::str::from_utf8(bytes)
-        .map_err(|_| weavon_core::Error::App(format!("Invalid UTF-8 in {PATH}.")))?;
+        .map_err(|_| weavon_core::Error::App(format!("Invalid UTF-8 in {PATH}.").into()))?;
     Ok(suffix(asset))
 }
 
@@ -162,7 +170,7 @@ mod tests {
         let Output::Text(text) = writer.write(&doc, options, &mut context)? else {
             panic!("The slide writer must return text.");
         };
-        Ok(text)
+        Ok(text.into_string())
     }
 
     fn paragraph(text: &str) -> Block {
@@ -204,12 +212,12 @@ mod tests {
         let mut options = WriterOptions::default();
         options.slide_level = Some(2);
         let blocks = vec![
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("group", vec![], vec![]),
                 vec![Inline::Str("Group".into())],
             ),
-            Block::Header(
+            Block::header(
                 2,
                 Attr::new(
                     "slide",
@@ -235,8 +243,8 @@ mod tests {
         let mut options = WriterOptions::default();
         options.slide_level = Some(2);
         let blocks = vec![
-            Block::Header(2, Attr::default(), Vec::new()),
-            Block::Header(3, Attr::default(), vec![Inline::Str("Inner".into())]),
+            Block::header(2, Attr::default(), Vec::new()),
+            Block::header(3, Attr::default(), vec![Inline::Str("Inner".into())]),
         ];
         let expected = "<div class=\"slide section level2\">\n<h1></h1>\n<h3>Inner</h3>\n</div>";
         assert_eq!(write("slidy", blocks, &options, 128).unwrap(), expected);
@@ -247,11 +255,11 @@ mod tests {
         let mut options = WriterOptions::default();
         options.incremental = true;
         let blocks = vec![
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["nonincremental".into()], vec![]),
                 vec![list("Visible"), Block::BlockQuote(vec![list("Hidden")])],
             ),
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["notes".into()], vec![]),
                 vec![list("Note")],
             ),
@@ -275,7 +283,7 @@ mod tests {
         let mut options = WriterOptions::default();
         options.identifier_prefix = "deck-".into();
         let link = |url| {
-            Inline::Link(
+            Inline::link(
                 Attr::default(),
                 vec![Inline::Str("Link".into())],
                 Target::new(url, ""),
@@ -320,7 +328,7 @@ mod tests {
                 } else {
                     "nonincremental"
                 };
-                blocks = vec![Block::Div(
+                blocks = vec![Block::div(
                     Attr::new("", vec![class.into()], vec![]),
                     blocks,
                 )];

@@ -19,9 +19,6 @@ use crate::utils;
 use crate::walk::{CALL_TRACED, Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
 use crate::{formats, json, path, text};
 
-/// The Lua part of the module.
-const PRELUDE: &str = include_str!("prelude.lua");
-
 /// The chunk name of the prelude. A traceback leaves out the frames of
 /// this chunk.
 const PRELUDE_NAME: &str = "[weavon]";
@@ -112,7 +109,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     native.set("arch", system_arch())?;
     native.set(
         "docs",
-        lua.load(include_str!("docs.lua"))
+        lua.load(crate::chunks::docs())
             .set_name(format!("={PRELUDE_NAME}"))
             .eval::<Table>()?,
     )?;
@@ -136,7 +133,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(results))
         })?,
     )?;
-    lua.load(PRELUDE)
+    lua.load(crate::chunks::prelude())
         .set_name(format!("={PRELUDE_NAME}"))
         .call::<()>(native.clone())?;
     let metatables: Table = native.get("metatables")?;
@@ -152,7 +149,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     let pandoc: Table = lua.globals().raw_get("pandoc")?;
     crate::layout::install_constants(lua, &pandoc.raw_get("layout")?)?;
     let cli: Table = lua
-        .load(include_str!("cli.lua"))
+        .load(crate::chunks::cli())
         .set_name(format!("={PRELUDE_NAME}"))
         .call(native.clone())?;
     pandoc.raw_set("cli", cli.clone())?;
@@ -213,12 +210,12 @@ fn type_tables(lua: &Lua) -> mlua::Result<Table> {
 fn traceback(lua: &Lua, error: Value) -> mlua::Result<String> {
     let message = match &error {
         Value::String(text) => text.text(),
-        Value::Error(error) => runtime::message(error),
-        other => other.to_string()?,
+        Value::Error(error) => weavon_ast::Text::from(runtime::message(error)),
+        other => weavon_ast::Text::from(other.to_string()?),
     };
     let full = lua.traceback(Some(&message), 2)?.text();
     let Some(frames) = full.strip_prefix(message.as_str()) else {
-        return Ok(full);
+        return Ok(full.into_string());
     };
     let prelude_frame = format!("\t{PRELUDE_NAME}:");
     let lines: Vec<&str> = frames.split('\n').collect();
@@ -244,7 +241,7 @@ fn argument(arguments: &[Value], index: usize) -> Value {
 
 pub(crate) fn name_argument(arguments: &[Value], index: usize) -> Peek<String> {
     match arguments.get(index) {
-        Some(Value::String(name)) => Ok(name.text()),
+        Some(Value::String(name)) => Ok((name.text()).into_string()),
         _ => Err(PeekError::Thrown("internal error: no name".to_string())),
     }
 }
@@ -722,10 +719,10 @@ fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
         .map(|type_name| cx.object(type_name, value).map_err(PeekError::thrown))
         .transpose()?;
     match node {
-        Some(Node::Inline(inline)) => Ok(stringify(&[inline])),
-        Some(Node::Block(block)) => Ok(stringify_blocks(&[block])),
+        Some(Node::Inline(inline)) => Ok((stringify(&[inline])).into_string()),
+        Some(Node::Block(block)) => Ok((stringify_blocks(&[block])).into_string()),
         Some(Node::Pandoc(doc)) => Ok(stringify_document(&doc)),
-        Some(Node::Cell(cell)) => Ok(stringify_blocks(&cell.content)),
+        Some(Node::Cell(cell)) => Ok((stringify_blocks(&cell.content)).into_string()),
         Some(Node::Citation(_) | Node::Attr(_)) => Ok(String::new()),
         Some(_) => Err(PeekError::Thrown(
             "Cannot get Attr from TypeUserdata".to_string(),
@@ -736,7 +733,7 @@ fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
         }
         None => {
             let meta = cx.meta_value(value, 1).map_err(PeekError::thrown)?;
-            Ok(stringify_meta(&meta))
+            Ok((stringify_meta(&meta)).into_string())
         }
     }
 }

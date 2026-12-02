@@ -17,7 +17,7 @@ struct Snapshot {
     source_position: Option<(u32, u32)>,
 }
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     /// True when the group that the next token opens holds a paragraph
     /// break or a block at any depth. Pandoc reads such a group as blocks.
     /// The scan stops at the first block, so a run of such groups is linear.
@@ -28,7 +28,7 @@ impl<'c> Parser<'c> {
     fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
         let mut nesting = 0usize;
         while let Some(tok) = tokens.next() {
-            match &tok.kind {
+            match tok.kind {
                 Kind::Open => nesting += 1,
                 Kind::Close => {
                     nesting = nesting.saturating_sub(1);
@@ -37,17 +37,20 @@ impl<'c> Parser<'c> {
                     }
                 }
                 Kind::Par => return true,
-                Kind::Word(name) if name == "begin" => {
-                    let environment = name_in(tokens.clone().take(64));
-                    if environment.is_some_and(|name| !is_inline_environment(&name)) {
-                        return true;
+                Kind::Word => {
+                    if let Some(name) = self.tok_word(tok) {
+                        if name == "begin" {
+                            let environment =
+                                name_in(tokens.clone().take(64), self.input, &self.pool);
+                            if environment.is_some_and(|name| !is_inline_environment(&name)) {
+                                return true;
+                            }
+                        } else if sectioning_level(name).is_some()
+                            || matches!(name, "title" | "author" | "date" | "rule")
+                        {
+                            return true;
+                        }
                     }
-                }
-                Kind::Word(name)
-                    if sectioning_level(name).is_some()
-                        || matches!(name.as_str(), "title" | "author" | "date" | "rule") =>
-                {
-                    return true;
                 }
                 _ => {}
             }
@@ -84,14 +87,21 @@ impl<'c> Parser<'c> {
         tokens.peek().is_some_and(|tok| tok.kind == Kind::Open) && self.tokens_hold_block(tokens)
     }
 
+    /// The name of `\begin{NAME}` when the next token is `\begin`, borrowing
+    /// from the input when possible.
+    pub(super) fn environment_name_ahead_cow(&self) -> Option<std::borrow::Cow<'a, str>> {
+        name_in_cow(self.ahead().skip(1).take(64), self.input, &self.pool)
+    }
+
     /// The name of `\begin{NAME}` when the next token is `\begin`.
     pub(super) fn environment_name_ahead(&self) -> Option<Text> {
-        name_in(self.ahead().skip(1).take(64))
+        self.environment_name_ahead_cow()
+            .map(|name| Text::new(&name))
     }
 
     /// The name of `{NAME}` after a `\begin` that was consumed.
-    pub(super) fn environment_name_ahead_of_argument(&self) -> Option<Text> {
-        name_in(self.ahead().take(64))
+    pub(super) fn environment_name_ahead_of_argument(&self) -> Option<std::borrow::Cow<'a, str>> {
+        name_in_cow(self.ahead().take(64), self.input, &self.pool)
     }
 
     /// The tokens up to the `\end{NAME}` that closes the environment, which
@@ -100,14 +110,14 @@ impl<'c> Parser<'c> {
         let mut nesting = 0usize;
         let mut body = Vec::new();
         while let Some(tok) = self.peek_raw() {
-            let begins = tok.is_word("begin");
-            let ends = tok.is_word("end");
+            let begins = self.is_word(tok, "begin");
+            let ends = self.is_word(tok, "end");
             if begins || ends {
-                let ahead = self.environment_name_ahead();
+                let ahead = self.environment_name_ahead_cow();
                 if ahead.as_deref() == Some(name) {
                     if ends && nesting == 0 {
                         self.bump();
-                        self.argument_tokens();
+                        self.skip_argument_tokens();
                         return (body, true);
                     }
                     if begins {
@@ -133,13 +143,14 @@ impl<'c> Parser<'c> {
         let mut rounds = Rounds::default();
         while let Some(kind) = self.peek_kind()? {
             self.round(&mut rounds)?;
-            if let Kind::Word(word) = &kind
+            if kind == Kind::Word
+                && let Some(word) = self.peek_raw().and_then(|tok| self.tok_word(tok))
                 && (word == "begin" || word == "end")
-                && self.environment_name_ahead().as_deref() == Some(name)
+                && self.environment_name_ahead_cow().as_deref() == Some(name)
             {
                 if word == "end" && nesting == 0 {
                     self.bump();
-                    self.argument_tokens();
+                    self.skip_argument_tokens();
                     return Ok((body, true));
                 }
                 if word == "begin" {
@@ -190,14 +201,17 @@ impl<'c> Parser<'c> {
             let Some(snapshot) = start.clone() else {
                 return self.known_environment(name, class.kind, blocks, in_item);
             };
-            let mut parsed = Vec::new();
-            match self.known_environment(name, class.kind, &mut parsed, in_item) {
-                Ok(()) => {
-                    blocks.extend(parsed);
-                    return Ok(());
+            let prev_len = blocks.len();
+            match self.known_environment(name, class.kind, blocks, in_item) {
+                Ok(()) => return Ok(()),
+                Err(Stop::Unexpected(_)) => {
+                    blocks.truncate(prev_len);
+                    self.restore(snapshot);
                 }
-                Err(Stop::Unexpected(_)) => self.restore(snapshot),
-                Err(other) => return Err(other),
+                Err(other) => {
+                    blocks.truncate(prev_len);
+                    return Err(other);
+                }
             }
             tabular_failed = class.kind == EnvironmentKind::Tabular;
             if let Some(position) = failed.filter(|_| tabular_failed) {
@@ -208,14 +222,17 @@ impl<'c> Parser<'c> {
             // The memory of failed tables keeps nested failed tables from
             // reading their content once for each rule of the chain.
             if let Some(snapshot) = start.filter(|s| s.source_position.is_some()) {
-                let mut parsed = Vec::new();
-                match self.div_environment(name, &mut parsed) {
-                    Ok(()) => {
-                        blocks.extend(parsed);
-                        return Ok(());
+                let prev_len = blocks.len();
+                match self.div_environment(name, blocks) {
+                    Ok(()) => return Ok(()),
+                    Err(Stop::Unexpected(_)) => {
+                        blocks.truncate(prev_len);
+                        self.restore(snapshot);
                     }
-                    Err(Stop::Unexpected(_)) => self.restore(snapshot),
-                    Err(other) => return Err(other),
+                    Err(other) => {
+                        blocks.truncate(prev_len);
+                        return Err(other);
+                    }
                 }
             }
         }
@@ -239,7 +256,7 @@ impl<'c> Parser<'c> {
         if !closed {
             self.unclosed(name)?;
         }
-        blocks.push(Block::RawBlock(Format::new("latex"), raw));
+        blocks.push(Block::raw_block(Format::new("latex"), raw));
         Ok(())
     }
 
@@ -292,11 +309,11 @@ impl<'c> Parser<'c> {
         in_item: bool,
     ) -> R<()> {
         self.bump();
-        self.argument_tokens();
+        self.skip_argument_tokens();
         match kind {
             EnvironmentKind::Theorem => return self.theorem(name, blocks),
             EnvironmentKind::Language(language) => {
-                blocks.push(Block::Div(
+                blocks.push(Block::div(
                     language_attr(language),
                     self.blocks(End::Environment(name))?,
                 ));
@@ -353,7 +370,7 @@ impl<'c> Parser<'c> {
                 let language = babel_language(&self.argument_text()?);
                 let content = self.blocks(End::Environment(name))?;
                 if let Some(language) = language {
-                    blocks.push(Block::Div(language_attr(language), content));
+                    blocks.push(Block::div(language_attr(language), content));
                 } else {
                     blocks.extend(content);
                 }
@@ -362,8 +379,8 @@ impl<'c> Parser<'c> {
                 let mut content = self.blocks(End::Environment(name))?;
                 walk_inlines_mut(&mut content, |inline| {
                     let replacement = match inline {
-                        Inline::Str(text) => Inline::Code(Attr::default(), std::mem::take(text)),
-                        Inline::Space => Inline::RawInline(Format::new("latex"), "\\ ".into()),
+                        Inline::Str(text) => Inline::code(Attr::default(), std::mem::take(text)),
+                        Inline::Space => Inline::raw_inline(Format::new("latex"), "\\ ".into()),
                         Inline::SoftBreak => Inline::LineBreak,
                         _ => return,
                     };
@@ -418,7 +435,7 @@ impl<'c> Parser<'c> {
         } else {
             content.push(Block::Para(vec![qed]));
         }
-        Ok(Block::Div(
+        Ok(Block::div(
             Attr::new("", vec![name.into()], vec![]),
             content,
         ))
@@ -426,7 +443,7 @@ impl<'c> Parser<'c> {
 
     fn div_environment(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
         self.bump();
-        self.argument_tokens();
+        self.skip_argument_tokens();
         self.div_body(name, blocks)
     }
 
@@ -452,8 +469,8 @@ impl<'c> Parser<'c> {
             self.skip_options()?;
         }
         let content = self.blocks(End::Environment(name))?;
-        blocks.push(Block::Div(
-            Attr::new("", vec![name.to_owned()], vec![]),
+        blocks.push(Block::div(
+            Attr::new("", vec![weavon_ast::Text::new(name)], vec![]),
             content,
         ));
         self.close_environment(name)
@@ -509,7 +526,7 @@ impl<'c> Parser<'c> {
         match &option {
             Some(_) if name == "description" => valid = false,
             Some(label) => {
-                (attributes.style, attributes.delim) = list_label(&tokens_text(label));
+                (attributes.style, attributes.delim) = list_label(&self.tokens_text(label));
             }
             None => {}
         }
@@ -538,8 +555,13 @@ impl<'c> Parser<'c> {
             let Some(kind) = self.peek_kind()? else {
                 break;
             };
-            if kind != Kind::Word("item".into()) {
-                if kind == Kind::Word("end".into()) {
+            let next_word = if kind == Kind::Word {
+                self.peek_raw().and_then(|tok| self.tok_word(tok))
+            } else {
+                None
+            };
+            if next_word != Some("item") {
+                if next_word == Some("end") {
                     break;
                 }
                 let before = self.bumps;
@@ -581,21 +603,21 @@ impl<'c> Parser<'c> {
         if items.is_empty() && bare && self.bumps == counted {
             return Ok(match name {
                 "itemize" => Block::BulletList(items),
-                "enumerate" => Block::OrderedList(attributes, items),
+                "enumerate" => Block::ordered_list(attributes, items),
                 _ => Block::DefinitionList(Vec::new()),
             });
         }
         if items.is_empty() || !valid {
             let mut content = lead;
             content.extend(items.into_iter().flatten());
-            return Ok(Block::Div(
-                Attr::new("", vec![name.to_owned()], vec![]),
+            return Ok(Block::div(
+                Attr::new("", vec![weavon_ast::Text::new(name)], vec![]),
                 content,
             ));
         }
         Ok(match name {
             "itemize" => Block::BulletList(items),
-            "enumerate" => Block::OrderedList(attributes, items),
+            "enumerate" => Block::ordered_list(attributes, items),
             _ => Block::DefinitionList(
                 terms
                     .into_iter()
@@ -611,7 +633,10 @@ impl<'c> Parser<'c> {
     /// command of the list, and only a counter name of `enum` and the
     /// letters `i` and `v`, and only a decimal VALUE (64-bit wrap).
     fn counter_start(&mut self) -> R<Counter> {
-        if self.peek_kind()? != Some(Kind::Word("setcounter".into()))
+        if self.peek_kind()? != Some(Kind::Word)
+            || !self
+                .peek_raw()
+                .is_some_and(|tok| self.is_word(tok, "setcounter"))
             || self.next_is_other_after('*')
         {
             return Ok(Counter::Absent);
@@ -644,10 +669,10 @@ impl<'c> Parser<'c> {
         class: Environment,
         out: &mut Inlines,
     ) -> R<()> {
-        let mut begin = vec![self.synthetic(Kind::Word("begin".into()), source)];
-        begin.push(self.synthetic(Kind::Open, "{"));
-        begin.extend(tokenize(name, false));
-        begin.push(self.synthetic(Kind::Close, "}"));
+        let mut begin = vec![self.synthetic(Kind::Word, source)?];
+        begin.push(self.synthetic(Kind::Open, "{")?);
+        begin.extend(tokenize_into_arena(name, &mut self.pool, false)?);
+        begin.push(self.synthetic(Kind::Close, "}")?);
         self.pending.extend(begin.into_iter().rev());
         let mut blocks = Vec::new();
         self.group(|parser| parser.environment(name, class, &mut blocks, false))?;
@@ -665,7 +690,7 @@ impl<'c> Parser<'c> {
         if !closed {
             self.unclosed(name)?;
         }
-        let text = tokens_text(&body);
+        let text = self.tokens_text(&body);
         // Pandoc keeps the leading spaces of a body, except in `displaymath`.
         let text = if name == "displaymath" {
             text.trim()
@@ -673,12 +698,22 @@ impl<'c> Parser<'c> {
             text.trim_start_matches('\n').trim_end()
         };
         let math = match name {
-            "math" => Inline::Math(MathType::InlineMath, text.to_owned()),
-            "displaymath" | "subequations" => Inline::Math(MathType::DisplayMath, text.to_owned()),
-            _ => Inline::Math(
-                MathType::DisplayMath,
-                format!("\\begin{{{name}}}\n{text}\n\\end{{{name}}}"),
-            ),
+            "math" => Inline::Math(MathType::InlineMath, weavon_ast::Text::new(text)),
+            "displaymath" | "subequations" => {
+                Inline::Math(MathType::DisplayMath, weavon_ast::Text::new(text))
+            }
+            _ => {
+                let mut content =
+                    Text::with_capacity("\\begin{}\n\n\\end{}".len() + name.len() * 2 + text.len());
+                content.push_str("\\begin{");
+                content.push_str(name);
+                content.push_str("}\n");
+                content.push_str(text);
+                content.push_str("\n\\end{");
+                content.push_str(name);
+                content.push('}');
+                Inline::Math(MathType::DisplayMath, content)
+            }
         };
         out.push(math);
         Ok(())

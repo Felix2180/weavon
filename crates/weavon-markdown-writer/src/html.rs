@@ -49,7 +49,7 @@ pub(crate) fn html_attrs(attr: &Attr) -> Text {
 }
 
 /// Returns each HTML attribute as `name="value"`.
-pub(crate) fn html_attr_parts(attr: &Attr) -> Vec<Text> {
+pub(crate) fn html_attr_parts(attr: &Attr) -> Vec<String> {
     let mut out = Vec::new();
     if !attr.id.is_empty() {
         out.push(format!("id=\"{}\"", escape_html(&attr.id)));
@@ -62,7 +62,7 @@ pub(crate) fn html_attr_parts(attr: &Attr) -> Vec<Text> {
     }
     for (key, value) in &attr.attributes {
         let name = if is_html_attribute(key) || key.starts_with("data-") {
-            key.clone()
+            key.to_string()
         } else {
             format!("data-{key}")
         };
@@ -305,7 +305,11 @@ fn decode_reference(rest: &str) -> Option<(Text, usize)> {
             char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER)
         };
         let semicolon = usize::from(digits[end..].starts_with(';'));
-        return Some((c.to_string(), digits_start + end + semicolon));
+        let mut buf = [0u8; 4];
+        return Some((
+            Text::new(c.encode_utf8(&mut buf)),
+            digits_start + end + semicolon,
+        ));
     }
     // The name is the whole run of letters and digits, also non-ASCII ones
     // (oracle: `&copyé` stays as it is; combining marks such as U+0345 stop the run),
@@ -322,9 +326,9 @@ fn decode_reference(rest: &str) -> Option<(Text, usize)> {
     let name = &rest[..end];
     if rest[end..].starts_with(';') {
         let text = named_entity(&rest[..=end])?;
-        return Some((text.to_owned(), end + 1));
+        return Some((Text::new(text), end + 1));
     }
-    named_entity(name).map(|text| (text.to_owned(), end))
+    named_entity(name).map(|text| (Text::new(text), end))
 }
 
 #[cfg(test)]

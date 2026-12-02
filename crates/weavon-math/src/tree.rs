@@ -1,5 +1,7 @@
 //! The TeX math expression tree shared by the renderers.
 
+use weavon_ast::Text;
+
 /// The class of a symbol. The class decides the MathML element and the
 /// spaces in the inline list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,9 +102,9 @@ pub(crate) type Row = Vec<Vec<Exp>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Exp {
     /// A number, for example `3.14`.
-    Num(String),
+    Num(Text),
     /// A symbol or an identifier of one class.
-    Sym(Class, String),
+    Sym(Class, Text),
     /// A group in braces.
     Group(Vec<Exp>),
     /// A piece of text with a space at an edge, and the space next to it.
@@ -128,12 +130,12 @@ pub(crate) enum Exp {
     Root(Box<Exp>, Box<Exp>),
     /// `\left ... \right`. `None` is the empty delimiter `.`.
     Fenced {
-        open: Option<String>,
+        open: Option<Text>,
         body: Vec<Exp>,
-        close: Option<String>,
+        close: Option<Text>,
     },
     /// `\middle` with its delimiter.
-    Middle(String),
+    Middle(Text),
     /// An accent above or below the body.
     Accent { body: Box<Exp>, mark: &'static Mark },
     /// An expression above or below a base, for example `\overset`.
@@ -145,7 +147,7 @@ pub(crate) enum Exp {
     /// A space command.
     Space(Space),
     /// Text from `\text`. `None`: the text takes the alphabet around it.
-    Text(Option<&'static Alphabet>, String),
+    Text(Option<&'static Alphabet>, Text),
     /// A subtree in a math alphabet.
     Styled(&'static Alphabet, Vec<Exp>),
     /// A base that takes its scripts above and below in display math, for

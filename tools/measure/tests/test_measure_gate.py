@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -141,6 +142,18 @@ class Steps(unittest.TestCase):
         code = "crates/converter/src/lib.rs"
         with mock.patch.object(gate, "ROOT", self.runs), mock.patch.object(measure, "git", return_value=f"{code}\0"):
             self.assertIn(f"cannot read {code}", gate.no_oracle_call(None, self.runs / "source.log"))
+
+    def test_the_source_check_also_scans_untracked_crate_sources(self):
+        repo = self.runs / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        code = Path("crates/untracked/src/lib.rs")
+        path = repo / code
+        path.parent.mkdir(parents=True)
+        path.write_text('fn bad() { Command::new("pandoc"); }\n', encoding="utf-8")
+        log = self.runs / "untracked.log"
+        with mock.patch.object(gate, "ROOT", repo), mock.patch.object(measure, "git", return_value=""):
+            self.assertIn(f"{code}:1", gate.no_oracle_call(None, log))
 
 
 if __name__ == "__main__":

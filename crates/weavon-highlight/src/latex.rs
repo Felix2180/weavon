@@ -31,7 +31,11 @@ impl TokenType {
 /// );
 /// ```
 pub fn format_latex_inline(_opts: &FormatOptions, lines: &[SourceLine]) -> String {
-    format!("\\VERB|{}|", lines_to_latex(true, lines))
+    let mut out = String::with_capacity(latex_capacity(lines) + 8);
+    out.push_str("\\VERB|");
+    lines_to_latex(&mut out, true, lines);
+    out.push('|');
+    out
 }
 
 /// Formats lines as a LaTeX `Highlighting` environment in a `Shaded`
@@ -64,58 +68,76 @@ pub fn format_latex_block(opts: &FormatOptions, lines: &[SourceLine]) -> String 
     } else {
         String::new()
     };
-    format!(
-        "\\begin{{Shaded}}\n\\begin{{Highlighting}}[{options}]\n{}\n\\end{{Highlighting}}\n\\end{{Shaded}}",
-        lines_to_latex(false, lines)
-    )
+    let mut out = String::with_capacity(latex_capacity(lines) + 64);
+    out.push_str("\\begin{Shaded}\n\\begin{Highlighting}[");
+    out.push_str(&options);
+    out.push_str("]\n");
+    lines_to_latex(&mut out, false, lines);
+    out.push_str("\n\\end{Highlighting}\n\\end{Shaded}");
+    out
 }
 
-fn lines_to_latex(inline: bool, lines: &[SourceLine]) -> String {
-    let lines: Vec<String> = lines
+/// A first estimate of the size of the LaTeX text of `lines`.
+fn latex_capacity(lines: &[SourceLine]) -> usize {
+    lines
         .iter()
-        .map(|line| {
-            line.iter()
-                .map(|(token_type, text)| token_to_latex(inline, *token_type, text))
-                .collect::<String>()
-        })
-        .collect();
-    lines.join("\n")
+        .flatten()
+        .map(|(_, text)| text.len() + 16)
+        .sum::<usize>()
+        + lines.len()
 }
 
-fn token_to_latex(inline: bool, token_type: TokenType, text: &str) -> String {
-    if token_type == TokenType::Normal && text.chars().all(is_haskell_space) {
-        return escape_latex(inline, text);
-    }
-    format!(
-        "\\{}{{{}}}",
-        token_type.latex_macro(),
-        escape_latex(inline, text)
-    )
-}
-
-fn escape_latex(inline: bool, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\textbackslash{}"),
-            '{' => out.push_str("\\{"),
-            '}' => out.push_str("\\}"),
-            '|' if inline => out.push_str("\\VerbBar{}"),
-            '_' => out.push_str("\\_"),
-            '&' => out.push_str("\\&"),
-            '%' => out.push_str("\\%"),
-            '#' => out.push_str("\\#"),
-            '`' => out.push_str("\\textasciigrave{}"),
-            '\'' => out.push_str("\\textquotesingle{}"),
-            '-' => out.push_str("{-}"),
-            '~' => out.push_str("\\textasciitilde{}"),
-            '^' => out.push_str("\\^{}"),
-            '>' => out.push_str("\\textgreater{}"),
-            '<' => out.push_str("\\textless{}"),
-            _ => out.push(c),
+fn lines_to_latex(out: &mut String, inline: bool, lines: &[SourceLine]) {
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for (token_type, text) in line {
+            token_to_latex(out, inline, *token_type, text);
         }
     }
-    out
+}
+
+fn token_to_latex(out: &mut String, inline: bool, token_type: TokenType, text: &str) {
+    if token_type == TokenType::Normal && text.chars().all(is_haskell_space) {
+        escape_latex(out, inline, text);
+        return;
+    }
+    out.push('\\');
+    out.push_str(token_type.name());
+    out.push_str("Tok{");
+    escape_latex(out, inline, text);
+    out.push('}');
+}
+
+fn escape_latex(out: &mut String, inline: bool, text: &str) {
+    let mut plain = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let escaped = match b {
+            b'\\' => "\\textbackslash{}",
+            b'{' => "\\{",
+            b'}' => "\\}",
+            b'|' if inline => "\\VerbBar{}",
+            b'_' => "\\_",
+            b'&' => "\\&",
+            b'%' => "\\%",
+            b'#' => "\\#",
+            b'`' => "\\textasciigrave{}",
+            b'\'' => "\\textquotesingle{}",
+            b'-' => "{-}",
+            b'~' => "\\textasciitilde{}",
+            b'^' => "\\^{}",
+            b'>' => "\\textgreater{}",
+            b'<' => "\\textless{}",
+            _ => continue,
+        };
+        // The escaped characters are ASCII, so `i` is a character
+        // boundary.
+        out.push_str(text.get(plain..i).unwrap_or(""));
+        out.push_str(escaped);
+        plain = i + 1;
+    }
+    out.push_str(text.get(plain..).unwrap_or(""));
 }
 
 /// The LaTeX macro definitions of a style, equal to the

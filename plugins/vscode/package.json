@@ -1,0 +1,89 @@
+{
+  "name": "weavon",
+  "displayName": "Weavon",
+  "description": "Pandoc 3.13 compatible document converter in Rust. Convert, lint, format, diff Word DOCX files, and export PDF without TeX.",
+  "version": "0.1.0",
+  "publisher": "weavon",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://weavon.github.io/weavon/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weavon/weavon.git",
+    "directory": "plugins/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/weavon/weavon/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Formatters", "Linters", "Other"],
+  "keywords": ["pandoc", "markdown", "pdf", "docx", "lint"],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:markdown",
+    "onLanguage:restructuredtext",
+    "onLanguage:org",
+    "onLanguage:latex",
+    "onLanguage:html"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "weavon.convert",
+        "title": "Convert Current Document...",
+        "category": "Weavon"
+      },
+      {
+        "command": "weavon.exportPdf",
+        "title": "Export PDF Without TeX",
+        "category": "Weavon"
+      },
+      {
+        "command": "weavon.lint",
+        "title": "Lint Current Document",
+        "category": "Weavon"
+      },
+      {
+        "command": "weavon.format",
+        "title": "Format Markdown",
+        "category": "Weavon"
+      },
+      {
+        "command": "weavon.diff",
+        "title": "Semantic Diff Against File...",
+        "category": "Weavon"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "weavon.convert", "when": "editorIsOpen" },
+        { "command": "weavon.exportPdf", "when": "editorIsOpen" },
+        { "command": "weavon.lint", "when": "editorIsOpen" },
+        { "command": "weavon.format", "when": "editorLangId == markdown" },
+        { "command": "weavon.diff", "when": "editorIsOpen" }
+      ]
+    },
+    "configuration": {
+      "title": "Weavon",
+      "properties": {
+        "weavon.binaryPath": {
+          "type": "string",
+          "default": "weavon",
+          "scope": "machine",
+          "description": "The weavon program to run. A plain name is looked up on the PATH."
+        },
+        "weavon.lintOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check a document with weavon lint each time you save it."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js",
+    "test": "node --test test/extension.test.js"
+  },
+  "dependencies": {}
+}

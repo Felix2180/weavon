@@ -334,7 +334,7 @@ impl Expander<'_> {
             {
                 Ok(bytes) => bytes,
                 Err(err) if err.kind() == ErrorKind::FileTooLarge => {
-                    return Err(Error::Io(format!("{name}: {err}")));
+                    return Err(Error::Io(format!("{name}: {err}").into()));
                 }
                 Err(_) => continue,
             };

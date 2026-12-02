@@ -1,9 +1,11 @@
+use weavon_ast::Text;
+
 use super::commands::{
     ALPHABETS, MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup, symbol,
 };
 use super::{
-    EXPECTING_DOLLAR, EXPECTING_TEXT, LIMIT_FUNCS, Parsed, Parser, Stop, flatten, is_tex_space,
-    single,
+    EXPECTING_DOLLAR, EXPECTING_TEXT, LIMIT_FUNCS, Parsed, Parser, Stop, char_text, flatten,
+    is_tex_space, single,
 };
 use crate::render::{variant_char, variant_chars};
 use crate::tree::{Alphabet, Class, Exp};
@@ -24,14 +26,14 @@ impl Parser {
             return match self.peek() {
                 Some(c) if c.is_ascii_alphanumeric() => {
                     self.pos += 1;
-                    Ok(Exp::Sym(class, c.to_string()))
+                    Ok(Exp::Sym(class, char_text(c)))
                 }
                 _ => self.unexpected(),
             };
         }
         let (start, depth) = (self.pos, self.depth);
         self.pos += 1;
-        let mut name = String::new();
+        let mut name = Text::default();
         match self.operator_text(&mut name)? {
             Some(shape) if !(upright && shape.grouped) => {
                 // The name of a function with limits keeps its limits.
@@ -79,7 +81,7 @@ impl Parser {
     /// Reads the content of a group as the text of an operator name, up to
     /// the closing brace. `None`: the content is not text, and the cursor
     /// has no meaning.
-    fn operator_text(&mut self, out: &mut String) -> Parsed<Option<TextShape>> {
+    fn operator_text(&mut self, out: &mut Text) -> Parsed<Option<TextShape>> {
         self.enter()?;
         let mut shape = TextShape {
             items: 0,
@@ -159,14 +161,14 @@ impl Parser {
             Some('{') => self.pos += 1,
             Some(c) if c.is_alphanumeric() => {
                 self.pos += 1;
-                return Ok(Exp::Text(style, c.to_string()));
+                return Ok(Exp::Text(style, char_text(c)));
             }
             _ => return self.unexpected(),
         }
         let mut pieces = Vec::new();
         self.text_pieces(style, &mut pieces)?;
         if pieces.is_empty() {
-            pieces.push(Exp::Text(style, String::new()));
+            pieces.push(Exp::Text(style, Text::default()));
         }
         Ok(single(pieces))
     }
@@ -177,8 +179,8 @@ impl Parser {
         pieces: &mut Vec<Exp>,
     ) -> Parsed<()> {
         self.enter()?;
-        let mut text = String::new();
-        let flush = |text: &mut String, pieces: &mut Vec<Exp>| {
+        let mut text = Text::default();
+        let flush = |text: &mut Text, pieces: &mut Vec<Exp>| {
             if text.is_empty() {
                 return;
             }

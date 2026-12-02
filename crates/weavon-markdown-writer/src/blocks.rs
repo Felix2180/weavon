@@ -47,7 +47,7 @@ fn callout_view(attr: &Attr) -> Option<Box<Callout>> {
     if !attr.has_class(CALLOUT_CLASS) {
         return None;
     }
-    Callout::from_block(&Block::Div(attr.clone(), Vec::new())).map(Box::new)
+    Callout::from_block(&Block::div(attr.clone(), Vec::new())).map(Box::new)
 }
 
 /// The marker of a GitHub alert for the first class of a div.
@@ -100,19 +100,21 @@ impl W<'_> {
                 (Block::Plain(inlines), BlockSpacing::BlankAfterPlain) => {
                     self.inlines(inlines)? + blankline()
                 }
-                (Block::RawBlock(format, text), BlockSpacing::TightRaw) => {
+                (Block::RawBlock(b), BlockSpacing::TightRaw) => {
+                    let (format, text) = &**b;
                     self.raw_block(block, &format.as_str().to_lowercase(), text, true)
                 }
-                (Block::RawBlock(format, text), _)
-                    if !text.is_empty()
-                        && !text.ends_with('\n')
+                (Block::RawBlock(b), _)
+                    if !b.1.is_empty()
+                        && !b.1.ends_with('\n')
                         && next.is_some_and(|next| {
                             !matches!(next, Block::RawBlock(..) | Block::Plain(_))
                         }) =>
                 {
+                    let (format, text) = &**b;
                     // Pandoc adds a line end to a raw block before another
                     // block, and the message about a dropped block shows it.
-                    let shown = Block::RawBlock(format.clone(), format!("{text}\n"));
+                    let shown = Block::raw_block(format.clone(), format!("{text}\n").into());
                     self.raw_block(&shown, &format.as_str().to_lowercase(), text, false)
                 }
                 _ => self.block(block)?,
@@ -148,7 +150,7 @@ impl W<'_> {
             _ if !matches!(self.variant, Variant::Plain | Variant::Markua)
                 && let Some(previous) = previous.and_then(list_kind)
                 && (list_kind(block) == Some(previous)
-                    || matches!(block, Block::CodeBlock(attr, _) if matches!(self.code_form(attr), CodeForm::Indented))) =>
+                    || matches!(block, Block::CodeBlock(b) if matches!(self.code_form(&b.0), CodeForm::Indented))) =>
             {
                 BlockSpacing::ListSeparator
             }
@@ -170,8 +172,12 @@ impl W<'_> {
             Block::Plain(inlines) => self.inlines(inlines)? + cr(),
             Block::Para(inlines) => self.inlines(inlines)? + blankline(),
             Block::LineBlock(lines) => self.line_block(lines)?,
-            Block::CodeBlock(attr, text) => self.code_block(attr, text),
-            Block::RawBlock(format, text) => {
+            Block::CodeBlock(b) => {
+                let (attr, text) = &**b;
+                self.code_block(attr, text)
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
                 self.raw_block(block, &format.as_str().to_lowercase(), text, false)
             }
             Block::BlockQuote(blocks) => {
@@ -184,10 +190,16 @@ impl W<'_> {
                     literal("> ") + prefixed("> ", inner) + blankline()
                 }
             }
-            Block::OrderedList(attrs, items) => self.ordered_list(attrs, items)?,
+            Block::OrderedList(b) => {
+                let (attrs, items) = &**b;
+                self.ordered_list(attrs, items)?
+            }
             Block::BulletList(items) => self.bullet_list(items)?,
             Block::DefinitionList(items) => self.definition_list(items)?,
-            Block::Header(level, attr, inlines) => self.header(*level, attr, inlines)?,
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
+                self.header(*level, attr, inlines)?
+            }
             Block::HorizontalRule if self.variant == Variant::Markua => {
                 blankline() + literal("* * *") + blankline()
             }
@@ -196,8 +208,14 @@ impl W<'_> {
                 blankline() + literal("-".repeat(width)) + blankline()
             }
             Block::Table(table) => self.table(block, table)?,
-            Block::Figure(attr, caption, blocks) => self.figure(block, attr, caption, blocks)?,
-            Block::Div(attr, blocks) => self.div(attr, blocks, None)?,
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
+                self.figure(block, attr, caption, blocks)?
+            }
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
+                self.div(attr, blocks, None)?
+            }
         })
     }
 
@@ -352,7 +370,7 @@ impl W<'_> {
         let show_id = !attr.id.is_empty() && (!bare || auto.as_deref() != Some(attr.id.as_str()));
         let mut shown = attr.clone();
         if show_id {
-            shown.id = format!("{}{}", self.opts.identifier_prefix, attr.id);
+            shown.id = format!("{}{}", self.opts.identifier_prefix, attr.id).into();
         } else {
             shown.id.clear();
         }
@@ -362,7 +380,7 @@ impl W<'_> {
         } else if self.has(Extension::MmdHeaderIdentifiers) && show_id {
             format!(" [{}]", attr.id)
         } else {
-            Text::new()
+            String::new()
         };
         if self.opts.setext_headers && (1..=2).contains(&level) {
             let mark = if level == 1 { "=" } else { "-" };
@@ -375,7 +393,7 @@ impl W<'_> {
         if self.has(Extension::LiterateHaskell) {
             // Literate Haskell does not allow `#` in column 1.
             self.messages
-                .push(LogMessage::AtxHeadingInLhs(level, contents.clone()));
+                .push(LogMessage::AtxHeadingInLhs(level, Text::new(&contents)));
             return Ok(literal(contents) + blankline());
         }
         let hashes = "#".repeat(crate::run_length(level).max(1));
@@ -393,18 +411,19 @@ impl W<'_> {
         }
         // The HTML writer wraps a highlighted code block in this div.
         if attr.classes.first().is_some_and(|c| c == "sourceCode")
-            && let [Block::CodeBlock(code, text)] = blocks
-            && code.classes.first().is_some_and(|c| c == "sourceCode")
+            && let [Block::CodeBlock(b)] = blocks
+            && b.0.classes.first().is_some_and(|c| c == "sourceCode")
         {
+            let (code, text) = &**b;
             return Ok(self.code_block(code, text));
         }
         if self.variant == Variant::Commonmark
             && self.has(Extension::Alerts)
             && let Some(kind) = attr.classes.first().and_then(|c| alert_kind(c))
-            && let [Block::Div(title, _), rest @ ..] = blocks
-            && title.id.is_empty()
-            && title.attributes.is_empty()
-            && title.classes == ["title"]
+            && let [Block::Div(b), rest @ ..] = blocks
+            && b.0.id.is_empty()
+            && b.0.attributes.is_empty()
+            && b.0.classes == ["title"]
         {
             let inner = literal(format!("[!{kind}]")) + cr() + self.block_list(rest)?;
             return Ok(literal("> ") + prefixed("> ", inner) + blankline());
@@ -437,7 +456,7 @@ impl W<'_> {
             && self.has(Extension::RawHtml)
         {
             let names = Attr::new(attr.id.clone(), attr.classes.clone(), Vec::new());
-            let others = Attr::new(Text::new(), Vec::new(), attr.attributes.clone());
+            let others = Attr::new(Text::default(), Vec::new(), attr.attributes.clone());
             let inner = self.div_contents(blocks, caption)?;
             return Ok(literal(format!(
                 "<div{} markdown=\"1\"{}>",
@@ -484,7 +503,10 @@ impl W<'_> {
     ) -> Result<Doc> {
         let image = match blocks {
             [Block::Plain(inlines)] => match inlines.as_slice() {
-                [Inline::Image(image_attr, alt, target)] => Some((image_attr, alt, target)),
+                [Inline::Image(b)] => {
+                    let (image_attr, alt, target) = &**b;
+                    Some((image_attr, alt, target))
+                }
                 _ => None,
             },
             _ => None,
@@ -541,7 +563,7 @@ impl W<'_> {
                 // image alone in HTML. The HTML writer uses only the text of
                 // the alternative text, and a copy of a deep tree would
                 // overflow the stack.
-                let image = Inline::Image(
+                let image = Inline::image(
                     image_attr.clone(),
                     alt_inlines(alt_text, alt),
                     target.clone(),

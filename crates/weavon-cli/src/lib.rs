@@ -42,19 +42,80 @@ pub(crate) const CONVERSION_STACK_BYTES: usize = 1 << 30;
 /// 32 KB of stack for one level, so this depth fits in the stack.
 pub const CLI_MAX_NESTING_DEPTH: usize = 16_384;
 
+/// Fast path for `weavon --version` / `weavon -v` (and `pandoc --version` /
+/// `pandoc -v`) invoked directly from `main` before panic-hook setup or
+/// argument vector allocation.
+///
+/// Returns `Some(exit_code)` when handled, or `None` to fall back to
+/// [`main_with_args`].
+pub fn try_fast_version() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let arg0 = args.next()?;
+    let arg1 = args.next()?;
+    if args.next().is_some() || (arg1 != "--version" && arg1 != "-v") {
+        return None;
+    }
+    let arg0 = arg0.to_string_lossy();
+    let program = fast_version_program(&arg0)?;
+    if !valid_compat_env() {
+        return None;
+    }
+    let dir = default_user_data_dir();
+    let text = info::version_text(program, &dir);
+    Some(exit_code(write_stdout(text.as_bytes()).map(|()| 0), None))
+}
+
+/// Returns `"pandoc"` or `"weavon"` for the `--version` fast path, or `None`
+/// for server / Lua executable names that use their own dispatch.
+fn fast_version_program(arg0: &str) -> Option<&'static str> {
+    let base = arg0.rsplit(['/', '\\']).next().unwrap_or(arg0);
+    let bytes = base.as_bytes();
+    let stem = if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        &base[..base.len() - 4]
+    } else {
+        base
+    };
+    if stem.eq_ignore_ascii_case("pandoc-server")
+        || stem.eq_ignore_ascii_case("weavon-server")
+        || stem.eq_ignore_ascii_case("pandoc-server.cgi")
+        || stem.eq_ignore_ascii_case("weavon-server.cgi")
+        || stem.eq_ignore_ascii_case("pandoc-lua")
+    {
+        return None;
+    }
+    if stem.eq_ignore_ascii_case("pandoc") {
+        Some("pandoc")
+    } else {
+        Some("weavon")
+    }
+}
+
+fn valid_compat_env() -> bool {
+    match std::env::var_os(native::COMPAT_VARIABLE) {
+        None => true,
+        Some(value) if value.is_empty() => true,
+        Some(value) => value.to_str().and_then(CompatMode::parse).is_some(),
+    }
+}
+
 /// Runs the program with the given arguments and returns the exit code.
 ///
 /// The first argument is the program name.
 pub fn main_with_args(args: Vec<String>) -> i32 {
+    let program = program_name(&args);
+    let rest = args.get(1..).unwrap_or_default();
+    if is_main_thread_info_request(&program, rest) {
+        if matches!(rest, [flag] if flag == "--version" || flag == "-v") && valid_compat_env() {
+            let dir = default_user_data_dir();
+            let text = info::version_text(&program, &dir);
+            return exit_code(write_stdout(text.as_bytes()).map(|()| 0), None);
+        }
+        return run(&args);
+    }
     #[cfg(feature = "server")]
     {
-        let program = program_name(&args);
         let variable = std::env::var(native::COMPAT_VARIABLE).ok();
-        match server_dispatch(
-            &program,
-            args.get(1..).unwrap_or_default(),
-            variable.as_deref(),
-        ) {
+        match server_dispatch(&program, rest, variable.as_deref()) {
             Some(ServerDispatch::Cgi(arguments)) => {
                 let result = if version_requested(arguments) {
                     write_stdout(
@@ -62,7 +123,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                             .as_bytes(),
                     )
                 } else {
-                    weavon_server::run_cgi().map_err(|error| Error::App(error.to_string()))
+                    weavon_server::run_cgi().map_err(|error| Error::App(error.to_string().into()))
                 };
                 return server_result(result);
             }
@@ -81,6 +142,26 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         // The thread did not start or it panicked. Pandoc uses 62 for an internal error.
         _ => 62,
     }
+}
+
+/// Returns `true` for simple single-flag info invocations (`--version`, `-v`,
+/// `--help`, `-h`) that can run directly on the main thread without spawning
+/// the 1 GiB conversion stack worker thread.
+fn is_main_thread_info_request(program: &str, rest: &[String]) -> bool {
+    if matches!(
+        program,
+        "pandoc-server"
+            | "weavon-server"
+            | "pandoc-server.cgi"
+            | "weavon-server.cgi"
+            | "pandoc-lua"
+    ) {
+        return false;
+    }
+    matches!(
+        rest,
+        [flag] if matches!(flag.as_str(), "--version" | "-v" | "--help" | "-h")
+    )
 }
 
 #[cfg(feature = "server")]
@@ -253,12 +334,22 @@ pub fn default_user_data_dir() -> String {
         .ok()
         .filter(|v| !v.is_empty())
     {
-        return format!("{}/pandoc", defaults::collapse_separators(&xdg));
+        let mut dir = defaults::collapse_separators(&xdg);
+        dir.push_str("/pandoc");
+        return dir;
     }
-    let home = defaults::collapse_separators(&std::env::var("HOME").unwrap_or_default());
-    let xdg = format!("{home}/.local/share/pandoc");
-    let legacy = format!("{home}/.pandoc");
-    if !std::path::Path::new(&xdg).is_dir() && std::path::Path::new(&legacy).is_dir() {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let home = defaults::collapse_separators(&home);
+    let mut xdg = String::with_capacity(home.len() + "/.local/share/pandoc".len());
+    xdg.push_str(&home);
+    xdg.push_str("/.local/share/pandoc");
+    if std::path::Path::new(&xdg).is_dir() {
+        return xdg;
+    }
+    let mut legacy = String::with_capacity(home.len() + "/.pandoc".len());
+    legacy.push_str(&home);
+    legacy.push_str("/.pandoc");
+    if std::path::Path::new(&legacy).is_dir() {
         legacy
     } else {
         xdg
@@ -344,9 +435,9 @@ fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
         }
     }
     let program = if mode.is_native() { "weavon" } else { "pandoc" };
-    Err(Error::Option(format!(
-        "{message}Try {program} --help for more information."
-    )))
+    Err(Error::Option(
+        format!("{message}Try {program} --help for more information.").into(),
+    ))
 }
 
 /// Applies the options to the settings, up to an information command.
@@ -523,9 +614,9 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
     let (options, arguments) = match arguments.split_first() {
         Some((first, _)) if first == "--" => arguments.split_at(1),
         Some((first, _)) if first.len() > 1 && first.starts_with('-') => {
-            return Err(Error::App(format!(
-                "Weavon does not support the option {first} of pandoc lua yet."
-            )));
+            return Err(Error::App(
+                format!("Weavon does not support the option {first} of pandoc lua yet.").into(),
+            ));
         }
         _ => (&[][..], arguments),
     };
@@ -538,7 +629,7 @@ pub fn write_stdout(bytes: &[u8]) -> Result<()> {
     stdout
         .write_all(bytes)
         .and_then(|()| stdout.flush())
-        .map_err(|error| Error::Io(format!("<stdout>: {error}")))
+        .map_err(|error| Error::Io(format!("<stdout>: {error}").into()))
 }
 
 #[cfg(test)]
@@ -550,7 +641,7 @@ mod tests {
     impl Environment for NoEnvironment {
         fn warn(&mut self, _: &str) {}
         fn apply_defaults(&mut self, _: &mut Settings, name: &str) -> Result<()> {
-            Err(Error::Io(name.to_owned()))
+            Err(Error::Io(name.into()))
         }
     }
 
@@ -682,5 +773,65 @@ mod tests {
         .unwrap();
         assert_eq!(command, Some(cli::InfoCommand::ListInputFormats));
         assert!(settings_from_args(&args(&["--toc-depth=9", "-h"]), &mut NoEnvironment).is_err());
+    }
+
+    #[test]
+    fn main_thread_info_fast_path_matches_simple_flags_only() {
+        for program in ["weavon", "pandoc", ""] {
+            for flag in ["--version", "-v", "--help", "-h"] {
+                assert!(
+                    is_main_thread_info_request(program, &args(&[flag])),
+                    "{program} {flag}"
+                );
+            }
+        }
+        for program in [
+            "pandoc-server",
+            "weavon-server",
+            "pandoc-server.cgi",
+            "weavon-server.cgi",
+            "pandoc-lua",
+        ] {
+            for flag in ["--version", "-v", "--help", "-h"] {
+                assert!(
+                    !is_main_thread_info_request(program, &args(&[flag])),
+                    "{program} {flag}"
+                );
+            }
+        }
+        for rest in [
+            &[][..],
+            &["--version", "input.md"],
+            &["--compat=pandoc-3.13", "--version"],
+            &["server", "--help"],
+            &["-sv"],
+        ] {
+            assert!(!is_main_thread_info_request("weavon", &args(rest)));
+        }
+        let dir = default_user_data_dir();
+        assert_eq!(
+            info::version_text(&program_name(&args(&["/usr/local/bin/weavon"])), &dir),
+            info::version_text("weavon", &dir)
+        );
+        assert_eq!(
+            info::version_text(&program_name(&args(&["/usr/local/bin/pandoc"])), &dir),
+            info::version_text("pandoc", &dir)
+        );
+        assert_eq!(
+            fast_version_program("/usr/local/bin/weavon"),
+            Some("weavon")
+        );
+        assert_eq!(fast_version_program("C:\\bin\\PANDOC.EXE"), Some("pandoc"));
+        assert_eq!(fast_version_program("/usr/bin/pandoc"), Some("pandoc"));
+        assert_eq!(fast_version_program("🦀a"), Some("weavon"));
+        for special in [
+            "pandoc-server",
+            "/bin/WEAVON-SERVER.EXE",
+            "pandoc-server.cgi",
+            "weavon-server.cgi",
+            "C:\\bin\\Pandoc-Lua.exe",
+        ] {
+            assert_eq!(fast_version_program(special), None, "{special}");
+        }
     }
 }

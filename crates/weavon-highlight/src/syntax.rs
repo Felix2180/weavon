@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use crate::regex;
@@ -61,6 +62,11 @@ impl CharSet {
         !self.other.is_empty()
     }
 
+    /// The bitmap of the set, for a set of ASCII characters only.
+    pub(crate) fn ascii_only(&self) -> Option<u128> {
+        self.other.is_empty().then_some(self.ascii)
+    }
+
     /// The characters in ascending order.
     #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = char> + '_ {
@@ -87,22 +93,94 @@ impl FromIterator<char> for CharSet {
     }
 }
 
-/// A set of words, compared with or without case folding.
+/// A set of words, compared with or without case folding. A filter of the
+/// word lengths and the first bytes rejects most other words before the
+/// search in the set.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum WordSet {
-    CaseSensitive(BTreeSet<String>),
-    /// The words are stored case-folded.
-    CaseInsensitive(BTreeSet<String>),
+pub(crate) struct WordSet {
+    words: BTreeSet<String>,
+    /// True when the words are stored case-folded and a test folds the
+    /// word first.
+    folded: bool,
+    /// Bit `n` is set when a word has `n` bytes; bit 63 stands for 63 or
+    /// more bytes.
+    lengths: u64,
+    /// Bit `b` is set when a word starts with the ASCII byte `b`; bit 127
+    /// also stands for each byte that is not ASCII.
+    firsts: u128,
 }
 
+/// The longest ASCII word that [`WordSet::contains`] folds without an
+/// allocation.
+const STACK_WORD: usize = 64;
+
 impl WordSet {
-    /// Tests whether `word` is in the set.
-    pub(crate) fn contains(&self, word: &str) -> bool {
-        match self {
-            WordSet::CaseSensitive(set) => set.contains(word),
-            WordSet::CaseInsensitive(set) => set.contains(&fold_case(word)),
+    /// A set that compares words as they are.
+    pub(crate) fn case_sensitive(words: BTreeSet<String>) -> WordSet {
+        WordSet::new(words, false)
+    }
+
+    /// A set of case-folded words that compares words after
+    /// [`fold_case`].
+    pub(crate) fn case_insensitive(words: BTreeSet<String>) -> WordSet {
+        WordSet::new(words, true)
+    }
+
+    fn new(words: BTreeSet<String>, folded: bool) -> WordSet {
+        let (mut lengths, mut firsts) = (0, 0);
+        for word in &words {
+            lengths |= length_bit(word);
+            firsts |= first_bit(word);
+        }
+        WordSet {
+            words,
+            folded,
+            lengths,
+            firsts,
         }
     }
+
+    /// The number of words.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Tests whether `word` is in the set.
+    pub(crate) fn contains(&self, word: &str) -> bool {
+        if !self.folded {
+            return self.may_contain(word) && self.words.contains(word);
+        }
+        if word.is_ascii() && word.len() <= STACK_WORD {
+            // `fold_case` of ASCII text is its ASCII lower case.
+            let mut buf = [0u8; STACK_WORD];
+            let Some(lower) = buf.get_mut(..word.len()) else {
+                return false;
+            };
+            lower.copy_from_slice(word.as_bytes());
+            lower.make_ascii_lowercase();
+            return std::str::from_utf8(lower)
+                .is_ok_and(|lower| self.may_contain(lower) && self.words.contains(lower));
+        }
+        let folded = fold_case(word);
+        self.may_contain(&folded) && self.words.contains(&folded)
+    }
+
+    /// False when no word of the set has the length or the first byte of
+    /// `word`.
+    #[inline]
+    fn may_contain(&self, word: &str) -> bool {
+        self.lengths & length_bit(word) != 0 && self.firsts & first_bit(word) != 0
+    }
+}
+
+fn length_bit(word: &str) -> u64 {
+    1 << word.len().min(63)
+}
+
+/// The bit of the first byte of `word`; bit 0 for the empty word.
+fn first_bit(word: &str) -> u128 {
+    1 << word.bytes().next().map_or(0, |b| b.min(127))
 }
 
 /// Unicode case folding, as `Data.CaseInsensitive.foldCase` does it for text.
@@ -255,7 +333,7 @@ pub struct Syntax {
     pub(crate) filename: String,
     pub(crate) short_name: String,
     pub(crate) lists: BTreeMap<String, Vec<ListItem>>,
-    pub(crate) contexts: HashMap<String, Context>,
+    pub(crate) contexts: NameMap<Context>,
     pub(crate) author: String,
     pub(crate) version: String,
     pub(crate) license: String,
@@ -287,6 +365,33 @@ impl Syntax {
 
     pub(crate) fn context(&self, name: &str) -> Option<&Context> {
         self.contexts.get(name)
+    }
+}
+
+/// A hash map by context name. The tokenizer looks up the targets of
+/// context switches and includes by name.
+pub(crate) type NameMap<V> = HashMap<String, V, BuildHasherDefault<NameHasher>>;
+
+/// FNV-1a with a final mix: faster than SipHash for short names. The names
+/// come from the syntax definitions, not from the highlighted text.
+pub(crate) struct NameHasher(u64);
+
+impl Default for NameHasher {
+    fn default() -> Self {
+        NameHasher(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        let h = self.0 ^ self.0 >> 32;
+        h.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ h >> 29
     }
 }
 
@@ -323,7 +428,7 @@ pub(crate) fn document_to_syntax(path: &str, root: &Element) -> Result<Syntax, S
     let item_datas = get_item_data(highlighting);
     let kwattr = get_keyword_attrs(case_sensitive, root);
     let syntax_name = root.attr("name").to_string();
-    let mut contexts = HashMap::new();
+    let mut contexts = NameMap::default();
     let mut starting_context = None;
     for contexts_el in highlighting.children_named("contexts") {
         for el in contexts_el.children_named("context") {
@@ -706,9 +811,32 @@ pub(crate) fn resolve_syntax_keywords<'a>(
     lookup: impl Fn(&str, &str) -> Option<&'a [ListItem]>,
     byte_budget: &mut usize,
 ) {
+    resolve_syntax_keywords_parts(
+        &syntax.name,
+        &syntax.lists,
+        &mut syntax.contexts,
+        lookup,
+        byte_budget,
+    );
+}
+
+pub(crate) fn resolve_syntax_keywords_parts<'a>(
+    syntax_name: &str,
+    own_lists: &BTreeMap<String, Vec<ListItem>>,
+    contexts: &mut NameMap<Context>,
+    lookup: impl Fn(&str, &str) -> Option<&'a [ListItem]>,
+    byte_budget: &mut usize,
+) {
+    let combined = |target: &str, list: &str| {
+        if target == syntax_name {
+            own_lists.get(list).map(Vec::as_slice)
+        } else {
+            lookup(target, list)
+        }
+    };
     let mut resolved: HashMap<(String, bool), Arc<WordSet>> = HashMap::new();
     let mut word_budget = MAX_RESOLVED_WORDS;
-    for context in syntax.contexts.values_mut() {
+    for context in contexts.values_mut() {
         for rule in &mut context.rules {
             let Matcher::Keyword(attr, list) = &mut rule.matcher else {
                 continue;
@@ -716,7 +844,7 @@ pub(crate) fn resolve_syntax_keywords<'a>(
             let KeywordList::Unresolved(name) = list else {
                 continue;
             };
-            if !syntax.lists.contains_key(name.as_str()) {
+            if !own_lists.contains_key(name.as_str()) {
                 continue;
             }
             let key = (std::mem::take(name), attr.case_sensitive);
@@ -724,17 +852,17 @@ pub(crate) fn resolve_syntax_keywords<'a>(
                 .entry(key)
                 .or_insert_with_key(|(name, case_sensitive)| {
                     let words = collect_words(
-                        &syntax.name,
+                        syntax_name,
                         name,
-                        &lookup,
+                        &combined,
                         *case_sensitive,
                         &mut word_budget,
                         byte_budget,
                     );
                     Arc::new(if *case_sensitive {
-                        WordSet::CaseSensitive(words)
+                        WordSet::case_sensitive(words)
                     } else {
-                        WordSet::CaseInsensitive(words)
+                        WordSet::case_insensitive(words)
                     })
                 });
             *list = KeywordList::Resolved(Arc::clone(words));
@@ -758,14 +886,17 @@ pub(crate) const MAX_RESOLVED_BYTES: usize = 32 * 1024 * 1024;
 /// its `include` items reach. Each list is expanded once, so a cycle ends
 /// and a list that two paths include costs nothing the second time.
 /// `word_budget` and `byte_budget` cap total collected words and string bytes.
-fn collect_words<'a>(
-    syntax: &str,
-    list: &str,
+fn collect_words<'a, 'b>(
+    syntax: &'b str,
+    list: &'b str,
     lookup: &impl Fn(&str, &str) -> Option<&'a [ListItem]>,
     case_sensitive: bool,
     word_budget: &mut usize,
     byte_budget: &mut usize,
-) -> BTreeSet<String> {
+) -> BTreeSet<String>
+where
+    'a: 'b,
+{
     let mut words = HashSet::new();
     let mut expanded: HashSet<(&str, &str)> = HashSet::new();
     let mut pending: Vec<(&str, &str)> = vec![(syntax, list)];
@@ -986,7 +1117,7 @@ mod tests {
             &rules[1].matcher,
             Matcher::Keyword(_, KeywordList::Unresolved(_))
         ));
-        let insensitive = WordSet::CaseInsensitive(BTreeSet::from([fold_case("Straße")]));
+        let insensitive = WordSet::case_insensitive(BTreeSet::from([fold_case("Straße")]));
         assert!(insensitive.contains("STRASSE"));
     }
 
@@ -1015,9 +1146,7 @@ mod tests {
         let sizes: Vec<usize> = rules
             .iter()
             .map(|rule| match &rule.matcher {
-                Matcher::Keyword(_, KeywordList::Resolved(words)) => match words.as_ref() {
-                    WordSet::CaseSensitive(set) | WordSet::CaseInsensitive(set) => set.len(),
-                },
+                Matcher::Keyword(_, KeywordList::Resolved(words)) => words.len(),
                 _ => 0,
             })
             .collect();
@@ -1096,9 +1225,7 @@ mod tests {
         let populated = rules
             .iter()
             .filter(|rule| match &rule.matcher {
-                Matcher::Keyword(_, KeywordList::Resolved(words)) => match words.as_ref() {
-                    WordSet::CaseSensitive(set) | WordSet::CaseInsensitive(set) => !set.is_empty(),
-                },
+                Matcher::Keyword(_, KeywordList::Resolved(words)) => words.len() > 0,
                 _ => false,
             })
             .count();

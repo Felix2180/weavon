@@ -59,7 +59,7 @@ fn write_opendocument(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<weavon_ast::Text> {
     render(
         doc,
         options,
@@ -67,7 +67,7 @@ fn write_opendocument(
         Format::Fragment,
         Resources::default(),
     )
-    .map(|(content, _)| content)
+    .map(|(content, _)| content.into())
 }
 
 struct OdtWriter;
@@ -228,11 +228,11 @@ fn render(
             let source = weavon_data::default_template("opendocument")
                 .ok_or_else(|| Error::App("The OpenDocument template is missing.".into()))?;
             Template::compile("default.opendocument", source, depth, &mut |path| {
-                Err(Error::App(format!(
-                    "The OpenDocument template partial {path} is missing."
-                )))
+                Err(Error::App(
+                    format!("The OpenDocument template partial {path} is missing.").into(),
+                ))
             })
-            .map_err(|error| Error::App(error.to_string()))?
+            .map_err(|error| Error::App(error.to_string().into()))?
         };
         renderer
             .context
@@ -251,7 +251,11 @@ impl Renderer<'_> {
                 out.push(Inline::LineBreak);
             }
             match block {
-                Block::Plain(text) | Block::Para(text) | Block::Header(_, _, text) => {
+                Block::Plain(text) | Block::Para(text) => {
+                    out.extend_from_slice(text);
+                }
+                Block::Header(b) => {
+                    let (_, _, text) = &**b;
                     out.extend_from_slice(text);
                 }
                 Block::LineBlock(lines) => {
@@ -262,14 +266,32 @@ impl Renderer<'_> {
                         out.extend_from_slice(line);
                     }
                 }
-                Block::CodeBlock(attr, text) => out.push(Inline::Code(attr.clone(), text.clone())),
-                Block::RawBlock(format, text) => {
-                    out.push(Inline::RawInline(format.clone(), text.clone()))
+                Block::CodeBlock(b) => {
+                    let (attr, text) = &**b;
+                    out.push(Inline::code(attr.clone(), text.clone()))
                 }
-                Block::BlockQuote(blocks) | Block::Div(_, blocks) | Block::Figure(_, _, blocks) => {
+                Block::RawBlock(b) => {
+                    let (format, text) = &**b;
+                    out.push(Inline::raw_inline(format.clone(), text.clone()))
+                }
+                Block::BlockQuote(blocks) => {
                     self.title_inlines(blocks, out, depth + 1)?;
                 }
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::Div(b) => {
+                    let (_, blocks) = &**b;
+                    self.title_inlines(blocks, out, depth + 1)?;
+                }
+                Block::Figure(b) => {
+                    let (_, _, blocks) = &**b;
+                    self.title_inlines(blocks, out, depth + 1)?;
+                }
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.title_inlines(item, out, depth + 1)?;
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     for item in items {
                         self.title_inlines(item, out, depth + 1)?;
                     }
@@ -330,21 +352,32 @@ impl Renderer<'_> {
         self.check_depth(depth)?;
         for block in blocks {
             match block {
-                Block::Header(_, attr, _) => {
-                    self.references.insert(attr.id.clone(), "bookmark");
+                Block::Header(b) => {
+                    let (_, attr, _) = &**b;
+                    self.references.insert(attr.id.to_string(), "bookmark");
                 }
-                Block::Figure(attr, caption, children) => {
-                    self.references.insert(attr.id.clone(), "sequence");
+                Block::Figure(b) => {
+                    let (attr, caption, children) = &**b;
+                    self.references.insert(attr.id.to_string(), "sequence");
                     self.collect_references(children, depth + 1)?;
                     self.collect_references(&caption.long, depth + 1)?;
                 }
                 Block::Table(table) => {
-                    self.references.insert(table.attr.id.clone(), "sequence");
+                    self.references
+                        .insert(table.attr.id.to_string(), "sequence");
                 }
-                Block::BlockQuote(children) | Block::Div(_, children) => {
+                Block::BlockQuote(children) => self.collect_references(children, depth + 1)?,
+                Block::Div(b) => {
+                    let (_, children) = &**b;
                     self.collect_references(children, depth + 1)?
                 }
-                Block::BulletList(items) | Block::OrderedList(_, items) => {
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.collect_references(item, depth + 1)?;
+                    }
+                }
+                Block::OrderedList(b) => {
+                    let (_, items) = &**b;
                     for item in items {
                         self.collect_references(item, depth + 1)?;
                     }
@@ -406,7 +439,8 @@ impl Renderer<'_> {
                     )
                 }
             }
-            Block::Header(level, attr, inlines) => {
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
                 let level = level.clamp(&1, &10);
                 let parent = format!("Heading_20_{level}");
                 let style = self.directional_style(&parent);
@@ -417,7 +451,8 @@ impl Renderer<'_> {
                     bookmark(&attr.id, content),
                 )
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 let custom = attr.get("custom-style");
                 let inner_style = custom.or_else(|| (style != BODY).then_some(style));
                 let previous = self.direction;
@@ -433,8 +468,8 @@ impl Renderer<'_> {
                         let mut first_entry = true;
                         for block in blocks {
                             let mut entry_style = inner_style.unwrap_or(BODY);
-                            if let Block::Div(entry, _) = block
-                                && entry.has_class("csl-entry")
+                            if let Block::Div(b) = block
+                                && b.0.has_class("csl-entry")
                             {
                                 entry_style = if first_entry { style } else { BODY };
                                 first_entry = false;
@@ -467,14 +502,18 @@ impl Renderer<'_> {
                 body?
             }
             Block::HorizontalRule => text("<text:p text:style-name=\"Horizontal_20_Line\" />"),
-            Block::RawBlock(format, raw) if format.0 == "opendocument" => text(raw),
+            Block::RawBlock(b) if b.0.0 == "opendocument" => text(&b.1),
             Block::RawBlock(..) => Doc::default(),
             Block::BulletList(items) => self.list(items, None, depth + 1)?,
-            Block::OrderedList(attributes, items) => {
+            Block::OrderedList(b) => {
+                let (attributes, items) = &**b;
                 self.list(items, Some(attributes), depth + 1)?
             }
             Block::DefinitionList(items) => self.definitions(items, depth + 1)?,
-            Block::CodeBlock(attr, code) => self.code_block(attr, code),
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code_block(attr, code)
+            }
             Block::LineBlock(lines) => {
                 let mut body = Doc::default();
                 for (index, line) in lines.iter().enumerate() {
@@ -486,7 +525,8 @@ impl Renderer<'_> {
                 para(style, body)
             }
             Block::Table(table) => self.table(table, depth + 1)?,
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 self.figure_count += 1;
                 let number = self.figure_count;
                 let style = if caption.long.is_empty() {
@@ -724,7 +764,8 @@ impl Renderer<'_> {
                 }))
             }
             Some(Err(message)) => {
-                self.context.report(LogMessage::CouldNotHighlight(message));
+                self.context
+                    .report(LogMessage::CouldNotHighlight(message.into()));
                 plain_code(code, tab_stop)
             }
             None => plain_code(code, tab_stop),

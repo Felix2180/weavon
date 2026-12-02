@@ -121,6 +121,17 @@ pub fn to_mathml(kind: MathType, tex: &str, max_depth: usize) -> Result<String, 
     to_mathml_flavor(kind, tex, max_depth, MathMlFlavor::Html)
 }
 
+/// Appends the HTML MathML element for `tex` directly into `out`, reusing its
+/// allocation across formulas.
+pub fn to_mathml_into(
+    kind: MathType,
+    tex: &str,
+    max_depth: usize,
+    out: &mut String,
+) -> Result<(), MathError> {
+    to_mathml_flavor_into(kind, tex, max_depth, MathMlFlavor::Html, out)
+}
+
 /// Selects the MathML markup for a document format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -142,6 +153,19 @@ pub fn to_mathml_flavor(
     max_depth: usize,
     flavor: MathMlFlavor,
 ) -> Result<String, MathError> {
+    let mut out = String::new();
+    to_mathml_flavor_into(kind, tex, max_depth, flavor, &mut out)?;
+    Ok(out)
+}
+
+/// Appends the selected MathML dialect for `tex` directly into `out`.
+pub fn to_mathml_flavor_into(
+    kind: MathType,
+    tex: &str,
+    max_depth: usize,
+    flavor: MathMlFlavor,
+    out: &mut String,
+) -> Result<(), MathError> {
     let max_depth = if flavor == MathMlFlavor::Odt {
         max_depth.min(WRITER_DEPTH_LIMIT)
     } else {
@@ -149,7 +173,8 @@ pub fn to_mathml_flavor(
     };
     let items = parse(tex, max_depth)?;
     let display = kind == MathType::DisplayMath;
-    Ok(render::mathml(&items, display, tex, flavor))
+    render::mathml_into(&items, display, tex, flavor, out);
+    Ok(())
 }
 
 /// Converts a formula to the inline list that Pandoc writes for a format with
@@ -241,6 +266,30 @@ mod tests {
     use super::*;
 
     const DEFAULT_DEPTH: usize = 128;
+
+    // The fingerprint of the `[(&str, Class, &str, &str)]` table before it was
+    // packed: FNV-1a 64 over each field of each row, with 0xFF after each
+    // field. A new `tools/probe.py table` run with new oracle results changes it.
+    #[test]
+    fn each_symbol_is_the_one_of_the_unpacked_table() {
+        let mut value: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut previous = "";
+        for (name, class, mathml, inline) in symbols::symbols() {
+            assert!(previous < name, "{name}");
+            previous = name;
+            let label = format!("Class::{class:?}");
+            for field in [name, label.as_str(), mathml, inline] {
+                for byte in field.bytes().chain([0xFF]) {
+                    value = (value ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            assert_eq!(symbols::symbol(name), Some((class, mathml)));
+            assert_eq!(symbols::symbol(&format!("{name}\0")), None);
+        }
+        assert_eq!(value, 0xAC6D_118F_FAAB_3756);
+        assert_eq!(symbols::symbols().count(), 531);
+        assert_eq!(symbols::symbol(""), None);
+    }
 
     /// Nested inputs: the text before the core, the core, the text after it.
     pub(crate) const NESTINGS: &[(&str, &str, &str)] = &[

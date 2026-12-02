@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use weavon_ast::walk::{query_blocks, walk_blocks_mut};
-use weavon_ast::{Attr, Block, Inline};
+use weavon_ast::{Attr, Block, Inline, Text};
 use weavon_core::shared::{
     auto_identifier, chunks::rewrite_chunk_links, sections::make_sections, stringify,
 };
@@ -41,50 +41,52 @@ pub(super) fn split(
     let mut used = HashSet::new();
     let mut suffixes = HashMap::new();
     query_blocks(&blocks, |block| {
-        if let Block::Header(_, attr, _) = block
-            && !attr.id.is_empty()
+        if let Block::Header(b) = block
+            && !b.1.id.is_empty()
         {
-            used.insert(attr.id.clone());
+            used.insert(b.1.id.clone());
         }
     });
     walk_blocks_mut(&mut blocks, |block| {
-        if let Block::Header(_, attr, text) = block
-            && attr.id.is_empty()
+        if let Block::Header(b) = block
+            && b.1.id.is_empty()
         {
+            let (_, attr, text) = &mut **b;
             attr.id = unique_id(text, &mut used, &mut suffixes, options);
         }
     });
     let split_level = options.split_level.clamp(1, 6);
-    let starts_chapter =
-        |b: &Block| matches!(b, Block::Header(level, _, _) if *level <= split_level);
+    let starts_chapter = |block: &Block| matches!(block, Block::Header(b) if b.0 <= split_level);
     if !blocks.first().is_some_and(starts_chapter) {
         let attr = Attr::new(
             unique_id(title, &mut used, &mut suffixes, options),
             vec!["unnumbered".into()],
             Vec::new(),
         );
-        blocks.insert(0, Block::Header(1, attr, title.to_vec()));
+        blocks.insert(0, Block::header(1, attr, title.to_vec()));
     }
     let mut chapters = Vec::new();
     let mut headings = Vec::new();
     for block in blocks {
         if starts_chapter(&block) {
-            let Block::Header(_, attr, _) = &block else {
+            let Block::Header(b) = &block else {
                 continue;
             };
+            let (_, attr, _) = &**b;
             chapters.push(Chapter {
                 blocks: Vec::new(),
                 matter: matter(attr),
             });
         }
         let index = chapters.len().saturating_sub(1);
-        if let Block::Header(level, attr, text) = &block
-            && *level <= options.toc_depth
-            && !attr.has_class("unlisted")
+        if let Block::Header(b) = &block
+            && b.0 <= options.toc_depth
+            && !b.1.has_class("unlisted")
         {
+            let (level, attr, text) = &**b;
             headings.push(Heading {
                 level: *level,
-                label: stringify(text),
+                label: stringify(text).into_string(),
                 inlines: text.clone(),
                 number: options
                     .number_sections
@@ -107,7 +109,7 @@ pub(super) fn split(
             .iter()
             .zip(&mut chapters)
             .map(|(path, chapter)| (path.as_str(), &mut chapter.blocks)),
-        |id| epub_identifier(&options.identifier_prefix, id),
+        |id| epub_identifier(&options.identifier_prefix, id).into(),
     );
     Ok((chapters, headings))
 }
@@ -115,12 +117,14 @@ pub(super) fn split(
 fn flatten(sections: Vec<Block>, output: &mut Vec<Block>) {
     for section in sections {
         match section {
-            Block::Div(attr, items)
-                if matches!(items.first(), Some(Block::Header(..)))
-                    && attr.classes.first().is_some_and(|class| class == "section") =>
+            Block::Div(b)
+                if matches!(b.1.first(), Some(Block::Header(..)))
+                    && b.0.classes.first().is_some_and(|class| class == "section") =>
             {
+                let (attr, items) = *b;
                 let mut items = items.into_iter();
-                if let Some(Block::Header(level, mut heading, text)) = items.next() {
+                if let Some(Block::Header(b)) = items.next() {
+                    let (level, mut heading, text) = *b;
                     if heading.id.is_empty() {
                         heading.id = attr.id;
                     }
@@ -134,7 +138,7 @@ fn flatten(sections: Vec<Block>, output: &mut Vec<Block>) {
                             heading.attributes.push((key, value));
                         }
                     }
-                    output.push(Block::Header(level, heading, text));
+                    output.push(Block::header(level, heading, text));
                     flatten(items.collect(), output);
                 }
             }
@@ -145,13 +149,13 @@ fn flatten(sections: Vec<Block>, output: &mut Vec<Block>) {
 
 fn unique_id(
     text: &[Inline],
-    used: &mut HashSet<String>,
-    suffixes: &mut HashMap<String, usize>,
+    used: &mut HashSet<Text>,
+    suffixes: &mut HashMap<Text, usize>,
     options: &WriterOptions,
-) -> String {
+) -> Text {
     let base = auto_identifier(text, options.extensions);
     let base = if base.is_empty() {
-        "section".to_owned()
+        Text::new("section")
     } else {
         base
     };
@@ -161,7 +165,7 @@ fn unique_id(
     let number = suffixes.entry(base.clone()).or_insert(0);
     loop {
         *number += 1;
-        let id = format!("{base}-{number}");
+        let id = Text::from(format!("{base}-{number}"));
         if used.insert(id.clone()) {
             return id;
         }

@@ -5,6 +5,7 @@
 //! the token parser of the Haskell library `aeson` 2.2, which Pandoc uses.
 
 use super::haskell::{show_byte_char, show_byte_string};
+use crate::Text;
 
 /// One value on the tape. An array or an object is followed by its items;
 /// `end` is the index after the last of them. An object item is a key and a value.
@@ -32,7 +33,7 @@ enum Node<'a> {
 #[derive(Debug)]
 pub struct Tape<'a> {
     nodes: Vec<Node<'a>>,
-    owned: Vec<String>,
+    owned: Vec<Text>,
 }
 
 impl<'a> Tape<'a> {
@@ -79,9 +80,7 @@ impl<'t> Value<'t> {
             Node::Bool(flag) => Kind::Bool(flag),
             Node::Number(text) => Kind::Number(text),
             Node::Text(text) => Kind::String(text),
-            Node::Owned(index) => {
-                Kind::String(self.tape.owned.get(index).map_or("", String::as_str))
-            }
+            Node::Owned(index) => Kind::String(self.tape.owned.get(index).map_or("", Text::as_str)),
             Node::Array { .. } => Kind::Array,
             Node::Object { .. } => Kind::Object,
         }
@@ -292,7 +291,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     nodes: Vec<Node<'a>>,
-    owned: Vec<String>,
+    owned: Vec<Text>,
 }
 
 impl<'a> Parser<'a> {
@@ -578,8 +577,8 @@ fn unreachable_frame<T>() -> Result<T, ParseError> {
 }
 
 /// Decodes the escapes of a string literal.
-fn unescape(raw: &str) -> Result<String, ParseError> {
-    let mut out = String::with_capacity(raw.len());
+pub(super) fn unescape(raw: &str) -> Result<Text, ParseError> {
+    let mut out = Text::default();
     let mut rest = raw;
     while let Some(index) = rest.find('\\') {
         out.push_str(&rest[..index]);

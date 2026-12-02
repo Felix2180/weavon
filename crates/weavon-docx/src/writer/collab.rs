@@ -268,9 +268,8 @@ impl Renderer<'_> {
         let mut out = Vec::with_capacity(item.len());
         for block in item {
             match block {
-                Block::Div(attr, blocks)
-                    if self.collab.tracking && ChangeKind::of(attr).is_some() =>
-                {
+                Block::Div(b) if self.collab.tracking && ChangeKind::of(&b.0).is_some() => {
+                    let (attr, blocks) = &**b;
                     out.extend(blocks.iter().map(|block| (Some(attr), block)));
                 }
                 _ => out.push((None, block)),
@@ -333,7 +332,7 @@ impl Renderer<'_> {
         if !self.collab.native {
             return Ok(false);
         }
-        let Some(callout) = Callout::from_block(&Block::Div(attr.clone(), Vec::new())) else {
+        let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) else {
             return Ok(false);
         };
         let (accent, fill) = colors(&callout.kind);
@@ -366,7 +365,7 @@ impl Renderer<'_> {
         let title = callout
             .title
             .clone()
-            .unwrap_or_else(|| callout.kind.title());
+            .unwrap_or_else(|| callout.kind.title().into());
         let title_run = title_flow.run.strong();
         self.tracked(&mut cell, |_, cell| {
             title_run.text(cell, &title);

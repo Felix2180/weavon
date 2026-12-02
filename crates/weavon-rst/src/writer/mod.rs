@@ -77,13 +77,13 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         in_citation: false,
     };
     if options.template.is_some() {
-        writer.standalone(doc)
+        writer.standalone(doc).map(Text::from)
     } else {
         let body = writer.blocks(&doc.blocks, 0)?;
         let mut output = writer.append_definitions(body)?.render(writer.width());
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
-        Ok(output)
+        Ok(output.into())
     }
 }

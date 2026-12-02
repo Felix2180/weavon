@@ -432,11 +432,11 @@ impl LockEntry {
     /// key as the document writes it.
     fn to_meta(&self, cite_id: &str) -> MetaValue {
         let mut map = BTreeMap::new();
-        let string = |text: &str| MetaValue::MetaString(text.to_owned());
-        map.insert("id".to_owned(), string(cite_id));
-        map.insert("type".to_owned(), string(&self.entry_type));
+        let string = |text: &str| MetaValue::MetaString(text.into());
+        map.insert("id".into(), string(cite_id));
+        map.insert("type".into(), string(&self.entry_type));
         if !self.title.is_empty() {
-            map.insert("title".to_owned(), string(&self.title));
+            map.insert("title".into(), string(&self.title));
         }
         if !self.authors.is_empty() {
             let names = self
@@ -444,22 +444,22 @@ impl LockEntry {
                 .iter()
                 .map(|(family, given)| {
                     let mut name = BTreeMap::new();
-                    name.insert("family".to_owned(), string(family));
+                    name.insert("family".into(), string(family));
                     if !given.is_empty() {
-                        name.insert("given".to_owned(), string(given));
+                        name.insert("given".into(), string(given));
                     }
                     MetaValue::MetaMap(name)
                 })
                 .collect();
-            map.insert("author".to_owned(), MetaValue::MetaList(names));
+            map.insert("author".into(), MetaValue::MetaList(names));
         }
         if let Some(year) = self.year {
             let mut issued = BTreeMap::new();
             issued.insert(
-                "date-parts".to_owned(),
+                "date-parts".into(),
                 MetaValue::MetaList(vec![MetaValue::MetaList(vec![string(&year.to_string())])]),
             );
-            map.insert("issued".to_owned(), MetaValue::MetaMap(issued));
+            map.insert("issued".into(), MetaValue::MetaMap(issued));
         }
         let url = self
             .url
@@ -482,7 +482,7 @@ impl LockEntry {
             ("ISBN", &self.isbn),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-                map.insert(key.to_owned(), string(value));
+                map.insert(key.into(), string(value));
             }
         }
         MetaValue::MetaMap(map)
@@ -574,12 +574,13 @@ impl CitationLockfile {
     /// Text that is not JSON, a root that is not an object, an unknown
     /// version and an entry that is not an object give [`Error::Parse`].
     pub fn from_json(text: &str) -> Result<Self> {
-        let tape = parse_value(text, MAX_JSON_DEPTH)
-            .map_err(|error| Error::Parse(format!("the citation lockfile is not JSON: {error}")))?;
+        let tape = parse_value(text, MAX_JSON_DEPTH).map_err(|error| {
+            Error::Parse(format!("the citation lockfile is not JSON: {error}").into())
+        })?;
         let root = tape.root();
         if root.kind() != JsonKind::Object {
             return Err(Error::Parse(
-                "the citation lockfile is not a JSON object".to_owned(),
+                "the citation lockfile is not a JSON object".into(),
             ));
         }
         let version = match root.lookup("version").map(|v| v.kind()) {
@@ -590,22 +591,22 @@ impl CitationLockfile {
         let version = version
             .filter(|version| *version == LOCKFILE_VERSION)
             .ok_or_else(|| {
-                Error::Parse(format!(
-                    "the citation lockfile version is not {LOCKFILE_VERSION}"
-                ))
+                Error::Parse(
+                    format!("the citation lockfile version is not {LOCKFILE_VERSION}").into(),
+                )
             })?;
         let mut entries = BTreeMap::new();
         if let Some(list) = root.lookup("entries") {
             if list.kind() != JsonKind::Object {
                 return Err(Error::Parse(
-                    "the lockfile `entries` is not an object".to_owned(),
+                    "the lockfile `entries` is not an object".into(),
                 ));
             }
             for (key, value) in list.entries() {
                 if value.kind() != JsonKind::Object {
-                    return Err(Error::Parse(format!(
-                        "the lockfile entry {key} is not an object"
-                    )));
+                    return Err(Error::Parse(
+                        format!("the lockfile entry {key} is not an object").into(),
+                    ));
                 }
                 let key = lock_key(key).unwrap_or_else(|| key.to_owned());
                 entries.insert(key.clone(), LockEntry::from_csl(&key, value));
@@ -664,13 +665,13 @@ fn fetch_limit(context: &Context) -> usize {
 /// Fetches a URL and returns its body, or a message for a reply over
 /// [`fetch_limit`].
 fn fetch_body(url: &str, accept: &str, context: &mut Context) -> Result<Vec<u8>> {
-    let headers = [("Accept".to_owned(), accept.to_owned())];
+    let headers = [("Accept".into(), accept.into())];
     let limit = fetch_limit(context);
     let (body, _) = context.host().fetch_url(url, &headers)?;
     if body.len() > limit {
-        return Err(Error::Parse(format!(
-            "{url}: the reply has more than {limit} bytes"
-        )));
+        return Err(Error::Parse(
+            format!("{url}: the reply has more than {limit} bytes").into(),
+        ));
     }
     Ok(body)
 }
@@ -680,7 +681,7 @@ fn fetch_entry(key: &str, scheme: &str, id: &str, context: &mut Context) -> Resu
     let url = fetch_url(scheme, id);
     let body = fetch_body(&url, accept(scheme), context)?;
     let text = String::from_utf8_lossy(&body);
-    let invalid = |message: &str| Error::Parse(format!("{url}: {message}"));
+    let invalid = |message: &str| Error::Parse(format!("{url}: {message}").into());
     let mut entry = match scheme {
         "doi" => {
             let tape = parse_value(&text, MAX_JSON_DEPTH).map_err(|e| invalid(&e.to_string()))?;
@@ -932,10 +933,11 @@ fn citation_keys(doc: &Pandoc) -> Vec<String> {
     struct Keys(Vec<String>, BTreeSet<String>);
     impl Visitor for Keys {
         fn inline(&mut self, inline: &Inline) {
-            if let Inline::Cite(citations, _) = inline {
+            if let Inline::Cite(b) = inline {
+                let (citations, _) = &**b;
                 for citation in citations {
-                    if self.1.insert(citation.id.clone()) {
-                        self.0.push(citation.id.clone());
+                    if self.1.insert(citation.id.to_string()) {
+                        self.0.push(citation.id.to_string());
                     }
                 }
             }
@@ -954,7 +956,7 @@ fn read_lockfile(path: &str, context: &mut Context) -> Result<Option<CitationLoc
     match context.host().read_file_limited(path, limit) {
         Ok(bytes) => {
             let text = String::from_utf8(bytes).map_err(|_| {
-                let error = Error::Parse("the lockfile is not UTF-8".to_owned());
+                let error = Error::Parse("the lockfile is not UTF-8".into());
                 lockfile_error(context, path, &error)
             })?;
             CitationLockfile::from_json(&text)
@@ -969,7 +971,7 @@ fn read_lockfile(path: &str, context: &mut Context) -> Result<Option<CitationLoc
 fn lockfile_error(context: &mut Context, path: &str, error: &Error) -> Error {
     let message = format!("{path}: {error}");
     context.emit_diagnostic(Diagnostic::error("E_CITATION_LOCKFILE", message.clone()));
-    Error::App(message)
+    Error::App(message.into())
 }
 
 /// Returns the span of `@key` in the first source file.
@@ -1054,9 +1056,9 @@ pub fn resolve_document_citations(
                     1 => String::new(),
                     count => format!(" ({count} keys are missing)"),
                 };
-                return Err(Error::App(format!(
-                    "the citation @{cite} is not in the lockfile {path}{more}"
-                )));
+                return Err(Error::App(
+                    format!("the citation @{cite} is not in the lockfile {path}{more}").into(),
+                ));
             }
         }
         ResolveCitationsMode::Update => {
@@ -1066,7 +1068,7 @@ pub fn resolve_document_citations(
                     missing.len()
                 );
                 context.emit_diagnostic(Diagnostic::error("E_CITATION_NETWORK", message.clone()));
-                return Err(Error::App(message));
+                return Err(Error::App(message.into()));
             }
             for key in &missing {
                 context.check_deadline()?;
@@ -1089,7 +1091,7 @@ pub fn resolve_document_citations(
                             diagnostic = diagnostic.with_span(span);
                         }
                         context.emit_diagnostic(diagnostic);
-                        return Err(Error::App(message));
+                        return Err(Error::App(message.into()));
                     }
                 }
             }
@@ -1125,7 +1127,9 @@ fn inject_references(
     let mut present: BTreeSet<String> = list
         .iter()
         .filter_map(|item| match item {
-            MetaValue::MetaMap(map) => map.get("id").map(weavon_core::shared::stringify_meta),
+            MetaValue::MetaMap(map) => map
+                .get("id")
+                .map(|v| weavon_core::shared::stringify_meta(v).into_string()),
             _ => None,
         })
         .collect();

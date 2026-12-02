@@ -13,11 +13,11 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use weavon_ast::{Inline, Text};
+use weavon_ast::{Attr, Inline, Text};
 
 use super::emoji::replace_emoji_with_aliases;
 use super::tables::{CLASSES, COMMONMARK_ASCII, PANDOC_ASCII};
-use super::text::{Purpose, identifier_text, stringify};
+use super::text::{Purpose, identifier_text};
 use crate::{Extension, Extensions};
 
 /// The class of a character that the identifier rules use.
@@ -35,7 +35,17 @@ pub(super) enum Class {
     Space,
 }
 
+#[inline]
 fn class(c: char) -> Option<Class> {
+    if c.is_ascii() {
+        return match c {
+            'a'..='z' | 'A'..='Z' => Some(Class::Letter),
+            '0'..='9' => Some(Class::Number),
+            '_' => Some(Class::Connector),
+            ' ' => Some(Class::Space),
+            _ => None,
+        };
+    }
     let code = u32::from(c);
     let index = CLASSES
         .binary_search_by(|&(low, high, _)| {
@@ -59,21 +69,30 @@ pub fn is_haskell_space(c: char) -> bool {
 /// The `isAlphaNum` function of GHC: Unicode General Categories L* and N*
 /// (excluding `Other_Alphabetic` combining marks such as U+0345).
 pub fn is_haskell_alphanum(c: char) -> bool {
-    matches!(class(c), Some(Class::Letter | Class::Number))
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric()
+    } else {
+        matches!(class(c), Some(Class::Letter | Class::Number))
+    }
 }
 
 /// The `isSpace` function of GHC: the ASCII controls from tab to carriage return, and Zs.
+#[inline]
 fn is_space(c: char) -> bool {
-    ('\t'..='\r').contains(&c) || class(c) == Some(Class::Space)
+    if c.is_ascii() {
+        matches!(c, ' ' | '\t'..='\r')
+    } else {
+        class(c) == Some(Class::Space)
+    }
 }
 
+#[inline]
 fn is_letter(c: char) -> bool {
-    class(c) == Some(Class::Letter)
-}
-
-/// Lowercases each character alone, as `Data.Text.toLower` does: `Σ` always gives `σ`.
-fn lowercase(text: &str) -> Text {
-    text.chars().flat_map(char::to_lowercase).collect()
+    if c.is_ascii() {
+        c.is_ascii_alphabetic()
+    } else {
+        class(c) == Some(Class::Letter)
+    }
 }
 
 fn ascii_form(table: &[(char, char)], c: char) -> Option<char> {
@@ -82,6 +101,432 @@ fn ascii_form(table: &[(char, char)], c: char) -> Option<char> {
     }
     let index = table.binary_search_by_key(&c, |&(from, _)| from).ok()?;
     table.get(index).map(|&(_, to)| to)
+}
+
+/// Maximum recursion depth before falling back to an explicit heap stack.
+const MAX_STACK_DEPTH: usize = 32;
+
+fn emoji_alias(attr: &Attr) -> Option<&str> {
+    match (
+        attr.id.as_str(),
+        attr.classes.as_slice(),
+        attr.attributes.as_slice(),
+    ) {
+        ("", [class], [(key, alias)]) if class == "emoji" && key == "data-emoji" => Some(alias),
+        _ => None,
+    }
+}
+
+fn estimate_capacity(inlines: &[Inline], depth: usize) -> usize {
+    let mut cap = 0usize;
+    for inline in inlines {
+        cap = cap.saturating_add(match inline {
+            Inline::Str(text) | Inline::Math(_, text) => text.len(),
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                text.len()
+            }
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => 1,
+            Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => 1,
+            Inline::RawInline(..) | Inline::Note(_) => 0,
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                if let Some(alias) = emoji_alias(attr) {
+                    alias.len().max(if depth < 4 {
+                        estimate_capacity(content, depth + 1)
+                    } else {
+                        0
+                    })
+                } else if depth < 4 {
+                    estimate_capacity(content, depth + 1)
+                } else {
+                    content.len().saturating_mul(6)
+                }
+            }
+            Inline::Quoted(_, content)
+            | Inline::Emph(content)
+            | Inline::Underline(content)
+            | Inline::Strong(content)
+            | Inline::Strikeout(content)
+            | Inline::Superscript(content)
+            | Inline::Subscript(content)
+            | Inline::SmallCaps(content) => {
+                if depth < 4 {
+                    estimate_capacity(content, depth + 1)
+                } else {
+                    content.len().saturating_mul(6)
+                }
+            }
+            Inline::Cite(b) => {
+                let (_, content) = &**b;
+                if depth < 4 {
+                    estimate_capacity(content, depth + 1)
+                } else {
+                    content.len().saturating_mul(6)
+                }
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, content, _) = &**b;
+                if depth < 4 {
+                    estimate_capacity(content, depth + 1)
+                } else {
+                    content.len().saturating_mul(6)
+                }
+            }
+        });
+    }
+    cap
+}
+
+trait IdSink {
+    fn push_str(&mut self, text: &str);
+    fn push_space(&mut self);
+}
+
+struct PandocSink {
+    out: Text,
+    fold: Option<&'static [(char, char)]>,
+    in_word: bool,
+    pending_dash: bool,
+    seen_letter: bool,
+}
+
+impl PandocSink {
+    fn new(capacity: usize, fold: Option<&'static [(char, char)]>) -> Self {
+        Self {
+            out: Text::with_capacity(capacity),
+            fold,
+            in_word: false,
+            pending_dash: false,
+            seen_letter: false,
+        }
+    }
+
+    #[inline]
+    fn start_word(&mut self) {
+        if !self.in_word {
+            if self.pending_dash && self.seen_letter {
+                self.out.push('-');
+            }
+            self.pending_dash = false;
+            self.in_word = true;
+        }
+    }
+
+    #[inline]
+    fn push_ascii_byte(&mut self, b: u8) {
+        match b {
+            b'a'..=b'z' => {
+                self.start_word();
+                self.seen_letter = true;
+                self.out.push(char::from(b));
+            }
+            b'A'..=b'Z' => {
+                self.start_word();
+                self.seen_letter = true;
+                self.out.push(char::from(b | 0x20));
+            }
+            b'0'..=b'9' | b'_' | b'-' | b'.' => {
+                self.start_word();
+                if self.seen_letter {
+                    self.out.push(char::from(b));
+                }
+            }
+            b' ' | b'\t'..=b'\r' => self.push_space(),
+            _ => {}
+        }
+    }
+
+    fn push_lower_char(&mut self, c: char) {
+        if is_space(c) {
+            self.push_space();
+            return;
+        }
+        let kept =
+            matches!(c, '_' | '-' | '.') || matches!(class(c), Some(Class::Letter | Class::Number));
+        if !kept {
+            return;
+        }
+        self.start_word();
+        let folded = match self.fold {
+            Some(table) => ascii_form(table, c),
+            None => Some(c),
+        };
+        if let Some(fc) = folded {
+            if self.seen_letter {
+                self.out.push(fc);
+            } else if is_letter(fc) {
+                self.seen_letter = true;
+                self.out.push(fc);
+            }
+        }
+    }
+
+    fn finish(self) -> Text {
+        if self.seen_letter {
+            self.out
+        } else {
+            Text::default()
+        }
+    }
+}
+
+impl IdSink for PandocSink {
+    fn push_str(&mut self, text: &str) {
+        if text.is_ascii() {
+            for &b in text.as_bytes() {
+                self.push_ascii_byte(b);
+            }
+            return;
+        }
+        for c in text.chars() {
+            if c.is_ascii() {
+                self.push_ascii_byte(c as u8);
+            } else {
+                for lc in c.to_lowercase() {
+                    self.push_lower_char(lc);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn push_space(&mut self) {
+        if self.in_word {
+            self.in_word = false;
+            self.pending_dash = true;
+        }
+    }
+}
+
+struct GfmSink {
+    out: Text,
+    fold: Option<&'static [(char, char)]>,
+}
+
+impl GfmSink {
+    fn new(capacity: usize, fold: Option<&'static [(char, char)]>) -> Self {
+        Self {
+            out: Text::with_capacity(capacity),
+            fold,
+        }
+    }
+
+    #[inline]
+    fn push_ascii_byte(&mut self, b: u8) {
+        match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => self.out.push(char::from(b)),
+            b'A'..=b'Z' => self.out.push(char::from(b | 0x20)),
+            b' ' | b'\t'..=b'\r' => self.out.push('-'),
+            _ => {}
+        }
+    }
+
+    fn push_lower_char(&mut self, c: char) {
+        if c == '-' || c == '_' {
+            self.out.push(c);
+        } else if is_space(c) {
+            self.out.push('-');
+        } else if class(c).is_some_and(|class| class != Class::Space)
+            && let Some(fc) = self.fold.map_or(Some(c), |table| ascii_form(table, c))
+        {
+            self.out.push(fc);
+        }
+    }
+
+    fn finish(self) -> Text {
+        if self.out.is_empty() {
+            Text::default()
+        } else {
+            self.out
+        }
+    }
+}
+
+impl IdSink for GfmSink {
+    fn push_str(&mut self, text: &str) {
+        if text.is_ascii() {
+            for &b in text.as_bytes() {
+                self.push_ascii_byte(b);
+            }
+            return;
+        }
+        for c in text.chars() {
+            if c.is_ascii() {
+                self.push_ascii_byte(c as u8);
+            } else {
+                for lc in c.to_lowercase() {
+                    self.push_lower_char(lc);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn push_space(&mut self) {
+        self.out.push('-');
+    }
+}
+
+fn feed_inlines<S: IdSink>(inlines: &[Inline], purpose: Purpose, sink: &mut S, depth: usize) {
+    if depth >= MAX_STACK_DEPTH {
+        feed_inlines_iterative(inlines, purpose, sink);
+        return;
+    }
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) if purpose == Purpose::PandocIdentifier && !text.is_ascii() => {
+                sink.push_str(&replace_emoji_with_aliases(text));
+            }
+            Inline::Str(text) | Inline::Math(_, text) => {
+                sink.push_str(text);
+            }
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                sink.push_str(text);
+            }
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => sink.push_space(),
+            Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
+                sink.push_space();
+            }
+            Inline::RawInline(..) | Inline::Note(_) => {}
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                match emoji_alias(attr).filter(|_| purpose != Purpose::Text) {
+                    Some(alias) => sink.push_str(alias),
+                    None => feed_inlines(content, purpose, sink, depth + 1),
+                }
+            }
+            Inline::Quoted(_, content)
+            | Inline::Emph(content)
+            | Inline::Underline(content)
+            | Inline::Strong(content)
+            | Inline::Strikeout(content)
+            | Inline::Superscript(content)
+            | Inline::Subscript(content)
+            | Inline::SmallCaps(content) => feed_inlines(content, purpose, sink, depth + 1),
+            Inline::Cite(b) => {
+                let (_, content) = &**b;
+                feed_inlines(content, purpose, sink, depth + 1)
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, content, _) = &**b;
+                feed_inlines(content, purpose, sink, depth + 1)
+            }
+        }
+    }
+}
+
+fn feed_inlines_iterative<S: IdSink>(inlines: &[Inline], purpose: Purpose, sink: &mut S) {
+    let mut stack: Vec<&Inline> = inlines.iter().rev().collect();
+    while let Some(inline) = stack.pop() {
+        match inline {
+            Inline::Str(text) if purpose == Purpose::PandocIdentifier && !text.is_ascii() => {
+                sink.push_str(&replace_emoji_with_aliases(text));
+            }
+            Inline::Str(text) | Inline::Math(_, text) => {
+                sink.push_str(text);
+            }
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                sink.push_str(text);
+            }
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => sink.push_space(),
+            Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
+                sink.push_space();
+            }
+            Inline::RawInline(..) | Inline::Note(_) => {}
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                match emoji_alias(attr).filter(|_| purpose != Purpose::Text) {
+                    Some(alias) => sink.push_str(alias),
+                    None => stack.extend(content.iter().rev()),
+                }
+            }
+            Inline::Quoted(_, content)
+            | Inline::Emph(content)
+            | Inline::Underline(content)
+            | Inline::Strong(content)
+            | Inline::Strikeout(content)
+            | Inline::Superscript(content)
+            | Inline::Subscript(content)
+            | Inline::SmallCaps(content) => stack.extend(content.iter().rev()),
+            Inline::Cite(b) => {
+                let (_, content) = &**b;
+                stack.extend(content.iter().rev())
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, content, _) = &**b;
+                stack.extend(content.iter().rev())
+            }
+        }
+    }
+}
+
+fn is_shallow_ascii_inlines(inlines: &[Inline], depth: usize) -> bool {
+    if depth >= MAX_STACK_DEPTH {
+        return false;
+    }
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) | Inline::Math(_, text) => {
+                if !text.is_ascii() {
+                    return false;
+                }
+            }
+            Inline::Code(b) => {
+                let (_, text) = &**b;
+                if !text.is_ascii() {
+                    return false;
+                }
+            }
+            Inline::Space
+            | Inline::SoftBreak
+            | Inline::LineBreak
+            | Inline::RawInline(..)
+            | Inline::Note(_) => {}
+            Inline::Span(b) => {
+                let (attr, content) = &**b;
+                match emoji_alias(attr) {
+                    Some(alias) => {
+                        if !alias.is_ascii() {
+                            return false;
+                        }
+                    }
+                    None => {
+                        if !is_shallow_ascii_inlines(content, depth + 1) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            Inline::Quoted(_, content)
+            | Inline::Emph(content)
+            | Inline::Underline(content)
+            | Inline::Strong(content)
+            | Inline::Strikeout(content)
+            | Inline::Superscript(content)
+            | Inline::Subscript(content)
+            | Inline::SmallCaps(content) => {
+                if !is_shallow_ascii_inlines(content, depth + 1) {
+                    return false;
+                }
+            }
+            Inline::Cite(b) => {
+                let (_, content) = &**b;
+                if !is_shallow_ascii_inlines(content, depth + 1) {
+                    return false;
+                }
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                let (_, content, _) = &**b;
+                if !is_shallow_ascii_inlines(content, depth + 1) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Returns the automatic identifier of a heading with the Pandoc rules.
@@ -118,56 +563,21 @@ fn ascii_form(table: &[(char, char)], c: char) -> Option<char> {
 pub fn auto_identifier(inlines: &[Inline], extensions: Extensions) -> Text {
     let gfm = extensions.contains(Extension::GfmAutoIdentifiers);
     let ascii = extensions.contains(Extension::AsciiIdentifiers);
-    let text = if gfm || ascii {
-        identifier_text(inlines, Purpose::PandocIdentifier)
+    let purpose = if gfm || ascii {
+        Purpose::PandocIdentifier
     } else {
-        stringify(inlines)
+        Purpose::Text
     };
-    let lower = lowercase(&text);
     let fold = ascii.then_some(&PANDOC_ASCII[..]);
+    let capacity = estimate_capacity(inlines, 0);
     if gfm {
-        return gfm_identifier(&lower, fold);
+        let mut sink = GfmSink::new(capacity, fold);
+        feed_inlines(inlines, purpose, &mut sink, 0);
+        return sink.finish();
     }
-    let joined = lower
-        .split(is_space)
-        .map(|word| {
-            word.chars()
-                .filter(|&c| {
-                    matches!(c, '_' | '-' | '.')
-                        || matches!(class(c), Some(Class::Letter | Class::Number))
-                })
-                .collect::<Text>()
-        })
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let mut out: Text = match fold {
-        Some(table) => joined
-            .chars()
-            .filter_map(|c| ascii_form(table, c))
-            .collect(),
-        None => joined,
-    };
-    match out.find(is_letter) {
-        Some(start) => out.split_off(start),
-        None => Text::new(),
-    }
-}
-
-fn gfm_identifier(lower: &str, fold: Option<&[(char, char)]>) -> Text {
-    let mut out = Text::with_capacity(lower.len());
-    for c in lower.chars() {
-        if c == '-' || c == '_' {
-            out.push(c);
-        } else if is_space(c) {
-            out.push('-');
-        } else if class(c).is_some_and(|class| class != Class::Space)
-            && let Some(c) = fold.map_or(Some(c), |table| ascii_form(table, c))
-        {
-            out.push(c);
-        }
-    }
-    out
+    let mut sink = PandocSink::new(capacity, fold);
+    feed_inlines(inlines, purpose, &mut sink, 0);
+    sink.finish()
 }
 
 /// Returns the automatic identifier of a heading with the rules of the
@@ -195,9 +605,34 @@ fn gfm_identifier(lower: &str, fold: Option<&[(char, char)]>) -> Text {
 /// ```
 pub fn commonmark_auto_identifier(inlines: &[Inline], extensions: Extensions) -> Text {
     let ascii = extensions.contains(Extension::AsciiIdentifiers);
+    let fold = ascii.then_some(&COMMONMARK_ASCII[..]);
+    if is_shallow_ascii_inlines(inlines, 0) {
+        let capacity = estimate_capacity(inlines, 0);
+        let mut sink = GfmSink::new(capacity, fold);
+        feed_inlines(inlines, Purpose::CommonmarkIdentifier, &mut sink, 0);
+        return sink.finish();
+    }
     let text = identifier_text(inlines, Purpose::CommonmarkIdentifier);
-    let lower = lowercase(&replace_emoji_with_aliases(&text));
-    gfm_identifier(&lower, ascii.then_some(&COMMONMARK_ASCII[..]))
+    let replaced = replace_emoji_with_aliases(&text);
+    let mut sink = GfmSink::new(replaced.len(), fold);
+    sink.push_str(&replaced);
+    sink.finish()
+}
+
+fn push_usize(out: &mut String, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        out.push(char::from(b));
+    }
 }
 
 /// The identifiers of one document with the Pandoc rules.
@@ -242,7 +677,10 @@ impl IdentifierSet {
     /// assert!(!ids.register("a-1"));
     /// ```
     pub fn register(&mut self, id: &str) -> bool {
-        self.used.insert(id.to_owned())
+        if self.used.contains(id) {
+            return false;
+        }
+        self.used.insert(weavon_ast::Text::new(id))
     }
 
     /// Returns a unique identifier for `base` and records it.
@@ -258,19 +696,34 @@ impl IdentifierSet {
     /// ```
     pub fn unique(&mut self, base: &str) -> Text {
         let base = if base.is_empty() { "section" } else { base };
-        if self.used.insert(base.to_owned()) {
-            return base.to_owned();
+        if !self.used.contains(base) {
+            let owned = base.to_owned();
+            self.used.insert(owned.clone().into());
+            return owned.into();
         }
-        let next = self.next_suffix.entry(base.to_owned()).or_insert(1);
+        let next = match self.next_suffix.get_mut(base) {
+            Some(next) => next,
+            None => self
+                .next_suffix
+                .entry(weavon_ast::Text::new(base))
+                .or_insert(1),
+        };
+        let mut candidate = String::with_capacity(base.len() + 12);
+        candidate.push_str(base);
+        candidate.push('-');
+        let prefix_len = candidate.len();
         loop {
             #[cfg(test)]
             {
                 self.probes += 1;
             }
-            let candidate = format!("{base}-{next}");
+            candidate.truncate(prefix_len);
+            push_usize(&mut candidate, *next);
             *next += 1;
-            if self.used.insert(candidate.clone()) {
-                return candidate;
+            if !self.used.contains(candidate.as_str()) {
+                let text = Text::new(&candidate);
+                self.used.insert(text.clone());
+                return text;
             }
         }
     }
@@ -318,7 +771,7 @@ impl CommonmarkIdentifierSet {
     /// ```
     pub fn with_explicit<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            counts: ids.into_iter().map(|id| (id.to_owned(), 0)).collect(),
+            counts: ids.into_iter().map(|id| (Text::new(id), 0)).collect(),
         }
     }
 
@@ -333,11 +786,11 @@ impl CommonmarkIdentifierSet {
         match self.counts.get_mut(base) {
             Some(count) => {
                 *count += 1;
-                format!("{base}-{count}")
+                format!("{base}-{count}").into()
             }
             None => {
-                self.counts.insert(base.to_owned(), 0);
-                base.to_owned()
+                self.counts.insert(weavon_ast::Text::new(base), 0);
+                weavon_ast::Text::new(base)
             }
         }
     }
@@ -398,9 +851,9 @@ mod tests {
     }
 
     fn emoji_span(alias: &str, emoji: &str) -> Inline {
-        Inline::Span(
+        Inline::span(
             weavon_ast::Attr {
-                id: String::new(),
+                id: weavon_ast::Text::default(),
                 classes: vec!["emoji".into()],
                 attributes: vec![("data-emoji".into(), alias.into())],
             },
@@ -443,7 +896,7 @@ mod tests {
         let heading = [
             Inline::Str("Use".into()),
             Inline::Space,
-            Inline::Code(weavon_ast::Attr::default(), "\u{1F44D}".into()),
+            Inline::code(weavon_ast::Attr::default(), "\u{1F44D}".into()),
             Inline::Space,
             Inline::Math(weavon_ast::MathType::InlineMath, "\u{1F44D}".into()),
             Inline::Space,
@@ -467,5 +920,80 @@ mod tests {
         ids.unique("x");
         assert!(!ids.register("x"));
         assert!(ids.register("y"));
+    }
+
+    #[test]
+    fn ascii_class_fast_path_matches_table() {
+        for byte in 0u8..=127u8 {
+            let c = char::from(byte);
+            let code = u32::from(c);
+            let from_table = CLASSES
+                .binary_search_by(|&(low, high, _)| {
+                    if high < code {
+                        Ordering::Less
+                    } else if low > code {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Equal
+                    }
+                })
+                .ok()
+                .and_then(|idx| CLASSES.get(idx))
+                .map(|&(_, _, cl)| cl);
+            assert_eq!(class(c), from_table, "byte {byte:#x}");
+            assert_eq!(
+                is_space(c),
+                ('\t'..='\r').contains(&c) || from_table == Some(Class::Space),
+                "is_space byte {byte:#x}"
+            );
+            assert_eq!(
+                is_letter(c),
+                from_table == Some(Class::Letter),
+                "is_letter byte {byte:#x}"
+            );
+        }
+        for quote in ['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}'] {
+            assert_eq!(class(quote), None);
+            assert!(!is_space(quote));
+        }
+    }
+
+    #[test]
+    fn ascii_identifiers_preserve_separators_for_dropped_non_ascii_words() {
+        let ascii = Extensions::from_list(&[Extension::AsciiIdentifiers]);
+        let heading = |text: &str| vec![Inline::Str(text.into())];
+        assert_eq!(auto_identifier(&heading("a 中 b"), ascii), "a--b");
+        assert_eq!(auto_identifier(&heading("a 中"), ascii), "a-");
+        assert_eq!(auto_identifier(&heading("3. 中 a"), ascii), "a");
+        assert_eq!(auto_identifier(&heading("123 ! - _"), ascii), "");
+        assert_eq!(auto_identifier(&heading("a! ! b"), ascii), "a-b");
+        assert_eq!(auto_identifier(&heading("a - b"), ascii), "a---b");
+    }
+
+    #[test]
+    fn deep_heading_inlines_match_flat() {
+        let mut inner = vec![
+            Inline::Str("Hello".into()),
+            Inline::Space,
+            Inline::Str("World".into()),
+        ];
+        for _ in 0..80 {
+            inner = vec![Inline::Emph(inner)];
+        }
+        assert_eq!(
+            auto_identifier(&inner, Extensions::default()),
+            "hello-world"
+        );
+        assert_eq!(
+            auto_identifier(
+                &inner,
+                Extensions::from_list(&[Extension::GfmAutoIdentifiers])
+            ),
+            "hello-world"
+        );
+        assert_eq!(
+            commonmark_auto_identifier(&inner, Extensions::default()),
+            "hello-world"
+        );
     }
 }

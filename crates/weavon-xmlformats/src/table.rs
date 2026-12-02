@@ -139,9 +139,11 @@ pub(crate) fn read<'a>(
     let mut table = Table {
         attr: if docbook {
             let mut attributes = id(el);
-            attributes
-                .classes
-                .extend(attr(el, "class").split_whitespace().map(str::to_owned));
+            attributes.classes.extend(
+                attr(el, "class")
+                    .split_whitespace()
+                    .map(weavon_ast::Text::new),
+            );
             for (field, key) in [("role", "role"), ("tabstyle", "custom-style")] {
                 if let Some(value) = el.attr_local(field) {
                     attributes.attributes.push((key.into(), value.into()));

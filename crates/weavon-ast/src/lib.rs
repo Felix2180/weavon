@@ -42,6 +42,7 @@
 //! permits 16384 levels.
 
 pub mod callout;
+mod case_fold;
 pub mod diff;
 mod drop;
 pub mod json;

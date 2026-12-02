@@ -5,7 +5,7 @@
 
 use weavon::{CompatMode, Error, did_you_mean, formats, supported_extensions_for_mode};
 
-use crate::info::{INPUT_FORMATS, OUTPUT_FORMATS};
+use crate::info::{input_formats, output_formats};
 use crate::opts::OPTIONS;
 
 use super::NATIVE_OPTIONS;
@@ -16,7 +16,7 @@ pub fn option_hint(typed: &str) -> Option<String> {
     let name = typed.strip_prefix("--")?;
     let known = OPTIONS
         .iter()
-        .flat_map(|def| def.long.iter().copied())
+        .flat_map(crate::opts::OptDef::long_names)
         .chain(NATIVE_OPTIONS.iter().map(|def| def.long))
         .chain(["compat"]);
     did_you_mean(name, known).map(|near| format!("Did you mean '--{near}'?"))
@@ -33,18 +33,12 @@ pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
     let near = match error {
         Error::UnknownReader(name) => did_you_mean(
             name,
-            INPUT_FORMATS
-                .iter()
-                .copied()
-                .chain(formats::native_reader_names().iter().copied()),
+            input_formats().chain(formats::native_reader_names().iter().copied()),
         )?
         .to_owned(),
         Error::UnknownWriter(name) => did_you_mean(
             name,
-            OUTPUT_FORMATS
-                .iter()
-                .copied()
-                .chain(formats::native_writer_names().iter().copied()),
+            output_formats().chain(formats::native_writer_names().iter().copied()),
         )?
         .to_owned(),
         Error::UnsupportedExtension { extension, format } => {

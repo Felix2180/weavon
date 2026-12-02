@@ -135,7 +135,7 @@ fn to_json(cx: &Cx, value: &Value, depth: usize) -> Result<Json, Fail> {
         Value::Boolean(flag) => Json::Bool(*flag),
         Value::Integer(number) => Json::Number(*number as f64),
         Value::Number(number) => Json::Number(*number),
-        Value::String(text) => Json::String(text.text()),
+        Value::String(text) => Json::String((text.text()).into_string()),
         Value::UserData(data) => {
             if let Ok(Value::Function(tojson)) = data.metatable().and_then(|mt| mt.get("__tojson"))
             {
@@ -176,7 +176,7 @@ fn custom_json(value: &Value, tojson: &mlua::Function) -> Result<Json, Fail> {
         Fail::Error(PeekError::Thrown(message))
     })?;
     Ok(Json::Raw(match result {
-        Value::String(text) => text.text(),
+        Value::String(text) => (text.text()).into_string(),
         other => other.to_string()?,
     }))
 }
@@ -224,7 +224,7 @@ fn table_json(cx: &Cx, table: &Table, depth: usize) -> Result<Json, Fail> {
     for pair in table.pairs::<Value, Value>() {
         let (key, item) = pair?;
         let key = match &key {
-            Value::String(text) => text.text(),
+            Value::String(text) => text.text().into_string(),
             Value::Integer(_) | Value::Number(_) => key.to_string()?,
             other => return Err(Fail::Key(described_type(other))),
         };

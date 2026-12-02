@@ -17,26 +17,27 @@ impl Html<'_> {
         }
     }
 
-    pub(super) fn revealjs_code_block(&self, attr: &Attr, code: &str, extra: &Attrs) -> Doc {
+    pub(super) fn revealjs_code_block(&mut self, attr: &Attr, code: &str, extra: &Attrs) {
         let mut attr = attr.clone();
         if let Some(language) = attr.classes.first_mut() {
-            *language = format!("language-{language}");
+            *language = format!("language-{language}").into();
         }
-        let mut doc = if extra.is_empty() {
-            lit_static("<pre>")
+        if extra.is_empty() {
+            self.out.text("<pre>");
         } else {
             // Attributes from an explicit wrapper can wrap.
-            self.open("pre", extra)
-        };
-        doc += lit_static("<code");
+            self.open("pre", extra);
+        }
+        self.out.text("<code");
         for (key, value) in self.attrs(&attr) {
             let value = escape_attribute(&value, false);
-            doc += lit(&format!(" {key}=\"{value}\""));
+            self.out.text(&format!(" {key}=\"{value}\""));
         }
-        doc += lit_static(">");
-        doc += flush(lit(&escape_attribute(code, false)));
-        doc += lit_static("</code></pre>");
-        doc
+        self.out.text(">");
+        self.out.open_flush();
+        self.out.text(&escape_attribute(code, false));
+        self.out.close();
+        self.out.text("</code></pre>");
     }
 
     pub(super) fn list_item_class(&self) -> Attrs {
@@ -55,7 +56,7 @@ impl Html<'_> {
         attrs: &Attrs,
         number: Option<&SectionNumber>,
         depth: usize,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let title = section.level < slides.level;
         let split = if title {
             section
@@ -69,9 +70,14 @@ impl Html<'_> {
         let (blocks, descendants) = section.rest.split_at(split);
         let name = if self.html5() { "section" } else { "div" };
         let untitled = slides::untitled(section.inlines);
-        let mut body = if untitled {
-            empty()
-        } else {
+        let wrap =
+            title && self.revealjs() && self.slide_group_depth == 0 && !descendants.is_empty();
+        if wrap {
+            self.out.text("<section>\n");
+        }
+        self.open(name, attrs);
+        self.out.newline();
+        if !untitled {
             let level = if slides.format == SlideFormat::Slidy {
                 1
             } else {
@@ -84,46 +90,50 @@ impl Html<'_> {
                 number,
                 section.inlines,
                 depth,
-            )?
-        };
+            )?;
+        }
         if self.block_level == 0 {
-            self.flush_notes(&mut body, ReferenceLocation::EndOfBlock, "")?;
+            self.flush_notes(ReferenceLocation::EndOfBlock, "")?;
         }
-        let children = self.section_content(
-            blocks,
-            section.rest_spans.and_then(|spans| spans.get(..split)),
-            depth,
-            "\n",
-            &[],
-        )?;
-        if (untitled && !children.is_empty()) || (title && children.is_empty()) {
-            body += lit_static("\n");
-            body += children;
-        } else {
-            self.then_section_children(&mut body, children, blocks);
-        }
-        self.flush_leaf_section_notes(&mut body, section.rest)?;
-        let mut slide = self.block_element(name, attrs, body);
-        if title {
-            let wrap = self.revealjs() && self.slide_group_depth == 0 && !descendants.is_empty();
-            self.slide_group_depth += 1;
-            let children = self.section_units(
-                descendants,
-                section.rest_spans.and_then(|spans| spans.get(split..)),
+        let children = self.record(|w| {
+            w.section_content(
+                blocks,
+                section.rest_spans.and_then(|spans| spans.get(..split)),
                 depth,
                 "\n",
                 &[],
-            );
+            )
+        })?;
+        if (untitled && !children.is_empty()) || (title && children.is_empty()) {
+            self.out.newline();
+            self.emit(children);
+        } else {
+            self.then_section_children(children, blocks);
+        }
+        self.flush_leaf_section_notes(section.rest)?;
+        self.out.newline();
+        self.close(name);
+        if title {
+            self.slide_group_depth += 1;
+            let result = self.stream_then_lines(|w| {
+                w.section_units(
+                    descendants,
+                    section.rest_spans.and_then(|spans| spans.get(split..)),
+                    depth,
+                    "\n",
+                    &[],
+                )
+            });
             self.slide_group_depth -= 1;
-            then_lines(&mut slide, children?);
+            result?;
             if wrap {
-                slide = lit_static("<section>\n") + slide + lit_static("</section>");
+                self.out.text("</section>");
             } else {
-                slide += cr();
+                self.out.cr();
             }
         }
         self.toc_open.pop();
-        Ok(slide)
+        Ok(())
     }
 
     pub(super) fn section_children<B: Borrow<Block>>(
@@ -132,7 +142,7 @@ impl Html<'_> {
         spans: Option<&[usize]>,
         depth: usize,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         if self.slides.is_some() {
             self.section_content(blocks, spans, depth, "\n", extra)
         } else {
@@ -147,7 +157,7 @@ impl Html<'_> {
         depth: usize,
         separator: &str,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let Some(slides) = self.slides else {
             return self.section_units(blocks, spans, depth, separator, extra);
         };
@@ -196,7 +206,7 @@ impl Html<'_> {
         depth: usize,
         separator: &str,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let mut pauses = blocks
             .iter()
             .enumerate()
@@ -219,27 +229,34 @@ impl Html<'_> {
         (first, pauses): (usize, impl Iterator<Item = usize>),
         depth: usize,
         (separator, class): (&str, &str),
-        mut render: impl FnMut(&mut Self, &[B], std::ops::Range<usize>, usize) -> Result<Doc>,
-    ) -> Result<Doc> {
-        let mut doc = render(self, &blocks[..first], 0..first, depth)?;
+        mut render: impl FnMut(&mut Self, &[B], std::ops::Range<usize>, usize) -> Result<()>,
+    ) -> Result<()> {
+        let mark = self.out.mark();
+        render(self, &blocks[..first], 0..first, depth)?;
         let attrs = [("class".into(), class.into())];
         let mut start = first + 1;
         for end in pauses.chain(std::iter::once(blocks.len())) {
             if let Some(group) = blocks.get(start..end).filter(|group| !group.is_empty()) {
-                let body = render(self, group, start..end, self.enter(depth)?)?;
-                if !doc.is_empty() {
-                    doc += lit(separator);
+                let inner = self.enter(depth)?;
+                let body = self.record(|w| render(w, group, start..end, inner))?;
+                if self.out.wrote_since(mark) {
+                    self.out.text(separator);
                 }
-                doc += if separator.is_empty() {
-                    self.inline_element("div", &attrs, body)
+                if separator.is_empty() {
+                    self.open("div", &attrs);
+                    self.emit(body);
+                    self.close("div");
                 } else if body.is_empty() {
-                    self.inline_element("div", &attrs, lit_static("\n"))
+                    self.out.recycle(body);
+                    self.open("div", &attrs);
+                    self.out.newline();
+                    self.close("div");
                 } else {
-                    self.block_element("div", &attrs, body)
-                };
+                    self.block_element_of("div", &attrs, body);
+                }
             }
             start = end + 1;
         }
-        Ok(doc)
+        Ok(())
     }
 }

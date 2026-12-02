@@ -1,9 +1,11 @@
+use weavon_ast::Text;
+
 use super::groups::paired_bars;
 use super::{
     EXPECTING_DELIMITER, EXPECTING_END_START, EXPECTING_SPACE, LIMIT_FUNCS, Parsed, Parser, Stop,
-    char_class, classed, flatten, primes, single,
+    char_class, char_text, classed, flatten, primes, single,
 };
-use crate::symbols::{NEGATIONS, SYMBOLS};
+use crate::symbols::negation;
 use crate::tree::{Aligns, Alphabet, Class, Exp, Mark, Space, Wrap};
 
 const fn space(width: &'static str, text: &'static str) -> Space {
@@ -164,26 +166,23 @@ pub(super) const SIZES: &[(&str, &str)] = &[
 
 /// The class and the text of the delimiter command `name`, when the sorted
 /// list `accepted` holds it.
-pub(super) fn delimiter_command(name: &str, accepted: &[&str]) -> Option<(Class, &'static str)> {
+pub(super) fn delimiter_command(
+    name: &str,
+    is_accepted: fn(&str) -> bool,
+) -> Option<(Class, &'static str)> {
     match name {
         "{" => Some((Class::Open, "{")),
         "}" => Some((Class::Close, "}")),
         "|" => Some((Class::Close, "\u{2225}")),
-        _ => accepted
-            .binary_search(&name)
-            .ok()
-            .and_then(|_| symbol(name)),
+        _ => is_accepted(name).then(|| symbol(name)).flatten(),
     }
 }
 
 pub(super) fn symbol(name: &str) -> Option<(Class, &'static str)> {
-    let i = SYMBOLS
-        .binary_search_by(|(n, _, _, _)| (*n).cmp(name))
-        .ok()?;
-    let (_, class, text, _) = SYMBOLS.get(i)?;
+    let (class, text) = crate::symbols::symbol(name)?;
     let class = match class {
         Class::Func if LIMIT_FUNCS.contains(&name) => Class::FuncLimits,
-        other => *other,
+        other => other,
     };
     Some((class, text))
 }
@@ -193,7 +192,7 @@ pub(super) fn lookup<T: 'static>(table: &'static [(&str, T)], name: &str) -> Opt
 }
 
 pub(super) fn sym(class: Class, text: &str) -> Exp {
-    Exp::Sym(class, text.to_string())
+    Exp::Sym(class, Text::new(text))
 }
 
 impl Parser {
@@ -223,20 +222,20 @@ impl Parser {
                 self.pos += 1;
                 sym(Class::Rel, ":=")
             }
-            '=' | '<' | '>' | ':' => Exp::Sym(Class::Rel, c.to_string()),
-            ',' | ';' => Exp::Sym(Class::Punct, c.to_string()),
-            '(' | '[' | '|' => Exp::Sym(Class::Open, c.to_string()),
-            ')' | ']' => Exp::Sym(Class::Close, c.to_string()),
-            '.' | '/' | '!' | '?' | '@' => Exp::Sym(Class::Ord, c.to_string()),
-            '`' => Exp::Text(None, "\u{2018}".into()),
+            '=' | '<' | '>' | ':' => Exp::Sym(Class::Rel, char_text(c)),
+            ',' | ';' => Exp::Sym(Class::Punct, char_text(c)),
+            '(' | '[' | '|' => Exp::Sym(Class::Open, char_text(c)),
+            ')' | ']' => Exp::Sym(Class::Close, char_text(c)),
+            '.' | '/' | '!' | '?' | '@' => Exp::Sym(Class::Ord, char_text(c)),
+            '`' => Exp::Text(None, Text::const_new("\u{2018}")),
             c if !c.is_ascii() => match char_class(c) {
-                Some(class) => Exp::Sym(class, c.to_string()),
+                Some(class) => Exp::Sym(class, char_text(c)),
                 None => {
                     self.pos -= 1;
                     return self.fail(format!("the character '{c}' has no conversion"));
                 }
             },
-            c if c.is_ascii_alphabetic() => Exp::Sym(Class::Ident, c.to_string()),
+            c if c.is_ascii_alphabetic() => Exp::Sym(Class::Ident, char_text(c)),
             _ => {
                 self.pos -= 1;
                 return self.unexpected();
@@ -520,23 +519,20 @@ impl Parser {
         let start = self.pos;
         let exp = match self.argument() {
             Ok(Exp::Sym(Class::Rel, text)) if self.chars.get(start) != Some(&'{') => {
-                let negated = NEGATIONS
-                    .binary_search_by(|(base, _)| (*base).cmp(text.as_str()))
-                    .ok()
-                    .and_then(|i| NEGATIONS.get(i))
-                    .map_or_else(|| format!("{text}{SLASH}"), |(_, n)| (*n).to_string());
+                let negated = negation(text.as_str())
+                    .map_or_else(|| Text::from(format!("{text}{SLASH}")), Text::new);
                 Exp::Sym(Class::Rel, negated)
             }
             Ok(Exp::Sym(Class::Ident, text)) if self.chars.get(start) != Some(&'{') => {
-                Exp::Sym(Class::Ident, format!("{text}{SLASH}"))
+                Exp::Sym(Class::Ident, Text::from(format!("{text}{SLASH}")))
             }
             // An upright Greek letter is negated as a command, not as a
             // character.
             Ok(Exp::Sym(Class::IdentUpright, text)) if self.chars.get(start) == Some(&'\\') => {
-                Exp::Sym(Class::Ident, format!("{text}{SLASH}"))
+                Exp::Sym(Class::Ident, Text::from(format!("{text}{SLASH}")))
             }
             Ok(Exp::Num(text)) if self.chars.get(start) != Some(&'{') => {
-                Exp::Num(format!("{text}{SLASH}"))
+                Exp::Num(Text::from(format!("{text}{SLASH}")))
             }
             _ => {
                 self.pos = start;

@@ -289,7 +289,7 @@ fn slide_structure(bytes: &[u8]) -> (String, Vec<(String, Vec<String>)>) {
         .map(|shape| {
             let mut text = Vec::new();
             paragraphs(shape, &mut text);
-            (shape.name.local.clone(), text)
+            (shape.name.local.to_string(), text)
         })
         .collect();
     (layout_path, ordered_shapes)

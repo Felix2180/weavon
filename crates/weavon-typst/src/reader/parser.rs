@@ -71,7 +71,9 @@ pub(super) fn parse<'a>(source: &'a str, name: &str, depth: usize) -> Result<Vec
 
 pub(super) fn with_source_name(error: Error, name: &str) -> Error {
     match error {
-        Error::Parse(message) if !name.is_empty() => Error::Parse(format!("{name:?} {message}")),
+        Error::Parse(message) if !name.is_empty() => {
+            Error::Parse(format!("{name:?} {message}").into())
+        }
         error => error,
     }
 }
@@ -83,7 +85,7 @@ pub(super) fn error(source: &str, pos: usize, message: &str) -> Error {
         .rsplit('\n')
         .next()
         .map_or(1, |tail| tail.chars().count() + 1);
-    Error::Parse(format!("(line {line}, column {column}):\n{message}"))
+    Error::Parse(format!("(line {line}, column {column}):\n{message}").into())
 }
 
 struct Parser<'a> {
@@ -122,7 +124,7 @@ impl<'a> Parser<'a> {
     fn fail(&self, message: &str) -> Error {
         if self.pos == self.source.len() {
             let line = self.source.lines().count() + 2;
-            Error::Parse(format!("(line {line}, column 1):\n{message}"))
+            Error::Parse(format!("(line {line}, column 1):\n{message}").into())
         } else {
             error(self.source, self.pos, message)
         }

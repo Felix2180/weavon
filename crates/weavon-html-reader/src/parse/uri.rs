@@ -130,7 +130,7 @@ fn is_ip_literal(literal: &str) -> bool {
 
 /// Writes an authority as the URI library of Pandoc shows it: a password
 /// after the user name is `...`.
-fn push_authority(out: &mut String, authority: &str) {
+fn push_authority(out: &mut Text, authority: &str) {
     match authority.split_once('@') {
         Some((user, host)) => {
             match user.split_once(':') {
@@ -215,10 +215,10 @@ pub(crate) struct BaseUri {
 impl BaseUri {
     pub(super) fn new(parts: &UriParts<'_>) -> Self {
         BaseUri {
-            scheme: parts.scheme.map(str::to_owned),
-            authority: parts.authority.map(str::to_owned),
-            path: parts.path.to_owned(),
-            query: parts.query.map(str::to_owned),
+            scheme: parts.scheme.map(Text::new),
+            authority: parts.authority.map(Text::new),
+            path: Text::new(parts.path),
+            query: parts.query.map(Text::new),
         }
     }
 
@@ -291,7 +291,7 @@ pub(super) fn resolve_against(base: &UriParts<'_>, reference: &str) -> Option<Te
             reference.query,
         )
     };
-    let mut out = String::new();
+    let mut out = Text::default();
     if let Some(scheme) = scheme {
         out.push_str(scheme);
         out.push(':');

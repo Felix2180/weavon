@@ -264,11 +264,13 @@ impl Numbering<'_> {
     /// Numbers one block. Returns a caption paragraph to put before it.
     fn block(&mut self, block: &mut Block) -> Option<Block> {
         match block {
-            Block::Header(level, attr, inlines) => {
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
                 self.header(*level, attr, inlines);
                 return None;
             }
-            Block::Figure(attr, caption, body) => {
+            Block::Figure(b) => {
+                let (attr, caption, body) = &mut **b;
                 let id = figure_id(attr, body);
                 if let Some(id) = id {
                     let number = self.next(Kind::Figure);
@@ -278,9 +280,10 @@ impl Numbering<'_> {
                 }
             }
             Block::Para(inlines) => {
-                if let [Inline::Image(attr, alt, _)] = inlines.as_mut_slice()
-                    && attr.id.starts_with("fig:")
+                if let [Inline::Image(b)] = inlines.as_mut_slice()
+                    && b.0.id.starts_with("fig:")
                 {
+                    let (attr, alt, _) = &mut **b;
                     let number = self.next(Kind::Figure);
                     let title = self.words.titles[Kind::Figure.index()].clone();
                     prepend_inlines(alt, &format!("{title} {number}:"));
@@ -301,7 +304,8 @@ impl Numbering<'_> {
                     self.add(&id, Kind::Table, number, String::new());
                 }
             }
-            Block::Div(attr, children) if attr.id.starts_with("tbl:") => {
+            Block::Div(b) if b.0.id.starts_with("tbl:") => {
+                let (attr, children) = &mut **b;
                 if let Some(Block::Table(table)) = children
                     .iter_mut()
                     .find(|child| matches!(child, Block::Table(_)))
@@ -314,21 +318,23 @@ impl Numbering<'_> {
                     return None;
                 }
             }
-            Block::Div(attr, children) if attr.id.starts_with("eq:") => {
+            Block::Div(b) if b.0.id.starts_with("eq:") => {
+                let (attr, children) = &mut **b;
                 let id = attr.id.clone();
                 if let Some(number) = self.label_first_math(children) {
                     self.add(&id, Kind::Equation, number, String::new());
                 }
                 return None;
             }
-            Block::CodeBlock(attr, _) if attr.id.starts_with("lst:") => {
+            Block::CodeBlock(b) if b.0.id.starts_with("lst:") => {
+                let (attr, _) = &**b;
                 let number = self.next(Kind::Listing);
                 let id = attr.id.clone();
-                let caption = attr.get("caption").map(str::to_owned);
+                let caption = attr.get("caption").map(weavon_ast::Text::new);
                 self.add(&id, Kind::Listing, number.clone(), String::new());
                 if let Some(caption) = caption {
                     let title = &self.words.titles[Kind::Listing.index()];
-                    let mut inlines = vec![Inline::Str(format!("{title}\u{a0}{number}:"))];
+                    let mut inlines = vec![Inline::Str(format!("{title}\u{a0}{number}:").into())];
                     inlines.push(Inline::Space);
                     inlines.push(Inline::Str(caption));
                     return Some(Block::Para(inlines));
@@ -382,7 +388,8 @@ impl Numbering<'_> {
         let mut index = 0;
         while index < inlines.len() {
             match &mut inlines[index] {
-                Inline::Span(attr, children) if attr.id.starts_with("eq:") => {
+                Inline::Span(b) if b.0.id.starts_with("eq:") => {
+                    let (attr, children) = &mut **b;
                     let id = attr.id.clone();
                     if let Some(number) = self.label_math(children) {
                         self.add(&id, Kind::Equation, number, String::new());
@@ -396,7 +403,7 @@ impl Numbering<'_> {
                         let number = self.label_math(&mut children);
                         inlines.insert(
                             index,
-                            Inline::Span(Attr::new(id.clone(), vec![], vec![]), children),
+                            Inline::span(Attr::new(id.clone(), vec![], vec![]), children),
                         );
                         if let Some(number) = number {
                             self.add(&id, Kind::Equation, number, String::new());
@@ -437,16 +444,17 @@ impl Numbering<'_> {
 /// Returns the `fig:` identifier of a figure: its own or that of its image.
 fn figure_id(attr: &mut Attr, body: &mut [Block]) -> Option<String> {
     if attr.id.starts_with("fig:") {
-        return Some(attr.id.clone());
+        return Some(attr.id.to_string());
     }
     for block in body {
         if let Block::Plain(inlines) | Block::Para(inlines) = block {
             for inline in inlines {
-                if let Inline::Image(image, _, _) = inline
-                    && image.id.starts_with("fig:")
+                if let Inline::Image(b) = inline
+                    && b.0.id.starts_with("fig:")
                 {
+                    let (image, _, _) = &mut **b;
                     attr.id = std::mem::take(&mut image.id);
-                    return Some(attr.id.clone());
+                    return Some(attr.id.to_string());
                 }
             }
         }
@@ -489,7 +497,7 @@ fn take_caption_label(caption: &mut Caption, prefix: &str, attr: &mut Attr) {
         return;
     };
     if attr.id.is_empty() {
-        attr.id = id.to_owned();
+        attr.id = id.into();
     }
     inlines.pop();
     while matches!(inlines.last(), Some(Inline::Space | Inline::SoftBreak)) {
@@ -503,16 +511,16 @@ fn prepend_caption(caption: &mut Caption, label: &str) {
         Some(Block::Plain(inlines) | Block::Para(inlines)) => prepend_inlines(inlines, label),
         _ => caption
             .long
-            .insert(0, Block::Plain(vec![Inline::Str(label.to_owned())])),
+            .insert(0, Block::Plain(vec![Inline::Str(label.into())])),
     }
 }
 
 fn prepend_inlines(inlines: &mut Vec<Inline>, label: &str) {
     let label = label.replacen(' ', "\u{a0}", 1);
     if inlines.is_empty() {
-        inlines.push(Inline::Str(label.trim_end_matches(':').to_owned()));
+        inlines.push(Inline::Str(label.trim_end_matches(':').into()));
     } else {
-        inlines.splice(0..0, [Inline::Str(label), Inline::Space]);
+        inlines.splice(0..0, [Inline::Str(label.into()), Inline::Space]);
     }
 }
 
@@ -533,7 +541,11 @@ impl Resolver<'_> {
 
     fn block(&mut self, block: &mut Block) {
         match block {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
+            Block::Plain(inlines) | Block::Para(inlines) => {
+                self.inlines(inlines);
+            }
+            Block::Header(b) => {
+                let (_, _, inlines) = &mut **b;
                 self.inlines(inlines);
             }
             Block::LineBlock(lines) => lines.iter_mut().for_each(|line| self.inlines(line)),
@@ -547,7 +559,8 @@ impl Resolver<'_> {
                     self.inlines(short);
                 }
             }
-            Block::Figure(_, caption, _) => {
+            Block::Figure(b) => {
+                let (_, caption, _) = &mut **b;
                 if let Some(short) = &mut caption.short {
                     self.inlines(short);
                 }
@@ -562,9 +575,10 @@ impl Resolver<'_> {
     fn inlines(&mut self, inlines: &mut Vec<Inline>) {
         let mut index = 0;
         while index < inlines.len() {
-            if let Inline::Cite(citations, content) = &inlines[index]
-                && citations.iter().any(|c| crossref_target(&c.id).is_some())
+            if let Inline::Cite(b) = &inlines[index]
+                && b.0.iter().any(|c| crossref_target(&c.id).is_some())
             {
+                let (citations, content) = &**b;
                 let replacement = self.cite(citations, content);
                 let count = replacement.len();
                 inlines.splice(index..=index, replacement);
@@ -579,9 +593,15 @@ impl Resolver<'_> {
                 | Inline::Superscript(children)
                 | Inline::Subscript(children)
                 | Inline::SmallCaps(children)
-                | Inline::Quoted(_, children)
-                | Inline::Span(_, children)
-                | Inline::Image(_, children, _) => self.inlines(children),
+                | Inline::Quoted(_, children) => self.inlines(children),
+                Inline::Span(b) => {
+                    let (_, children) = &mut **b;
+                    self.inlines(children)
+                }
+                Inline::Image(b) => {
+                    let (_, children, _) = &mut **b;
+                    self.inlines(children)
+                }
                 // A reference is a link, and a link cannot hold a link.
                 Inline::Note(blocks) => self.blocks(blocks),
                 _ => {}
@@ -610,7 +630,7 @@ impl Resolver<'_> {
             }
         }
         if out.is_empty() {
-            return vec![Inline::Cite(kept, content.to_vec())];
+            return vec![Inline::cite(kept, content.to_vec())];
         }
         if !kept.is_empty() {
             let in_text = kept.iter().all(|c| c.mode == CitationMode::AuthorInText);
@@ -632,14 +652,14 @@ impl Resolver<'_> {
                 } else {
                     "@"
                 };
-                text.push(Inline::Str(format!("{mark}{}", citation.id)));
+                text.push(Inline::Str(format!("{mark}{}", citation.id).into()));
                 text.extend(citation.suffix.iter().cloned());
             }
             if !in_text {
                 text.push(Inline::Str("]".into()));
             }
             out.push(Inline::Space);
-            out.push(Inline::Cite(kept, text));
+            out.push(Inline::cite(kept, text));
         }
         out
     }
@@ -674,9 +694,9 @@ impl Resolver<'_> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Link(
+        out.push(Inline::link(
             Attr::default(),
-            vec![Inline::Str(text)],
+            vec![Inline::Str(text.into())],
             Target::new(format!("#{target}"), ""),
         ));
         out.extend(citation.suffix.iter().cloned());

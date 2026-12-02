@@ -60,11 +60,11 @@ impl Flow {
     }
 
     pub fn attach_label(&mut self, id: &str) -> bool {
-        let Some(Item::Block(
-            Block::Header(_, attr, _) | Block::Figure(attr, ..) | Block::Div(attr, _),
-        )) = self.items.last_mut()
-        else {
-            return false;
+        let attr = match self.items.last_mut() {
+            Some(Item::Block(Block::Header(b))) => &mut b.1,
+            Some(Item::Block(Block::Figure(b))) => &mut b.0,
+            Some(Item::Block(Block::Div(b))) => &mut b.0,
+            _ => return false,
         };
         attr.id = id.into();
         self.shape.weight = self.shape.weight.saturating_add(id.len());
@@ -133,7 +133,7 @@ fn shapes(items: impl Iterator<Item = Shape>) -> Shape {
 fn attr_weight(attr: &Attr) -> usize {
     attr.classes
         .iter()
-        .map(String::len)
+        .map(|c| c.len())
         .chain(
             attr.attributes
                 .iter()
@@ -145,16 +145,31 @@ fn attr_weight(attr: &Attr) -> usize {
 fn inline_weight(inline: &Inline) -> usize {
     let payload = match inline {
         Inline::Str(text) | Inline::Math(_, text) => text.len(),
-        Inline::Code(attr, text) => attr_weight(attr).saturating_add(text.len()),
-        Inline::RawInline(format, text) => format.0.len().saturating_add(text.len()),
-        Inline::Link(attr, _, target) | Inline::Image(attr, _, target) => attr_weight(attr)
-            .saturating_add(target.url.len())
-            .saturating_add(target.title.len()),
-        Inline::Span(attr, _) => attr_weight(attr),
-        Inline::Cite(citations, _) => citations
-            .iter()
-            .map(|c| c.id.len().saturating_add(32))
-            .fold(0usize, usize::saturating_add),
+        Inline::Code(b) => {
+            let (attr, text) = &**b;
+            attr_weight(attr).saturating_add(text.len())
+        }
+        Inline::RawInline(b) => {
+            let (format, text) = &**b;
+            format.0.len().saturating_add(text.len())
+        }
+        Inline::Link(b) | Inline::Image(b) => {
+            let (attr, _, target) = &**b;
+            attr_weight(attr)
+                .saturating_add(target.url.len())
+                .saturating_add(target.title.len())
+        }
+        Inline::Span(b) => {
+            let (attr, _) = &**b;
+            attr_weight(attr)
+        }
+        Inline::Cite(b) => {
+            let (citations, _) = &**b;
+            citations
+                .iter()
+                .map(|c| c.id.len().saturating_add(32))
+                .fold(0usize, usize::saturating_add)
+        }
         _ => 0,
     };
     payload.saturating_add(32)
@@ -169,11 +184,19 @@ fn inline_shape(inline: &Inline) -> Shape {
         | Inline::Superscript(xs)
         | Inline::Subscript(xs)
         | Inline::SmallCaps(xs)
-        | Inline::Quoted(_, xs)
-        | Inline::Cite(_, xs)
-        | Inline::Link(_, xs, _)
-        | Inline::Image(_, xs, _)
-        | Inline::Span(_, xs) => shapes(xs.iter().map(inline_shape)),
+        | Inline::Quoted(_, xs) => shapes(xs.iter().map(inline_shape)),
+        Inline::Cite(b) => {
+            let (_, xs) = &**b;
+            shapes(xs.iter().map(inline_shape))
+        }
+        Inline::Link(b) | Inline::Image(b) => {
+            let (_, xs, _) = &**b;
+            shapes(xs.iter().map(inline_shape))
+        }
+        Inline::Span(b) => {
+            let (_, xs) = &**b;
+            shapes(xs.iter().map(inline_shape))
+        }
         Inline::Note(blocks) => shapes(blocks.iter().map(block_shape)),
         _ => Shape::default(),
     };
@@ -185,19 +208,33 @@ fn block_shape(block: &Block) -> Shape {
     let inlines = |xs: &[Inline]| shapes(xs.iter().map(inline_shape));
     let (children, payload) = match block {
         Block::Plain(xs) | Block::Para(xs) => (inlines(xs), 0),
-        Block::Header(_, attr, xs) => (inlines(xs), attr_weight(attr)),
+        Block::Header(b) => {
+            let (_, attr, xs) = &**b;
+            (inlines(xs), attr_weight(attr))
+        }
         Block::LineBlock(lines) => (shapes(lines.iter().map(|line| inlines(line))), 0),
-        Block::Div(attr, xs) => (blocks(xs), attr_weight(attr)),
+        Block::Div(b) => {
+            let (attr, xs) = &**b;
+            (blocks(xs), attr_weight(attr))
+        }
         Block::BlockQuote(xs) => (blocks(xs), 0),
-        Block::Figure(attr, caption, xs) => {
+        Block::Figure(b) => {
+            let (attr, caption, xs) = &**b;
             let mut shape = blocks(&caption.long);
             shape.add(blocks(xs));
             (shape, attr_weight(attr))
         }
-        Block::BulletList(items) | Block::OrderedList(_, items) => (
+        Block::BulletList(items) => (
             shapes(items.iter().map(|item| blocks(item).enclose(0, 32))),
             0,
         ),
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
+            (
+                shapes(items.iter().map(|item| blocks(item).enclose(0, 32))),
+                0,
+            )
+        }
         Block::DefinitionList(items) => (
             shapes(items.iter().map(|(term, definitions)| {
                 let mut shape = inlines(term);
@@ -233,11 +270,15 @@ fn block_shape(block: &Block) -> Shape {
                 attr_weight(&table.attr).saturating_add(table.col_specs.len().saturating_mul(32)),
             )
         }
-        Block::CodeBlock(attr, text) => (
-            Shape::default(),
-            attr_weight(attr).saturating_add(text.len()),
-        ),
-        Block::RawBlock(format, text) => {
+        Block::CodeBlock(b) => {
+            let (attr, text) = &**b;
+            (
+                Shape::default(),
+                attr_weight(attr).saturating_add(text.len()),
+            )
+        }
+        Block::RawBlock(b) => {
+            let (format, text) = &**b;
             (Shape::default(), format.0.len().saturating_add(text.len()))
         }
         _ => (Shape::default(), 0),
@@ -305,9 +346,8 @@ pub(super) fn inlines(flow: Flow, trim: bool) -> Vec<Inline> {
             .flat_map(|item| match item {
                 Item::Inline(inline) => vec![inline],
                 Item::Paragraph => vec![Inline::Space],
-                Item::Block(
-                    Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines),
-                ) => inlines,
+                Item::Block(Block::Plain(inlines) | Block::Para(inlines)) => inlines,
+                Item::Block(Block::Header(b)) => b.2,
                 Item::Block(_) => Vec::new(),
             })
             .collect(),
@@ -350,11 +390,12 @@ pub(super) fn wrap(flow: Flow, mut wrapper: impl FnMut(Vec<Inline>) -> Inline) -
     };
     let mut items = flow.items;
     if let [Item::Block(Block::Header(..))] = items.as_slice()
-        && let Some(Item::Block(Block::Header(level, attr, text))) = items.pop()
+        && let Some(Item::Block(Block::Header(b))) = items.pop()
     {
+        let (level, attr, text) = *b;
         let inline = wrap_run(text, &mut out.shape);
         out.items
-            .push(Item::Block(Block::Header(level, attr, vec![inline])));
+            .push(Item::Block(Block::header(level, attr, vec![inline])));
     } else {
         let mut run = Vec::new();
         let mut flush = |out: &mut Flow, run: &mut Vec<Inline>| {
@@ -394,9 +435,9 @@ pub(super) fn style(name: &str, xs: Vec<Inline>) -> Inline {
         "sub" => Inline::Subscript(xs),
         "super" => Inline::Superscript(xs),
         "smallcaps" => Inline::SmallCaps(xs),
-        "highlight" => Inline::Span(Attr::new("", vec!["mark".into()], vec![]), xs),
+        "highlight" => Inline::span(Attr::new("", vec!["mark".into()], vec![]), xs),
         "linebreak" => Inline::LineBreak,
-        _ => Inline::Span(Attr::default(), xs),
+        _ => Inline::span(Attr::default(), xs),
     }
 }
 
@@ -423,14 +464,14 @@ pub(super) fn raw(lang: &str, text: &str, block: bool) -> Item {
             .map(|line| line.get(margin..).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
-        Item::Block(Block::CodeBlock(attr, text))
+        Item::Block(Block::code_block(attr, text.into()))
     } else {
-        Item::Inline(Inline::Code(attr, text.into()))
+        Item::Inline(Inline::code(attr, text.into()))
     }
 }
 
 pub(super) fn citation(id: &str, mode: CitationMode, _supplement: Vec<Inline>) -> Inline {
-    Inline::Cite(
+    Inline::cite(
         vec![Citation {
             id: id.into(),
             prefix: vec![],
@@ -439,12 +480,12 @@ pub(super) fn citation(id: &str, mode: CitationMode, _supplement: Vec<Inline>) -
             note_num: 0,
             hash: 0,
         }],
-        vec![Inline::Str(format!("[{id}]"))],
+        vec![Inline::Str(format!("[{id}]").into())],
     )
 }
 
 pub(super) fn reference(id: &str, supplement: Vec<Inline>) -> Inline {
-    Inline::Link(
+    Inline::link(
         Attr::new("", vec!["typst-ref".into()], vec![]),
         supplement,
         Target::new(format!("#{id}"), ""),
@@ -495,7 +536,7 @@ impl<'a> Evaluator<'a, '_> {
                 inline_text(&text)
             }
             Value::Number(_, _) | Value::Float(_) => inline_text(&self.text(&value, pos)?),
-            Value::Label(id) => Flow::from([Item::Inline(Inline::Span(
+            Value::Label(id) => Flow::from([Item::Inline(Inline::span(
                 Attr::new(id, vec![], vec![]),
                 vec![],
             ))]),
@@ -530,7 +571,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 _ => continue,
             };
-            self.meta.0.insert(key.to_string(), value);
+            self.meta.0.insert(key.to_string().into(), value);
         }
         Ok(())
     }
@@ -580,7 +621,7 @@ impl<'a> Evaluator<'a, '_> {
             "parbreak" => Flow::from([Item::Paragraph]),
             "linebreak" => inline(Inline::LineBreak),
             "divider" | "line" => block(Block::HorizontalRule),
-            "pagebreak" => block(Block::Div(
+            "pagebreak" => block(Block::div(
                 Attr::new(
                     "",
                     vec!["page-break".into()],
@@ -591,7 +632,7 @@ impl<'a> Evaluator<'a, '_> {
             "heading" => {
                 let level = setting("level").and_then(|v| v.number()).unwrap_or(1.);
                 let offset = setting("offset").and_then(|v| v.number()).unwrap_or(0.);
-                block(Block::Header(
+                block(Block::header(
                     (level + offset) as i64,
                     Attr::default(),
                     inlines(self.content(body(), depth, pos)?, true),
@@ -626,9 +667,9 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 let target = Target::new(url.clone(), "");
                 if element.pos.len() <= 1 {
-                    inline(Inline::Link(
+                    inline(Inline::link(
                         Attr::default(),
-                        vec![Inline::Str(url)],
+                        vec![Inline::Str(url.into())],
                         target,
                     ))
                 } else {
@@ -639,7 +680,7 @@ impl<'a> Evaluator<'a, '_> {
                         None
                     };
                     let mut result =
-                        wrap(body, |xs| Inline::Link(Attr::default(), xs, target.clone()));
+                        wrap(body, |xs| Inline::link(Attr::default(), xs, target.clone()));
                     if let Some(trailing) = trailing {
                         result.push(trailing);
                     }
@@ -671,22 +712,25 @@ impl<'a> Evaluator<'a, '_> {
                     Value::Array(paths) => MetaValue::MetaList(
                         paths
                             .iter()
-                            .map(|path| self.text(path, pos).map(MetaValue::MetaString))
+                            .map(|path| {
+                                self.text(path, pos)
+                                    .map(|t| MetaValue::MetaString(weavon_ast::Text::from(t)))
+                            })
                             .collect::<Result<Vec<_>>>()?,
                     ),
-                    path => MetaValue::MetaString(self.text(&path, pos)?),
+                    path => MetaValue::MetaString(weavon_ast::Text::from(self.text(&path, pos)?)),
                 };
                 self.meta.0.insert("bibliography".into(), value);
                 let title = setting("title");
                 let title = title
                     .unwrap_or_else(|| Value::Text(self.context.term(Term::References).into()));
                 Flow::from([
-                    Item::Block(Block::Header(
+                    Item::Block(Block::header(
                         1,
                         Attr::default(),
                         inlines(self.content(title, depth, pos)?, true),
                     )),
-                    Item::Block(Block::Div(Attr::new("refs", vec![], vec![]), vec![])),
+                    Item::Block(Block::div(Attr::new("refs", vec![], vec![]), vec![])),
                 ])
             }
             "raw" => {
@@ -724,7 +768,7 @@ impl<'a> Evaluator<'a, '_> {
                         } else {
                             format!("{size:?}{unit}")
                         };
-                        attrs.push((key.into(), value));
+                        attrs.push((key.into(), value.into()));
                     }
                 }
                 let mut path = self.text(&first(), pos)?;
@@ -733,7 +777,7 @@ impl<'a> Evaluator<'a, '_> {
                 {
                     path = format!("{directory}/{path}");
                 }
-                inline(Inline::Image(
+                inline(Inline::image(
                     Attr::new("", vec![], attrs),
                     inlines(self.content(alt, depth, pos)?, true),
                     Target::new(path, ""),
@@ -755,7 +799,7 @@ impl<'a> Evaluator<'a, '_> {
                         Flow::new()
                     }
                 } else {
-                    block(Block::Figure(Attr::default(), caption, content))
+                    block(Block::figure(Attr::default(), caption, content))
                 }
             }
             "box" | "align" | "rotate" => {
@@ -764,7 +808,10 @@ impl<'a> Evaluator<'a, '_> {
                     "align" => Attr::new(
                         "",
                         vec![],
-                        vec![("align".into(), self.text(&first(), pos)?)],
+                        vec![(
+                            "align".into(),
+                            weavon_ast::Text::from(self.text(&first(), pos)?),
+                        )],
                     ),
                     _ => {
                         let angle = match setting("angle").unwrap_or_else(first) {
@@ -773,7 +820,9 @@ impl<'a> Evaluator<'a, '_> {
                             _ => None,
                         };
                         let attrs = angle
-                            .map(|angle| ("angle".into(), weavon_ast::json::show_double(angle)))
+                            .map(|angle| {
+                                ("angle".into(), weavon_ast::json::show_double(angle).into())
+                            })
                             .into_iter()
                             .collect();
                         Attr::new("", vec!["rotate".into()], attrs)
@@ -792,11 +841,11 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 let body = self.content(value, depth, pos)?;
                 if body.as_slice().iter().any(|i| matches!(i, Item::Block(_))) {
-                    block(Block::Div(attr, finish(body)))
+                    block(Block::div(attr, finish(body)))
                 } else if name == "rotate" && body.as_slice().is_empty() {
-                    inline(Inline::Span(attr, vec![]))
+                    inline(Inline::span(attr, vec![]))
                 } else {
-                    wrap(body, |xs| Inline::Span(attr.clone(), xs))
+                    wrap(body, |xs| Inline::span(attr.clone(), xs))
                 }
             }
             "block" => {
@@ -810,12 +859,15 @@ impl<'a> Evaluator<'a, '_> {
                     Attr::new(
                         "",
                         vec!["columns-flow".into()],
-                        vec![("count".into(), self.text(&first(), pos)?)],
+                        vec![(
+                            "count".into(),
+                            weavon_ast::Text::from(self.text(&first(), pos)?),
+                        )],
                     )
                 } else {
                     Attr::new("", vec![name.into()], vec![])
                 };
-                block(Block::Div(attr, finish(self.content(body(), depth, pos)?)))
+                block(Block::div(attr, finish(self.content(body(), depth, pos)?)))
             }
             "lower" | "upper" => {
                 let mut text = self.content(body(), depth, pos)?;
@@ -835,7 +887,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 text
             }
-            "label" => inline(Inline::Span(
+            "label" => inline(Inline::span(
                 Attr::new(self.text(&first(), pos)?, vec![], vec![]),
                 vec![],
             )),
@@ -855,7 +907,7 @@ impl<'a> Evaluator<'a, '_> {
                     block(Block::BulletList(items))
                 } else {
                     let attr = self.list_attr(Some(&element.named), defaults.as_deref(), pos)?;
-                    block(Block::OrderedList(attr, items))
+                    block(Block::ordered_list(attr, items))
                 }
             }
             "terms" => {

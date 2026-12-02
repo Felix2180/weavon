@@ -71,7 +71,7 @@ fn ends_in_prime(item: &Exp) -> bool {
 
 fn expression(exp: &Exp) -> String {
     match exp {
-        Exp::Num(text) => text.clone(),
+        Exp::Num(text) => text.to_string(),
         Exp::Sym(Class::Text, text) => format!("upright({})", quote(text)),
         Exp::Sym(Class::Func | Class::FuncLimits, name) if !builtin_function(name) => quote(name),
         Exp::Sym(_, text) => symbol(text),
@@ -362,7 +362,5 @@ fn symbol(text: &str) -> String {
 
 fn builtin_function(name: &str) -> bool {
     name == "mod"
-        || crate::symbols::SYMBOLS
-            .iter()
-            .any(|(_, class, text, _)| *class == Class::Func && *text == name)
+        || crate::symbols::symbols().any(|(_, class, text, _)| class == Class::Func && text == name)
 }

@@ -109,10 +109,13 @@ impl Parser<'_> {
             format!("{:?} ", self.name)
         };
         let content = &text[start..line_end(text, end)];
-        Error::Parse(format!(
-            "Error at {name}(line {line}, column {column}):\nunexpected {token}\n{content}\n{}",
-            " ".repeat(column - 1) + "^"
-        ))
+        Error::Parse(
+            format!(
+                "Error at {name}(line {line}, column {column}):\nunexpected {token}\n{content}\n{}",
+                " ".repeat(column - 1) + "^"
+            )
+            .into(),
+        )
     }
 
     pub(crate) fn blocks(&mut self, text: &str, depth: usize) -> Result<Vec<Block>> {
@@ -288,10 +291,10 @@ impl Parser<'_> {
             let base = if base.is_empty() { "section" } else { &base };
             attr.id = self.ids.unique(base);
             if self.wiki == Wiki::Media {
-                attr.id = attr.id.replace('-', "_");
+                attr.id = attr.id.replace('-', "_").into();
             }
         }
-        Ok(Block::Header(level, attr, content))
+        Ok(Block::header(level, attr, content))
     }
 
     fn paragraph_line(&self, scan: &Scan<'_>, start: usize, end: usize) -> usize {
@@ -401,7 +404,7 @@ impl Parser<'_> {
                 && let Some(r) = region
             {
                 return Ok(Some((
-                    Some(Block::RawBlock(
+                    Some(Block::raw_block(
                         Format("mediawiki".into()),
                         scan.text[at..r.end].into(),
                     )),
@@ -416,7 +419,7 @@ impl Parser<'_> {
             let body = &scan.text[r.body + 1..r.close];
             let text = body.strip_suffix('\n').unwrap_or(body);
             return Ok(Some((
-                Some(Block::CodeBlock(Attr::default(), text.into())),
+                Some(Block::code_block(Attr::default(), text.into())),
                 r.end,
             )));
         }
@@ -467,7 +470,7 @@ impl Parser<'_> {
                             attr.classes = vec![part.into()];
                         }
                     }
-                    Block::CodeBlock(attr, body.strip_prefix('\n').unwrap_or(body).into())
+                    Block::code_block(attr, body.strip_prefix('\n').unwrap_or(body).into())
                 }
                 "quote" => Block::BlockQuote(self.block_range(scan, r.body, r.close, depth + 1)?),
                 "panel" => {
@@ -486,20 +489,20 @@ impl Parser<'_> {
                         let title = self.inlines(&title_scan, 0, title.len(), depth + 1)?;
                         blocks.insert(
                             0,
-                            Block::Div(
+                            Block::div(
                                 Attr::new("", vec!["panelheader".into()], vec![]),
                                 vec![Block::Plain(vec![Inline::Strong(title)])],
                             ),
                         );
                     }
-                    Block::Div(attr, blocks)
+                    Block::div(attr, blocks)
                 }
                 "color" if body.starts_with('\n') => {
                     let mut blocks = self.block_range(scan, r.body, r.close, depth + 1)?;
                     if let Some(Block::Para(inlines)) = blocks.first_mut() {
                         inlines.insert(0, Inline::LineBreak);
                     }
-                    Block::Div(
+                    Block::div(
                         Attr::new("", vec![], vec![("color".into(), args.into())]),
                         blocks,
                     )
@@ -528,7 +531,7 @@ impl Parser<'_> {
                 || tag.close && (is_code_block_tag(&name) || name == "blockquote"))
         {
             return Ok(Some((
-                Some(Block::RawBlock(
+                Some(Block::raw_block(
                     Format("html".into()),
                     scan.text[at..tag.end].into(),
                 )),
@@ -556,7 +559,7 @@ impl Parser<'_> {
                         if let Some(start) = tags.get("start") {
                             attr.attributes.push(("startFrom".into(), start.into()));
                         }
-                        Block::CodeBlock(attr, body.trim_matches('\n').into())
+                        Block::code_block(attr, body.trim_matches('\n').into())
                     }
                     "blockquote" => {
                         Block::BlockQuote(self.block_range(scan, r.body, r.close, depth + 1)?)
@@ -573,13 +576,13 @@ impl Parser<'_> {
                         if let Some(lang) = tag.attrs.split_whitespace().next() {
                             attr.classes.push(lang.into());
                         }
-                        Block::CodeBlock(attr, body.strip_prefix('\n').unwrap_or(body).into())
+                        Block::code_block(attr, body.strip_prefix('\n').unwrap_or(body).into())
                     }
                     "php" if tag.name == "PHP" => {
-                        Block::RawBlock(Format("html".into()), crate::inline::php(body))
+                        Block::raw_block(Format("html".into()), crate::inline::php(body).into())
                     }
                     "html" if tag.name == "HTML" => {
-                        Block::RawBlock(Format("html".into()), body.into())
+                        Block::raw_block(Format("html".into()), body.into())
                     }
                     _ => return Ok(None),
                 }
@@ -615,7 +618,7 @@ impl Parser<'_> {
                             blocks.get(index + 1),
                             Some(
                                 Block::BulletList(_)
-                                    | Block::OrderedList(_, _)
+                                    | Block::OrderedList(_)
                                     | Block::DefinitionList(_)
                             )
                         ))
@@ -641,7 +644,7 @@ impl Parser<'_> {
                 .get("start")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1);
-            Block::OrderedList(
+            Block::ordered_list(
                 ListAttributes {
                     start,
                     ..Default::default()
@@ -680,7 +683,7 @@ impl Parser<'_> {
                 text.push_str(&scan.text[start..end]);
                 text.push('\n');
             }
-            Block::CodeBlock(Attr::default(), text)
+            Block::code_block(Attr::default(), text.into())
         } else {
             let mut items = Vec::new();
             for (start, end) in lines {
@@ -929,7 +932,7 @@ impl Parser<'_> {
                 items.push(body);
             }
             lists.push(if ordered {
-                Block::OrderedList(ListAttributes::default(), items)
+                Block::ordered_list(ListAttributes::default(), items)
             } else {
                 Block::BulletList(items)
             });
@@ -1011,10 +1014,11 @@ pub(crate) fn append_paragraph(wiki: Wiki, blocks: &mut Vec<Block>, mut inlines:
         return;
     }
     if wiki == Wiki::Media
-        && let [Inline::Image(_, alt, _)] = inlines.as_mut_slice()
+        && let [Inline::Image(b)] = inlines.as_mut_slice()
     {
+        let (_, alt, _) = &mut **b;
         let caption = std::mem::take(alt);
-        blocks.push(Block::Figure(
+        blocks.push(Block::figure(
             Attr::default(),
             Caption {
                 short: None,

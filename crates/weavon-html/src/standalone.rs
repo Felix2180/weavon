@@ -17,7 +17,7 @@ use weavon_layout::Doc;
 use weavon_templates::{Context as TemplateContext, Val};
 
 use crate::html::Html;
-use crate::shared::{escape_attribute, lit, lit_static};
+use crate::shared::escape_attribute;
 use crate::slides::{self, SlideFormat};
 
 /// A heading of the section path, in document order.
@@ -45,8 +45,8 @@ impl Html<'_> {
             meta,
             variables,
             max_depth,
-            &mut |blocks| writer.borrow_mut().blocks(blocks, 0),
-            &mut |inlines| writer.borrow_mut().inlines(inlines, 0),
+            &mut |blocks| writer.borrow_mut().record_doc(|w| w.blocks(blocks, 0)),
+            &mut |inlines| writer.borrow_mut().record_doc(|w| w.inlines(inlines, 0)),
         )
     }
 
@@ -88,7 +88,7 @@ impl Html<'_> {
                 ranked.into_iter().map(|(_, name)| text(name)).collect()
             }
             Some(single @ (MetaValue::MetaString(_) | MetaValue::MetaInlines(_))) => {
-                vec![text(stringify_meta(single))]
+                vec![text((stringify_meta(single)).into_string())]
             }
             _ => Vec::new(),
         };
@@ -116,7 +116,7 @@ impl Html<'_> {
         if self.wrote_bibliography {
             fields.push(("csl-css", Val::Bool(true)));
         }
-        if let Some(math) = self.math_variable() {
+        if let Some(math) = self.math_variable()? {
             fields.push(("math", Val::Simple(math)));
         }
         if matches!(
@@ -171,7 +171,7 @@ impl Html<'_> {
                     fields
                         .0
                         .entry("mathjaxurl".into())
-                        .or_insert_with(|| Val::text(url));
+                        .or_insert_with(|| Val::text(url.as_str()));
                 }
                 if self.options.highlight_method == HighlightMethod::Idiomatic {
                     fields
@@ -210,12 +210,13 @@ impl Html<'_> {
 
     /// The `math` variable: the script elements of MathJax and KaTeX, when
     /// the document has math.
-    fn math_variable(&self) -> Option<Doc> {
+    fn math_variable(&mut self) -> Result<Option<Doc>> {
         if !self.wrote_math {
-            return None;
+            return Ok(None);
         }
-        match &self.options.html_math_method {
-            HtmlMathMethod::MathJax(_) if self.revealjs() => None,
+        let options = self.options;
+        match &options.html_math_method {
+            HtmlMathMethod::MathJax(_) if self.revealjs() => Ok(None),
             HtmlMathMethod::MathJax(url) => {
                 let body = if self
                     .slides
@@ -225,41 +226,46 @@ impl Html<'_> {
                 } else {
                     ""
                 };
-                Some(self.script(
-                    &[
-                        ("defer", ""),
-                        ("src", url.as_str()),
-                        ("type", "text/javascript"),
-                    ],
-                    body,
-                ))
+                self.record_doc(|w| {
+                    w.script(
+                        &[
+                            ("defer", ""),
+                            ("src", url.as_str()),
+                            ("type", "text/javascript"),
+                        ],
+                        body,
+                    );
+                    Ok(())
+                })
+                .map(Some)
             }
-            HtmlMathMethod::KaTex(url) => {
-                let mut doc =
-                    self.script(&[("defer", ""), ("src", &format!("{url}katex.min.js"))], "");
-                doc += lit_static("\n");
-                doc += lit(KATEX_SCRIPT);
-                doc += lit_static("\n");
-                let href = format!("{url}katex.min.css");
-                doc += self.void(
-                    "link",
-                    &[
-                        ("rel".to_owned(), "stylesheet".to_owned()),
-                        ("href".to_owned(), href),
-                    ],
-                );
-                Some(doc)
-            }
-            _ => None,
+            HtmlMathMethod::KaTex(url) => self
+                .record_doc(|w| {
+                    w.script(&[("defer", ""), ("src", &format!("{url}katex.min.js"))], "");
+                    w.out.newline();
+                    w.out.text(KATEX_SCRIPT);
+                    w.out.newline();
+                    let href = format!("{url}katex.min.css");
+                    w.void(
+                        "link",
+                        &[
+                            ("rel".to_owned(), "stylesheet".to_owned()),
+                            ("href".to_owned(), href),
+                        ],
+                    );
+                    Ok(())
+                })
+                .map(Some),
+            _ => Ok(None),
         }
     }
 
-    fn script(&self, attrs: &[(&str, &str)], body: &str) -> Doc {
+    fn script(&mut self, attrs: &[(&str, &str)], body: &str) {
         let attrs: Vec<(String, String)> = attrs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        self.inline_element("script", &attrs, lit(body))
+        self.text_element("script", &attrs, body);
     }
 
     /// Renders the table of contents: a bullet list of the listed headings
@@ -315,7 +321,7 @@ impl Html<'_> {
             .filter_map(|r| items.get_mut(*r).and_then(Option::take))
             .collect();
         self.writing_toc = true;
-        let toc = self.blocks(&[Block::BulletList(list)], 0);
+        let toc = self.record_doc(|w| w.blocks(&[Block::BulletList(list)], 0));
         self.writing_toc = false;
         toc.map(Some)
     }
@@ -325,9 +331,9 @@ impl Html<'_> {
     fn toc_text(&self, entry: &TocEntry) -> Result<Vec<Inline>> {
         let mut text = Vec::new();
         if let Some(number) = entry.number.as_ref().filter(|n| !n.is_empty()) {
-            text.push(Inline::Span(
+            text.push(Inline::span(
                 Attr::new("", vec!["toc-section-number".into()], Vec::new()),
-                vec![Inline::Str(number.clone())],
+                vec![Inline::Str(number.clone().into())],
             ));
             text.push(Inline::Space);
         }
@@ -335,12 +341,12 @@ impl Html<'_> {
         if entry.id.is_empty() {
             return Ok(text);
         }
-        Ok(vec![Inline::Link(
+        Ok(vec![Inline::link(
             Attr::new(format!("toc-{}", entry.id), Vec::new(), Vec::new()),
             text,
             Target {
-                url: format!("#{}", entry.id),
-                title: String::new(),
+                url: format!("#{}", entry.id).into(),
+                title: weavon_ast::Text::default(),
             },
         )])
     }
@@ -419,9 +425,13 @@ const KATEX_SCRIPT: &str = r#"<script>document.addEventListener("DOMContentLoade
 /// Pandoc then has no text for fields such as `pagetitle` and `author-meta`.
 pub(crate) fn inline_text(value: &MetaValue) -> Option<String> {
     match value {
-        MetaValue::MetaString(_) | MetaValue::MetaInlines(_) => Some(stringify_meta(value)),
+        MetaValue::MetaString(_) | MetaValue::MetaInlines(_) => {
+            Some((stringify_meta(value)).into_string())
+        }
         MetaValue::MetaBlocks(blocks) => match blocks.as_slice() {
-            [Block::Para(inlines) | Block::Plain(inlines)] => Some(stringify(inlines)),
+            [Block::Para(inlines) | Block::Plain(inlines)] => {
+                Some((stringify(inlines)).into_string())
+            }
             _ => None,
         },
         _ => None,
@@ -452,10 +462,10 @@ fn check_variable_depth(variables: &TemplateContext, max_depth: usize) -> Result
 /// without a name.
 fn author_text(item: &MetaValue) -> Option<(u8, String)> {
     match item {
-        MetaValue::MetaInlines(inlines) => Some((0, stringify(inlines))),
+        MetaValue::MetaInlines(inlines) => Some((0, (stringify(inlines)).into_string())),
         MetaValue::MetaBlocks(blocks) => match blocks.as_slice() {
-            [Block::Plain(inlines)] => Some((1, stringify(inlines))),
-            [Block::Para(inlines)] => Some((2, stringify(inlines))),
+            [Block::Plain(inlines)] => Some((1, (stringify(inlines)).into_string())),
+            [Block::Para(inlines)] => Some((2, (stringify(inlines)).into_string())),
             _ => None,
         },
         MetaValue::MetaString(name) => Some((3, name.to_string())),
@@ -468,8 +478,10 @@ fn author_text(item: &MetaValue) -> Option<(u8, String)> {
 /// map gives no text.
 fn description_text(value: &MetaValue) -> Option<String> {
     match value {
-        MetaValue::MetaString(_) | MetaValue::MetaInlines(_) => Some(stringify_meta(value)),
-        MetaValue::MetaBlocks(blocks) => Some(stringify_blocks(blocks)),
+        MetaValue::MetaString(_) | MetaValue::MetaInlines(_) => {
+            Some((stringify_meta(value)).into_string())
+        }
+        MetaValue::MetaBlocks(blocks) => Some((stringify_blocks(blocks)).into_string()),
         MetaValue::MetaBool(true) => Some("True".to_owned()),
         MetaValue::MetaBool(false) => Some("False".to_owned()),
         MetaValue::MetaList(_) | MetaValue::MetaMap(_) => None,
@@ -502,7 +514,8 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
     };
     let stripped = match inline {
         Inline::Note(_) => return Ok(()),
-        Inline::Link(_, content, _) => {
+        Inline::Link(b) => {
+            let (_, content, _) = &**b;
             out.extend(inner(content)?);
             return Ok(());
         }
@@ -514,7 +527,8 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
         Inline::Subscript(c) => Inline::Subscript(inner(c)?),
         Inline::SmallCaps(c) => Inline::SmallCaps(inner(c)?),
         Inline::Quoted(kind, c) => Inline::Quoted(*kind, inner(c)?),
-        Inline::Cite(citations, c) => {
+        Inline::Cite(b) => {
+            let (citations, c) = &**b;
             let citations = citations
                 .iter()
                 .map(|citation| Citation {
@@ -526,10 +540,16 @@ fn strip(inline: &Inline, out: &mut Vec<Inline>, depth: usize) -> Result<()> {
                     hash: citation.hash,
                 })
                 .collect();
-            Inline::Cite(citations, inner(c)?)
+            Inline::cite(citations, inner(c)?)
         }
-        Inline::Span(attr, c) => Inline::Span(attr.clone(), inner(c)?),
-        Inline::Image(attr, c, target) => Inline::Image(attr.clone(), inner(c)?, target.clone()),
+        Inline::Span(b) => {
+            let (attr, c) = &**b;
+            Inline::span(attr.clone(), inner(c)?)
+        }
+        Inline::Image(b) => {
+            let (attr, c, target) = &**b;
+            Inline::image(attr.clone(), inner(c)?, target.clone())
+        }
         other => other.clone(),
     };
     out.push(stripped);
@@ -576,7 +596,7 @@ mod tests {
             options.toc_depth = depth;
         }
         if let Some(prefix) = opts["id_prefix"].as_str() {
-            options.identifier_prefix = prefix.to_owned();
+            options.identifier_prefix = weavon_ast::Text::new(prefix);
         }
         if let Some(columns) = opts["columns"].as_i64() {
             options.columns = columns;
@@ -652,12 +672,12 @@ mod tests {
         for _ in 0..levels {
             inline = match kind {
                 "emph" => Inline::Emph(vec![inline]),
-                "link" => Inline::Link(Attr::default(), vec![inline], Target::default()),
-                _ => Inline::Span(Attr::default(), vec![inline]),
+                "link" => Inline::link(Attr::default(), vec![inline], Target::default()),
+                _ => Inline::span(Attr::default(), vec![inline]),
             };
         }
         let content = match kind {
-            "cite-prefix" => vec![Inline::Cite(
+            "cite-prefix" => vec![Inline::cite(
                 vec![Citation {
                     id: "k".into(),
                     prefix: vec![inline],
@@ -674,7 +694,7 @@ mod tests {
             ],
             _ => vec![inline],
         };
-        Block::Header(1, Attr::new("h", Vec::new(), Vec::new()), content)
+        Block::header(1, Attr::new("h", Vec::new(), Vec::new()), content)
     }
 
     /// Writes on a thread with a 2 MB stack and the default limits, with a
@@ -684,7 +704,7 @@ mod tests {
         kind: &'static str,
         levels: usize,
         version: Version,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<weavon_core::Text, String> {
         std::thread::Builder::new()
             .stack_size(2 << 20)
             .spawn(move || {
@@ -830,7 +850,7 @@ mod tests {
             if output.as_deref().ok() != expected.as_str() {
                 if let Some(dir) = std::env::var_os("SHOW").filter(|_| failures.len() < 40) {
                     let base = std::path::Path::new(&dir).join(failures.len().to_string());
-                    let mine = output.unwrap_or_else(|e| e.to_string());
+                    let mine = output.unwrap_or_else(|e| e.to_string().into());
                     let _ = std::fs::write(
                         base.with_extension("r"),
                         format!("{name} {format}\n{mine}"),

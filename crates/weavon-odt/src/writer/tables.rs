@@ -281,7 +281,7 @@ mod tests {
         let doc = Pandoc {
             blocks: vec![
                 Block::Table(Box::new(table)),
-                Block::OrderedList(
+                Block::ordered_list(
                     ListAttributes {
                         start: 1,
                         style: ListNumberStyle::UpperRoman,

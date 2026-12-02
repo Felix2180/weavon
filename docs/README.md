@@ -1,7 +1,8 @@
 # Documentation index
 
-This file lists the documentation and the structure of the repository. The
-project overview is in the [project README](../README.md).
+This file lists the documentation of Weavon and explains how the repository is
+laid out. For an overview of the project, read the [project README](../README.md)
+first.
 
 ## Start here
 
@@ -10,6 +11,8 @@ project overview is in the [project README](../README.md).
 | [Project README](../README.md) | Project overview, status, installation, and differences from Pandoc |
 | [Product vision and roadmap](VISION.md) | Working-backwards 1.0 announcement, full specification, and phased delivery plan |
 | [Citations](CITATIONS.md) | Built-in citation data, style and locale selection, and optional upstream CSL files |
+| [HTTP and CGI server](SERVER.md) | `weavon server` and `pandoc-server` routes, limits, and production panic profiles |
+| [Integrations](INTEGRATIONS.md) | How to use Weavon with GitHub Actions, Homebrew, Scoop, Docker, pre-commit, editors, Quarto, Python, and Node.js |
 | [Changelog](../CHANGELOG.md) | Changes by release |
 | [Security policy](../SECURITY.md) | Vulnerability reporting and security boundaries |
 | [`../PROGRESS.md`](../PROGRESS.md) | Current compatibility metrics, crate status, and next priorities |
@@ -52,6 +55,8 @@ project overview is in the [project README](../README.md).
 | [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [46 crates](ARCHITECTURE.md#workspace-crates-46) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
+| [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
+| [`.pre-commit-hooks.yaml`](../.pre-commit-hooks.yaml) | Three pre-commit hooks that run `weavon lint`, `weavon fmt --check`, and `weavon fmt --write` with the `weavon` program on the PATH |
 | [`deny.toml`](../deny.toml), [`about.toml`](../about.toml) | Dependency licence policy (`cargo-deny`) and release licence report (`cargo-about`) |
 | [`LICENSE-MIT`](../LICENSE-MIT), [`LICENSE-APACHE`](../LICENSE-APACHE) | Dual licence (`MIT OR Apache-2.0`) |
 
@@ -63,9 +68,26 @@ project overview is in the [project README](../README.md).
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
 | [`spec/`](../spec/) | Pandoc 3.13 feature inventory (`inventory/`), `baseline.json`, `capabilities.json`, `corpus.json`, `pandoc-testsuite.json`, `normalizations.toml`, and `unstable.json` |
 | [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
+| [`plugins/`](../plugins/) | Editor plugins that run the `weavon` program. The next table lists them. |
+| [`packaging/`](../packaging/) | Package manager manifests and the script that updates them. The table after the plugins lists them. |
 | [`benchmarks/`](../benchmarks/) | Benchmark definitions, inputs, and recorded results |
 | [`third_party/licences/`](../third_party/licences/) | Full upstream licence texts for all third-party material |
-| [`tools/`](../tools/) | Measurement, verification, and data preparation tools (see the next table) |
+| [`tools/`](../tools/) | Measurement, verification, and data preparation tools. The tools table below lists them. |
+
+### Editor plugins
+
+| Plugin | Purpose |
+| --- | --- |
+| [`plugins/vscode/`](../plugins/vscode/README.md) | VS Code extension that converts the open document, exports a PDF with no TeX, shows lint findings in the Problems panel, formats Markdown, and writes a redline |
+| [`plugins/weavon.nvim/`](../plugins/weavon.nvim/README.md) | Neovim plugin that converts the buffer, writes a PDF with no TeX, shows lint findings as native diagnostics, formats Markdown, and writes a redline |
+
+### Packaging
+
+| Path | Purpose |
+| --- | --- |
+| [`packaging/homebrew/weavon.rb`](../packaging/homebrew/weavon.rb) | Homebrew formula for the `weavon/homebrew-tap` repository, with macOS and Linux archives for Arm and Intel |
+| [`packaging/scoop/weavon.json`](../packaging/scoop/weavon.json) | Scoop manifest for the 64-bit Windows archive |
+| [`packaging/update_manifests.py`](../packaging/update_manifests.py) | Writes the version and the SHA-256 values of a release into both manifests from the `SHA256SUMS.txt` file of the GitHub Release |
 
 ### Tools
 
@@ -90,7 +112,8 @@ project overview is in the [project README](../README.md).
 
 ### Commands
 
-Pandoc 3.13 is the test oracle only. Weavon never calls Pandoc.
+Pandoc 3.13 is only the test oracle, which means the tests compare the output
+of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 
 ```sh
 # Fast gate (rustfmt, clippy, rustdoc, cargo test, conformance baseline)

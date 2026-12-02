@@ -355,25 +355,23 @@ fn haskell_show_double() {
 fn meta_conversion() {
     use weavon_ast::{Inline, MetaValue};
     let mut meta = Meta::default();
-    meta.insert("s", MetaValue::MetaString("a  b\nc".to_owned()));
+    meta.insert("s", MetaValue::MetaString("a  b\nc".into()));
     meta.insert("b", MetaValue::MetaBool(true));
     meta.insert(
         "l",
-        MetaValue::MetaList(vec![MetaValue::MetaInlines(vec![Inline::Str(
-            "x".to_owned(),
-        )])]),
+        MetaValue::MetaList(vec![MetaValue::MetaInlines(vec![Inline::Str("x".into())])]),
     );
     let mut nested = BTreeMap::new();
-    nested.insert("k".to_owned(), MetaValue::MetaBlocks(Vec::new()));
+    nested.insert("k".into(), MetaValue::MetaBlocks(Vec::new()));
     meta.insert("m", MetaValue::MetaMap(nested));
     let mut inlines = |xs: &[Inline]| -> Doc {
         literal(
             xs.iter()
                 .map(|x| match x {
-                    Inline::Str(s) => s.clone(),
-                    Inline::Space => "_".to_owned(),
-                    Inline::SoftBreak => "~".to_owned(),
-                    _ => "?".to_owned(),
+                    Inline::Str(s) => s.as_str(),
+                    Inline::Space => "_",
+                    Inline::SoftBreak => "~",
+                    _ => "?",
                 })
                 .collect::<String>(),
         )

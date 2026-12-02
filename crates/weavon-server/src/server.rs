@@ -86,7 +86,7 @@ pub fn bind_server_with_limits(
 ///
 /// Returns if the listener or a server setup operation fails.
 pub fn run_server(config: &ServerConfig) -> Result<()> {
-    run(config).map_err(|error| Error::App(error.to_string()))
+    run(config).map_err(|error| Error::App(error.to_string().into()))
 }
 
 fn run(config: &ServerConfig) -> io::Result<()> {

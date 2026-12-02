@@ -21,7 +21,7 @@ pub(crate) fn write(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
-) -> Result<String> {
+) -> Result<weavon_ast::Text> {
     let budget = document_budget(doc, context)?;
     let columns = usize::try_from(options.columns).unwrap_or(1).max(1);
     if columns > budget.max(1) && matches!(format, Format::Vimdoc | Format::Haddock) {
@@ -60,20 +60,21 @@ pub(crate) fn write(
     let notes = state.footnotes(doc.blocks.last())?;
     let mut body = state.render_body(&layout::chomp(body + notes))?;
     let trailing_lines = match format {
-        Format::T2t if matches!(doc.blocks.last(), Some(Block::Figure(_, caption, _)) if !caption.long.is_empty()) => {
+        Format::T2t if matches!(doc.blocks.last(), Some(Block::Figure(b)) if !b.1.long.is_empty()) => {
             2
         }
         Format::T2t
-            if matches!(doc.blocks.last(), Some(Block::Div(_, blocks))
-            if !body.is_empty() && !matches!(blocks.last(), Some(Block::Plain(_)))) =>
+            if matches!(doc.blocks.last(), Some(Block::Div(b))
+            if !body.is_empty() && !matches!(b.1.last(), Some(Block::Plain(_)))) =>
         {
             2
         }
         Format::Textile
             if state.notes.is_empty()
-                && let Some(Block::CodeBlock(_, code)) = doc.blocks.last()
-                && textile_native_code(code) =>
+                && let Some(Block::CodeBlock(b)) = doc.blocks.last()
+                && textile_native_code(&b.1) =>
         {
+            let (_, code) = &**b;
             1 + usize::from(code.ends_with('\n')) + usize::from(options.template.is_none())
         }
         Format::Textile => state.notes.last().map_or(0, |note| {
@@ -88,7 +89,7 @@ pub(crate) fn write(
     body.extend(std::iter::repeat_n('\n', trailing_lines));
 
     let (Some(template), Some(mut vars)) = (&options.template, vars) else {
-        return Ok(body);
+        return Ok(body.into());
     };
     if format == Format::Vimdoc {
         vim_variables(doc, &mut vars, &mut state)?;
@@ -117,7 +118,7 @@ pub(crate) fn write(
             text.replace_range(offset..offset + 3, "");
         }
     }
-    Ok(text)
+    Ok(text.into())
 }
 
 struct State<'a, 'd> {

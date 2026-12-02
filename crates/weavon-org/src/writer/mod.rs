@@ -4,7 +4,7 @@ mod tables;
 
 use std::cell::RefCell;
 
-use weavon_ast::Pandoc;
+use weavon_ast::{Pandoc, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::{Context, Error, Extension, Result, WrapOption, WriterOptions};
 use weavon_layout::{Doc, chomp, literal, vsep};
@@ -20,11 +20,7 @@ struct Render<'a> {
     table_bytes: u64,
 }
 
-pub(super) fn write(
-    doc: &Pandoc,
-    options: &WriterOptions,
-    context: &mut Context,
-) -> Result<String> {
+pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Text> {
     let mut writer = Render {
         options,
         context,
@@ -62,8 +58,9 @@ pub(super) fn write(
         writer
             .context
             .render_template(template, &fields, writer.width())
+            .map(Text::from)
     } else {
-        Ok(body.render(writer.width()))
+        Ok(body.render(writer.width()).into())
     }
 }
 

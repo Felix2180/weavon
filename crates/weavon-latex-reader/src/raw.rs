@@ -130,7 +130,7 @@ pub fn raw_tex_block(text: &str) -> Option<(usize, Text)> {
     // The end of the last command in `text`, and the length of `out` there.
     let mut end = 0;
     let mut kept = 0;
-    let mut out = Text::new();
+    let mut out = Text::default();
     let mut last_block = false;
     let mut at_letter = false;
     let mut complete_line = None;
@@ -624,10 +624,17 @@ impl Macros {
             return raw.into();
         }
         let mut context = Context::pure();
-        let mut parser = Parser::new(raw, macro_extensions(), &mut context);
-        parser.set_macro_state(std::mem::take(&mut self.state));
+        let Ok(mut parser) = Parser::new(raw, macro_extensions(), &mut context) else {
+            return raw.into();
+        };
+        let state = std::mem::take(&mut self.state);
+        if parser.set_macro_state(state).is_err() {
+            return raw.into();
+        }
         let expanded = parser.expanded_raw_block();
-        self.state = parser.take_macro_state();
+        if let Ok(state) = parser.take_macro_state() {
+            self.state = state;
+        }
         expanded.unwrap_or_else(|_| raw.into())
     }
 
@@ -662,10 +669,17 @@ impl Macros {
             return math.into();
         }
         let mut context = Context::pure();
-        let mut parser = Parser::new(math, macro_extensions(), &mut context);
-        parser.set_macro_state(std::mem::take(&mut self.state));
+        let Ok(mut parser) = Parser::new(math, macro_extensions(), &mut context) else {
+            return math.into();
+        };
+        let state = std::mem::take(&mut self.state);
+        if parser.set_macro_state(state).is_err() {
+            return math.into();
+        }
         let expanded = parser.expanded_input();
-        self.state = parser.take_macro_state();
+        if let Ok(state) = parser.take_macro_state() {
+            self.state = state;
+        }
         expanded.unwrap_or_else(|_| math.into())
     }
 }
@@ -680,7 +694,7 @@ fn macro_extensions() -> Extensions {
 mod tests {
     use super::*;
 
-    fn raw(text: &str) -> Option<(usize, String, RawKind)> {
+    fn raw(text: &str) -> Option<(usize, Text, RawKind)> {
         raw_tex_inline(text).map(|r| (r.len, r.text, r.kind))
     }
 

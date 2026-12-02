@@ -268,7 +268,7 @@ impl Reference {
             };
             let mut archive = Archive::open(&bytes, limits).map_err(|error| {
                 let name = explicit.unwrap_or(&path);
-                Error::Parse(format!("Could not parse reference-doc {name:?}: {error}"))
+                Error::Parse(format!("Could not parse reference-doc {name:?}: {error}").into())
             })?;
             let names = archive
                 .entry_names()
@@ -384,9 +384,15 @@ impl Reference {
         for rel in &mut self.relations {
             if !rel.external {
                 let target = checked_target(&doc_path, &rel.target)?;
-                rel.target = target
-                    .strip_prefix("word/")
-                    .map_or_else(|| format!("/{target}"), str::to_owned);
+                rel.target = target.strip_prefix("word/").map_or_else(
+                    || {
+                        let mut out = weavon_ast::Text::default();
+                        out.push('/');
+                        out.push_str(&target);
+                        out
+                    },
+                    weavon_ast::Text::new,
+                );
             }
         }
         let mut queue = VecDeque::new();
@@ -533,7 +539,7 @@ fn to_usize(limit: u64) -> usize {
 fn checked_target(owner: &str, target: &str) -> Result<String> {
     resolve_target(owner, target)
         .filter(|path| is_safe_media_path(path))
-        .ok_or_else(|| Error::Parse(format!("Invalid DOCX relationship target: {target}")))
+        .ok_or_else(|| Error::Parse(format!("Invalid DOCX relationship target: {target}").into()))
 }
 
 fn is_generated(path: &str) -> bool {
@@ -555,7 +561,7 @@ fn is_generated(path: &str) -> bool {
 
 fn parse_part(bytes: &[u8], name: &str, context: &Context) -> Result<XmlDoc> {
     let error = |message| Error::Xml {
-        file: format!("'{name}'"),
+        file: format!("'{name}'").into(),
         message,
     };
     let source = xml::decode_utf8(bytes).map_err(|err| error(err.format_pandoc()))?;
@@ -564,7 +570,7 @@ fn parse_part(bytes: &[u8], name: &str, context: &Context) -> Result<XmlDoc> {
 }
 
 fn zip_error(error: ArchiveError) -> Error {
-    Error::Parse(format!("Could not process DOCX archive: {error}"))
+    Error::Parse(format!("Could not process DOCX archive: {error}").into())
 }
 
 fn is_kind(relation: &Relationship, kind: &str) -> bool {
@@ -577,8 +583,8 @@ fn is_kind(relation: &Relationship, kind: &str) -> bool {
 
 pub(super) fn relationship(id: u64, kind: &str, target: &str, external: bool) -> Relationship {
     Relationship {
-        id: format!("rId{id}"),
-        kind: format!("{R}/{kind}"),
+        id: format!("rId{id}").into(),
+        kind: format!("{R}/{kind}").into(),
         target: target.into(),
         external,
     }

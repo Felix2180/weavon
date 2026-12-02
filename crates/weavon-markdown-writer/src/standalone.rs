@@ -61,7 +61,9 @@ impl W<'_> {
                 .entry(name.to_owned())
                 .or_insert(Val::Simple(value));
         }
-        conversion.render_template(template, &context, crate::line_width(self.opts))
+        conversion
+            .render_template(template, &context, crate::line_width(self.opts))
+            .map(Text::from)
     }
 
     /// The title block of the format for the converted metadata, or `None`
@@ -133,8 +135,14 @@ struct TocScan<'d> {
 fn leading_header(mut blocks: &[Block]) -> Option<i64> {
     loop {
         match blocks.first()? {
-            Block::Header(level, ..) => return Some(*level),
-            Block::Div(_, inner) => blocks = inner,
+            Block::Header(b) => {
+                let (level, ..) = &**b;
+                return Some(*level);
+            }
+            Block::Div(b) => {
+                let (_, inner) = &**b;
+                blocks = inner
+            }
             _ => return None,
         }
     }
@@ -148,15 +156,25 @@ fn leading_header(mut blocks: &[Block]) -> Option<i64> {
 fn div_section(mut blocks: &[Block]) -> Option<i64> {
     loop {
         match blocks {
-            [Block::Header(level, ..), rest @ ..] => {
+            [Block::Header(b), rest @ ..] => {
+                let (level, ..) = &**b;
                 let closes = |block: &Block| match block {
-                    Block::Header(other, ..) => other <= level,
-                    Block::Div(_, inner) => leading_header(inner).is_some_and(|l| l <= *level),
+                    Block::Header(b) => {
+                        let (other, ..) = &**b;
+                        other <= level
+                    }
+                    Block::Div(b) => {
+                        let (_, inner) = &**b;
+                        leading_header(inner).is_some_and(|l| l <= *level)
+                    }
                     _ => false,
                 };
                 return (!rest.iter().any(closes)).then_some(*level);
             }
-            [Block::Div(_, inner)] => blocks = inner,
+            [Block::Div(b)] => {
+                let (_, inner) = &**b;
+                blocks = inner
+            }
             _ => return None,
         }
     }
@@ -170,10 +188,14 @@ fn lowest_level(blocks: &[Block]) -> Option<i64> {
     while let Some(list) = stack.pop() {
         for block in list {
             match block {
-                Block::Header(level, ..) => {
+                Block::Header(b) => {
+                    let (level, ..) = &**b;
                     lowest = Some(lowest.map_or(*level, |l| l.min(*level)));
                 }
-                Block::Div(_, inner) => stack.push(inner),
+                Block::Div(b) => {
+                    let (_, inner) = &**b;
+                    stack.push(inner)
+                }
                 _ => {}
             }
         }
@@ -213,7 +235,7 @@ impl<'d> TocScan<'d> {
             parts.push(count.to_string());
             current += 1;
         }
-        parts.join(".")
+        parts.join(".").into()
     }
 }
 
@@ -243,10 +265,12 @@ impl W<'_> {
     fn toc_scan<'d>(&mut self, blocks: &'d [Block], scan: &mut TocScan<'d>) -> Result<()> {
         for block in blocks {
             match block {
-                Block::Header(level, attr, inlines) => {
+                Block::Header(b) => {
+                    let (level, attr, inlines) = &**b;
                     self.toc_heading(*level, attr, inlines, scan)?;
                 }
-                Block::Div(attr, inner) => {
+                Block::Div(b) => {
+                    let (attr, inner) = &**b;
                     self.enter()?;
                     let result = match div_section(inner) {
                         Some(level) => {
@@ -275,12 +299,14 @@ impl W<'_> {
     fn toc_count(&mut self, blocks: &[Block], scan: &mut TocScan<'_>) -> Result<()> {
         for block in blocks {
             match block {
-                Block::Header(level, attr, _) => {
+                Block::Header(b) => {
+                    let (level, attr, _) = &**b;
                     if self.opts.number_sections && !attr.has_class("unnumbered") {
                         scan.advance(*level);
                     }
                 }
-                Block::Div(_, inner) => {
+                Block::Div(b) => {
+                    let (_, inner) = &**b;
                     self.enter()?;
                     let result = self.toc_count(inner, scan);
                     self.leave();
@@ -386,7 +412,7 @@ impl W<'_> {
         let id = if self.link_attributes() {
             format!("toc-{}", entry.id)
         } else {
-            Text::new()
+            String::new()
         };
         let attr = Attr::new(id, Vec::new(), Vec::new());
         let target = weavon_ast::Target::new(format!("#{}", entry.id), "");
@@ -677,7 +703,7 @@ mod template_tests {
         }
         let writer = crate::writer(&spec.name).unwrap_or_else(|| unreachable!());
         match writer.write(&doc, &options, &mut Context::pure()) {
-            Ok(Output::Text(text)) => text,
+            Ok(Output::Text(text)) => text.into_string(),
             _ => unreachable!("the writer gives text"),
         }
     }
@@ -785,7 +811,7 @@ mod template_tests {
         }
         let writer = crate::writer(&spec.name).unwrap_or_else(|| unreachable!());
         match writer.write(&doc, &options, &mut Context::pure()) {
-            Ok(Output::Text(text)) => text,
+            Ok(Output::Text(text)) => text.into_string(),
             _ => unreachable!("the writer gives text"),
         }
     }

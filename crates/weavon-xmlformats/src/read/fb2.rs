@@ -30,21 +30,21 @@ impl<'a> Read<'a, '_> {
             "section" => {
                 let mut a = id(el);
                 a.classes.push("section".into());
-                Block::Div(a, self.blocks(&el.children, level + 1, depth)?)
+                Block::div(a, self.blocks(&el.children, level + 1, depth)?)
             }
-            "title" => Block::Header(
+            "title" => Block::header(
                 level,
                 id(el),
                 self.join_inlines(el.children_local("p"), depth)?,
             ),
-            "subtitle" => Block::Header(
+            "subtitle" => Block::header(
                 level,
                 class("unnumbered"),
                 self.inlines(&el.children, depth)?,
             ),
             "p" | "text-author" | "date" => Block::Para(self.inlines(&el.children, depth)?),
             "cite" => Block::BlockQuote(self.blocks(&el.children, level, depth)?),
-            "epigraph" => Block::Div(class("epigraph"), self.blocks(&el.children, level, depth)?),
+            "epigraph" => Block::div(class("epigraph"), self.blocks(&el.children, level, depth)?),
             "stanza" => {
                 out.extend(self.blocks_skipping(&el.children, level, depth, &["v"])?);
                 let mut lines = Vec::new();
@@ -150,7 +150,7 @@ pub(super) fn image(el: &Element, block: bool) -> Inline {
     } else {
         (Attr::default(), "")
     };
-    Inline::Image(
+    Inline::image(
         attributes,
         alt.into_iter().collect(),
         Target::new(href.strip_prefix('#').unwrap_or(href), title),

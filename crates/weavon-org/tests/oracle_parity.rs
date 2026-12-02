@@ -92,7 +92,7 @@ fn write_org_with_wrap(
     if !standalone {
         text.push('\n');
     }
-    Ok(text)
+    Ok(text.into_string())
 }
 
 fn difference(expected: &Value, actual: &Value, path: &str) -> Option<String> {

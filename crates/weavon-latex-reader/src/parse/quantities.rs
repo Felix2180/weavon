@@ -1,10 +1,10 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn measurement(&mut self, name: &str, out: &mut Inlines) -> R<()> {
         let options = self
             .bracket_tokens()
-            .map_or_else(Text::new, |tokens| tokens_text(&tokens));
+            .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
         let per_symbol =
             key_value_options(&options).any(|(key, value)| key == "per-mode" && value == "symbol");
         if name == "ang" {
@@ -43,13 +43,14 @@ impl<'c> Parser<'c> {
             if is_list {
                 values.extend(value.split(';').map(|item| (item.to_owned(), Vec::new())));
             } else {
-                values.push((value, prefix));
+                values.push((value.into_string(), prefix));
             }
         }
         let mut unit = Inlines::default();
         if has_unit {
             if let Some(tokens) = self.argument_tokens() {
-                append_measurement_unit(&mut unit, &self.expand_tokens(tokens)?, per_symbol);
+                let expanded = self.expand_tokens(tokens)?;
+                append_measurement_unit(&mut unit, &expanded, per_symbol, self.input, &self.pool);
             } else {
                 self.ends_inside("unexpected ()")?;
             }
@@ -93,10 +94,13 @@ impl<'c> Parser<'c> {
         {
             self.bump();
         }
-        let digits = |tok: &Tok| {
-            matches!(tok.kind, Kind::Letters(_)) && tok.text.bytes().all(|b| b.is_ascii_digit())
+        let is_digits = |parser: &Self| {
+            parser.peek_raw().is_some_and(|tok| {
+                tok.kind == Kind::Letters
+                    && parser.tok_text(tok).bytes().all(|b| b.is_ascii_digit())
+            })
         };
-        let integer = self.peek_raw().is_some_and(digits);
+        let integer = is_digits(self);
         if integer {
             self.bump();
         }
@@ -106,15 +110,16 @@ impl<'c> Parser<'c> {
         if decimal {
             self.bump();
         }
-        if (integer || decimal) && self.peek_raw().is_some_and(digits) {
+        if (integer || decimal) && is_digits(self) {
             self.bump();
         }
         self.skip_word_spaces();
         let Some(tok) = self.peek_raw() else {
             return self.ends_inside("unexpected ()");
         };
-        let unit = tok.text.trim_start_matches(|c: char| c.is_ascii_digit());
-        if (!integer && unit == tok.text)
+        let tok_text = self.tok_text(tok);
+        let unit = tok_text.trim_start_matches(|c: char| c.is_ascii_digit());
+        if (!integer && unit == tok_text)
             || !matches!(
                 unit,
                 "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu"
@@ -201,25 +206,38 @@ fn append_measurement_factor(out: &mut Inlines, value: &str) {
             out.push_str(&normalized);
         }
         out.push_str("\u{a0}×\u{a0}10");
-        out.push(Inline::Superscript(vec![Inline::Str(
-            exponent.to_string().replace('-', "−"),
-        )]));
+        let mut exp = Text::default();
+        if exponent < 0 {
+            exp.push('−');
+            let _ =
+                std::fmt::Write::write_fmt(&mut exp, format_args!("{}", exponent.unsigned_abs()));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut exp, format_args!("{exponent}"));
+        }
+        out.push(Inline::Superscript(vec![Inline::Str(exp)]));
     } else {
         out.push_str(&normalized);
     }
 }
 
-fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) {
-    if !tokens
-        .iter()
-        .any(|token| matches!(token.kind, Kind::Word(_)))
-    {
+fn append_measurement_unit(
+    out: &mut Inlines,
+    tokens: &[Tok],
+    per_symbol: bool,
+    input: &str,
+    pool: &TextPool,
+) {
+    if !tokens.iter().any(|token| token.kind == Kind::Word) {
         let mut tokens = tokens.iter().peekable();
         while let Some(token) = tokens.next() {
             match token.kind {
                 Kind::Other('.') | Kind::Space | Kind::Tilde => out.push_str(NBSP),
                 Kind::Sup | Kind::Sub => {
-                    let value = unit_power(&mut tokens).replace('-', "−");
+                    let raw = unit_power(&mut tokens, input, pool);
+                    let mut value = Text::with_capacity(raw.len());
+                    for ch in raw.chars() {
+                        value.push(if ch == '-' { '−' } else { ch });
+                    }
                     let text = vec![Inline::Str(value)];
                     out.push(if token.kind == Kind::Sup {
                         Inline::Superscript(text)
@@ -228,7 +246,7 @@ fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) 
                     });
                 }
                 Kind::Comment => {}
-                _ => out.push_str(&token.text),
+                _ => out.push_str(token.text(input, pool)),
             }
         }
         return;
@@ -240,7 +258,9 @@ fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) 
     let mut first = true;
     while tokens.peek().is_some() {
         let next = |tokens: &mut std::iter::Peekable<_>, word| {
-            tokens.next_if(|tok: &&Tok| tok.is_word(word)).is_some()
+            tokens
+                .next_if(|tok: &&Tok| tok.is_word(word, input, pool))
+                .is_some()
         };
         while tokens
             .next_if(|tok| matches!(tok.kind, Kind::Space | Kind::Newline | Kind::Par))
@@ -255,29 +275,33 @@ fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) 
         } else if next(&mut tokens, "cubic") {
             Some("3".into())
         } else if next(&mut tokens, "raisetothe") {
-            Some(unit_power(&mut tokens))
+            Some(unit_power(&mut tokens, input, pool))
         } else {
             None
         };
-        let mut unit = Text::new();
+        let mut unit = Text::default();
         while let Some(prefix) = tokens
-            .next_if(|tok| unit_prefix(tok).is_some())
-            .and_then(unit_prefix)
+            .next_if(|tok| unit_prefix(tok, input, pool).is_some())
+            .and_then(|tok| unit_prefix(tok, input, pool))
         {
             unit.push_str(prefix);
         }
         let Some(base) = tokens.next() else {
             break;
         };
-        match &base.kind {
-            Kind::Word(name) => unit.push_str(unit_symbol(name)),
-            Kind::Symbol(symbol) => unit.push(*symbol),
+        match base.kind {
+            Kind::Word => {
+                if let Some(name) = base.word(input, pool) {
+                    unit.push_str(unit_symbol(name));
+                }
+            }
+            Kind::Symbol(symbol) => unit.push(symbol),
             _ => {
-                unit.push_str(&base.text);
+                unit.push_str(base.text(input, pool));
                 while let Some(tok) =
-                    tokens.next_if(|tok| matches!(tok.kind, Kind::Letters(_) | Kind::Other(_)))
+                    tokens.next_if(|tok| matches!(tok.kind, Kind::Letters | Kind::Other(_)))
                 {
-                    unit.push_str(&tok.text);
+                    unit.push_str(tok.text(input, pool));
                 }
             }
         }
@@ -287,7 +311,7 @@ fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) 
             } else if next(&mut tokens, "cubed") {
                 Some("3".into())
             } else if next(&mut tokens, "tothe") {
-                Some(unit_power(&mut tokens))
+                Some(unit_power(&mut tokens, input, pool))
             } else {
                 None
             }
@@ -299,25 +323,33 @@ fn append_measurement_unit(out: &mut Inlines, tokens: &[Tok], per_symbol: bool) 
         }
         out.push_str(&unit);
         let inverse = per && !first && !per_symbol;
-        if let Some(power) = power.or_else(|| inverse.then(|| "1".into())) {
-            let power = power.replace('-', "−");
-            let value = if inverse {
-                format!("−{power}")
-            } else {
-                power
-            };
+        if let Some(power) = power.or_else(|| inverse.then(|| Text::new("1"))) {
+            let mut value =
+                Text::with_capacity(power.len() + usize::from(inverse) * '−'.len_utf8());
+            if inverse {
+                value.push('−');
+            }
+            for ch in power.chars() {
+                value.push(if ch == '-' { '−' } else { ch });
+            }
             out.push(Inline::Superscript(vec![Inline::Str(value)]));
         }
         first = false;
     }
 }
 
-fn unit_power<'a>(tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a Tok>>) -> Text {
+fn unit_power<'a>(
+    tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a Tok>>,
+    input: &str,
+    pool: &TextPool,
+) -> Text {
     if tokens.next_if(|tok| tok.kind == Kind::Open).is_none() {
-        return tokens.next().map_or_else(Text::new, |tok| tok.text.clone());
+        return tokens
+            .next()
+            .map_or_else(Text::default, |tok| Text::new(tok.text(input, pool)));
     }
     let mut depth = 1usize;
-    let mut power = Text::new();
+    let mut power = Text::default();
     for tok in tokens {
         match tok.kind {
             Kind::Open => depth += 1,
@@ -329,16 +361,14 @@ fn unit_power<'a>(tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a Tok>
             }
             _ => {}
         }
-        power.push_str(&tok.text);
+        power.push_str(tok.text(input, pool));
     }
     power
 }
 
-fn unit_prefix(tok: &Tok) -> Option<&'static str> {
-    let Kind::Word(name) = &tok.kind else {
-        return None;
-    };
-    Some(match name.as_str() {
+fn unit_prefix(tok: &Tok, input: &str, pool: &TextPool) -> Option<&'static str> {
+    let name = tok.word(input, pool)?;
+    Some(match name {
         "yocto" => "y",
         "zepto" => "z",
         "atto" => "a",

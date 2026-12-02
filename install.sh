@@ -338,13 +338,19 @@ chmod 0755 "$binary"
   fail "the downloaded program does not run on this computer ($target). Weavon installed nothing."
 
 mkdir -p "$install_dir" || fail "could not make $install_dir. Use --dir DIR."
+dest="$install_dir/weavon"
+if [ -d "$dest" ]; then
+  fail "$dest is a folder. Remove it, or install into a different folder with --dir DIR."
+fi
 staged="$install_dir/.weavon.install.$$"
 cp "$binary" "$staged" || fail "could not write to $install_dir. Use --dir DIR."
 chmod 0755 "$staged"
-mv -f "$staged" "$install_dir/weavon"
+mv -f "$staged" "$dest"
 staged=""
-installed=$("$install_dir/weavon" --version | head -n 1)
-say "installed ${bold}$installed${reset} to $install_dir/weavon"
+version_out=$("$dest" --version) ||
+  fail "installed $dest, but it failed to run. Check your permissions and try again."
+installed=$(printf '%s\n' "$version_out" | head -n 1)
+say "installed ${bold}$installed${reset} to $dest"
 
 if [ "$as_pandoc" -eq 1 ]; then
   link_pandoc

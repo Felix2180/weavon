@@ -138,7 +138,7 @@ impl Host for NativeHost {
     fn environment_variable(&mut self, name: &str) -> Option<Text> {
         match environment_changes().get(name) {
             Some(changed) => changed.clone(),
-            None => std::env::var(name).ok(),
+            None => std::env::var(name).ok().map(Text::from),
         }
     }
 

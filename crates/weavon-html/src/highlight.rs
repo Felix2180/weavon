@@ -1,16 +1,13 @@
 //! Syntax highlighting of `CodeBlock` and `Code` elements with
 //! `weavon-highlight`, as Pandoc 3.13 does with skylighting.
 
+use crate::Version;
+use crate::html::{Attrs, Html};
 use weavon_ast::{Attr, Text};
 use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{
     FormatOptions, HighlightError, HighlightedCode, HtmlVersion, MAX_THEME_BYTES, Registry, Style,
 };
-use weavon_layout::Doc;
-
-use crate::Version;
-use crate::html::{Attrs, Html};
-use crate::shared::{lit, lit_static};
 
 /// Adds the syntax definition files of the options to the embedded
 /// definitions. The result is `None` when the embedded definitions are
@@ -27,7 +24,7 @@ pub(crate) fn load_registry(options: &WriterOptions) -> Result<Option<Registry>>
                 .iter()
                 .map(|file| (file.path.as_str(), &*file.bytes)),
         )
-        .map_err(Error::SyntaxMap)?;
+        .map_err(|e| Error::SyntaxMap(e.into()))?;
     Ok(Some(registry))
 }
 
@@ -54,7 +51,7 @@ pub(crate) fn load_style(
     std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| Style::from_json(text).ok())
-        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {name}")))
+        .ok_or_else(|| Error::Option(format!("Could not read highlighting theme {name}").into()))
 }
 
 impl Html<'_> {
@@ -100,26 +97,28 @@ impl Html<'_> {
     }
 
     fn format_options(&self, attr: &Attr, id: &str, language: &str) -> FormatOptions {
+        let classes: Vec<String> = attr.classes.iter().map(|c| c.to_string()).collect();
         let key_values: Vec<(String, String)> = attr
             .attributes
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
-        FormatOptions::from_attr(id, &attr.classes, &key_values, language)
+        FormatOptions::from_attr(id, &classes, &key_values, language)
     }
 
-    /// Returns a highlighted code block, or `None` for plain code. `id` is
-    /// the identifier of the block without the prefix: its own or `cbN`.
-    /// `extra` are attributes of the caller after those of the block.
+    /// Writes a highlighted code block. Returns `false` for plain code,
+    /// which the caller writes. `id` is the identifier of the block without
+    /// the prefix: its own or `cbN`. `extra` are attributes of the caller
+    /// after those of the block.
     pub(crate) fn highlighted_block(
         &mut self,
         attr: &Attr,
         code: &str,
         id: &str,
         extra: &Attrs,
-    ) -> Result<Option<Doc>> {
+    ) -> Result<bool> {
         let Some(highlighted) = self.highlight(attr, code)? else {
-            return Ok(None);
+            return Ok(false);
         };
         let id = self.prefixed(id);
         let opts = self.format_options(attr, &id, &highlighted.language);
@@ -132,30 +131,31 @@ impl Html<'_> {
         div.push(("id".to_owned(), id));
         div.extend(self.key_values(&attr.attributes));
         div.extend(extra.iter().cloned());
-        let mut doc = self.open("div", &div);
-        doc += self.open("pre", &block.pre);
+        self.open("div", &div);
+        self.open("pre", &block.pre);
         // Wrapping counts the closing tags. The highlighted code does not
         // contribute to the width of the opening tag.
         const CLOSE: &str = "</pre></div>";
         let code = format!("{}{CLOSE}", block.code);
         let (first, rest) = code.split_once('\n').unwrap_or((&code, ""));
-        doc += lit(CLOSE).map_text(&|_| first.to_owned());
+        self.out.text_sized(first, CLOSE.len());
         if !rest.is_empty() {
-            doc += lit_static("\n");
-            doc += lit(rest);
+            self.out.newline();
+            self.out.text(rest);
         }
-        Ok(Some(doc))
+        Ok(true)
     }
 
-    /// Returns highlighted inline code, or `None` for plain code.
+    /// Writes highlighted inline code. Returns `false` for plain code,
+    /// which the caller writes.
     pub(crate) fn highlighted_code(
         &mut self,
         attr: &Attr,
         code: &str,
         variable: bool,
-    ) -> Result<Option<Doc>> {
+    ) -> Result<bool> {
         let Some(highlighted) = self.highlight(attr, code)? else {
-            return Ok(None);
+            return Ok(false);
         };
         let opts = self.format_options(attr, "", &highlighted.language);
         let inline = weavon_highlight::html_inline(&opts, &highlighted.lines);
@@ -164,15 +164,16 @@ impl Html<'_> {
             attrs.push(("id".to_owned(), self.prefixed(&attr.id)));
         }
         attrs.extend(self.key_values(&attr.attributes));
-        let body = lit(&inline.content);
         if variable {
-            let code = self.inline_element("code", &inline.attributes, body);
-            Ok(Some(self.inline_element("var", &attrs, code)))
+            self.open("var", &attrs);
+            self.text_element("code", &inline.attributes, &inline.content);
+            self.close("var");
         } else {
             let mut code_attrs = inline.attributes;
             code_attrs.extend(attrs);
-            Ok(Some(self.inline_element("code", &code_attrs, body)))
+            self.text_element("code", &code_attrs, &inline.content);
         }
+        Ok(true)
     }
 }
 
@@ -199,8 +200,8 @@ mod tests {
 </highlighting></language>"#;
 
     fn code_block(id: &str, classes: &[&str], code: &str) -> Block {
-        let classes = classes.iter().map(|c| c.to_string()).collect();
-        Block::CodeBlock(weavon_ast::Attr::new(id, classes, Vec::new()), code.into())
+        let classes = classes.iter().map(|c| weavon_ast::Text::new(c)).collect();
+        Block::code_block(weavon_ast::Attr::new(id, classes, Vec::new()), code.into())
     }
 
     fn doc(blocks: Vec<Block>) -> Pandoc {
@@ -253,7 +254,7 @@ mod tests {
     fn inline_variable_wraps_highlighted_code() {
         let attr =
             weavon_ast::Attr::new("number", vec!["variable".into(), "python".into()], vec![]);
-        let document = doc(vec![Block::Para(vec![Inline::Code(attr, "24".into())])]);
+        let document = doc(vec![Block::Para(vec![Inline::code(attr, "24".into())])]);
         let mut options = WriterOptions::default();
         options.wrap_text = WrapOption::WrapNone;
         let html = write(&document, &options, &mut Context::pure(), Version::Html5).unwrap();
@@ -321,7 +322,7 @@ mod tests {
         let plain = vec![code_block("", &["nosuch"], "x")];
         let html = write(&doc(plain), &options, &mut Context::pure(), Version::Html5).unwrap();
         assert_eq!(html, "none");
-        let inline = vec![Block::Para(vec![Inline::Code(
+        let inline = vec![Block::Para(vec![Inline::code(
             weavon_ast::Attr::new("", vec!["rust".into()], Vec::new()),
             "x".into(),
         )])];

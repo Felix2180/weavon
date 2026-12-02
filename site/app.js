@@ -45,11 +45,29 @@ function setupTheme() {
 
 function setupHeader() {
   const header = document.querySelector(".site-header");
-  if (!header) {
+  const bar = document.querySelector(".scroll-progress");
+  if (!header && !bar) {
     return;
   }
-  const update = () => header.classList.toggle("is-scrolled", window.scrollY > 8);
-  window.addEventListener("scroll", update, { passive: true });
+  let frame = 0;
+  const update = () => {
+    frame = 0;
+    if (header) {
+      header.classList.toggle("is-scrolled", window.scrollY > 8);
+    }
+    if (bar) {
+      const span = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = span > 0 ? Math.min(1, Math.max(0, window.scrollY / span)) : 0;
+      bar.style.setProperty("--scroll-progress", ratio.toFixed(4));
+    }
+  };
+  const onScroll = () => {
+    if (!frame) {
+      frame = requestAnimationFrame(update);
+    }
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll, { passive: true });
   update();
 }
 
@@ -68,12 +86,34 @@ export function selectTab(tab, { focus = false } = {}) {
   if (focus) {
     tab.focus();
   }
+  placeIndicator(list);
   list.dispatchEvent(new CustomEvent("tabchange", { detail: { tab }, bubbles: true }));
 }
 
+/** Moves the sliding indicator of a tab list under its selected tab. */
+function placeIndicator(list) {
+  const indicator = list.querySelector(":scope > .tab-indicator");
+  const tab = list.querySelector('[role="tab"][aria-selected="true"]');
+  if (!indicator || !tab) {
+    return;
+  }
+  indicator.style.setProperty("--x", `${tab.offsetLeft}px`);
+  indicator.style.setProperty("--y", `${tab.offsetTop}px`);
+  indicator.style.setProperty("--w", `${tab.offsetWidth}px`);
+  indicator.style.setProperty("--h", `${tab.offsetHeight}px`);
+}
+
 function setupTabs() {
+  const resize = "ResizeObserver" in window ? new ResizeObserver((entries) => entries.forEach((entry) => placeIndicator(entry.target))) : null;
   for (const list of document.querySelectorAll('[role="tablist"]')) {
     const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const indicator = document.createElement("span");
+    indicator.className = "tab-indicator";
+    indicator.setAttribute("aria-hidden", "true");
+    list.prepend(indicator);
+    list.classList.add("has-indicator");
+    resize?.observe(list);
+    requestAnimationFrame(() => requestAnimationFrame(() => indicator.classList.add("is-live")));
     const current = tabs.find((tab) => tab.getAttribute("aria-selected") === "true") ?? tabs[0];
     for (const tab of tabs) {
       tab.addEventListener("click", () => selectTab(tab));
@@ -101,13 +141,13 @@ function setupTabs() {
   }
 }
 
+const ICON_ATTRS =
+  'viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"';
 const ICON_COPY =
-  '<svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" ' +
-  'stroke-width="1.8" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/>' +
+  `<svg class="icon icon-copy" ${ICON_ATTRS}><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/>` +
   '<path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>';
-const ICON_CHECK =
-  '<svg class="icon-check" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" ' +
-  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const ICON_CHECK = `<svg class="icon icon-check" ${ICON_ATTRS}><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
 const COPIED_MS = 1800;
 
 let announcer = null;
@@ -201,7 +241,7 @@ function setupCopy() {
 function setupCodeBlocks() {
   for (const code of document.querySelectorAll("pre > code")) {
     const pre = code.parentElement;
-    if (pre.closest(".command, .tool, .code-block")) {
+    if (pre.closest(".command, .tool, .code-block, .terminal")) {
       continue;
     }
     const block = document.createElement("div");
@@ -218,8 +258,165 @@ function setupCodeBlocks() {
   }
 }
 
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+/** Draws the bars of one visible chart group again, so that they grow from zero. */
+function redraw(group) {
+  group.classList.remove("is-drawn");
+  requestAnimationFrame(() => requestAnimationFrame(() => group.classList.add("is-drawn")));
+}
+
+// The comparison charts: the tabs pick a metric, the select picks a case.
+// Without this code, each group shows at its full length.
+function setupCharts() {
+  for (const chart of document.querySelectorAll("[data-compare]")) {
+    const select = chart.querySelector("[data-compare-case]");
+    const field = select.closest(".compare-case");
+    const list = chart.querySelector('[role="tablist"]');
+    const show = () => {
+      const tab = list.querySelector('[aria-selected="true"]');
+      const byCase = tab.hasAttribute("data-by-case");
+      field.hidden = !byCase;
+      const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      for (const group of panel.querySelectorAll(".compare-group")) {
+        group.hidden = byCase && group.dataset.case !== select.value;
+        if (!group.hidden && chart.classList.contains("is-revealed")) {
+          redraw(group);
+        }
+      }
+    };
+    list.addEventListener("tabchange", show);
+    select.addEventListener("change", show);
+    chart.addEventListener("reveal", show);
+    show();
+  }
+}
+
+// Animate stat counters from 0 to their target value when scrolled into view.
+function animateCount(node) {
+  if (node.dataset.counted) {
+    return;
+  }
+  node.dataset.counted = "1";
+  const raw = (node.dataset.count || "").replace(/,/g, "");
+  const target = Number(raw);
+  if (!Number.isFinite(target) || reduceMotion.matches) {
+    return;
+  }
+  const suffix = node.dataset.suffix || "";
+  const formatted = (value) => Math.round(value).toLocaleString("en-US") + suffix;
+  const start = performance.now();
+  const duration = 880;
+  const tick = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    node.textContent = formatted(target * eased);
+    if (t < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      node.textContent = formatted(target);
+    }
+  };
+  requestAnimationFrame(tick);
+}
+
+// Assign stagger indices to sibling items inside [data-stagger] containers.
+function setupStagger() {
+  for (const list of document.querySelectorAll("[data-stagger]")) {
+    let index = 0;
+    for (const child of list.children) {
+      if (!child.style.getPropertyValue("--i")) {
+        child.style.setProperty("--i", String(index));
+      }
+      index += 1;
+    }
+  }
+}
+
+// Subtle GPU-composited scroll parallax on transparent panda artwork.
+function setupParallax() {
+  if (reduceMotion.matches) {
+    return;
+  }
+  const scenes = [...document.querySelectorAll(".hero-art, .section-art")];
+  if (!scenes.length) {
+    return;
+  }
+  let frame = 0;
+  const update = () => {
+    frame = 0;
+    const vh = window.innerHeight || 1;
+    for (const scene of scenes) {
+      const box = scene.getBoundingClientRect();
+      if (box.bottom < -80 || box.top > vh + 80) {
+        continue;
+      }
+      const center = (box.top + box.height / 2) / vh - 0.5;
+      const shift = Math.max(-14, Math.min(14, center * -24));
+      scene.style.setProperty("--parallax-y", `${shift.toFixed(1)}px`);
+    }
+  };
+  const onScroll = () => {
+    if (!frame) {
+      frame = requestAnimationFrame(update);
+    }
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  update();
+}
+
+// Sections rise into view once. Content that is already on the screen shows
+// at once, and nothing hides when the visitor prefers reduced motion.
+function setupReveal() {
+  setupStagger();
+  const items = [...document.querySelectorAll("[data-reveal]")];
+  const reveal = (item) => {
+    item.classList.add("is-revealed");
+    item.dispatchEvent(new CustomEvent("reveal"));
+    for (const counter of item.querySelectorAll("[data-count]")) {
+      animateCount(counter);
+    }
+    if (item.hasAttribute("data-count")) {
+      animateCount(item);
+    }
+  };
+  if (reduceMotion.matches || !("IntersectionObserver" in window)) {
+    items.forEach(reveal);
+    return;
+  }
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          observer.unobserve(entry.target);
+          reveal(entry.target);
+        }
+      }
+    },
+    { rootMargin: "0px 0px -6% 0px", threshold: 0.1 },
+  );
+  for (const item of items) {
+    const box = item.getBoundingClientRect();
+    if (box.top < innerHeight * 0.94 && box.bottom > 0) {
+      item.classList.add("is-revealed", "is-instant");
+      requestAnimationFrame(() => {
+        item.dispatchEvent(new CustomEvent("reveal"));
+        for (const counter of item.querySelectorAll("[data-count]")) {
+          animateCount(counter);
+        }
+      });
+    } else {
+      observer.observe(item);
+    }
+  }
+  root.classList.add("reveal-ready");
+}
+
 setupTheme();
 setupHeader();
 setupTabs();
 setupCopy();
 setupCodeBlocks();
+setupCharts();
+setupReveal();
+setupParallax();

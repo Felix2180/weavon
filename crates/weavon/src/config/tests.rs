@@ -5,8 +5,7 @@ use super::*;
 fn host(files: &[(&str, &str)]) -> PureHost {
     let mut host = PureHost::sandboxed();
     for (path, text) in files {
-        host.files
-            .insert((*path).to_owned(), text.as_bytes().to_vec());
+        host.files.insert((*path).into(), text.as_bytes().to_vec());
     }
     host
 }

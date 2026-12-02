@@ -365,13 +365,15 @@ impl<'a> CloserScan<'a> {
     pub(super) fn run(
         self,
         lines: &[Ln],
-        tokens: &Tokens,
+        tokens: &mut Tokens,
         mut found: impl FnMut((usize, usize), Option<(usize, usize)>),
     ) -> Option<(usize, usize)> {
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut fence: Option<(char, usize)> = None;
-        let mut no_fence_closer = tokens.fences.borrow_mut();
-        let mut index = tokens.index.borrow_mut();
+        let fences_rc = Rc::clone(tokens.ensure_fences());
+        let index_rc = Rc::clone(tokens.ensure_index());
+        let mut no_fence_closer = fences_rc.borrow_mut();
+        let mut index = index_rc.borrow_mut();
         let off = tokens.offset;
         let view = View { lines, at: off };
         let local = |(line, byte): (usize, usize)| (line - off, byte);
@@ -574,7 +576,14 @@ impl Parser {
             return None;
         }
         let end = range.end;
-        let text: Vec<&str> = lines.get(range)?.iter().map(|l| l.t()).collect();
+        let slice = lines.get(range)?;
+        if !slice
+            .iter()
+            .any(|l| l.t().contains("<!--") || l.t().contains("<?"))
+        {
+            return None;
+        }
+        let text: Vec<&str> = slice.iter().map(|l| l.t()).collect();
         let kind = open_comment_or_pi(&text.join("\n"))?;
         let slot = fences.raw_ends.get_mut(kind)?;
         let from = at + end + 1;
@@ -688,7 +697,7 @@ impl Parser {
     ) -> Option<(usize, usize)> {
         let first = lines.first()?;
         let name = scan.name;
-        let key = |line: &Ln| (line.src_id(), line.text_start(), name.to_string());
+        let key = |line: &Ln| (line.src_id(), line.text_start(), Text::new(name));
         let cached = self
             .html_close
             .get(&key(first))
@@ -706,8 +715,10 @@ impl Parser {
             Some(found) => found,
             None => {
                 let mut results = Vec::new();
-                let tokens = self.tokens_for(lines);
-                let found = scan.run(lines, &tokens, |open, close| results.push((open, close)));
+                let mut tokens = self.tokens_for(lines);
+                let found = scan.run(lines, &mut tokens, |open, close| {
+                    results.push((open, close))
+                });
                 for ((open, open_pos), close) in results {
                     let Some(opener) = lines.get(open) else {
                         continue;
@@ -725,7 +736,7 @@ impl Parser {
                     let k = (
                         opener.src_id(),
                         opener.off.get() + open_pos,
-                        name.to_string(),
+                        Text::new(name),
                     );
                     self.html_close.insert(k, (value, lines.len() - open));
                 }
@@ -733,7 +744,9 @@ impl Parser {
             }
         };
         #[cfg(test)]
-        crate::check_cache(&found, || scan.run(lines, &Tokens::default(), |_, _| {}));
+        crate::check_cache(&found, || {
+            scan.run(lines, &mut Tokens::default(), |_, _| {})
+        });
         found
     }
 
@@ -834,7 +847,7 @@ pub(crate) fn html_attr(tag: &str) -> Attr {
     let mut attr = Attr::default();
     let (mut id, mut class) = (None, None);
     for (key, value) in tag_parts(tag).1 {
-        let key = key.to_lowercase();
+        let key: Text = key.chars().flat_map(char::to_lowercase).collect();
         match key.as_str() {
             "id" => {
                 id.get_or_insert(value);
@@ -849,7 +862,7 @@ pub(crate) fn html_attr(tag: &str) -> Attr {
     attr.classes = class
         .unwrap_or_default()
         .split_whitespace()
-        .map(str::to_string)
+        .map(Text::new)
         .collect();
     attr
 }
@@ -859,7 +872,9 @@ pub(crate) fn html_attr(tag: &str) -> Attr {
 /// with `&<>"'` escaped, and a name with an empty value alone.
 pub(super) fn render_start_tag(tag: &str) -> Text {
     let (name, attributes) = tag_parts(tag);
-    let mut out = format!("<{name}");
+    let mut out = Text::default();
+    out.push('<');
+    out.push_str(name);
     for (key, value) in attributes.into_iter().filter(|(k, _)| *k != "markdown") {
         out.push(' ');
         out.push_str(key);

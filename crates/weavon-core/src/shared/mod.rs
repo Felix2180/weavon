@@ -28,6 +28,8 @@ mod identifiers;
 mod lang;
 pub mod meta_context;
 mod nfc;
+mod packed;
+mod schemes;
 #[rustfmt::skip]
 mod nfc_tables;
 #[rustfmt::skip]
@@ -47,5 +49,6 @@ pub use identifiers::{
 };
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc};
+pub use schemes::is_uri_scheme;
 pub use text::{parse_roman_numeral, stringify, stringify_blocks, stringify_meta};
 pub use weavon_ast::json::{show_char, show_string};

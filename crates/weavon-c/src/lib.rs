@@ -647,7 +647,7 @@ fn diff(
     let old = read(&old, false, false, &mut context)?.document;
     let new = read(&new, false, false, &mut context)?.document;
     let options = DiffOptions {
-        author: author.map(str::to_owned),
+        author: author.map(Into::into),
         ..DiffOptions::default()
     };
     let document = diff_documents(&old, &new, &options).document;
@@ -656,7 +656,7 @@ fn diff(
     // The embedded engine draws the `insertion` and `deletion` marks as
     // colored, underlined and struck-through text.
     let output = match writer {
-        None => Ok(Output::Text(render_criticmarkup_diff(&document))),
+        None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
         Some("pdf") => write_pdf(&document, &mut context).map(Output::Binary),
         Some(name) => write_native(&document, name, extra, &mut context),
     };
@@ -667,7 +667,7 @@ fn diff(
             if !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.into_bytes()
+            text.into_string().into_bytes()
         }
     })
 }
@@ -680,7 +680,7 @@ fn write_native(
     context: &mut Context,
 ) -> Result<Output, Failure> {
     let writer = formats::writer_with_mode(name, CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter(name.to_owned()))?;
+        .ok_or_else(|| Error::UnknownWriter(name.into()))?;
     let mut options = WriterOptions::default();
     options.extensions = default_extensions(name);
     options.native_features = true;

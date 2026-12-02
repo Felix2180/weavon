@@ -53,7 +53,7 @@ pub(super) fn add(reference: &mut Reference, doc: &Pandoc, stamp: i64, count: us
     // Pandoc gives both property parts the package metadata type.
     for rel in &mut rels[1..3] {
         if let Some((_, kind)) = rel.kind.rsplit_once('/') {
-            rel.kind = format!("{PACKAGE}/{kind}");
+            rel.kind = format!("{PACKAGE}/{kind}").into();
         }
     }
     reference.root_rels = rels;

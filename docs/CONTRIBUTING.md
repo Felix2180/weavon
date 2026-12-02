@@ -1,19 +1,23 @@
 # Contribution rules and the merge gate
 
-Read [`ARCHITECTURE.md`](ARCHITECTURE.md) first.
+Read [`ARCHITECTURE.md`](ARCHITECTURE.md) first. It explains how the crates fit
+together, and the rules below assume that you know that structure.
 
 ## Clean-room and licence rules
 
-- Weavon is licensed under `MIT OR Apache-2.0`. Pandoc 3.13 is
-  `GPL-2.0-or-later`.
+Weavon is licensed under `MIT OR Apache-2.0`, and Pandoc 3.13 is licensed under
+`GPL-2.0-or-later`. Weavon is a clean-room implementation, so no Pandoc code
+and no copyleft data may enter this repository. That material would conflict
+with the permissive licence of Weavon.
+
 - Never copy Pandoc source code, Pandoc test files, or copyleft data files
   into this repository. Reimplement the behaviour from the Pandoc manual,
   documented interfaces, permissively licensed libraries, and black-box
   oracle output.
 - Weavon never runs Pandoc. Only `crates/weavon-harness`, `tools/`, and
   tests run the oracle (`$WEAVON_ORACLE_PANDOC`).
-- Run the licence scan before you commit new code or data:
-  `python3 -I tools/measure/licence_scan.py scan`.
+- Run the licence scan with `python3 -I tools/measure/licence_scan.py scan`
+  before you commit new code or data.
 
 ## Engineering standards
 
@@ -31,7 +35,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) first.
 
 ## Local environment
 
-The tools read these environment variables:
+The tools read the environment variables in this table.
 
 | Variable | Content |
 | --- | --- |
@@ -40,11 +44,20 @@ The tools read these environment variables:
 | `WEAVON_CORPUS` | The real-document corpus |
 | `WEAVON_ENV` | The folder for runs, indexes, and temporary files. The default is the `env` folder next to the clone. |
 
-Set `GHCRTS="-M3g"` to limit the heap of the oracle. An oracle exit with
-`Heap exhausted` (exit code 251) is an oracle limit, not a Weavon failure.
-Run heavy or adversarial inputs through `tools/measure/bin/limit-run`. On a
-machine with little memory, set `CARGO_BUILD_JOBS=2` and
-`RUST_TEST_THREADS=3`.
+Set `GHCRTS="-M3g"` to limit the heap of the oracle. When the oracle exits with
+`Heap exhausted` (exit code 251), the oracle reached its own limit, and the
+result is not a Weavon failure. Run heavy or adversarial inputs through
+`tools/measure/bin/limit-run`. On a machine with little memory, set
+`CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.
+
+Two native commands help you try a build in real pipelines. `weavon init`
+writes a starter `weavon.yaml` with the profiles `web`, `pdf`, and `llm`, so you
+have a small project to test native mode with. `weavon setup --as-pandoc` makes
+a `pandoc` link to `weavon`, so scripts that call `pandoc` run Weavon instead.
+`weavon setup --unlink` removes that link again, and it does so only when the
+link points to weavon. The harness finds the oracle only through
+`WEAVON_ORACLE_PANDOC` or `--oracle`, so a `pandoc` link on the PATH never takes
+the place of the oracle.
 
 ## Quality bar and verification gate
 
@@ -59,24 +72,27 @@ machine with little memory, set `CARGO_BUILD_JOBS=2` and
    tests (`cargo mutants`) and coverage (`cargo llvm-cov`).
 4. **No panics.** Parsers and archive readers must handle untrusted input
    without panicking and have fuzz targets under `crates/CRATE/fuzz/`.
-5. **Code review & severity levels.** Run independent reviews on major blocks.
-   Critical, high, and medium findings are fixed. Low findings are documented
-   in [`ISSUES.md`](ISSUES.md).
-   - **Critical:** memory unsafety, crash/panic/stack overflow or hang (>60 s)
-     on <1 MB default input, lost document text on standard forms, or a licence
-     violation.
-   - **High:** crash/stack overflow via library API limits, super-linear
-     time/memory (>5 s debug on 100 KB), or wrong output/exit code on real
-     documents.
-   - **Medium:** wrong output/structure on plausible author input, super-linear
-     scaling, wrong warning/error on common mistakes, or missing licence notice.
-   - **Low:** differences only on malformed/adversarial input with no text loss,
-     error wording/position details on broken input, or docs/style nits.
-   - **Scope gaps:** unimplemented features recorded accurately in
-     [`ISSUES.md`](ISSUES.md) without silent text loss.
+5. **Code review and severity levels.** Run independent reviews on major
+   blocks. Critical, high, and medium findings are fixed. Low findings are
+   documented in [`ISSUES.md`](ISSUES.md). The severity of a finding follows
+   the list below.
+   - **Critical.** Memory unsafety, a crash, panic, stack overflow, or hang of
+     more than 60 s on default input under 1 MB, lost document text on
+     standard forms, or a licence violation.
+   - **High.** A crash or stack overflow through library API limits,
+     super-linear time or memory use (more than 5 s in a debug build on
+     100 KB), or a wrong output or exit code on real documents.
+   - **Medium.** A wrong output or structure on plausible author input,
+     super-linear scaling, a wrong warning or error on common mistakes, or a
+     missing licence notice.
+   - **Low.** Differences that occur only on malformed or adversarial input
+     with no text loss, details of error wording or position on broken input,
+     or small documentation and style issues.
+   - **Scope gaps.** Unimplemented features that are recorded accurately in
+     [`ISSUES.md`](ISSUES.md) and cause no silent text loss.
 6. **No slowdowns.** Benchmarks of changed paths should not regress more than
    5% (`tools/bench/`).
-7. **Clean build & licence check.** `cargo fmt --all -- --check`,
+7. **Clean build and licence check.** `cargo fmt --all -- --check`,
    `cargo clippy --workspace --all-targets -- -D warnings`,
    `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and
    `python3 -I tools/measure/licence_scan.py scan` must all pass.
@@ -84,10 +100,11 @@ machine with little memory, set `CARGO_BUILD_JOBS=2` and
 ## Reuse of open source
 
 Do not build each part from zero. Study the open-source code that does the
-same work, and build on it where that is faster or more reliable. The full rule, the material in use and the list of
-candidates are in [`PRIOR_ART.md`](PRIOR_ART.md).
+same work, and build on it where that is faster or more reliable. The full
+rule, the material in use, and the list of candidates are in
+[`PRIOR_ART.md`](PRIOR_ART.md).
 
-Before you reuse anything:
+Before you reuse anything, do these steps.
 
 1. Check its licence at the exact release. It must be compatible with
    `MIT OR Apache-2.0`. Pandoc itself and `texmath` are GPL and are not
@@ -98,9 +115,9 @@ Before you reuse anything:
    text in `third_party/licences/`.
 
 Prefer a dependency on a pinned upstream release to a copy of the code. Fork
-or vendor only when you must change the code; keep the changes small,
-describe them, and cover them with Weavon tests. Reused code passes the same
-merge gate as your own code.
+or vendor the code only when you must change it. In that case, keep the
+changes small, describe them, and cover them with Weavon tests. Reused code
+passes the same merge gate as your own code.
 
 ## Commands
 
@@ -141,17 +158,17 @@ scripts/fuzz.sh crates/YOUR_CRATE TARGET 900
 
 ## Conformance cases
 
-See [`../conformance/README.md`](../conformance/README.md). Keep many cases in
-one file. Take edge cases from the Pandoc manual and from your own tests of
-the oracle. When the result of the oracle surprises you, keep the case: the
-oracle defines the correct result.
+The case format is in [`../conformance/README.md`](../conformance/README.md).
+Keep many cases in one file. Take edge cases from the Pandoc manual and from
+your own tests of the oracle. When the result of the oracle surprises you,
+keep the case anyway, because the oracle defines the correct result.
 
 ## Fuzz targets
 
 A crate keeps its fuzz targets in `crates/CRATE/fuzz/`. Copy the layout of
-`crates/weavon-ast/fuzz/`. Put a few small start inputs in
-`fuzz/seeds/TARGET/`. Add the fuzz crate to the `exclude` list of the root
-`Cargo.toml`, because the fuzz crate is not a workspace member.
+`crates/weavon-ast/fuzz/`, and put a few small start inputs in
+`fuzz/seeds/TARGET/`. The fuzz crate is not a workspace member, so add it to the
+`exclude` list of the root `Cargo.toml`.
 
 ## Commits
 
@@ -161,7 +178,7 @@ installs a hook that removes such lines.
 
 ## Text style
 
-Write documentation, comments and messages in short, direct sentences in the
+Write documentation, comments, and messages in short, direct sentences in the
 active voice. Do not use em dashes, en dashes, or colons in the middle of a
 sentence. Keep a comment only when it gives a reason that the code cannot
 show.

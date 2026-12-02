@@ -25,7 +25,7 @@ enum Mark {
 impl Mark {
     fn wrap(self, attr: Attr, xs: Vec<Inline>) -> Inline {
         let xs = if !attr.is_empty() && !matches!(self, Self::Span | Self::Verbatim) {
-            vec![Inline::Span(attr.clone(), xs)]
+            vec![Inline::span(attr.clone(), xs)]
         } else {
             xs
         };
@@ -36,12 +36,12 @@ impl Mark {
             Self::Strike => Inline::Strikeout(xs),
             Self::Sup => Inline::Superscript(xs),
             Self::Sub => Inline::Subscript(xs),
-            Self::Cite => Inline::Cite(Vec::new(), xs),
-            Self::Span => Inline::Span(attr, xs),
+            Self::Cite => Inline::cite(Vec::new(), xs),
+            Self::Span => Inline::span(attr, xs),
             Self::Single => Inline::Quoted(QuoteType::SingleQuote, xs),
             Self::Double => Inline::Quoted(QuoteType::DoubleQuote, xs),
             Self::SmallCaps => Inline::SmallCaps(xs),
-            Self::Verbatim => Inline::Span(attr, xs),
+            Self::Verbatim => Inline::span(attr, xs),
             Self::StrongEmph => Inline::Strong(vec![Inline::Emph(xs)]),
         }
     }
@@ -257,7 +257,7 @@ pub(crate) fn attributes(mut text: &str) -> (Attr, &str) {
                     )
                 };
                 attr.attributes
-                    .push(("style".into(), format!("text-align:{align};")));
+                    .push(("style".into(), format!("text-align:{align};").into()));
                 text = &text[width..];
                 continue;
             }
@@ -277,9 +277,10 @@ pub(crate) fn attributes(mut text: &str) -> (Attr, &str) {
                 }
             }
             '[' => attr.attributes.push(("lang".into(), value.into())),
-            '{' => attr
-                .attributes
-                .push(("style".into(), format!("{};", value.trim_end_matches(';')))),
+            '{' => attr.attributes.push((
+                "style".into(),
+                format!("{};", value.trim_end_matches(';')).into(),
+            )),
             _ => {}
         }
         text = rest;
@@ -287,7 +288,7 @@ pub(crate) fn attributes(mut text: &str) -> (Attr, &str) {
     attr.classes.reverse();
     attr.attributes.reverse();
     let style_index = attr.attributes.iter().position(|(name, _)| name == "style");
-    let mut style = String::new();
+    let mut style = weavon_ast::Text::default();
     attr.attributes.retain(|(name, value)| {
         if name == "style" {
             style.push_str(value);
@@ -629,8 +630,9 @@ impl Parser<'_> {
             };
             check_depth(depth, self.limit)?;
             let note = if let Inline::Note(blocks) = &*x
-                && let [Block::RawBlock(_, id)] = blocks.as_slice()
+                && let [Block::RawBlock(b)] = blocks.as_slice()
             {
+                let (_, id) = &**b;
                 self.notes
                     .get_key_value(id.as_str())
                     .map(|(&id, &body)| (id, body))
@@ -642,7 +644,7 @@ impl Parser<'_> {
                     *x = Inline::Str(if self.format == Format::Muse {
                         id.into()
                     } else {
-                        format!("[{id}]")
+                        format!("[{id}]").into()
                     });
                     continue;
                 }
@@ -688,11 +690,19 @@ impl Parser<'_> {
                 | Inline::Superscript(xs)
                 | Inline::Subscript(xs)
                 | Inline::SmallCaps(xs)
-                | Inline::Quoted(_, xs)
-                | Inline::Cite(_, xs)
-                | Inline::Span(_, xs)
-                | Inline::Link(_, xs, _)
-                | Inline::Image(_, xs, _) => xs,
+                | Inline::Quoted(_, xs) => xs,
+                Inline::Cite(b) => {
+                    let (_, xs) = &mut **b;
+                    xs
+                }
+                Inline::Span(b) => {
+                    let (_, xs) = &mut **b;
+                    xs
+                }
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, xs, _) = &mut **b;
+                    xs
+                }
                 _ => continue,
             };
             work.extend(xs.iter_mut().rev().map(|x| Work::Inline(x, depth + 1)));
@@ -792,7 +802,7 @@ impl Parser<'_> {
                 let tail = suffix[end..].trim_start_matches([' ', '\t']);
                 return Ok(Some((
                     pos + rest.len() - tail.len(),
-                    Inline::Span(Attr::new(id, vec![], vec![]), vec![]),
+                    Inline::span(Attr::new(id, vec![], vec![]), vec![]),
                 )));
             }
         }
@@ -839,10 +849,13 @@ impl Parser<'_> {
                     )));
                 }
             }
-            return Ok(rest[1..]
-                .chars()
-                .next()
-                .map(|next| (pos + 1 + next.len_utf8(), Inline::Str(next.to_string()))));
+            return Ok(rest[1..].chars().next().map(|next| {
+                let mut buf = [0u8; 4];
+                (
+                    pos + 1 + next.len_utf8(),
+                    Inline::Str(weavon_ast::Text::new(next.encode_utf8(&mut buf))),
+                )
+            }));
         }
         if self.decode_entities
             && ch == '&'
@@ -858,11 +871,14 @@ impl Parser<'_> {
                         || shared::numeric_entity(number, false),
                         |hex| shared::numeric_entity(hex, true),
                     )
-                    .map(|c| c.to_string())
+                    .map(|c| {
+                        let mut buf = [0u8; 4];
+                        weavon_ast::Text::new(c.encode_utf8(&mut buf))
+                    })
             } else if haddock {
                 None
             } else {
-                shared::named_entity(name).map(str::to_owned)
+                shared::named_entity(name).map(weavon_ast::Text::new)
             };
             if let Some(entity) = entity {
                 return Ok(Some((end + 1, Inline::Str(entity))));
@@ -889,7 +905,7 @@ impl Parser<'_> {
                 {
                     return Ok(Some((
                         end + 1,
-                        Inline::Str(format!("{} {}", &rest[..len], &text[pos + len..=end])),
+                        Inline::Str(format!("{} {}", &rest[..len], &text[pos + len..=end]).into()),
                     )));
                 }
             }
@@ -935,7 +951,7 @@ impl Parser<'_> {
         {
             return Ok(Some((
                 end + 1,
-                Inline::Code(Attr::default(), text[pos + 1..end].into()),
+                Inline::code(Attr::default(), text[pos + 1..end].into()),
             )));
         }
         if haddock
@@ -949,7 +965,7 @@ impl Parser<'_> {
                 '#' => {
                     return Ok(Some((
                         end + 1,
-                        Inline::Span(Attr::new(body, vec!["anchor".into()], vec![]), vec![]),
+                        Inline::span(Attr::new(body, vec!["anchor".into()], vec![]), vec![]),
                     )));
                 }
                 '"' if haddock_module(body) => {
@@ -963,7 +979,7 @@ impl Parser<'_> {
             };
             return Ok(Some((
                 end + 1,
-                Inline::Code(attr, body.trim_matches('\n').into()),
+                Inline::code(attr, body.trim_matches('\n').into()),
             )));
         }
         if t2t && matches!(ch, '*' | '/' | '_' | '-') && !prev.is_some_and(|c| c == ch) {
@@ -1023,7 +1039,7 @@ impl Parser<'_> {
             self.budget = self.budget.checked_sub(value.len()).ok_or_else(|| {
                 weavon_core::Error::App("The input expands to too much text.".into())
             })?;
-            return Ok(Some((pos + len, Inline::Str(value.clone()))));
+            return Ok(Some((pos + len, Inline::Str(weavon_ast::Text::new(value)))));
         }
         if t2t
             && prev.is_none_or(markup_space)
@@ -1035,8 +1051,8 @@ impl Parser<'_> {
         {
             let body = &text[pos + 2..end];
             let node = match ch {
-                '`' => Inline::Code(Attr::default(), body.into()),
-                '\'' => Inline::RawInline(RawFormat::new("html"), body.into()),
+                '`' => Inline::code(Attr::default(), body.into()),
+                '\'' => Inline::raw_inline(RawFormat::new("html"), body.into()),
                 _ => Inline::Str(body.into()),
             };
             return Ok(Some((end + 2, node)));
@@ -1052,7 +1068,7 @@ impl Parser<'_> {
             {
                 return Ok(Some((
                     end + 1,
-                    Inline::Note(vec![Block::RawBlock(RawFormat::new(""), key.into())]),
+                    Inline::Note(vec![Block::raw_block(RawFormat::new(""), key.into())]),
                 )));
             }
         }
@@ -1088,7 +1104,7 @@ impl Parser<'_> {
                                 && target.len() == len
                                 && text[end + 2 + len..].starts_with(']'),
                         ),
-                    Inline::Link(Attr::default(), xs, Target::new(url, "")),
+                    Inline::link(Attr::default(), xs, Target::new(url, "")),
                 )));
             }
         }
@@ -1102,7 +1118,7 @@ impl Parser<'_> {
                 .split_once('(')
                 .map_or((body, ""), |(url, alt)| (url, alt.trim_end_matches(')')));
             if !url.is_empty() && !url.contains(char::is_whitespace) {
-                let mut result = Inline::Image(
+                let mut result = Inline::image(
                     Attr::default(),
                     vec![Inline::Str(alt.into())],
                     Target::new(url, alt),
@@ -1112,7 +1128,7 @@ impl Parser<'_> {
                     let url = url.split_whitespace().next().unwrap_or("");
                     let link = url.trim_end_matches(['.', ',', ';']);
                     if !link.is_empty() {
-                        result = Inline::Link(Attr::default(), vec![result], Target::new(link, ""));
+                        result = Inline::link(Attr::default(), vec![result], Target::new(link, ""));
                         end += link.len() + 1;
                     }
                 }
@@ -1140,10 +1156,10 @@ impl Parser<'_> {
                 let target = Target::new(url, "");
                 let x = if !force_link && is_image(url) {
                     let label = self.parse_unresolved(label.unwrap_or(""), depth + 1, true)?;
-                    Inline::Image(Attr::default(), label, target)
+                    Inline::image(Attr::default(), label, target)
                 } else {
                     let label = self.parse_unresolved(label.unwrap_or(url), depth + 1, true)?;
-                    Inline::Link(Attr::default(), label, target)
+                    Inline::link(Attr::default(), label, target)
                 };
                 return Ok(Some((finish + 1, x)));
             }
@@ -1159,10 +1175,10 @@ impl Parser<'_> {
                 .get(..close - end - 2)
                 .filter(|url| !url.is_empty() && !url.contains(char::is_whitespace))
         {
-            let image = Inline::Image(Attr::default(), vec![], Target::new(path, ""));
+            let image = Inline::image(Attr::default(), vec![], Target::new(path, ""));
             return Ok(Some((
                 close + 1,
-                Inline::Link(Attr::default(), vec![image], Target::new(url, "")),
+                Inline::link(Attr::default(), vec![image], Target::new(url, "")),
             )));
         }
         if t2t
@@ -1184,13 +1200,13 @@ impl Parser<'_> {
                 }
                 return Ok(Some((
                     end + 1,
-                    Inline::Link(Attr::default(), xs, Target::new(url, "")),
+                    Inline::link(Attr::default(), xs, Target::new(url, "")),
                 )));
             }
             if !body.contains(char::is_whitespace) && is_image(body) {
                 return Ok(Some((
                     end + 1,
-                    Inline::Image(Attr::default(), vec![], Target::new(body, "")),
+                    Inline::image(Attr::default(), vec![], Target::new(body, "")),
                 )));
             }
         }
@@ -1222,7 +1238,7 @@ impl Parser<'_> {
                 };
                 return Ok(Some((
                     pos + url.len(),
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![Inline::Str(url.into())],
                         Target::new(url, ""),
@@ -1239,7 +1255,7 @@ impl Parser<'_> {
             if (web_host || ftp_host) && url.len() > 4 {
                 return Ok(Some((
                     pos + url.len(),
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
                         vec![Inline::Str(url.into())],
                         Target::new(url, ""),
@@ -1254,9 +1270,9 @@ impl Parser<'_> {
             {
                 return Ok(Some((
                     pos + url.len(),
-                    Inline::Link(
+                    Inline::link(
                         Attr::default(),
-                        vec![Inline::Str(format!("mailto:{url}"))],
+                        vec![Inline::Str(format!("mailto:{url}").into())],
                         Target::new(url, ""),
                     ),
                 )));
@@ -1276,7 +1292,7 @@ impl Parser<'_> {
             {
                 let value = &value[..end - pos - prefix.len()];
                 let xs = if *code {
-                    Inline::Code(Attr::default(), value.into())
+                    Inline::code(Attr::default(), value.into())
                 } else {
                     Inline::Str(value.into())
                 };
@@ -1293,7 +1309,7 @@ impl Parser<'_> {
             if let Some(close) = advance(positions, cursor, end + 1) {
                 return Ok(Some((
                     close + "</literal>".len(),
-                    Inline::RawInline(RawFormat::new(format), text[end + 1..close].into()),
+                    Inline::raw_inline(RawFormat::new(format), text[end + 1..close].into()),
                 )));
             }
         }
@@ -1327,13 +1343,13 @@ impl Parser<'_> {
                         self.parse_unresolved(label, depth + 1, true)?
                     };
                     let node = if image {
-                        Inline::Image(
+                        Inline::image(
                             Attr::default(),
                             xs,
                             Target::new(url, if label.is_empty() { url } else { label }),
                         )
                     } else {
-                        Inline::Link(Attr::default(), xs, Target::new(url, url))
+                        Inline::link(Attr::default(), xs, Target::new(url, url))
                     };
                     return Ok(Some((end + 1 + usize::from(image), node)));
                 }
@@ -1346,7 +1362,7 @@ impl Parser<'_> {
             {
                 return Ok(Some((
                     end + 1,
-                    Inline::RawInline(RawFormat::new("html"), text[pos..=end].into()),
+                    Inline::raw_inline(RawFormat::new("html"), text[pos..=end].into()),
                 )));
             }
         }

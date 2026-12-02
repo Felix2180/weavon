@@ -32,7 +32,7 @@ pub fn writer(format: &str) -> Option<Writer> {
         move |doc: &weavon_ast::Pandoc,
               options: &weavon_core::WriterOptions,
               context: &mut weavon_core::Context| {
-            writer::write(format, doc, options, context)
+            writer::write(format, doc, options, context).map(weavon_ast::Text::from)
         },
     ))))
 }

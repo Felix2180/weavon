@@ -3,12 +3,13 @@
 //! Designed for strict OOXML (DOCX/PPTX/XLSX), ODF (ODT/FODT), EPUB (OPF/NCX),
 //! and future XML readers without recursion on document depth.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
 use quick_xml::Reader;
+use quick_xml::events::attributes::AttrError;
 use quick_xml::events::{BytesStart, Event};
 use weavon_ast::Text;
 use weavon_core::Limits;
@@ -34,6 +35,18 @@ const ELEMENT_OVERHEAD_BYTES: usize = 64;
 
 /// Maximum depth of nested entity expansion.
 const MAX_ENTITY_DEPTH: usize = 64;
+
+/// The largest attribute count of a tag that [`Parser::on_start`] checks
+/// for duplicate names itself. `quick_xml` scans linearly up to 32 too.
+const OWN_DUPLICATE_CHECK_MAX: usize = 32;
+
+/// Cap on the initial `Vec` capacity pre-reserved for non-`xmlns` attributes
+/// on a single start tag so attacker-controlled inputs cannot over-allocate
+/// ahead of DOM budget enforcement.
+const INITIAL_ATTR_RESERVE_MAX: usize = 16;
+
+const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS_URI: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Resource limits enforced by [`parse`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,19 +215,19 @@ impl XmlError {
     /// Formats the error with Pandoc-style positions.
     pub fn format_pandoc(&self) -> Text {
         match self {
-            XmlError::Syntax { start, end, detail } => format!("{start}-{end}: {detail}"),
+            XmlError::Syntax { start, end, detail } => format!("{start}-{end}: {detail}").into(),
             XmlError::UnknownEntity { start, end, name } => {
-                format!("{start}-{end}: Unresolved entity &{name};")
+                format!("{start}-{end}: Unresolved entity &{name};").into()
             }
             XmlError::Depth(limit) => {
-                format!("XML nesting exceeded limit of {limit} levels")
+                format!("XML nesting exceeded limit of {limit} levels").into()
             }
-            XmlError::EntityBudget => "XML entity expansion exceeded limit".to_owned(),
-            XmlError::DomBudget => "XML DOM allocation exceeded limit".to_owned(),
+            XmlError::EntityBudget => "XML entity expansion exceeded limit".into(),
+            XmlError::DomBudget => "XML DOM allocation exceeded limit".into(),
             XmlError::NotUtf8 { byte, .. } => {
                 format!(
                     "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-                )
+                ).into()
             }
         }
     }
@@ -289,7 +302,7 @@ impl XmlElement {
 
     /// Concatenates all direct text children of this element.
     pub fn text(&self) -> Text {
-        let mut out = Text::new();
+        let mut out = Text::default();
         for node in &self.children {
             if let XmlNode::Text(t) = node {
                 out.push_str(t);
@@ -300,7 +313,7 @@ impl XmlElement {
 
     /// Concatenates all descendant text iteratively (never recurses on depth).
     pub fn all_text(&self) -> Text {
-        let mut out = Text::new();
+        let mut out = Text::default();
         let mut stack: Vec<&[XmlNode]> = vec![&self.children];
         while let Some(slice) = stack.pop() {
             if let Some((first, rest)) = slice.split_first() {
@@ -457,7 +470,7 @@ fn parse_nodes(
     options: XmlOptions,
     fragment: bool,
 ) -> Result<Vec<XmlNode>, XmlError> {
-    if let Some((idx, ch)) = input.char_indices().find(|&(_, ch)| !is_valid_xml_char(ch)) {
+    if let Some((idx, ch)) = first_invalid_xml_char(input) {
         return Err(syntax_at(
             input,
             idx..idx + ch.len_utf8(),
@@ -496,9 +509,30 @@ fn syntax_at(input: &str, span: Range<usize>, detail: impl Into<Text>) -> XmlErr
     }
 }
 
+/// Counts `=` bytes outside quoted attribute values so values containing many
+/// `=` characters do not inflate attribute-count estimates.
+fn count_unquoted_eq(bytes: &[u8]) -> usize {
+    let mut count = 0usize;
+    let mut quote: Option<u8> = None;
+    for &b in bytes {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'=' {
+            count += 1;
+        }
+    }
+    count
+}
+
 struct OpenElement {
     element: XmlElement,
     bound_prefixes: Vec<Option<Arc<str>>>,
+    /// The index of the first child of this element in `Parser::pending`.
+    children_start: usize,
 }
 
 struct Parser<'a> {
@@ -506,6 +540,13 @@ struct Parser<'a> {
     limits: XmlLimits,
     options: XmlOptions,
     stack: Vec<OpenElement>,
+    /// The children of all open elements, the innermost last. A closed
+    /// element moves its children to a vector of the exact size, which
+    /// saves the growth copies and the spare capacity of each element.
+    pending: Vec<XmlNode>,
+    /// The name ranges of the attributes of the current tag, for the
+    /// duplicate check.
+    attr_keys: Vec<Range<usize>>,
     nodes: Vec<XmlNode>,
     fragment: bool,
     namespaces: BTreeMap<Option<Arc<str>>, Vec<Arc<str>>>,
@@ -516,6 +557,11 @@ struct Parser<'a> {
     dom_bytes: usize,
     expanding: BTreeSet<Text>,
     seen_doctype: bool,
+    /// Changes each time a namespace binding starts or ends.
+    ns_generation: u64,
+    /// The last prefix that [`Parser::resolve_prefix`] resolved, its
+    /// namespace, and the `ns_generation` of that resolution.
+    prefix_cache: Option<(Arc<str>, Option<Arc<str>>, u64)>,
 }
 
 fn new_strict_reader(input: &str) -> Reader<&[u8]> {
@@ -538,6 +584,8 @@ impl<'a> Parser<'a> {
             limits,
             options,
             stack: Vec::new(),
+            pending: Vec::new(),
+            attr_keys: Vec::new(),
             nodes: Vec::new(),
             fragment,
             namespaces: BTreeMap::new(),
@@ -548,9 +596,11 @@ impl<'a> Parser<'a> {
             dom_bytes: 0,
             expanding: BTreeSet::new(),
             seen_doctype: false,
+            ns_generation: 0,
+            prefix_cache: None,
         };
         let xml_prefix: Arc<str> = Arc::from("xml");
-        let xml_uri: Arc<str> = Arc::from("http://www.w3.org/XML/1998/namespace");
+        let xml_uri: Arc<str> = Arc::from(XML_NS_URI);
         parser.interned.insert(Arc::clone(&xml_prefix));
         parser.interned.insert(Arc::clone(&xml_uri));
         parser.namespaces.insert(Some(xml_prefix), vec![xml_uri]);
@@ -701,17 +751,64 @@ impl<'a> Parser<'a> {
 
         let mut ns_decls: Vec<(Option<Arc<str>>, Arc<str>)> = Vec::new();
         let mut bound_prefixes: Vec<Option<Arc<str>>> = Vec::new();
-        let mut raw_attrs: Vec<(Text, Text)> = Vec::new();
+        // The attributes keep the raw name in `local` until the namespace
+        // declarations of the whole tag are known.
+        let mut attrs: Vec<(QName, Text)> = Vec::new();
 
-        for attr_res in tag.attributes() {
+        // Estimate non-xmlns attribute capacity safely without trusting it for
+        // duplicate-detection complexity.
+        let attr_bound = count_unquoted_eq(tag.attributes_raw().as_bytes());
+        // Track duplicate attribute keys linearly in the reused `self.attr_keys`
+        // buffer for small tags, and switch dynamically to a hash map once the
+        // actual parsed attribute count exceeds `OWN_DUPLICATE_CHECK_MAX` (32).
+        let mut attributes = tag.attributes();
+        attributes.with_checks(false);
+        let tag_bytes = tag.as_bytes();
+        let tag_start = tag_bytes.as_ptr() as usize;
+        self.attr_keys.clear();
+        let mut attr_key_set: Option<HashMap<&[u8], usize>> = None;
+        for attr_res in attributes {
             let attr = attr_res.map_err(|err| self.syntax_span(span.clone(), err.to_string()))?;
             let key = attr.key.0;
+            let key_bytes = key.as_bytes();
+            let start = (key.as_ptr() as usize).wrapping_sub(tag_start);
+            if let Some(seen) = attr_key_set.as_mut() {
+                if let Some(&prev_start) = seen.get(key_bytes) {
+                    let err = AttrError::Duplicated(start, prev_start);
+                    return Err(self.syntax_span(span.clone(), err.to_string()));
+                }
+                seen.insert(key_bytes, start);
+            } else {
+                let same = |r: &&Range<usize>| tag_bytes.get((*r).clone()) == Some(key_bytes);
+                if let Some(prev) = self.attr_keys.iter().find(same) {
+                    let err = AttrError::Duplicated(start, prev.start);
+                    return Err(self.syntax_span(span.clone(), err.to_string()));
+                }
+                if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
+                    self.attr_keys.push(start..start + key.len());
+                } else {
+                    let mut seen = HashMap::with_capacity(OWN_DUPLICATE_CHECK_MAX * 2);
+                    for r in &self.attr_keys {
+                        if let Some(prev_key) = tag_bytes.get(r.clone()) {
+                            seen.insert(prev_key, r.start);
+                        }
+                    }
+                    seen.insert(key_bytes, start);
+                    attr_key_set = Some(seen);
+                }
+            }
             let raw_val_str = attr.value.as_ref();
             let value = self.expand_attr_value(raw_val_str, span)?;
             if value.len() > self.limits.max_attr_bytes {
                 return Err(XmlError::EntityBudget);
             }
             if key == "xmlns" {
+                if value == XML_NS_URI || value == XMLNS_NS_URI {
+                    return Err(self.syntax_span(
+                        span.clone(),
+                        "reserved namespace URI cannot be bound to default namespace",
+                    ));
+                }
                 let uri = self.intern(&value)?;
                 self.charge_dom(1, 0)?;
                 self.namespaces
@@ -719,10 +816,27 @@ impl<'a> Parser<'a> {
                     .or_default()
                     .push(Arc::clone(&uri));
                 bound_prefixes.push(None);
+                self.ns_generation += 1;
                 ns_decls.push((None, uri));
             } else if let Some(prefix) = key.strip_prefix("xmlns:") {
                 if prefix.is_empty() {
                     return Err(self.syntax_span(span.clone(), "empty namespace prefix"));
+                }
+                if prefix == "xmlns" {
+                    return Err(self.syntax_span(span.clone(), "prefix 'xmlns' cannot be declared"));
+                }
+                if prefix == "xml" {
+                    if value != XML_NS_URI {
+                        return Err(self.syntax_span(
+                            span.clone(),
+                            "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
+                        ));
+                    }
+                } else if value == XML_NS_URI || value == XMLNS_NS_URI {
+                    return Err(self.syntax_span(
+                        span.clone(),
+                        format!("reserved namespace URI cannot be bound to prefix '{prefix}'"),
+                    ));
                 }
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
@@ -732,20 +846,28 @@ impl<'a> Parser<'a> {
                     .or_default()
                     .push(Arc::clone(&uri));
                 bound_prefixes.push(Some(Arc::clone(&p)));
+                self.ns_generation += 1;
                 ns_decls.push((Some(p), uri));
             } else {
                 self.charge_dom(1, key.len().saturating_add(value.len()))?;
-                raw_attrs.push((Text::from(key), value));
+                if attrs.capacity() == 0 {
+                    attrs.reserve_exact(attr_bound.min(INITIAL_ATTR_RESERVE_MAX));
+                }
+                let raw = QName {
+                    ns: None,
+                    prefix: None,
+                    local: Text::from(key),
+                };
+                attrs.push((raw, value));
             }
         }
 
-        let elem_name = self.resolve_qname(raw_name, false)?;
+        let elem_name = self.resolve_qname(raw_name, span)?;
         self.charge_dom(1, ELEMENT_OVERHEAD_BYTES + elem_name.local.len())?;
-        let mut attrs = Vec::with_capacity(raw_attrs.len());
-        for (k, v) in raw_attrs {
-            let q = self.resolve_qname(&k, true)?;
-            attrs.push((q, v));
+        for (name, _) in &mut attrs {
+            self.resolve_attr_qname(name, span)?;
         }
+        self.check_duplicate_resolved_attrs(&attrs, span)?;
 
         let element = XmlElement {
             name: elem_name,
@@ -756,6 +878,7 @@ impl<'a> Parser<'a> {
         self.stack.push(OpenElement {
             element,
             bound_prefixes,
+            children_start: self.pending.len(),
         });
         if empty {
             self.pop_element();
@@ -790,7 +913,12 @@ impl<'a> Parser<'a> {
                     uris.pop();
                 }
             }
-            self.children().push(XmlNode::Element(open.element));
+            if !open.bound_prefixes.is_empty() {
+                self.ns_generation += 1;
+            }
+            let mut element = open.element;
+            element.children = self.pending.drain(open.children_start..).collect();
+            self.children().push(XmlNode::Element(element));
         }
     }
 
@@ -798,7 +926,7 @@ impl<'a> Parser<'a> {
         if text.is_empty() {
             return Ok(());
         }
-        if text.chars().any(|ch| !is_valid_xml_char(ch)) {
+        if first_invalid_xml_char(text).is_some() {
             return Err(self.syntax_span(span.clone(), "invalid XML 1.0 character in text"));
         }
         if !self.fragment && self.stack.is_empty() {
@@ -807,21 +935,31 @@ impl<'a> Parser<'a> {
             }
             return Err(self.syntax_span(span.clone(), "character data outside root element"));
         }
-        let adding_node = usize::from(!matches!(self.children().last(), Some(XmlNode::Text(_))));
+        let adding_node = usize::from(!matches!(self.last_child(), Some(XmlNode::Text(_))));
         self.charge_dom(adding_node, text.len())?;
-        let children = self.children();
-        if let Some(XmlNode::Text(prev)) = children.last_mut() {
+        if let Some(XmlNode::Text(prev)) = self.last_child() {
             prev.push_str(text);
         } else {
-            children.push(XmlNode::Text(Text::from(text)));
+            self.children().push(XmlNode::Text(Text::from(text)));
         }
         Ok(())
     }
 
+    /// The vector that takes the next child: `pending` in an element,
+    /// else the top-level nodes.
     fn children(&mut self) -> &mut Vec<XmlNode> {
-        match self.stack.last_mut() {
-            Some(open) => &mut open.element.children,
-            None => &mut self.nodes,
+        if self.stack.is_empty() {
+            &mut self.nodes
+        } else {
+            &mut self.pending
+        }
+    }
+
+    /// The last child of the innermost open element, or the last top-level node.
+    fn last_child(&mut self) -> Option<&mut XmlNode> {
+        match self.stack.last() {
+            Some(open) => self.pending[open.children_start..].last_mut(),
+            None => self.nodes.last_mut(),
         }
     }
 
@@ -859,7 +997,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expand_attr_value(&mut self, raw: &str, span: &Range<usize>) -> Result<Text, XmlError> {
-        if raw.chars().any(|ch| !is_valid_xml_char(ch)) {
+        if first_invalid_xml_char(raw).is_some() {
             return Err(self.syntax_span(span.clone(), "invalid XML 1.0 character in attribute"));
         }
         if !raw.contains('&') {
@@ -867,7 +1005,7 @@ impl<'a> Parser<'a> {
         }
         let mut out = String::with_capacity(raw.len());
         self.expand_attr_into(raw, span, 0, &mut out)?;
-        Ok(out)
+        Ok(out.into())
     }
 
     fn expand_attr_into(
@@ -913,7 +1051,7 @@ impl<'a> Parser<'a> {
                 if out.len().saturating_add(val.len()) > self.limits.max_attr_bytes {
                     return Err(XmlError::EntityBudget);
                 }
-                if val.chars().any(|ch| !is_valid_xml_char(ch)) {
+                if first_invalid_xml_char(val).is_some() {
                     return Err(
                         self.syntax_span(span.clone(), "invalid XML 1.0 character in attribute")
                     );
@@ -938,37 +1076,150 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn resolve_qname(&mut self, raw: &str, is_attr: bool) -> Result<QName, XmlError> {
-        if let Some((prefix, local)) = raw.split_once(':') {
-            let p = self.intern(prefix)?;
-            let ns = self
-                .namespaces
-                .get(&Some(Arc::clone(&p)))
-                .and_then(|v| v.last())
-                .filter(|u| !u.is_empty())
-                .cloned();
-            Ok(QName {
-                ns,
-                prefix: Some(p),
-                local: Text::from(local),
-            })
+    /// Checks that no two resolved attributes on the same start tag share the
+    /// same `(ns_uri, local_name)` pair (XML Namespaces 1.0 §6.3).
+    fn check_duplicate_resolved_attrs(
+        &self,
+        attrs: &[(QName, Text)],
+        span: &Range<usize>,
+    ) -> Result<(), XmlError> {
+        if attrs.len() <= 1 {
+            return Ok(());
+        }
+        if attrs.len() <= OWN_DUPLICATE_CHECK_MAX {
+            for i in 1..attrs.len() {
+                let (name, _) = &attrs[i];
+                let Some(ns) = &name.ns else {
+                    continue;
+                };
+                for (prev, _) in &attrs[..i] {
+                    if prev.ns.as_ref().is_some_and(|p_ns| p_ns == ns) && prev.local == name.local {
+                        return Err(self.syntax_span(
+                            span.clone(),
+                            format!("duplicated attribute {}", name.local),
+                        ));
+                    }
+                }
+            }
         } else {
-            // Unprefixed attributes do not inherit the default namespace in XML.
-            let ns = if is_attr {
-                None
-            } else {
-                self.namespaces
+            let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(attrs.len());
+            for (name, _) in attrs {
+                let Some(ns) = name.ns.as_deref() else {
+                    continue;
+                };
+                if !seen.insert((ns, name.local.as_str())) {
+                    return Err(self.syntax_span(
+                        span.clone(),
+                        format!("duplicated attribute {}", name.local),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves an attribute name that holds the raw name in `local`, as
+    /// [`Parser::resolve_qname`] does. The local part stays in its buffer.
+    fn resolve_attr_qname(
+        &mut self,
+        name: &mut QName,
+        span: &Range<usize>,
+    ) -> Result<(), XmlError> {
+        if let Some(colon) = name.local.find(':') {
+            let prefix = &name.local[..colon];
+            let local = &name.local[colon + 1..];
+            if prefix.is_empty() {
+                return Err(self.syntax_span(span.clone(), "empty namespace prefix"));
+            }
+            if local.is_empty() {
+                return Err(self.syntax_span(span.clone(), "empty attribute local name"));
+            }
+            if !self.fragment && local.contains(':') {
+                return Err(self.syntax_span(span.clone(), "multiple colons in attribute name"));
+            }
+            let (p, ns) = self.resolve_prefix(prefix, span)?;
+            name.ns = ns;
+            name.prefix = Some(p);
+            name.local.replace_range(..=colon, "");
+        }
+        Ok(())
+    }
+
+    /// Interns `prefix` and returns it with its current namespace URI, if
+    /// any. Most names of a document use one prefix, so the last result
+    /// is kept until a namespace binding changes.
+    fn resolve_prefix(
+        &mut self,
+        prefix: &str,
+        span: &Range<usize>,
+    ) -> Result<(Arc<str>, Option<Arc<str>>), XmlError> {
+        if let Some((p, ns, generation)) = &self.prefix_cache
+            && *generation == self.ns_generation
+            && **p == *prefix
+        {
+            if !self.fragment && ns.is_none() {
+                return Err(self.syntax_span(
+                    span.clone(),
+                    format!("undeclared namespace prefix '{prefix}'"),
+                ));
+            }
+            return Ok((Arc::clone(p), ns.clone()));
+        }
+        let p = self.intern(prefix)?;
+        let ns = self
+            .namespaces
+            .get(&Some(Arc::clone(&p)))
+            .and_then(|v| v.last())
+            .filter(|u| !u.is_empty())
+            .cloned();
+        if !self.fragment && ns.is_none() {
+            return Err(self.syntax_span(
+                span.clone(),
+                format!("undeclared namespace prefix '{prefix}'"),
+            ));
+        }
+        self.prefix_cache = Some((Arc::clone(&p), ns.clone(), self.ns_generation));
+        Ok((p, ns))
+    }
+
+    /// Resolves an element name. Unprefixed attributes do not inherit the
+    /// default namespace in XML, so [`Parser::resolve_attr_qname`] resolves them.
+    fn resolve_qname(&mut self, raw: &str, span: &Range<usize>) -> Result<QName, XmlError> {
+        let (prefix, ns, local) = match raw.split_once(':') {
+            Some((prefix, local)) => {
+                if prefix.is_empty() {
+                    return Err(self.syntax_span(span.clone(), "empty namespace prefix"));
+                }
+                if prefix == "xmlns" {
+                    return Err(self.syntax_span(
+                        span.clone(),
+                        "reserved 'xmlns' prefix is not allowed on an element name",
+                    ));
+                }
+                if local.is_empty() {
+                    return Err(self.syntax_span(span.clone(), "empty element local name"));
+                }
+                if !self.fragment && local.contains(':') {
+                    return Err(self.syntax_span(span.clone(), "multiple colons in element name"));
+                }
+                let (p, ns) = self.resolve_prefix(prefix, span)?;
+                (Some(p), ns, local)
+            }
+            None => {
+                let ns = self
+                    .namespaces
                     .get(&None)
                     .and_then(|v| v.last())
                     .filter(|u| !u.is_empty())
-                    .cloned()
-            };
-            Ok(QName {
-                ns,
-                prefix: None,
-                local: Text::from(raw),
-            })
-        }
+                    .cloned();
+                (None, ns, raw)
+            }
+        };
+        Ok(QName {
+            ns,
+            prefix,
+            local: Text::from(local),
+        })
     }
 
     /// Parses internal DTD subset `[ ... ]` for `<!ENTITY name "value">`
@@ -1106,6 +1357,28 @@ fn is_xml_whitespace(text: &str) -> bool {
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
+/// Returns the byte index and the character of the first character of
+/// `text` that XML 1.0 does not allow. ASCII bytes need no decoding.
+fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte.is_ascii() {
+            if byte < 0x20 && !matches!(byte, 0x9 | 0xA | 0xD) {
+                return Some((i, char::from(byte)));
+            }
+            i += 1;
+        } else {
+            let ch = text.get(i..)?.chars().next()?;
+            if !is_valid_xml_char(ch) {
+                return Some((i, ch));
+            }
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
 fn is_valid_xml_char(ch: char) -> bool {
     let cp = u32::from(ch);
     cp == 0x9
@@ -1120,6 +1393,42 @@ fn is_valid_xml_char(ch: char) -> bool {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The error of `quick_xml` for the first duplicate attribute of `tag`.
+    fn quick_xml_duplicate_error(tag: &str) -> Text {
+        let mut reader = new_strict_reader(tag);
+        let Ok(Event::Empty(start)) = reader.read_event() else {
+            return Text::default();
+        };
+        weavon_ast::Text::from(
+            start
+                .attributes()
+                .find_map(Result::err)
+                .map(|err| err.to_string())
+                .unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn duplicate_attributes_give_the_error_of_quick_xml() {
+        let many: String = (0..40).map(|i| format!(" a{i}=\"1\"")).collect();
+        let cases = [
+            r#"<e x="1" y="2" x="3"/>"#.to_owned(),
+            r#"<p:e xmlns:p="u" p:x="1" xmlns:p="v"/>"#.to_owned(),
+            format!("<e{many} a3=\"2\"/>"),
+            format!("<e{many}/>"),
+        ];
+        for tag in cases {
+            let expected = quick_xml_duplicate_error(&tag);
+            let detail = match parse(&tag, &XmlLimits::default(), XmlOptions::default()) {
+                Err(XmlError::Syntax { detail, .. }) => detail,
+                Ok(_) => Text::default(),
+                Err(other) => other.to_string().into(),
+            };
+            assert_eq!(detail, expected, "{tag}");
+        }
+        assert!(quick_xml_duplicate_error(r#"<e x="1" x="2"/>"#).contains("duplicated"));
+    }
 
     #[test]
     fn reports_pandoc_spans_for_close_tags_and_entities() {
@@ -1432,5 +1741,167 @@ mod tests {
         )
         .expect("legal whitespace");
         assert!(ok.root.text().contains("ok"));
+    }
+
+    #[test]
+    fn enforces_xml_namespaces_undeclared_prefixes_and_duplicate_expanded_attrs() {
+        let limits = XmlLimits::default();
+        let options = XmlOptions::default();
+
+        for invalid in [
+            "<u:root/>",
+            "<root u:attr=\"1\"/>",
+            "<xmlns:root/>",
+            "<root xmlns:a=\"\" a:k=\"1\"/>",
+            "<root xmlns:a=\"urn:same\" xmlns:b=\"urn:same\" a:k=\"1\" b:k=\"2\"/>",
+            "<root a:k=\"1\" b:k=\"2\" xmlns:a=\"urn:same\" xmlns:b=\"urn:same\"/>",
+        ] {
+            assert!(
+                matches!(
+                    parse(invalid, &limits, options),
+                    Err(XmlError::Syntax { .. })
+                ),
+                "expected namespace syntax error for {invalid}"
+            );
+        }
+
+        // Built-in `xml:` prefix and distinct namespaces remain accepted.
+        let doc = parse(
+            r#"<root xml:space="preserve" xmlns="urn:same" xmlns:a="urn:same" xmlns:b="urn:other" k="0" a:k="1" b:k="2"/>"#,
+            &limits,
+            options,
+        )
+        .expect("valid namespaced document");
+        assert_eq!(
+            doc.root
+                .attr("http://www.w3.org/XML/1998/namespace", "space"),
+            Some("preserve")
+        );
+    }
+
+    #[test]
+    fn enforces_reserved_xml_and_xmlns_namespace_binding_rules() {
+        let limits = XmlLimits::default();
+        let options = XmlOptions::default();
+
+        for invalid in [
+            r#"<root xmlns:xml="urn:evil"/>"#,
+            r#"<root xmlns:xml=""/>"#,
+            r#"<root xmlns:xml="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns="http://www.w3.org/XML/1998/namespace"/>"#,
+            r#"<root xmlns="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:a="http://www.w3.org/XML/1998/namespace"/>"#,
+            r#"<root xmlns:a="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:xmlns="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:xmlns="urn:evil"/>"#,
+            r#"<root xmlns:xmlns=""/>"#,
+            r#"<xmlns:root/>"#,
+        ] {
+            assert!(
+                matches!(
+                    parse(invalid, &limits, options),
+                    Err(XmlError::Syntax { .. })
+                ),
+                "expected reserved namespace syntax error for {invalid}"
+            );
+        }
+
+        // Explicitly declaring `xmlns:xml` to its W3C-defined URI is valid.
+        let doc = parse(
+            r#"<root xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:space="preserve"/>"#,
+            &limits,
+            options,
+        )
+        .expect("valid xmlns:xml binding");
+        assert_eq!(doc.root.attr(XML_NS_URI, "space"), Some("preserve"));
+    }
+
+    #[test]
+    fn quoted_equals_in_attr_value_do_not_over_reserve_attr_vec() {
+        let many_eq = "=".repeat(4096);
+        let xml = format!(r#"<root a="{many_eq}"/>"#);
+        let doc = parse(&xml, &XmlLimits::default(), XmlOptions::default())
+            .expect("single attribute with many equals");
+        assert_eq!(doc.root.attrs.len(), 1);
+        assert!(
+            doc.root.attrs.capacity() <= INITIAL_ATTR_RESERVE_MAX,
+            "unexpected attr capacity: {}",
+            doc.root.attrs.capacity()
+        );
+        assert_eq!(count_unquoted_eq(br#" a="====" b='===='"#), 2);
+    }
+
+    #[test]
+    fn switches_duplicate_attr_tracking_to_hash_after_32_attrs() {
+        let limits = XmlLimits::default();
+        let options = XmlOptions::default();
+
+        // 48 distinct attributes succeed and keep exact count.
+        let mut distinct = String::from("<root");
+        for i in 0..48 {
+            distinct.push_str(&format!(r#" a{i}="{i}""#));
+        }
+        distinct.push_str("/>");
+        let doc = parse(&distinct, &limits, options).expect("48 distinct attributes");
+        assert_eq!(doc.root.attrs.len(), 48);
+
+        // Duplicate occurring after the 32-attribute linear threshold is caught.
+        let mut dup_late = String::from("<root");
+        for i in 0..40 {
+            dup_late.push_str(&format!(r#" a{i}="{i}""#));
+        }
+        dup_late.push_str(r#" a0="dup"/>"#);
+        assert!(matches!(
+            parse(&dup_late, &limits, options),
+            Err(XmlError::Syntax { .. })
+        ));
+
+        // Unquoted/malformed attributes after >32 valid attrs fail cleanly as syntax error.
+        let mut unquoted = String::from("<root");
+        for i in 0..40 {
+            unquoted.push_str(&format!(r#" a{i}="{i}""#));
+        }
+        unquoted.push_str(" bad=unquoted/>");
+        assert!(matches!(
+            parse(&unquoted, &limits, options),
+            Err(XmlError::Syntax { .. })
+        ));
+    }
+
+    #[test]
+    fn enforces_reserved_xml_and_xmlns_rules_in_fragment_mode() {
+        let limits = XmlLimits::default();
+        let options = XmlOptions::default();
+
+        for invalid in [
+            r#"<root xmlns:xml="urn:evil"/>"#,
+            r#"<root xmlns:xml=""/>"#,
+            r#"<root xmlns:xml="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns="http://www.w3.org/XML/1998/namespace"/>"#,
+            r#"<root xmlns="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:a="http://www.w3.org/XML/1998/namespace"/>"#,
+            r#"<root xmlns:a="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:xmlns="http://www.w3.org/2000/xmlns/"/>"#,
+            r#"<root xmlns:xmlns="urn:evil"/>"#,
+            r#"<root xmlns:xmlns=""/>"#,
+            r#"<xmlns:root/>"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_fragment(invalid, &limits, options),
+                    Err(XmlError::Syntax { .. })
+                ),
+                "expected reserved namespace syntax error in fragment mode for {invalid}"
+            );
+        }
+
+        // Valid `xmlns:xml` and undeclared prefixes remain accepted in fragment mode.
+        let nodes = parse_fragment(
+            r#"<root xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:space="preserve"/><ns:p/>"#,
+            &limits,
+            options,
+        )
+        .expect("valid fragment");
+        assert_eq!(nodes.nodes.len(), 2);
     }
 }

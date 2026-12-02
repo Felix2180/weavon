@@ -10,7 +10,7 @@ use crate::html::write;
 
 fn render(doc: &str, options: &WriterOptions, version: Version, context: &mut Context) -> String {
     let doc: Pandoc = weavon_ast::json::from_json(doc).unwrap();
-    write(&doc, options, context, version).unwrap()
+    (write(&doc, options, context, version).unwrap()).into_string()
 }
 
 /// A raw TeX math environment is display math for the math methods that
@@ -21,11 +21,11 @@ const MATH_DOC: &str = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\
 fn raw_tex_math_environments_are_display_math() {
     let cases = [
         (
-            HtmlMathMethod::MathJax(String::new()),
+            HtmlMathMethod::MathJax(weavon_ast::Text::default()),
             "<p>a <span\nclass=\"math display\">\\[\\begin{equation}x=1\\end{equation}\\]</span></p>\n<span class=\"math display\">\\[\\begin{align*}y\\end{align*}\\]</span>\n<p>b</p>\n",
         ),
         (
-            HtmlMathMethod::KaTex(String::new()),
+            HtmlMathMethod::KaTex(weavon_ast::Text::default()),
             "<p>a <span\nclass=\"math display\">\\begin{equation}x=1\\end{equation}</span></p>\n<span class=\"math display\">\\begin{align*}y\\end{align*}</span>\n<p>b</p>\n",
         ),
         (
@@ -105,7 +105,11 @@ fn abstract_title(context: &mut Context, variable: Option<&str>) -> (String, Vec
     }
     let doc = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
     let output = render(doc, &options, Version::Html5, context);
-    let log = context.log().iter().map(LogMessage::render).collect();
+    let log = context
+        .log()
+        .iter()
+        .map(|m| m.render().into_string())
+        .collect();
     (output, log)
 }
 
@@ -115,7 +119,7 @@ fn the_abstract_title_is_the_translated_term() {
     assert_eq!((output.as_str(), log.len()), ("Abstract", 0));
 
     let mut context = Context::pure();
-    let german = [("Abstract".to_owned(), "Zusammenfassung".to_owned())];
+    let german = [("Abstract".into(), "Zusammenfassung".into())];
     context.set_translations(Some(german.into_iter().collect()));
     let (output, log) = abstract_title(&mut context, None);
     assert_eq!((output.as_str(), log.len()), ("Zusammenfassung", 0));

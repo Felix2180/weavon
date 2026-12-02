@@ -5,7 +5,7 @@
 
 use weavon::{Error, Result};
 
-use crate::data_files::DATA_FILES;
+use crate::data_files;
 
 /// A subsystem that Weavon does not have yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub fn missing(subsystem: Subsystem) -> Error {
         Subsystem::Citeproc => "citation processing".to_owned(),
         Subsystem::ExtractMedia => "--extract-media".to_owned(),
     };
-    Error::App(format!("Weavon does not support {feature} yet."))
+    Error::App(format!("Weavon does not support {feature} yet.").into())
 }
 
 /// Returns a default data file of Pandoc.
@@ -38,15 +38,15 @@ pub fn missing(subsystem: Subsystem) -> Error {
 pub fn default_data_file(name: &str) -> Result<Vec<u8>> {
     let normal = crate::defaults::normalize(name);
     if normal == weavon_citeproc::DEFAULT_STYLE_FILE {
-        return Ok(weavon_data::csl::DEFAULT_STYLE.as_bytes().to_vec());
+        return Ok(weavon_data::csl::default_style().as_bytes().to_vec());
     }
     if let Some(contents) = weavon_data::data_file(&normal) {
         return Ok(contents.to_vec());
     }
-    if DATA_FILES.contains(&normal.as_str()) {
+    if data_files::contains(&normal) {
         Err(missing(Subsystem::DataFiles(name.to_owned())))
     } else {
-        Err(Error::CouldNotFindDataFile(name.to_owned()))
+        Err(Error::CouldNotFindDataFile(name.into()))
     }
 }
 
@@ -58,7 +58,7 @@ mod tests {
     fn the_default_csl_file_contains_the_builtin_style() {
         assert_eq!(
             default_data_file("default.csl").unwrap(),
-            weavon_data::csl::DEFAULT_STYLE.as_bytes()
+            weavon_data::csl::default_style().as_bytes()
         );
     }
 

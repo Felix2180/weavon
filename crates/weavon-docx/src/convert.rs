@@ -10,8 +10,8 @@ mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use weavon_archive::opc::{parse_relationships, resolve_target};
-use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
+use weavon_archive::opc::resolve_target;
+use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::{Block, Inline, MathType, MetaValue, Pandoc, Table, Text};
 use weavon_core::{Context, Error, Extension, ReaderOptions, Result, TrackChanges};
@@ -25,13 +25,14 @@ use self::fields::is_caption_label;
 use self::formatting::flatten_code_inlines;
 use self::parts::{
     CommentsPart, NotesPart, RelsMap, choose_alternate_content, is_vml_rule, load_comments_part,
-    load_notes_part, load_optional_part, load_part_rels,
+    load_notes_part, load_optional_part, load_part_rels, parse_relationships,
 };
 use self::runs::{RawInline, make_change_span, parse_change_info};
-use crate::ns::{DocxNs, is_mc};
+use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::omml_to_tex;
-use crate::styles::{ParaProps, StyleSheet};
+use crate::styles::{ParaProps, StyleNames, StyleSheet};
+use crate::xml::{CompactDoc, ElemRef, StreamError, stream_docx_body};
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
 const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
@@ -39,11 +40,14 @@ const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
 /// Reads a DOCX binary archive into a [`Pandoc`] document.
 pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     if bytes.len() as u64 > context.limits.max_input_size {
-        return Err(Error::Parse(format!(
-            "DOCX input size {} exceeds limit of {} bytes",
-            bytes.len(),
-            context.limits.max_input_size
-        )));
+        return Err(Error::Parse(
+            format!(
+                "DOCX input size {} exceeds limit of {} bytes",
+                bytes.len(),
+                context.limits.max_input_size
+            )
+            .into(),
+        ));
     }
 
     let arc_limits = ArchiveLimits::from_limits(&context.limits);
@@ -54,7 +58,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         .read("_rels/.rels")
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(&root_rels_bytes, &xml_limits)?;
+    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits)?;
     let root_rels = parse_relationships(&root_rels_doc);
     let main_target = root_rels
         .iter()
@@ -62,24 +66,16 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         .map(|r| r.target.as_str())
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    drop(root_rels_doc);
 
     let main_bytes = archive
         .read(&main_part)
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let main_doc = parse_xml_strict(&main_bytes, &xml_limits)?;
-    let main_ns = DocxNs::from_root(&main_doc.root);
-
-    if main_ns.w_uri.is_none()
-        || !main_ns.is_w(&main_doc.root, "document")
-        || main_doc.root.name.prefix.as_deref() != Some("w")
-    {
-        return Err(Error::Some(DOC_ERROR.into()));
-    }
 
     let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits);
     let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)
-        .map(|doc| StyleSheet::parse(&doc))
+        .map(|doc| StyleSheet::parse_with_limits(&doc, xml_limits.max_nodes))
         .unwrap_or_default();
     let numbering = load_optional_part(
         &mut archive,
@@ -109,12 +105,6 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     );
     let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits);
 
-    let body = main_ns
-        .w_child(&main_doc.root, "body")
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-
-    let page_width = extract_page_width(body, &main_ns);
-
     let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
     let max_expanded_text_bytes = context.limits.max_archive_size;
     let native_features = options.native_features;
@@ -136,23 +126,60 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         media_cache: HashMap::new(),
         table_cells_used: 0,
         depth: 0,
-        page_width,
+        page_width: DEFAULT_PAGE_WIDTH,
         references: BTreeMap::new(),
         loose_comments: native_features.then(Vec::new),
+        has_anchors: false,
+        has_notes: false,
     };
 
-    let raw_items = conv.parse_body_children(body, &main_ns, &main_part, &doc_rels)?;
+    let has_external_tables =
+        footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
+    let mut raw_items: Vec<BodyItem> = Vec::new();
+    let found_body = stream_docx_body(
+        main_bytes,
+        &xml_limits,
+        has_external_tables,
+        |root, arena, body_opt| {
+            let main_ns = DocxNs::from_arena(arena);
+            if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
+                return Err(Error::Some(DOC_ERROR.into()));
+            }
+            let page_width = body_opt
+                .map(|body| extract_page_width(body, &main_ns))
+                .unwrap_or(DEFAULT_PAGE_WIDTH);
+            Ok((main_ns.w_uri, (main_ns, page_width)))
+        },
+        |child, &(main_ns, page_width)| {
+            conv.page_width = page_width;
+            conv.depth = 1;
+            let res =
+                conv.parse_body_element(child, &main_ns, &main_part, &doc_rels, &mut raw_items);
+            conv.depth = 0;
+            res
+        },
+    )
+    .map_err(|err| match err {
+        StreamError::Xml(xml_err) => map_xml_error(xml_err),
+        StreamError::App(app_err) => app_err,
+    })?;
+    if !found_body {
+        return Err(Error::Some(DOC_ERROR.into()));
+    }
+    drop(doc_rels);
     let mut blocks = conv.build_blocks(raw_items, true, true)?;
     if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
         blocks.push(Block::Para(loose));
     }
+    let has_anchors = conv.has_anchors;
+    let has_notes = conv.has_notes;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
 
     let mut meta = extract_metadata(&mut blocks);
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
     }
-    apply_identifiers_and_bookmarks(&mut blocks, options);
+    apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes);
     let mut doc = Pandoc { meta, blocks };
     if options.track_changes == TrackChanges::AllChanges {
         if native_features {
@@ -164,7 +191,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     Ok(doc)
 }
 
-fn extract_page_width(body: &XmlElement, ns: &DocxNs) -> f64 {
+fn extract_page_width(body: ElemRef<'_>, ns: &DocxNs) -> f64 {
     let Some(sect) = ns.w_child(body, "sectPr") else {
         return DEFAULT_PAGE_WIDTH;
     };
@@ -204,9 +231,9 @@ fn map_open_error(err: ArchiveError) -> Error {
         | ArchiveError::DuplicateNames
         | ArchiveError::EntryTooLarge { .. }
         | ArchiveError::TotalTooLarge { .. }
-        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string()),
+        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
         ArchiveError::Corrupt { .. } | ArchiveError::Write { .. } => {
-            Error::Some(format!("couldn't unpack docx container: {err}"))
+            Error::Some(format!("couldn't unpack docx container: {err}").into())
         }
     }
 }
@@ -215,31 +242,34 @@ fn map_read_error(err: ArchiveError) -> Error {
     match err {
         ArchiveError::EntryTooLarge { .. }
         | ArchiveError::TotalTooLarge { .. }
-        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string()),
+        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
         _ => Error::Some(DOC_ERROR.into()),
     }
 }
 
-fn parse_xml_strict(bytes: &[u8], limits: &XmlLimits) -> Result<XmlDoc> {
-    let text = xml::decode_utf8(bytes).map_err(|err| match err {
-        XmlError::NotUtf8 { byte, .. } => Error::Fatal(format!(
-            "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-        )),
-        _ => Error::Some(DOC_ERROR.into()),
-    })?;
-    xml::parse(text, limits, XmlOptions::default()).map_err(|err| match err {
+fn map_xml_error(err: XmlError) -> Error {
+    match err {
+        XmlError::NotUtf8 { byte, .. } => Error::Fatal(
+            format!(
+                "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
+            )
+            .into(),
+        ),
         XmlError::Depth(limit) => {
-            Error::Parse(format!("DOCX XML nesting exceeded limit of {limit} levels"))
+            Error::Parse(format!("DOCX XML nesting exceeded limit of {limit} levels").into())
         }
         XmlError::EntityBudget => Error::Parse("DOCX XML entity expansion exceeded limit".into()),
         XmlError::DomBudget => Error::Parse("DOCX XML DOM allocation exceeded limit".into()),
         _ => Error::Some(DOC_ERROR.into()),
-    })
+    }
 }
 
-fn parse_xml_optional(bytes: &[u8], limits: &XmlLimits) -> Option<XmlDoc> {
-    let text = xml::decode_utf8(bytes).ok()?;
-    xml::parse(text, limits, XmlOptions::default()).ok()
+fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
+    CompactDoc::parse_bytes(bytes, limits).map_err(map_xml_error)
+}
+
+fn parse_xml_optional(bytes: Vec<u8>, limits: &XmlLimits) -> Option<CompactDoc> {
+    CompactDoc::parse_bytes(bytes, limits).ok()
 }
 
 #[derive(Debug, Clone)]
@@ -251,21 +281,26 @@ struct ChangeInfo {
 #[derive(Debug, Clone)]
 enum ParaMarkChange {
     None,
-    Inserted(ChangeInfo),
-    Deleted(ChangeInfo),
+    Inserted(Box<ChangeInfo>),
+    Deleted(Box<ChangeInfo>),
+}
+
+#[derive(Debug, Clone, Default)]
+struct ParaExtra {
+    extra_blocks: Vec<Block>,
+    caption_blocks: Vec<Block>,
 }
 
 #[derive(Debug, Clone)]
 struct ParsedPara {
     props: ParaProps,
-    style_names: Vec<Text>,
+    style_names: StyleNames,
     inlines: Vec<Inline>,
     mark_change: ParaMarkChange,
+    extra: Option<Box<ParaExtra>>,
     has_seq_any: bool,
     is_bibl_start: bool,
     is_bibl_end: bool,
-    extra_blocks: Vec<Block>,
-    caption_blocks: Vec<Block>,
     /// A `HorizontalRule` follows the block of the paragraph: the paragraph
     /// has a direct bottom border, or it is a VML rule. An empty paragraph
     /// with a rule gives only the rule. Headings and metadata paragraphs
@@ -277,15 +312,51 @@ impl ParsedPara {
     fn rule_only() -> Self {
         Self {
             props: ParaProps::default(),
-            style_names: Vec::new(),
+            style_names: StyleNames::new(),
             inlines: Vec::new(),
             mark_change: ParaMarkChange::None,
+            extra: None,
             has_seq_any: false,
             is_bibl_start: false,
             is_bibl_end: false,
-            extra_blocks: Vec::new(),
-            caption_blocks: Vec::new(),
             rule: true,
+        }
+    }
+
+    #[inline]
+    fn has_extra_blocks(&self) -> bool {
+        self.extra
+            .as_ref()
+            .is_some_and(|e| !e.extra_blocks.is_empty())
+    }
+
+    #[inline]
+    fn take_extra_blocks(&mut self) -> Vec<Block> {
+        self.extra
+            .as_mut()
+            .map_or_else(Vec::new, |e| std::mem::take(&mut e.extra_blocks))
+    }
+
+    #[inline]
+    fn caption_blocks(&self) -> &[Block] {
+        self.extra
+            .as_ref()
+            .map_or(&[], |e| e.caption_blocks.as_slice())
+    }
+
+    fn extend_extra(&mut self, other: Option<Box<ParaExtra>>) {
+        let Some(other) = other else {
+            return;
+        };
+        if other.extra_blocks.is_empty() && other.caption_blocks.is_empty() {
+            return;
+        }
+        match &mut self.extra {
+            Some(dst) => {
+                dst.extra_blocks.extend(other.extra_blocks);
+                dst.caption_blocks.extend(other.caption_blocks);
+            }
+            None => self.extra = Some(other),
         }
     }
 }
@@ -330,6 +401,10 @@ struct Converter<'a, 'b> {
     /// The next paragraph gets them at its start. Compat mode drops these
     /// marks, as Pandoc does, so the value is `None`.
     loose_comments: Option<Vec<Inline>>,
+    /// `true` if any non-`_GoBack` bookmark anchor span was emitted.
+    has_anchors: bool,
+    /// `true` if any non-empty footnote or endnote was expanded.
+    has_notes: bool,
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
@@ -347,22 +422,26 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn parse_body_children(
         &mut self,
-        parent: &XmlElement,
+        parent: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
     ) -> Result<Vec<BodyItem>> {
         if self.depth > self.context.limits.max_nesting_depth {
-            return Err(Error::Parse(format!(
-                "DOCX nesting exceeded limit of {} levels",
-                self.context.limits.max_nesting_depth
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "DOCX nesting exceeded limit of {} levels",
+                    self.context.limits.max_nesting_depth
+                )
+                .into(),
+            ));
         }
         if self.in_expanded_note_or_comment() {
             self.charge_expanded_node()?;
         }
         self.depth += 1;
-        let mut items = Vec::new();
+        // Most child elements give one item.
+        let mut items = Vec::with_capacity(parent.elements().count());
         for child in parent.elements() {
             self.parse_body_element(child, ns, part_path, rels, &mut items)?;
         }
@@ -372,7 +451,7 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn parse_body_element(
         &mut self,
-        el: &XmlElement,
+        el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
@@ -425,8 +504,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let inner = self.parse_body_children(el, ns, part_path, rels)?;
                 out.extend(inner);
             }
-        } else if is_mc(el, "AlternateContent")
-            && let Some(chosen) = choose_alternate_content(el)
+        } else if ns.is_mc(el, "AlternateContent")
+            && let Some(chosen) = choose_alternate_content(el, ns)
         {
             let inner = self.parse_body_children(chosen, ns, part_path, rels)?;
             out.extend(inner);
@@ -436,15 +515,14 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn parse_paragraph(
         &mut self,
-        el: &XmlElement,
+        el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
     ) -> Result<ParsedPara> {
         self.context.check_deadline()?;
         let p_pr_el = ns.w_child(el, "pPr");
-        let direct_p = p_pr_el.map(|p| ParaProps::parse(p, ns)).unwrap_or_default();
-        let (mut props, style_names) = self.styles.resolve_para(&direct_p);
+        let (mut props, style_names) = self.styles.resolve_para_el(p_pr_el, ns);
 
         if props.num_pr.is_none()
             && let Some(sid) = props.style_id.as_deref()
@@ -460,9 +538,9 @@ impl<'a, 'b> Converter<'a, 'b> {
             .and_then(|p| ns.w_child(p, "rPr"))
             .map(|rpr| {
                 if let Some(ins) = ns.w_child(rpr, "ins") {
-                    ParaMarkChange::Inserted(parse_change_info(ins, ns))
+                    ParaMarkChange::Inserted(Box::new(parse_change_info(ins, ns)))
                 } else if let Some(del) = ns.w_child(rpr, "del") {
-                    ParaMarkChange::Deleted(parse_change_info(del, ns))
+                    ParaMarkChange::Deleted(Box::new(parse_change_info(del, ns)))
                 } else {
                     ParaMarkChange::None
                 }
@@ -536,16 +614,23 @@ impl<'a, 'b> Converter<'a, 'b> {
             .and_then(|p| ns.w_child(p, "pBdr"))
             .and_then(|borders| ns.w_child(borders, "bottom"))
             .is_some();
+        let extra = if extra_blocks.is_empty() && caption_blocks.is_empty() {
+            None
+        } else {
+            Some(Box::new(ParaExtra {
+                extra_blocks,
+                caption_blocks,
+            }))
+        };
         Ok(ParsedPara {
             props,
             style_names,
             inlines,
             mark_change,
+            extra,
             has_seq_any: seq_info.has_any,
             is_bibl_start: seq_info.is_bibl_start,
             is_bibl_end: seq_info.is_bibl_end,
-            extra_blocks,
-            caption_blocks,
             rule: bottom_border || is_vml_rule(el, ns),
         })
     }

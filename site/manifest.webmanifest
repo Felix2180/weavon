@@ -1,7 +1,7 @@
 {
   "name": "Weavon",
   "short_name": "Weavon",
-  "description": "Weavon converts documents with the Pandoc 3.13 command line. It is written in Rust, gives the same output for most documents, and runs in the browser.",
+  "description": "Weavon is a clean-room document converter in Rust that matches Pandoc 3.13. Same formats, same options, byte-equal output, and native workflows.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

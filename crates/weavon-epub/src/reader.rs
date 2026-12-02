@@ -4,7 +4,7 @@ use weavon_archive::media::{image_size_and_mime, media_key, mime_from_extension}
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::walk::{VisitorMut, walk_blocks_mut, walk_inlines_mut, walk_mut};
-use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target, Text};
 use weavon_core::{
     BinaryReader, Context, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
 };
@@ -32,7 +32,7 @@ struct Item<'a> {
 }
 
 fn archive_error(error: ArchiveError) -> Error {
-    Error::Parse(format!("Couldn't extract ePub file: {error}"))
+    Error::Parse(format!("Couldn't extract ePub file: {error}").into())
 }
 
 fn entry(archive: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
@@ -43,14 +43,17 @@ fn entry(archive: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
 }
 
 fn missing(name: &str) -> Error {
-    Error::Parse(format!("No entry on path: {name}"))
+    Error::Parse(format!("No entry on path: {name}").into())
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str> {
     xml::decode_utf8(bytes).map_err(|err| match err {
-        XmlError::NotUtf8 { byte, .. } => Error::Fatal(format!(
-            "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-        )),
+        XmlError::NotUtf8 { byte, .. } => Error::Fatal(
+            format!(
+                "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
+            )
+            .into(),
+        ),
         other => Error::Fatal(other.format_pandoc()),
     })
 }
@@ -59,7 +62,7 @@ fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> 
     xml::parse(utf8(bytes)?, limits, XmlOptions::default())
         .map(|doc| doc.root)
         .map_err(|err| Error::Xml {
-            file: format!("'{name}'"),
+            file: format!("'{name}'").into(),
             message: err.format_pandoc(),
         })
 }
@@ -73,9 +76,14 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
     let rootfile = container
         .child(CONTAINER_NS, "rootfiles")
         .and_then(|files| files.child(CONTAINER_NS, "rootfile"))
-        .ok_or_else(|| Error::Parse(format!(
-            "Unable to find element: QName {{qName = \"rootfile\", qURI = Just \"{CONTAINER_NS}\", qPrefix = Nothing}}"
-        )))?;
+        .ok_or_else(|| {
+            Error::Parse(
+                format!(
+                    "Unable to find element: QName {{qName = \"rootfile\", qURI = Just \"{CONTAINER_NS}\", qPrefix = Nothing}}"
+                )
+                .into(),
+            )
+        })?;
     let opf = rootfile.attr_unqualified("full-path").unwrap_or_default();
     let opf = path::resolve("", opf).ok_or_else(|| missing(opf))?;
     let package = document(&entry(&mut archive, &opf)?, &opf, &xml_limits)?;
@@ -121,13 +129,10 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
     let mut blocks = Vec::new();
     if let Some(cover) = cover(&items, metadata) {
         let resolved = media.load(cover.href, context)?;
-        blocks.push(Block::Para(vec![Inline::Image(
+        blocks.push(Block::Para(vec![Inline::image(
             Attr::default(),
             Vec::new(),
-            Target {
-                url: resolved,
-                title: String::new(),
-            },
+            Target::new(resolved, ""),
         )]));
     }
     let Some(Reader::Text(html)) = weavon_html_reader::reader("html") else {
@@ -144,7 +149,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
             continue;
         }
         let name = path::basename(item.href);
-        blocks.push(Block::Para(vec![Inline::Span(
+        blocks.push(Block::Para(vec![Inline::span(
             Attr::new(name, Vec::new(), Vec::new()),
             Vec::new(),
         )]));
@@ -175,16 +180,19 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         let mut chapter = chapter?.blocks;
         let used = tree::inspect(&chapter, std::iter::empty(), original.max_nesting_depth)?;
         remaining = remaining.checked_sub(used).ok_or_else(|| {
-            Error::Parse(format!(
-                "the tables need more than {table_limit} cells that the input does not write"
-            ))
+            Error::Parse(
+                format!(
+                    "the tables need more than {table_limit} cells that the input does not write"
+                )
+                .into(),
+            )
         })?;
         if options.extensions.contains(Extension::EpubHtmlExts) {
             remove_title_pages(&mut chapter);
         }
         let rename = |attr: &mut Attr| {
             if !attr.id.is_empty() {
-                attr.id = format!("{chapter_id}_{}", attr.id);
+                attr.id = format!("{chapter_id}_{}", attr.id).into();
             }
         };
         walk_blocks_mut(&mut chapter, |block| {
@@ -212,14 +220,14 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
                 return;
             }
             match inline {
-                Inline::Link(_, _, target) => {
+                Inline::Link(b) => {
+                    let (_, _, target) = &mut **b;
                     rewrite_link(&mut target.url, &chapter_id, &basenames)
                 }
-                Inline::Image(_, _, target)
-                    if !path::external(&target.url) && !target.url.starts_with('/') =>
-                {
+                Inline::Image(b) if !path::external(&b.2.url) && !b.2.url.starts_with('/') => {
+                    let (_, _, target) = &mut **b;
                     match media.load(&path::join(path::parent(item.href), &target.url), context) {
-                        Ok(url) => target.url = url,
+                        Ok(url) => target.url = url.into(),
                         Err(error) => result = Err(error),
                     }
                 }
@@ -239,14 +247,14 @@ fn remove_title_pages(blocks: &mut Vec<Block>) {
     struct TitlePages;
     impl VisitorMut for TitlePages {
         fn blocks(&mut self, blocks: &mut Vec<Block>) {
-            blocks.retain(|block| !matches!(block, Block::Div(attr, _) if matches!(attr.get("epub:type"), Some("titlepage" | "halftitlepage"))));
+            blocks.retain(|block| !matches!(block, Block::Div(b) if matches!(b.0.get("epub:type"), Some("titlepage" | "halftitlepage"))));
         }
     }
     walk_mut(blocks, &mut TitlePages);
 }
 
 fn read_metadata(metadata: Option<&XmlElement>) -> Meta {
-    let mut values: HashMap<String, Vec<_>> = HashMap::new();
+    let mut values: HashMap<Text, Vec<_>> = HashMap::new();
     for element in metadata.into_iter().flat_map(XmlElement::elements) {
         if element.name.ns.as_deref() != Some(DC) {
             continue;
@@ -259,7 +267,7 @@ fn read_metadata(metadata: Option<&XmlElement>) -> Meta {
             _ => continue,
         };
         values
-            .entry(name.to_owned())
+            .entry(Text::new(name))
             .or_default()
             .push(MetaValue::MetaInlines(vec![Inline::Str(
                 element.all_text(),
@@ -303,18 +311,18 @@ fn cover<'a>(items: &'a [Item<'a>], metadata: Option<&XmlElement>) -> Option<&'a
         })
 }
 
-fn rewrite_link(url: &mut String, chapter: &str, basenames: &HashSet<String>) {
+fn rewrite_link(url: &mut Text, chapter: &str, basenames: &HashSet<String>) {
     if path::external(url) {
         return;
     }
     if url == "#" {
         url.clear();
     } else if let Some(fragment) = url.strip_prefix('#') {
-        *url = format!("#{chapter}_{fragment}");
+        *url = format!("#{chapter}_{fragment}").into();
     } else if let Some((target, fragment)) = url.split_once('#') {
         let target = path::basename(target);
         let prefix = if basenames.contains(target) { "#" } else { "" };
-        *url = format!("{prefix}{target}_{fragment}");
+        *url = format!("{prefix}{target}_{fragment}").into();
     } else if basenames.contains(url.as_str()) {
         url.insert(0, '#');
     }

@@ -63,7 +63,10 @@ fn reads_spine_metadata_links_and_cover() {
     );
     let mut urls = Vec::new();
     weavon_ast::walk::query_inlines(&doc.blocks, |inline| match inline {
-        Inline::Link(_, _, target) | Inline::Image(_, _, target) => urls.push(target.url.clone()),
+        Inline::Link(b) | Inline::Image(b) => {
+            let (_, _, target) = &**b;
+            urls.push(target.url.clone())
+        }
         _ => {}
     });
     assert_eq!(
@@ -76,9 +79,7 @@ fn reads_spine_metadata_links_and_cover() {
         ]
     );
     assert_eq!(context.media.len(), 1);
-    assert!(
-        matches!(doc.blocks.last(), Some(Block::Header(_, attr, _)) if attr.id == "two.xhtml_other")
-    );
+    assert!(matches!(doc.blocks.last(), Some(Block::Header(b)) if b.1.id == "two.xhtml_other"));
 }
 
 #[test]
@@ -92,7 +93,8 @@ fn leaves_images_outside_the_package_unloaded() {
     let doc = read(&bytes, &mut context).unwrap();
     let mut urls = Vec::new();
     weavon_ast::walk::query_inlines(&doc.blocks, |inline| {
-        if let Inline::Image(_, _, target) = inline {
+        if let Inline::Image(b) = inline {
+            let (_, _, target) = &**b;
             urls.push(target.url.clone());
         }
     });
@@ -135,7 +137,7 @@ fn reports_epub_metadata_errors_at_original_xml_positions() {
         ("\n\n", "3:12 (13)-3:22 (23)"),
     ] {
         let mut options = WriterOptions::default();
-        options.epub_metadata = Some(format!("{prefix}<dc:title>A</dc:titl>"));
+        options.epub_metadata = Some(format!("{prefix}<dc:title>A</dc:titl>").into());
         let error = writer
             .write(&Pandoc::default(), &options, &mut Context::pure())
             .unwrap_err();
@@ -218,7 +220,7 @@ fn stores_mimetype_first_and_keeps_a_separate_cover_resource() {
     doc.blocks.push(Block::Para(
         ["picture.png", "second.png"]
             .into_iter()
-            .map(|source| Inline::Image(Attr::default(), Vec::new(), Target::new(source, "")))
+            .map(|source| Inline::image(Attr::default(), Vec::new(), Target::new(source, "")))
             .collect(),
     ));
     doc.meta
@@ -355,13 +357,13 @@ fn embeds_remote_images_and_warns_on_fetch_failure() {
         meta: Meta::default(),
         blocks: vec![Block::Para(vec![
             Inline::Math(MathType::InlineMath, "x=2".into()),
-            Inline::Image(
+            Inline::image(
                 Attr::default(),
                 Vec::new(),
                 Target::new("https://example.test/photo.png", ""),
             ),
-            Inline::Image(Attr::default(), Vec::new(), Target::new("//example.test/missing.png", "")),
-        ]), Block::RawBlock(weavon_ast::Format::new("html"), r#"<svg><image xlink:href="untouched.png" /></svg><video src="video.mp4" poster="poster.png"><source src="movie.webm" /><track src="track.vtt" /></video><audio src="sound.mp3" />"#.into())],
+            Inline::image(Attr::default(), Vec::new(), Target::new("//example.test/missing.png", "")),
+        ]), Block::raw_block(weavon_ast::Format::new("html"), r#"<svg><image xlink:href="untouched.png" /></svg><video src="video.mp4" poster="poster.png"><source src="movie.webm" /><track src="track.vtt" /></video><audio src="sound.mp3" />"#.into())],
     };
     let mut context = Context::new(Box::new(WebTex));
     let mut options = WriterOptions::default();
@@ -397,7 +399,7 @@ fn skips_title_page_fields_when_title_page_is_disabled() {
     let mut doc = Pandoc::default();
     doc.meta.insert(
         "abstract",
-        MetaValue::MetaBlocks(vec![Block::CodeBlock(
+        MetaValue::MetaBlocks(vec![Block::code_block(
             Attr::new("", vec!["rust".into()], Vec::new()),
             "fn main() {}".into(),
         )]),
@@ -423,7 +425,7 @@ fn many_chapters_with_large_unused_template_variables() {
     doc.meta
         .insert("identifier", MetaValue::MetaString("book".into()));
     for index in 0..256 {
-        doc.blocks.push(Block::Header(
+        doc.blocks.push(Block::header(
             1,
             Attr::new(format!("chapter-{index}"), Vec::new(), Vec::new()),
             vec![Inline::Str("Chapter".into())],
@@ -517,9 +519,9 @@ fn reads_stylesheets_as_plain_files_as_pandoc_does() {
             .map(|output| output.into_bytes())
     };
     let open_error = |path: &str| {
-        Error::Io(format!(
-            "{path}: openBinaryFile: does not exist (No such file or directory)"
-        ))
+        Error::Io(
+            format!("{path}: openBinaryFile: does not exist (No such file or directory)").into(),
+        )
     };
     for meta in [false, true] {
         for (css, missing) in [
@@ -566,7 +568,7 @@ fn source_date_epoch_gives_byte_identical_epubs() {
             self.seed = self.seed.wrapping_add(1);
             vec![self.seed; count]
         }
-        fn environment_variable(&mut self, name: &str) -> Option<String> {
+        fn environment_variable(&mut self, name: &str) -> Option<weavon_ast::Text> {
             (name == "SOURCE_DATE_EPOCH")
                 .then_some(self.variable)
                 .flatten()

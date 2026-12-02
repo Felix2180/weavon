@@ -30,36 +30,41 @@ pub(super) fn read(
         ));
     }
     let depth = context.limits.max_nesting_depth;
-    let text = if let [source] = sources.0.as_slice() {
-        source.text.as_str().into()
+    let text: std::borrow::Cow<'_, str> = if let [source] = sources.0.as_slice() {
+        std::borrow::Cow::Borrowed(source.text.as_str())
     } else {
-        std::borrow::Cow::Owned(sources.concat())
+        std::borrow::Cow::Owned(sources.concat().into_string())
     };
     let name = sources.0.first().map_or("", |source| source.name.as_str());
     let marks = parser::parse(&text, name, depth)?;
     let mut doc = eval::evaluate(&text, name, &marks, depth, options, context)?;
     let mut labels = BTreeSet::new();
-    weavon_ast::walk::query_blocks(&doc, |block| match block {
-        Block::Header(_, attr, _) | Block::Figure(attr, ..) | Block::Div(attr, _)
-            if !attr.id.is_empty() =>
-        {
-            labels.insert(attr.id.clone());
+    weavon_ast::walk::query_blocks(&doc, |block| {
+        let id = match block {
+            Block::Header(b) => &b.1.id,
+            Block::Figure(b) => &b.0.id,
+            Block::Div(b) => &b.0.id,
+            _ => return,
+        };
+        if !id.is_empty() {
+            labels.insert(id.clone());
         }
-        _ => {}
     });
     weavon_ast::walk::query_inlines(&doc, |inline| {
-        if let Inline::Span(attr, _) = inline
-            && !attr.id.is_empty()
+        if let Inline::Span(b) = inline
+            && !b.0.id.is_empty()
         {
-            labels.insert(attr.id.clone());
+            labels.insert(b.0.id.clone());
         }
     });
     weavon_ast::walk::walk_mut(&mut doc, &mut References(&labels));
     if options.extensions.contains(Extension::AutoIdentifiers) {
         let mut pandoc = IdentifierSet::new();
-        let mut gfm = CommonmarkIdentifierSet::with_explicit(labels.iter().map(String::as_str));
+        let mut gfm =
+            CommonmarkIdentifierSet::with_explicit(labels.iter().map(weavon_ast::Text::as_str));
         weavon_ast::walk::walk_blocks_mut(&mut doc, |block| {
-            if let Block::Header(_, attr, xs) = block {
+            if let Block::Header(b) = block {
+                let (_, attr, xs) = &mut **b;
                 if attr.id.is_empty() {
                     attr.id = if options.extensions.contains(Extension::GfmAutoIdentifiers) {
                         gfm.unique(&commonmark_auto_identifier(xs, options.extensions))
@@ -75,13 +80,14 @@ pub(super) fn read(
     Ok(doc)
 }
 
-struct References<'a>(&'a BTreeSet<String>);
+struct References<'a>(&'a BTreeSet<weavon_ast::Text>);
 
 impl weavon_ast::walk::VisitorMut for References<'_> {
     fn inline(&mut self, inline: &mut Inline) {
-        if let Inline::Link(attr, _, target) = inline
-            && attr.has_class("typst-ref")
+        if let Inline::Link(b) = inline
+            && b.0.has_class("typst-ref")
         {
+            let (attr, _, target) = &mut **b;
             let id = target.url.trim_start_matches('#');
             if self.0.contains(id) {
                 attr.classes[0] = "ref".into();
@@ -97,8 +103,10 @@ impl weavon_ast::walk::VisitorMut for References<'_> {
         let mut whitespace = Vec::new();
         for inline in std::mem::take(inlines) {
             match inline {
-                Inline::Cite(mut citations, mut fallback) if adjacent => {
-                    if let Some(Inline::Cite(prior, text)) = merged.last_mut() {
+                Inline::Cite(b) if adjacent => {
+                    let (mut citations, mut fallback) = *b;
+                    if let Some(Inline::Cite(b)) = merged.last_mut() {
+                        let (prior, text) = &mut **b;
                         prior.append(&mut citations);
                         text.append(&mut fallback);
                     }

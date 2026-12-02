@@ -48,12 +48,12 @@ pub fn show_block(block: &Block, max_depth: usize) -> Text {
 }
 
 fn show_one(value: std::result::Result<Value, value::TooDeep>) -> Text {
-    let mut out = Text::new();
+    let mut out = String::new();
     match value {
         Ok(value) => show_value(&value, false, &mut out),
         Err(_) => out.push_str("..."),
     }
-    out
+    Text::from(out)
 }
 
 fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
@@ -102,7 +102,7 @@ fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result
     if standalone {
         out.push('\n');
     }
-    Ok(out)
+    Ok(out.into())
 }
 
 #[cfg(test)]
@@ -201,19 +201,19 @@ mod tests {
 
     #[test]
     fn show_forms_match_haskell_show() {
-        let raw = Block::RawBlock(Format::new("html"), "<i>\n".into());
+        let raw = Block::raw_block(Format::new("html"), "<i>\n".into());
         assert_eq!(
             show_block(&raw, 10),
             "RawBlock (Format \"html\") \"<i>\\n\""
         );
-        let inline = Inline::RawInline(Format::new("html"), "<b>".into());
+        let inline = Inline::raw_inline(Format::new("html"), "<b>".into());
         assert_eq!(
             show_inline(&inline, 10),
             "RawInline (Format \"html\") \"<b>\""
         );
-        let header = Block::Header(-1, weavon_ast::Attr::default(), vec![Inline::Space]);
+        let header = Block::header(-1, weavon_ast::Attr::default(), vec![Inline::Space]);
         assert_eq!(show_block(&header, 10), "Header (-1) (\"\",[],[]) [Space]");
-        let cite = Inline::Cite(
+        let cite = Inline::cite(
             vec![weavon_ast::Citation {
                 id: "k".into(),
                 prefix: vec![],
@@ -557,7 +557,7 @@ mod tests {
                     if standalone {
                         written
                     } else {
-                        format!("{written}\n")
+                        format!("{written}\n").into()
                     }
                 };
                 let read_unit = &units[format!("{id}#read")];

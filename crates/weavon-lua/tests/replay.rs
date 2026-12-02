@@ -64,7 +64,7 @@ fn run(
         source: source.as_bytes(),
     };
     let mut environment = FilterEnvironment::new("json");
-    environment.input_files = vec![format!("{doc_name}.json")];
+    environment.input_files = vec![format!("{doc_name}.json").into()];
     environment.limits = RuntimeLimits {
         max_instructions: Some(2_000_000_000),
         max_memory: Some(64 << 20),
@@ -197,13 +197,13 @@ fn replay_json_filter(
     _: &mut Context,
     document: &Pandoc,
     program: &str,
-    args: &[String],
+    args: &[weavon_ast::Text],
     _: &FilterEnvironment,
 ) -> weavon_core::Result<Pandoc> {
     use weavon_core::Host;
     let error = |message: String| Error::Filter {
         filter: program.into(),
-        message,
+        message: message.into(),
     };
     let input = json::to_json(document);
     let output = weavon_core::NativeHost
@@ -333,14 +333,15 @@ impl BinaryReader for OdtContentXml {
         context: &mut Context,
     ) -> weavon_core::Result<Pandoc> {
         let mut archive = Archive::open(bytes, ArchiveLimits::from_limits(&context.limits))
-            .map_err(|error| Error::Parse(error.to_string()))?;
+            .map_err(|error| Error::Parse(error.to_string().into()))?;
         let bytes = archive
             .read("content.xml")
-            .map_err(|error| Error::Parse(error.to_string()))?
+            .map_err(|error| Error::Parse(error.to_string().into()))?
             .ok_or_else(|| Error::Parse("Missing content.xml".into()))?;
-        let content = String::from_utf8(bytes).map_err(|error| Error::Parse(error.to_string()))?;
+        let content =
+            String::from_utf8(bytes).map_err(|error| Error::Parse(error.to_string().into()))?;
         Ok(Pandoc {
-            blocks: vec![Block::CodeBlock(Default::default(), content)],
+            blocks: vec![Block::code_block(Default::default(), content.into())],
             ..Pandoc::default()
         })
     }
@@ -627,9 +628,10 @@ fn probe_lines(output: &(i32, String)) -> Option<HashMap<String, String>> {
         return None;
     }
     let doc = json::from_json(&output.1).ok()?;
-    let Some(weavon_ast::Block::CodeBlock(_, text)) = doc.blocks.first() else {
+    let Some(weavon_ast::Block::CodeBlock(b)) = doc.blocks.first() else {
         return None;
     };
+    let (_, text) = &**b;
     Some(
         text.lines()
             .filter_map(|line| {
@@ -750,7 +752,7 @@ fn script_cases(text: &str) -> Vec<ScriptCase<'_>> {
 fn script_environment() -> FilterEnvironment {
     let mut environment = FilterEnvironment::new("");
     with_registry(&mut environment);
-    environment.input_files = vec!["in.txt".to_owned()];
+    environment.input_files = vec!["in.txt".into()];
     environment.reader_options.columns = 72;
     environment.writer_options.columns = 72;
     environment
@@ -795,13 +797,13 @@ fn run_script_case(case: &ScriptCase, folder: &std::path::Path) -> (i32, String)
                     &mut context,
                 )?;
                 let options = script_environment().writer_options;
-                let names: Vec<String> = Vec::new();
+                let names: Vec<weavon_ast::Text> = Vec::new();
                 match writer.write(kind, &doc, &options, &names, &mut context)? {
                     Output::Text(mut text) => {
                         if !text.ends_with('\n') {
                             text.push('\n');
                         }
-                        Ok(text)
+                        Ok(text.into_string())
                     }
                     Output::Binary(bytes) => Ok(String::from_utf8(bytes).unwrap()),
                 }

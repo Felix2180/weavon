@@ -153,7 +153,7 @@ mod tests {
             (vec!["other".into()], "body only"),
         ] {
             let doc = Pandoc {
-                blocks: vec![Block::BlockQuote(vec![Block::Div(
+                blocks: vec![Block::BlockQuote(vec![Block::div(
                     Attr::new("", classes, vec![]),
                     vec![],
                 )])],
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn render_blocks_gives_the_fragment_of_the_html_writer() {
         use weavon_ast::{Block, Inline};
-        let blocks = [Block::Div(
+        let blocks = [Block::div(
             weavon_ast::Attr::new("d", Vec::new(), Vec::new()),
             vec![Block::Para(vec![Inline::Str("a<b".into())])],
         )];
@@ -187,7 +187,7 @@ mod tests {
         use weavon_ast::{Attr, Block, Format, Inline, MathType, Target};
         use weavon_core::{Context, WriterOptions};
         let blocks = [
-            Block::Header(
+            Block::header(
                 1,
                 Attr::new("one", Vec::new(), Vec::new()),
                 vec![Inline::Str("One".into())],
@@ -195,13 +195,13 @@ mod tests {
             Block::Para(vec![
                 Inline::Note(vec![Block::Para(vec![Inline::Str("Note".into())])]),
                 Inline::Math(MathType::InlineMath, "x^2".into()),
-                Inline::Image(
+                Inline::image(
                     Attr::default(),
                     Vec::new(),
                     Target::new("https://example.test/image.png", ""),
                 ),
             ]),
-            Block::RawBlock(Format::new("html"), "<svg></svg><script></script>".into()),
+            Block::raw_block(Format::new("html"), "<svg></svg><script></script>".into()),
         ];
         for version in [EpubVersion::Epub2, EpubVersion::Epub3] {
             let result = write_epub_chapter(

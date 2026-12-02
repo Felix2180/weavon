@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn inlines(&mut self, until: Until) -> R<Inlines> {
         let mut out = Inlines::default();
         let previous = self.restricted_inlines;
@@ -14,9 +14,91 @@ impl<'c> Parser<'c> {
     /// The inlines up to `until`. On an error, `out` holds the inlines before it.
     pub(super) fn inlines_into(&mut self, out: &mut Inlines, until: Until) -> R<()> {
         let mut rounds = Rounds::default();
-        while let Some(kind) = self.peek_kind()? {
+        let is_bracket = until == Until::Bracket;
+        let is_quote = matches!(until, Until::Quote(_));
+        loop {
+            // Tight inner fast loop for contiguous plain-text & whitespace source tokens:
+            // skips `peek_kind`, `expand`, `round`, and per-token field reloads.
+            if !self.finished
+                && self.pending.is_empty()
+                && self.skips.is_empty()
+                && self.recorders.is_empty()
+            {
+                let tokens = &self.tokens;
+                let input = self.input;
+                let code_text = self.code_text > 0;
+                let mut pos = self.position;
+                while let Some(&tok) = tokens.get(pos) {
+                    match tok.kind {
+                        Kind::Space => {
+                            pos += 1;
+                            if !matches!(
+                                out.0.last(),
+                                Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
+                            ) {
+                                out.0.push(Inline::Space);
+                            }
+                        }
+                        Kind::Newline => {
+                            pos += 1;
+                            match out.0.last_mut() {
+                                Some(last @ Inline::Space) => *last = Inline::SoftBreak,
+                                Some(Inline::SoftBreak | Inline::LineBreak) => {}
+                                _ => out.0.push(Inline::SoftBreak),
+                            }
+                        }
+                        Kind::Comment => {
+                            pos += 1;
+                        }
+                        Kind::Tilde => {
+                            pos += 1;
+                            out.push_str(NBSP);
+                        }
+                        Kind::Letters if tok.span.is_source() => {
+                            let start_byte = tok.span.byte_start();
+                            let (next_pos, end_byte) = coalesce_plain_text(
+                                tokens,
+                                pos + 1,
+                                start_byte + tok.span.len(),
+                                is_bracket,
+                                is_quote,
+                                code_text,
+                            );
+                            pos = next_pos;
+                            out.push_str(&input[start_byte..end_byte]);
+                        }
+                        Kind::Other(c)
+                            if tok.span.is_source()
+                                && is_plain_other(
+                                    c, tokens, pos, is_bracket, is_quote, code_text,
+                                ) =>
+                        {
+                            let start_byte = tok.span.byte_start();
+                            let (next_pos, end_byte) = coalesce_plain_text(
+                                tokens,
+                                pos + 1,
+                                start_byte + tok.span.len(),
+                                is_bracket,
+                                is_quote,
+                                code_text,
+                            );
+                            pos = next_pos;
+                            out.push_str(&input[start_byte..end_byte]);
+                        }
+                        _ => break,
+                    }
+                }
+                if pos > self.position {
+                    self.bumps += pos - self.position;
+                    self.position = pos;
+                    self.expansion_call = None;
+                }
+            }
+            let Some(kind) = self.peek_kind()? else {
+                break;
+            };
             self.round(&mut rounds)?;
-            match (until, &kind) {
+            match (until, kind) {
                 (
                     Until::Close | Until::Argument | Until::Quote(_) | Until::Bracket,
                     Kind::Close,
@@ -41,11 +123,12 @@ impl<'c> Parser<'c> {
                 (Until::Paragraph | Until::Quote(_), Kind::Par) => break,
                 (Until::Argument | Until::Bracket, Kind::Par) => {
                     if let Some(tok) = self.bump() {
-                        if tok.text == "\\par" {
+                        let text = self.tok_text(&tok);
+                        if text == "\\par" {
                             self.skip_word_spaces();
                             return Err(self.unexpected_word());
                         }
-                        if tok.text.bytes().filter(|&byte| byte == b'\n').count() > 1 {
+                        if text.bytes().filter(|&byte| byte == b'\n').count() > 1 {
                             self.stop_at(tok.line + 2, 1, "unexpected ()")?;
                         }
                     }
@@ -54,8 +137,11 @@ impl<'c> Parser<'c> {
                 (Until::Paragraph | Until::Quote(_), Kind::Open) if self.group_holds_block() => {
                     break;
                 }
-                (Until::Paragraph | Until::Quote(_), Kind::Word(name))
-                    if self.starts_block(name) =>
+                (Until::Paragraph | Until::Quote(_), Kind::Word)
+                    if self
+                        .peek_raw()
+                        .and_then(|tok| self.tok_word(tok))
+                        .is_some_and(|name| self.starts_block(name)) =>
                 {
                     break;
                 }
@@ -75,7 +161,7 @@ impl<'c> Parser<'c> {
     fn starts_block(&self, name: &str) -> bool {
         match name {
             "begin" => self
-                .environment_name_ahead()
+                .environment_name_ahead_cow()
                 .is_none_or(|environment| !is_inline_environment(&environment)),
             "end" => true,
             "textcolor" | "colorbox" => self.color_holds_block(),
@@ -85,7 +171,9 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn write_stream(&self) -> bool {
-        self.ahead().nth(1).is_some_and(|tok| tok.text == "18")
+        self.ahead()
+            .nth(1)
+            .is_some_and(|tok| self.tok_text(tok) == "18")
             && self
                 .ahead()
                 .nth(2)
@@ -93,29 +181,53 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn inline(&mut self, out: &mut Inlines, until: Until) -> R<()> {
-        if let Some(name) = self.field_definition_name() {
+        if self.field.is_some()
+            && let Some(name) = self.field_definition_name()
+        {
             self.start_record();
             let result = self.consume_field_definition(&name);
             let raw = self.stop_record();
             result?;
-            out.push(Inline::RawInline(Format::new("latex"), raw));
+            out.push(Inline::raw_inline(Format::new("latex"), raw));
             return Ok(());
         }
-        if let Some(Tok {
-            kind: Kind::Word(name),
-            ..
-        }) = self.peek_raw()
+        if let Some(&tok) = self.peek_raw()
+            && tok.kind == Kind::Word
         {
+            let source = self.tok_text_cow(&tok);
+            let name = source.strip_prefix('\\').unwrap_or(&source);
             if matches!(until, Until::Argument | Until::Bracket) && is_latex_block_only(name) {
                 return Err(self.block_in_argument());
             }
             self.check_argument(name, 1)?;
+            self.bump();
+            if name == "end" {
+                return Err(self.error_at(&tok, "unexpected \\end"));
+            }
+            if name == "begin"
+                && matches!(until, Until::Close | Until::Argument | Until::Bracket)
+                && self
+                    .environment_name_ahead_of_argument()
+                    .is_none_or(|environment| !is_inline_environment(&environment))
+            {
+                return Err(self.error_at(&tok, "unexpected \\begin"));
+            }
+            if self.is_active_definition(name) {
+                self.definition(
+                    name,
+                    SourcePos::new(self.source_name.as_str(), tok.line, tok.column),
+                )?;
+            } else {
+                let depth = u32::from(tok.depth);
+                self.nested(|parser| parser.command(name, &source, depth, out, until))?;
+            }
+            return Ok(());
         }
         let Some(tok) = self.bump() else {
             return Ok(());
         };
         match tok.kind {
-            Kind::Letters(text) => out.push_str(&text),
+            Kind::Letters => out.push_str(self.tok_text(&tok)),
             Kind::Space => out.push(Inline::Space),
             Kind::Newline | Kind::Par => out.push(Inline::SoftBreak),
             Kind::Comment | Kind::Close => {}
@@ -148,18 +260,18 @@ impl<'c> Parser<'c> {
                             {
                                 attr.classes.push("nocase".into());
                             }
-                            out.push(Inline::Span(attr, inner));
+                            out.push(Inline::span(attr, inner));
                         }
-                        None => out.push(Inline::Span(Attr::default(), inner)),
+                        None => out.push(Inline::span(Attr::default(), inner)),
                     }
-                } else if tok.text.starts_with("\\begingroup") {
+                } else if self.tok_text(&tok).starts_with("\\begingroup") {
                     self.star();
                     self.raw_inline_suffix(false)?;
                 }
             }
             Kind::Dollar => self.dollar_math(out)?,
-            Kind::Tab => out.push_str("&"),
-            Kind::Param(_) if self.field.is_some() && tok.text.len() > 1 => {
+            Kind::Tab => out.push_char('&'),
+            Kind::Param(_) if self.field.is_some() && tok.span.len() > 1 => {
                 return Err(self.error_at(&tok, "unexpected macro parameter"));
             }
             Kind::Param(_) => {
@@ -169,42 +281,32 @@ impl<'c> Parser<'c> {
                         SourcePos::new(self.source_name.as_str(), tok.line, tok.column),
                     ));
                 }
-                out.push_str("#");
+                out.push_char('#');
             }
-            Kind::Sup => out.push_str("^"),
-            Kind::Sub => out.push_str("_"),
+            Kind::Sup => out.push_char('^'),
+            Kind::Sub => out.push_char('_'),
             Kind::Other(c) => self.punctuation(c, out, until)?,
             Kind::Symbol('!' | ':' | ';') => {
-                self.unknown_inline(&tok.text, out)?;
+                let source = self.tok_text_cow(&tok);
+                self.unknown_inline(&source, out)?;
             }
             Kind::Symbol(c) => self.symbol(c, out)?,
-            Kind::Verb(text) => out.push(Inline::Code(Attr::default(), text)),
-            Kind::InlineCode(language, text) => out.push(Inline::Code(
-                Attr::new("", language.into_iter().collect(), vec![]),
-                text,
-            )),
-            Kind::Verbatim(text) => out.push(Inline::Code(Attr::default(), text)),
-            Kind::Word(ref name) if name == "end" => {
-                return Err(self.error_at(&tok, "unexpected \\end"));
+            Kind::Verb { .. } => {
+                let body = Text::new(self.verb_body(&tok));
+                out.push(Inline::code(Attr::default(), body));
             }
-            Kind::Word(ref name)
-                if name == "begin"
-                    && matches!(until, Until::Close | Until::Argument | Until::Bracket)
-                    && self
-                        .environment_name_ahead_of_argument()
-                        .is_none_or(|environment| !is_inline_environment(&environment)) =>
-            {
-                return Err(self.error_at(&tok, "unexpected \\begin"));
+            Kind::InlineCode(idx) => {
+                let (language, text) = self.pool.inline_code(self.input, idx);
+                out.push(Inline::code(
+                    Attr::new("", language.map(Text::new).into_iter().collect(), vec![]),
+                    Text::new(text),
+                ));
             }
-            Kind::Word(name) if self.is_active_definition(&name) => {
-                self.definition(
-                    &name,
-                    SourcePos::new(self.source_name.as_str(), tok.line, tok.column),
-                )?;
+            Kind::Verbatim => {
+                let body = Text::new(self.tok_text(&tok));
+                out.push(Inline::code(Attr::default(), body));
             }
-            Kind::Word(name) => {
-                self.nested(|parser| parser.command(&name, &tok.text, tok.depth, out, until))?
-            }
+            Kind::Word => {}
         }
         Ok(())
     }
@@ -235,9 +337,10 @@ impl<'c> Parser<'c> {
         self.unexpected_word()
     }
 
+    #[inline]
     fn punctuation(&mut self, c: char, out: &mut Inlines, until: Until) -> R<()> {
         if self.code_text > 0 {
-            out.push_str(&c.to_string());
+            out.push_char(c);
             return Ok(());
         }
         let next_is = |parser: &Self, wanted: char| {
@@ -283,14 +386,14 @@ impl<'c> Parser<'c> {
                 out.push_str("\u{201d}");
             }
             '\'' => out.push_str("\u{2019}"),
-            c => out.push_str(&c.to_string()),
+            c => out.push_char(c),
         }
         Ok(())
     }
 
     fn symbol(&mut self, c: char, out: &mut Inlines) -> R<()> {
         match c {
-            '%' | '&' | '$' | '#' | '_' | '{' | '}' => out.push_str(&c.to_string()),
+            '%' | '&' | '$' | '#' | '_' | '{' | '}' => out.push_char(c),
             ',' => out.push_str("\u{2006}"),
             '-' => out.push_str("\u{ad}"),
             ' ' | '\n' | '\t' => {
@@ -304,10 +407,10 @@ impl<'c> Parser<'c> {
             }
             '\\' => {
                 self.skip_spaces();
-                if self
-                    .peek_raw()
-                    .is_some_and(|tok| tok.kind == Kind::Par && tok.text.matches('\n').count() > 1)
-                {
+                if self.peek_raw().is_some_and(|tok| {
+                    tok.kind == Kind::Par
+                        && self.tok_text(tok).bytes().filter(|&b| b == b'\n').count() > 1
+                }) {
                     self.bump();
                     self.skip_spaces();
                 } else {
@@ -316,18 +419,18 @@ impl<'c> Parser<'c> {
                 out.push(Inline::LineBreak);
             }
             '(' => {
-                let text = self.math_until(|kind| *kind == Kind::Symbol(')'))?;
+                let text = self.math_until(|kind| kind == Kind::Symbol(')'))?;
                 out.push(Inline::Math(MathType::InlineMath, text));
             }
             '[' => {
-                let text = self.math_until(|kind| *kind == Kind::Symbol(']'))?;
+                let text = self.math_until(|kind| kind == Kind::Symbol(']'))?;
                 out.push(Inline::Math(MathType::DisplayMath, text));
             }
             '^' | '~'
                 if self.code_text > 0
                     && self.peek_raw().is_some_and(|tok| tok.kind == Kind::Close) =>
             {
-                out.push_str(&c.to_string());
+                out.push_char(c);
             }
             '\'' | '`' | '^' | '"' | '~' | '=' | '.' => self.accent(c, out)?,
             _ => {}
@@ -342,33 +445,33 @@ impl<'c> Parser<'c> {
                 && !self.scan().skip(1).any(|tok| tok.kind == Kind::Dollar)
             {
                 self.bump();
-                out.push(Inline::Math(MathType::InlineMath, Text::new()));
+                out.push(Inline::Math(MathType::InlineMath, Text::default()));
                 return Ok(());
             }
             self.bump();
-            let text = self.math_until(|kind| *kind == Kind::Dollar)?;
+            let text = self.math_until(|kind| kind == Kind::Dollar)?;
             if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Dollar) {
                 return Err(self.unexpected());
             }
             self.bump();
             out.push(Inline::Math(MathType::DisplayMath, text));
         } else {
-            let text = self.math_until(|kind| *kind == Kind::Dollar)?;
+            let text = self.math_until(|kind| kind == Kind::Dollar)?;
             out.push(Inline::Math(MathType::InlineMath, text));
         }
         Ok(())
     }
 
     /// The source text up to a closing token, which it consumes.
-    fn math_until(&mut self, closes: impl Fn(&Kind) -> bool) -> R<Text> {
+    fn math_until(&mut self, closes: impl Fn(Kind) -> bool) -> R<Text> {
         let previous = self.math_mode.replace(true);
         let result = self.math_tokens_until(closes);
         self.math_mode = previous;
         result
     }
 
-    fn math_tokens_until(&mut self, closes: impl Fn(&Kind) -> bool) -> R<Text> {
-        let mut text = Text::new();
+    fn math_tokens_until(&mut self, closes: impl Fn(Kind) -> bool) -> R<Text> {
+        let mut text = Text::default();
         let mut previous_word = false;
         let mut escaped_space_end = 0;
         let mut groups = 0usize;
@@ -383,7 +486,7 @@ impl<'c> Parser<'c> {
                 self.ends_inside("unexpected end of input")?;
                 break;
             };
-            if groups == 0 && closes(&tok.kind) {
+            if groups == 0 && closes(tok.kind) {
                 break;
             }
             match tok.kind {
@@ -391,17 +494,17 @@ impl<'c> Parser<'c> {
                 Kind::Close => groups = groups.saturating_sub(1),
                 _ => {}
             }
-            if previous_word && matches!(tok.kind, Kind::Letters(_)) {
+            if previous_word && tok.kind == Kind::Letters {
                 text.push(' ');
             }
-            previous_word = tok.depth > 0 && matches!(tok.kind, Kind::Word(_));
-            text.push_str(&tok.text);
+            previous_word = tok.depth > 0 && tok.kind == Kind::Word;
+            text.push_str(self.tok_text(&tok));
             if matches!(tok.kind, Kind::Symbol(' ' | '\n' | '\t')) {
                 escaped_space_end = text.len();
             }
         }
         text.truncate(text.trim_end().len().max(escaped_space_end));
-        Ok(text.trim_start().to_owned())
+        Ok(weavon_ast::Text::new(text.trim_start()))
     }
 
     pub(super) fn accent(&mut self, accent: char, out: &mut Inlines) -> R<()> {
@@ -439,7 +542,7 @@ impl<'c> Parser<'c> {
         let markup = |tok: &Tok| {
             matches!(
                 tok.kind,
-                Kind::Word(_) | Kind::Symbol(_) | Kind::Open | Kind::Tilde
+                Kind::Word | Kind::Symbol(_) | Kind::Open | Kind::Tilde
             )
         };
         if grouped && tokens.len() > 1 && tokens.iter().any(markup) {
@@ -449,25 +552,26 @@ impl<'c> Parser<'c> {
             if let Some(Inline::Str(text)) = inlines.first_mut() {
                 let mut chars = text.chars();
                 if let Some(base) = chars.next() {
-                    *text = format!("{}{}", nfc(&format!("{base}{combining}")), chars.as_str());
+                    let mut combined = Text::default();
+                    combined.push(base);
+                    combined.push(combining);
+                    let mut accented = Text::new(nfc(&combined));
+                    accented.push_str(chars.as_str());
+                    *text = accented;
                 }
             }
             out.append(Inlines(inlines));
             return Ok(());
         }
         let text = match tokens.as_slice() {
-            [
-                Tok {
-                    kind: Kind::Word(word),
-                    ..
-                },
-            ] => {
+            [tok] if tok.kind == Kind::Word => {
+                let word = self.tok_word_cow(tok).unwrap_or_default();
                 if !grouped {
                     self.skip_word_spaces();
                 }
-                letter_symbol(word).map_or_else(|| tokens_text(&tokens), Text::from)
+                letter_symbol(&word).map_or_else(|| self.tokens_text(&tokens), Text::from)
             }
-            _ => tokens_text(&tokens),
+            _ => self.tokens_text(&tokens),
         };
         let mut chars = text.chars();
         let Some(base) = chars
@@ -478,8 +582,8 @@ impl<'c> Parser<'c> {
             // combining mark of the other accents.
             if grouped || self.field.is_some() {
                 match accent {
-                    '~' | '\'' | '`' | '^' => out.push_str(&accent.to_string()),
-                    _ => out.push_str(&combining.to_string()),
+                    '~' | '\'' | '`' | '^' => out.push_char(accent),
+                    _ => out.push_char(combining),
                 }
             }
             return Ok(());
@@ -488,6 +592,61 @@ impl<'c> Parser<'c> {
         out.push_str(chars.as_str());
         Ok(())
     }
+}
+
+#[inline]
+fn is_plain_other(
+    c: char,
+    tokens: &[Tok],
+    pos: usize,
+    is_bracket: bool,
+    is_quote: bool,
+    code_text: bool,
+) -> bool {
+    if (is_bracket && c == ']') || (is_quote && c == '\'') {
+        return false;
+    }
+    if !code_text {
+        if c == '\'' || c == '`' {
+            return false;
+        }
+        if c == '-'
+            && tokens
+                .get(pos + 1)
+                .is_some_and(|t| t.kind == Kind::Other('-'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn coalesce_plain_text(
+    tokens: &[Tok],
+    mut pos: usize,
+    mut end_byte: usize,
+    is_bracket: bool,
+    is_quote: bool,
+    code_text: bool,
+) -> (usize, usize) {
+    while let Some(&next) = tokens.get(pos) {
+        if !next.span.is_source() || next.span.byte_start() != end_byte {
+            break;
+        }
+        match next.kind {
+            Kind::Letters => {
+                end_byte += next.span.len();
+                pos += 1;
+            }
+            Kind::Other(c) if is_plain_other(c, tokens, pos, is_bracket, is_quote, code_text) => {
+                end_byte += next.span.len();
+                pos += 1;
+            }
+            _ => break,
+        }
+    }
+    (pos, end_byte)
 }
 
 /// Moves the spaces at the ends of `content` out of the element, as the

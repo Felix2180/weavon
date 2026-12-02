@@ -1,4 +1,3 @@
-use weavon_archive::xml::XmlElement;
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableFoot,
     TableHead,
@@ -8,11 +7,12 @@ use weavon_core::{Error, Result};
 use super::parts::RelsMap;
 use super::{BodyItem, Converter};
 use crate::ns::DocxNs;
+use crate::xml::ElemRef;
 
 impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn parse_table(
         &mut self,
-        tbl: &XmlElement,
+        tbl: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
         rels: &RelsMap,
@@ -44,9 +44,9 @@ impl<'a, 'b> Converter<'a, 'b> {
             let max_cells = self.context.limits.max_table_cells;
             for col in ns.w_children(grid, "gridCol") {
                 if grid_widths.len() >= max_cells {
-                    return Err(Error::Parse(format!(
-                        "DOCX table column count exceeded limit of {max_cells}"
-                    )));
+                    return Err(Error::Parse(
+                        format!("DOCX table column count exceeded limit of {max_cells}").into(),
+                    ));
                 }
                 let w = ns.w_attr(col, "w").and_then(parse_grid_width);
                 grid_widths_valid &= w.is_some();
@@ -407,10 +407,13 @@ impl<'a, 'b> Converter<'a, 'b> {
     fn charge_table_cells(&mut self, count: usize) -> Result<()> {
         self.table_cells_used = self.table_cells_used.saturating_add(count);
         if self.table_cells_used > self.context.limits.max_table_cells {
-            return Err(Error::Parse(format!(
-                "DOCX table cell count exceeded limit of {}",
-                self.context.limits.max_table_cells
-            )));
+            return Err(Error::Parse(
+                format!(
+                    "DOCX table cell count exceeded limit of {}",
+                    self.context.limits.max_table_cells
+                )
+                .into(),
+            ));
         }
         Ok(())
     }
@@ -427,11 +430,7 @@ fn parse_grid_width(value: &str) -> Option<f64> {
     value.parse::<f64>().ok()
 }
 
-fn collect_table_children<'a>(
-    parent: &'a XmlElement,
-    ns: &DocxNs,
-    local: &str,
-) -> Vec<&'a XmlElement> {
+fn collect_table_children<'a>(parent: ElemRef<'a>, ns: &DocxNs, local: &str) -> Vec<ElemRef<'a>> {
     let mut out = Vec::new();
     for child in parent.elements() {
         if ns.is_w(child, local) {
@@ -451,20 +450,13 @@ fn infer_cell_alignment(items: &[BodyItem]) -> Alignment {
     let mut align: Option<Alignment> = None;
     for item in items {
         if let BodyItem::Para(p) = item
-            && let Some(jc) = p.props.direct_jc.as_deref()
+            && let Some(a) = p.props.direct_jc
+            && a != Alignment::AlignDefault
         {
-            let a = match jc {
-                "left" | "both" => Alignment::AlignLeft,
-                "center" => Alignment::AlignCenter,
-                "right" => Alignment::AlignRight,
-                _ => Alignment::AlignDefault,
-            };
-            if a != Alignment::AlignDefault {
-                match align {
-                    None => align = Some(a),
-                    Some(prev) if prev == a => {}
-                    Some(_) => return Alignment::AlignDefault,
-                }
+            match align {
+                None => align = Some(a),
+                Some(prev) if prev == a => {}
+                Some(_) => return Alignment::AlignDefault,
             }
         }
     }

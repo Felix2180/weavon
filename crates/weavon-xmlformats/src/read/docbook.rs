@@ -113,7 +113,7 @@ pub(super) fn title_div(title: Vec<Inline>) -> Block {
     } else {
         vec![Block::Plain(title)]
     };
-    Block::Div(class("title"), blocks)
+    Block::div(class("title"), blocks)
 }
 
 pub(super) fn layout_text(out: &mut Vec<Inline>, value: &str) {
@@ -123,10 +123,10 @@ pub(super) fn layout_text(out: &mut Vec<Inline>, value: &str) {
         }
         append(
             out,
-            [Inline::Str(
+            [Inline::Str(weavon_ast::Text::from(
                 line.replace(' ', "\u{a0}")
                     .replace('\t', "\u{a0}\u{a0}\u{a0}\u{a0}"),
-            )],
+            ))],
         );
     }
 }
@@ -149,7 +149,7 @@ impl<'a> Read<'a, '_> {
                     "math" => mathml_to_tex(child, self.depth)?,
                     _ => return None,
                 };
-                Some(Inline::Math(MathType::DisplayMath, tex))
+                Some(Inline::Math(MathType::DisplayMath, tex.into()))
             })
             .collect()
     }
@@ -166,7 +166,7 @@ impl<'a> Read<'a, '_> {
             children.push(title_div(self.inlines(&title.children, depth)?));
         }
         children.extend(self.blocks_skipping(&el.children, level, depth, &["title"])?);
-        Ok(Block::Div(attributes, children))
+        Ok(Block::div(attributes, children))
     }
 
     pub(super) fn literal_layout(&mut self, el: &'a Element, depth: usize) -> Result<Block> {

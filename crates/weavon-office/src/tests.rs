@@ -93,7 +93,7 @@ fn on_small_stack(run: impl FnOnce() + Send + 'static) {
 }
 
 fn header(level: i64, text: &str) -> Block {
-    Block::Header(
+    Block::header(
         level,
         Attr::new(text, vec![], vec![]),
         vec![Inline::Str(text.into())],
@@ -105,7 +105,7 @@ fn para(text: &str) -> Block {
 }
 
 fn untitled_slide_heading() -> Block {
-    Block::Header(
+    Block::header(
         2,
         Attr::new("slide-1", vec![], vec![]),
         vec![Inline::Str("Slide 1".into())],
@@ -122,7 +122,7 @@ fn xlsx_reads_serials_sparse_cells_and_fonts() {
     let doc = read("xlsx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(
         doc.blocks[0],
-        Block::Header(
+        Block::header(
             2,
             Attr::new("sheet-1", vec![], vec![]),
             vec![
@@ -302,7 +302,7 @@ fn pptx_writer_on_two_mib_stack() {
         let mut block = para("deep block");
         for depth in 0..context.limits.max_nesting_depth - 1 {
             block = match depth % 3 {
-                0 => Block::Div(Attr::default(), vec![block]),
+                0 => Block::div(Attr::default(), vec![block]),
                 1 => Block::BlockQuote(vec![block]),
                 _ => Block::BulletList(vec![vec![block]]),
             };
@@ -331,7 +331,7 @@ fn pptx_uses_shared_slide_level_for_nested_heading() {
     let doc = Pandoc {
         blocks: vec![
             header(4, "A"),
-            Block::Div(Attr::default(), vec![header(2, "B"), para("q")]),
+            Block::div(Attr::default(), vec![header(2, "B"), para("q")]),
         ],
         ..Pandoc::default()
     };
@@ -341,7 +341,7 @@ fn pptx_uses_shared_slide_level_for_nested_heading() {
     assert_eq!(
         round_trip.blocks,
         [
-            Block::Header(
+            Block::header(
                 2,
                 Attr::new("slide-1", vec![], vec![]),
                 vec![Inline::Str("A".into())]
@@ -360,7 +360,7 @@ fn pptx_packages_math_links_notes_images_and_animation() {
             header(2, "first"),
             Block::Para(vec![
                 Inline::Math(MathType::DisplayMath, "x^2".into()),
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     vec![Inline::Str("next".into())],
                     Target::new("#second", ""),
@@ -368,21 +368,21 @@ fn pptx_packages_math_links_notes_images_and_animation() {
                 Inline::Note(vec![para("Endnote")]),
             ]),
             Block::BulletList(vec![vec![para("One")], vec![para("Two")]]),
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["notes".into()], vec![]),
                 vec![para("Speaker one")],
             ),
-            Block::Div(
+            Block::div(
                 Attr::new("", vec!["notes".into()], vec![]),
                 vec![para("Speaker two")],
             ),
             header(2, "second"),
-            Block::Para(vec![Inline::Image(
+            Block::Para(vec![Inline::image(
                 Attr::default(),
                 vec![],
                 Target::new(image, ""),
             )]),
-            Block::Para(vec![Inline::Image(
+            Block::Para(vec![Inline::image(
                 Attr::default(),
                 vec![],
                 Target::new(image, ""),
@@ -772,7 +772,7 @@ fn pptx_charges_only_generated_cells() {
 #[test]
 fn pptx_highlights_code_with_the_selected_style() {
     let doc = Pandoc {
-        blocks: vec![Block::CodeBlock(
+        blocks: vec![Block::code_block(
             Attr::new("", vec!["python".into()], vec![]),
             "def f():\n    return 2".into(),
         )],
@@ -801,11 +801,11 @@ fn pptx_highlights_code_with_the_selected_style() {
 #[test]
 fn pptx_master_styles_and_ordered_list_indents() {
     let doc = Pandoc {
-        blocks: vec![Block::OrderedList(
+        blocks: vec![Block::ordered_list(
             ListAttributes::default(),
             vec![vec![
                 para("Outer"),
-                Block::OrderedList(
+                Block::ordered_list(
                     ListAttributes {
                         start: 4,
                         ..ListAttributes::default()
@@ -944,12 +944,12 @@ fn pptx_toc_handles_minimum_heading_level_and_keeps_column_notes() {
         blocks: vec![
             header(i64::MIN, "Minimum level"),
             para("Before columns"),
-            Block::Div(
+            Block::div(
                 class("columns"),
-                vec![Block::Div(
+                vec![Block::div(
                     class("column"),
                     vec![
-                        Block::Div(class("notes"), vec![para("Column notes")]),
+                        Block::div(class("notes"), vec![para("Column notes")]),
                         para("Column text"),
                     ],
                 )],

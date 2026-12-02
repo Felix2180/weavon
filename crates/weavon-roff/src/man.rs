@@ -115,9 +115,9 @@ impl Parser {
                     let identifier = if self.extensions.contains(Extension::AutoIdentifiers) {
                         self.ids.unique(&auto_identifier(&content, self.extensions))
                     } else {
-                        String::new()
+                        weavon_ast::Text::default()
                     };
-                    blocks.push(Block::Header(
+                    blocks.push(Block::header(
                         if mac == "SH" { 1 } else { 2 },
                         Attr {
                             id: identifier,
@@ -178,7 +178,7 @@ impl Parser {
                     let url = decode(rest, true);
                     append(
                         &mut para,
-                        vec![Inline::Link(
+                        vec![Inline::link(
                             Attr::default(),
                             label,
                             Target::new(
@@ -296,7 +296,7 @@ impl Parser {
         }
         blocks.push(match kind {
             Kind::Definition => Block::DefinitionList(terms),
-            Kind::Ordered(attributes) => Block::OrderedList(attributes, items),
+            Kind::Ordered(attributes) => Block::ordered_list(attributes, items),
             _ => Block::BulletList(items),
         });
         Ok(())
@@ -490,7 +490,7 @@ impl Font {
             Self::Italic => vec![Inline::Emph(inlines)],
             Self::BoldItalic => vec![Inline::Strong(vec![Inline::Emph(inlines)])],
             Self::Code | Self::BoldCode | Self::ItalicCode => {
-                let code = vec![Inline::Code(
+                let code = vec![Inline::code(
                     Attr::default(),
                     weavon_core::shared::stringify(&inlines),
                 )];
@@ -559,7 +559,7 @@ fn code_block(cursor: &mut Cursor<'_>, until: &str) -> Block {
             lines.push(decode(&line.text, true));
         }
     }
-    Block::CodeBlock(Attr::default(), lines.join("\n"))
+    Block::code_block(Attr::default(), lines.join("\n").into())
 }
 
 fn append(out: &mut Vec<Inline>, mut value: Vec<Inline>, space: bool) {

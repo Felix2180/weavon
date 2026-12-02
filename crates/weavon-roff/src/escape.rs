@@ -16,7 +16,7 @@ impl Line {
     }
 
     pub fn error(&self, message: &str) -> Error {
-        Error::Parse(format!("{}: {message}", self.pos(1)))
+        Error::Parse(format!("{}: {message}", self.pos(1)).into())
     }
 
     pub fn request(&self, man: bool) -> (&str, &str) {

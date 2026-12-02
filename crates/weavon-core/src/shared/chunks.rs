@@ -97,7 +97,7 @@ pub fn split_into_chunks(
 ) -> Result<Vec<Chunk>> {
     let sections = section_document(doc, number_sections, None, depth)?;
     let mut chunks = split_sections(sections, Some(split_level), path_template);
-    rewrite_chunk_links(chunk_blocks(&mut chunks), str::to_owned);
+    rewrite_chunk_links(chunk_blocks(&mut chunks), |s| Text::new(s));
     Ok(chunks.into_iter().map(|chunk| chunk.chunk).collect())
 }
 
@@ -114,10 +114,10 @@ pub fn split_into_chunked_doc(
         options.base_heading_level,
         depth,
     )?;
-    let mut toc = toc::toc_entries(&sections, &|id| format!("#{id}"), depth)?;
+    let mut toc = toc::toc_entries(&sections, &|id| format!("#{id}").into(), depth)?;
     let level = (options.level > 0).then_some(options.level);
     let mut chunks = split_sections(sections, level, options.path_template);
-    let paths = rewrite_links(chunk_blocks(&mut chunks), str::to_owned);
+    let paths = rewrite_links(chunk_blocks(&mut chunks), |s| Text::new(s));
     attach_toc_paths(&mut toc, &paths);
     Ok(ChunkedDoc { chunks, toc })
 }
@@ -147,7 +147,8 @@ fn section_document(
     let mut blocks = doc.blocks.clone();
     let mut ids = IdentifierSet::new();
     walk_blocks_mut(&mut blocks, |block| {
-        if let Block::Header(_, attr, text) = block {
+        if let Block::Header(b) = block {
+            let (_, attr, text) = &mut **b;
             if attr.id.is_empty() {
                 attr.id = ids.unique(&auto_identifier(text, Extensions::default()));
             } else {
@@ -189,7 +190,7 @@ fn split_sections(
             continue;
         };
         let id = attr.id.clone();
-        let number = attr.get("number").map(str::to_owned);
+        let number = attr.get("number").map(Text::new);
         let unlisted = attr.classes.iter().any(|class| class == "unlisted");
         let title = title.to_vec();
         let up = chunks
@@ -199,11 +200,12 @@ fn split_sections(
                 Ordering::Equal => previous.up,
                 Ordering::Greater => None,
             });
-        if let Block::Div(_, children) = &mut block
-            && let Some(next) = children
-                .iter()
-                .position(|child| section(child, split_level).is_some())
+        if let Block::Div(b) = &mut block
+            && let Some(next) =
+                b.1.iter()
+                    .position(|child| section(child, split_level).is_some())
         {
+            let (_, children) = &mut **b;
             pending.extend(children.drain(next..).rev());
         }
         chunks.push(RichChunk {
@@ -230,12 +232,16 @@ fn split_sections(
 
 fn section(block: &Block, split_level: Option<i64>) -> Option<(i64, &Attr, &[Inline])> {
     let split_level = split_level?;
-    if let Block::Div(attr, children) = block
-        && attr.classes.first().is_some_and(|class| class == "section")
-        && let Some(Block::Header(level, _, title)) = children.first()
-        && *level <= split_level
+    if let Block::Div(div_b) = block
+        && div_b
+            .0
+            .classes
+            .first()
+            .is_some_and(|class| class == "section")
+        && let Some(Block::Header(hdr_b)) = div_b.1.first()
+        && hdr_b.0 <= split_level
     {
-        return Some((*level, attr, title));
+        return Some((hdr_b.0, &div_b.0, &hdr_b.2));
     }
     None
 }
@@ -259,7 +265,7 @@ fn chunk_path(template: &str, index: usize, number: &str, id: &str, title: &str)
         path.push_str(value);
         path.push_str(&part[1..]);
     }
-    path
+    path.into()
 }
 
 /// Rewrites fragment links to the path of the chunk that contains the target.
@@ -287,20 +293,28 @@ fn rewrite_links<'a>(
         };
         walk_blocks_mut(*blocks, |block| block_attrs(block, |attr| record(attr)));
         query_inlines(*blocks, |inline| match inline {
-            Inline::Code(attr, _)
-            | Inline::Span(attr, _)
-            | Inline::Image(attr, _, _)
-            | Inline::Link(attr, _, _) => record(attr),
+            Inline::Code(b) => {
+                let (attr, _) = &**b;
+                record(attr)
+            }
+            Inline::Span(b) => {
+                let (attr, _) = &**b;
+                record(attr)
+            }
+            Inline::Image(b) | Inline::Link(b) => {
+                let (attr, _, _) = &**b;
+                record(attr)
+            }
             _ => {}
         });
     }
     for (_, blocks) in chunks {
         walk_inlines_mut(blocks, |inline| {
-            if let Inline::Link(_, _, target) = inline
-                && let Some(id) = target.url.strip_prefix('#')
+            if let Inline::Link(b) = inline
+                && let Some(id) = b.2.url.strip_prefix('#')
                 && let Some(path) = paths.get(id)
             {
-                target.url = format!("{path}#{}", fragment(id));
+                b.2.url = format!("{path}#{}", fragment(id)).into();
             }
         });
     }
@@ -314,7 +328,7 @@ mod tests {
     use super::*;
 
     fn heading(level: i64, title: &str) -> Block {
-        Block::Header(level, Attr::default(), vec![Inline::Str(title.into())])
+        Block::header(level, Attr::default(), vec![Inline::Str(title.into())])
     }
 
     #[test]
@@ -392,15 +406,15 @@ mod tests {
     fn chunked_doc_tracks_parent_indices_and_full_toc_targets() {
         let doc = Pandoc {
             blocks: vec![
-                Block::Para(vec![Inline::Link(
+                Block::Para(vec![Inline::link(
                     Attr::default(),
                     vec![Inline::Str("deep".into())],
                     Target {
                         url: "#deep".into(),
-                        title: String::new(),
+                        title: weavon_ast::Text::default(),
                     },
                 )]),
-                Block::Header(
+                Block::header(
                     1,
                     Attr::new("", vec!["unlisted".into()], vec![]),
                     vec![Inline::Str("First".into())],
@@ -436,7 +450,7 @@ mod tests {
             split.chunks[0].blocks.as_slice(),
             [Block::Para(inlines)] if matches!(
                 inlines.as_slice(),
-                [Inline::Link(_, _, target)] if target.url == deep.target
+                [Inline::Link(b)] if b.2.url == deep.target
             )
         ));
         assert!(split_into_chunked_doc(&doc, &options, 2).is_err());
@@ -447,7 +461,7 @@ mod tests {
         let doc = Pandoc {
             blocks: vec![
                 heading(1, "First"),
-                Block::Header(
+                Block::header(
                     1,
                     Attr::new("first", vec![], vec![]),
                     vec![Inline::Str("Other".into())],
@@ -463,13 +477,13 @@ mod tests {
 
     #[test]
     fn chunks_use_the_callers_depth_limit() {
-        let mut blocks = vec![Block::Header(
+        let mut blocks = vec![Block::header(
             1,
             Attr::default(),
             vec![Inline::Str("Deep".into())],
         )];
         for _ in 0..150 {
-            blocks = vec![Block::Div(Attr::default(), blocks)];
+            blocks = vec![Block::div(Attr::default(), blocks)];
         }
         let doc = Pandoc {
             blocks,
@@ -486,19 +500,19 @@ mod tests {
 
     #[test]
     fn chunks_keep_section_metadata_and_resolve_links() {
-        let link = Inline::Link(
+        let link = Inline::link(
             Attr::default(),
             vec![Inline::Str("Second".into())],
             Target {
                 url: "#sub".into(),
-                title: String::new(),
+                title: weavon_ast::Text::default(),
             },
         );
         let doc = Pandoc {
             blocks: vec![
                 Block::Para(vec![link]),
-                Block::Header(1, Attr::default(), vec![Inline::Str("First".into())]),
-                Block::Header(2, Attr::default(), vec![Inline::Str("Sub".into())]),
+                Block::header(1, Attr::default(), vec![Inline::Str("First".into())]),
+                Block::header(2, Attr::default(), vec![Inline::Str("Sub".into())]),
             ],
             ..Pandoc::default()
         };
@@ -517,7 +531,7 @@ mod tests {
             chunks[0].blocks.as_slice(),
             [Block::Para(inlines)] if matches!(
                 inlines.as_slice(),
-                [Inline::Link(_, _, target)] if target.url == "003-1.1-sub-Sub.html#sub"
+                [Inline::Link(b)] if b.2.url == "003-1.1-sub-Sub.html#sub"
             )
         ));
         assert!(split_into_chunks(&doc, 2, "%i.html", true, 1).is_err());

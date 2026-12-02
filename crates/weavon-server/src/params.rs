@@ -287,11 +287,12 @@ impl<'a> Fields<'a, '_> {
         options.columns = self.integer("columns")?.unwrap_or(options.columns);
         options.indented_code_classes = self
             .list("indented-code-classes", |value, path| {
-                string(value, path, "parsing Text failed, ").map(str::to_owned)
+                string(value, path, "parsing Text failed, ").map(weavon::ast::Text::new)
             })?
             .unwrap_or_default();
         options.default_image_extension = self
-            .get("default-image-extension", "String")?
+            .get::<String>("default-image-extension", "String")?
+            .map(Into::into)
             .unwrap_or_default();
         options.track_changes = self.choice(
             "track-changes",
@@ -359,7 +360,9 @@ impl<'a> Fields<'a, '_> {
         options.setext_headers = self
             .get("setext-headers", "Bool")?
             .unwrap_or(options.setext_headers);
-        options.reference_doc = self.get("reference-doc", "String")?;
+        options.reference_doc = self
+            .get::<String>("reference-doc", "String")?
+            .map(Into::into);
         options.dpi = self.integer("dpi")?.unwrap_or(options.dpi);
         options.figure_caption_position =
             self.caption("figure-caption-position", options.figure_caption_position)?;
@@ -375,7 +378,10 @@ impl<'a> Fields<'a, '_> {
         options.number_offset = self
             .list("number-offset", integer)?
             .unwrap_or(options.number_offset);
-        options.identifier_prefix = self.get("identifier-prefix", "String")?.unwrap_or_default();
+        options.identifier_prefix = self
+            .get::<String>("identifier-prefix", "String")?
+            .map(Into::into)
+            .unwrap_or_default();
         options.wrap_text = self.choice(
             "wrap",
             "Unknown wrap method",
@@ -433,7 +439,7 @@ impl<'a> Fields<'a, '_> {
                     Some(if style.ends_with(".theme") {
                         style.into()
                     } else {
-                        style.to_ascii_lowercase()
+                        style.to_ascii_lowercase().into()
                     }),
                 ),
             };

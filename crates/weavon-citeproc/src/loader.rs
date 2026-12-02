@@ -36,9 +36,7 @@ pub(crate) fn read_limited(
 
 /// The error of a file larger than the limit `max_resource_size`.
 pub(crate) fn too_large(path: &str, limit: u64) -> Error {
-    Error::App(format!(
-        "{path}: the file is larger than {limit} bytes (a Weavon limit)"
-    ))
+    Error::App(format!("{path}: the file is larger than {limit} bytes (a Weavon limit)").into())
 }
 
 /// Reads a file through the context, with the limit `max_resource_size`.
@@ -49,7 +47,7 @@ fn read_text(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(error) => Err(Error::Io(format!("{path}: {error}"))),
+        Err(error) => Err(Error::Io(format!("{path}: {error}").into())),
     }
 }
 
@@ -70,7 +68,7 @@ fn decode(context: &Context, path: &str, bytes: Vec<u8>) -> Result<String, Error
             _ => valid,
         };
         Error::Utf8Decoding {
-            source: format!("'{path}'"),
+            source: format!("'{path}'").into(),
             offset: u64::try_from(offset).unwrap_or(u64::MAX),
             byte: bytes.get(offset).copied().unwrap_or(0),
         }
@@ -89,7 +87,9 @@ fn read_style_file(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(_) if !path.starts_with('/') => Err(Error::ResourceNotFound(path.to_owned())),
+        Err(_) if !path.starts_with('/') => {
+            Err(Error::ResourceNotFound(weavon_ast::Text::new(path)))
+        }
         Err(error) => Err(weavon_core::error::io_error(path, "withBinaryFile", &error)),
     }
 }
@@ -232,7 +232,7 @@ pub fn read_default_style(context: &mut Context) -> Result<Style, Error> {
         .map(|dir| format!("{dir}/{DEFAULT_STYLE_FILE}"));
     match path {
         Some(path) if context.host().file_exists(&path) => read_style(context, &path),
-        _ => parse_style(context, weavon_data::csl::DEFAULT_STYLE),
+        _ => parse_style(context, weavon_data::csl::default_style()),
     }
 }
 
@@ -393,14 +393,17 @@ pub(crate) mod bibliography {
                 }
             }
         }
-        Err(Error::ResourceNotFound(name.to_owned()))
+        Err(Error::ResourceNotFound(weavon_ast::Text::new(name)))
     }
 
     pub(crate) fn bibliography_files(doc: &Pandoc) -> Vec<String> {
         match doc.meta.get("bibliography") {
             None => Vec::new(),
-            Some(MetaValue::MetaList(items)) => items.iter().map(stringify_meta).collect(),
-            Some(value) => vec![stringify_meta(value)],
+            Some(MetaValue::MetaList(items)) => items
+                .iter()
+                .map(|v| stringify_meta(v).into_string())
+                .collect(),
+            Some(value) => vec![(stringify_meta(value)).into_string()],
         }
     }
 
@@ -418,7 +421,7 @@ pub(crate) mod bibliography {
             path.to_owned()
         } else {
             (hooks.find_resource)(context, path)
-                .ok_or_else(|| Error::ResourceNotFound(path.to_owned()))?
+                .ok_or_else(|| Error::ResourceNotFound(weavon_ast::Text::new(path)))?
         };
         let bytes = match crate::loader::read_limited(context, &found, *budget) {
             Ok(bytes) => bytes,
@@ -427,7 +430,7 @@ pub(crate) mod bibliography {
                 return Err(if *budget < limit {
                     Error::App(format!(
                         "{path}: the bibliography files are larger than {limit} bytes in all (a Weavon limit)"
-                    ))
+                    ).into())
                 } else {
                     crate::loader::too_large(path, limit)
                 });
@@ -435,14 +438,17 @@ pub(crate) mod bibliography {
             Err(error) if absolute => {
                 return Err(weavon_core::error::io_error(path, "withBinaryFile", &error));
             }
-            Err(_) => return Err(Error::ResourceNotFound(path.to_owned())),
+            Err(_) => return Err(Error::ResourceNotFound(weavon_ast::Text::new(path))),
         };
         *budget = budget.saturating_sub(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        context.report(LogMessage::LoadedResource(path.to_owned(), found));
+        context.report(LogMessage::LoadedResource(
+            weavon_ast::Text::new(path),
+            weavon_ast::Text::new(&found),
+        ));
         String::from_utf8(bytes).map_err(|error| {
             let at = error.utf8_error().valid_up_to();
             Error::Utf8Decoding {
-                source: format!("'{path}'"),
+                source: format!("'{path}'").into(),
                 offset: u64::try_from(at).unwrap_or(u64::MAX),
                 byte: error.as_bytes().get(at).copied().unwrap_or(0),
             }
@@ -464,7 +470,7 @@ pub(crate) mod bibliography {
                 let references = crate::csljson::read_bibliography(text, max_depth).map_err(
                     |error| match error {
                         Error::Parse(message) => Error::Bibliography {
-                            file: format!("'{file}'"),
+                            file: format!("'{file}'").into(),
                             message,
                         },
                         other => other,
@@ -500,7 +506,7 @@ pub(crate) mod bibliography {
     pub fn unsupported_bibliography(file: &str) -> Error {
         Error::App(format!(
             "Weavon does not support the bibliography format of {file} yet (BibTeX, BibLaTeX and RIS)."
-        ))
+        ).into())
     }
 
     /// The bibliography formats by file extension.
@@ -529,9 +535,7 @@ pub(crate) mod bibliography {
     }
 
     pub(crate) fn unknown_format(file: &str) -> Error {
-        Error::App(format!(
-            "Could not determine bibliography format for {file}"
-        ))
+        Error::App(format!("Could not determine bibliography format for {file}").into())
     }
 
     pub(crate) fn read_abbreviations(
@@ -542,9 +546,10 @@ pub(crate) mod bibliography {
         let mut budget = context.limits.max_resource_size;
         let text = read_resource(context, file, hooks, &mut budget)?;
         let error = |message: String| {
-            Error::Citeproc(format!(
-                "CiteprocParseError: Could not parse abbreviations file {file}\n{message}"
-            ))
+            Error::Citeproc(
+                format!("CiteprocParseError: Could not parse abbreviations file {file}\n{message}")
+                    .into(),
+            )
         };
         let tape = weavon_ast::json::parse_value(&text, context.limits.max_nesting_depth)
             .map_err(|e| error(e.to_string()))?;
@@ -591,10 +596,10 @@ mod tests {
         let mut host = PureHost::default();
         for (path, text) in files {
             host.files
-                .insert((*path).to_owned(), text.as_bytes().to_vec());
+                .insert(weavon_ast::Text::new(path), text.as_bytes().to_vec());
         }
         let mut context = Context::new(Box::new(host));
-        context.state.user_data_dir = Some("dd".to_owned());
+        context.state.user_data_dir = Some("dd".into());
         context
     }
 
@@ -714,7 +719,7 @@ mod tests {
             "File 'nope.csl' not found in resource path"
         );
         let mut no_dir = Context::pure();
-        let built_in = parse_style(&mut no_dir, weavon_data::csl::DEFAULT_STYLE).unwrap();
+        let built_in = parse_style(&mut no_dir, weavon_data::csl::default_style()).unwrap();
         assert_eq!(read_default_style(&mut no_dir).unwrap(), built_in);
         assert_eq!(read_default_style(&mut context(&[])).unwrap(), built_in);
     }
@@ -755,8 +760,8 @@ mod tests {
         assert_eq!(
             error.exit_code(),
             weavon_core::Error::Http {
-                url: String::new(),
-                message: String::new()
+                url: weavon_ast::Text::default(),
+                message: weavon_ast::Text::default()
             }
             .exit_code()
         );

@@ -122,13 +122,21 @@ pub fn expand_includes(
             .unwrap_or_default()
     });
     let root = options.root.clone().unwrap_or_else(|| base_dir.clone());
-    let working_dir = context.host().working_directory().ok();
+    let working_dir = context
+        .host()
+        .working_directory()
+        .ok()
+        .map(weavon_ast::Text::into_string);
     let absolute = |path: &str| match &working_dir {
         Some(cwd) if !is_absolute_path(path) => join_path(cwd, path),
         _ => join_path("", path),
     };
     let root_absolute = absolute(&root);
-    let canonical_root = context.host().canonical_path(&root_absolute).ok();
+    let canonical_root = context
+        .host()
+        .canonical_path(&root_absolute)
+        .ok()
+        .map(weavon_ast::Text::into_string);
     let max_total_bytes = options
         .max_total_bytes
         .unwrap_or_else(|| usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX));
@@ -235,7 +243,10 @@ impl Directive {
 
     fn from_block(block: &Block) -> Option<Directive> {
         match block {
-            Block::Div(attr, _) => Directive::from_div(attr),
+            Block::Div(b) => {
+                let (attr, _) = &**b;
+                Directive::from_div(attr)
+            }
             Block::Para(inlines) | Block::Plain(inlines) => Directive::from_inlines(inlines),
             _ => None,
         }
@@ -446,11 +457,14 @@ impl State<'_> {
             let classes = if language.is_empty() {
                 Vec::new()
             } else {
-                vec![language.clone()]
+                vec![language.as_str().into()]
             };
-            let code = selected.trim_end_matches('\n').to_owned();
+            let code = selected.trim_end_matches('\n');
             (
-                vec![Block::CodeBlock(Attr::new("", classes, vec![]), code)],
+                vec![Block::code_block(
+                    Attr::new("", classes, vec![]),
+                    code.into(),
+                )],
                 Meta::default(),
             )
         } else {
@@ -459,14 +473,14 @@ impl State<'_> {
                 .clone()
                 .unwrap_or_else(|| format_for_path(&path).to_owned());
             let reader = formats::text_reader_with_mode(&format, CompatMode::Native)
-                .ok_or_else(|| Error::UnknownReader(format.clone()))?;
+                .ok_or_else(|| Error::UnknownReader(format.as_str().into()))?;
             let mut options = self.reader_options.clone();
             if format != "markdown" {
                 options.extensions = default_extensions(&format);
             }
             let sources = Sources(vec![Source {
-                name: path.clone(),
-                text: selected,
+                name: path.as_str().into(),
+                text: selected.into(),
             }]);
             let mut included = reader.read(&sources, &options, context)?;
             self.stack.push(path.clone());
@@ -590,7 +604,7 @@ fn is_within(path: &str, root: &str) -> bool {
 /// Records an error diagnostic and returns the matching error.
 fn fail(context: &mut Context, code: &str, message: String, help: &str) -> Error {
     context.emit_diagnostic(Diagnostic::error(code, message.clone()).with_help(help));
-    Error::App(message)
+    Error::App(message.into())
 }
 
 /// Returns the reader name for a file extension. Markdown is the default.
@@ -694,7 +708,8 @@ fn dedent(lines: &[&str]) -> Vec<String> {
 /// Adds `shift` to each heading level, within 1 to 6.
 fn shift_headings(blocks: &mut [Block], shift: i64) {
     for block in blocks {
-        if let Block::Header(level, _, _) = block {
+        if let Block::Header(b) = block {
+            let (level, _, _) = &mut **b;
             *level = (*level + shift).clamp(1, 6);
         }
         for list in child_block_lists_mut(block) {

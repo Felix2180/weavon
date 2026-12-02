@@ -1,13 +1,13 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn verbatim(&mut self, name: &str) -> Option<Block> {
-        let body = match self.peek_raw().map(|tok| tok.kind.clone()) {
-            Some(Kind::Verbatim(body)) => {
+        let body = match self.peek_raw().copied() {
+            Some(tok) if tok.kind == Kind::Verbatim => {
                 self.bump();
-                body
+                self.tok_text_cow(&tok)
             }
-            _ => Text::new(),
+            _ => std::borrow::Cow::Borrowed(""),
         };
         if name == "comment" {
             return None;
@@ -17,11 +17,15 @@ impl<'c> Parser<'c> {
         let body = trimmed.strip_prefix('\n').unwrap_or(body);
         let end = body.trim_end_matches([' ', '\t']);
         let body = end.strip_suffix('\n').unwrap_or(body);
-        Some(Block::CodeBlock(attr, body.to_owned()))
+        Some(Block::code_block(attr, weavon_ast::Text::new(body)))
     }
 
     pub(super) fn start_record(&mut self) {
-        self.recorders.push(Text::new());
+        self.recorders.push(Text::default());
+    }
+
+    pub(super) fn start_record_with(&mut self, prefix: &str) {
+        self.recorders.push(Text::from(prefix));
     }
 
     pub(super) fn stop_record(&mut self) -> Text {
@@ -44,21 +48,21 @@ impl<'c> Parser<'c> {
             }
         };
         take(self);
-        while matches!(self.peek_raw().map(|tok| &tok.kind), Some(Kind::Space)) {
+        while matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Space)) {
             take(self);
         }
-        if matches!(self.peek_raw().map(|tok| &tok.kind), Some(Kind::Other('*'))) {
+        if matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Other('*'))) {
             take(self);
         }
         loop {
-            let close = match self.peek_raw().map(|tok| &tok.kind) {
+            let close = match self.peek_raw().map(|tok| tok.kind) {
                 Some(Kind::Other('[')) => Kind::Other(']'),
                 Some(Kind::Open) => Kind::Close,
                 _ => break,
             };
             let mut nesting = 0usize;
             while let Some(tok) = self.peek_raw() {
-                let kind = tok.kind.clone();
+                let kind = tok.kind;
                 take(self);
                 match kind {
                     Kind::Open => nesting += 1,
@@ -77,7 +81,8 @@ impl<'c> Parser<'c> {
         self.start_record();
         let is_def = self
             .peek_raw()
-            .is_some_and(|tok| matches!(&tok.kind, Kind::Word(word) if is_def_word(word)));
+            .and_then(|tok| self.tok_word(tok))
+            .is_some_and(is_def_word);
         if is_def {
             self.bump();
             while let Some(tok) = self.peek_raw() {
@@ -98,15 +103,16 @@ impl<'c> Parser<'c> {
         self.extensions.contains(Extension::RawTex)
     }
 
-    pub(super) fn expanded_verb(&mut self, out: &mut Inlines) -> bool {
+    pub(super) fn expanded_verb(&mut self, out: &mut Inlines) -> R<bool> {
         let mut tokens = self.scan();
-        let Some(Kind::Other(delimiter)) = tokens.next().map(|tok| tok.kind.clone()) else {
-            return false;
+        let Some(Kind::Other(delimiter)) = tokens.next().map(|tok| tok.kind) else {
+            return Ok(false);
         };
-        let mut body = Text::new();
+        let mut body = Text::default();
         let mut closing = None;
         for (index, token) in tokens.enumerate() {
-            if let Some((before, after)) = token.text.split_once(delimiter)
+            let token_text = self.tok_text(token);
+            if let Some((before, after)) = token_text.split_once(delimiter)
                 && !before.contains('\n')
             {
                 body.push_str(before);
@@ -116,18 +122,22 @@ impl<'c> Parser<'c> {
                 closing = Some((index + 2, token.line, column, after.to_owned()));
                 break;
             }
-            if token.text.contains('\n') {
+            if token_text.contains('\n') {
                 break;
             }
-            body.push_str(&token.text);
+            body.push_str(token_text);
         }
         let Some((count, line, column, after)) = closing else {
-            return false;
+            return Ok(false);
         };
         for _ in 0..count {
             self.bump();
         }
-        let mut rest = tokenize(&after, self.extensions.contains(Extension::LiterateHaskell));
+        let mut rest = tokenize_into_arena(
+            &after,
+            &mut self.pool,
+            self.extensions.contains(Extension::LiterateHaskell),
+        )?;
         for token in &mut rest {
             if token.line == 1 {
                 token.column = token.column.saturating_add(column.saturating_sub(1));
@@ -135,44 +145,86 @@ impl<'c> Parser<'c> {
             token.line = token.line.saturating_add(line.saturating_sub(1));
         }
         self.unread(rest);
-        out.push(Inline::Code(Attr::default(), body));
-        true
+        out.push(Inline::code(Attr::default(), body));
+        Ok(true)
     }
 
     pub(super) fn unknown_inline(&mut self, source: &str, out: &mut Inlines) -> R<()> {
-        self.start_record();
-        if source
+        let skip_spaces = source
             .as_bytes()
             .get(1)
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'@')
-        {
-            self.skip_word_spaces();
-        }
-        self.star();
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'@');
         let spaces_after_option = matches!(
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"
         );
+        if !self.raw_tex()
+            && self.recorders.is_empty()
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && self.copies == 0
+        {
+            let start_pos = self.position;
+            if skip_spaces {
+                self.skip_word_spaces();
+            }
+            self.star();
+            self.raw_inline_suffix(spaces_after_option)?;
+            if self.field.is_none() {
+                let end_pos = self.position;
+                let raw = if end_pos == start_pos {
+                    Text::new(source)
+                } else {
+                    let first = self.tokens[start_pos];
+                    let last = self.tokens[end_pos - 1];
+                    let rest_start = first.span.byte_start();
+                    let rest_end = last.span.byte_start() + last.span.len();
+                    if start_pos > 0
+                        && self.tokens[start_pos - 1].span.is_source()
+                        && self.tokens[start_pos - 1].span.byte_start()
+                            + self.tokens[start_pos - 1].span.len()
+                            == rest_start
+                        && self.tokens[start_pos - 1].span.len() == source.len()
+                        && &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_start]
+                            == source
+                    {
+                        Text::new(
+                            &self.input[self.tokens[start_pos - 1].span.byte_start()..rest_end],
+                        )
+                    } else {
+                        let rest = &self.input[rest_start..rest_end];
+                        let mut s = Text::with_capacity(source.len() + rest.len());
+                        s.push_str(source);
+                        s.push_str(rest);
+                        s
+                    }
+                };
+                self.context
+                    .report(LogMessage::SkippedContent(raw, self.position_of_next()));
+            }
+            return Ok(());
+        }
+        self.start_record_with(source);
+        if skip_spaces {
+            self.skip_word_spaces();
+        }
+        self.star();
         let result = self.raw_inline_suffix(spaces_after_option);
-        let rest = self.stop_record();
+        let raw = self.stop_record();
         result?;
         if self.raw_tex() {
-            out.push(Inline::RawInline(
-                Format::new("latex"),
-                format!("{source}{rest}"),
-            ));
+            out.push(Inline::raw_inline(Format::new("latex"), raw));
         } else if self.field.is_none() {
-            self.context.report(LogMessage::SkippedContent(
-                format!("{source}{rest}"),
-                self.position_of_next(),
-            ));
+            self.context
+                .report(LogMessage::SkippedContent(raw, self.position_of_next()));
         }
         Ok(())
     }
 
     pub(super) fn raw_inline_suffix(&mut self, spaces_after_option: bool) -> R<()> {
         let mut rounds = Rounds::default();
-        let initial_gap = if self.raw_tex() {
+        let raw_tex = self.raw_tex();
+        let initial_gap = if raw_tex {
             self.bracket_gap().map_or(0, |(gap, _)| gap)
         } else {
             0
@@ -184,32 +236,36 @@ impl<'c> Parser<'c> {
         }
         loop {
             self.round(&mut rounds)?;
-            match self.peek_raw().map(|tok| &tok.kind) {
+            match self.peek_raw().map(|tok| tok.kind) {
                 Some(Kind::Other('[')) => {
-                    if self.raw_tex() && !self.closed_raw_option(0) {
+                    if raw_tex && !self.closed_raw_option(0) {
                         break;
                     }
-                    if self.bracket_tokens().is_some() && spaces_after_option {
+                    if self.skip_bracket_tokens() && spaces_after_option {
                         self.skip_spaces();
                     }
                 }
                 Some(Kind::Open) => {
                     self.bump();
-                    let recorded = self.recorders.iter().map(Text::len).collect::<Vec<_>>();
-                    let (body, closed) = self.tokens_until_close_or_end();
-                    if !closed {
-                        self.ends_inside("unexpected end of input")?;
-                    }
-                    if self.raw_tex() && body.iter().any(|tok| self.expands_raw_token(tok)) {
-                        let body = self.expand_tokens(body)?;
-                        let body = tokens_text(&body);
-                        for (recorder, length) in self.recorders.iter_mut().zip(recorded) {
-                            recorder.truncate(length);
-                            recorder.push_str(&body);
-                            if closed {
-                                recorder.push('}');
+                    if raw_tex {
+                        let recorded = self.recorders.iter().map(Text::len).collect::<Vec<_>>();
+                        let (body, closed) = self.tokens_until_close_or_end();
+                        if !closed {
+                            self.ends_inside("unexpected end of input")?;
+                        }
+                        if body.iter().any(|tok| self.expands_raw_token(tok)) {
+                            let body = self.expand_tokens(body)?;
+                            let body = self.tokens_text(&body);
+                            for (recorder, length) in self.recorders.iter_mut().zip(recorded) {
+                                recorder.truncate(length);
+                                recorder.push_str(&body);
+                                if closed {
+                                    recorder.push('}');
+                                }
                             }
                         }
+                    } else if !self.skip_until_close_or_end() {
+                        self.ends_inside("unexpected end of input")?;
                     }
                 }
                 _ => break,
@@ -243,7 +299,7 @@ impl<'c> Parser<'c> {
 /// becomes its quotation marks in the code text.
 pub(super) fn code_inlines(content: Vec<Inline>) -> Inlines {
     let mut out = Inlines::default();
-    let mut code = Text::new();
+    let mut code = Text::default();
     code_into(content, &mut code, &mut out);
     flush_code(&mut code, &mut out);
     out
@@ -251,7 +307,7 @@ pub(super) fn code_inlines(content: Vec<Inline>) -> Inlines {
 
 fn flush_code(code: &mut Text, out: &mut Inlines) {
     if !code.is_empty() {
-        out.push(Inline::Code(Attr::default(), std::mem::take(code)));
+        out.push(Inline::code(Attr::default(), std::mem::take(code)));
     }
 }
 
@@ -290,17 +346,20 @@ fn code_into(content: Vec<Inline>, code: &mut Text, out: &mut Inlines) {
             Inline::Subscript(inner) => {
                 container(code, out, Inline::Subscript(code_inlines(inner).0));
             }
-            Inline::Span(attr, inner) => {
-                container(code, out, Inline::Span(attr, code_inlines(inner).0));
+            Inline::Span(b) => {
+                let (attr, inner) = *b;
+                container(code, out, Inline::span(attr, code_inlines(inner).0));
             }
-            Inline::Link(attr, inner, target) => {
-                container(code, out, Inline::Link(attr, code_inlines(inner).0, target));
+            Inline::Link(b) => {
+                let (attr, inner, target) = *b;
+                container(code, out, Inline::link(attr, code_inlines(inner).0, target));
             }
-            Inline::Image(attr, inner, target) => {
+            Inline::Image(b) => {
+                let (attr, inner, target) = *b;
                 container(
                     code,
                     out,
-                    Inline::Image(attr, code_inlines(inner).0, target),
+                    Inline::image(attr, code_inlines(inner).0, target),
                 );
             }
             Inline::Note(blocks) => {
@@ -350,10 +409,11 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
             match (name, key, value) {
                 ("lstlisting", "language", _) => attr.classes.push(listings_language(value)),
                 ("lstlisting", "numbers", "left") => attr.classes.insert(0, "numberLines".into()),
-                ("lstlisting", "label", _) => attr.id = value.to_owned(),
+                ("lstlisting", "label", _) => attr.id = weavon_ast::Text::new(value),
                 _ => {}
             }
-            attr.attributes.push((key.to_owned(), value.to_owned()));
+            attr.attributes
+                .push((weavon_ast::Text::new(key), weavon_ast::Text::new(value)));
         }
     }
     if name == "minted"
@@ -363,7 +423,7 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
             .and_then(|rest| rest.split_once('}'))
     {
         body = rest;
-        attr.classes.push(language.trim().to_owned());
+        attr.classes.push(weavon_ast::Text::new(language.trim()));
     }
     (attr, body)
 }

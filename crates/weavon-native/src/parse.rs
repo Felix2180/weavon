@@ -198,7 +198,7 @@ impl<'a> Lexer<'a> {
 
     /// Reads a string literal after its opening quote.
     fn string(&mut self) -> Parsed<Text> {
-        let mut out = Text::new();
+        let mut out = Text::default();
         loop {
             match self.next_char().ok_or(ParseError)? {
                 '"' => return Ok(out),

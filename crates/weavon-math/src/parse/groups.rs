@@ -1,9 +1,11 @@
+use weavon_ast::Text;
+
 use super::commands::{SIZES, delimiter_command, lookup, sym};
 use super::{
     EXPECTING_COLUMNS, EXPECTING_DELIMITER, EXPECTING_ENVIRONMENT, EXPECTING_SPACE, Parsed, Parser,
-    Stop, is_tex_space, quoted, single,
+    Stop, char_text, is_tex_space, quoted, single,
 };
-use crate::symbols::{DELIMITERS, SIZED};
+use crate::symbols::{is_delimiter, is_sized_delimiter};
 use crate::tree::{Aligns, Exp, Row};
 
 struct Environment {
@@ -38,11 +40,11 @@ fn environment(name: &str) -> Option<Environment> {
 pub(super) enum Delimiter {
     Missing,
     Invisible,
-    Visible(String),
+    Visible(Text),
 }
 
 impl Delimiter {
-    fn into_visible(self) -> Option<String> {
+    fn into_visible(self) -> Option<Text> {
         match self {
             Self::Missing | Self::Invisible => None,
             Self::Visible(text) => Some(text),
@@ -115,7 +117,7 @@ impl Parser {
             Some('\\') => {
                 self.pos += 1;
                 let name = self.control_name()?;
-                match delimiter_command(&name, SIZED) {
+                match delimiter_command(&name, is_sized_delimiter) {
                     Some((class, text)) => sym(class, text),
                     None => return self.not_a_delimiter(),
                 }
@@ -145,13 +147,13 @@ impl Parser {
         self.pos += 1;
         let text = match c {
             '.' => return Ok(Delimiter::Invisible),
-            '(' | ')' | '[' | ']' | '|' => c.to_string(),
-            '<' => "\u{27e8}".to_string(),
-            '>' => "\u{27e9}".to_string(),
+            '(' | ')' | '[' | ']' | '|' => char_text(c),
+            '<' => Text::const_new("\u{27e8}"),
+            '>' => Text::const_new("\u{27e9}"),
             '\\' => {
                 let name = self.control_name()?;
-                match delimiter_command(&name, DELIMITERS) {
-                    Some((_, text)) => text.to_string(),
+                match delimiter_command(&name, is_delimiter) {
+                    Some((_, text)) => Text::new(text),
                     None if strict => return self.not_a_delimiter(),
                     None => {
                         self.pos = start;
@@ -248,9 +250,9 @@ impl Parser {
             return Ok(Some(table));
         }
         Ok(Some(Exp::Fenced {
-            open: environment.open.map(str::to_string),
+            open: environment.open.map(Text::const_new),
             body: vec![table],
-            close: environment.close.map(str::to_string),
+            close: environment.close.map(Text::const_new),
         }))
     }
 

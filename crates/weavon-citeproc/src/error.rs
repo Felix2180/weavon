@@ -25,6 +25,6 @@ impl std::error::Error for CiteprocError {}
 /// The oracle exits with code 4 for a broken style, which is `Error::App`.
 impl From<CiteprocError> for weavon_core::Error {
     fn from(error: CiteprocError) -> Self {
-        weavon_core::Error::App(error.to_string())
+        weavon_core::Error::App(error.to_string().into())
     }
 }

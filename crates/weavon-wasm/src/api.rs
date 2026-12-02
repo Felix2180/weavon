@@ -324,7 +324,7 @@ fn convert_request(request: ConvertRequest) -> Result<Vec<u8>, Failure> {
             if !request.standalone && !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.into_bytes()
+            text.into_string().into_bytes()
         }
     })
 }
@@ -612,8 +612,8 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
         }
     };
     let options = DiffOptions {
-        author: request.author,
-        date: request.date,
+        author: request.author.map(Into::into),
+        date: request.date.map(Into::into),
         ..DiffOptions::default()
     };
     let document = diff_documents(&old, &new, &options).document;
@@ -622,7 +622,7 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
     // The embedded engine draws the `insertion` and `deletion` marks as
     // colored, underlined and struck-through text.
     let output = match writer {
-        None => Ok(Output::Text(render_criticmarkup_diff(&document))),
+        None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
         Some("pdf") => write_pdf(&document, &mut context).map(Output::Binary),
         Some(name) => write_native(&document, name, extra, &mut context),
     };
@@ -633,7 +633,7 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
             if !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.into_bytes()
+            text.into_string().into_bytes()
         }
     })
 }
@@ -646,7 +646,7 @@ fn write_native(
     context: &mut Context,
 ) -> Result<Output, Failure> {
     let writer = formats::writer_with_mode(name, CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter(name.to_owned()))?;
+        .ok_or_else(|| Error::UnknownWriter(name.into()))?;
     let mut options = WriterOptions::default();
     options.extensions = default_extensions(name);
     options.native_features = true;

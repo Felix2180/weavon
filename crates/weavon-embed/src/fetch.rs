@@ -66,7 +66,7 @@ impl<'a> Fetcher<'a> {
             return Ok(Fetched::Unchanged);
         }
         let hint = hint.filter(|value| !value.is_empty());
-        let key = (hint.map(str::to_owned), url.to_owned());
+        let key = (hint.map(Text::new), Text::new(url));
         if let Some(result) = self.cache.get(&key) {
             return Ok(result.clone());
         }
@@ -287,8 +287,10 @@ impl<'a> Fetcher<'a> {
             self.check_deadline()?;
             match self.host().read_file_limited(&candidate, limit) {
                 Ok(bytes) => {
-                    self.context
-                        .report(LogMessage::LoadedResource(path.clone(), candidate));
+                    self.context.report(LogMessage::LoadedResource(
+                        Text::new(&path),
+                        Text::new(&candidate),
+                    ));
                     return self.local_item(url, &path, hint, bytes);
                 }
                 Err(error) if error.kind() == ErrorKind::FileTooLarge => {
@@ -443,8 +445,8 @@ fn path_key(path: &str) -> Text {
         }
     }
     if path.starts_with('/') {
-        format!("/{}", keys.join("/"))
+        format!("/{}", keys.join("/")).into()
     } else {
-        keys.join("/")
+        keys.join("/").into()
     }
 }

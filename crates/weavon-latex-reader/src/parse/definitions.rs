@@ -1,13 +1,17 @@
 use super::*;
 
-impl<'c> Parser<'c> {
+impl<'a, 'c> Parser<'a, 'c> {
     /// `\newcommand` and the other macro definitions.
     pub(super) fn definition(&mut self, command: &str, pos: SourcePos) -> R<()> {
         self.skip_word_spaces();
         if command == "global" {
             // Pandoc accepts only a `\def` or a `\let` form after `\global`.
-            return match self.peek_raw().map(|tok| tok.kind.clone()) {
-                Some(Kind::Word(word)) if is_def_word(&word) || word == "let" => {
+            let next_word = self
+                .peek_raw()
+                .and_then(|tok| self.tok_word(tok))
+                .map(str::to_owned);
+            return match next_word {
+                Some(word) if is_def_word(&word) || word == "let" => {
                     let tok = self.bump();
                     let pos = tok.map_or(pos, |tok| {
                         SourcePos::new(self.source_name.as_str(), tok.line, tok.column)
@@ -15,7 +19,7 @@ impl<'c> Parser<'c> {
                     self.global = true;
                     self.definition(&word, pos)
                 }
-                Some(Kind::Word(word)) if self.is_flag_setter(&word) => {
+                Some(word) if self.is_flag_setter(&word) => {
                     self.global = true;
                     Ok(())
                 }
@@ -42,7 +46,7 @@ impl<'c> Parser<'c> {
             "let" => {
                 let name = self.defined_name();
                 self.skip_spaces();
-                if matches!(self.peek_raw().map(|t| &t.kind), Some(Kind::Other('='))) {
+                if matches!(self.peek_raw().map(|t| t.kind), Some(Kind::Other('='))) {
                     self.bump();
                     self.skip_spaces();
                 }
@@ -52,9 +56,15 @@ impl<'c> Parser<'c> {
                 if self.field.is_some() {
                     return Ok(());
                 }
-                let existing = match &target.kind {
-                    Kind::Word(word) => self.macros.get(word).cloned(),
-                    Kind::Symbol(c) => self.macros.get(&c.to_string()).cloned(),
+                let existing = match target.kind {
+                    Kind::Word => self
+                        .tok_word(&target)
+                        .and_then(|word| self.macros.get(word))
+                        .cloned(),
+                    Kind::Symbol(c) => {
+                        let mut buf = [0u8; 4];
+                        self.macros.get(c.encode_utf8(&mut buf)).cloned()
+                    }
                     _ => None,
                 };
                 let definition = existing.unwrap_or_else(|| {
@@ -72,22 +82,25 @@ impl<'c> Parser<'c> {
             _ if is_def_word(command) => {
                 let name = self.defined_name();
                 let mut parameters = 0;
-                let mut delimiters = vec![Vec::new()];
-                while let Some(tok) = self.peek_raw() {
+                let mut delimiters: Option<Vec<Vec<Tok>>> = None;
+                while let Some(&tok) = self.peek_raw() {
                     match tok.kind {
                         Kind::Open => break,
                         Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
                         Kind::Param(n) => {
                             parameters = usize::from(n).max(parameters);
                             if self.field.is_none() {
-                                delimiters.push(Vec::new());
+                                delimiters
+                                    .get_or_insert_with(|| vec![Vec::new()])
+                                    .push(Vec::new());
                             }
                         }
                         _ => {
-                            if self.field.is_none()
-                                && let Some(part) = delimiters.last_mut()
-                            {
-                                part.push(tok.clone());
+                            if self.field.is_none() {
+                                let parts = delimiters.get_or_insert_with(|| vec![Vec::new()]);
+                                if let Some(part) = parts.last_mut() {
+                                    part.push(tok);
+                                }
                             }
                         }
                     }
@@ -102,16 +115,18 @@ impl<'c> Parser<'c> {
                 }
                 // Delimiters of other characters only; others keep the
                 // rule of undelimited parameters.
-                let delimited = delimiters.iter().flatten().next().is_some()
-                    && delimiters
-                        .iter()
-                        .flatten()
-                        .all(|tok| matches!(tok.kind, Kind::Other(_)));
-                let delimiters = delimited.then(|| {
-                    self.next_delimiter_id += 1;
-                    Arc::new(Delimiters {
-                        id: self.next_delimiter_id,
-                        chunks: delimiters.into_iter().map(Delimiter::new).collect(),
+                let delimiters = delimiters.and_then(|delimiters| {
+                    let delimited = delimiters.iter().flatten().next().is_some()
+                        && delimiters
+                            .iter()
+                            .flatten()
+                            .all(|tok| matches!(tok.kind, Kind::Other(_)));
+                    delimited.then(|| {
+                        self.next_delimiter_id += 1;
+                        Arc::new(Delimiters {
+                            id: self.next_delimiter_id,
+                            chunks: delimiters.into_iter().map(Delimiter::new).collect(),
+                        })
                     })
                 });
                 self.macros.define(
@@ -159,13 +174,20 @@ impl<'c> Parser<'c> {
                     return Ok(());
                 }
                 if command == "DeclareMathOperator" {
-                    let op = tokens_text(&body);
-                    body = tokenize(&format!("\\mathop{{\\mathrm{{{op}}}}}"), false);
+                    let op = self.tokens_text(&body);
+                    body = tokenize_into_arena(
+                        &format!("\\mathop{{\\mathrm{{{op}}}}}"),
+                        &mut self.pool,
+                        false,
+                    )?;
                 }
                 let exists = self.macros.contains_key(&name);
                 if exists && command == "newcommand" {
+                    let mut msg = Text::with_capacity(1 + name.len());
+                    msg.push('\\');
+                    msg.push_str(&name);
                     self.context
-                        .report(LogMessage::MacroAlreadyDefined(format!("\\{name}"), pos));
+                        .report(LogMessage::MacroAlreadyDefined(msg, pos));
                     return Ok(());
                 }
                 if exists && command == "providecommand" {
@@ -190,10 +212,10 @@ impl<'c> Parser<'c> {
 
     pub(super) fn field_definition_name(&self) -> Option<Text> {
         if self.field.is_some()
-            && let Some(Kind::Word(name)) = self.peek_raw().map(|tok| &tok.kind)
+            && let Some(name) = self.peek_raw().and_then(|tok| self.tok_word(tok))
             && is_definition(name)
         {
-            return Some(name.clone());
+            return Some(weavon_ast::Text::new(name));
         }
         None
     }
@@ -208,12 +230,32 @@ impl<'c> Parser<'c> {
 
     /// The name of the macro in `\newcommand{\name}` or `\def\name`.
     pub(super) fn defined_name(&mut self) -> Text {
+        self.skip_spaces();
+        if let Some(&tok) = self.peek_raw() {
+            match tok.kind {
+                Kind::Word => {
+                    self.bump();
+                    return weavon_ast::Text::new(self.tok_word(&tok).unwrap_or_default());
+                }
+                Kind::Symbol(c) => {
+                    self.bump();
+                    let mut text = Text::default();
+                    text.push(c);
+                    return text;
+                }
+                _ => {}
+            }
+        }
         let tokens = self.argument_tokens().unwrap_or_default();
         tokens
             .iter()
-            .find_map(|tok| match &tok.kind {
-                Kind::Word(word) => Some(word.clone()),
-                Kind::Symbol(c) => Some(c.to_string()),
+            .find_map(|tok| match tok.kind {
+                Kind::Word => self.tok_word(tok).map(Text::new),
+                Kind::Symbol(c) => {
+                    let mut text = Text::default();
+                    text.push(c);
+                    Some(text)
+                }
                 _ => None,
             })
             .unwrap_or_default()
@@ -224,7 +266,7 @@ impl<'c> Parser<'c> {
         self.skip_spaces();
         let count = self
             .bracket_tokens()
-            .and_then(|tokens| parameter_count(tokens_text(&tokens).trim()))
+            .and_then(|tokens| parameter_count(self.tokens_text(&tokens).trim()))
             .unwrap_or(0);
         self.skip_spaces();
         let default = self.bracket_tokens();
@@ -232,14 +274,14 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn store_file_contents(&mut self) {
-        let Some(Tok {
-            kind: Kind::Verbatim(body),
-            ..
-        }) = self.bump()
-        else {
+        let Some(tok) = self.bump() else {
             return;
         };
-        let (header, contents) = body.split_once('\n').unwrap_or((&body, ""));
+        if tok.kind != Kind::Verbatim {
+            return;
+        }
+        let body = self.tok_text(&tok);
+        let (header, contents) = body.split_once('\n').unwrap_or((body, ""));
         let header = header.trim();
         let header = header
             .strip_prefix('[')
@@ -254,14 +296,10 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn char_code(&mut self) {
-        let Some(Tok {
-            kind: Kind::Letters(text),
-            ..
-        }) = self.peek_raw()
-        else {
+        let Some(tok) = self.peek_raw() else {
             return;
         };
-        if text.chars().all(|c| c.is_ascii_digit()) {
+        if tok.kind == Kind::Letters && self.tok_text(tok).bytes().all(|b| b.is_ascii_digit()) {
             self.bump();
         }
     }
@@ -321,10 +359,12 @@ pub(super) fn dimension(value: &str) -> Text {
             .and_then(|number| number.parse::<f64>().ok())
         {
             let percent = fraction * 100.0;
-            return format!("{}%", trim_number(percent));
+            let mut out = Text::default();
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{}%", trim_number(percent)));
+            return out;
         }
     }
-    value.to_owned()
+    weavon_ast::Text::new(value)
 }
 
 /// The date `YYYY-MM-DD` of a time in seconds since 1970.
@@ -344,7 +384,9 @@ pub(super) fn iso_date(seconds: i64) -> Text {
         month_index - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    let mut out = Text::default();
+    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{year:04}-{month:02}-{day:02}"));
+    out
 }
 
 pub(crate) fn is_definition(name: &str) -> bool {

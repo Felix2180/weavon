@@ -18,8 +18,7 @@ fn text(output: Output) -> String {
 fn context(files: &[(&str, &str)]) -> Context {
     let mut host = PureHost::sandboxed();
     for (path, text) in files {
-        host.files
-            .insert((*path).to_owned(), text.as_bytes().to_vec());
+        host.files.insert((*path).into(), text.as_bytes().to_vec());
     }
     Context::new(Box::new(host))
 }
@@ -400,8 +399,9 @@ fn first_image_url(document: &Pandoc) -> String {
     let Block::Para(inlines) = &document.blocks[0] else {
         panic!("{:?}", document.blocks[0]);
     };
-    let Inline::Image(_, _, target) = &inlines[0] else {
+    let Inline::Image(b) = &inlines[0] else {
         panic!("{inlines:?}");
     };
+    let (_, _, target) = &**b;
     target.url.to_string()
 }

@@ -3,10 +3,10 @@ use super::*;
 use weavon_ast::callout::{CALLOUT_CLASS, Callout, CalloutCollapse};
 
 impl Html<'_> {
-    /// Renders blocks, one after the other on separate lines. Pandoc joins
+    /// Writes blocks, one after the other on separate lines. Pandoc joins
     /// blocks with a forced line break and leaves out a block that gives no
     /// HTML, for example an empty paragraph.
-    pub(crate) fn blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Doc> {
+    pub(crate) fn blocks(&mut self, blocks: &[Block], depth: usize) -> Result<()> {
         if self.slides.is_some() && blocks.iter().any(slides::is_pause) {
             self.block_content(blocks, depth, "\n", &[])
         } else {
@@ -22,8 +22,7 @@ impl Html<'_> {
         depth: usize,
         separator: &str,
         extra: &[(String, String)],
-    ) -> Result<Doc> {
-        let mut doc = empty();
+    ) -> Result<()> {
         let mut first = true;
         for block in blocks {
             if !self.block_present(block) {
@@ -31,18 +30,16 @@ impl Html<'_> {
                 continue;
             }
             if !first {
-                doc += lit(separator);
+                self.out.text(separator);
             }
             first = false;
-            doc += self.block_with(block, depth, extra.to_vec())?;
+            self.block_with(block, depth, extra.to_vec())?;
             // Outside the section path too, a section div writes the pending notes after it.
-            if self.block_level == 1
-                && matches!(block, Block::Div(attr, _) if attr.has_class("section"))
-            {
-                self.flush_notes(&mut doc, ReferenceLocation::EndOfBlock, "")?;
+            if self.block_level == 1 && matches!(block, Block::Div(b) if b.0.has_class("section")) {
+                self.flush_notes(ReferenceLocation::EndOfBlock, "")?;
             }
         }
-        Ok(doc)
+        Ok(())
     }
 
     /// Returns `false` for a block that gives no HTML at all.
@@ -54,10 +51,12 @@ impl Html<'_> {
                     || (inlines.is_empty()
                         && self.options.extensions.contains(Extension::EmptyParagraphs))
             }
-            Block::RawBlock(format, text) => {
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
                 self.raw_accepted(format) || self.raw_math(format, text)
             }
-            Block::Div(attr, content) if self.hide_slide_notes(attr) => {
+            Block::Div(b) if self.hide_slide_notes(&b.0) => {
+                let (attr, content) = &**b;
                 !matches!(div_part(self, attr, content), DivPart::Block)
             }
             _ => true,
@@ -65,7 +64,7 @@ impl Html<'_> {
     }
 
     #[inline(never)]
-    fn code_block(&mut self, attr: &Attr, code: &str, extra: Attrs) -> Result<Doc> {
+    fn code_block(&mut self, attr: &Attr, code: &str, extra: Attrs) -> Result<()> {
         let literate = self.options.extensions.contains(Extension::LiterateHaskell)
             && attr.has_class("haskell")
             && attr.has_class("literate");
@@ -81,39 +80,42 @@ impl Html<'_> {
             Cow::Borrowed(code)
         };
         if self.revealjs() && self.options.highlight_method == HighlightMethod::Idiomatic {
-            return Ok(self.revealjs_code_block(attr, &code, &extra));
+            self.revealjs_code_block(attr, &code, &extra);
+            return Ok(());
         }
-        let id = if attr.id.is_empty() {
-            self.code_blocks += 1;
-            format!("cb{}", self.code_blocks)
-        } else {
-            attr.id.clone()
-        };
-        let highlight_attr = if literate && self.options.highlight_style.is_some() {
-            let mut attr = attr.clone();
-            for class in &mut attr.classes {
-                if class == "haskell" {
-                    *class = "literatehaskell".into();
+        if self.options.highlight_style.is_some() {
+            let id = if attr.id.is_empty() {
+                self.code_blocks += 1;
+                format!("cb{}", self.code_blocks)
+            } else {
+                attr.id.to_string()
+            };
+            let highlight_attr = if literate {
+                let mut attr = attr.clone();
+                for class in &mut attr.classes {
+                    if class == "haskell" {
+                        *class = "literatehaskell".into();
+                    }
                 }
+                Cow::Owned(attr)
+            } else {
+                Cow::Borrowed(attr)
+            };
+            if self.highlighted_block(&highlight_attr, &code, &id, &extra)? {
+                return Ok(());
             }
-            Cow::Owned(attr)
-        } else {
-            Cow::Borrowed(attr)
-        };
-        if let Some(doc) = self.highlighted_block(&highlight_attr, &code, &id, &extra)? {
-            return Ok(doc);
         }
         let mut attrs = self.attrs(attr);
         attrs.extend(extra);
-        let mut doc = self.open("pre", &attrs);
-        doc += lit_static("<code>");
+        self.open("pre", &attrs);
+        self.out.text_sized("<code>", 6);
         // Pandoc does not count the code text when it decides a line
         // break in the start tag: the text is a nested part of the layout.
-        doc += flush(lit(&format!(
-            "{}</code></pre>",
-            escape_attribute(&code, false)
-        )));
-        Ok(doc)
+        self.out.open_flush();
+        self.out
+            .text_parts(&[&escape_attribute_borrowed(&code), "</code></pre>"]);
+        self.out.close();
+        Ok(())
     }
 
     pub(super) fn hide_slide_notes(&self, attr: &Attr) -> bool {
@@ -153,42 +155,46 @@ impl Html<'_> {
     /// Returns `true` when an inline of the list gives HTML.
     fn inlines_present(&self, inlines: &[Inline]) -> bool {
         inlines.iter().any(|inline| {
-            !matches!(inline, Inline::RawInline(format, text)
-                if !self.raw_accepted(format) && !self.raw_math(format, text))
+            !matches!(inline, Inline::RawInline(b)
+                if !self.raw_accepted(&b.0) && !self.raw_math(&b.0, &b.1))
         })
     }
 
-    fn block(&mut self, block: &Block, depth: usize) -> Result<Doc> {
+    fn block(&mut self, block: &Block, depth: usize) -> Result<()> {
         self.block_with(block, depth, Attrs::new())
     }
 
-    /// Renders a block. `extra` are attributes after the own attributes of
+    /// Writes a block. `extra` are attributes after the own attributes of
     /// its outer element; a block without an element drops them.
-    pub(super) fn block_with(&mut self, block: &Block, depth: usize, extra: Attrs) -> Result<Doc> {
+    pub(super) fn block_with(&mut self, block: &Block, depth: usize, extra: Attrs) -> Result<()> {
         let depth = self.enter(depth)?;
         // `div` counts its own level.
         let container = !matches!(block, Block::Div(..));
         self.block_level += usize::from(container);
-        let doc = self.render_block(block, depth, extra);
+        let result = self.render_block(block, depth, extra);
         self.block_level -= usize::from(container);
-        doc
+        result
     }
 
-    /// Renders a block; `block_with` keeps the level count.
-    fn render_block(&mut self, block: &Block, depth: usize, extra: Attrs) -> Result<Doc> {
-        Ok(match block {
+    /// Writes a block; `block_with` keeps the level count.
+    fn render_block(&mut self, block: &Block, depth: usize, extra: Attrs) -> Result<()> {
+        match block {
             Block::Plain(inlines) => self.inlines(inlines, depth)?,
             Block::Para(inlines) if self.plain_paragraphs => self.inlines(inlines, depth)?,
             Block::Para(inlines) => {
-                let body = self.inlines(inlines, depth)?;
-                self.inline_element("p", &extra, body)
+                self.inline_element("p", &extra, |w| w.inlines(inlines, depth))?;
             }
             Block::LineBlock(lines) => self.line_block(lines, depth, extra)?,
-            Block::CodeBlock(attr, code) => self.code_block(attr, code, extra)?,
-            Block::RawBlock(format, text) => self.raw(format, text, depth)?.unwrap_or_else(|| {
-                self.report_skipped_block(block);
-                empty()
-            }),
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
+                self.code_block(attr, code, extra)?
+            }
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                if !self.raw(format, text, depth)? {
+                    self.report_skipped_block(block);
+                }
+            }
             Block::BlockQuote(blocks) => {
                 if self.slides.is_some()
                     && let [list @ (Block::OrderedList(..) | Block::BulletList(_))] =
@@ -199,40 +205,47 @@ impl Html<'_> {
                     self.pop_incremental();
                     return result;
                 }
-                let body = self.blocks(blocks, depth)?;
-                self.block_element("blockquote", &extra, body)
+                self.block_element("blockquote", &extra, |w| w.blocks(blocks, depth))?;
             }
-            Block::OrderedList(list_attrs, items) => {
-                self.ordered_list(list_attrs, items, depth, extra)?
+            Block::OrderedList(b) => {
+                let (list_attrs, items) = &**b;
+                self.ordered_list(list_attrs, items, depth, extra)?;
             }
             Block::BulletList(items) => self.bullet_list(items, depth, extra)?,
             Block::DefinitionList(items) => self.definition_list(items, depth, extra)?,
-            Block::Header(level, attr, inlines) => {
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
                 let number = self.loose_number(attr);
-                self.header(*level, attr, extra, number.as_ref(), inlines, depth)?
+                self.header(*level, attr, extra, number.as_ref(), inlines, depth)?;
             }
             Block::HorizontalRule => self.void("hr", &extra),
             Block::Table(table) => self.table(table, depth, extra)?,
-            Block::Figure(attr, caption, content) => {
-                self.figure(attr, caption, content, depth, extra)?
+            Block::Figure(b) => {
+                let (attr, caption, content) = &**b;
+                self.figure(attr, caption, content, depth, extra)?;
             }
-            Block::Div(attr, content) => self.div(attr, content, depth, false, extra)?,
-        })
+            Block::Div(b) => {
+                let (attr, content) = &**b;
+                self.div(attr, content, depth, false, extra)?
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]
-    fn line_block(&mut self, lines: &[Vec<Inline>], depth: usize, extra: Attrs) -> Result<Doc> {
-        let mut body = empty();
-        for (index, line) in lines.iter().enumerate() {
-            if index > 0 {
-                body += lit_static("<br />");
-                body += cr();
-            }
-            body += self.inlines(line, depth)?;
-        }
+    fn line_block(&mut self, lines: &[Vec<Inline>], depth: usize, extra: Attrs) -> Result<()> {
         let mut attrs = vec![("class".to_owned(), "line-block".to_owned())];
         attrs.extend(extra);
-        Ok(self.inline_element("div", &attrs, body))
+        self.inline_element("div", &attrs, |w| {
+            for (index, line) in lines.iter().enumerate() {
+                if index > 0 {
+                    w.out.text("<br />");
+                    w.out.cr();
+                }
+                w.inlines(line, depth)?;
+            }
+            Ok(())
+        })
     }
 
     #[inline(never)]
@@ -241,28 +254,26 @@ impl Html<'_> {
         items: &[(Vec<Inline>, Vec<Vec<Block>>)],
         depth: usize,
         extra: Attrs,
-    ) -> Result<Doc> {
-        let mut body = empty();
-        for (term, definitions) in items {
-            body += cr();
-            let term = self.inlines(term, depth)?;
-            body += self.inline_element("dt", &self.list_item_class(), term);
-            body += lit_static("\n");
-            for definition in definitions {
-                body += cr();
-                let content = self.blocks(definition, depth)?;
-                body += self.block_element("dd", &self.list_item_class(), content);
-            }
-            body += lit_static("\n");
-        }
+    ) -> Result<()> {
         let mut attrs = self.list_class();
         attrs.extend(extra);
-        let mut doc = self.open("dl", &attrs);
-        doc += lit_static("\n");
-        doc += body;
-        doc += cr();
-        doc += lit_static("</dl>");
-        Ok(doc)
+        self.open("dl", &attrs);
+        self.out.newline();
+        for (term, definitions) in items {
+            self.out.cr();
+            let class = self.list_item_class();
+            self.inline_element("dt", &class, |w| w.inlines(term, depth))?;
+            self.out.newline();
+            for definition in definitions {
+                self.out.cr();
+                let class = self.list_item_class();
+                self.block_element("dd", &class, |w| w.blocks(definition, depth))?;
+            }
+            self.out.newline();
+        }
+        self.out.cr();
+        self.out.text("</dl>");
+        Ok(())
     }
 
     pub(super) fn div(
@@ -272,18 +283,19 @@ impl Html<'_> {
         depth: usize,
         sections: bool,
         extra: Attrs,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         self.wrote_bibliography |= attr.has_class("csl-bib-body");
         if self.native
             && let Some(callout) = callout_view(attr)
         {
             return self.callout(&callout, content, depth, extra);
         }
-        if let (false, Some("section"), Some((Block::Header(level, heading, inlines), rest))) = (
+        if let (false, Some("section"), Some((Block::Header(b), rest))) = (
             sections,
             attr.classes.first().map(Text::as_str),
             content.split_first(),
         ) {
+            let (level, heading, inlines) = &**b;
             let section = LooseSection {
                 level: *level,
                 heading,
@@ -311,15 +323,22 @@ impl Html<'_> {
                 [child] if self.block_present(child) => self.block_with(child, depth, attrs),
                 [child] => {
                     self.report_skipped_block(child);
-                    Ok(empty())
+                    Ok(())
                 }
-                _ => Ok(empty()),
+                _ => Ok(()),
             };
         }
         let outer = self.block_level;
         let notes = self.slides.is_some() && attr.has_class("notes");
         if notes && !self.html5() {
-            return Ok(empty());
+            return Ok(());
+        }
+        // Pandoc computes the attributes after the content, so their
+        // warnings come after those of the content.
+        let (element, later) = self.warn_later(|w| w.div_element(attr, extra, notes));
+        if let Some((name, attrs)) = &element {
+            self.open(name, attrs);
+            self.out.newline();
         }
         if !attr.has_class("section") {
             self.block_level += 1;
@@ -353,11 +372,16 @@ impl Html<'_> {
         self.block_level = outer;
         self.plain_paragraphs = outer_plain;
         self.pop_incremental();
-        let body = body?;
-        Ok(self.div_element(attr, extra, notes, body))
+        body?;
+        if let Some((name, _)) = element {
+            self.out.newline();
+            self.close(name);
+        }
+        self.report_later(later);
+        Ok(())
     }
 
-    /// Renders a callout in native mode. A callout that can fold is a
+    /// Writes a callout in native mode. A callout that can fold is a
     /// `details` element with a `summary` title. Other callouts, and each
     /// callout in HTML4, are an `aside` (HTML4: `div`) with a title `div`.
     /// A separate frame keeps these locals off the recursive frame of `div`.
@@ -368,7 +392,41 @@ impl Html<'_> {
         content: &[Block],
         depth: usize,
         extra: Attrs,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
+        let kind = callout.kind.as_str();
+        let mut classes = vec![Text::from("callout"), format!("callout-{kind}").into()];
+        classes.extend(callout.extra_classes.iter().cloned());
+        let mut pairs = vec![(Text::from("data-callout"), Text::from(kind))];
+        pairs.extend(callout.extra_attrs.iter().cloned());
+        // The attributes come after the content in Pandoc, and so do their warnings.
+        let (mut attrs, later) =
+            self.warn_later(|w| w.attrs(&Attr::new(callout.id.clone(), classes, pairs)));
+        attrs.extend(extra);
+        let title = match &callout.title {
+            Some(title) => self.escape(title),
+            None => self.escape(&callout.kind.title()),
+        };
+        let title_class = [("class".to_owned(), "callout-title".to_owned())];
+        let name = match callout.collapse {
+            CalloutCollapse::Open | CalloutCollapse::Closed if self.html5() => {
+                self.tag_start("details", &attrs);
+                if callout.collapse == CalloutCollapse::Open {
+                    self.out.text(" open");
+                }
+                self.out.text(">");
+                self.out.newline();
+                self.text_element("summary", &title_class, &title);
+                "details"
+            }
+            _ => {
+                let name = if self.html5() { "aside" } else { "div" };
+                self.open(name, &attrs);
+                self.out.newline();
+                self.text_element("div", &title_class, &title);
+                name
+            }
+        };
+        self.out.newline();
         let outer = self.block_level;
         self.block_level += 1;
         // The headings of a callout are not in the table of contents.
@@ -376,54 +434,15 @@ impl Html<'_> {
         if self.options.table_of_contents && self.options.template.is_some() {
             self.toc_hidden = true;
         }
-        let body = self.lines(content, depth, "\n", &[]);
+        let body_class = [("class".to_owned(), "callout-body".to_owned())];
+        let body = self.block_element("div", &body_class, |w| w.lines(content, depth, "\n", &[]));
         self.toc_hidden = hidden;
         self.block_level = outer;
-        let body = self.block_element(
-            "div",
-            &[("class".to_owned(), "callout-body".to_owned())],
-            body?,
-        );
-        let kind = callout.kind.as_str();
-        let mut classes = vec![Text::from("callout"), format!("callout-{kind}")];
-        classes.extend(callout.extra_classes.iter().cloned());
-        let mut pairs = vec![(Text::from("data-callout"), Text::from(kind))];
-        pairs.extend(callout.extra_attrs.iter().cloned());
-        let mut attrs = self.attrs(&Attr::new(callout.id.clone(), classes, pairs));
-        attrs.extend(extra);
-        let title = match &callout.title {
-            Some(title) => lit(&self.escape(title)),
-            None => lit(&self.escape(&callout.kind.title())),
-        };
-        let title_class = [("class".to_owned(), "callout-title".to_owned())];
-        let (name, mut doc, title) = match callout.collapse {
-            CalloutCollapse::Open | CalloutCollapse::Closed if self.html5() => {
-                let mut start = self.tag_start("details", &attrs);
-                if callout.collapse == CalloutCollapse::Open {
-                    start += lit_static(" open");
-                }
-                start += lit_static(">");
-                (
-                    "details",
-                    start,
-                    self.inline_element("summary", &title_class, title),
-                )
-            }
-            _ => {
-                let name = if self.html5() { "aside" } else { "div" };
-                (
-                    name,
-                    self.open(name, &attrs),
-                    self.inline_element("div", &title_class, title),
-                )
-            }
-        };
-        doc += lit_static("\n");
-        doc += title;
-        doc += lit_static("\n");
-        doc += body;
-        doc += lit(&format!("\n</{name}>"));
-        Ok(doc)
+        body?;
+        self.out.newline();
+        self.close(name);
+        self.report_later(later);
+        Ok(())
     }
 
     /// Returns the attributes of a wrapper div without its `wrapper` pair.
@@ -441,18 +460,19 @@ impl Html<'_> {
         attrs
     }
 
-    /// Puts the rendered content of a div into its element. A separate frame
-    /// keeps these locals off the recursive frame of `div`.
+    /// Returns the element and the attributes of a div, or `None` when the
+    /// div gives its content without an element. A separate frame keeps
+    /// these locals off the recursive frame of `div`.
     #[inline(never)]
-    fn div_element(&self, attr: &Attr, extra: Attrs, notes: bool, body: Doc) -> Doc {
+    fn div_element(&self, attr: &Attr, extra: Attrs, notes: bool) -> Option<(&'static str, Attrs)> {
         if notes {
             let mut attrs = self.attrs(attr);
             attrs.extend(extra);
             if self.revealjs() {
-                return self.block_element("aside", &attrs, body);
+                return Some(("aside", attrs));
             }
             attrs.push(("role".into(), "note".into()));
-            return self.block_element("div", &attrs, body);
+            return Some(("div", attrs));
         }
         let attr = if self.slides.is_some()
             && (attr.has_class("incremental") || attr.has_class("nonincremental"))
@@ -465,7 +485,7 @@ impl Html<'_> {
                 && attr.attributes.is_empty()
                 && extra.is_empty()
             {
-                return body;
+                return None;
             }
             std::borrow::Cow::Owned(attr)
         } else {
@@ -487,7 +507,7 @@ impl Html<'_> {
         };
         let mut attrs = self.div_attrs(&attr);
         attrs.extend(extra);
-        self.block_element(name, &attrs, body)
+        Some((name, attrs))
     }
 
     /// Returns the attributes of a `div` element with the rules of its
@@ -502,7 +522,7 @@ impl Html<'_> {
             rest.extend(
                 widths
                     .into_iter()
-                    .map(|(_, value)| (Text::from("style"), format!("width:{value};"))),
+                    .map(|(_, value)| (Text::from("style"), format!("width:{value};").into())),
             );
             pairs = rest;
         }
@@ -539,24 +559,27 @@ impl Html<'_> {
             && starts_math_environment(text)
     }
 
-    pub(super) fn raw(&mut self, format: &Format, text: &str, depth: usize) -> Result<Option<Doc>> {
+    /// Writes raw content that the format accepts, or raw TeX math.
+    /// Returns `false` when the writer writes nothing.
+    pub(super) fn raw(&mut self, format: &Format, text: &str, depth: usize) -> Result<bool> {
         if self.raw_accepted(format) {
-            Ok(Some(lit(text)))
+            self.out.text(text);
+            Ok(true)
         } else if self.raw_math(format, text) {
-            self.math(MathType::DisplayMath, text, depth).map(Some)
+            self.math(MathType::DisplayMath, text, depth)?;
+            Ok(true)
         } else {
-            Ok(None)
+            Ok(false)
         }
     }
 
-    fn list_items(&mut self, items: &[Vec<Block>], depth: usize) -> Result<Doc> {
-        let mut body = empty();
+    fn list_items(&mut self, items: &[Vec<Block>], depth: usize) -> Result<()> {
         for item in items {
-            body += cr();
-            let content = self.task_item(item, depth)?;
-            body += self.inline_element("li", &self.list_item_class(), content);
+            self.out.cr();
+            let class = self.list_item_class();
+            self.inline_element("li", &class, |w| w.task_item(item, depth))?;
         }
-        Ok(body)
+        Ok(())
     }
 
     /// Returns the first attribute of a list: the class `incremental`, or none.
@@ -568,28 +591,32 @@ impl Html<'_> {
         }
     }
 
-    pub(super) fn list(&self, name: &str, attrs: &[(String, String)], body: Doc) -> Doc {
-        let mut doc = self.open(name, attrs);
-        doc += lit_static("\n");
-        doc += body;
-        doc += cr();
-        doc += lit(&format!("</{name}>"));
-        doc
+    pub(super) fn list(
+        &mut self,
+        name: &str,
+        attrs: &[(String, String)],
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.open(name, attrs);
+        self.out.newline();
+        body(self)?;
+        self.out.cr();
+        self.close(name);
+        Ok(())
     }
 
     #[inline(never)]
-    fn bullet_list(&mut self, items: &[Vec<Block>], depth: usize, extra: Attrs) -> Result<Doc> {
+    fn bullet_list(&mut self, items: &[Vec<Block>], depth: usize, extra: Attrs) -> Result<()> {
         let tasks = items.iter().all(|item| task_marker(item).is_some());
-        let body = self.list_items(items, depth)?;
         let mut attrs = self.list_class();
         if tasks {
             attrs.push(("class".to_owned(), "task-list".to_owned()));
         }
         attrs.extend(extra);
-        Ok(self.list("ul", &attrs, body))
+        self.list("ul", &attrs, |w| w.list_items(items, depth))
     }
 
-    fn task_item(&mut self, item: &[Block], depth: usize) -> Result<Doc> {
+    fn task_item(&mut self, item: &[Block], depth: usize) -> Result<()> {
         let Some((first, rest)) = item.split_first() else {
             return self.blocks(item, depth);
         };
@@ -599,31 +626,36 @@ impl Html<'_> {
         let Some(checked) = task_marker(item) else {
             return self.blocks(item, depth);
         };
-        let mut label = if checked {
+        let para = matches!(first, Block::Para(_));
+        if para {
+            self.out.text("<p>");
+        }
+        self.out.text("<label>");
+        if checked {
             self.void(
                 "input",
                 &[
                     ("type".into(), "checkbox".into()),
                     ("checked".into(), String::new()),
                 ],
-            )
+            );
         } else {
-            self.void("input", &[("type".into(), "checkbox".into())])
-        };
-        label += self.inlines(inlines.get(2..).unwrap_or_default(), depth)?;
-        let mut doc = self.inline_element("label", &[], label);
-        if matches!(first, Block::Para(_)) {
-            doc = self.inline_element("p", &[], doc);
+            self.void("input", &[("type".into(), "checkbox".into())]);
+        }
+        self.inlines(inlines.get(2..).unwrap_or_default(), depth)?;
+        self.out.text("</label>");
+        if para {
+            self.out.text("</p>");
         }
         if self.slides.is_some() {
-            then_lines(&mut doc, self.blocks(rest, depth)?);
+            self.stream_then_lines(|w| w.blocks(rest, depth))?;
         } else {
             for block in rest {
-                doc += cr();
-                doc += self.block(block, depth)?;
+                self.out.cr();
+                self.block(block, depth)?;
             }
         }
-        Ok(doc)
+        Ok(())
     }
 
     #[inline(never)]
@@ -633,7 +665,7 @@ impl Html<'_> {
         items: &[Vec<Block>],
         depth: usize,
         extra: Attrs,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let mut attrs = self.list_class();
         if list_attrs.start != 1 {
             attrs.push(("start".into(), list_attrs.start.to_string()));
@@ -657,12 +689,11 @@ impl Html<'_> {
             }
         }
         attrs.extend(extra);
-        let body = self.list_items(items, depth)?;
-        Ok(self.list("ol", &attrs, body))
+        self.list("ol", &attrs, |w| w.list_items(items, depth))
     }
 
-    /// Renders a caption: the inlines of a single plain block, or the blocks.
-    pub(crate) fn caption_body(&mut self, caption: &Caption, depth: usize) -> Result<Doc> {
+    /// Writes a caption: the inlines of a single plain block, or the blocks.
+    pub(crate) fn caption_body(&mut self, caption: &Caption, depth: usize) -> Result<()> {
         match caption.long.as_slice() {
             [Block::Plain(inlines)] => self.inlines(inlines, depth),
             blocks => self.blocks(blocks, depth),
@@ -677,40 +708,46 @@ impl Html<'_> {
         content: &[Block],
         depth: usize,
         extra: Attrs,
-    ) -> Result<Doc> {
-        let mut body = self.blocks(content, depth)?;
-        if !caption.long.is_empty() {
-            let caption_doc = self.caption_body(caption, depth)?;
-            body += lit_static("\n");
-            if self.html5() {
-                let mut attrs = Attrs::new();
-                if self.caption_repeats_alt(caption, content) {
-                    attrs.push(("aria-hidden".into(), "true".into()));
-                }
-                body += self.inline_element("figcaption", &attrs, caption_doc);
-            } else {
-                let attrs = [("class".to_owned(), "figcaption".to_owned())];
-                body += self.inline_element("div", &attrs, caption_doc);
-            }
-        }
+    ) -> Result<()> {
         let mut attrs = if self.html5() {
             Attrs::new()
         } else {
             vec![("class".to_owned(), "float".to_owned())]
         };
-        attrs.extend(self.attrs(attr));
+        // The attributes come after the content in Pandoc, and so do their warnings.
+        let (own, later) = self.warn_later(|w| w.attrs(attr));
+        attrs.extend(own);
         attrs.extend(extra);
         let name = if self.html5() { "figure" } else { "div" };
-        Ok(self.block_element(name, &attrs, body))
+        self.block_element(name, &attrs, |w| {
+            w.blocks(content, depth)?;
+            if !caption.long.is_empty() {
+                w.out.newline();
+                if w.html5() {
+                    let mut attrs = Attrs::new();
+                    if w.caption_repeats_alt(caption, content) {
+                        attrs.push(("aria-hidden".into(), "true".into()));
+                    }
+                    w.inline_element("figcaption", &attrs, |w| w.caption_body(caption, depth))?;
+                } else {
+                    let attrs = [("class".to_owned(), "figcaption".to_owned())];
+                    w.inline_element("div", &attrs, |w| w.caption_body(caption, depth))?;
+                }
+            }
+            Ok(())
+        })?;
+        self.report_later(later);
+        Ok(())
     }
 
     fn caption_repeats_alt(&self, caption: &Caption, content: &[Block]) -> bool {
         let [Block::Plain(inlines)] = content else {
             return false;
         };
-        let [Inline::Image(_, alt, _)] = inlines.as_slice() else {
+        let [Inline::Image(b)] = inlines.as_slice() else {
             return false;
         };
+        let (_, alt, _) = &**b;
         stringify(alt) == stringify_blocks(&caption.long)
     }
 }
@@ -748,7 +785,7 @@ fn callout_view(attr: &Attr) -> Option<Box<Callout>> {
     if !attr.has_class(CALLOUT_CLASS) {
         return None;
     }
-    Callout::from_block(&Block::Div(attr.clone(), Vec::new())).map(Box::new)
+    Callout::from_block(&Block::div(attr.clone(), Vec::new())).map(Box::new)
 }
 
 /// Returns the value of the first `wrapper` pair.
@@ -820,18 +857,27 @@ pub(super) fn min_heading_level(blocks: &[Block]) -> Option<i64> {
                 | Inline::Superscript(c)
                 | Inline::Subscript(c)
                 | Inline::SmallCaps(c)
-                | Inline::Quoted(_, c)
-                | Inline::Cite(_, c)
-                | Inline::Link(_, c, _)
-                | Inline::Image(_, c, _)
-                | Inline::Span(_, c) => push_containers(&mut inline_stack, c.iter()),
+                | Inline::Quoted(_, c) => push_containers(&mut inline_stack, c.iter()),
+                Inline::Cite(b) => {
+                    let (_, c) = &**b;
+                    push_containers(&mut inline_stack, c.iter())
+                }
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, c, _) = &**b;
+                    push_containers(&mut inline_stack, c.iter())
+                }
+                Inline::Span(b) => {
+                    let (_, c) = &**b;
+                    push_containers(&mut inline_stack, c.iter())
+                }
                 _ => {}
             }
             continue;
         }
         let Some(block) = stack.pop() else { break };
         match block {
-            Block::Header(level, _, inlines) => {
+            Block::Header(b) => {
+                let (level, _, inlines) = &**b;
                 min = Some(min.map_or(*level, |m| m.min(*level)));
                 push_containers(&mut inline_stack, inlines.iter());
             }
@@ -839,8 +885,16 @@ pub(super) fn min_heading_level(blocks: &[Block]) -> Option<i64> {
                 push_containers(&mut inline_stack, inlines.iter())
             }
             Block::LineBlock(lines) => push_containers(&mut inline_stack, lines.iter().flatten()),
-            Block::BlockQuote(blocks) | Block::Div(_, blocks) => stack.extend(blocks.iter()),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(blocks) => stack.extend(blocks.iter()),
+            Block::Div(b) => {
+                let (_, blocks) = &**b;
+                stack.extend(blocks.iter())
+            }
+            Block::BulletList(items) => {
+                stack.extend(items.iter().flatten());
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
                 stack.extend(items.iter().flatten());
             }
             Block::DefinitionList(items) => {
@@ -849,7 +903,8 @@ pub(super) fn min_heading_level(blocks: &[Block]) -> Option<i64> {
                     stack.extend(definitions.iter().flatten());
                 }
             }
-            Block::Figure(_, caption, blocks) => {
+            Block::Figure(b) => {
+                let (_, caption, blocks) = &**b;
                 stack.extend(caption.long.iter());
                 stack.extend(blocks.iter());
             }

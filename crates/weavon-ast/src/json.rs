@@ -5,16 +5,20 @@
 //! error text. Pandoc reads and writes JSON with the Haskell library `aeson`,
 //! so numbers, string escapes and messages follow the rules of that library.
 //!
-//! The reader works in two steps. A parser makes a tape from the text, without
-//! recursion: one vector of values in document order. Typed decoders then
-//! read the document model from the tape. The depth of the values has a limit,
-//! so the decoders cannot overflow the stack.
+//! The reader of a document first tries a one-pass decoder (`fast.rs`). It
+//! reads the usual form of valid Pandoc JSON directly into the document
+//! model. For all other text, the reader works in two steps. A parser makes
+//! a tape from the text, without recursion: one vector of values in document
+//! order. Typed decoders then read the document model from the tape and give
+//! the error texts of `aeson`. The depth of the values has a limit, so the
+//! decoders cannot overflow the stack.
 
 use std::io;
 
 mod categories;
 mod decode;
 mod encode;
+mod fast;
 mod haskell;
 mod parse;
 
@@ -125,6 +129,11 @@ pub fn value_from_json_with_limit<T: FromJson>(
     text: &str,
     max_depth: usize,
 ) -> Result<T, JsonError> {
+    // The one-pass decoder reads the usual form of valid text. All other
+    // text goes to the tape path, which gives the error texts of `aeson`.
+    if let Some(value) = T::decode_text(text, max_depth) {
+        return Ok(value);
+    }
     let (tree, end) = parse::parse(text, max_depth).map_err(JsonError::from_parse)?;
     let value = T::decode(tree.root()).map_err(|error| JsonError {
         message: error.render(),
@@ -346,7 +355,7 @@ mod tests {
             )
         );
         let block: Block = value_from_json(r#"{"t":"Header","c":[1000.0,["",[],[]],[]]}"#).unwrap();
-        assert_eq!(block, Block::Header(1000, Default::default(), vec![]));
+        assert_eq!(block, Block::header(1000, Default::default(), vec![]));
     }
 
     #[test]
@@ -478,13 +487,14 @@ mod tests {
     #[test]
     fn raw_formats_compare_without_letter_case_after_a_read() {
         let block: Block = value_from_json(r#"{"t":"RawBlock","c":["HTML","x"]}"#).unwrap();
-        let Block::RawBlock(format, _) = block else {
+        let Block::RawBlock(b) = block else {
             panic!("not a raw block")
         };
-        assert!(format == *"html");
-        assert!(format == "Html");
-        assert!(format != *"latex");
-        assert!(format != "tex");
+        let format = &b.0;
+        assert!(*format == *"html");
+        assert!(*format == "Html");
+        assert!(*format != *"latex");
+        assert!(*format != "tex");
         assert!(crate::Format::new("a") != "b");
     }
 
@@ -512,7 +522,7 @@ mod tests {
                 for level in 0..DEPTH {
                     blocks = vec![match level % 4 {
                         0 => Block::BlockQuote(blocks),
-                        1 => Block::Div(Default::default(), blocks),
+                        1 => Block::div(Default::default(), blocks),
                         2 => Block::BulletList(vec![blocks]),
                         _ => Block::Table(Box::new(Table {
                             caption: Caption {
@@ -532,7 +542,7 @@ mod tests {
                     inlines = vec![match level % 3 {
                         0 => Inline::Emph(inlines),
                         1 => Inline::Note(vec![Block::Plain(inlines)]),
-                        _ => Inline::Cite(
+                        _ => Inline::cite(
                             vec![Citation {
                                 id: "k".into(),
                                 prefix: inlines,
@@ -547,11 +557,11 @@ mod tests {
                     meta = if level % 2 == 0 {
                         MetaValue::MetaList(vec![meta])
                     } else {
-                        MetaValue::MetaMap([("k".to_owned(), meta)].into())
+                        MetaValue::MetaMap([("k".into(), meta)].into())
                     };
                 }
                 let doc = ManuallyDrop::new(Pandoc {
-                    meta: crate::Meta([("m".to_owned(), meta)].into()),
+                    meta: crate::Meta([("m".into(), meta)].into()),
                     blocks,
                 });
                 let text = to_json(&doc);

@@ -227,12 +227,13 @@ impl Walkable for Table {
 impl Walkable for Block {
     fn walk_mut(&mut self, visitor: &mut dyn VisitorMut) {
         match self {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
-                inlines.walk_mut(visitor);
-            }
+            Block::Plain(inlines) | Block::Para(inlines) => inlines.walk_mut(visitor),
+            Block::Header(b) => b.2.walk_mut(visitor),
             Block::LineBlock(lines) => lines.iter_mut().for_each(|line| line.walk_mut(visitor)),
-            Block::BlockQuote(blocks) | Block::Div(_, blocks) => blocks.walk_mut(visitor),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(blocks) => blocks.walk_mut(visitor),
+            Block::Div(b) => b.1.walk_mut(visitor),
+            Block::OrderedList(b) => b.1.iter_mut().for_each(|item| item.walk_mut(visitor)),
+            Block::BulletList(items) => {
                 items.iter_mut().for_each(|item| item.walk_mut(visitor));
             }
             Block::DefinitionList(items) => {
@@ -242,9 +243,9 @@ impl Walkable for Block {
                 }
             }
             Block::Table(table) => table.walk_mut(visitor),
-            Block::Figure(_, caption, blocks) => {
-                caption.walk_mut(visitor);
-                blocks.walk_mut(visitor);
+            Block::Figure(b) => {
+                b.1.walk_mut(visitor);
+                b.2.walk_mut(visitor);
             }
             Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
         }
@@ -254,12 +255,13 @@ impl Walkable for Block {
     fn query(&self, visitor: &mut dyn Visitor) {
         visitor.block(self);
         match self {
-            Block::Plain(inlines) | Block::Para(inlines) | Block::Header(_, _, inlines) => {
-                inlines.query(visitor);
-            }
+            Block::Plain(inlines) | Block::Para(inlines) => inlines.query(visitor),
+            Block::Header(b) => b.2.query(visitor),
             Block::LineBlock(lines) => lines.iter().for_each(|line| line.query(visitor)),
-            Block::BlockQuote(blocks) | Block::Div(_, blocks) => blocks.query(visitor),
-            Block::OrderedList(_, items) | Block::BulletList(items) => {
+            Block::BlockQuote(blocks) => blocks.query(visitor),
+            Block::Div(b) => b.1.query(visitor),
+            Block::OrderedList(b) => b.1.iter().for_each(|item| item.query(visitor)),
+            Block::BulletList(items) => {
                 items.iter().for_each(|item| item.query(visitor));
             }
             Block::DefinitionList(items) => {
@@ -269,9 +271,9 @@ impl Walkable for Block {
                 }
             }
             Block::Table(table) => table.query(visitor),
-            Block::Figure(_, caption, blocks) => {
-                caption.query(visitor);
-                blocks.query(visitor);
+            Block::Figure(b) => {
+                b.1.query(visitor);
+                b.2.query(visitor);
             }
             Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
         }
@@ -302,13 +304,12 @@ impl Walkable for Inline {
             | Inline::Superscript(inlines)
             | Inline::Subscript(inlines)
             | Inline::SmallCaps(inlines)
-            | Inline::Quoted(_, inlines)
-            | Inline::Link(_, inlines, _)
-            | Inline::Image(_, inlines, _)
-            | Inline::Span(_, inlines) => inlines.walk_mut(visitor),
-            Inline::Cite(citations, inlines) => {
-                walk_citations_mut(citations, visitor);
-                inlines.walk_mut(visitor);
+            | Inline::Quoted(_, inlines) => inlines.walk_mut(visitor),
+            Inline::Link(b) | Inline::Image(b) => b.1.walk_mut(visitor),
+            Inline::Span(b) => b.1.walk_mut(visitor),
+            Inline::Cite(b) => {
+                walk_citations_mut(&mut b.0, visitor);
+                b.1.walk_mut(visitor);
             }
             Inline::Note(blocks) => blocks.walk_mut(visitor),
             Inline::Str(_)
@@ -332,13 +333,12 @@ impl Walkable for Inline {
             | Inline::Superscript(inlines)
             | Inline::Subscript(inlines)
             | Inline::SmallCaps(inlines)
-            | Inline::Quoted(_, inlines)
-            | Inline::Link(_, inlines, _)
-            | Inline::Image(_, inlines, _)
-            | Inline::Span(_, inlines) => inlines.query(visitor),
-            Inline::Cite(citations, inlines) => {
-                query_citations(citations, visitor);
-                inlines.query(visitor);
+            | Inline::Quoted(_, inlines) => inlines.query(visitor),
+            Inline::Link(b) | Inline::Image(b) => b.1.query(visitor),
+            Inline::Span(b) => b.1.query(visitor),
+            Inline::Cite(b) => {
+                query_citations(&b.0, visitor);
+                b.1.query(visitor);
             }
             Inline::Note(blocks) => blocks.query(visitor),
             Inline::Str(_)
@@ -404,13 +404,13 @@ mod tests {
         doc.blocks = vec![
             Block::Para(vec![
                 Inline::Emph(vec![Inline::Str("a".into())]),
-                Inline::Link(
+                Inline::link(
                     Attr::default(),
                     vec![Inline::Str("b".into())],
                     Target::new("u", ""),
                 ),
                 Inline::Note(vec![Block::Para(vec![Inline::Str("c".into())])]),
-                Inline::Cite(
+                Inline::cite(
                     vec![Citation {
                         id: "k".into(),
                         prefix: vec![Inline::Str("pre".into())],
@@ -429,7 +429,7 @@ mod tests {
             Block::LineBlock(vec![vec![Inline::Str("line".into())]]),
             Block::BulletList(vec![vec![Block::Plain(vec![Inline::Str("item".into())])]]),
             Block::Table(Box::new(table)),
-            Block::Figure(
+            Block::figure(
                 Attr::default(),
                 Caption {
                     short: None,
@@ -437,7 +437,7 @@ mod tests {
                 },
                 vec![Block::Plain(vec![Inline::Str("fig".into())])],
             ),
-            Block::Div(
+            Block::div(
                 Attr::default(),
                 vec![Block::BlockQuote(vec![Block::HorizontalRule])],
             ),
@@ -449,7 +449,7 @@ mod tests {
         let mut found = Vec::new();
         query_inlines(doc, |inline| {
             if let Inline::Str(text) = inline {
-                found.push(text.clone());
+                found.push(text.to_string());
             }
         });
         found

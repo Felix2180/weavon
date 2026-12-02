@@ -75,7 +75,8 @@ impl Renderer<'_> {
                 out.raw("</w:p>");
                 Ok(())
             }
-            Block::CodeBlock(attr, code) => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
                 let bookmark = self.block_bookmark(out, &attr.id);
                 self.open_paragraph(out, flow, Some("SourceCode"));
                 let run = flow.run;
@@ -85,28 +86,35 @@ impl Renderer<'_> {
                 self.first = true;
                 Ok(())
             }
-            Block::Header(level, attr, inlines) => self.heading(
-                out,
-                (*level).clamp(1, 10) as usize,
-                attr,
-                inlines,
-                *flow,
-                depth,
-            ),
+            Block::Header(b) => {
+                let (level, attr, inlines) = &**b;
+                self.heading(
+                    out,
+                    (*level).clamp(1, 10) as usize,
+                    attr,
+                    inlines,
+                    *flow,
+                    depth,
+                )
+            }
             Block::HorizontalRule => {
                 out.element();
                 out.raw(r#"<w:p><w:r><w:pict><v:rect style="width:0;height:1.5pt" o:hralign="center" o:hrstd="t" o:hr="t" /></w:pict></w:r></w:p>"#);
                 self.first = true;
                 Ok(())
             }
-            Block::RawBlock(format, xml) => {
+            Block::RawBlock(b) => {
+                let (format, xml) = &**b;
                 if format.0 == "openxml" {
                     out.element();
                     out.raw(xml);
                 }
                 Ok(())
             }
-            Block::Div(attr, blocks) => self.div(out, attr, blocks, *flow, depth),
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
+                self.div(out, attr, blocks, *flow, depth)
+            }
             Block::BlockQuote(blocks) => {
                 self.blocks(
                     out,
@@ -121,7 +129,8 @@ impl Renderer<'_> {
                 Ok(())
             }
             Block::BulletList(items) => self.list(out, None, items, *flow, depth),
-            Block::OrderedList(attributes, items) => {
+            Block::OrderedList(b) => {
+                let (attributes, items) = &**b;
                 self.list(out, Some(*attributes), items, *flow, depth)
             }
             Block::DefinitionList(items) => {
@@ -145,7 +154,8 @@ impl Renderer<'_> {
                 Ok(())
             }
             Block::Table(table) => self.table(out, table, *flow, depth),
-            Block::Figure(attr, caption, blocks) => {
+            Block::Figure(b) => {
+                let (attr, caption, blocks) = &**b;
                 self.figure(out, attr, caption, blocks, *flow, depth)
             }
         }

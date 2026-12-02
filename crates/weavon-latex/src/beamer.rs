@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 
+use crate::frag::{Doc, literal, vsep};
 use weavon_ast::{Attr, Block, Inline};
 use weavon_core::Result;
 use weavon_core::shared::sections::slide_level;
-use weavon_layout::{Doc, literal, vsep};
 
 use crate::LatexWriter;
 use crate::blocks::language_and_direction;
@@ -73,7 +73,8 @@ fn sections<'b>(
     let mut stack: Vec<Frame<'b>> = vec![(i64::MIN, None, Vec::new())];
     for block in blocks {
         let node = match block {
-            Block::Header(level, attr, title) => {
+            Block::Header(b) => {
+                let (level, attr, title) = &**b;
                 close_sections(&mut stack, *level);
                 if stack.len() > max_depth {
                     return Err(crate::too_deep());
@@ -81,7 +82,8 @@ fn sections<'b>(
                 stack.push((*level, Some((Cow::Borrowed(attr), title)), Vec::new()));
                 continue;
             }
-            Block::Div(attr, inner) => {
+            Block::Div(b) => {
+                let (attr, inner) = &**b;
                 let depth = max_depth
                     .checked_sub(stack.len())
                     .ok_or_else(crate::too_deep)?;
@@ -92,8 +94,8 @@ fn sections<'b>(
                     .any(|child| matches!(child, Node::Section { .. } | Node::Div { .. }));
                 if !holds_heading {
                     Node::Block(block)
-                } else if let Some(Block::Header(level, heading, _)) = inner.first()
-                    && is_section_div(attr, *level, &inner[1..])
+                } else if let Some(Block::Header(b)) = inner.first()
+                    && is_section_div(attr, b.0, &inner[1..])
                     && let [
                         Node::Section {
                             attr: section,
@@ -102,6 +104,7 @@ fn sections<'b>(
                         },
                     ] = children.as_mut_slice()
                 {
+                    let (level, heading, _) = &**b;
                     // Above the slide level, a heading with its own identifier
                     // keeps it, and the div keeps an anchor.
                     if !attr.id.is_empty() && !heading.id.is_empty() {
@@ -173,7 +176,7 @@ fn is_section_div(attr: &Attr, level: i64, rest: &[Block]) -> bool {
         && !attr.has_class("columns")
         && rest
             .iter()
-            .all(|block| !matches!(block, Block::Header(inner, _, _) if *inner <= level))
+            .all(|block| !matches!(block, Block::Header(b) if b.0 <= level))
 }
 
 /// The attributes of a heading with those of its section div: the identifier
@@ -197,14 +200,15 @@ fn combine(heading: &Attr, div: &Attr) -> Attr {
 }
 
 impl LatexWriter<'_> {
-    /// Renders the blocks of a Beamer document.
-    pub(crate) fn slides(&mut self, blocks: &[&Block]) -> Result<Doc> {
+    /// Renders the blocks of a Beamer document: the parts that a blank line
+    /// separates.
+    pub(crate) fn slides(&mut self, blocks: &[&Block]) -> Result<Vec<Doc>> {
         let level = match self.options.slide_level {
             Some(level) => level,
             None => slide_level(blocks.iter().copied()),
         };
         if blocks.is_empty() {
-            return self.untitled_frame(&[]);
+            return Ok(vec![self.untitled_frame(&[])?]);
         }
         let tree = sections(blocks.iter().copied(), level, self.max_depth, true)?;
         self.slide_level = level;
@@ -212,9 +216,13 @@ impl LatexWriter<'_> {
         // A document that does not start with a slide or a section starts
         // with a frame, also when a div ends that frame at once.
         let starts_with_heading = match blocks.first() {
-            Some(Block::Header(n, _, _)) => *n <= level,
-            Some(Block::Div(_, inner)) => {
-                matches!(inner.first(), Some(Block::Header(n, _, _)) if *n <= level)
+            Some(Block::Header(b)) => {
+                let (n, _, _) = &**b;
+                *n <= level
+            }
+            Some(Block::Div(b)) => {
+                let (_, inner) = &**b;
+                matches!(inner.first(), Some(Block::Header(b)) if b.0 <= level)
             }
             _ => false,
         };
@@ -224,7 +232,7 @@ impl LatexWriter<'_> {
             docs.push(self.untitled_frame(&[])?);
         }
         docs.extend(self.top_level(&tree, level, None, false, false)?);
-        Ok(vsep(docs))
+        Ok(docs)
     }
 
     fn top_level(
@@ -375,7 +383,7 @@ impl LatexWriter<'_> {
         let nodes = std::mem::take(run);
         if bare
             || (title.is_some()
-                && matches!(nodes.as_slice(), [Node::Block(Block::Div(attr, _))] if attr.has_class("notes")))
+                && matches!(nodes.as_slice(), [Node::Block(Block::Div(b))] if b.0.has_class("notes")))
         {
             docs.push(self.nodes(&nodes)?);
             return Ok(());
@@ -587,7 +595,7 @@ fn frame_options(attr: &Attr, has_code: bool) -> String {
     for class in &attr.classes {
         let fragile = class == "fragile" && attr.get("fragile").is_none();
         if fragile || FRAME_OPTIONS.contains(&class.as_str()) {
-            options.push(class.clone());
+            options.push(class.to_string());
         }
     }
     for (key, value) in &attr.attributes {

@@ -1,9 +1,9 @@
 use super::*;
 
-impl Inl<'_> {
-    /// Returns the text from `from` up to the next `>` (included), but not
-    /// past the next `<`. A tag or an automatic link fits in this window.
-    fn tag_window(&mut self, from: usize) -> Text {
+impl<'s> Inl<'_, 's> {
+    /// Returns the exclusive end index from `from` up to the next `>` (included),
+    /// but not past the next `<`. A tag or an automatic link fits in this window.
+    fn tag_window_end(&mut self, from: usize) -> usize {
         let end = if self.s.get(from + 1..from + 4) == Some(&['!', '-', '-']) {
             self.find_pattern("-->", from + 4)
                 .map_or(from + 4, |k| k + 3)
@@ -29,7 +29,7 @@ impl Inl<'_> {
                 break if gt < lt { gt + 1 } else { lt };
             }
         };
-        self.text(from, end.min(self.s.len()))
+        end.min(self.s.len())
     }
 
     /// Returns the start of the `</span>` tag that closes the `<span>` tag at `open`.
@@ -132,9 +132,20 @@ impl Inl<'_> {
         matches
     }
 
-    fn build_brackets(&mut self) -> Vec<u32> {
-        let mut matches = vec![u32::MAX; self.s.len()];
-        let mut stack: Vec<usize> = Vec::new();
+    fn fill_brackets(&mut self) {
+        let mut matches = {
+            let mut tables = self.ix.tables.borrow_mut();
+            let mut buf = std::mem::take(&mut tables.brackets);
+            buf.clear();
+            buf.resize(self.s.len(), u32::MAX);
+            buf
+        };
+        let mut stack = {
+            let mut tables = self.ix.tables.borrow_mut();
+            let mut s = std::mem::take(&mut tables.pair_stack);
+            s.clear();
+            s
+        };
         let mut k = 0;
         while let Some(&c) = self.s.get(k) {
             match c {
@@ -154,9 +165,15 @@ impl Inl<'_> {
                     continue;
                 }
                 '<' => {
-                    let window = self.tag_window(k);
-                    if let Some(len) = html_tag_len(&window).or_else(|| autolink_len(&window)) {
-                        k += window.get(..len).map_or(1, |t| t.chars().count());
+                    let end = self.tag_window_end(k);
+                    let mut scratch = std::mem::take(&mut self.p.scratch);
+                    self.text_into(k, end, &mut scratch);
+                    let tag_chars = html_tag_len(&scratch)
+                        .or_else(|| autolink_len(&scratch))
+                        .map(|len| scratch.get(..len).map_or(1, |t| t.chars().count()));
+                    self.p.scratch = scratch;
+                    if let Some(advance) = tag_chars {
+                        k += advance;
                         continue;
                     }
                 }
@@ -180,7 +197,10 @@ impl Inl<'_> {
             }
             k += 1;
         }
-        matches
+        let mut tables = self.ix.tables.borrow_mut();
+        tables.brackets = matches;
+        tables.pair_stack = stack;
+        tables.brackets_ready = true;
     }
 
     pub(super) fn trailing_attr(&mut self, extension: Extension) -> Option<Attr> {
@@ -257,7 +277,7 @@ impl Inl<'_> {
                                 Find::Char(q)
                             };
                             let end = self.find(kind, k + 1)?;
-                            let mut v = Text::new();
+                            let mut v = Text::default();
                             let mut visible = false;
                             let mut j = k + 1;
                             while j < end {
@@ -289,7 +309,7 @@ impl Inl<'_> {
                             decode_entities(&v)
                         }
                         _ => {
-                            let mut v = Text::new();
+                            let mut v = Text::default();
                             while let Some(&ch) = self.s.get(k) {
                                 if ch.is_whitespace() || ch == '}' {
                                     break;
@@ -312,9 +332,7 @@ impl Inl<'_> {
                     };
                     match key.as_str() {
                         "id" => attr.id = value,
-                        "class" => attr
-                            .classes
-                            .extend(value.split_whitespace().map(str::to_string)),
+                        "class" => attr.classes.extend(value.split_whitespace().map(Text::new)),
                         _ => attr.attributes.push((key, value)),
                     }
                 }
@@ -324,15 +342,14 @@ impl Inl<'_> {
 
     /// Finds the `]` that matches the `[` at `open` and returns its index.
     pub(super) fn matching_bracket(&mut self, open: usize) -> Option<usize> {
-        if self.ix.tables.borrow().brackets.is_none() {
-            let brackets = self.widened(Self::build_brackets);
-            self.ix.tables.borrow_mut().brackets = Some(brackets);
+        if !self.ix.tables.borrow().brackets_ready {
+            self.widened(Self::fill_brackets);
         }
-        let close = *self.ix.tables.borrow().brackets.as_ref()?.get(open)?;
+        let close = *self.ix.tables.borrow().brackets.get(open)?;
         self.inside(close)
     }
 
-    pub(super) fn bracket(&mut self, image: bool) -> Option<Vec<Inline>> {
+    pub(super) fn bracket(&mut self, image: bool, out: &mut Vec<Inline>) -> bool {
         let open = if image { self.i + 1 } else { self.i };
         let Some(close) = self.matching_bracket(open) else {
             let crosses = self
@@ -340,11 +357,11 @@ impl Inl<'_> {
                 .tables
                 .borrow()
                 .brackets
-                .as_ref()
-                .and_then(|b| b.get(open).copied())
+                .get(open)
+                .copied()
                 .is_some_and(|k| k != u32::MAX);
             self.note_crossing(crosses);
-            return None;
+            return false;
         };
         // Inside a link, a bracket can only be a note, a citation or a wiki
         // link. Without a copy of each label, nested brackets stay linear.
@@ -356,49 +373,86 @@ impl Inl<'_> {
                 .find(Find::Char('@'), open + 1)
                 .is_none_or(|at| at > close)
         {
-            return None;
+            return false;
         }
         if !image && self.ext(Extension::Footnotes) && self.s.get(open + 1) == Some(&'^') {
-            let key = self.text(open + 2, close);
-            let key = key.as_str();
+            let mut scratch = std::mem::take(&mut self.p.scratch);
+            self.text_into(open + 2, close, &mut scratch);
             if self.p.in_note {
-                if self.p.notes.contains_key(key) {
-                    self.p.used_notes.push(key.to_string());
+                if let Some((k, _)) = self.p.notes.get_key_value(scratch.as_str()) {
+                    self.p.used_notes.push(Rc::clone(k));
                 }
-                return None;
+                self.p.scratch = scratch;
+                return false;
             }
-            if let Some((_, bytes)) = self.p.notes.get(key) {
+            if let Some((k, (_, bytes))) = self.p.notes.get_key_value(scratch.as_str()) {
+                let bytes = *bytes;
+                let key_rc = Rc::clone(k);
                 self.i = close + 1;
-                self.p.used_notes.push(key.to_string());
+                self.p.used_notes.push(key_rc);
                 if self.p.counting {
                     self.p.note_number += 1;
-                    return Some(Vec::new());
+                    self.p.scratch = scratch;
+                    return true;
                 }
-                if !self.p.charge_expansion(*bytes) {
-                    return Some(Vec::new());
+                if !self.p.charge_expansion(bytes) {
+                    self.p.scratch = scratch;
+                    return true;
                 }
-                let blocks = self.p.notes.get(key).map(|(blocks, _)| blocks.clone())?;
-                return Some(vec![self.note(blocks)]);
+                let entry = self
+                    .p
+                    .notes
+                    .get(scratch.as_str())
+                    .map(|(body, _)| match body {
+                        crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
+                        crate::block::NoteBody::PlainLine(src, start, end) => {
+                            Err((Rc::clone(src), *start, *end))
+                        }
+                    });
+                self.p.scratch = scratch;
+                let Some(entry) = entry else {
+                    return false;
+                };
+                match entry {
+                    Ok(blocks) => {
+                        let note = self.note(blocks);
+                        out.push(note);
+                    }
+                    Err((src, start, end)) => {
+                        self.p.note_number += 1;
+                        let text = src.get(start..end).unwrap_or("");
+                        let saved_depth = self.p.depth;
+                        self.p.depth = self.depth;
+                        let inlines = self.p.parse_inlines(text);
+                        self.p.depth = saved_depth;
+                        out.push(Inline::Note(vec![Block::Para(inlines)]));
+                    }
+                }
+                return true;
             }
             // A reference to a note with no definition is text, and it
             // takes a note number.
-            if !key.is_empty()
-                && !key.contains(|c: char| c.is_whitespace() || matches!(c, '^' | '[' | ']'))
-            {
-                let text = format!("[^{key}]");
+            let valid_missing = !scratch.is_empty()
+                && !scratch.contains(|c: char| c.is_whitespace() || matches!(c, '^' | '[' | ']'));
+            if valid_missing {
+                let mut text = Text::with_capacity(scratch.len() + 3);
+                text.push_str("[^");
+                text.push_str(&scratch);
+                text.push(']');
+                self.p.scratch = scratch;
                 self.i = close + 1;
                 self.p.note_number += 1;
-                return Some(vec![Inline::Str(text)]);
+                out.push(Inline::Str(text));
+                return true;
             }
+            self.p.scratch = scratch;
         }
         if image && self.ext(Extension::Footnotes) && self.s.get(open + 1) == Some(&'^') {
-            return None;
+            return false;
         }
         let after = self.s.get(close + 1).copied();
-        if after == Some('(')
-            && let Some(out) = self.inline_link(image, open, close)
-        {
-            return Some(out);
+        if after == Some('(') && self.inline_link(image, open, close, out) {
+            return true;
         }
         if !image
             && after == Some('{')
@@ -407,7 +461,8 @@ impl Inl<'_> {
         {
             let inline = self.bracketed_span(attr, open + 1..close);
             self.i = end;
-            return Some(vec![inline]);
+            out.push(inline);
+            return true;
         }
         if image
             && after == Some('{')
@@ -415,10 +470,11 @@ impl Inl<'_> {
             && let Some((_, end)) = self.attrs_at(close + 1)
         {
             self.count_label_notes(open);
-            let mut out = vec![Inline::Str("!".into())];
-            out.extend(self.bracket_text(open + 1..close));
+            let mut local = vec![Inline::Str("!".into())];
+            local.extend(self.bracket_text(open + 1..close));
             self.i = end;
-            return Some(merge(out));
+            out.extend(merge(local));
+            return true;
         }
         if (self.ext(Extension::WikilinksTitleAfterPipe)
             || self.ext(Extension::WikilinksTitleBeforePipe))
@@ -430,23 +486,24 @@ impl Inl<'_> {
             let inner = self.text(open + 2, close - 1);
             let (url, title) = match inner.split_once('|') {
                 Some((a, b)) if self.ext(Extension::WikilinksTitleAfterPipe) => {
-                    (a.to_string(), b.to_string())
+                    (Text::new(a), Text::new(b))
                 }
-                Some((a, b)) => (b.to_string(), a.to_string()),
+                Some((a, b)) => (Text::new(b), Text::new(a)),
                 None => (inner.clone(), inner.clone()),
             };
             self.i = close + 1;
             let text = self.sub(title.trim_matches(SPACE), true);
             let attr = Attr::new("", vec!["wikilink".into()], vec![]);
             let target = Target::new(url.trim_matches(SPACE), "");
-            return Some(vec![if image {
-                Inline::Image(attr, text, target)
+            out.push(if image {
+                Inline::image(attr, text, target)
             } else {
-                Inline::Link(attr, text, target)
-            }]);
+                Inline::link(attr, text, target)
+            });
+            return true;
         }
-        if let Some(out) = self.reference_link(image, open, close) {
-            return Some(out);
+        if self.reference_link(image, open, close, out) {
+            return true;
         }
         if !image
             && (after != Some('[') || self.s.get(close + 2) == Some(&']'))
@@ -454,20 +511,33 @@ impl Inl<'_> {
             && self
                 .find(Find::Char('@'), open + 1)
                 .is_some_and(|at| at < close)
-            && let Some(cites) = self.citations(&split_citations(&self.text(open + 1, close)))
         {
-            let raw = self.text(self.i, close + 1);
-            self.i = close + 1;
-            return Some(vec![Inline::Cite(cites, raw_content(&raw))]);
+            let mut label_buf = std::mem::take(&mut self.p.scratch);
+            self.text_into(open + 1, close, &mut label_buf);
+            let cites = if label_buf.contains(';') {
+                let parts = split_citations(&label_buf);
+                self.citations(&parts)
+            } else {
+                self.citations(&[label_buf.as_str()])
+            };
+            if let Some(cites) = cites {
+                self.text_into(self.i, close + 1, &mut label_buf);
+                let fallback = raw_content(&label_buf);
+                self.p.scratch = label_buf;
+                self.i = close + 1;
+                out.push(Inline::cite(cites, fallback));
+                return true;
+            }
+            self.p.scratch = label_buf;
         }
         if image || self.in_link {
-            return None;
+            return false;
         }
         // A bracket that is not a link keeps its brackets, and its content
         // is parsed on its own, so that a delimiter inside cannot close an
         // emphasis outside. The label of a reference link with no definition
         // is text in the same way, so that `[a][b](u)` has no link.
-        let mut out = self.bracket_text(open + 1..close);
+        let mut local = self.bracket_text(open + 1..close);
         let mut last = close;
         // An empty second label stays for the next parse when the empty
         // reference exists: `[a][]` is the text `[a]` and a link.
@@ -475,10 +545,15 @@ impl Inl<'_> {
             .second_label(close)
             .filter(|&(start, end)| end > start + 1 || !self.p.refs.contains_key(""));
         if let Some((start, label_end)) = second {
-            if start > close + 1 && !self.text(close + 1, start).contains('\n') {
-                out.push(Inline::Space);
+            if start > close + 1
+                && !self
+                    .s
+                    .get(close + 1..start)
+                    .is_some_and(|sl| sl.contains(&'\n'))
+            {
+                local.push(Inline::Space);
             }
-            out.extend(self.bracket_text(start + 1..label_end));
+            local.extend(self.bracket_text(start + 1..label_end));
             last = label_end;
         }
         // With link attributes, a reference link with no definition keeps
@@ -493,12 +568,13 @@ impl Inl<'_> {
             None
         };
         self.i = end.unwrap_or(last + 1);
-        Some(merge(out))
+        out.extend(merge(local));
+        true
     }
 
-    pub(super) fn window(&self, range: Range<usize>) -> Chars {
+    pub(super) fn window(&self, range: Range<usize>) -> Chars<'s> {
         Chars {
-            all: Rc::clone(&self.s.all),
+            all: self.s.all,
             lo: range.start,
             hi: range.end,
         }
@@ -540,7 +616,7 @@ impl Inl<'_> {
             .fold(inner, |content, wrap| vec![wrap(content)]);
         let inline = first(inner);
         if keep_span {
-            Inline::Span(attr, vec![inline])
+            Inline::span(attr, vec![inline])
         } else {
             inline
         }
@@ -565,40 +641,68 @@ impl Inl<'_> {
             .parse_inlines_in(text, in_link || self.in_link, self.depth)
     }
 
-    pub(super) fn angle(&mut self) -> Option<Vec<Inline>> {
-        let rest = self.tag_window(self.i);
+    pub(super) fn angle(&mut self, out: &mut Vec<Inline>) -> bool {
+        let win_end = self.tag_window_end(self.i);
+        let mut rest = std::mem::take(&mut self.p.scratch);
+        self.text_into(self.i, win_end, &mut rest);
         if let Some(len) = autolink_len(&rest) {
-            let raw = rest.get(..len)?;
+            let Some(raw) = rest.get(..len) else {
+                self.p.scratch = rest;
+                return false;
+            };
             self.i += raw.chars().count();
             if self.in_link {
-                return Some(vec![Inline::Str(raw.to_owned())]);
+                let text = Text::new(raw);
+                self.p.scratch = rest;
+                out.push(Inline::Str(text));
+                return true;
             }
-            let inner = decode_entities(raw.get(1..len - 1)?);
+            let Some(body) = raw.get(1..len - 1) else {
+                self.p.scratch = rest;
+                return false;
+            };
+            let inner = Text::new(decode_entities_cow(body).as_ref());
+            self.p.scratch = rest;
             let (class, url) = if inner.contains(':') && !is_email(&inner) {
-                ("uri", escape_uri(&inner))
+                ("uri", Text::new(escape_uri_cow(&inner).as_ref()))
             } else {
-                ("email", format!("mailto:{}", escape_uri(&inner)))
+                let esc = escape_uri_cow(&inner);
+                let mut u = Text::with_capacity(7 + esc.len());
+                u.push_str("mailto:");
+                u.push_str(&esc);
+                ("email", u)
             };
             let mut attr = Attr::new("", vec![class.into()], vec![]);
             if let Some(extra) = self.trailing_attr(Extension::LinkAttributes) {
                 attr = extra;
             }
-            return Some(vec![Inline::Link(
+            out.push(Inline::link(
                 attr,
                 vec![Inline::Str(inner)],
                 Target::new(url, ""),
-            )]);
+            ));
+            return true;
         }
         if !self.ext(Extension::RawHtml) && !self.ext(Extension::NativeSpans) {
-            return None;
+            self.p.scratch = rest;
+            return false;
         }
         if self.window != Window::Text && self.p.ends_inline_text(&rest) {
+            self.p.scratch = rest;
             self.s.hi = self.i;
             self.p.block_tag_cuts += 1;
-            return Some(Vec::new());
+            return true;
         }
-        let len = html_tag_len(&rest)?;
-        let tag = rest.get(..len)?.to_string();
+        let Some(len) = html_tag_len(&rest) else {
+            self.p.scratch = rest;
+            return false;
+        };
+        let Some(tag_slice) = rest.get(..len) else {
+            self.p.scratch = rest;
+            return false;
+        };
+        let tag = Text::new(tag_slice);
+        self.p.scratch = rest;
         if self.ext(Extension::NativeSpans)
             && names_tag(&tag.to_ascii_lowercase(), "<span")
             && !tag.ends_with("/>")
@@ -618,15 +722,17 @@ impl Inl<'_> {
                 if counts(self.p) == failures {
                     let attr = html_attr(&tag);
                     self.i = close_end;
-                    return Some(vec![make_span(attr, content)]);
+                    out.push(make_span(attr, content));
+                    return true;
                 }
             }
         }
         if !self.ext(Extension::RawHtml) {
-            return None;
+            return false;
         }
         self.i += tag.chars().count();
-        Some(vec![Inline::RawInline(Format::new("html"), tag)])
+        out.push(Inline::raw_inline(Format::new("html"), tag));
+        true
     }
 }
 
@@ -657,7 +763,7 @@ fn make_span(attr: Attr, inner: Vec<Inline>) -> Inline {
     {
         return Inline::SmallCaps(inner);
     }
-    Inline::Span(attr, inner)
+    Inline::span(attr, inner)
 }
 
 /// Parses an attribute block `{#id .class key=value}` at the start of `s`.
@@ -682,7 +788,7 @@ pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Optio
                 if k == start {
                     return None;
                 }
-                attr.id = body.get(start..k)?.to_string();
+                attr.id = Text::new(body.get(start..k)?);
             }
             b'.' => {
                 let start = k + 1;
@@ -693,7 +799,7 @@ pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Optio
                 if k == start {
                     return None;
                 }
-                attr.classes.push(body.get(start..k)?.to_string());
+                attr.classes.push(Text::new(body.get(start..k)?));
             }
             b'-' if bytes
                 .get(k + 1)
@@ -713,14 +819,14 @@ pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Optio
                 if k == start || bytes.get(k) != Some(&b'=') {
                     return None;
                 }
-                let key = body.get(start..k)?.to_string();
+                let key = Text::new(body.get(start..k)?);
                 k += 1;
 
                 let value = match bytes.get(k) {
                     Some(&q) if q == b'"' || q == b'\'' => {
                         let vstart = k + 1;
                         k = vstart;
-                        let mut v = Text::new();
+                        let mut v = Text::default();
                         loop {
                             match bytes.get(k)? {
                                 b'\\' if bytes.get(k + 1).is_some_and(|b| escapable(*b)) => {
@@ -742,7 +848,7 @@ pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Optio
                         decode_entities(&v)
                     }
                     _ => {
-                        let mut v = Text::new();
+                        let mut v = Text::default();
                         while let Some(&b) = bytes.get(k) {
                             if b.is_ascii_whitespace() || b == b'}' {
                                 break;
@@ -761,9 +867,7 @@ pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Optio
                 };
                 match key.as_str() {
                     "id" => attr.id = value,
-                    "class" => attr
-                        .classes
-                        .extend(value.split_whitespace().map(str::to_string)),
+                    "class" => attr.classes.extend(value.split_whitespace().map(Text::new)),
                     _ => attr.attributes.push((key, value)),
                 }
             }

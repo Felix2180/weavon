@@ -1,272 +1,325 @@
 # Changelog
 
-All notable changes to Weavon are in this file. The versions follow
+This file records each notable change to Weavon. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-01
+## [0.1.0] - 2026-12-02
 
-First release of Weavon, a Rust document converter that is compatible with
-Pandoc 3.13. The results below are the measured results of `v0.1.0`.
-
-### Installation
-
-- Install with one command on macOS and Linux:
-  `curl -fsSL https://weavon.github.io/weavon/install.sh | sh`. The script
-  detects the operating system and the processor, downloads the archive of
-  the GitHub Release, checks its SHA-256 checksum, and installs `weavon`
-  into `~/.local/bin`. `--as-pandoc` also makes a `pandoc` link to `weavon`,
-  and `--uninstall` removes both.
-- Install with one command on Windows:
-  `irm https://weavon.github.io/weavon/install.ps1 | iex`. The script works
-  in Windows PowerShell 5.1 and PowerShell 7, checks the SHA-256 checksum,
-  installs `weavon.exe`, and adds the folder to the user `PATH` one time.
-- Install with
-  `cargo binstall --git https://github.com/weavon/weavon weavon-cli`.
-  The crate metadata points to the release archives.
-- Each GitHub Release has archives for 5 targets, a `.sha256` file for each
-  archive, and `SHA256SUMS.txt` with all the checksums.
-
-### Command-line tools
-
-- Add `weavon completions bash|zsh|fish|powershell`. The scripts complete
-  the subcommands, the options, the input and output formats, and the PDF
-  engines. Weavon makes them from its own option tables.
-  `weavon completions --help` shows the install command for each shell.
-- `weavon doctor` reports the `pandoc` program on the `PATH`. It tells you
-  if `pandoc` is Weavon (drop-in mode), another program, or not found, and
-  gives a hint. `weavon doctor --json` adds `pandoc_on_path` and
-  `pandoc_is_weavon`.
-- `weavon --help` starts with quick start examples and a list of the
-  commands. `weavon --compat=pandoc-3.13 --help` and `pandoc --help` keep
-  the help text of Pandoc 3.13.
+This is the first release of Weavon, a Rust document converter that is
+compatible with Pandoc 3.13. Every result in this section is a measured
+result of `v0.1.0`.
 
 ### Project name
 
-The project name changed from Randoc to Weavon before the first release. The
-crates, the program, the C, WebAssembly, Python, and Node interfaces, the
+The project changed its name from Randoc to Weavon before the first release.
+The crates, the program, the C, WebAssembly, Python, and Node interfaces, the
 configuration files, and the environment variables now use the names
 `weavon`, `Weavon`, and `WEAVON_*`. The repository is
 <https://github.com/weavon/weavon>.
 
+### Installation and distribution
+
+- On macOS and Linux, one command installs Weavon.
+  `curl -fsSL https://weavon.github.io/weavon/install.sh | sh` detects the
+  operating system and the processor, downloads the matching archive from
+  the GitHub Release, checks its SHA-256 checksum, and installs `weavon`
+  into `~/.local/bin`. With `--as-pandoc` the script also makes a `pandoc`
+  link to `weavon`, and `--uninstall` removes both.
+- On Windows, `irm https://weavon.github.io/weavon/install.ps1 | iex` does
+  the same job. The script works in Windows PowerShell 5.1 and in
+  PowerShell 7, checks the SHA-256 checksum, installs `weavon.exe`, and
+  adds its folder to the user `PATH` one time.
+- Rust users can install with
+  `cargo binstall --git https://github.com/weavon/weavon weavon-cli`,
+  because the crate metadata points to the release archives.
+- GitHub Actions users can install Weavon on Linux, macOS, and Windows
+  runners with `weavon/weavon@v0.1.0` and optional `as-pandoc: true`.
+- Each GitHub Release has archives for 5 targets, a `.sha256` file for each
+  archive, and a `SHA256SUMS.txt` file that holds all the checksums. The
+  `publish.yml` workflow publishes the Python package, the npm package, the
+  crates, and the VS Code extension as separate opt-in jobs using Trusted
+  Publishing where supported.
+- The published container image (`ghcr.io/weavon/weavon`) copies the `dist`
+  release binary (`panic = "abort"`, exit code 62 on an internal error, so
+  run long-lived servers with `--restart` or behind a supervisor). Building
+  from source with `docker build --build-arg WEAVON_SOURCE=source .` uses
+  `--profile dist-lib` (`panic = "unwind"`) so `weavon server` catches
+  unexpected panics in process and returns HTTP 500 without restarting.
+
+### Command-line tools
+
+- `weavon init` writes a starter `weavon.yaml` with three profiles named
+  `web`, `pdf`, and `llm`. If a `weavon.yaml` is already present, the
+  command leaves it alone unless you add `--force`.
+- `weavon setup` turns on drop-in mode. With `--as-pandoc` it makes a
+  `pandoc` link to `weavon`, and on Windows that link is a hard link or a
+  copy. With `--unlink` it removes the `pandoc` link, but only when the
+  link points to `weavon`. With no flag it prints the drop-in status and
+  the commands for drop-in mode and shell completions.
+- Compat mode reads `init` and `setup` as input file names, as Pandoc does,
+  so `pandoc init` still converts a file called `init`.
+- `weavon completions bash|zsh|fish|powershell` prints a completion script
+  for the subcommands, the options, the input and output formats, and the
+  PDF engines. Weavon builds these scripts from its own option tables, and
+  `weavon completions --help` shows the install command for each shell.
+- `weavon doctor` reports on the `pandoc` program on the `PATH`. It tells
+  you whether `pandoc` is Weavon in drop-in mode, another program, or
+  missing, and it gives a hint for each case. `weavon doctor --json` adds
+  the fields `pandoc_on_path` and `pandoc_is_weavon`.
+- `weavon --help` starts with quick start examples and a list of the
+  commands. `weavon --compat=pandoc-3.13 --help` and `pandoc --help` keep
+  the help text of Pandoc 3.13.
+
 ### Formats and features
 
-- Read all 52 input formats and write all 77 output formats of Pandoc 3.13,
-  with all 90 extensions.
-- Apply Lua 5.4 filters, custom readers, and custom writers with LPeg 1.1.0.
-  All 468 names of the Pandoc 3.13 Lua interface are available.
-- Apply JSON filters.
-- Process citations with CSL 1.0.2. Weavon includes its own default style and
+- Weavon reads all 52 input formats and writes all 77 output formats of
+  Pandoc 3.13, with all 90 extensions.
+- Lua 5.4.8 filters, custom readers, and custom writers run with LPeg 1.1.0,
+  and all 468 names of the Pandoc 3.13 Lua interface are available.
+- JSON filters work.
+- Citations follow CSL 1.0.2. Weavon includes its own default style and
   locales, so `--citeproc` works without `--csl`.
-- Write PDF through the 15 external engines of `--pdf-engine`.
-- Embed resources in HTML output with `--embed-resources` and
-  `--self-contained`.
-- Highlight code in 137 languages. 74 definitions are clean-room Rust code,
-  and 63 are permissively licensed KDE definitions.
-- Run the conversion server as `weavon server`, `weavon-server`, or
+- PDF output goes through the 15 external engines of `--pdf-engine`.
+- `--embed-resources` and `--self-contained` embed resources in HTML output.
+- Code highlighting covers all 194 of 194 Pandoc 3.13 built-in languages,
+  combining 62 KDE language definitions (plus the shared Alerts helper) and
+  132 clean-room Rust definitions embedded in `clean-syntaxes.zlib`, with 0
+  differences across 13,986 replay cases.
+- The conversion server runs as `weavon server`, `weavon-server`, or
   `pandoc-server`, over HTTP or as a CGI program (`pandoc-server.cgi`).
-- Run as `pandoc` through a link. The first line of `--version` is then
-  `pandoc 3.13`.
+- Weavon runs as `pandoc` through a link, and the first line of `--version`
+  is then `pandoc 3.13`.
 
 ### Native mode and developer workflows
 
 These features follow [ADR 34](docs/ADR.md#adr-34-developer-wishlist-native-extensions-spanned-diagnostics-llmrag-ingestion-and-semantic-diff).
-Each user-visible feature is active only in native mode. Compat mode (`--compat=pandoc-3.13`, or
-the program name `pandoc`) keeps the behaviour of Pandoc 3.13.
+Each feature that a user can see is active only in native mode. Compat mode,
+which `--compat=pandoc-3.13` or the program name `pandoc` selects, keeps the
+behaviour of Pandoc 3.13.
 
-- Add two modes. `CompatMode` selects compat mode or native mode before
-  Weavon reads a defaults file. Each native-only extension has the prefix
-  `x_`.
-- Add the foundations in the AST and core crates. These are the Myers
+- Weavon has two modes. `CompatMode` selects compat mode or native mode
+  before Weavon reads a defaults file, and each extension that exists only
+  in native mode has the prefix `x_`.
+- The AST and core crates hold the foundations, which are the Myers
   semantic diff, `SourceMap` and `SpanTable` source spans, SARIF 2.1.0
   diagnostics, `CancelToken`, the input format sniffer, and
   `weavon::Pipeline`.
-- Add 9 subcommands. These are `weavon build`, `weavon watch`,
-  `weavon chunk`, `weavon diff`, `weavon lint`, `weavon fmt`,
-  `weavon inspect`, `weavon doctor`, and `weavon completions`.
-- Add project configuration. Weavon finds `weavon.yaml` and applies named
-  profiles (`--profile`). `--print-config` prints each value and its
-  origin. Keys that run programs or write files need `--trust-config`.
-- Add parallel batch conversion (`weavon build`, `--output-dir`, `-j`),
-  standard input format sniffing, "did you mean?" hints, and
-  `--diagnostics=human|json|sarif`.
-- Add LLM and RAG ingestion. These are `--main-content`, `--clean`,
-  `--base-url`, `-t llm-markdown`, `weavon chunk`, and `--emit-llms-txt`.
-- Add DOCX redlines. `weavon diff` writes native `<w:ins>` and `<w:del>`
-  tracked changes, CriticMarkup, HTML, Markdown, or JSON.
-- Add the `-f obsidian` preset (`x_callouts`, `x_alerts`, `x_embeds`,
-  `x_block_refs`, `x_tags`), canonical HTML5 and DOCX callouts, and 5 static
-  site writers (`docusaurus-mdx` with `x_mdx_safe`, `mkdocs-md`, `hugo-md`,
-  `starlight-md`, `myst-md`).
-- Add `x_include` file transclusion. It stays inside the project root and
-  stops at cycles and at a size budget.
-- Add `x_crossref`. It numbers figures, tables, equations, listings, and
-  sections before `--citeproc` runs.
-- Add `x_diagrams`. Pure-Rust renderers draw Mermaid flowcharts and sequence
-  diagrams, Graphviz DOT, and D2 as SVG, with a content-hash cache.
-- Add citation lockfiles. `--resolve-citations=off|lockfile|update` resolves
-  `doi:`, `arxiv:`, `pmid:`, and `isbn:` keys through
-  `weavon-citations.lock.json`. The `lockfile` mode makes no network request.
-- Make DOCX, EPUB, ODT, and PPTX output byte-identical on each run when
+- Native subcommands cover `weavon init`, `weavon setup`, `weavon build`,
+  `weavon watch`, `weavon chunk`, `weavon diff`, `weavon lint`,
+  `weavon fmt`, `weavon inspect`, `weavon doctor`, `weavon completions`,
+  and `weavon server`.
+- Weavon finds the project configuration in `weavon.yaml` and applies named
+  profiles with `--profile`. `--print-config` prints each value and where it
+  came from. Keys that run programs or write files need `--trust-config`.
+- Batch conversion runs in parallel (`weavon build`, `--output-dir`, `-j`).
+  Weavon also sniffs the format of standard input, gives "did you mean?"
+  hints, and supports `--diagnostics=human|json|sarif`.
+- LLM and RAG ingestion uses `--main-content`, `--clean`, `--base-url`,
+  `-t llm-markdown`, `weavon chunk`, and `--emit-llms-txt`.
+- `weavon diff` writes DOCX redlines as native `<w:ins>` and `<w:del>`
+  tracked changes, and it also writes CriticMarkup, HTML, Markdown, JSON, or
+  PDF redlines.
+- The `-f obsidian` preset turns on `x_callouts`, `x_alerts`, `x_embeds`,
+  `x_block_refs`, and `x_tags`. Callouts become canonical HTML5 and DOCX
+  callouts, and 5 static site writers are new (`docusaurus-mdx` with
+  `x_mdx_safe`, `mkdocs-md`, `hugo-md`, `starlight-md`, and `myst-md`).
+- `x_include` transcludes files. It stays inside the project root and stops
+  at cycles and at a size budget.
+- `x_crossref` numbers figures, tables, equations, listings, and sections
+  before `--citeproc` runs.
+- `x_diagrams` draws Mermaid flowcharts and sequence diagrams, Graphviz DOT,
+  and D2 as SVG with pure-Rust renderers and a content-hash cache.
+- Citation lockfiles are new.
+  `--resolve-citations=off|lockfile|update` resolves `doi:`, `arxiv:`,
+  `pmid:`, and `isbn:` keys through `weavon-citations.lock.json`, and the
+  `lockfile` mode makes no network request.
+- DOCX, EPUB, ODT, and PPTX output is byte-identical on each run when
   `SOURCE_DATE_EPOCH` is set.
-- Add `--preserve-yaml-types`. It keeps the source text of a YAML scalar, so
-  `3.10` stays `3.10`.
-- Harden the XLSX and PPTX readers in native mode. The XLSX reader resolves
-  absolute part paths (from `openpyxl` and `pandas`) and joins rich-text
-  runs. The PPTX reader reads the shapes in group shapes.
-- Add `weavon watch`. It converts again when a file that the conversion
-  reads changes. With `--sandbox`, it watches only the input files and
-  `weavon.yaml`. It writes the output through a new temporary file and a
-  rename.
+- `--preserve-yaml-types` keeps the source text of a YAML scalar, so `3.10`
+  stays `3.10`.
+- The XLSX and PPTX readers are more robust in native mode. The XLSX reader
+  resolves absolute part paths (from `openpyxl` and `pandas`) and joins
+  rich-text runs, and the PPTX reader reads the shapes inside group shapes.
+- `weavon watch` converts again when a file that the conversion reads
+  changes. With `--sandbox` it watches only the input files and
+  `weavon.yaml`. It writes the output to a new temporary file and then
+  renames that file.
 
 ### Embedding, sandbox, and limits
 
 These features start Phase 3 of [`docs/VISION.md`](docs/VISION.md).
 
-- Add the `weavon-c` crate, a C ABI (`cdylib` and `staticlib`) with the
-  header `include/weavon.h`. The functions are `weavon_convert`,
+- The `weavon-c` crate provides a C ABI (`cdylib` and `staticlib`) with the
+  header `include/weavon.h`. Its functions are `weavon_convert`,
   `weavon_diff`, `weavon_chunk`, `weavon_lint`, `weavon_result_free`, and a
   version function. Each call runs with `PureHost::sandboxed()` (no files, no
   network, and no processes), with 64 MiB input and output limits, on its own
   thread with an 8 MiB stack. A panic gives `WEAVON_ERR_PANIC`.
-  `weavon_result_free` takes a pointer, so a second call does nothing.
-- Add Cargo features to the `weavon` crate. The default feature
-  `all-formats` turns on `format-markdown`, `format-html`, `format-latex`,
+  `weavon_result_free` takes a pointer to the result and clears it, so a
+  second call does nothing.
+- The `weavon` crate has Cargo features. The default feature `all-formats`
+  turns on `format-markdown`, `format-html`, `format-latex`,
   `format-office`, `format-epub`, `format-xml`, `format-academic`,
   `format-wiki`, `format-markup`, and `citeproc`.
-- Share file bytes and parsed bibliographies between the workers of
-  `weavon build` (`weavon::cache::BatchCache`). The cache keeps only regular
-  files, at most 16 MiB for each file and 512 MiB in total. Each worker has
-  its own working directory and environment (`ScopedNativeHost`).
-- Add `PolicyHost` to `weavon-core` for embedders. It limits a host to read
-  roots, write roots, a URL host allow list, and a process allow list.
-- Add a deadline and a cancel hook for Lua filters.
-- Add `Limits::max_macro_expansions` for LaTeX macro expansion. The default
-  stays 1,000,000. The error code is `E_LATEX_MACRO_LIMIT`.
-- Put `x_diagrams` SVGs into the media bag for DOCX, ODT, PPTX, and EPUB
-  output. Text writers keep `data:` URI images.
+- The workers of `weavon build` share file bytes and parsed bibliographies
+  through `weavon::cache::BatchCache`. The cache keeps only regular files, at
+  most 16 MiB for each file and 512 MiB in total. Each worker has its own
+  working directory and environment (`ScopedNativeHost`).
+- `PolicyHost` in `weavon-core` lets an embedder limit a host to read roots,
+  write roots, a URL host allow list, and a process allow list.
+- Lua filters have a deadline and a cancel hook.
+- `Limits::max_macro_expansions` limits LaTeX macro expansion. The default
+  stays 1,000,000, and the error code is `E_LATEX_MACRO_LIMIT`.
+- `x_diagrams` SVGs go into the media bag for DOCX, ODT, PPTX, and EPUB
+  output, and text writers keep `data:` URI images.
 
 ### Embedded PDF engine and native server
 
 These features start Phase 4 of [`docs/VISION.md`](docs/VISION.md).
 
-- Add an embedded PDF 1.7 engine in pure Rust (`--pdf-engine=embedded`,
-  native mode only). It writes the PDF directly from the document tree. It
-  needs no TeX Live and runs no external program, so it works with
-  `--sandbox` and with an empty `PATH`. The crate has
+- An embedded PDF 1.7 engine in pure Rust is available as
+  `--pdf-engine=embedded` in native mode. It writes the PDF directly from
+  the document tree. Because it needs no TeX Live and runs no external
+  program, it works with `--sandbox` and with an empty `PATH`. The crate has
   `#![forbid(unsafe_code)]`. The engine writes `/Outlines` bookmarks,
   internal and external links, tables with repeated header rows, code
   blocks, callouts, footnotes, and page numbers. It uses the standard PDF
   fonts Helvetica and Courier with the WinAnsi encoding, so it embeds no
   font data. With `SOURCE_DATE_EPOCH` set, the PDF bytes are the same on
   each run. Raw LaTeX gives the warning `W_PDF_UNSUPPORTED_RAW_LATEX`.
-- Write PDF redlines. `weavon diff old.md new.md -o redline.pdf` draws
+- `weavon diff old.md new.md -o redline.pdf` writes a PDF redline that draws
   insertions and deletions as colored, underlined, and struck-through text.
-- Write PDF in the process from `weavon-server` and `weavon-c`.
-  `weavon_convert` with the output format `pdf` uses the embedded engine in
-  native mode.
-- Add native routes to `weavon server` and `weavon-server`. `GET /healthz`
-  gives the health state. `GET /metrics` gives Prometheus counters
+- `weavon-server` and `weavon-c` write PDF inside the process. In native
+  mode, `weavon_convert` with the output format `pdf` uses the embedded
+  engine.
+- `weavon server` and `weavon-server` have native routes. `GET /healthz`
+  gives the health state, and `GET /metrics` gives Prometheus counters
   (`weavon_requests_total`, `weavon_conversions_total`,
   `weavon_errors_total`, `weavon_timeouts_total`, and `weavon_in_flight`).
   `POST /v1/convert`, `/v1/diff`, `/v1/chunk`, and `/v1/lint` take the raw
   request body, with no JSON wrapper and no Base64, and give the raw output
   bytes. `/v1/convert?to=pdf` and `/v1/diff` with `"to": "pdf"` write PDF.
-  Each error has a JSON body. `weavon server --help` lists these routes.
+  Each error has a JSON body, and `weavon server --help` lists these routes.
   `--compat=pandoc-3.13` turns them off.
-- Stop server conversions cooperatively. Each conversion job has a
-  `CancelToken`. The server cancels the token when the request deadline
-  passes or when the server stops. Long loops in the PDF layout, the
-  semantic diff, and the chunker check the token.
+- Server conversions stop cooperatively. Each conversion job has a
+  `CancelToken`, which the server cancels when the request deadline passes
+  or when the server stops. The long loops in the PDF layout, the semantic
+  diff, and the chunker check the token.
 - `pandoc-server`, `pandoc-server.cgi`, and `--compat=pandoc-3.13` keep the
   routes, the bytes, and the help text of Pandoc 3.13.
 
-### Images, PDF/UA, SVG math, and WebAssembly
+### Images, accessible PDF, SVG math, and WebAssembly
 
 These features continue Phase 4 of [`docs/VISION.md`](docs/VISION.md).
 
-- Compress the content streams of the embedded PDF engine with Flate. The
-  compressed bytes depend on the input only, so `SOURCE_DATE_EPOCH` output
+- The embedded PDF engine compresses its content streams with Flate. The
+  compressed bytes depend only on the input, so `SOURCE_DATE_EPOCH` output
   stays the same on each run.
-- Embed images in the embedded PDF. A JPEG file goes into the PDF without
-  change. A PNG file is decoded, and transparent pixels go into a `/SMask`
-  soft mask. The `width` and `height` attributes set the size. An image
-  that the engine cannot read gives the warning `W_PDF_IMAGE_FALLBACK`, and
-  the PDF shows the alt text. Limits on pixels, decoded bytes, image count,
-  and decode attempts keep broken or very large images from using too much
-  memory.
-- Tag each embedded PDF for PDF/UA. The file has a structure tree with
-  headings, paragraphs, lists, tables, links, notes, and figures with alt
-  text, an XMP metadata stream, and the document language. Page numbers,
-  rules, and repeated table headers are artifacts.
-- Convert TeX math to SVG during HTML conversion, in native mode. Use
-  `--math-svg`, `--html-math-method=mathsvg`, `html-math-method: mathsvg` in
-  a defaults file, `math=svg` on the server, or `"math": "svg"` in WASM. The
-  HTML needs no MathJax. `--compat=pandoc-3.13` refuses these options.
-- Add the WebAssembly crate `weavon-wasm` and its ESM wrapper
-  (`crates/weavon-wasm/js/weavon.mjs`, with TypeScript types). It gives
+- The embedded PDF engine embeds images. A JPEG file goes into the PDF
+  without change. A PNG file is decoded, and its transparent pixels go into
+  a `/SMask` soft mask. The `width` and `height` attributes set the size. An
+  image that the engine cannot read gives the warning
+  `W_PDF_IMAGE_FALLBACK`, and the PDF shows the alt text instead. Limits on
+  pixels, decoded bytes, image count, and decode attempts keep broken or
+  very large images from using too much memory.
+- Each embedded PDF carries `PDF/UA` tags for accessibility. The file has a
+  structure tree with headings, paragraphs, lists, tables, links, notes, and
+  figures with alt text, an XMP metadata stream, and the document language.
+  Page numbers, rules, and repeated table headers are artifacts.
+- In native mode, HTML conversion can turn TeX math into SVG, so the HTML
+  needs no MathJax. You can ask for it with `--math-svg`,
+  `--html-math-method=mathsvg`, `html-math-method: mathsvg` in a defaults
+  file, `math=svg` on the server, or `"math": "svg"` in WASM.
+  `--compat=pandoc-3.13` refuses these options.
+- The WebAssembly crate `weavon-wasm` comes with an ESM wrapper
+  (`crates/weavon-wasm/js/weavon.mjs`, with TypeScript types) that gives
   `convert`, `convertBytes`, `diff`, `chunk`, `lint`, and `sniffFormat`.
   Each call runs in a sandbox with no files, no network, and no processes.
-  The core bundle (Markdown and HTML) is about 2.05 MB gzipped. The core
-  bundle with the `pdf` feature has the PDF writer and the PDF reader, and
-  it is about 2.24 MB gzipped.
-- CI checks `weavon-cli` without default features, checks `weavon-wasm` for
-  `wasm32-unknown-unknown`, and tests `weavon-wasm` with all formats.
+  With the tuned `dist` profile, the core bundle for Markdown and HTML is
+  4,415,781 bytes raw (4.21 MiB) and 1,952,445 bytes (1.86 MiB) gzipped,
+  converting 100 KB Markdown to HTML in 9.62 ms and 100 KB CommonMark to
+  HTML in 6.48 ms in Node.js v22.23.2. Adding `--features pdf` (PDF writer
+  and PDF reader) gives 4,899,614 bytes raw (4.67 MiB) and 2,133,909 bytes
+  (2.04 MiB) gzipped. The `dist-wasm` profile shrinks the core bundle to
+  1,798,658 bytes (1.72 MiB) gzipped at 1.42x slower speed, so the website
+  playground and Node bindings keep `dist`.
 
-### PDF input and Python and Node bindings
+### PDF input, bindings, and editor plugins
 
-- Read born-digital PDF files with the opt-in Cargo feature `reader-pdf`
+- The opt-in Cargo feature `reader-pdf` reads born-digital PDF files
   (`weavon_pdf::read_pdf`). The reader parses PDF 1.0 to 1.7, with classic
   cross-reference tables, cross-reference streams, and object streams. A
-  tagged PDF gives its blocks from the structure tree. An untagged page
+  tagged PDF gives its blocks from the structure tree, and an untagged page
   gives headings, paragraphs, lists, tables, and code blocks from the
   layout.
-- Send a page with images and no text to an OCR engine through the
+- A page with images and no text can go to an OCR engine through the
   `PdfPageFallback` hook (`read_pdf_with_fallback`). With no hook, the page
   gives the warning `W_PDF_SCANNED_PAGE_NEEDS_OCR`.
-- Limit the work of the PDF reader for hostile input on each surface, also
-  when the caller sets no deadline. Budgets for each document limit the
-  content tokens, the lexed content bytes, the form XObject runs, the kept
-  text, the text runs, the decoded stream bytes, the parse work, the font
-  work, and the text of the `/ToUnicode` CMaps. A page or a document above a budget gives the warning
-  `W_PDF_PAGE_TRUNCATED`, and the reader keeps the text before the limit.
+- The PDF reader limits its work on hostile input on each surface, even when
+  the caller sets no deadline. Budgets for each document limit the content
+  tokens, the lexed content bytes, the form XObject runs, the kept text, the
+  text runs, the decoded stream bytes, the parse work, the font work, and
+  the text of the `/ToUnicode` CMaps. A page or a document above a budget
+  gives the warning `W_PDF_PAGE_TRUNCATED`, and the reader keeps the text
+  before the limit.
 - PDF input is a native feature. `--compat=pandoc-3.13` gives the error of
   Pandoc 3.13 for `-f pdf`, `-f PDF`, and `-f pdf+smart` on the command
   line, the server, the C ABI, WASM, Python, and Node.
-- Add the Python package in `bindings/python`. It calls the C ABI through
-  `ctypes`, with no subprocess and no dependency. It gives `convert`,
-  `diff`, `chunk`, `lint`, a typed Pandoc AST, and `walk` for filters in
-  Python. Each error that it raises is a `WeavonError`.
-- Add the Node package in `bindings/node`. It runs the WASM module in the
-  process, with no subprocess and no npm dependency. It gives the same
-  operations, a typed AST with builders, `walk`, `transform`, and
-  TypeScript types. The package contains all the files that it imports.
-- CI tests the Python package with the C library, runs the WASM smoke test
-  for both bundles, and tests the Node package.
+- The Python package in `bindings/python` calls the C ABI through `ctypes`,
+  with no subprocess and no dependency. It gives `convert`, `diff`, `chunk`,
+  `lint`, a typed Pandoc AST, `walk` for filters written in Python, and a
+  drop-in `pypandoc` module, and each error that it raises is a
+  `WeavonError`.
+- The Node package in `bindings/node` runs the `dist` WebAssembly module
+  inside the process, with no subprocess and no npm dependency. It gives the
+  same operations, a typed AST with builders, `walk`, `transform`,
+  TypeScript types, and the `weavon/vite` plugin for Vite and Rollup. A
+  panic traps inside the WebAssembly instance while the Node process
+  continues, and the Vite plugin resets automatically.
+- Editor and repository integrations ship in `plugins/vscode` (VS Code
+  extension), `plugins/weavon.nvim` (Neovim plugin), and `.pre-commit-hooks.yaml`
+  (`weavon-lint`, `weavon-fmt`, and `weavon-fmt-write`).
+- CI tests the installers, the ecosystem suites, the Python package with
+  `weavon-c`, both WASM bundles, the Node package and Vite plugin, and the
+  VS Code extension.
 
-### Performance and binary size
+### Panics, binary size, and performance
 
-The size and speed work changed no output. The `--compat=pandoc-3.13`
-output stays byte-equal to Pandoc 3.13.
+All size and speed optimizations keep `--compat=pandoc-3.13` output
+byte-equal to Pandoc 3.13.
 
-- Make the stripped `dist` binary 13,360,368 bytes (12.74 MiB). Before this
-  work it was 22,165,024 bytes (21.14 MiB). The `dist` profile compiles for
-  size, and the crates on the benchmark paths keep `opt-level = 3`. The
-  release workflow builds with this profile and no overrides. `panic = "unwind"`
-  stays, so the server and the C ABI still catch panics.
-- Compress the embedded syntax definitions, CSL styles, CSL locales, and
-  other data in the binary. Weavon decompresses each item on first use.
-- Make the readers faster. On a 1 MB input, CommonMark to JSON takes
-  36.4 ms (before 53.8 ms), HTML to JSON 32.3 ms (before 52.1 ms), and
-  Markdown to HTML 136.2 ms (before 413.0 ms).
-- Make the JSON reader, the layout engine, and the HTML and LaTeX writers
-  faster. On a 1 MB input, JSON to HTML takes 22.2 ms (before 33.6 ms) and
-  JSON to LaTeX 20.6 ms (before 28.8 ms).
-- Lower the peak memory. CommonMark to JSON needs 82.1 MiB (before
-  101.5 MiB), and Markdown to HTML 131.1 MiB (before 200.5 MiB).
-- Make the code highlighter about 3 times faster.
-- The CLI reads the input without extra copies and does not free the
-  document before the process ends.
-- `docs/BENCHMARKS.md` gives the method and all results.
+- The `dist` CLI profile sets `panic = "abort"`, removes unwind tables and
+  landing pads (saving about 2.2 MB), tunes `opt-level = "s"` on the 11 hot
+  crates with `opt-level = 3` on `zlib-rs`, and targets
+  `MACOSX_DEPLOYMENT_TARGET=12.0` on macOS. The panic hook prints a
+  diagnostic and exits with code 62 on an internal error, while Lua errors
+  never unwind Rust frames.
+- The `dist-lib` profile inherits `dist` and keeps `panic = "unwind"` for
+  the C ABI (`weavon-c`), Python bindings (`bindings/python`), and
+  source-built Docker images (`docker build --build-arg WEAVON_SOURCE=source .`),
+  and can also be used for `weavon server` builds that prefer in-process
+  `catch_unwind` HTTP 500 recovery over supervisor restarts (see
+  [`docs/SERVER.md`](docs/SERVER.md)).
+- The stripped ARM64 `dist` binary is 9,377,504 bytes (8.94 MiB, 9.38 MB),
+  and the shipped ARM64 binary before `strip` is 9,432,128 bytes (9.43 MB).
+  The stripped binary is 20.8 times smaller than Pandoc 3.13 (195.35 MB),
+  18.6% smaller than Carta 0.0.16 binary alone (11.52 MB), and 42.7% smaller
+  than Carta plus its required `syntax/` directory (16.37 MB).
+- Compact 32-byte AST nodes using `CompactString` cut allocation overhead
+  and peak memory across readers and writers. Embedded syntax definitions,
+  CSL styles, CSL locales, and templates stay compressed in the binary and
+  decompress on first use.
+- On a quiet Apple M1 (21 interleaved `posix_spawn` runs, all 11 outputs
+  byte-equal to Pandoc 3.13), Weavon beats Pandoc 3.13 by 16.8x to 46.1x in
+  wall time and 4.2x to 17.5x in peak RSS, beats Carta 0.0.16 on all 11
+  cases in speed (1.13x to 1.77x faster default, 1.22x to 1.67x with
+  `--mathml`) and peak RSS (1.04x to 3.66x lower), and beats ferrodoc 1.0.1
+  on all 10 supported cases in speed (1.20x to 3.82x faster) and peak RSS
+  (1.04x to 3.00x lower). Cold start (`--version`) takes 2.65 ms and
+  2.5 MiB RSS. Five-run interleaved peak RSS medians confirm Weavon uses the
+  least memory on the three tightest cases as well.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) gives the method, medians,
+  instruction counts, commands, and raw data.
 
 ### Compatibility results
 
@@ -278,13 +331,13 @@ output stays byte-equal to Pandoc 3.13.
 - In the server parity suite, 25 of 25 groups are equal over HTTP and CGI
   (50 of 50 checks).
 - In the full server matrix, 67,813 of 67,828 units are equal over HTTP and
-  CGI (99.98%). The 15 other units differ on purpose (see `docs/ISSUES.md`
-  rows I-JSON-01, I-SERVER-04, and I-CLI-09).
+  CGI (99.98%). The 15 other units differ on purpose, as rows I-JSON-01,
+  I-SERVER-04, and I-CLI-09 of `docs/ISSUES.md` explain.
 
 ### Known differences
 
-Some formats, options, and default data produce different results from
-Pandoc 3.13. The [README](README.md) lists the differences that users can
-see. [`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
+Some formats, options, and default data give different results from Pandoc
+3.13. The [README](README.md) lists the differences that users can see, and
+[`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
 
 [0.1.0]: https://github.com/weavon/weavon/releases/tag/v0.1.0

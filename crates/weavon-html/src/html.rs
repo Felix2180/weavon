@@ -14,16 +14,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::attributes::{HTML4_HEADING_ATTRIBUTES, HTML5_ATTRIBUTES, SECTION_ATTRIBUTES};
+use crate::attributes::{
+    is_html4_heading_attribute, is_html5_attribute_name, is_section_attribute,
+};
 use crate::slides::{self, SlideFormat, Slides};
 use crate::standalone::{TocEntry, without_links_and_notes};
 use crate::{EpubChapter, Version};
-use weavon_layout::{Doc, cr, empty, flush, literal, space};
+use weavon_layout::{Doc, Sink, Tape};
 
+use crate::shared::write_words;
 use crate::shared::{
     Dimension, escape_attribute, escape_attribute_borrowed, escape_text, escape_text_borrowed,
 };
-use crate::shared::{lit, lit_static, words};
 use weavon_core::shared::{stringify, stringify_blocks};
 
 mod blocks;
@@ -73,8 +75,18 @@ pub(crate) fn write_with_slides(
         Some(_) => Some(writer.meta_context(&doc.meta)?),
         None => None,
     };
-    let mut body = if let Some(slides) = slides {
-        let untitled = Block::Header(
+    let width = match options.wrap_text {
+        WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
+        WrapOption::WrapNone | WrapOption::WrapPreserve => None,
+    };
+    writer.out = if options.template.is_some() {
+        Sink::recorder()
+    } else {
+        output_sink(width, context)
+    };
+    writer.out.reserve(doc.blocks.len().saturating_mul(64));
+    if let Some(slides) = slides {
+        let untitled = Block::header(
             slides.level,
             Attr::default(),
             vec![Inline::Str("\0".into())],
@@ -83,23 +95,17 @@ pub(crate) fn write_with_slides(
         if blocks.iter().any(|block| std::ptr::eq(*block, &untitled)) {
             writer.min_level = min_level.map_or(slides.level, |level| level.min(slides.level));
         }
-        writer.section_units(&blocks, None, 0, "\n", &[])?
+        writer.section_units(&blocks, None, 0, "\n", &[])?;
     } else {
-        writer.section_blocks(&doc.blocks, 0)?
-    };
+        writer.section_blocks(&doc.blocks, 0)?;
+    }
     // The notes that no section has taken go at the end of the document. A
     // section that does not write its notes drops them (`flush_leaf_section_notes`).
-    let notes = writer.footnote_section(ReferenceLocation::EndOfDocument, "")?;
-    if !notes.is_empty() {
-        body += lit_static("\n");
-        body += notes;
-    }
-    let width = match options.wrap_text {
-        WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
-        WrapOption::WrapNone | WrapOption::WrapPreserve => None,
-    };
+    writer.end_notes(ReferenceLocation::EndOfDocument, "")?;
+    let out = std::mem::replace(&mut writer.out, Sink::recorder());
     let mut out = match (&options.template, template_context.as_mut()) {
         (Some(template), Some(fields)) => {
+            let body = out.into_tape().to_doc();
             writer.add_writer_fields(fields, &doc.meta, body, context)?;
             writer.add_slide_fields(fields, context)?;
             if writer.wrote_highlighting
@@ -118,11 +124,11 @@ pub(crate) fn write_with_slides(
             context.render_template(template, fields, width)?
         }
         _ => {
-            let mut out = render_limited(&body, width, context)?;
+            let mut out = finish_output(out, width, context)?;
             if slides.is_none() {
                 out.truncate(out.trim_end_matches('\n').len());
             }
-            out
+            out.into_string()
         }
     };
     for warning in writer.warnings.take() {
@@ -132,7 +138,7 @@ pub(crate) fn write_with_slides(
         // Pandoc measures line widths before it writes character references.
         out = ascii_references(&out);
     }
-    Ok(out)
+    Ok(out.into())
 }
 
 /// Renders blocks as an HTML fragment without a final newline, as `write`
@@ -154,9 +160,9 @@ pub(crate) fn write_epub_chapter(
 ) -> Result<EpubChapter> {
     let (body, highlighted) = render_fragment(blocks, options, context, version)?;
     let highlighting_css = match &options.highlight_style {
-        Some(style) if highlighted => Some(weavon_highlight::style_css(
+        Some(style) if highlighted => Some(Text::from(weavon_highlight::style_css(
             &crate::highlight::load_style(style, options.highlight_theme.as_ref(), context)?,
-        )),
+        ))),
         _ => None,
     };
     let mut chapter = EpubChapter {
@@ -199,33 +205,75 @@ fn render_fragment(
         min_heading_level(blocks).unwrap_or(1),
     );
     writer.registry = crate::highlight::load_registry(options)?;
-    let mut body = writer.section_blocks(blocks, 0)?;
-    let notes = writer.footnote_section(ReferenceLocation::EndOfDocument, "")?;
-    if !notes.is_empty() {
-        body += lit_static("\n");
-        body += notes;
-    }
     let width = match options.wrap_text {
         WrapOption::WrapAuto if !writer.epub() => usize::try_from(options.columns).ok(),
         _ => None,
     };
-    let mut out = render_limited(&body, width, context)?;
+    writer.out = output_sink(width, context);
+    writer.out.reserve(blocks.len().saturating_mul(64));
+    writer.section_blocks(blocks, 0)?;
+    writer.end_notes(ReferenceLocation::EndOfDocument, "")?;
+    let out = std::mem::replace(&mut writer.out, Sink::recorder());
+    let mut out = finish_output(out, width, context)?;
     out.truncate(out.trim_end_matches('\n').len());
     for warning in writer.warnings.take() {
         context.report(warning);
     }
     if options.prefer_ascii {
-        out = ascii_references(&out);
+        out = weavon_ast::Text::from(ascii_references(&out));
     }
     Ok((out, writer.wrote_highlighting))
 }
 
-/// Renders a fragment within the output limit and the deadline of the context.
-fn render_limited(body: &Doc, width: Option<usize>, context: &Context) -> Result<Text> {
+/// Returns the sink of a fragment: it lays the text out at `width` as the
+/// writer writes it, within the output limit and the deadline of the
+/// context. A test build records the text, so that `finish_output` can
+/// compare the layout of the sink with the layout of the document.
+fn output_sink(width: Option<usize>, context: &Context) -> Sink {
+    if cfg!(test) {
+        return Sink::recorder();
+    }
     let limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
-    let out = body.render_limited_until(width, limit, context.deadline());
+    Sink::with_deadline(width, limit, context.deadline())
+}
+
+/// Ends the layout of a fragment from `output_sink`.
+fn finish_output(out: Sink, width: Option<usize>, context: &Context) -> Result<Text> {
+    let limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
+    let deadline = context.deadline();
+    let text = if out.is_recorder() {
+        let tape = out.into_tape();
+        let text = tape.render_limited_until(width, limit, deadline);
+        #[cfg(test)]
+        check_layout(&tape, &text, width, limit, deadline);
+        text
+    } else {
+        out.finish()
+    };
     context.check_deadline()?;
-    out.ok_or_else(|| Error::App("The HTML output exceeds the output limit.".into()))
+    text.map(Text::from)
+        .ok_or_else(|| Error::App("The HTML output exceeds the output limit.".into()))
+}
+
+/// The differential check of the test builds: the streaming sink and the
+/// layout of the document give the same bytes.
+#[cfg(test)]
+fn check_layout(
+    tape: &Tape,
+    text: &Option<String>,
+    width: Option<usize>,
+    limit: usize,
+    deadline: Option<Instant>,
+) {
+    let mut live = Sink::with_deadline(width, limit, deadline);
+    live.append(tape);
+    assert_eq!(&live.finish(), text, "the streaming layout differs");
+    let doc = tape.to_doc();
+    assert_eq!(
+        &doc.render_limited_until(width, limit, deadline),
+        text,
+        "the streaming layout differs from the layout of the document"
+    );
 }
 
 /// An attribute list in output order.
@@ -244,9 +292,11 @@ pub(crate) struct Html<'a> {
     slide_group_depth: usize,
     /// Incremental flags of enclosing divisions and list-only quotes.
     incremental_flags: Vec<bool>,
-    /// The number and the rendered content of each note, in order. The notes
+    /// The output: a layout sink, or a recorder for a template.
+    pub(crate) out: Sink,
+    /// The number and the recorded content of each note, in order. The notes
     /// from `pending_from` on are not yet in the output.
-    notes: Vec<(usize, Doc)>,
+    notes: Vec<(usize, Tape)>,
     pending_from: usize,
     /// The counters of the numbered section levels. They start at the offsets.
     section_numbers: Vec<i64>,
@@ -309,6 +359,8 @@ pub(crate) struct Html<'a> {
     /// `true` in native mode: the writer renders callouts and tracked
     /// changes with their own elements. Compat mode keeps the Pandoc output.
     pub(crate) native: bool,
+    /// Reusable buffer for MathML serialization across formulas.
+    pub(crate) math_buf: String,
 }
 
 impl<'a> Html<'a> {
@@ -327,6 +379,7 @@ impl<'a> Html<'a> {
             slides: None,
             slide_group_depth: 0,
             incremental_flags: Vec::new(),
+            out: Sink::recorder(),
             notes: Vec::new(),
             pending_from: 0,
             section_numbers: if matches!(version, Version::Epub2 | Version::Epub3) {
@@ -356,6 +409,7 @@ impl<'a> Html<'a> {
             code_blocks: 0,
             wrote_highlighting: false,
             native: options.native_features,
+            math_buf: String::new(),
         }
     }
 }
@@ -394,15 +448,39 @@ impl Html<'_> {
     /// Returns the attributes of an element: the identifier, the classes and
     /// the key-value pairs.
     pub(crate) fn attrs(&self, attr: &Attr) -> Attrs {
+        if attr.is_empty() {
+            return Attrs::new();
+        }
         let mut out = Attrs::new();
         if !attr.id.is_empty() {
             out.push(("id".into(), self.prefixed(&attr.id)));
         }
-        let classes = unique_classes(&attr.classes);
-        if !classes.is_empty() {
-            out.push(("class".into(), classes.join(" ")));
+        match attr.classes.as_slice() {
+            [] => {}
+            [single] => {
+                if !single.is_empty() {
+                    out.push(("class".into(), single.to_string()));
+                }
+            }
+            many => {
+                let classes = unique_classes(many);
+                if !classes.is_empty() {
+                    out.push(("class".into(), classes.join(" ")));
+                }
+            }
         }
-        out.extend(self.key_values(&attr.attributes));
+        match attr.attributes.as_slice() {
+            [] => {}
+            [(key, value)] => {
+                if !key.is_empty()
+                    && !(self.version == Version::Epub2
+                        && matches!(key.as_str(), "number" | "epub:type"))
+                {
+                    out.push((self.attribute_name(key), value.to_string()));
+                }
+            }
+            many => out.extend(self.key_values(many)),
+        }
         out
     }
 
@@ -410,8 +488,11 @@ impl Html<'_> {
     /// with an empty key, and keeps the first pair of each key with a warning
     /// for each later pair.
     pub(crate) fn key_values(&self, pairs: &[(Text, Text)]) -> Attrs {
+        if pairs.is_empty() {
+            return Attrs::new();
+        }
         let mut seen = Seen::default();
-        let mut out = Attrs::new();
+        let mut out = Attrs::with_capacity(pairs.len());
         for (key, value) in pairs {
             if key.is_empty()
                 || (self.version == Version::Epub2
@@ -425,7 +506,7 @@ impl Html<'_> {
                     .push(LogMessage::DuplicateAttribute(key.clone(), value.clone()));
                 continue;
             }
-            out.push((self.attribute_name(key), value.clone()));
+            out.push((self.attribute_name(key), value.to_string()));
         }
         out
     }
@@ -459,74 +540,228 @@ impl Html<'_> {
         }
     }
 
-    /// Returns the start tag of an element: `<name attr="value">`.
-    pub(crate) fn open(&self, name: &str, attrs: &[(String, String)]) -> Doc {
-        let mut doc = self.tag_start(name, attrs);
-        doc += lit_static(">");
-        doc
+    /// Records what `write` writes and returns the recording.
+    pub(crate) fn record(&mut self, write: impl FnOnce(&mut Self) -> Result<()>) -> Result<Tape> {
+        #[cfg(test)]
+        RECORD_CALLS.with(|c| c.set(c.get() + 1));
+        self.out.begin();
+        let result = write(self);
+        let tape = self.out.end();
+        result.map(|()| tape)
     }
 
-    /// Returns an empty element: `<name attr="value" />`.
-    pub(crate) fn void(&self, name: &str, attrs: &[(String, String)]) -> Doc {
-        let mut doc = self.tag_start(name, attrs);
-        doc += lit_static(" />");
-        doc
+    /// Records what `write` writes as a document, for a template.
+    pub(crate) fn record_doc(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Doc> {
+        let tape = self.record(write)?;
+        let doc = tape.to_doc();
+        self.out.recycle(tape);
+        Ok(doc)
     }
 
-    fn tag_start(&self, name: &str, attrs: &[(String, String)]) -> Doc {
-        let mut doc = Doc::literal_parts(&["<", name]);
+    /// Writes a recording and keeps its memory for a later recording.
+    pub(crate) fn emit(&mut self, tape: Tape) {
+        self.out.append(&tape);
+        self.out.recycle(tape);
+    }
+
+    /// Computes a value with the warnings of the computation kept back, so
+    /// that the caller can report them later with `report_later`.
+    pub(crate) fn warn_later<T>(&self, compute: impl FnOnce(&Self) -> T) -> (T, Vec<LogMessage>) {
+        let mark = self.warnings.borrow().len();
+        let value = compute(self);
+        let later = self.warnings.borrow_mut().split_off(mark);
+        (value, later)
+    }
+
+    /// Reports the warnings that `warn_later` kept back.
+    pub(crate) fn report_later(&self, later: Vec<LogMessage>) {
+        if !later.is_empty() {
+            self.warnings.borrow_mut().extend(later);
+        }
+    }
+
+    /// Writes the start tag of an element with no attributes.
+    pub(crate) fn open_empty(&mut self, name: &str) {
+        if let Some(tag) = static_open_tag(name) {
+            self.out.text_sized(tag, tag.len());
+        } else {
+            self.out.text_parts(&["<", name, ">"]);
+        }
+    }
+
+    /// Writes the start tag of an element with borrowed `(key, value)` pairs.
+    pub(crate) fn open_str(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        let Some((last, init)) = attrs.split_last() else {
+            self.open_empty(name);
+            return;
+        };
+        self.out.text_parts(&["<", name]);
+        for &(key, value) in init {
+            self.out.space();
+            self.out
+                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+        }
+        self.out.space();
+        self.out
+            .text_parts(&[last.0, "=\"", &escape_attribute_borrowed(last.1), "\">"]);
+    }
+
+    /// Writes the start tag of an element: `<name attr="value">`.
+    pub(crate) fn open(&mut self, name: &str, attrs: &[(String, String)]) {
+        let Some((last, init)) = attrs.split_last() else {
+            self.open_empty(name);
+            return;
+        };
+        self.out.text_parts(&["<", name]);
+        for (key, value) in init {
+            self.out.space();
+            self.out
+                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+        }
+        self.out.space();
+        self.out
+            .text_parts(&[&last.0, "=\"", &escape_attribute_borrowed(&last.1), "\">"]);
+    }
+
+    /// Writes an empty element: `<name attr="value" />`.
+    pub(crate) fn void(&mut self, name: &str, attrs: &[(String, String)]) {
+        let Some((last, init)) = attrs.split_last() else {
+            self.out.text_parts(&["<", name, " />"]);
+            return;
+        };
+        self.out.text_parts(&["<", name]);
+        for (key, value) in init {
+            self.out.space();
+            self.out
+                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+        }
+        self.out.space();
+        self.out
+            .text_parts(&[&last.0, "=\"", &escape_attribute_borrowed(&last.1), "\" />"]);
+    }
+
+    fn tag_start(&mut self, name: &str, attrs: &[(String, String)]) {
+        self.out.text_parts(&["<", name]);
         for (key, value) in attrs {
-            doc += space();
-            doc += Doc::literal_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
+            self.out.space();
+            self.out
+                .text_parts(&[key, "=\"", &escape_attribute_borrowed(value), "\""]);
         }
-        doc
     }
 
-    /// Returns an element with inline content.
-    pub(crate) fn inline_element(&self, name: &str, attrs: &[(String, String)], body: Doc) -> Doc {
-        let mut doc = self.open(name, attrs);
-        doc += body;
-        doc += end_tag(name);
-        doc
+    /// Writes the end tag of an element.
+    pub(crate) fn close(&mut self, name: &str) {
+        if let Some(tag) = static_close_tag(name) {
+            self.out.text_sized(tag, tag.len());
+        } else {
+            self.out.text_parts(&["</", name, ">"]);
+        }
     }
 
-    /// Returns an element with block content on its own lines.
-    fn block_element(&self, name: &str, attrs: &[(String, String)], body: Doc) -> Doc {
-        let mut doc = self.open(name, attrs);
-        doc += lit_static("\n");
-        doc += body;
-        doc += lit_static("\n");
-        doc += end_tag(name);
-        doc
+    /// Writes an element with inline content.
+    pub(crate) fn inline_element(
+        &mut self,
+        name: &str,
+        attrs: &[(String, String)],
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.open(name, attrs);
+        body(self)?;
+        self.close(name);
+        Ok(())
     }
 
-    fn text(&self, text: &str) -> Doc {
+    /// Writes an element with text content.
+    pub(crate) fn text_element(&mut self, name: &str, attrs: &[(String, String)], text: &str) {
+        self.open(name, attrs);
+        self.out.text(text);
+        self.close(name);
+    }
+
+    /// Writes an element with block content on its own lines.
+    fn block_element(
+        &mut self,
+        name: &str,
+        attrs: &[(String, String)],
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.open(name, attrs);
+        self.out.newline();
+        body(self)?;
+        self.out.newline();
+        self.close(name);
+        Ok(())
+    }
+
+    /// Writes an element around a recording, on its own lines.
+    fn block_element_of(&mut self, name: &str, attrs: &[(String, String)], body: Tape) {
+        self.open(name, attrs);
+        self.out.newline();
+        self.emit(body);
+        self.out.newline();
+        self.close(name);
+    }
+
+    fn text(&mut self, text: &str) {
         if self.obfuscating {
-            return lit(&obfuscate(&self.escape_hook(text)));
+            let text = obfuscate(&self.escape_hook(text));
+            self.out.text(&text);
+            return;
         }
-        let mut escaped = escape_text_borrowed(text);
-        if escaped.contains('\u{21A9}') {
+        if text.is_empty() {
+            return;
+        }
+        let mut flags = 0u8;
+        for &b in text.as_bytes() {
+            flags |= TEXT_FLAGS[usize::from(b)];
+        }
+        if flags == 0 || (flags == 4 && !self.wraps()) {
+            self.out.text_sized(text, text.len());
+            return;
+        }
+        let mut escaped = if flags & 1 != 0 {
+            Cow::Owned(escape_text(text, false))
+        } else {
+            Cow::Borrowed(text)
+        };
+        if flags & 2 != 0 && escaped.contains('\u{21A9}') {
             escaped = Cow::Owned(self.escape_hook(&escaped));
         }
-        if self.wraps() && escaped.contains(' ') {
-            words(&escaped)
+        if flags & 4 != 0 && self.wraps() {
+            write_words(&mut self.out, &escaped);
+        } else if flags & 8 == 0 {
+            self.out.text_sized(&escaped, escaped.len());
         } else {
-            literal(escaped)
+            self.out.text(&escaped);
+        }
+    }
+
+    /// Escapes text for inline code or titles without allocating when clean.
+    pub(crate) fn escape_borrowed<'b>(&self, text: &'b str) -> Cow<'b, str> {
+        let escaped = escape_text_borrowed(text);
+        if escaped.contains('\u{21A9}') {
+            Cow::Owned(self.escape_hook(&escaped))
+        } else {
+            escaped
         }
     }
 
     /// The TeX source for MathJax and KaTeX: escaped as an attribute value
     /// (also `"` and `'`), without the presentation selector of U+21A9, and
     /// obfuscated in an e-mail link.
-    fn quoted_text(&self, text: &str) -> Doc {
+    fn quoted_text(&mut self, text: &str) {
         if self.obfuscating {
-            return lit(&obfuscate(text));
+            self.out.text(&obfuscate(text));
+            return;
         }
         let escaped = escape_attribute(text, false);
         if self.wraps() {
-            words(&escaped)
+            write_words(&mut self.out, &escaped);
         } else {
-            lit(&escaped)
+            self.out.text(&escaped);
         }
     }
 
@@ -585,40 +820,181 @@ fn unique_classes(classes: &[Text]) -> Vec<Text> {
         .collect()
 }
 
-/// Adds `next` on a new line, when `next` is not empty.
-fn then_lines(doc: &mut Doc, next: Doc) {
+#[cfg(test)]
+thread_local! {
+    static RECORD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_record_calls() -> usize {
+    RECORD_CALLS.with(|c| c.replace(0))
+}
+
+/// Writes `next` on a new line, when `next` is not empty.
+fn then_lines(out: &mut Sink, next: Tape) {
     if !next.is_empty() {
-        *doc += cr();
-        *doc += next;
+        out.cr();
+        out.append(&next);
     }
+    out.recycle(next);
 }
 
 /// Replaces each character outside ASCII with a hexadecimal character reference.
 fn ascii_references(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_owned();
+    }
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] < 0x80 {
+            i += 1;
         } else {
-            out.push_str(&format!("&#x{:X};", u32::from(c)));
+            out.push_str(&text[start..i]);
+            let ch = text[i..].chars().next().unwrap_or('\0');
+            let _ = write!(out, "&#x{:X};", u32::from(ch));
+            i += ch.len_utf8();
+            start = i;
         }
     }
+    out.push_str(&text[start..]);
     out
 }
 
-/// Returns the start of a tag whose attribute values are escaped already.
-fn tag_start_escaped(name: &str, attrs: &[(String, String)]) -> Doc {
-    let mut doc = Doc::literal_parts(&["<", name]);
-    for (key, value) in attrs {
-        doc += space();
-        doc += Doc::literal_parts(&[key, "=\"", value, "\""]);
+/// Per-byte classification table for [`Html::text`]:
+/// - bit 0 (1): `&`, `<`, `>` (needs HTML text escaping)
+/// - bit 1 (2): `0xE2` (leading byte of U+21A9 presentation selector hook)
+/// - bit 2 (4): ` ` (breakable space when `--wrap=auto`)
+/// - bit 3 (8): `< 0x20` or `>= 0x7F` (non-printable ASCII or non-ASCII)
+const TEXT_FLAGS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut flags = 0u8;
+        if i == b'&' as usize || i == b'<' as usize || i == b'>' as usize {
+            flags |= 1;
+        }
+        if i == 0xE2 {
+            flags |= 2;
+        }
+        if i == b' ' as usize {
+            flags |= 4;
+        }
+        if i < 0x20 || i >= 0x7F {
+            flags |= 8;
+        }
+        table[i] = flags;
+        i += 1;
     }
-    doc
+    table
+};
+
+fn static_open_tag(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "p" => "<p>",
+        "em" => "<em>",
+        "strong" => "<strong>",
+        "code" => "<code>",
+        "li" => "<li>",
+        "ul" => "<ul>",
+        "ol" => "<ol>",
+        "tr" => "<tr>",
+        "td" => "<td>",
+        "th" => "<th>",
+        "thead" => "<thead>",
+        "tbody" => "<tbody>",
+        "tfoot" => "<tfoot>",
+        "table" => "<table>",
+        "blockquote" => "<blockquote>",
+        "pre" => "<pre>",
+        "div" => "<div>",
+        "span" => "<span>",
+        "a" => "<a>",
+        "u" => "<u>",
+        "del" => "<del>",
+        "sup" => "<sup>",
+        "sub" => "<sub>",
+        "q" => "<q>",
+        "dt" => "<dt>",
+        "dd" => "<dd>",
+        "dl" => "<dl>",
+        "h1" => "<h1>",
+        "h2" => "<h2>",
+        "h3" => "<h3>",
+        "h4" => "<h4>",
+        "h5" => "<h5>",
+        "h6" => "<h6>",
+        "section" => "<section>",
+        "aside" => "<aside>",
+        "figure" => "<figure>",
+        "figcaption" => "<figcaption>",
+        "var" => "<var>",
+        "mark" => "<mark>",
+        "kbd" => "<kbd>",
+        "abbr" => "<abbr>",
+        "dfn" => "<dfn>",
+        _ => return None,
+    })
 }
 
-/// Returns the end tag of an element.
-fn end_tag(name: &str) -> Doc {
-    Doc::literal_parts(&["</", name, ">"])
+fn static_close_tag(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "p" => "</p>",
+        "em" => "</em>",
+        "strong" => "</strong>",
+        "code" => "</code>",
+        "li" => "</li>",
+        "ul" => "</ul>",
+        "ol" => "</ol>",
+        "tr" => "</tr>",
+        "td" => "</td>",
+        "th" => "</th>",
+        "thead" => "</thead>",
+        "tbody" => "</tbody>",
+        "tfoot" => "</tfoot>",
+        "table" => "</table>",
+        "blockquote" => "</blockquote>",
+        "pre" => "</pre>",
+        "div" => "</div>",
+        "span" => "</span>",
+        "a" => "</a>",
+        "u" => "</u>",
+        "del" => "</del>",
+        "sup" => "</sup>",
+        "sub" => "</sub>",
+        "q" => "</q>",
+        "dt" => "</dt>",
+        "dd" => "</dd>",
+        "dl" => "</dl>",
+        "h1" => "</h1>",
+        "h2" => "</h2>",
+        "h3" => "</h3>",
+        "h4" => "</h4>",
+        "h5" => "</h5>",
+        "h6" => "</h6>",
+        "section" => "</section>",
+        "aside" => "</aside>",
+        "figure" => "</figure>",
+        "figcaption" => "</figcaption>",
+        "var" => "</var>",
+        "mark" => "</mark>",
+        "kbd" => "</kbd>",
+        "abbr" => "</abbr>",
+        "dfn" => "</dfn>",
+        _ => return None,
+    })
+}
+
+/// Writes the start of a tag whose attribute values are escaped already.
+fn tag_start_escaped(out: &mut Sink, name: &str, attrs: &[(String, String)]) {
+    out.text_parts(&["<", name]);
+    for (key, value) in attrs {
+        out.space();
+        out.text_parts(&[key, "=\"", value, "\""]);
+    }
 }
 
 /// Returns `true` when HTML5 permits the attribute name without a `data-` prefix.
@@ -626,7 +1002,7 @@ fn is_html5_attribute(key: &str) -> bool {
     key.starts_with("data-")
         || key.starts_with("aria-")
         || key.contains(':')
-        || HTML5_ATTRIBUTES.binary_search(&key).is_ok()
+        || is_html5_attribute_name(key)
 }
 
 #[cfg(test)]

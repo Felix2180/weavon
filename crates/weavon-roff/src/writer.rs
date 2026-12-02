@@ -138,14 +138,12 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
         match block {
             Block::Para(text) | Block::Plain(text) => {
                 if lead == Lead::CslEntry && matches!(block, Block::Para(_)) {
-                    let text = if let [
-                        Inline::Span(label_attr, label),
-                        Inline::Span(body_attr, _),
-                        ..,
-                    ] = text.as_slice()
-                        && label_attr.has_class("csl-left-margin")
-                        && body_attr.has_class("csl-right-inline")
+                    let text = if let [Inline::Span(label_b), Inline::Span(body_b), ..] =
+                        text.as_slice()
+                        && label_b.0.has_class("csl-left-margin")
+                        && body_b.0.has_class("csl-right-inline")
                     {
+                        let label = &label_b.1;
                         let trailing_space =
                             matches!(label.last(), Some(Inline::Space | Inline::SoftBreak));
                         let label =
@@ -171,7 +169,8 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 let text = self.paragraph(text, level)?;
                 line(out, &text);
             }
-            Block::Header(n, attr, text) => {
+            Block::Header(b) => {
+                let (n, attr, text) = &**b;
                 let font = if self.format == Format::Ms {
                     inline::Font::BOLD
                 } else {
@@ -209,11 +208,13 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 self.first_para = true;
                 return Ok(Lead::After);
             }
-            Block::CodeBlock(attr, code) => {
+            Block::CodeBlock(b) => {
+                let (attr, code) = &**b;
                 self.code_block(attr, code, out);
                 self.first_para = true;
             }
-            Block::RawBlock(format, text) => {
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
                 if format == self.format.name() {
                     line(out, text);
                 } else {
@@ -239,7 +240,8 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 }
                 self.first_para = true;
             }
-            Block::OrderedList(attributes, items) => {
+            Block::OrderedList(b) => {
+                let (attributes, items) = &**b;
                 let markers = (0..items.len())
                     .map(|index| marker(*attributes, index))
                     .collect::<Vec<_>>();
@@ -319,7 +321,8 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     );
                 }
             }
-            Block::Div(attr, blocks) => {
+            Block::Div(b) => {
+                let (attr, blocks) = &**b;
                 if self.format == Format::Ms {
                     if attr.has_class("csl-bib-body") {
                         csl_macros(attr, out);
@@ -340,10 +343,12 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 }
                 return self.blocks(blocks, out, lead, level + 1);
             }
-            Block::Figure(_, caption, blocks) => {
+            Block::Figure(b) => {
+                let (_, caption, blocks) = &**b;
                 if let [Block::Plain(inlines) | Block::Para(inlines)] = blocks.as_slice()
-                    && let [Inline::Image(_, label, target)] = inlines.as_slice()
+                    && let [Inline::Image(b)] = inlines.as_slice()
                 {
+                    let (_, label, target) = &**b;
                     if self.format == Format::Ms {
                         line(
                             out,
@@ -415,7 +420,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
     fn variables(&mut self, doc: &'doc Pandoc, body: &str) -> Result<Vars> {
         let mut vars = Vars::new();
         for (key, value) in &doc.meta.0 {
-            vars.insert(key, self.meta(value, 0)?);
+            vars.insert(key.as_str(), self.meta(value, 0)?);
         }
         if self.format == Format::Man {
             self.man_title(doc, &mut vars);
@@ -435,7 +440,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                         .map(stringify_meta)
                         .collect::<Vec<_>>()
                         .join("; "),
-                    val => stringify_meta(val),
+                    val => (stringify_meta(val)).into_string(),
                 });
             vars.insert("title-meta", Val::text(self.escape(&title)));
             vars.insert("author-meta", Val::text(self.escape(&author)));
@@ -477,7 +482,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     .iter()
                     .map(|(key, value)| {
                         self.meta(value, level + 1)
-                            .map(|value| (key.clone(), value))
+                            .map(|value| (key.to_string(), value))
                     })
                     .collect::<Result<_>>()?,
             )),

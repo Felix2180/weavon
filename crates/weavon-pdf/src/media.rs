@@ -71,9 +71,10 @@ struct Media<'a, 'host> {
 
 impl Media<'_, '_> {
     fn prepare_inline(&mut self, inline: &mut Inline, options: &mut PdfOptions<'_>) -> Result<()> {
-        let Inline::Image(_, alt, target) = inline else {
+        let Inline::Image(b) = inline else {
             return Ok(());
         };
+        let (_, alt, target) = &mut **b;
         if !self.urls.contains_key(&target.url) {
             if self.urls.len() >= self.context.limits.max_archive_entries {
                 return Err(Error::Pdf(
@@ -92,7 +93,7 @@ impl Media<'_, '_> {
             self.url_bytes_left -= replacement.len() as u64;
             target.url.clone_from(replacement);
         } else {
-            *inline = Inline::Span(
+            *inline = Inline::span(
                 Attr::new(
                     "",
                     vec!["image".into(), "placeholder".into()],
@@ -148,12 +149,13 @@ impl Media<'_, '_> {
                     item.mime_type,
                     base64_encode(&item.contents)
                 )
+                .into()
             }
-            Engine::Wkhtmltopdf => Text::new(),
+            Engine::Wkhtmltopdf => Text::default(),
             _ => {
                 let path = stage_item(self.staging, &mut self.staged, key, item)?;
                 if self.engine == Engine::Typst {
-                    format!("./{}/{path}", self.staging.name()?)
+                    format!("./{}/{path}", self.staging.name()?).into()
                 } else {
                     let source = join(&self.staging.root, &path);
                     if self.converts_svg
@@ -175,7 +177,7 @@ impl Media<'_, '_> {
     }
 
     fn convert_svg(&mut self, source: Text, options: &mut PdfOptions<'_>) -> Result<Text> {
-        let name = format!("{}.pdf", sha1_hex(source.as_bytes()));
+        let name: Text = format!("{}.pdf", sha1_hex(source.as_bytes())).into();
         let pdf = join(&self.staging.root, &name);
         match self.staged.get(&name) {
             Some(None) => return Ok(pdf),
@@ -191,9 +193,9 @@ impl Media<'_, '_> {
                 "pdf".into(),
                 "-a".into(),
                 "--dpi-x".into(),
-                self.dpi.to_string(),
+                self.dpi.to_string().into(),
                 "--dpi-y".into(),
-                self.dpi.to_string(),
+                self.dpi.to_string().into(),
                 "-o".into(),
                 pdf.clone(),
                 source.clone(),
@@ -204,7 +206,7 @@ impl Media<'_, '_> {
             max_stdout_bytes: Some(self.context.limits.max_resource_size),
             max_stderr_bytes: Some(self.context.limits.max_resource_size),
         };
-        let warning = match self.staging.host.run_process_with(&request) {
+        let warning: Text = match self.staging.host.run_process_with(&request) {
             Ok(output) => {
                 check_process_output(&output, options, self.context.limits, false)?;
                 if output.exit_code == 0 {
@@ -215,9 +217,11 @@ impl Media<'_, '_> {
                 "conversion from SVG failed".into()
             }
             Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                return Err(Error::Pdf(format!("rsvg-convert: {error}")));
+                return Err(Error::Pdf(format!("rsvg-convert: {error}").into()));
             }
-            Err(error) => format!("check that rsvg-convert is in path.\n  rsvg-convert: {error}"),
+            Err(error) => {
+                format!("check that rsvg-convert is in path.\n  rsvg-convert: {error}").into()
+            }
         };
         self.context
             .report(LogMessage::CouldNotConvertImage(source.clone(), warning));
@@ -233,11 +237,11 @@ fn stage_item(
 ) -> Result<Text> {
     let path_hint = if key.starts_with("data:") { "" } else { key };
     let mut path = media_key(path_hint, Some(&item.mime_type), &item.contents);
-    let digest = sha1_hex(&item.contents);
+    let digest: Text = sha1_hex(&item.contents).into();
     let head = path.split('/').next().unwrap_or(&path).to_ascii_lowercase();
     // The engine uses these names in the staging directory.
     if head.starts_with("input.") || head == "texput.pdf" {
-        path = format!("{digest}/{path}");
+        path = format!("{digest}/{path}").into();
     }
     if let Some(previous) = staged.get(&path) {
         if previous.as_ref() == Some(&digest) {
@@ -254,7 +258,7 @@ fn stage_item(
 }
 
 fn staging_collision(path: &str) -> Error {
-    Error::Pdf(format!("Image resources use the same staging path {path}."))
+    Error::Pdf(format!("Image resources use the same staging path {path}.").into())
 }
 
 fn load(
@@ -266,7 +270,7 @@ fn load(
     if url.starts_with("data:") {
         return Ok(
             decode_data_uri(url, limit).map(|(mime_type, contents)| MediaItem {
-                mime_type,
+                mime_type: mime_type.into(),
                 contents,
             }),
         );
@@ -288,8 +292,8 @@ fn load(
     else {
         return Ok(None);
     };
-    let candidates = if Path::new(&path).is_absolute() {
-        vec![path.clone()]
+    let candidates: Vec<Text> = if Path::new(&path).is_absolute() {
+        vec![Text::new(&path)]
     } else {
         state
             .resource_path

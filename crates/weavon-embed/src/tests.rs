@@ -508,7 +508,7 @@ impl Host for MockHttp {
                 });
             }
         };
-        Ok((bytes, mime.map(str::to_owned)))
+        Ok((bytes, mime.map(weavon_ast::Text::new)))
     }
 }
 
