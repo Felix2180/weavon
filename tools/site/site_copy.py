@@ -106,8 +106,8 @@ INSTALL_PS1 = f"irm {D.SITE_URL}/install.ps1 | iex"
 CARGO_BINSTALL = f"cargo binstall --git {D.REPO_URL} weavon-cli"
 CARGO_INSTALL = f"cargo install --locked --git {D.REPO_URL} weavon-cli"
 PANDOC_LINK = 'ln -s "$(command -v weavon)" ~/.local/bin/pandoc'
-PYTHON_INSTALL = 'cargo build -p weavon-c --profile dist-lib\npip install ./bindings/python\nexport WEAVON_LIB_PATH="$PWD/target/dist-lib/libweavon_c.dylib"'
-NODE_INSTALL = "cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf\nnpm install ./bindings/node"
+PYTHON_INSTALL = "pip install weavon"
+NODE_INSTALL = "npm install weavon"
 BREW_INSTALL = "brew install weavon/tap/weavon"
 SCOOP_INSTALL = "scoop bucket add weavon https://github.com/weavon/scoop-bucket\nscoop install weavon/weavon"
 ACTION_STEP = "- uses: weavon/weavon@v0.1.0\n  with:\n    as-pandoc: true"
@@ -145,8 +145,8 @@ INSTALL_MORE = [
         ("pre-commit", "commit", "pre-commit", "Runs `weavon` from PATH with no Python or Node setup.", PRE_COMMIT),
     ]),
     ("languages", "Languages", "code", [
-        ("python", "code", "Python", "Calls `libweavon_c` through `ctypes`, with a `compat` module for pypandoc.", PYTHON_INSTALL),
-        ("node", "code", "Node.js", "Runs the WebAssembly module with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
+        ("python", "code", "Python", "Installs prebuilt wheels with bundled `libweavon_c` and a `pypandoc` compat module.", PYTHON_INSTALL),
+        ("node", "code", "Node.js", "Installs bundled WebAssembly with zero npm dependencies on Node.js 22 or later.", NODE_INSTALL),
     ]),
     ("editors", "Editors", "editor", [
         ("vscode", "editor", "VS Code", "Converts files, exports PDF with no TeX, and reports lint findings in Problems.", VSCODE_INSTALL),
@@ -216,7 +216,7 @@ BETTER_PANDOC = {
 <h2 id="workflows-title">Built-in workflows beyond single files</h2>
 {_cards([
     ("folders", "Project files", "weavon.yaml", "Named profiles pick a build target with `--profile NAME`.", None),
-    ("layers", "Batch builds", "weavon build -j N", "Converts folders in parallel and shares parsed bibliographies.", None),
+    ("layers", "Batch builds", "weavon build docs/ --output-dir dist -j N", "Converts folders in parallel and shares parsed bibliographies.", None),
     ("gauge", "Live rebuilds", "weavon watch", "Converts again whenever an input or included file changes.", None),
     ("diff", "Semantic diff", "weavon diff OLD NEW", "Writes Word tracked changes, CriticMarkup, HTML, JSON, or PDF redlines.", "./docx-diff-tracked-changes.html"),
     ("book", "Static site dialects", "-f obsidian", "Reads Obsidian notes and writes Docusaurus, MkDocs, Hugo, Starlight, and MyST.", None),
@@ -1027,19 +1027,19 @@ export default {{ plugins: [weavonPlugin()] }};</code></pre>
 ])}""",
     "howto": {
         "name": "Install Weavon for Python or Node.js",
-        "description": "Build the C library for Python or the WebAssembly module for Node.js and install the local binding package.",
-        "time": "PT5M",
-        "tools": ["Rust 1.99 or later", "Python 3 or Node.js 22"],
+        "description": "Install the Weavon Python package from PyPI or the Node.js package from npm and run an in-process conversion.",
+        "time": "PT1M",
+        "tools": ["Python 3 or Node.js 22"],
         "steps": [
-            {"id": "step-python", "name": "Build and install Python bindings", "text": "Compile `weavon-c`, install `./bindings/python`, and point `WEAVON_LIB_PATH` to the shared library.", "code": PYTHON_INSTALL},
-            {"id": "step-node", "name": "Build and install Node.js bindings", "text": "Compile `weavon-wasm` with the `pdf` feature and install `./bindings/node`.", "code": NODE_INSTALL},
+            {"id": "step-python", "name": "Install the Python package", "text": "Install prebuilt wheels with bundled `libweavon_c` from PyPI. No Rust toolchain or `WEAVON_LIB_PATH` is needed.", "code": PYTHON_INSTALL},
+            {"id": "step-node", "name": "Install the Node.js package", "text": "Install `weavon` from npm with `weavon_wasm.wasm` bundled and zero npm dependencies.", "code": NODE_INSTALL},
             {"id": "step-filter", "name": "Run a typed filter in process", "text": "Parse, walk, and render without spawning a separate filter executable.", "code": 'python3 -c \'import weavon; print(weavon.convert("*Fast*", "html", "markdown"))\''},
         ],
     },
     "faqs": [
         ("How does Weavon replace pypandoc?", "Change your import to `from weavon import compat as pypandoc`. `convert_text`, `convert_file`, and `get_pandoc_version` run in-process via `ctypes` with no `pandoc` binary."),
-        ("Does the Python package require compiled Cython or PyO3 wheels?", "No. It uses Python's standard `ctypes` module to call `libweavon_c` with zero third-party Python dependencies."),
-        ("Which Node.js version does `bindings/node` require?", "It requires Node.js 22 or later, ships complete TypeScript definitions in `index.d.ts`, and has zero npm dependencies."),
+        ("Does the Python package require compiled Cython or PyO3 wheels?", "No. It uses Python's standard `ctypes` module to call the bundled `libweavon_c` library with zero third-party Python dependencies."),
+        ("Which Node.js version does the `weavon` npm package require?", "It requires Node.js 22 or later, bundles `weavon_wasm.wasm`, ships full TypeScript types, and has zero npm dependencies."),
         ("Can I write Pandoc AST filters in Python or TypeScript?", "Yes. Both bindings provide `parse`, bottom-up `walk`, node constructors, and `render` inside your host process."),
     ],
 }
@@ -1095,8 +1095,8 @@ cargo build --release -p weavon-cli</code></pre>
     "faqs": [
         ("Which platforms have prebuilt Weavon binaries?", "The v0.1.0 release provides binaries for macOS (arm64 and x86_64), Linux (x86_64 and arm64), and Windows (x86_64). Installers detect your platform automatically."),
         ("What do I need to build Weavon from source?", "You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
-        ("How do I install the Python package?", "Build the C library with `cargo build -p weavon-c --profile dist-lib`, install with `pip install ./bindings/python`, and set `WEAVON_LIB_PATH`."),
-        ("How do I install the Node package?", "Build WebAssembly with `cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf`, then run `npm install ./bindings/node` on Node.js 22 or later."),
+        ("How do I install the Python package?", "Run `pip install weavon`. Prebuilt wheels bundle `libweavon_c` for macOS, Linux, and Windows with no Rust toolchain needed."),
+        ("How do I install the Node package?", "Run `npm install weavon` on Node.js 22 or later. The package bundles `weavon_wasm.wasm` with zero npm dependencies and full TypeScript types."),
         ("How do I uninstall Weavon?", "Delete the `weavon` binary and the `pandoc` symlink if you created one, or run `cargo uninstall weavon-cli` for Cargo installs."),
     ],
 }
@@ -1307,8 +1307,8 @@ The opt-in Cargo feature reader-pdf reads born-digital PDF in native mode. A tag
 
 - Rust uses the weavon crate, with one Cargo feature for each group of formats, for example format-markdown. PolicyHost limits the files, URL hosts, and programs that a conversion can use.
 - The C ABI is the weavon-c crate with `include/weavon.h`, for conversion (also PDF), diff, chunks, and lint. Each call runs in a sandbox with no files, no network, and no processes, with input and output limits of 64 MiB.
-- Python uses `bindings/python`, which calls the C ABI through ctypes. To install it, run `cargo build -p weavon-c --profile dist-lib` and `pip install ./bindings/python`, and then set `WEAVON_LIB_PATH`. The `dist-lib` profile keeps `panic = "unwind"` so the C library catches panics without aborting the host process.
-- Node.js uses `bindings/node`, which runs the `dist` WebAssembly module and has TypeScript types. It needs Node.js 22 or later. A panic traps inside the WebAssembly instance while the Node process continues, and the Vite plugin resets automatically. To install it, run `cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf`, and then `npm install ./bindings/node`.
+- Python installs from PyPI with `pip install weavon`. Prebuilt wheels bundle `libweavon_c` (built with `dist-lib` so `panic = "unwind"` catches panics without aborting the host process) and call the C ABI through `ctypes` with zero third-party dependencies. For a source build, run `cargo build -p weavon-c --profile dist-lib` and `pip install ./bindings/python`, and set `WEAVON_LIB_PATH`.
+- Node.js installs from npm with `npm install weavon`, bundling the `dist` WebAssembly module (`weavon_wasm.wasm`) with TypeScript types and zero npm dependencies on Node.js 22 or later. A panic traps inside the WebAssembly instance while the Node process continues, and the Vite plugin resets automatically. For a source build, run `cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf` and `npm install ./bindings/node`.
 - Both bindings run in the process with no subprocess, and they give a typed Pandoc AST and a walk function for filters in the host language.
 
 ## WebAssembly

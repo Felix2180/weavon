@@ -1310,8 +1310,8 @@ class SiteSeoTests(unittest.TestCase):
             "- uses: weavon/weavon@v0.1.0",
             "ghcr.io/weavon/weavon",
             "id: weavon-lint",
-            "pip install ./bindings/python",
-            "npm install ./bindings/node",
+            "pip install weavon",
+            "npm install weavon",
             "code --install-extension weavon-0.1.0.vsix",
             "/plugins/weavon.nvim",
         )

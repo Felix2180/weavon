@@ -78,13 +78,9 @@
       "@type": "HowTo",
       "@id": "https://weavon.github.io/weavon/pandoc-python-node-bindings.html#howto",
       "name": "Install Weavon for Python or Node.js",
-      "description": "Build the C library for Python or the WebAssembly module for Node.js and install the local binding package.",
-      "totalTime": "PT5M",
+      "description": "Install the Weavon Python package from PyPI or the Node.js package from npm and run an in-process conversion.",
+      "totalTime": "PT1M",
       "tool": [
-        {
-          "@type": "HowToTool",
-          "name": "Rust 1.99 or later"
-        },
         {
           "@type": "HowToTool",
           "name": "Python 3 or Node.js 22"
@@ -94,15 +90,15 @@
         {
           "@type": "HowToStep",
           "position": 1,
-          "name": "Build and install Python bindings",
-          "text": "Compile weavon-c, install ./bindings/python, and point WEAVON_LIB_PATH to the shared library.",
+          "name": "Install the Python package",
+          "text": "Install prebuilt wheels with bundled libweavon_c from PyPI. No Rust toolchain or WEAVON_LIB_PATH is needed.",
           "url": "https://weavon.github.io/weavon/pandoc-python-node-bindings.html#step-python"
         },
         {
           "@type": "HowToStep",
           "position": 2,
-          "name": "Build and install Node.js bindings",
-          "text": "Compile weavon-wasm with the pdf feature and install ./bindings/node.",
+          "name": "Install the Node.js package",
+          "text": "Install weavon from npm with weavon_wasm.wasm bundled and zero npm dependencies.",
           "url": "https://weavon.github.io/weavon/pandoc-python-node-bindings.html#step-node"
         },
         {
@@ -148,15 +144,15 @@
           "name": "Does the Python package require compiled Cython or PyO3 wheels?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. It uses Python's standard ctypes module to call libweavon_c with zero third-party Python dependencies."
+            "text": "No. It uses Python's standard ctypes module to call the bundled libweavon_c library with zero third-party Python dependencies."
           }
         },
         {
           "@type": "Question",
-          "name": "Which Node.js version does bindings/node require?",
+          "name": "Which Node.js version does the weavon npm package require?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "It requires Node.js 22 or later, ships complete TypeScript definitions in index.d.ts, and has zero npm dependencies."
+            "text": "It requires Node.js 22 or later, bundles weavon_wasm.wasm, ships full TypeScript types, and has zero npm dependencies."
           }
         },
         {
@@ -226,11 +222,8 @@ export default { plugins: [weavonPlugin()] };</code></pre>
 <section id="steps" aria-labelledby="steps-title">
 <h2 id="steps-title">Install the Python or Node package</h2>
 <ol class="steps">
-<li id="step-python"><h3>Build and install Python bindings</h3><p>Compile <code>weavon-c</code>, install <code>./bindings/python</code>, and point <code>WEAVON_LIB_PATH</code> to the shared library.</p><pre><code>cargo build -p weavon-c --profile dist-lib
-pip install ./bindings/python
-export WEAVON_LIB_PATH="$PWD/target/dist-lib/libweavon_c.dylib"</code></pre></li>
-<li id="step-node"><h3>Build and install Node.js bindings</h3><p>Compile <code>weavon-wasm</code> with the <code>pdf</code> feature and install <code>./bindings/node</code>.</p><pre><code>cargo build -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
-npm install ./bindings/node</code></pre></li>
+<li id="step-python"><h3>Install the Python package</h3><p>Install prebuilt wheels with bundled <code>libweavon_c</code> from PyPI. No Rust toolchain or <code>WEAVON_LIB_PATH</code> is needed.</p><pre><code>pip install weavon</code></pre></li>
+<li id="step-node"><h3>Install the Node.js package</h3><p>Install <code>weavon</code> from npm with <code>weavon_wasm.wasm</code> bundled and zero npm dependencies.</p><pre><code>npm install weavon</code></pre></li>
 <li id="step-filter"><h3>Run a typed filter in process</h3><p>Parse, walk, and render without spawning a separate filter executable.</p><pre><code>python3 -c 'import weavon; print(weavon.convert("*Fast*", "html", "markdown"))'</code></pre></li>
 </ol>
 </section>
@@ -239,8 +232,8 @@ npm install ./bindings/node</code></pre></li>
 <h2 class="band-title" id="faq-title" data-reveal>Common questions</h2>
 <div class="faq-list faq" data-stagger>
 <details class="faq-item"><summary>How does Weavon replace pypandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>Change your import to <code class="long">from weavon import compat as pypandoc</code>. <code>convert_text</code>, <code>convert_file</code>, and <code>get_pandoc_version</code> run in-process via <code>ctypes</code> with no <code>pandoc</code> binary.</p></div></div></details>
-<details class="faq-item"><summary>Does the Python package require compiled Cython or PyO3 wheels?</summary><div class="faq-answer"><div class="faq-inner"><p>No. It uses Python's standard <code>ctypes</code> module to call <code>libweavon_c</code> with zero third-party Python dependencies.</p></div></div></details>
-<details class="faq-item"><summary>Which Node.js version does <code>bindings/node</code> require?</summary><div class="faq-answer"><div class="faq-inner"><p>It requires Node.js 22 or later, ships complete TypeScript definitions in <code>index.d.ts</code>, and has zero npm dependencies.</p></div></div></details>
+<details class="faq-item"><summary>Does the Python package require compiled Cython or PyO3 wheels?</summary><div class="faq-answer"><div class="faq-inner"><p>No. It uses Python's standard <code>ctypes</code> module to call the bundled <code>libweavon_c</code> library with zero third-party Python dependencies.</p></div></div></details>
+<details class="faq-item"><summary>Which Node.js version does the <code>weavon</code> npm package require?</summary><div class="faq-answer"><div class="faq-inner"><p>It requires Node.js 22 or later, bundles <code>weavon_wasm.wasm</code>, ships full TypeScript types, and has zero npm dependencies.</p></div></div></details>
 <details class="faq-item"><summary>Can I write Pandoc AST filters in Python or TypeScript?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both bindings provide <code>parse</code>, bottom-up <code>walk</code>, node constructors, and <code>render</code> inside your host process.</p></div></div></details>
 </div>
 </section>

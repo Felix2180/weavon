@@ -6,13 +6,21 @@ The package uses the Weavon C library (`libweavon_c`) through `ctypes`. It start
 
 ## Install
 
-1. Build the C library.
+Install the prebuilt wheel from PyPI. Wheels bundle `libweavon_c` for macOS, Linux, and Windows, so no Rust toolchain or `WEAVON_LIB_PATH` is needed.
+
+```sh
+pip install weavon
+```
+
+### Build from source
+
+1. Build the C library with the `dist-lib` profile (which keeps `panic = "unwind"` for safe C ABI error boundaries).
 
    ```sh
-   cargo build -p weavon-c --release
+   cargo build -p weavon-c --profile dist-lib
    ```
 
-2. Install the package.
+2. Install the local package.
 
    ```sh
    pip install ./bindings/python
@@ -21,7 +29,7 @@ The package uses the Weavon C library (`libweavon_c`) through `ctypes`. It start
 3. Tell the package where the library is. Set `WEAVON_LIB_PATH` to the library file or to its directory.
 
    ```sh
-   export WEAVON_LIB_PATH="$PWD/target/release/libweavon_c.dylib"
+   export WEAVON_LIB_PATH="$PWD/target/dist-lib/libweavon_c.dylib"
    ```
 
 The package looks for the library in this order.

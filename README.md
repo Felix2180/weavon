@@ -271,15 +271,17 @@ one.
 - **pre-commit.** The hooks `weavon-lint`, `weavon-fmt` and
   `weavon-fmt-write` run the `weavon` program on your PATH, so pre-commit
   installs no Python or Node environment for them.
-- **Python and pypandoc.** Change one import line to
+- **Python and pypandoc.** Install with `pip install weavon` (prebuilt wheels
+  bundle `libweavon_c` for macOS, Linux, and Windows). Change one import line to
   `from weavon import compat as pypandoc` and the calls stay the same. The
   package in [`bindings/python`](bindings/python/README.md) calls the C ABI
   through `ctypes`, so the conversion runs in the Python process with no
   `pandoc` program and no subprocess.
-- **Vite, Rollup and Node.js.** The `weavon/vite` plugin turns each Markdown
+- **Vite, Rollup and Node.js.** Install with `npm install weavon` on Node.js 22
+  or later. The `weavon/vite` plugin turns each Markdown
   or HTML file that you import into an ES module with the HTML, the front
   matter and the source text. The package in
-  [`bindings/node`](bindings/node/README.md) runs the WebAssembly module in
+  [`bindings/node`](bindings/node/README.md) bundles the WebAssembly module in
   the process with no npm dependency and no subprocess, and it has TypeScript
   types.
 - **WebAssembly.** The `weavon-wasm` crate builds a browser module with an
