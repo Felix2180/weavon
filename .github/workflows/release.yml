@@ -88,13 +88,15 @@ jobs:
           rustup show
           rustup target add "$TARGET"
       # The workspace `[profile.dist]` sets the size and speed levels of each crate.
-      # For macOS 12 and later the linker writes chained fixups, so dyld
-      # starts the program faster. macOS 11 and earlier cannot run it.
+      # For macOS 12+ on arm64 and macOS 13+ on x86_64 the linker writes chained
+      # fixups, so dyld starts the program faster.
       - name: Build the stripped binary
         shell: bash
         run: |
-          if [[ "$TARGET" == *-apple-darwin ]]; then
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET=12.0
+          elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
           fi
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
           if [[ "$TARGET" == *-apple-darwin ]]; then
