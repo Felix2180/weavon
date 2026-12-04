@@ -54,7 +54,7 @@ fn set_reader(cx: &Cx, options: &mut ReaderOptions, key: &str, value: &Value) ->
                     items.insert(cx.text(&item).map_err(PeekError::thrown)?);
                 }
             }
-            options.abbreviations = items;
+            options.abbreviations = items.into();
         }
         "columns" => options.columns = integral(cx, value)?,
         "default_image_extension" => {

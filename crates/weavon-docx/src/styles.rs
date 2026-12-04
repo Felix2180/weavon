@@ -15,10 +15,63 @@ const DEFAULT_STYLE_STEP_BUDGET: usize = 65_536;
 /// Default maximum number of cached resolved styles per stylesheet.
 const DEFAULT_STYLE_ENTRY_BUDGET: usize = 16_384;
 
+const SF_SOURCE_CODE: u16 = 1 << 0;
+const SF_CAPTION: u16 = 1 << 1;
+const SF_BLOCKQUOTE: u16 = 1 << 2;
+const SF_CODE_CHAR: u16 = 1 << 3;
+const SF_HYPERLINK: u16 = 1 << 4;
+const SF_FIRST_COMPACT: u16 = 1 << 5;
+const SF_FIRST_DEF_TERM: u16 = 1 << 6;
+const SF_FIRST_DEF_BODY: u16 = 1 << 7;
+const SF_INHERITED_MASK: u16 =
+    SF_SOURCE_CODE | SF_CAPTION | SF_BLOCKQUOTE | SF_CODE_CHAR | SF_HYPERLINK;
+
+const HEADING_ZERO: u8 = 7;
+const HEADING_IGNORED: u8 = 8;
+
+fn classify_heading(name: &str) -> u8 {
+    let Some(rest) = strip_heading_prefix(name) else {
+        return 0;
+    };
+    if rest.is_empty() {
+        return 0;
+    }
+    let Ok(n) = rest.trim().parse::<i64>() else {
+        return 0;
+    };
+    if n == 0 {
+        HEADING_ZERO
+    } else if (1..=6).contains(&n) {
+        n as u8
+    } else {
+        HEADING_IGNORED
+    }
+}
+
+fn classify_meta_key(name: &str) -> u8 {
+    if name.eq_ignore_ascii_case("title") {
+        1
+    } else if name.eq_ignore_ascii_case("subtitle") {
+        2
+    } else if name.eq_ignore_ascii_case("author") {
+        3
+    } else if name.eq_ignore_ascii_case("date") {
+        4
+    } else if name.eq_ignore_ascii_case("abstract") {
+        5
+    } else {
+        0
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct StyleNameNode {
     name: Arc<str>,
     parent: Option<Arc<StyleNameNode>>,
+    flags: u16,
+    own_heading: u8,
+    heading: u8,
+    meta_key: u8,
 }
 
 /// Shared, cheaply cloneable style-name ancestry list (most specific first).
@@ -31,7 +84,7 @@ pub struct StyleNames(Option<Arc<StyleNameNode>>);
 
 impl StyleNames {
     /// Creates an empty style-name ancestry without allocating.
-    #[inline]
+    #[inline(always)]
     pub fn new() -> Self {
         Self(None)
     }
@@ -39,9 +92,63 @@ impl StyleNames {
     /// Prepends `name` onto an existing shared parent ancestry in O(1).
     #[inline]
     pub fn cons(name: Arc<str>, parent: StyleNames) -> Self {
+        let mut flags = parent
+            .0
+            .as_deref()
+            .map_or(0, |p| p.flags & SF_INHERITED_MASK);
+        let n = name.as_ref();
+        if n.eq_ignore_ascii_case("Source Code") || n.eq_ignore_ascii_case("SourceCode") {
+            flags |= SF_SOURCE_CODE;
+        }
+        if n.eq_ignore_ascii_case("caption")
+            || n.eq_ignore_ascii_case("table caption")
+            || n.eq_ignore_ascii_case("image caption")
+        {
+            flags |= SF_CAPTION;
+        }
+        if n.eq_ignore_ascii_case("block text")
+            || n.eq_ignore_ascii_case("quote")
+            || n.eq_ignore_ascii_case("intense quote")
+            || n.eq_ignore_ascii_case("quotation")
+            || n.eq_ignore_ascii_case("blockquote")
+            || n.eq_ignore_ascii_case("cita")
+        {
+            flags |= SF_BLOCKQUOTE;
+        }
+        if is_code_char_style(n) {
+            flags |= SF_CODE_CHAR;
+        }
+        if is_hyperlink_style(n) {
+            flags |= SF_HYPERLINK;
+        }
+        if n.eq_ignore_ascii_case("Compact") {
+            flags |= SF_FIRST_COMPACT;
+        }
+        if n.eq_ignore_ascii_case("Definition Term") {
+            flags |= SF_FIRST_DEF_TERM;
+        }
+        if n.eq_ignore_ascii_case("Definition") {
+            flags |= SF_FIRST_DEF_BODY;
+        }
+        let own_heading = classify_heading(n);
+        let heading = if own_heading != 0 {
+            own_heading
+        } else {
+            parent.0.as_deref().map_or(0, |p| p.heading)
+        };
+        let own_meta = classify_meta_key(n);
+        let meta_key = if own_meta != 0 {
+            own_meta
+        } else {
+            parent.0.as_deref().map_or(0, |p| p.meta_key)
+        };
         Self(Some(Arc::new(StyleNameNode {
             name,
             parent: parent.0,
+            flags,
+            own_heading,
+            heading,
+            meta_key,
         })))
     }
 
@@ -55,21 +162,96 @@ impl StyleNames {
     }
 
     /// Returns the most specific style name, if any.
-    #[inline]
+    #[inline(always)]
     pub fn first(&self) -> Option<&str> {
         self.0.as_deref().map(|node| node.name.as_ref())
     }
 
     /// Iterates style names from most specific to least specific.
+    #[cfg(test)]
     #[inline]
     pub fn iter(&self) -> StyleNamesIter<'_> {
         StyleNamesIter(self.0.as_deref())
     }
+
+    #[inline(always)]
+    fn flags(&self) -> u16 {
+        self.0.as_deref().map_or(0, |n| n.flags)
+    }
+
+    /// Returns `true` if any ancestor is a source-code paragraph style.
+    #[inline(always)]
+    pub(crate) fn is_source_code(&self) -> bool {
+        self.flags() & SF_SOURCE_CODE != 0
+    }
+
+    /// Returns `true` if any ancestor is a caption paragraph style.
+    #[inline(always)]
+    pub(crate) fn is_caption(&self) -> bool {
+        self.flags() & SF_CAPTION != 0
+    }
+
+    /// Returns `true` if any ancestor is a blockquote paragraph style.
+    #[inline(always)]
+    pub(crate) fn is_blockquote(&self) -> bool {
+        self.flags() & SF_BLOCKQUOTE != 0
+    }
+
+    /// Returns `true` if any ancestor is an inline-code character style.
+    #[inline(always)]
+    pub(crate) fn is_code_char(&self) -> bool {
+        self.flags() & SF_CODE_CHAR != 0
+    }
+
+    /// Returns `true` if any ancestor is a hyperlink character style.
+    #[inline(always)]
+    pub(crate) fn is_hyperlink(&self) -> bool {
+        self.flags() & SF_HYPERLINK != 0
+    }
+
+    /// Returns `true` if the primary style name is `Compact`.
+    #[inline(always)]
+    pub(crate) fn is_compact(&self) -> bool {
+        self.flags() & SF_FIRST_COMPACT != 0
+    }
+
+    /// Returns `true` if the primary style name is `Definition Term`.
+    #[inline(always)]
+    pub(crate) fn is_def_term(&self) -> bool {
+        self.flags() & SF_FIRST_DEF_TERM != 0
+    }
+
+    /// Returns `true` if the primary style name is `Definition`.
+    #[inline(always)]
+    pub(crate) fn is_def_body(&self) -> bool {
+        self.flags() & SF_FIRST_DEF_BODY != 0
+    }
+
+    /// Returns the metadata style key (`title`, `subtitle`, `author`, `date`, `abstract`), if any.
+    #[inline(always)]
+    pub(crate) fn meta_key(&self) -> Option<&'static str> {
+        match self.0.as_deref().map_or(0, |n| n.meta_key) {
+            1 => Some("title"),
+            2 => Some("subtitle"),
+            3 => Some("author"),
+            4 => Some("date"),
+            5 => Some("abstract"),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when [`heading_info`] would return `Some`.
+    #[inline(always)]
+    pub(crate) fn is_heading(&self) -> bool {
+        matches!(self.0.as_deref().map_or(0, |n| n.heading), 1..=HEADING_ZERO)
+    }
 }
 
 /// Iterator over a [`StyleNames`] ancestry chain (most specific first).
+#[cfg(test)]
 pub struct StyleNamesIter<'a>(Option<&'a StyleNameNode>);
 
+#[cfg(test)]
 impl<'a> Iterator for StyleNamesIter<'a> {
     type Item = &'a str;
 
@@ -102,7 +284,7 @@ pub enum VertAlign {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunProps {
     flags: u32,
-    style: Option<Box<RunStyle>>,
+    style: Option<Arc<RunStyle>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -136,6 +318,8 @@ impl RunProps {
     const PRESENT_SHIFT: u32 = 8;
     const ALIGN_SHIFT: u32 = 16;
     const ALIGN_MASK: u32 = 0b11 << Self::ALIGN_SHIFT;
+    const CODE_CHAR_BIT: u32 = 1 << 18;
+    const HYPERLINK_BIT: u32 = 1 << 19;
     const WRAPPER_FLAGS: u32 = RunFlag::Bold.mask()
         | RunFlag::Italic.mask()
         | RunFlag::Strike.mask()
@@ -143,18 +327,30 @@ impl RunProps {
         | RunFlag::Underline.mask()
         | RunFlag::SmallCaps.mask()
         | RunFlag::Highlight.mask()
-        | Self::ALIGN_MASK;
+        | Self::ALIGN_MASK
+        | Self::CODE_CHAR_BIT;
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn is_on(&self, flag: RunFlag) -> bool {
         self.flags & flag.mask() != 0
     }
 
-    #[inline]
+    #[inline(always)]
+    pub(super) fn is_code_char(&self) -> bool {
+        self.flags & Self::CODE_CHAR_BIT != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn is_hyperlink(&self) -> bool {
+        self.flags & Self::HYPERLINK_BIT != 0
+    }
+
+    #[inline(always)]
     pub(super) fn has_formatting(&self) -> bool {
         self.flags & Self::WRAPPER_FLAGS != 0 || self.style.is_some()
     }
 
+    #[inline(always)]
     pub(super) fn set(&mut self, flag: RunFlag, value: Option<bool>) {
         let bit = flag.mask();
         let present = bit << Self::PRESENT_SHIFT;
@@ -164,6 +360,7 @@ impl RunProps {
         }
     }
 
+    #[inline(always)]
     pub(super) fn vert_align(&self) -> Option<VertAlign> {
         match (self.flags & Self::ALIGN_MASK) >> Self::ALIGN_SHIFT {
             1 => Some(VertAlign::Baseline),
@@ -183,16 +380,14 @@ impl RunProps {
         self.flags = (self.flags & !Self::ALIGN_MASK) | (bits << Self::ALIGN_SHIFT);
     }
 
+    #[inline(always)]
     pub(super) fn font(&self) -> Option<&str> {
-        self.style.as_ref()?.font.as_deref()
+        self.style.as_deref()?.font.as_deref()
     }
 
+    #[inline(always)]
     pub(super) fn style_name(&self) -> Option<&str> {
-        self.style.as_ref()?.style_name.as_deref()
-    }
-
-    pub(super) fn style_names(&self) -> impl Iterator<Item = &str> {
-        self.style.iter().flat_map(|style| style.style_names.iter())
+        self.style.as_deref()?.style_name.as_deref()
     }
 
     /// Parses a `w:rPr` element.
@@ -201,7 +396,7 @@ impl RunProps {
         let mut style_id_str: Option<&str> = None;
         Self::parse_into(el, ns, &mut p, &mut style_id_str);
         if let Some(v) = style_id_str {
-            p.style.get_or_insert_default().style_id = Some(Arc::from(v));
+            Arc::make_mut(p.style.get_or_insert_default()).style_id = Some(Arc::from(v));
         }
         p
     }
@@ -282,17 +477,18 @@ impl RunProps {
                 .or_else(|| ns.w_attr(fonts, "hAnsi"))
                 .or_else(|| ns.w_attr(fonts, "cs"))
         }) {
-            p.style.get_or_insert_default().font = Some(Arc::from(font));
+            Arc::make_mut(p.style.get_or_insert_default()).font = Some(Arc::from(font));
         }
     }
 
     /// Returns `true` if either `strike` or `dstrike` is active.
-    #[inline]
+    #[inline(always)]
     pub fn is_strikeout(&self) -> bool {
         self.is_on(RunFlag::Strike) || self.is_on(RunFlag::DoubleStrike)
     }
 
     /// Overlays `other` (more specific) onto `self` (base).
+    #[inline]
     pub fn overlay(&mut self, other: &RunProps) {
         let present = other.flags & (0xff << Self::PRESENT_SHIFT);
         let mut mask = present | (present >> Self::PRESENT_SHIFT);
@@ -300,8 +496,17 @@ impl RunProps {
             mask |= Self::ALIGN_MASK;
         }
         self.flags = (self.flags & !mask) | other.flags;
-        if let Some(font) = other.style.as_ref().and_then(|style| style.font.as_ref()) {
-            self.style.get_or_insert_default().font = Some(font.clone());
+        if let Some(other_style) = other.style.as_ref()
+            && let Some(font) = other_style.font.as_ref()
+        {
+            if self.style.is_none()
+                && other_style.style_id.is_none()
+                && other_style.style_name.is_none()
+            {
+                self.style = Some(Arc::clone(other_style));
+            } else {
+                Arc::make_mut(self.style.get_or_insert_default()).font = Some(Arc::clone(font));
+            }
         }
     }
 }
@@ -365,12 +570,22 @@ fn parse_jc_alignment(jc: &str) -> Alignment {
     }
 }
 
+/// Extra metadata collected in the same single pass over `<w:pPr>`.
+#[derive(Clone, Copy, Default)]
+pub struct ParaPrExtras<'a> {
+    /// Direct `<w:rPr>` child of `<w:pPr>` (for tracked paragraph mark changes).
+    pub r_pr: Option<ElemRef<'a>>,
+    /// Whether `<w:pPr>/<w:pBdr>/<w:bottom>` is present.
+    pub bottom_border: bool,
+}
+
 impl ParaProps {
     /// Parses a `w:pPr` element.
     pub fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
         let mut p = Self::default();
         let mut style_id_str: Option<&str> = None;
-        Self::parse_direct(el, ns, &mut p, &mut style_id_str);
+        let mut extras = ParaPrExtras::default();
+        Self::parse_direct(el, ns, &mut p, &mut style_id_str, &mut extras);
         if let Some(v) = style_id_str {
             p.style_id = Some(Arc::from(v));
         }
@@ -382,6 +597,7 @@ impl ParaProps {
         ns: &DocxNs,
         p: &mut Self,
         style_id_out: &mut Option<&'a str>,
+        extras: &mut ParaPrExtras<'a>,
     ) {
         for child in el.elements() {
             if !ns.in_w(child) {
@@ -395,15 +611,26 @@ impl ParaProps {
                     }
                 }
                 "numPr" => {
-                    let num_id = ns
-                        .w_child(child, "numId")
-                        .and_then(|c| ns.w_attr(c, "val"))
-                        .map(Text::from);
-                    let ilvl = ns
-                        .w_child(child, "ilvl")
-                        .and_then(|c| ns.w_attr(c, "val"))
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(0);
+                    let mut num_id = None;
+                    let mut ilvl = 0i64;
+                    for nc in child.elements() {
+                        if !ns.in_w(nc) {
+                            continue;
+                        }
+                        match nc.local() {
+                            "numId" if num_id.is_none() => {
+                                num_id = ns.w_attr(nc, "val").map(Text::from);
+                            }
+                            "ilvl" => {
+                                if let Some(v) =
+                                    ns.w_attr(nc, "val").and_then(|v| v.parse::<i64>().ok())
+                                {
+                                    ilvl = v;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if let Some(num_id) = num_id {
                         p.num_pr = Some(NumPr { num_id, ilvl });
                     }
@@ -436,6 +663,12 @@ impl ParaProps {
                     {
                         p.drop_cap = true;
                     }
+                }
+                "rPr" if extras.r_pr.is_none() => {
+                    extras.r_pr = Some(child);
+                }
+                "pBdr" if !extras.bottom_border => {
+                    extras.bottom_border = ns.w_child(child, "bottom").is_some();
                 }
                 _ => {}
             }
@@ -483,7 +716,8 @@ struct ResolvedStyle {
     para_props: ParaProps,
     style_indent_left: i64,
     run_props: RunProps,
-    primary_name: Option<Arc<str>>,
+    /// Pre-built `RunStyle` (without font) shared via `Arc::clone` when `keep_styles` is active.
+    run_style: Arc<RunStyle>,
     is_verbatim: bool,
     is_hyperlink: bool,
     /// Number of styles in the resolved inheritance chain (`1..=MAX_STYLE_CHAIN`).
@@ -538,16 +772,23 @@ fn extend_resolved(id: &str, def: &StyleDef, parent: Option<&ResolvedStyle>) -> 
         Arc::clone(&def.name),
         parent.map_or_else(StyleNames::new, |p| p.names.clone()),
     );
-    let is_verbatim = parent.is_some_and(|p| p.is_verbatim) || is_code_char_style(&def.name);
-    let is_hyperlink = parent.is_some_and(|p| p.is_hyperlink) || is_hyperlink_style(&def.name);
+    let is_verbatim = names.is_code_char();
+    let is_hyperlink = names.is_hyperlink();
     let depth = parent.map_or(0, |p| p.depth) + 1;
+    let id_arc: Arc<str> = Arc::from(id);
+    let run_style = Arc::new(RunStyle {
+        font: None,
+        style_id: Some(Arc::clone(&id_arc)),
+        style_name: Some(Arc::clone(&def.name)),
+        style_names: names.clone(),
+    });
     ResolvedStyle {
-        id_arc: Arc::from(id),
+        id_arc,
         names,
         para_props,
         style_indent_left,
         run_props,
-        primary_name: Some(Arc::clone(&def.name)),
+        run_style,
         is_verbatim,
         is_hyperlink,
         depth,
@@ -559,27 +800,31 @@ fn build_resolved_from_chain(id: &str, chain: &[&StyleDef]) -> ResolvedStyle {
     let mut para_props = ParaProps::default();
     let mut run_props = RunProps::default();
     let mut names = StyleNames::new();
-    let mut is_verbatim = false;
-    let mut is_hyperlink = false;
     for def in chain.iter().rev() {
         para_props.overlay(&def.p_pr);
         run_props.overlay(&def.r_pr);
         names = StyleNames::cons(Arc::clone(&def.name), names);
-        is_verbatim |= is_code_char_style(&def.name);
-        is_hyperlink |= is_hyperlink_style(&def.name);
     }
+    let is_verbatim = names.is_code_char();
+    let is_hyperlink = names.is_hyperlink();
     let style_indent_left = para_props
         .indent_left
         .unwrap_or(0)
         .saturating_sub(para_props.indent_hanging.unwrap_or(0));
-    let primary_name = chain.first().map(|d| Arc::clone(&d.name));
+    let id_arc: Arc<str> = Arc::from(id);
+    let run_style = Arc::new(RunStyle {
+        font: None,
+        style_id: Some(Arc::clone(&id_arc)),
+        style_name: chain.first().map(|d| Arc::clone(&d.name)),
+        style_names: names.clone(),
+    });
     ResolvedStyle {
-        id_arc: Arc::from(id),
+        id_arc,
         names,
         para_props,
         style_indent_left,
         run_props,
-        primary_name,
+        run_style,
         is_verbatim,
         is_hyperlink,
         depth: chain.len(),
@@ -776,18 +1021,18 @@ impl StyleSheet {
         self.cache.borrow().steps_used
     }
 
-    /// Parses an optional `<w:pPr>` element and resolves paragraph properties
-    /// and style-name ancestry in one step without allocating a throwaway
-    /// `style_id` string.
-    pub fn resolve_para_el(
+    /// Parses an optional `<w:pPr>` element and resolves paragraph properties,
+    /// style-name ancestry, and direct `<w:rPr>`/`<w:pBdr>` info in one pass.
+    pub fn resolve_para_el<'a>(
         &self,
-        p_pr_el: Option<ElemRef<'_>>,
+        p_pr_el: Option<ElemRef<'a>>,
         ns: &DocxNs,
-    ) -> (ParaProps, StyleNames) {
+    ) -> (ParaProps, StyleNames, ParaPrExtras<'a>) {
         let mut direct = ParaProps::default();
         let mut direct_style_id: Option<&str> = None;
+        let mut extras = ParaPrExtras::default();
         if let Some(el) = p_pr_el {
-            ParaProps::parse_direct(el, ns, &mut direct, &mut direct_style_id);
+            ParaProps::parse_direct(el, ns, &mut direct, &mut direct_style_id, &mut extras);
         }
         let style_id = direct_style_id.or(self.default_para_style.as_deref());
 
@@ -831,7 +1076,7 @@ impl StyleSheet {
         resolved_p.direct_indent_hanging = direct.direct_indent_hanging;
         resolved_p.direct_jc = direct.direct_jc;
         resolved_p.style_indent_left = style_left;
-        (resolved_p, names)
+        (resolved_p, names, extras)
     }
 
     /// Parses an optional `<w:rPr>` element and resolves run properties from
@@ -861,18 +1106,38 @@ impl StyleSheet {
                 if (!keep_styles || cached.is_verbatim) && !(in_link && cached.is_hyperlink) {
                     out.overlay(&cached.run_props);
                 }
-                let style = out.style.get_or_insert_default();
-                style.style_id = Some(Arc::clone(&cached.id_arc));
-                style.style_name = cached.primary_name.clone();
-                style.style_names = cached.names.clone();
+                if cached.is_verbatim {
+                    out.flags |= RunProps::CODE_CHAR_BIT;
+                }
+                if cached.is_hyperlink {
+                    out.flags |= RunProps::HYPERLINK_BIT;
+                }
+                if keep_styles {
+                    if out.style.is_none() {
+                        out.style = Some(Arc::clone(&cached.run_style));
+                    } else {
+                        let style = Arc::make_mut(out.style.get_or_insert_default());
+                        style.style_id = cached.run_style.style_id.clone();
+                        style.style_name = cached.run_style.style_name.clone();
+                        style.style_names = cached.run_style.style_names.clone();
+                    }
+                }
             } else {
-                let sid: Arc<str> = Arc::from(style_id);
-                out.style = Some(Box::new(RunStyle {
-                    style_id: Some(Arc::clone(&sid)),
-                    style_name: Some(sid),
-                    style_names: StyleNames::from_vec(vec![Text::from(style_id)]),
-                    ..RunStyle::default()
-                }));
+                if is_code_char_style(style_id) {
+                    out.flags |= RunProps::CODE_CHAR_BIT;
+                }
+                if is_hyperlink_style(style_id) {
+                    out.flags |= RunProps::HYPERLINK_BIT;
+                }
+                if keep_styles {
+                    let sid: Arc<str> = Arc::from(style_id);
+                    out.style = Some(Arc::new(RunStyle {
+                        style_id: Some(Arc::clone(&sid)),
+                        style_name: Some(sid),
+                        style_names: StyleNames::from_vec(vec![Text::from(style_id)]),
+                        ..RunStyle::default()
+                    }));
+                }
             }
         });
         out.overlay(&direct);
@@ -914,45 +1179,28 @@ fn strip_heading_prefix(name: &str) -> Option<&str> {
 /// Pandoc treats `heading 1`..`heading 6` (and styles derived from them) as
 /// `Header 1..=6`. `heading 0` clamps to level 1 with class `Heading-0`.
 /// Levels 7+ remain normal paragraphs.
+#[inline]
 pub fn heading_info(names: &StyleNames) -> Option<(i64, Option<Text>)> {
-    let mut level: Option<i64> = None;
-    let mut was_zero = false;
-    for name in names.iter() {
-        if let Some(rest) = strip_heading_prefix(name)
-            && !rest.is_empty()
-            && let Ok(n) = rest.trim().parse::<i64>()
-        {
-            if n == 0 {
-                level = Some(1);
-                was_zero = true;
-                break;
-            } else if (1..=6).contains(&n) {
-                level = Some(n);
-                break;
-            } else {
-                // Heading 7..9 is not a Pandoc Header.
-                return None;
-            }
-        }
-    }
-    let level = level?;
+    let node = names.0.as_deref()?;
+    let (level, was_zero) = match node.heading {
+        1..=6 => (i64::from(node.heading), false),
+        HEADING_ZERO => (1, true),
+        _ => return None,
+    };
 
     // If the primary style is a custom style (not standard `heading 1..6`), attach
     // its normalized class name to the Header.
-    let class = names.first().and_then(|primary| {
-        let is_standard = !was_zero
-            && strip_heading_prefix(primary)
-                .is_some_and(|r| r.trim().parse::<i64>().is_ok_and(|n| (1..=6).contains(&n)));
-        if is_standard || primary.is_empty() {
-            None
-        } else {
-            let mut cls = Text::default();
-            for ch in primary.chars() {
-                cls.push(if ch == ' ' { '-' } else { ch });
-            }
-            Some(cls)
+    let is_standard = !was_zero && (1..=6).contains(&node.own_heading);
+    let primary = node.name.as_ref();
+    let class = if is_standard || primary.is_empty() {
+        None
+    } else {
+        let mut cls = Text::default();
+        for ch in primary.chars() {
+            cls.push(if ch == ' ' { '-' } else { ch });
         }
-    });
+        Some(cls)
+    };
 
     Some((level, class))
 }
@@ -1016,14 +1264,14 @@ mod tests {
         let body = ns.w_child(p_doc.root(), "body").expect("body");
         let paras: Vec<_> = ns.w_children(body, "p").collect();
 
-        let (props_a, names_a) = sheet.resolve_para_el(ns.w_child(paras[0], "pPr"), &ns);
+        let (props_a, names_a, _) = sheet.resolve_para_el(ns.w_child(paras[0], "pPr"), &ns);
         assert_eq!(props_a.style_indent_left, 720);
         assert_eq!(heading_info(&names_a), Some((2, Some("Custom-A".into()))));
         assert_eq!(sheet.resolved_count(), CHAIN_DEPTH + 1);
         assert_eq!(sheet.resolution_steps(), CHAIN_DEPTH + 1);
 
         // Resolving UsedB reuses the cached Base49 chain in a single step!
-        let (props_b, names_b) = sheet.resolve_para_el(ns.w_child(paras[1], "pPr"), &ns);
+        let (props_b, names_b, _) = sheet.resolve_para_el(ns.w_child(paras[1], "pPr"), &ns);
         assert_eq!(props_b.style_indent_left, 720);
         assert_eq!(heading_info(&names_b), Some((2, Some("Custom-B".into()))));
         assert_eq!(sheet.resolved_count(), CHAIN_DEPTH + 2);
@@ -1061,8 +1309,8 @@ mod tests {
         let ns = DocxNs::from_doc(&doc);
         let pprs: Vec<_> = ns.w_children(doc.root(), "pPr").collect();
 
-        let (pa, na) = sheet.resolve_para_el(Some(pprs[0]), &ns);
-        let (pb, nb) = sheet.resolve_para_el(Some(pprs[1]), &ns);
+        let (pa, na, _) = sheet.resolve_para_el(Some(pprs[0]), &ns);
+        let (pb, nb, _) = sheet.resolve_para_el(Some(pprs[1]), &ns);
         assert_eq!(pa.style_indent_left, 100);
         assert_eq!(na.iter().collect::<Vec<_>>(), vec!["Style A", "Style B"]);
         assert_eq!(pb.style_indent_left, 200);
@@ -1105,8 +1353,8 @@ mod tests {
         let ns = DocxNs::from_doc(&doc);
         let pprs: Vec<_> = ns.w_children(doc.root(), "pPr").collect();
 
-        let (p1, n1) = sheet.resolve_para_el(Some(pprs[0]), &ns);
-        let (p2, n2) = sheet.resolve_para_el(Some(pprs[1]), &ns);
+        let (p1, n1, _) = sheet.resolve_para_el(Some(pprs[0]), &ns);
+        let (p2, n2, _) = sheet.resolve_para_el(Some(pprs[1]), &ns);
         assert_eq!(p1.style_indent_left, 720);
         assert_eq!(p1, p2);
         assert_eq!(n1.iter().collect::<Vec<_>>(), vec!["Child", "Parent"]);
@@ -1115,8 +1363,8 @@ mod tests {
 
         // Once the 1-slot cache is full, subsequent uncached styles also resolve
         // deterministically across repeated lookups.
-        let (o1, on1) = sheet.resolve_para_el(Some(pprs[2]), &ns);
-        let (o2, on2) = sheet.resolve_para_el(Some(pprs[3]), &ns);
+        let (o1, on1, _) = sheet.resolve_para_el(Some(pprs[2]), &ns);
+        let (o2, on2, _) = sheet.resolve_para_el(Some(pprs[3]), &ns);
         assert_eq!(o1, o2);
         assert_eq!(o1.style_indent_left, 360);
         assert_eq!(
@@ -1134,8 +1382,14 @@ impl RunProps {
     }
 
     pub(super) fn with_style(mut self, name: Option<&str>, names: StyleNames) -> Self {
+        if names.is_code_char() {
+            self.flags |= Self::CODE_CHAR_BIT;
+        }
+        if names.is_hyperlink() {
+            self.flags |= Self::HYPERLINK_BIT;
+        }
         if name.is_some() || names.first().is_some() {
-            let style = self.style.get_or_insert_default();
+            let style = Arc::make_mut(self.style.get_or_insert_default());
             style.style_name = name.map(Arc::from);
             style.style_names = names;
         }

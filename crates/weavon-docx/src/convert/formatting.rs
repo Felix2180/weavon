@@ -1,18 +1,31 @@
+use std::ops::Range;
+
 use weavon_ast::{Attr, Inline, Target, Text};
 
 use super::Converter;
 use super::runs::{RawInline, RunAtom, make_change_span};
-use crate::styles::{RunFlag, RunProps, VertAlign, is_code_char_style};
+use crate::styles::{RunFlag, RunProps, VertAlign};
 
 impl<'a, 'b> Converter<'a, 'b> {
     pub(super) fn render_raw_inlines(&mut self, items: &mut Vec<RawInline>) -> Vec<Inline> {
-        let mut atoms = std::mem::take(&mut self.run_atoms);
-        let inlines = self.render_items(items, &mut atoms);
-        self.run_atoms = atoms;
-        inlines
+        self.render_raw_inlines_tracked(items).0
     }
 
-    fn render_items(&self, items: &mut Vec<RawInline>, atoms: &mut [RunAtom]) -> Vec<Inline> {
+    pub(super) fn render_raw_inlines_tracked(
+        &mut self,
+        items: &mut Vec<RawInline>,
+    ) -> (Vec<Inline>, bool) {
+        let mut atoms = std::mem::take(&mut self.run_atoms);
+        let res = self.render_items(items, &mut atoms);
+        self.run_atoms = atoms;
+        res
+    }
+
+    fn render_items(
+        &self,
+        items: &mut Vec<RawInline>,
+        atoms: &mut [RunAtom],
+    ) -> (Vec<Inline>, bool) {
         if let [
             RawInline::Run {
                 props,
@@ -24,11 +37,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .iter()
                 .all(|atom| !matches!(atom, RunAtom::Inline(_)))
         {
-            let atoms = &mut atoms[range.clone()];
-            let mut out = Vec::with_capacity(atoms.iter().map(atom_token_bound).sum());
-            push_atoms(atoms.iter_mut().map(take_atom), &mut out, 0);
+            let range = range.clone();
+            let mut out =
+                Vec::with_capacity(atoms[range.clone()].iter().map(atom_token_bound).sum());
+            push_atom_range(atoms, range, &mut out, 0);
             items.clear();
-            return out;
+            return (out, false);
         }
 
         let mut settled = Vec::new();
@@ -54,18 +68,59 @@ impl<'a, 'b> Converter<'a, 'b> {
                     props,
                     atoms: range,
                 } => {
-                    let following = std::iter::from_fn(|| {
-                        if matches!(items.peek(), Some(RawInline::Run { props: next, .. }) if *next == props)
-                            && let Some(RawInline::Run { atoms, .. }) = items.next()
-                        {
-                            Some(atoms)
-                        } else {
-                            None
+                    if !props.has_formatting() {
+                        let floor = out.len();
+                        push_atom_range(atoms, range, &mut out, floor);
+                        while matches!(
+                            items.peek(),
+                            Some(RawInline::Run { props: next, .. }) if *next == props
+                        ) {
+                            if let Some(RawInline::Run {
+                                atoms: next_range, ..
+                            }) = items.next()
+                            {
+                                push_atom_range(atoms, next_range, &mut out, floor);
+                            }
                         }
-                    });
-                    let indices = range.chain(following.flatten());
-                    let run = indices.map(|index| take_atom(&mut atoms[index]));
-                    self.render_run_keeping_spaces(&props, run, &mut out);
+                    } else if props.is_code_char() {
+                        let mut text = Text::default();
+                        let mut trailing = Vec::new();
+                        collect_code_atom_range(atoms, range, &mut text, &mut trailing);
+                        while matches!(
+                            items.peek(),
+                            Some(RawInline::Run { props: next, .. }) if *next == props
+                        ) {
+                            if let Some(RawInline::Run {
+                                atoms: next_range, ..
+                            }) = items.next()
+                            {
+                                collect_code_atom_range(
+                                    atoms,
+                                    next_range,
+                                    &mut text,
+                                    &mut trailing,
+                                );
+                            }
+                        }
+                        finish_code_run(&props, text, trailing, &mut out);
+                    } else {
+                        let floor = out.len();
+                        push_atom_range(atoms, range, &mut out, floor);
+                        while matches!(
+                            items.peek(),
+                            Some(RawInline::Run { props: next, .. }) if *next == props
+                        ) {
+                            if let Some(RawInline::Run {
+                                atoms: next_range, ..
+                            }) = items.next()
+                            {
+                                push_atom_range(atoms, next_range, &mut out, floor);
+                            }
+                        }
+                        if out.len() > floor && self.wraps_run(&props) {
+                            self.wrap_rendered_run(&props, &mut out, floor);
+                        }
+                    }
                 }
                 RawInline::Inline(inl) => out.push(inl),
                 RawInline::Tracked {
@@ -73,7 +128,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     info,
                     mut items,
                 } => {
-                    let inner = self.render_items(&mut items, atoms);
+                    let (inner, _) = self.render_items(&mut items, atoms);
                     out.push(make_change_span(class, &info, inner));
                 }
                 RawInline::Link {
@@ -81,7 +136,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     title,
                     mut items,
                 } => {
-                    let inner = self.render_items(&mut items, atoms);
+                    let (inner, _) = self.render_items(&mut items, atoms);
                     emit_wrapped_moving_spaces(inner, &mut out, |core| {
                         Inline::link(
                             Attr::default(),
@@ -105,13 +160,21 @@ impl<'a, 'b> Converter<'a, 'b> {
             settled.extend(out);
         }
         let merged_fmt = normalize_inline_list(settled);
-        lift_edge_spaces_out_of_formatting(merged_fmt)
+        if lift_is_noop(&merged_fmt) {
+            (merged_fmt, false)
+        } else {
+            (
+                lift_edge_spaces_out_of_formatting_unchecked(merged_fmt),
+                true,
+            )
+        }
     }
 
-    /// Returns `true` if [`Converter::render_run_keeping_spaces`] puts the
+    /// Returns `true` if [`Converter::wrap_rendered_run`] puts the
     /// inlines of a run with `props` in formatting or a span.
+    #[inline]
     fn wraps_run(&self, props: &RunProps) -> bool {
-        props.style_names().any(is_code_char_style)
+        props.is_code_char()
             || props.is_on(RunFlag::Underline)
             || props.vert_align().is_some()
             || props.is_strikeout()
@@ -125,69 +188,16 @@ impl<'a, 'b> Converter<'a, 'b> {
                     .is_some_and(|name| !is_default_char_style(name)))
     }
 
-    /// Renders one run and appends its inlines to `out`.
-    ///
-    /// The run is normalized alone, as if it started a new list, so it
-    /// does not merge with the items that `out` already holds.
-    fn render_run_keeping_spaces(
-        &self,
-        props: &RunProps,
-        atoms: impl IntoIterator<Item = RunAtom>,
-        out: &mut Vec<Inline>,
-    ) {
-        if !props.has_formatting() {
-            let floor = out.len();
-            push_atoms(atoms, out, floor);
-            return;
-        }
-        let is_code = props.style_names().any(is_code_char_style);
-        if is_code {
-            let mut text = Text::default();
-            let mut trailing = Vec::new();
-            for atom in atoms {
-                match atom {
-                    RunAtom::Text(t) => text.push_str(&t),
-                    RunAtom::Tab => text.push('\t'),
-                    RunAtom::LineBreak => text.push('\n'),
-                    RunAtom::Inline(inl) => trailing.push(*inl),
-                }
-            }
-            let mut res = Vec::new();
-            if !text.is_empty() {
-                res.push(Inline::code(Attr::default(), text));
-            }
-            res.extend(trailing);
-            match props.vert_align() {
-                Some(VertAlign::Superscript) => res = vec![Inline::Superscript(res)],
-                Some(VertAlign::Subscript) => res = vec![Inline::Subscript(res)],
-                _ => {}
-            }
-            if props.is_on(RunFlag::Highlight) {
-                res = vec![Inline::span(
-                    Attr::new("", vec!["mark".into()], vec![]),
-                    res,
-                )];
-            }
-            out.extend(res);
-            return;
-        }
-
-        // `normalize_inline_list` is a left fold of `push_normalized_inline`,
-        // so the tokens go into the normalized list `out[floor..]` directly.
-        let floor = out.len();
-        push_atoms(atoms, out, floor);
-        if out.len() == floor || !self.wraps_run(props) {
-            return;
-        }
+    /// Wraps `out[floor..]` in Pandoc 3.13's nesting order (innermost -> outermost),
+    /// keeping spaces inside so adjacent runs sharing an outer wrapper merge cleanly
+    /// before edge spaces are lifted out.
+    fn wrap_rendered_run(&self, props: &RunProps, out: &mut Vec<Inline>, floor: usize) {
         let mut inlines = if floor == 0 {
             std::mem::take(out)
         } else {
             out.split_off(floor)
         };
 
-        // Exact Pandoc 3.13 nesting order (innermost -> outermost), keeping spaces
-        // inside so adjacent runs sharing an outer wrapper merge cleanly before
-        // edge spaces are lifted out.
         if props.is_on(RunFlag::Underline) {
             inlines = vec![Inline::Underline(inlines)];
         }
@@ -230,38 +240,100 @@ impl<'a, 'b> Converter<'a, 'b> {
 
         out.extend(inlines);
     }
+
+    #[cfg(test)]
+    fn render_run_keeping_spaces(
+        &self,
+        props: &RunProps,
+        atoms: impl IntoIterator<Item = RunAtom>,
+        out: &mut Vec<Inline>,
+    ) {
+        let mut buf: Vec<RunAtom> = atoms.into_iter().collect();
+        let range = 0..buf.len();
+        if !props.has_formatting() {
+            let floor = out.len();
+            push_atom_range(&mut buf, range, out, floor);
+            return;
+        }
+        if props.is_code_char() {
+            let mut text = Text::default();
+            let mut trailing = Vec::new();
+            collect_code_atom_range(&mut buf, range, &mut text, &mut trailing);
+            finish_code_run(props, text, trailing, out);
+            return;
+        }
+        let floor = out.len();
+        push_atom_range(&mut buf, range, out, floor);
+        if out.len() > floor && self.wraps_run(props) {
+            self.wrap_rendered_run(props, out, floor);
+        }
+    }
 }
 
+#[inline(always)]
 fn take_atom(atom: &mut RunAtom) -> RunAtom {
     std::mem::replace(atom, RunAtom::Tab)
 }
 
-fn push_atoms(atoms: impl IntoIterator<Item = RunAtom>, out: &mut Vec<Inline>, floor: usize) {
-    for atom in atoms {
-        match atom {
+fn collect_code_atom_range(
+    atoms: &mut [RunAtom],
+    range: Range<usize>,
+    text: &mut Text,
+    trailing: &mut Vec<Inline>,
+) {
+    for atom in &mut atoms[range] {
+        match take_atom(atom) {
+            RunAtom::Text(t) => text.push_str(&t),
+            RunAtom::Tab => text.push('\t'),
+            RunAtom::LineBreak => text.push('\n'),
+            RunAtom::Inline(inl) => trailing.push(*inl),
+        }
+    }
+}
+
+fn finish_code_run(props: &RunProps, text: Text, trailing: Vec<Inline>, out: &mut Vec<Inline>) {
+    let mut res = Vec::new();
+    if !text.is_empty() {
+        res.push(Inline::code(Attr::default(), text));
+    }
+    res.extend(trailing);
+    match props.vert_align() {
+        Some(VertAlign::Superscript) => res = vec![Inline::Superscript(res)],
+        Some(VertAlign::Subscript) => res = vec![Inline::Subscript(res)],
+        _ => {}
+    }
+    if props.is_on(RunFlag::Highlight) {
+        res = vec![Inline::span(
+            Attr::new("", vec!["mark".into()], vec![]),
+            res,
+        )];
+    }
+    out.extend(res);
+}
+
+fn push_atom_range(
+    atoms: &mut [RunAtom],
+    range: Range<usize>,
+    out: &mut Vec<Inline>,
+    floor: usize,
+) {
+    for atom in &mut atoms[range] {
+        match take_atom(atom) {
             RunAtom::Text(t) => push_text_tokens(&t, out, floor),
-            RunAtom::Tab => push_normalized_after(out, floor, Inline::Space),
-            RunAtom::LineBreak => push_normalized_after(out, floor, Inline::LineBreak),
+            RunAtom::Tab => push_merging_space_after(out, floor, Inline::Space),
+            RunAtom::LineBreak => out.push(Inline::LineBreak),
             RunAtom::Inline(inline) => push_normalized_after(out, floor, *inline),
         }
     }
 }
 
-/// An upper bound of the number of inlines that `atom` gives in a run.
+/// A fast O(1) capacity estimate for the inlines that `atom` gives in a run.
+#[inline(always)]
 fn atom_token_bound(atom: &RunAtom) -> usize {
-    let RunAtom::Text(text) = atom else {
-        return 1;
-    };
-    let mut count = 0;
-    let mut prev_space = None;
-    for byte in text.bytes() {
-        let space = matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
-        if prev_space != Some(space) {
-            count += 1;
-            prev_space = Some(space);
-        }
+    match atom {
+        RunAtom::Text(text) => text.len() / 3 + 1,
+        _ => 1,
     }
-    count
 }
 
 pub(super) fn tokenize_plain_inlines(text: &str) -> Vec<Inline> {
@@ -304,50 +376,67 @@ pub(super) fn tokenize_text_preserving_edges(text: &str) -> Vec<Inline> {
 /// [`push_normalized_after`]. The result is the same: the normalization
 /// merges adjacent spaces as the tokenizer does.
 fn push_text_tokens(text: &str, out: &mut Vec<Inline>, floor: usize) {
-    let mut rest = text;
-    while !rest.is_empty() {
-        let word_end = rest.find([' ', '\t', '\n', '\r']).unwrap_or(rest.len());
-        if word_end > 0 {
-            push_normalized_after(out, floor, Inline::Str(Text::from(&rest[..word_end])));
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        let start = i;
+        while i < len {
+            let b = bytes[i];
+            if b <= b' ' && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                break;
+            }
+            i += 1;
         }
-        let Some(ch) = rest[word_end..].chars().next() else {
-            break;
-        };
-        let space = if matches!(ch, '\n' | '\r') {
-            Inline::SoftBreak
-        } else {
-            Inline::Space
-        };
-        push_normalized_after(out, floor, space);
-        rest = &rest[word_end + 1..];
+        if i > start {
+            let word = &text[start..i];
+            if out.len() > floor
+                && let Some(Inline::Str(prev)) = out.last_mut()
+            {
+                prev.push_str(word);
+            } else {
+                out.push(Inline::Str(Text::from(word)));
+            }
+        }
+        if i < len {
+            let b = bytes[i];
+            i += 1;
+            let space = if b == b'\n' || b == b'\r' {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            };
+            push_merging_space_after(out, floor, space);
+        }
     }
 }
 
+#[inline(always)]
 pub(super) fn is_space(inline: &Inline) -> bool {
     matches!(inline, Inline::Space | Inline::SoftBreak)
 }
 
 /// Pushes `inline` and merges adjacent white space, as Pandoc does: a
 /// `SoftBreak` takes the place of a `Space`.
+#[inline(always)]
 fn push_merging_space(out: &mut Vec<Inline>, inline: Inline) {
     push_merging_space_after(out, 0, inline);
 }
 
 /// As [`push_merging_space`] for the list `out[floor..]`.
+#[inline(always)]
 fn push_merging_space_after(out: &mut Vec<Inline>, floor: usize, inline: Inline) {
-    let last = if out.len() > floor {
-        out.last_mut()
-    } else {
-        None
-    };
-    match (last, inline) {
-        (Some(last), next) if is_space(last) && is_space(&next) => {
-            if matches!(next, Inline::SoftBreak) {
-                *last = next;
-            }
+    if out.len() > floor
+        && is_space(&inline)
+        && let Some(last) = out.last_mut()
+        && is_space(last)
+    {
+        if matches!(inline, Inline::SoftBreak) {
+            *last = inline;
         }
-        (_, other) => out.push(other),
+        return;
     }
+    out.push(inline);
 }
 
 pub(super) fn flatten_code_inlines(items: &[RawInline], atoms: &[RunAtom]) -> Vec<Inline> {
@@ -452,7 +541,19 @@ fn formatted_parts_mut(inline: &mut Inline) -> Option<(FmtTag, &mut Vec<Inline>)
 
 /// Returns `true` if [`push_normalized_inline`] changes `prev` when it
 /// pushes `next` after it, instead of only pushing `next`.
+#[inline(always)]
 fn merges(prev: &Inline, next: &Inline) -> bool {
+    match (prev, next) {
+        (Inline::Str(_), Inline::Str(_)) => true,
+        (Inline::Str(_), _) | (_, Inline::Str(_)) => false,
+        (Inline::Space | Inline::SoftBreak, Inline::Space | Inline::SoftBreak) => true,
+        (Inline::Space | Inline::SoftBreak, _) | (_, Inline::Space | Inline::SoftBreak) => false,
+        (Inline::Code(b1), Inline::Code(b2)) => b1.0 == b2.0,
+        _ => merges_formatted(prev, next),
+    }
+}
+
+fn merges_formatted(prev: &Inline, next: &Inline) -> bool {
     if let Some((tag_a, children_a)) = formatted_parts(prev)
         && let Some((tag_b, children_b)) = formatted_parts(next)
         && (tag_a == tag_b
@@ -461,11 +562,7 @@ fn merges(prev: &Inline, next: &Inline) -> bool {
     {
         return true;
     }
-    match (prev, next) {
-        (Inline::Str(_), Inline::Str(_)) => true,
-        (Inline::Code(b1), Inline::Code(b2)) => b1.0 == b2.0,
-        _ => is_space(prev) && is_space(next),
-    }
+    false
 }
 
 /// Returns `true` if [`peel_format_tag`] gives `Some` for `children`.
@@ -592,6 +689,10 @@ fn lift_edge_spaces_out_of_formatting(inlines: Vec<Inline>) -> Vec<Inline> {
     if lift_is_noop(&inlines) {
         return inlines;
     }
+    lift_edge_spaces_out_of_formatting_unchecked(inlines)
+}
+
+fn lift_edge_spaces_out_of_formatting_unchecked(inlines: Vec<Inline>) -> Vec<Inline> {
     let mut out = Vec::with_capacity(inlines.len());
     for mut inl in inlines {
         let lifted = if let Some((tag, children)) = formatted_parts_mut(&mut inl) {
@@ -622,23 +723,54 @@ fn lift_edge_spaces_out_of_formatting(inlines: Vec<Inline>) -> Vec<Inline> {
 /// span) has a list of children that is not empty, does not start or end
 /// with a space, and does not change either.
 fn lift_is_noop(inlines: &[Inline]) -> bool {
-    let children_ok = |children: &[Inline]| {
-        children.first().is_some_and(|first| !is_space(first))
-            && children.last().is_some_and(|last| !is_space(last))
-            && lift_is_noop(children)
-    };
-    inlines.iter().enumerate().all(|(i, inl)| {
-        if i > 0 && is_space(inl) && is_space(&inlines[i - 1]) {
-            return false;
-        }
-        if let Some((_, children)) = formatted_parts(inl) {
-            return children_ok(children);
-        }
+    let mut prev_space = false;
+    for inl in inlines {
         match inl {
-            Inline::Span(b) if b.0.get("custom-style").is_some() => children_ok(&b.1),
-            _ => true,
+            Inline::Str(_) => {
+                prev_space = false;
+            }
+            Inline::Space | Inline::SoftBreak => {
+                if prev_space {
+                    return false;
+                }
+                prev_space = true;
+            }
+            Inline::Emph(v)
+            | Inline::Strong(v)
+            | Inline::Underline(v)
+            | Inline::Strikeout(v)
+            | Inline::SmallCaps(v)
+            | Inline::Superscript(v)
+            | Inline::Subscript(v) => {
+                prev_space = false;
+                if !lift_children_ok(v) {
+                    return false;
+                }
+            }
+            Inline::Span(b)
+                if (b.0.id.is_empty()
+                    && b.0.attributes.is_empty()
+                    && b.0.classes.as_slice() == ["mark"])
+                    || b.0.get("custom-style").is_some() =>
+            {
+                prev_space = false;
+                if !lift_children_ok(&b.1) {
+                    return false;
+                }
+            }
+            _ => {
+                prev_space = false;
+            }
         }
-    })
+    }
+    true
+}
+
+#[inline]
+fn lift_children_ok(children: &[Inline]) -> bool {
+    children.first().is_some_and(|first| !is_space(first))
+        && children.last().is_some_and(|last| !is_space(last))
+        && lift_is_noop(children)
 }
 
 fn rewrap_formatted(tag: FmtTag, inner: Vec<Inline>) -> Inline {
@@ -666,12 +798,15 @@ fn peel_format_tag(outer: FmtTag, children: &[Inline], target: FmtTag) -> Option
     Some(rewrap_formatted(outer, vec![deeper]))
 }
 
-pub(super) fn trim_para_edges(mut inlines: Vec<Inline>) -> Vec<Inline> {
-    let start = inlines
-        .iter()
-        .take_while(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
-        .count();
-    if start > 0 {
+#[inline]
+pub(super) fn trim_para_edges_in_place(inlines: &mut Vec<Inline>) {
+    if let Some(first) = inlines.first()
+        && matches!(first, Inline::Space | Inline::SoftBreak | Inline::LineBreak)
+    {
+        let start = inlines
+            .iter()
+            .take_while(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
+            .count();
         inlines.drain(..start);
     }
     while matches!(
@@ -680,6 +815,10 @@ pub(super) fn trim_para_edges(mut inlines: Vec<Inline>) -> Vec<Inline> {
     ) {
         inlines.pop();
     }
+}
+
+pub(super) fn trim_para_edges(mut inlines: Vec<Inline>) -> Vec<Inline> {
+    trim_para_edges_in_place(&mut inlines);
     inlines
 }
 

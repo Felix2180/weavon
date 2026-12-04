@@ -602,16 +602,19 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             .collect()
     }
 
+    #[inline(always)]
     fn top(&self) -> Option<&Frame<'s, 'l>> {
         self.stack.last()
     }
 
+    #[inline(always)]
     fn top_context(&self) -> Result<&'s Context, String> {
         self.top()
             .map(|f| f.context)
             .ok_or_else(|| "Empty context stack".to_string())
     }
 
+    #[inline(always)]
     fn rest(&self) -> &'l str {
         self.line.get(self.cursor.byte_pos..).unwrap_or("")
     }
@@ -820,6 +823,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     }
 
     /// Moves the cursor over `n` characters and gives their byte range.
+    #[inline(always)]
     fn take_chars(&mut self, n: usize) -> Option<Span> {
         if n == 0 {
             return None;

@@ -446,6 +446,9 @@ struct ParsedPara {
     /// with a rule gives only the rule. Headings and metadata paragraphs
     /// do not get the rule.
     rule: bool,
+    /// `true` when lifting edge spaces modified the inline list and could have
+    /// exposed newly adjacent mergeable inlines (e.g. after dropping an empty wrapper).
+    needs_normalize: bool,
 }
 
 impl ParsedPara {
@@ -460,6 +463,7 @@ impl ParsedPara {
             is_bibl_start: false,
             is_bibl_end: false,
             rule: true,
+            needs_normalize: false,
         }
     }
 
@@ -666,7 +670,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<ParsedPara> {
         self.context.check_deadline()?;
         let p_pr_el = ns.w_child(el, "pPr");
-        let (mut props, style_names) = self.styles.resolve_para_el(p_pr_el, ns);
+        let (mut props, style_names, p_pr_extras) = self.styles.resolve_para_el(p_pr_el, ns);
 
         if props.num_pr.is_none()
             && let Some(sid) = props.style_id.as_deref()
@@ -678,8 +682,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             });
         }
 
-        let mark_change = p_pr_el
-            .and_then(|p| ns.w_child(p, "rPr"))
+        let mark_change = p_pr_extras
+            .r_pr
             .map(|rpr| {
                 if let Some(ins) = ns.w_child(rpr, "ins") {
                     ParaMarkChange::Inserted(Box::new(parse_change_info(ins, ns)))
@@ -737,10 +741,10 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
 
         let (mut resolved, seq_info) = self.resolve_fields(raw_inlines)?;
-        let mut inlines = if is_code_para {
-            flatten_code_inlines(&resolved, &self.run_atoms)
+        let (mut inlines, needs_normalize) = if is_code_para {
+            (flatten_code_inlines(&resolved, &self.run_atoms), false)
         } else {
-            self.render_raw_inlines(&mut resolved)
+            self.render_raw_inlines_tracked(&mut resolved)
         };
         resolved.clear();
         self.raw_scratch = resolved;
@@ -758,10 +762,6 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        let bottom_border = p_pr_el
-            .and_then(|p| ns.w_child(p, "pBdr"))
-            .and_then(|borders| ns.w_child(borders, "bottom"))
-            .is_some();
         let extra = if extra_blocks.is_empty() && caption_blocks.is_empty() {
             None
         } else {
@@ -779,7 +779,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             has_seq_any: seq_info.has_any,
             is_bibl_start: seq_info.is_bibl_start,
             is_bibl_end: seq_info.is_bibl_end,
-            rule: bottom_border || is_vml_rule(el, ns),
+            rule: p_pr_extras.bottom_border || (p_pr_el.is_none() && is_vml_rule(el, ns)),
+            needs_normalize,
         })
     }
 }

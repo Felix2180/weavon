@@ -376,16 +376,33 @@ impl<'a, 'b> Converter<'a, 'b> {
         caption_blocks: &mut Vec<Block>,
     ) -> Result<()> {
         let mut children = el.elements();
-        if let Some(child) = children.next()
-            && ns.is_w(child, "t")
+        let Some(first) = children.next() else {
+            return Ok(());
+        };
+        if ns.is_w(first, "t") && children.next().is_none() {
+            if self.in_expanded_note_or_comment() {
+                self.charge_expanded_node()?;
+            }
+            let text = self.run_text(first)?;
+            if !text.is_empty() {
+                push_run_text(&mut self.run_atoms, out, &RunProps::default(), &text, None);
+            }
+            return Ok(());
+        }
+        if ns.is_w(first, "rPr")
+            && let Some(second) = children.next()
+            && ns.is_w(second, "t")
             && children.next().is_none()
         {
             if self.in_expanded_note_or_comment() {
                 self.charge_expanded_node()?;
             }
-            let text = self.run_text(child)?;
-            if !text.is_empty() {
-                push_run_text(&mut self.run_atoms, out, &RunProps::default(), &text, None);
+            let props = self
+                .styles
+                .resolve_run_el(Some(first), ns, self.keep_styles(), in_link);
+            let raw_text = self.run_text(second)?;
+            if !raw_text.is_empty() {
+                push_run_text(&mut self.run_atoms, out, &props, &raw_text, props.font());
             }
             return Ok(());
         }
@@ -558,10 +575,7 @@ fn push_run_text(
 pub(super) fn strip_hyperlink_underline(mut items: Vec<RawInline>) -> Vec<RawInline> {
     for item in &mut items {
         if let RawInline::Run { props, .. } = item
-            && props.style_names().any(|name| {
-                name.eq_ignore_ascii_case("Hyperlink")
-                    || name.eq_ignore_ascii_case("FollowedHyperlink")
-            })
+            && props.is_hyperlink()
         {
             props.set(RunFlag::Underline, None);
         }

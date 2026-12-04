@@ -1028,10 +1028,7 @@ fn convert(
             texts.push(String::from_utf8_lossy(&clean_template(bytes)).into_owned());
         }
     }
-    reader_options.abbreviations = abbreviations(settings, data_dir, context)?
-        .into_iter()
-        .map(Into::into)
-        .collect();
+    reader_options.abbreviations = abbreviations(settings, data_dir, context)?;
     let file_metadata = if settings.metadata_files.is_empty() {
         weavon::ast::Meta::default()
     } else {
@@ -1146,7 +1143,7 @@ fn convert(
             || settings.native.pdf_fallback.is_some());
     let needs_variables = writer_options.template.is_some()
         || !settings.variables.is_empty()
-        || !settings.filters.is_empty()
+        || has_lua_filter
         || embedded_pdf
         || pdf_plan.is_some()
         || matches!(writer, OutputWriter::Script(..))
@@ -1231,12 +1228,18 @@ fn convert(
             }
         };
     }
-    load_translations(
-        document_language(&doc).as_deref(),
-        Phase::Writer,
-        data_dir,
-        context,
-    );
+    let stream_json =
+        can_stream_json && matches!(writer, OutputWriter::Builtin(_)) && to_spec.name == "json";
+    if stream_json {
+        context.set_translations(None);
+    } else {
+        load_translations(
+            document_language(&doc).as_deref(),
+            Phase::Writer,
+            data_dir,
+            context,
+        );
+    }
     // Pandoc shifts the headings after the filters.
     shift_headings(&mut doc, settings.shift_heading_level_by);
     if mode.is_native() {
@@ -1299,7 +1302,7 @@ fn convert(
     }
     // Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS
     // does not double while the Pandoc AST is still live.
-    if can_stream_json && matches!(writer, OutputWriter::Builtin(_)) && to_spec.name == "json" {
+    if stream_json {
         finalize_log_and_warnings(settings, context)?;
         stream_json_output(&doc, output, standalone, settings.eol)?;
         if mode.is_native() {

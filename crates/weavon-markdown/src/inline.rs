@@ -689,10 +689,7 @@ impl Parser {
             out.retain(|x| !matches!(x, Inline::RawInline(b) if b.0.as_str() == NOTHING));
         }
         if self.ext(Extension::Smart) {
-            let abbreviations = std::mem::take(&mut self.abbreviations);
-            let out = join_abbreviations(out, &abbreviations, &self.abbreviation_ends);
-            self.abbreviations = abbreviations;
-            return out;
+            return join_abbreviations(out, &self.abbreviations, &self.abbreviation_ends);
         }
         out
     }

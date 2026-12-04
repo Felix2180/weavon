@@ -333,7 +333,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                 origins.extend((0..items.len()).map(|index| Some(index..index + 1)));
             }
             for item in &mut items {
-                if let BodyItem::Para(p) = item {
+                if let BodyItem::Para(p) = item
+                    && p.needs_normalize
+                {
                     p.inlines = normalize_inline_list(std::mem::take(&mut p.inlines));
                 }
             }
@@ -425,7 +427,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 
     pub(super) fn para_list_info(&self, p: &ParsedPara) -> Option<(Text, i64, ListKind)> {
-        if heading_info(&p.style_names).is_some() {
+        if p.style_names.is_heading() {
             return None;
         }
         let num_pr = p.props.num_pr.as_ref()?;
@@ -605,7 +607,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             {
                 idx += 1;
             } else if !p.inlines.is_empty()
-                && heading_info(&p.style_names).is_none()
+                && !p.style_names.is_heading()
                 && (p
                     .props
                     .num_pr
@@ -715,14 +717,14 @@ fn is_compact_style_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("Compact")
 }
 
+#[inline(always)]
 fn is_compact_style(names: &StyleNames) -> bool {
-    names.first().is_some_and(is_compact_style_name)
+    names.is_compact()
 }
 
+#[inline(always)]
 pub(super) fn is_source_code_style(names: &StyleNames) -> bool {
-    names
-        .iter()
-        .any(|n| n.eq_ignore_ascii_case("Source Code") || n.eq_ignore_ascii_case("SourceCode"))
+    names.is_source_code()
 }
 
 fn caption_blocks(p: &ParsedPara) -> Vec<Block> {
@@ -731,39 +733,24 @@ fn caption_blocks(p: &ParsedPara) -> Vec<Block> {
     text.into_iter().chain(rule).collect()
 }
 
+#[inline(always)]
 pub(super) fn is_caption_style(names: &StyleNames) -> bool {
-    names.iter().any(|n| {
-        ["caption", "table caption", "image caption"]
-            .iter()
-            .any(|style| n.eq_ignore_ascii_case(style))
-    })
+    names.is_caption()
 }
 
+#[inline(always)]
 fn is_def_term_style(names: &StyleNames) -> bool {
-    names
-        .first()
-        .is_some_and(|n| n.eq_ignore_ascii_case("Definition Term"))
+    names.is_def_term()
 }
 
+#[inline(always)]
 fn is_def_body_style(names: &StyleNames) -> bool {
-    names
-        .first()
-        .is_some_and(|n| n.eq_ignore_ascii_case("Definition"))
+    names.is_def_body()
 }
 
+#[inline]
 fn is_blockquote_para(p: &ParsedPara) -> bool {
-    if p.style_names.iter().any(|n| {
-        [
-            "block text",
-            "quote",
-            "intense quote",
-            "quotation",
-            "blockquote",
-            "cita",
-        ]
-        .iter()
-        .any(|style| n.eq_ignore_ascii_case(style))
-    }) {
+    if p.style_names.is_blockquote() {
         return true;
     }
     // Direct paragraph left indent relative to the style's own indent (oracle-verified):
@@ -781,12 +768,9 @@ fn is_blockquote_para(p: &ParsedPara) -> bool {
     false
 }
 
+#[inline(always)]
 fn meta_style_key(names: &StyleNames) -> Option<&'static str> {
-    names.iter().find_map(|n| {
-        ["title", "subtitle", "author", "date", "abstract"]
-            .into_iter()
-            .find(|key| n.eq_ignore_ascii_case(key))
-    })
+    names.meta_key()
 }
 
 fn for_each_origin(

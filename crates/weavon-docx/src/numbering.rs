@@ -98,35 +98,56 @@ impl Numbering {
             let Some(num_id) = ns.w_attr(num, "numId") else {
                 continue;
             };
-            let Some(abs_id) = ns
-                .w_child(num, "abstractNumId")
-                .and_then(|c| ns.w_attr(c, "val"))
-            else {
-                continue;
-            };
+            let mut abs_id: Option<&str> = None;
             let mut overrides: Vec<(i64, NumOverride)> = Vec::new();
-            for ov in ns.w_children(num, "lvlOverride") {
-                let Some(ilvl) = ns.w_attr(ov, "ilvl").and_then(|s| s.parse::<i64>().ok()) else {
+            for child in num.elements() {
+                if !ns.in_w(child) {
                     continue;
-                };
-                let start_override = ns
-                    .w_child(ov, "startOverride")
-                    .and_then(|c| ns.w_attr(c, "val"))
-                    .and_then(|s| s.parse::<i64>().ok());
-                let lvl_override = ns
-                    .w_child(ov, "lvl")
-                    .and_then(|c| parse_lvl(c, &ns))
-                    .map(|(_, d)| d);
-                let entry = NumOverride {
-                    start_override,
-                    lvl_override,
-                };
-                if let Some((_, existing)) = overrides.iter_mut().find(|(k, _)| *k == ilvl) {
-                    *existing = entry;
-                } else {
-                    overrides.push((ilvl, entry));
+                }
+                match child.local() {
+                    "abstractNumId" if abs_id.is_none() => {
+                        abs_id = ns.w_attr(child, "val");
+                    }
+                    "lvlOverride" => {
+                        let Some(ilvl) =
+                            ns.w_attr(child, "ilvl").and_then(|s| s.parse::<i64>().ok())
+                        else {
+                            continue;
+                        };
+                        let mut start_override = None;
+                        let mut lvl_override = None;
+                        for oc in child.elements() {
+                            if !ns.in_w(oc) {
+                                continue;
+                            }
+                            match oc.local() {
+                                "startOverride" if start_override.is_none() => {
+                                    start_override =
+                                        ns.w_attr(oc, "val").and_then(|s| s.parse::<i64>().ok());
+                                }
+                                "lvl" if lvl_override.is_none() => {
+                                    lvl_override = parse_lvl(oc, &ns).map(|(_, d)| d);
+                                }
+                                _ => {}
+                            }
+                        }
+                        let entry = NumOverride {
+                            start_override,
+                            lvl_override,
+                        };
+                        if let Some((_, existing)) = overrides.iter_mut().find(|(k, _)| *k == ilvl)
+                        {
+                            *existing = entry;
+                        } else {
+                            overrides.push((ilvl, entry));
+                        }
+                    }
+                    _ => {}
                 }
             }
+            let Some(abs_id) = abs_id else {
+                continue;
+            };
             if let Some(levels) = out.abstract_nums.get(abs_id) {
                 for (&ilvl, lvl) in levels {
                     if let Some(ps) = &lvl.p_style {
@@ -148,7 +169,11 @@ impl Numbering {
     }
 
     /// Looks up a `(numId, ilvl)` linked to a paragraph style via `w:lvl/w:pStyle`.
+    #[inline]
     pub fn by_style_id(&self, style_id: &str) -> Option<(&str, i64)> {
+        if self.style_to_num.is_empty() {
+            return None;
+        }
         self.style_to_num
             .get(style_id)
             .map(|(n, i)| (n.as_str(), *i))
@@ -226,43 +251,54 @@ impl Numbering {
 
 fn parse_lvl(el: ElemRef<'_>, ns: &DocxNs) -> Option<(i64, LevelDef)> {
     let ilvl = ns.w_attr(el, "ilvl")?.parse::<i64>().ok()?;
-    let start = ns
-        .w_child(el, "start")
-        .and_then(|c| ns.w_attr(c, "val"))
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(1);
-    let num_fmt = ns
-        .w_child(el, "numFmt")
-        .and_then(|c| ns.w_attr(c, "val"))
-        .map(Text::from);
-    let lvl_text = ns
-        .w_child(el, "lvlText")
-        .and_then(|c| ns.w_attr(c, "val"))
-        .unwrap_or("");
-    let font = ns
-        .w_child(el, "rPr")
-        .and_then(|r| ns.w_child(r, "rFonts"))
-        .and_then(|f| {
-            ns.w_attr(f, "ascii")
-                .or_else(|| ns.w_attr(f, "hAnsi"))
-                .or_else(|| ns.w_attr(f, "cs"))
-        })
-        .map(Text::from);
-    let p_style = ns
-        .w_child(el, "pStyle")
-        .and_then(|c| ns.w_attr(c, "val"))
-        .map(Text::from);
-    let indent = ns
-        .w_child(el, "pPr")
-        .and_then(|p| ns.w_child(p, "ind"))
-        .and_then(|ind| ns.w_attr(ind, "left").or_else(|| ns.w_attr(ind, "start")))
-        .and_then(|s| s.parse::<i64>().ok());
+    let mut start: Option<i64> = None;
+    let mut num_fmt: Option<Text> = None;
+    let mut lvl_text: Option<&str> = None;
+    let mut font: Option<Text> = None;
+    let mut p_style: Option<Text> = None;
+    let mut indent: Option<i64> = None;
+    for child in el.elements() {
+        if !ns.in_w(child) {
+            continue;
+        }
+        match child.local() {
+            "start" if start.is_none() => {
+                start = ns.w_attr(child, "val").and_then(|s| s.parse::<i64>().ok());
+            }
+            "numFmt" if num_fmt.is_none() => {
+                num_fmt = ns.w_attr(child, "val").map(Text::from);
+            }
+            "lvlText" if lvl_text.is_none() => {
+                lvl_text = ns.w_attr(child, "val");
+            }
+            "rPr" if font.is_none() => {
+                font = ns
+                    .w_child(child, "rFonts")
+                    .and_then(|f| {
+                        ns.w_attr(f, "ascii")
+                            .or_else(|| ns.w_attr(f, "hAnsi"))
+                            .or_else(|| ns.w_attr(f, "cs"))
+                    })
+                    .map(Text::from);
+            }
+            "pStyle" if p_style.is_none() => {
+                p_style = ns.w_attr(child, "val").map(Text::from);
+            }
+            "pPr" if indent.is_none() => {
+                indent = ns
+                    .w_child(child, "ind")
+                    .and_then(|ind| ns.w_attr(ind, "left").or_else(|| ns.w_attr(ind, "start")))
+                    .and_then(|s| s.parse::<i64>().ok());
+            }
+            _ => {}
+        }
+    }
     Some((
         ilvl,
         LevelDef {
-            start,
+            start: start.unwrap_or(1),
             num_fmt,
-            lvl_text: Text::from(lvl_text),
+            lvl_text: Text::from(lvl_text.unwrap_or("")),
             font,
             p_style,
             indent,

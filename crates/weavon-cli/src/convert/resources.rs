@@ -3,11 +3,12 @@ use std::path::{Component, Path, is_separator};
 
 use weavon::ast::{Inline, Pandoc};
 use weavon::error::io_error;
+use weavon::options::Abbreviations;
 use weavon::{Context, Error, LogMessage, Result};
 
-use super::input::utf8_decoding_error;
+use super::input::{decode_owned, utf8_decoding_error};
 use super::metadata::{data_abbreviations, data_metadata_file, stays_in_metadata_directory};
-use super::{check_utf8, decode, write_error};
+use super::{check_utf8, write_error};
 use crate::cli::HIGHLIGHT_STYLES;
 use crate::settings::{Filter, Settings};
 
@@ -413,13 +414,13 @@ pub fn print_highlight_style(
     Ok(theme.to_json().into_bytes())
 }
 
-/// Returns the abbreviations for the reader: one on each line of the
-/// `--abbreviations` file, else the default list.
+/// Reads the custom abbreviations, one per line. Uses the default list if
+/// the user has no custom file.
 pub(super) fn abbreviations(
     settings: &Settings,
     data_dir: &str,
     context: &mut Context,
-) -> Result<BTreeSet<String>> {
+) -> Result<Abbreviations> {
     let (name, bytes) = match &settings.abbreviations {
         Some(path) => {
             let bytes = context
@@ -432,22 +433,16 @@ pub(super) fn abbreviations(
         // under `--sandbox`; its UTF-8 error names the empty name.
         None => match context.host().read_file(&data_abbreviations(data_dir)) {
             Ok(bytes) => ("", bytes),
-            // Without the file, Pandoc uses its default list.
-            Err(_) => {
-                return Ok(weavon::shared::default_abbreviations()
-                    .iter()
-                    .map(|a| (*a).to_owned())
-                    .collect());
-            }
+            Err(_) => return Ok(Abbreviations::default()),
         },
     };
     check_utf8(name, &bytes)?;
-    let text = decode(name, &bytes, context);
+    let text = decode_owned(name, bytes, context);
     Ok(text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(str::to_owned)
+        .map(Into::into)
         .collect())
 }
 

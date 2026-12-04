@@ -467,6 +467,7 @@ impl Run<'_> {
         Ok(())
     }
 
+    #[inline(always)]
     fn try_choice(&mut self) -> Result<(), BailReason> {
         self.tries += 1;
         if self.tries > MAX_TRIES {
@@ -560,6 +561,7 @@ impl Run<'_> {
 
     /// At byte 0 and at the end of the input there is always a boundary,
     /// as in the set search.
+    #[inline(always)]
     fn at_word_boundary(&self, pos: usize) -> bool {
         let prev = self.input.get(..pos).and_then(|s| s.chars().next_back());
         let next = self.input.get(pos..).and_then(|s| s.chars().next());

@@ -43,30 +43,37 @@ impl<'a> PartRels<'a> {
     }
 }
 
+fn parse_relationship_el(el: ElemRef<'_>) -> Option<Relationship> {
+    if el.local() != "Relationship" {
+        return None;
+    }
+    let mut id = None;
+    let mut kind = None;
+    let mut target = None;
+    let mut external = false;
+    for (name, val) in el.attrs_local() {
+        match name {
+            "Id" if id.is_none() => id = Some(val),
+            "Type" if kind.is_none() => kind = Some(val),
+            "Target" if target.is_none() => target = Some(val),
+            "TargetMode" => external = val.eq_ignore_ascii_case("External"),
+            _ => {}
+        }
+    }
+    Some(Relationship {
+        id: Text::from(id?),
+        kind: Text::from(kind?),
+        target: Text::from(target?),
+        external,
+    })
+}
+
 pub(super) fn parse_relationships(doc: &CompactDoc) -> Vec<Relationship> {
     let mut out = Vec::new();
     for el in doc.root().elements() {
-        if el.local() != "Relationship" {
-            continue;
+        if let Some(rel) = parse_relationship_el(el) {
+            out.push(rel);
         }
-        let Some(id) = el.attr_local("Id") else {
-            continue;
-        };
-        let Some(kind) = el.attr_local("Type") else {
-            continue;
-        };
-        let Some(target) = el.attr_local("Target") else {
-            continue;
-        };
-        let external = el
-            .attr_local("TargetMode")
-            .is_some_and(|m| m.eq_ignore_ascii_case("External"));
-        out.push(Relationship {
-            id: Text::from(id),
-            kind: Text::from(kind),
-            target: Text::from(target),
-            external,
-        });
     }
     out
 }
@@ -83,10 +90,15 @@ pub(super) fn load_part_rels(
     let Some(doc) = parse_xml_optional(bytes, limits) else {
         return HashMap::new();
     };
-    parse_relationships(&doc)
-        .into_iter()
-        .map(|r| (r.id.clone(), r))
-        .collect()
+    let root = doc.root();
+    let count = root.elements().count();
+    let mut map = HashMap::with_capacity(count);
+    for el in root.elements() {
+        if let Some(rel) = parse_relationship_el(el) {
+            map.insert(rel.id.clone(), rel);
+        }
+    }
+    map
 }
 
 fn find_rel_target(part: &str, rels: &RelsMap, suffix: &str) -> Option<String> {
@@ -239,8 +251,11 @@ pub(super) enum NoteKind {
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
+    #[inline(always)]
     pub(super) fn in_expanded_note_or_comment(&self) -> bool {
-        self.active_notes.iter().any(|ids| !ids.is_empty()) || !self.active_comments.is_empty()
+        !self.active_notes[0].is_empty()
+            || !self.active_notes[1].is_empty()
+            || !self.active_comments.is_empty()
     }
 
     pub(super) fn charge_expanded_node(&mut self) -> Result<()> {
@@ -256,24 +271,33 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
         Ok(())
     }
+
+    #[inline(always)]
     pub(super) fn run_text<'d>(&mut self, element: ElemRef<'d>) -> Result<Cow<'d, str>> {
         if self.in_expanded_note_or_comment() {
-            for text in element.text_chunks() {
-                self.expanded_text_bytes_used = self
-                    .expanded_text_bytes_used
-                    .saturating_add(text.len() as u64);
-                if self.expanded_text_bytes_used > self.max_expanded_text_bytes {
-                    return Err(Error::Parse(
-                        format!(
-                            "DOCX note/comment expansion exceeded limit of {} text bytes",
-                            self.max_expanded_text_bytes
-                        )
-                        .into(),
-                    ));
-                }
-            }
+            self.charge_expanded_text(element)?;
         }
         Ok(element.text_cow())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charge_expanded_text(&mut self, element: ElemRef<'_>) -> Result<()> {
+        for text in element.text_chunks() {
+            self.expanded_text_bytes_used = self
+                .expanded_text_bytes_used
+                .saturating_add(text.len() as u64);
+            if self.expanded_text_bytes_used > self.max_expanded_text_bytes {
+                return Err(Error::Parse(
+                    format!(
+                        "DOCX note/comment expansion exceeded limit of {} text bytes",
+                        self.max_expanded_text_bytes
+                    )
+                    .into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn expand_note(&mut self, kind: NoteKind, id: &str) -> Result<Inline> {

@@ -311,22 +311,24 @@ pub(super) fn load_translations(
     use weavon_citeproc::lang::parse_lang;
 
     let text = lang.filter(|lang| !lang.is_empty()).unwrap_or("en");
-    let lang = match parse_lang(text).map_err(|_| text) {
-        Ok(lang) => lang,
-        Err(text) => {
-            // Pandoc reports the value at once in the reader phase. In the
-            // writer phase, it reports the value only at the first label
-            // lookup, and `Context` has no hook for that lookup.
-            if phase == Phase::Reader {
-                context.report(LogMessage::InvalidLang(text.into()));
-            }
+    if phase == Phase::Reader && text != "en" {
+        // An invalid reader language gives a warning before the reader runs.
+        let Ok(lang) = parse_lang(text) else {
+            context.report(LogMessage::InvalidLang(text.into()));
             context.set_translations(Some(BTreeMap::new()));
             return;
-        }
-    };
+        };
+        let data_dir = data_dir.to_owned();
+        context.set_lazy_translations(Box::new(move |context| {
+            load_translation_table(&lang, &data_dir, context);
+        }));
+        return;
+    }
+    let text = Text::from(text);
     let data_dir = data_dir.to_owned();
-    context.set_lazy_translations(Box::new(move |context: &mut Context| {
-        load_translation_table(&lang, &data_dir, context);
+    context.set_lazy_translations(Box::new(move |context| match parse_lang(&text) {
+        Ok(lang) => load_translation_table(&lang, &data_dir, context),
+        Err(_) => context.set_translations(Some(BTreeMap::new())),
     }));
 }
 

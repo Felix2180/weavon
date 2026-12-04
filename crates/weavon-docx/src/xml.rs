@@ -88,6 +88,25 @@ impl TextRef {
             &decoded[start..start + len]
         }
     }
+
+    #[inline(always)]
+    fn eq_str(self, source: &str, decoded: &str, target: &str) -> bool {
+        let len = (self.len_and_src & !DECODED_TAG) as usize;
+        if len != target.len() {
+            return false;
+        }
+        self.eq_same_len(source, decoded, target.as_bytes())
+    }
+
+    fn eq_same_len(self, source: &str, decoded: &str, target: &[u8]) -> bool {
+        let start = self.start as usize;
+        let buf = if (self.len_and_src & DECODED_TAG) == 0 {
+            source.as_bytes()
+        } else {
+            decoded.as_bytes()
+        };
+        bytes_eq_inline(&buf[start..start + target.len()], target)
+    }
 }
 
 /// Interned string table for prefixes and namespace URIs.
@@ -467,7 +486,7 @@ where
     // Fall back to full DOM for DTDs or documents that have `<w:pgSz>` and
     // tables in `document.xml` or external note/comment parts (where
     // `extract_page_width` needs `<w:sectPr>` before converting any table).
-    if content.contains("<!DOCTYPE")
+    if prolog_has_doctype(content)
         || (content.contains("pgSz") && (has_external_tables || content.contains("tbl")))
     {
         let doc =
@@ -508,7 +527,7 @@ pub struct ElemRef<'a> {
 impl<'a> ElemRef<'a> {
     #[inline(always)]
     fn data(self) -> &'a ElemData {
-        &self.arena.elems[self.id as usize]
+        &self.arena.elems.as_slice()[self.id as usize]
     }
 
     /// Returns the element's numeric ID inside its [`Arena`].
@@ -536,6 +555,14 @@ impl<'a> ElemRef<'a> {
         self.data().local.resolve(self.source, &self.arena.decoded)
     }
 
+    /// Returns `true` when this element's local name equals `target`.
+    #[inline(always)]
+    pub fn local_is(self, target: &str) -> bool {
+        self.data()
+            .local
+            .eq_str(self.source, &self.arena.decoded, target)
+    }
+
     /// Returns the prefix of this element, if any.
     #[inline]
     pub fn prefix(self) -> Option<&'a str> {
@@ -550,24 +577,56 @@ impl<'a> ElemRef<'a> {
             return None;
         }
         let d = self.data();
+        if d.attr_len == 0 {
+            return None;
+        }
         let start = d.attr_start as usize;
         let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs[start..end] {
-            if a.ns == ns_id && a.local.resolve(self.source, &self.arena.decoded) == local {
+        for a in &self.arena.attrs.as_slice()[start..end] {
+            if a.ns == ns_id && a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
         }
         None
     }
 
+    /// Returns the value of the first attribute matching `(ns_id, local)`,
+    /// falling back to the first unqualified attribute with `local`.
+    #[inline]
+    pub fn attr_ns_or_unqualified(self, ns_id: SymId, local: &str) -> Option<&'a str> {
+        let d = self.data();
+        if d.attr_len == 0 {
+            return None;
+        }
+        let start = d.attr_start as usize;
+        let end = start + d.attr_len as usize;
+        let mut fallback: Option<TextRef> = None;
+        for a in &self.arena.attrs.as_slice()[start..end] {
+            if a.ns == ns_id && ns_id != 0 {
+                if a.local.eq_str(self.source, &self.arena.decoded, local) {
+                    return Some(a.val.resolve(self.source, &self.arena.decoded));
+                }
+            } else if a.ns == 0
+                && fallback.is_none()
+                && a.local.eq_str(self.source, &self.arena.decoded, local)
+            {
+                fallback = Some(a.val);
+            }
+        }
+        fallback.map(|v| v.resolve(self.source, &self.arena.decoded))
+    }
+
     /// Returns the value of the first attribute with matching local name and no namespace.
     #[inline]
     pub fn attr_unqualified(self, local: &str) -> Option<&'a str> {
         let d = self.data();
+        if d.attr_len == 0 {
+            return None;
+        }
         let start = d.attr_start as usize;
         let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs[start..end] {
-            if a.ns == 0 && a.local.resolve(self.source, &self.arena.decoded) == local {
+        for a in &self.arena.attrs.as_slice()[start..end] {
+            if a.ns == 0 && a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
         }
@@ -578,14 +637,33 @@ impl<'a> ElemRef<'a> {
     #[inline]
     pub fn attr_local(self, local: &str) -> Option<&'a str> {
         let d = self.data();
+        if d.attr_len == 0 {
+            return None;
+        }
         let start = d.attr_start as usize;
         let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs[start..end] {
-            if a.local.resolve(self.source, &self.arena.decoded) == local {
+        for a in &self.arena.attrs.as_slice()[start..end] {
+            if a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
         }
         None
+    }
+
+    /// Iterates `(local_name, value)` pairs for all attributes on this element.
+    #[inline(always)]
+    pub fn attrs_local(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let d = self.data();
+        let start = d.attr_start as usize;
+        let end = start + d.attr_len as usize;
+        let source = self.source;
+        let decoded = self.arena.decoded.as_str();
+        self.arena.attrs[start..end].iter().map(move |a| {
+            (
+                a.local.resolve(source, decoded),
+                a.val.resolve(source, decoded),
+            )
+        })
     }
 
     /// Returns `true` if this element has at least one direct child element.
@@ -652,19 +730,19 @@ pub struct ElemIter<'a> {
 impl<'a> Iterator for ElemIter<'a> {
     type Item = ElemRef<'a>;
 
-    #[inline]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         while self.next != NONE {
             let cur = self.next;
             if (cur & TEXT_TAG) == 0 {
-                self.next = self.arena.elems[cur as usize].next_sibling;
+                self.next = self.arena.elems.as_slice()[cur as usize].next_sibling;
                 return Some(ElemRef {
                     source: self.source,
                     arena: self.arena,
                     id: cur,
                 });
             }
-            self.next = self.arena.texts[(cur & !TEXT_TAG) as usize].next_sibling;
+            self.next = self.arena.texts.as_slice()[(cur & !TEXT_TAG) as usize].next_sibling;
         }
         None
     }
@@ -680,16 +758,16 @@ pub struct TextChunkIter<'a> {
 impl<'a> Iterator for TextChunkIter<'a> {
     type Item = &'a str;
 
-    #[inline]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         while self.next != NONE {
             let cur = self.next;
             if (cur & TEXT_TAG) != 0 {
-                let td = &self.arena.texts[(cur & !TEXT_TAG) as usize];
+                let td = &self.arena.texts.as_slice()[(cur & !TEXT_TAG) as usize];
                 self.next = td.next_sibling;
                 return Some(td.span.resolve(self.source, &self.arena.decoded));
             }
-            self.next = self.arena.elems[cur as usize].next_sibling;
+            self.next = self.arena.elems.as_slice()[cur as usize].next_sibling;
         }
         None
     }
@@ -791,7 +869,7 @@ impl ParserState {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn charge_dom(&mut self, nodes: usize, bytes: usize) -> Result<(), XmlError> {
         self.dom_nodes = self.dom_nodes.saturating_add(nodes);
         self.dom_bytes = self.dom_bytes.saturating_add(bytes);
@@ -826,7 +904,7 @@ impl ParserState {
         Ok(id)
     }
 
-    #[inline]
+    #[inline(always)]
     fn resolve_prefix_slice(
         &mut self,
         source: &str,
@@ -835,14 +913,34 @@ impl ParserState {
         start: usize,
         end: usize,
     ) -> Result<(SymId, SymId), XmlError> {
-        if start == end {
+        let plen = end - start;
+        if plen == 0 {
             return Err(self.syntax(source, tag_start, end, "empty namespace prefix"));
         }
-        let (cs, ce, cp, cu) = self.prefix_cache;
         let bytes = source.as_bytes();
-        if cp != 0 && (ce - cs) == (end - start) && bytes[cs..ce] == bytes[start..end] {
+        // Fast path for built-in `xml:` prefix (e.g. `xml:space="preserve"` on every `<w:t>`)
+        // without evicting the active element prefix (`w:`) from `prefix_cache`.
+        if plen == 3 && bytes[start] == b'x' && bytes[start + 1] == b'm' && bytes[start + 2] == b'l'
+        {
+            return Ok((XML_PREFIX_ID, XML_NS_ID));
+        }
+        let (cs, ce, cp, cu) = self.prefix_cache;
+        if cp != 0 && (ce - cs) == plen && bytes_eq_inline(&bytes[cs..ce], &bytes[start..end]) {
             return Ok((cp, cu));
         }
+        self.resolve_prefix_slow(source, arena, tag_start, start, end)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn resolve_prefix_slow(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<(SymId, SymId), XmlError> {
         let prefix = &source[start..end];
         let p_id = self.intern_charged(arena, prefix)?;
         let mut uri = 0;
@@ -1179,93 +1277,113 @@ impl ParserState {
             return Err(XmlError::Depth(self.limits.max_depth));
         }
 
-        let name_start = self.pos;
+        let mut pos = self.pos;
+        let name_start = pos;
         let mut name_colon: Option<usize> = None;
-        while self.pos < len {
-            let b = bytes[self.pos];
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-                break;
+        while pos < len {
+            let b = bytes[pos];
+            if b <= b'>' {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+                    break;
+                }
+                if b == b':' && name_colon.is_none() {
+                    name_colon = Some(pos);
+                } else if b == b'<' {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        pos + 1,
+                        "unexpected '<' in start tag",
+                    ));
+                }
             }
-            if b == b':' && name_colon.is_none() {
-                name_colon = Some(self.pos);
-            } else if b == b'<' {
-                return Err(self.syntax(
-                    source,
-                    tag_start,
-                    self.pos + 1,
-                    "unexpected '<' in start tag",
-                ));
-            }
-            self.pos += 1;
+            pos += 1;
         }
-        let name_end = self.pos;
+        let name_end = pos;
         if name_end == name_start {
-            return Err(self.syntax(source, tag_start, self.pos, "empty element name"));
+            self.pos = pos;
+            return Err(self.syntax(source, tag_start, pos, "empty element name"));
         }
 
-        let is_root = !self.seen_root;
+        while pos < len && is_xml_ws_byte(bytes[pos]) {
+            pos += 1;
+        }
+
         let mut ns_decl_count = 0u32;
-        self.pending_attrs.clear();
-        self.attr_keys.clear();
-        let mut large_attr_set: Option<HashSet<&str>> = None;
-
+        let mut has_pending_attrs = false;
         let empty;
-        loop {
-            while self.pos < len && is_xml_ws_byte(bytes[self.pos]) {
-                self.pos += 1;
-            }
-            if self.pos >= len {
-                return Err(self.syntax(source, tag_start, len, "unclosed start tag"));
-            }
-            let b = bytes[self.pos];
-            if b == b'>' {
-                self.pos += 1;
-                empty = false;
-                break;
-            }
-            if b == b'/' {
-                self.pos += 1;
-                if self.pos < len && bytes[self.pos] == b'>' {
-                    self.pos += 1;
-                    empty = true;
+
+        if pos < len && bytes[pos] == b'>' {
+            pos += 1;
+            self.pos = pos;
+            empty = false;
+        } else if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'>' {
+            pos += 2;
+            self.pos = pos;
+            empty = true;
+        } else {
+            let is_root = !self.seen_root;
+            self.pending_attrs.clear();
+            self.attr_keys.clear();
+            let mut large_attr_set: Option<HashSet<&str>> = None;
+
+            loop {
+                while pos < len && is_xml_ws_byte(bytes[pos]) {
+                    pos += 1;
+                }
+                if pos >= len {
+                    self.pos = pos;
+                    return Err(self.syntax(source, tag_start, len, "unclosed start tag"));
+                }
+                let b = bytes[pos];
+                if b == b'>' {
+                    pos += 1;
+                    self.pos = pos;
+                    empty = false;
                     break;
                 }
-                return Err(self.syntax(source, tag_start, self.pos, "expected '>' after '/'"));
-            }
-
-            // Parse attribute name.
-            let key_start = self.pos;
-            while self.pos < len {
-                let kb = bytes[self.pos];
-                if matches!(kb, b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<') {
-                    break;
-                }
-                self.pos += 1;
-            }
-            let key_end = self.pos;
-            if key_end == key_start {
-                return Err(self.syntax(source, tag_start, self.pos, "expected attribute name"));
-            }
-            let key = &source[key_start..key_end];
-            let is_xmlns = key == "xmlns" || key.starts_with("xmlns:");
-
-            // Duplicate `xmlns` / `xmlns:*` declaration check. Non-xmlns attribute
-            // uniqueness is checked below after namespace resolution by `(ns_id, local_name)`.
-            if is_xmlns {
-                if let Some(set) = &mut large_attr_set {
-                    if !set.insert(key) {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            format!("duplicated attribute {key}"),
-                        ));
+                if b == b'/' {
+                    pos += 1;
+                    if pos < len && bytes[pos] == b'>' {
+                        pos += 1;
+                        self.pos = pos;
+                        empty = true;
+                        break;
                     }
-                } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
-                    for &(ps, pe) in &self.attr_keys {
-                        if (pe - ps) == (key_end - key_start)
-                            && bytes[ps..pe] == bytes[key_start..key_end]
-                        {
+                    self.pos = pos;
+                    return Err(self.syntax(source, tag_start, pos, "expected '>' after '/'"));
+                }
+
+                // Parse attribute name.
+                let key_start = pos;
+                while pos < len {
+                    let kb = bytes[pos];
+                    if kb <= b'>'
+                        && matches!(kb, b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<')
+                    {
+                        break;
+                    }
+                    pos += 1;
+                }
+                let key_end = pos;
+                if key_end == key_start {
+                    self.pos = pos;
+                    return Err(self.syntax(source, tag_start, pos, "expected attribute name"));
+                }
+                let key_bytes = &bytes[key_start..key_end];
+                let is_xmlns = key_bytes.len() >= 5
+                    && key_bytes[0] == b'x'
+                    && &key_bytes[..5] == b"xmlns"
+                    && (key_bytes.len() == 5 || key_bytes[5] == b':');
+
+                // Duplicate `xmlns` / `xmlns:*` declaration check. Non-xmlns attribute
+                // uniqueness is checked below after namespace resolution by `(ns_id, local_name)`.
+                if is_xmlns {
+                    let key = &source[key_start..key_end];
+                    if let Some(set) = &mut large_attr_set {
+                        if !set.insert(key) {
+                            self.pos = pos;
                             return Err(self.syntax(
                                 source,
                                 tag_start,
@@ -1273,164 +1391,203 @@ impl ParserState {
                                 format!("duplicated attribute {key}"),
                             ));
                         }
+                    } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
+                        for &(ps, pe) in &self.attr_keys {
+                            if bytes_eq_inline(&bytes[ps..pe], key_bytes) {
+                                self.pos = pos;
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    format!("duplicated attribute {key}"),
+                                ));
+                            }
+                        }
+                        self.attr_keys.push((key_start, key_end));
+                    } else {
+                        let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
+                        for &(ps, pe) in &self.attr_keys {
+                            set.insert(&source[ps..pe]);
+                        }
+                        if !set.insert(key) {
+                            self.pos = pos;
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                key_end,
+                                format!("duplicated attribute {key}"),
+                            ));
+                        }
+                        large_attr_set = Some(set);
                     }
-                    self.attr_keys.push((key_start, key_end));
+                }
+
+                // Skip whitespace, expect '=', skip whitespace, expect quote.
+                while pos < len && is_xml_ws_byte(bytes[pos]) {
+                    pos += 1;
+                }
+                if pos >= len || bytes[pos] != b'=' {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        pos,
+                        "expected '=' after attribute name",
+                    ));
+                }
+                pos += 1;
+                while pos < len && is_xml_ws_byte(bytes[pos]) {
+                    pos += 1;
+                }
+                if pos >= len {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        len,
+                        "expected attribute value quote",
+                    ));
+                }
+                let quote = bytes[pos];
+                if quote != b'"' && quote != b'\'' {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        pos,
+                        "expected '\"' or '\\'' for attribute value",
+                    ));
+                }
+                pos += 1;
+                let val_start = pos;
+                let mut has_amp = false;
+                while pos < len {
+                    let vb = bytes[pos];
+                    if vb <= b'<' {
+                        if vb == quote {
+                            break;
+                        }
+                        if vb == b'&' {
+                            has_amp = true;
+                        } else if vb == b'<' {
+                            self.pos = pos;
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                pos + 1,
+                                "unescaped '<' in attribute value",
+                            ));
+                        }
+                    }
+                    pos += 1;
+                }
+                if pos >= len {
+                    self.pos = pos;
+                    return Err(self.syntax(source, tag_start, len, "unclosed attribute value"));
+                }
+                let val_end = pos;
+                pos += 1; // skip closing quote
+
+                let (val_ref, val_len) = if !has_amp {
+                    let vlen = val_end - val_start;
+                    if vlen > self.limits.max_attr_bytes {
+                        self.pos = pos;
+                        return Err(XmlError::EntityBudget);
+                    }
+                    (TextRef::from_source(val_start, vlen), vlen)
                 } else {
-                    let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
-                    for &(ps, pe) in &self.attr_keys {
-                        set.insert(&source[ps..pe]);
+                    self.pos = pos;
+                    let dec_start = arena.decoded.len();
+                    let raw = &source[val_start..val_end];
+                    self.decode_entities_into(
+                        source,
+                        arena,
+                        raw,
+                        val_start,
+                        false,
+                        Some(self.limits.max_attr_bytes),
+                    )?;
+                    let dec_len = arena.decoded.len() - dec_start;
+                    if arena.decoded.len() > MAX_INDEX {
+                        return Err(XmlError::DomBudget);
                     }
-                    if !set.insert(key) {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            format!("duplicated attribute {key}"),
-                        ));
+                    if !materialize && !is_xmlns {
+                        arena.decoded.truncate(dec_start);
                     }
-                    large_attr_set = Some(set);
-                }
-            }
+                    (TextRef::from_decoded(dec_start, dec_len), dec_len)
+                };
 
-            // Skip whitespace, expect '=', skip whitespace, expect quote.
-            while self.pos < len && is_xml_ws_byte(bytes[self.pos]) {
-                self.pos += 1;
-            }
-            if self.pos >= len || bytes[self.pos] != b'=' {
-                return Err(self.syntax(
-                    source,
-                    tag_start,
-                    self.pos,
-                    "expected '=' after attribute name",
-                ));
-            }
-            self.pos += 1;
-            while self.pos < len && is_xml_ws_byte(bytes[self.pos]) {
-                self.pos += 1;
-            }
-            if self.pos >= len {
-                return Err(self.syntax(source, tag_start, len, "expected attribute value quote"));
-            }
-            let quote = bytes[self.pos];
-            if quote != b'"' && quote != b'\'' {
-                return Err(self.syntax(
-                    source,
-                    tag_start,
-                    self.pos,
-                    "expected '\"' or '\\'' for attribute value",
-                ));
-            }
-            self.pos += 1;
-            let val_start = self.pos;
-            let mut has_amp = false;
-            while self.pos < len {
-                let vb = bytes[self.pos];
-                if vb == quote {
-                    break;
-                }
-                if vb == b'&' {
-                    has_amp = true;
-                } else if vb == b'<' {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        self.pos + 1,
-                        "unescaped '<' in attribute value",
-                    ));
-                }
-                self.pos += 1;
-            }
-            if self.pos >= len {
-                return Err(self.syntax(source, tag_start, len, "unclosed attribute value"));
-            }
-            let val_end = self.pos;
-            self.pos += 1; // skip closing quote
-
-            let (val_ref, val_len) = if !has_amp {
-                let vlen = val_end - val_start;
-                if vlen > self.limits.max_attr_bytes {
-                    return Err(XmlError::EntityBudget);
-                }
-                (TextRef::from_source(val_start, vlen), vlen)
-            } else {
-                let dec_start = arena.decoded.len();
-                let raw = &source[val_start..val_end];
-                self.decode_entities_into(
-                    source,
-                    arena,
-                    raw,
-                    val_start,
-                    false,
-                    Some(self.limits.max_attr_bytes),
-                )?;
-                let dec_len = arena.decoded.len() - dec_start;
-                if arena.decoded.len() > MAX_INDEX {
-                    return Err(XmlError::DomBudget);
-                }
-                if !materialize && !is_xmlns {
-                    arena.decoded.truncate(dec_start);
-                }
-                (TextRef::from_decoded(dec_start, dec_len), dec_len)
-            };
-
-            if key == "xmlns" {
-                let uri = val_ref.resolve(source, &arena.decoded);
-                if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        key_end,
-                        "reserved namespace URI cannot be bound to default namespace",
-                    ));
-                }
-                let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                self.charge_dom(1, 0)?;
-                self.ns_bindings.push((0, uri_id));
-                ns_decl_count += 1;
-                if is_root {
-                    arena.root_ns_decls.push((0, uri_id));
-                }
-            } else if let Some(prefix) = key.strip_prefix("xmlns:") {
-                if prefix.is_empty() {
-                    return Err(self.syntax(source, tag_start, key_end, "empty namespace prefix"));
-                }
-                let uri = val_ref.resolve(source, &arena.decoded);
-                if prefix == "xmlns" {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        key_end,
-                        "prefix 'xmlns' cannot be declared",
-                    ));
-                }
-                if prefix == "xml" {
-                    if uri != XML_NS_URI {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
-                        ));
+                if is_xmlns {
+                    self.pos = pos;
+                    if key_bytes.len() == 5 {
+                        let uri = val_ref.resolve(source, &arena.decoded);
+                        if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                key_end,
+                                "reserved namespace URI cannot be bound to default namespace",
+                            ));
+                        }
+                        let uri_id = self.intern_text_ref(source, arena, val_ref)?;
+                        self.charge_dom(1, 0)?;
+                        self.ns_bindings.push((0, uri_id));
+                        ns_decl_count += 1;
+                        if is_root {
+                            arena.root_ns_decls.push((0, uri_id));
+                        }
+                    } else {
+                        let prefix = &source[key_start + 6..key_end];
+                        if prefix.is_empty() {
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                key_end,
+                                "empty namespace prefix",
+                            ));
+                        }
+                        let uri = val_ref.resolve(source, &arena.decoded);
+                        if prefix == "xmlns" {
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                key_end,
+                                "prefix 'xmlns' cannot be declared",
+                            ));
+                        }
+                        if prefix == "xml" {
+                            if uri != XML_NS_URI {
+                                return Err(self.syntax(
+                                    source,
+                                    tag_start,
+                                    key_end,
+                                    "prefix 'xml' can only be bound to http://www.w3.org/XML/1998/namespace",
+                                ));
+                            }
+                        } else if uri == XML_NS_URI || uri == XMLNS_NS_URI {
+                            return Err(self.syntax(
+                                source,
+                                tag_start,
+                                key_end,
+                                format!(
+                                    "reserved namespace URI cannot be bound to prefix '{prefix}'"
+                                ),
+                            ));
+                        }
+                        let p_id = self.intern_charged(arena, prefix)?;
+                        let uri_id = self.intern_text_ref(source, arena, val_ref)?;
+                        self.charge_dom(1, 0)?;
+                        self.ns_bindings.push((p_id, uri_id));
+                        ns_decl_count += 1;
+                        if is_root {
+                            arena.root_ns_decls.push((p_id, uri_id));
+                        }
                     }
-                } else if uri == XML_NS_URI || uri == XMLNS_NS_URI {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        key_end,
-                        format!("reserved namespace URI cannot be bound to prefix '{prefix}'"),
-                    ));
+                } else {
+                    self.charge_dom(1, key_bytes.len().saturating_add(val_len))?;
+                    self.pending_attrs.push((key_start, key_end, val_ref));
+                    has_pending_attrs = true;
                 }
-                let p_id = self.intern_charged(arena, prefix)?;
-                let uri_id = self.intern_text_ref(source, arena, val_ref)?;
-                self.charge_dom(1, 0)?;
-                self.ns_bindings.push((p_id, uri_id));
-                ns_decl_count += 1;
-                if is_root {
-                    arena.root_ns_decls.push((p_id, uri_id));
-                }
-            } else {
-                self.charge_dom(1, key.len().saturating_add(val_len))?;
-                self.pending_attrs.push((key_start, key_end, val_ref));
             }
         }
 
@@ -1464,81 +1621,28 @@ impl ParserState {
 
         // Resolve all attribute namespaces and verify `(ns_id, local_name)` uniqueness
         // in both stored and streamed/skipped subtrees.
-        self.resolved_attrs.clear();
-        let mut large_resolved_set: Option<HashSet<(SymId, &[u8])>> = None;
-        for i in 0..self.pending_attrs.len() {
-            let (ks, ke, val_ref) = self.pending_attrs[i];
-            let (a_ns, l_start, l_end) = match bytes[ks..ke].iter().position(|&b| b == b':') {
-                Some(rel_colon) => {
-                    let colon = ks + rel_colon;
-                    let l_start = colon + 1;
-                    if l_start >= ke {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            ke,
-                            "empty attribute local name",
-                        ));
-                    }
-                    let (_, n_id) =
-                        self.resolve_prefix_slice(source, arena, tag_start, ks, colon)?;
-                    (n_id, l_start, ke)
-                }
-                None => (0, ks, ke),
-            };
-            let local_bytes = &bytes[l_start..l_end];
-            if let Some(set) = &mut large_resolved_set {
-                if !set.insert((a_ns, local_bytes)) {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        ke,
-                        format!("duplicated attribute {}", &source[ks..ke]),
-                    ));
-                }
-            } else if self.resolved_attrs.len() < OWN_DUPLICATE_CHECK_MAX {
-                for &(p_ns, ps, pe, _) in &self.resolved_attrs {
-                    if p_ns == a_ns
-                        && (pe - ps) == local_bytes.len()
-                        && &bytes[ps..pe] == local_bytes
-                    {
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            ke,
-                            format!("duplicated attribute {}", &source[ks..ke]),
-                        ));
-                    }
-                }
-            } else {
-                let mut set = HashSet::with_capacity(self.resolved_attrs.len() * 2);
-                for &(p_ns, ps, pe, _) in &self.resolved_attrs {
-                    set.insert((p_ns, &bytes[ps..pe]));
-                }
-                if !set.insert((a_ns, local_bytes)) {
-                    return Err(self.syntax(
-                        source,
-                        tag_start,
-                        ke,
-                        format!("duplicated attribute {}", &source[ks..ke]),
-                    ));
-                }
-                large_resolved_set = Some(set);
-            }
-            self.resolved_attrs.push((a_ns, l_start, l_end, val_ref));
-        }
-
-        let elem_id = if materialize {
-            let attr_start = arena.attrs.len() as u32;
-            let attr_len = self.resolved_attrs.len() as u32;
-            for &(a_ns, l_start, l_end, val_ref) in &self.resolved_attrs {
+        let attr_start = arena.attrs.len() as u32;
+        let attr_len = if !has_pending_attrs {
+            0
+        } else if self.pending_attrs.len() == 1 {
+            let (ks, ke, val_ref) = self.pending_attrs[0];
+            let (a_ns, l_start, l_end) =
+                self.resolve_attr_name(source, arena, tag_start, ks, ke)?;
+            if materialize {
                 arena.attrs.push(AttrEntry {
                     ns: a_ns,
                     local: TextRef::from_source(l_start, l_end - l_start),
                     val: val_ref,
                 });
+                1
+            } else {
+                0
             }
+        } else {
+            self.resolve_multi_attrs(source, arena, tag_start, materialize)?
+        };
 
+        let elem_id = if materialize {
             if arena.elems.len() >= MAX_INDEX {
                 return Err(XmlError::DomBudget);
             }
@@ -1594,6 +1698,98 @@ impl ParserState {
         Ok((elem_id, empty))
     }
 
+    #[inline(always)]
+    fn resolve_attr_name(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        ks: usize,
+        ke: usize,
+    ) -> Result<(SymId, usize, usize), XmlError> {
+        let bytes = source.as_bytes();
+        let mut p = ks;
+        while p < ke {
+            if bytes[p] == b':' {
+                let l_start = p + 1;
+                if l_start >= ke {
+                    return Err(self.syntax(source, tag_start, ke, "empty attribute local name"));
+                }
+                let (_, n_id) = self.resolve_prefix_slice(source, arena, tag_start, ks, p)?;
+                return Ok((n_id, l_start, ke));
+            }
+            p += 1;
+        }
+        Ok((0, ks, ke))
+    }
+
+    fn resolve_multi_attrs(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        materialize: bool,
+    ) -> Result<u32, XmlError> {
+        let bytes = source.as_bytes();
+        self.resolved_attrs.clear();
+        let mut large_resolved_set: Option<HashSet<(SymId, &[u8])>> = None;
+        for i in 0..self.pending_attrs.len() {
+            let (ks, ke, val_ref) = self.pending_attrs[i];
+            let (a_ns, l_start, l_end) =
+                self.resolve_attr_name(source, arena, tag_start, ks, ke)?;
+            let local_bytes = &bytes[l_start..l_end];
+            if let Some(set) = &mut large_resolved_set {
+                if !set.insert((a_ns, local_bytes)) {
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        ke,
+                        format!("duplicated attribute {}", &source[ks..ke]),
+                    ));
+                }
+            } else if self.resolved_attrs.len() < OWN_DUPLICATE_CHECK_MAX {
+                for &(p_ns, ps, pe, _) in &self.resolved_attrs {
+                    if p_ns == a_ns && bytes_eq_inline(&bytes[ps..pe], local_bytes) {
+                        return Err(self.syntax(
+                            source,
+                            tag_start,
+                            ke,
+                            format!("duplicated attribute {}", &source[ks..ke]),
+                        ));
+                    }
+                }
+            } else {
+                let mut set = HashSet::with_capacity(self.resolved_attrs.len() * 2);
+                for &(p_ns, ps, pe, _) in &self.resolved_attrs {
+                    set.insert((p_ns, &bytes[ps..pe]));
+                }
+                if !set.insert((a_ns, local_bytes)) {
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        ke,
+                        format!("duplicated attribute {}", &source[ks..ke]),
+                    ));
+                }
+                large_resolved_set = Some(set);
+            }
+            self.resolved_attrs.push((a_ns, l_start, l_end, val_ref));
+        }
+        if materialize {
+            let attr_len = self.resolved_attrs.len() as u32;
+            for &(a_ns, l_start, l_end, val_ref) in &self.resolved_attrs {
+                arena.attrs.push(AttrEntry {
+                    ns: a_ns,
+                    local: TextRef::from_source(l_start, l_end - l_start),
+                    val: val_ref,
+                });
+            }
+            Ok(attr_len)
+        } else {
+            Ok(0)
+        }
+    }
+
     fn parse_end_tag(
         &mut self,
         source: &str,
@@ -1602,27 +1798,57 @@ impl ParserState {
     ) -> Result<u32, XmlError> {
         let bytes = source.as_bytes();
         let len = bytes.len();
-        self.pos += 1; // skip '/'
-        let name_start = self.pos;
-        while self.pos < len && !matches!(bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n' | b'>') {
-            self.pos += 1;
+        let mut pos = self.pos + 1; // skip '/'
+
+        // Fast path: closing tag name immediately matches top open frame followed by `>`.
+        if let Some(open) = self.stack.last() {
+            let raw_len = open.raw_end - open.raw_start;
+            let close_pos = pos + raw_len;
+            if close_pos < len
+                && bytes[close_pos] == b'>'
+                && bytes_eq_inline(&bytes[open.raw_start..open.raw_end], &bytes[pos..close_pos])
+            {
+                let end_pos = close_pos + 1;
+                self.pos = end_pos;
+                let elem_id = open.elem_id;
+                if elem_id != NONE {
+                    arena.elems[elem_id as usize].raw_end = end_pos as u32;
+                }
+                let ns_decl_count = open.ns_decl_count;
+                self.stack.pop();
+                if ns_decl_count > 0 {
+                    let new_len = self.ns_bindings.len() - ns_decl_count as usize;
+                    self.ns_bindings.truncate(new_len);
+                    self.prefix_cache = (0, 0, 0, 0);
+                }
+                return Ok(elem_id);
+            }
         }
-        let name_end = self.pos;
-        while self.pos < len && is_xml_ws_byte(bytes[self.pos]) {
-            self.pos += 1;
+
+        let name_start = pos;
+        while pos < len && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'>') {
+            pos += 1;
         }
-        if self.pos >= len || bytes[self.pos] != b'>' {
-            return Err(self.syntax(source, tag_start, self.pos, "unclosed end tag"));
+        let name_end = pos;
+        while pos < len && is_xml_ws_byte(bytes[pos]) {
+            pos += 1;
         }
-        self.pos += 1;
+        if pos >= len || bytes[pos] != b'>' {
+            self.pos = pos;
+            return Err(self.syntax(source, tag_start, pos, "unclosed end tag"));
+        }
+        pos += 1;
+        self.pos = pos;
 
         if let Some(open) = self.stack.last()
-            && (open.raw_end - open.raw_start) == (name_end - name_start)
-            && bytes[open.raw_start..open.raw_end] == bytes[name_start..name_end]
+            && bytes_eq_inline(
+                &bytes[open.raw_start..open.raw_end],
+                &bytes[name_start..name_end],
+            )
         {
             let elem_id = open.elem_id;
             if elem_id != NONE {
-                arena.elems[elem_id as usize].raw_end = self.pos as u32;
+                arena.elems[elem_id as usize].raw_end = pos as u32;
             }
             let ns_decl_count = open.ns_decl_count;
             self.stack.pop();
@@ -1651,24 +1877,27 @@ impl ParserState {
         let bytes = source.as_bytes();
         let len = bytes.len();
         let start = self.pos;
+        let mut pos = start;
         let mut needs_decode = false;
-        while self.pos < len {
-            let b = bytes[self.pos];
-            if b == b'<' {
-                break;
+        while pos < len {
+            let b = bytes[pos];
+            if b <= b'<' {
+                if b == b'<' {
+                    break;
+                }
+                if b == b'&' || b == b'\r' {
+                    needs_decode = true;
+                }
             }
-            if b == b'&' || b == b'\r' {
-                needs_decode = true;
-            }
-            self.pos += 1;
+            pos += 1;
         }
-        let end = self.pos;
+        self.pos = pos;
+        let end = pos;
         if end == start {
             return Ok(());
         }
-        let raw = &source[start..end];
         if self.stack.is_empty() {
-            if !is_xml_whitespace(raw) {
+            if !is_xml_whitespace(&source[start..end]) {
                 return Err(self.syntax(source, start, end, "character data outside root element"));
             }
             return Ok(());
@@ -1677,6 +1906,7 @@ impl ParserState {
         let (span, text_len) = if !needs_decode {
             (TextRef::from_source(start, end - start), end - start)
         } else {
+            let raw = &source[start..end];
             let dec_start = arena.decoded.len();
             self.decode_entities_into(source, arena, raw, start, true, None)?;
             let dec_len = arena.decoded.len() - dec_start;
@@ -1694,6 +1924,7 @@ impl ParserState {
         Ok(())
     }
 
+    #[inline(always)]
     fn push_text_node(
         &mut self,
         arena: &mut Arena,
@@ -1829,9 +2060,60 @@ impl ParserState {
     }
 }
 
-#[inline]
+#[inline(always)]
+fn bytes_eq_inline(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[inline(always)]
 fn is_xml_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Checks whether an XML prolog before the root element contains `<!DOCTYPE`.
+fn prolog_has_doctype(content: &str) -> bool {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0;
+    while pos < len {
+        while pos < len && is_xml_ws_byte(bytes[pos]) {
+            pos += 1;
+        }
+        if pos + 1 >= len || bytes[pos] != b'<' {
+            return false;
+        }
+        match bytes[pos + 1] {
+            b'?' => {
+                let Some(rel) = content[pos + 2..].find("?>") else {
+                    return false;
+                };
+                pos += 4 + rel;
+            }
+            b'!' => {
+                let rest = &bytes[pos + 1..];
+                if rest.starts_with(b"!--") {
+                    let Some(rel) = content[pos + 4..].find("-->") else {
+                        return false;
+                    };
+                    pos += 7 + rel;
+                } else {
+                    return rest.starts_with(b"!DOCTYPE");
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[inline]
@@ -1869,15 +2151,35 @@ fn is_valid_xml_char(ch: char) -> bool {
 /// Fast single-pass scan for XML 1.0 illegal characters in a valid UTF-8 string.
 fn first_invalid_xml_char(text: &str) -> Option<(usize, char)> {
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
+    let len = bytes.len();
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for (ci, &chunk) in chunks.iter().enumerate() {
+        let w = u64::from_ne_bytes(chunk);
+        // All 8 bytes are in `0x20..=0x7F` iff bit 7 is 0 both before and
+        // after subtracting `0x20` per lane (no borrows cross lanes).
+        if ((w | w.wrapping_sub(0x2020_2020_2020_2020)) & 0x8080_8080_8080_8080) == 0 {
+            continue;
+        }
+        let base = ci * 8;
+        if let Some(found) = check_xml_char_slice(bytes, base, base + 8) {
+            return Some(found);
+        }
+    }
+    check_xml_char_slice(bytes, len - tail.len(), len)
+}
+
+#[cold]
+#[inline(never)]
+fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize, char)> {
+    let len = bytes.len();
+    while i < end {
         let b = bytes[i];
         if b < 0x20 {
             if !matches!(b, 0x09 | 0x0A | 0x0D) {
                 return Some((i, char::from(b)));
             }
         } else if b == 0xEF
-            && i + 2 < bytes.len()
+            && i + 2 < len
             && bytes[i + 1] == 0xBF
             && matches!(bytes[i + 2], 0xBE | 0xBF)
         {

@@ -461,7 +461,7 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -
         })
         .field("abbreviations", |w| {
             w.array(|w| {
-                for abbr in &options.abbreviations {
+                for abbr in options.abbreviations.iter() {
                     w.item_str(abbr);
                 }
             });

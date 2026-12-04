@@ -1,4 +1,5 @@
 use super::*;
+use weavon_core::options::Abbreviations;
 
 /// Lookup table of ASCII bytes that end a plain `str_run`.
 /// Non-ASCII bytes (`>= 0x80`) are always `false`, so scanning raw bytes never
@@ -939,24 +940,18 @@ impl Default for AbbreviationEnds {
 }
 
 impl AbbreviationEnds {
-    pub(crate) fn new(abbreviations: &std::collections::BTreeSet<Text>) -> Self {
-        let mut ends: Vec<char> = abbreviations
-            .iter()
-            .filter_map(|a| a.chars().next_back())
-            .collect();
-        ends.sort_unstable();
-        ends.dedup();
-        let mut ascii = [false; 128];
-        for &c in &ends {
-            if (c as u32) < 128 {
-                ascii[c as usize] = true;
+    pub(crate) fn new(abbreviations: &Abbreviations) -> Self {
+        let mut result = Self::default();
+        for abbreviation in abbreviations.iter() {
+            match abbreviation.chars().next_back() {
+                Some(c) if c.is_ascii() => result.ascii[c as usize] = true,
+                Some(c) => result.ends.push(c),
+                None => result.empty = true,
             }
         }
-        AbbreviationEnds {
-            ends,
-            ascii,
-            empty: abbreviations.contains(""),
-        }
+        result.ends.sort_unstable();
+        result.ends.dedup();
+        result
     }
 
     #[inline]
@@ -995,7 +990,7 @@ impl AbbreviationEnds {
 /// works in place.
 pub(crate) fn join_abbreviations(
     mut xs: Vec<Inline>,
-    abbreviations: &std::collections::BTreeSet<Text>,
+    abbreviations: &Abbreviations,
     ends: &AbbreviationEnds,
 ) -> Vec<Inline> {
     // `read` is the next element to read, `write` the next slot to fill.

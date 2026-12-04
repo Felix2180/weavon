@@ -28,7 +28,7 @@ use references::{mmd_label, rebase_target, source_directory};
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -36,6 +36,7 @@ use weavon_ast::{
     Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Meta,
     MetaValue, Pandoc, Target, Text,
 };
+use weavon_core::options::Abbreviations;
 use weavon_core::{Error, Extension, Extensions, LogMessage, ReaderOptions, Result, SourcePos};
 
 use crate::tokens::{TokenIndex, TokenRules, View};
@@ -87,7 +88,7 @@ pub(crate) struct PendingHeader {
 /// The parser state of both phases.
 pub(crate) struct Parser {
     pub exts: Extensions,
-    pub abbreviations: BTreeSet<Text>,
+    pub abbreviations: Abbreviations,
     /// The last characters of `abbreviations`.
     pub(crate) abbreviation_ends: crate::inline::AbbreviationEnds,
     pub(crate) columns: usize,

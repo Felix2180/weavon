@@ -86,7 +86,7 @@ impl DocxNs {
     /// Returns `true` if `el` is a WordprocessingML element with local name `local`.
     #[inline(always)]
     pub fn is_w(&self, el: ElemRef<'_>, local: &str) -> bool {
-        self.w_uri != 0 && el.ns_id() == self.w_uri && el.local() == local
+        self.w_uri != 0 && el.ns_id() == self.w_uri && el.local_is(local)
     }
 
     /// Returns `true` if `el` is in the WordprocessingML namespace.
@@ -102,7 +102,7 @@ impl DocxNs {
             return None;
         }
         el.elements()
-            .find(|&c| c.ns_id() == self.w_uri && c.local() == local)
+            .find(|&c| c.ns_id() == self.w_uri && c.local_is(local))
     }
 
     /// Iterates direct WordprocessingML children with local name `local`.
@@ -114,19 +114,14 @@ impl DocxNs {
     ) -> impl Iterator<Item = ElemRef<'a>> + use<'a> {
         let w_uri = self.w_uri;
         el.elements()
-            .filter(move |&c| w_uri != 0 && c.ns_id() == w_uri && c.local() == local)
+            .filter(move |&c| w_uri != 0 && c.ns_id() == w_uri && c.local_is(local))
     }
 
     /// Reads a WordprocessingML attribute (`w:local`), also accepting an
     /// unqualified attribute of the same local name when absent.
     #[inline]
     pub fn w_attr<'a>(&self, el: ElemRef<'a>, local: &str) -> Option<&'a str> {
-        if self.w_uri != 0
-            && let Some(val) = el.attr_ns_id(self.w_uri, local)
-        {
-            return Some(val);
-        }
-        el.attr_unqualified(local)
+        el.attr_ns_or_unqualified(self.w_uri, local)
     }
 
     /// Reads an `r:local` relationship attribute (matching root `r` URI,
@@ -146,9 +141,7 @@ impl DocxNs {
     #[inline]
     pub fn is_m(&self, el: ElemRef<'_>, local: &str) -> bool {
         let ns = el.ns_id();
-        ns != 0
-            && (ns == M_TRANS_ID || ns == M_STRICT_ID || ns == self.m_uri)
-            && el.local() == local
+        ns != 0 && (ns == M_TRANS_ID || ns == M_STRICT_ID || ns == self.m_uri) && el.local_is(local)
     }
 
     /// Returns `true` if `el` is in the OMML math namespace.
@@ -195,44 +188,44 @@ impl DocxNs {
     #[inline]
     pub fn is_wp(&self, el: ElemRef<'_>, local: &str) -> bool {
         let ns = el.ns_id();
-        (ns == WP_TRANS_ID || ns == WP_STRICT_ID) && el.local() == local
+        (ns == WP_TRANS_ID || ns == WP_STRICT_ID) && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a DrawingML `a:*` element with `local`.
     #[inline]
     pub fn is_a(&self, el: ElemRef<'_>, local: &str) -> bool {
         let ns = el.ns_id();
-        (ns == A_TRANS_ID || ns == A_STRICT_ID) && el.local() == local
+        (ns == A_TRANS_ID || ns == A_STRICT_ID) && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a DrawingML `pic:*` element with `local`.
     #[inline]
     pub fn is_pic(&self, el: ElemRef<'_>, local: &str) -> bool {
         let ns = el.ns_id();
-        (ns == PIC_TRANS_ID || ns == PIC_STRICT_ID) && el.local() == local
+        (ns == PIC_TRANS_ID || ns == PIC_STRICT_ID) && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a VML `v:*` element with `local`.
     #[inline]
     pub fn is_v(&self, el: ElemRef<'_>, local: &str) -> bool {
-        el.ns_id() == V_NS_ID && el.local() == local
+        el.ns_id() == V_NS_ID && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a Markup Compatibility `mc:*` element with `local`.
     #[inline]
     pub fn is_mc(&self, el: ElemRef<'_>, local: &str) -> bool {
-        el.ns_id() == MC_NS_ID && el.local() == local
+        el.ns_id() == MC_NS_ID && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a WordprocessingShape `wps:*` element with `local`.
     #[inline]
     pub fn is_wps(&self, el: ElemRef<'_>, local: &str) -> bool {
-        el.ns_id() == WPS_NS_ID && el.local() == local
+        el.ns_id() == WPS_NS_ID && el.local_is(local)
     }
 
     /// Returns `true` if `el` is a Word 2010 `w14:*` element with `local`.
     #[inline]
     pub fn is_w14(&self, el: ElemRef<'_>, local: &str) -> bool {
-        el.ns_id() == W14_NS_ID && el.local() == local
+        el.ns_id() == W14_NS_ID && el.local_is(local)
     }
 }

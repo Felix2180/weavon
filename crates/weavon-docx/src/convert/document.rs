@@ -4,7 +4,7 @@ use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_core::shared::{IdentifierSet, auto_identifier};
 use weavon_core::{Extension, Extensions, ReaderOptions};
 
-use super::formatting::trim_para_edges;
+use super::formatting::{trim_para_edges, trim_para_edges_in_place};
 
 pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
     let mut meta = Meta::default();
@@ -69,11 +69,11 @@ pub(super) fn trim_all_block_edges(blocks: &mut [Block]) {
     for block in blocks.iter_mut() {
         match block {
             Block::Para(inls) | Block::Plain(inls) => {
-                *inls = trim_para_edges(std::mem::take(inls));
+                trim_para_edges_in_place(inls);
             }
             Block::Header(b) => {
                 let (_, _, inls) = &mut **b;
-                *inls = trim_para_edges(std::mem::take(inls));
+                trim_para_edges_in_place(inls);
             }
             Block::BlockQuote(bs) => trim_all_block_edges(bs),
             Block::Div(b) => {
@@ -98,7 +98,7 @@ pub(super) fn trim_all_block_edges(blocks: &mut [Block]) {
             }
             Block::DefinitionList(entries) => {
                 for (term, defs) in entries {
-                    *term = trim_para_edges(std::mem::take(term));
+                    trim_para_edges_in_place(term);
                     for def in defs {
                         trim_all_block_edges(def);
                     }
@@ -719,10 +719,12 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
     let mut need_dash = false;
 
     fn feed_ascii(s: &str, out: &mut Text, in_word: &mut bool, need_dash: &mut bool) -> bool {
-        if !s.is_ascii() {
-            return false;
-        }
+        let mut buf = [0u8; 64];
+        let mut len = 0usize;
         for &b in s.as_bytes() {
+            if b >= 0x80 {
+                return false;
+            }
             if matches!(b, b' ' | b'\t'..=b'\r') {
                 if *in_word {
                     *need_dash = true;
@@ -732,13 +734,32 @@ fn try_fast_ascii_identifier(inlines: &[Inline], extensions: Extensions, out: &m
                 let lb = b.to_ascii_lowercase();
                 if matches!(lb, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') {
                     if *need_dash {
-                        out.push('-');
+                        if len == buf.len() {
+                            if let Ok(chunk) = std::str::from_utf8(&buf[..len]) {
+                                out.push_str(chunk);
+                            }
+                            len = 0;
+                        }
+                        buf[len] = b'-';
+                        len += 1;
                         *need_dash = false;
                     }
-                    out.push(char::from(lb));
+                    if len == buf.len() {
+                        if let Ok(chunk) = std::str::from_utf8(&buf[..len]) {
+                            out.push_str(chunk);
+                        }
+                        len = 0;
+                    }
+                    buf[len] = lb;
+                    len += 1;
                     *in_word = true;
                 }
             }
+        }
+        if len > 0
+            && let Ok(chunk) = std::str::from_utf8(&buf[..len])
+        {
+            out.push_str(chunk);
         }
         true
     }

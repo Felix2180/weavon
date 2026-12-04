@@ -74,13 +74,7 @@ fn reader_fields(options: &ReaderOptions) -> Vec<(&'static str, Field<'_>)> {
     vec![
         (
             "abbreviations",
-            Field::Set(
-                options
-                    .abbreviations
-                    .iter()
-                    .map(weavon_ast::Text::as_str)
-                    .collect(),
-            ),
+            Field::Set(options.abbreviations.iter().collect()),
         ),
         ("columns", Integer(options.columns)),
         (
@@ -468,13 +462,7 @@ fn show_reader(
         .collect::<Vec<_>>()
         .join(",");
     let list = |values: Vec<&str>| values.into_iter().map(quote).collect::<Vec<_>>().join(",");
-    let abbreviations = list(
-        options
-            .abbreviations
-            .iter()
-            .map(weavon_ast::Text::as_str)
-            .collect(),
-    );
+    let abbreviations = list(options.abbreviations.iter().collect());
     let classes = list(
         options
             .indented_code_classes

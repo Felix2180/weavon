@@ -1,11 +1,14 @@
 //! Reader and writer options.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
 
 use weavon_ast::Text;
 use weavon_templates::{Context as TemplateContext, Template};
 
 use crate::extensions::Extensions;
+use crate::shared::default_abbreviations;
 
 /// What a reader does with tracked changes in a word processor document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -31,6 +34,76 @@ pub enum IpynbOutput {
     Best,
 }
 
+/// The default abbreviations or a shared set of custom abbreviations.
+#[derive(Clone, Default)]
+pub struct Abbreviations(Option<Arc<BTreeSet<Text>>>);
+
+impl Abbreviations {
+    /// Returns `true` if the set contains `text`.
+    pub fn contains(&self, text: &str) -> bool {
+        match &self.0 {
+            Some(custom) => custom.contains(text),
+            None => default_abbreviations().binary_search(&text).is_ok(),
+        }
+    }
+
+    /// Returns the abbreviations in sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let defaults = if self.0.is_none() {
+            default_abbreviations()
+        } else {
+            &[]
+        };
+        defaults.iter().copied().chain(
+            self.0
+                .iter()
+                .flat_map(|custom| custom.iter().map(Text::as_str)),
+        )
+    }
+
+    /// Returns the number of abbreviations in the set.
+    pub fn len(&self) -> usize {
+        self.0
+            .as_ref()
+            .map_or_else(|| default_abbreviations().len(), |custom| custom.len())
+    }
+
+    /// Returns `true` if the set has no abbreviations.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl fmt::Debug for Abbreviations {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for Abbreviations {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => true,
+            _ => self.iter().eq(other.iter()),
+        }
+    }
+}
+
+impl Eq for Abbreviations {}
+
+impl From<BTreeSet<Text>> for Abbreviations {
+    fn from(custom: BTreeSet<Text>) -> Self {
+        Self(Some(Arc::new(custom)))
+    }
+}
+
+impl FromIterator<Text> for Abbreviations {
+    fn from_iter<T: IntoIterator<Item = Text>>(items: T) -> Self {
+        Self::from(items.into_iter().collect::<BTreeSet<_>>())
+    }
+}
+
 /// The options of a reader. The fields match the reader options of Pandoc.
 ///
 /// Make a value with `ReaderOptions::default()` and set fields, so that a new
@@ -50,7 +123,7 @@ pub struct ReaderOptions {
     pub indented_code_classes: Vec<Text>,
     /// The strings that the reader treats as abbreviations. The default is
     /// the list of [`crate::shared::default_abbreviations`], as in Pandoc.
-    pub abbreviations: BTreeSet<Text>,
+    pub abbreviations: Abbreviations,
     /// The extension for an image path that has no extension.
     pub default_image_extension: Text,
     /// The treatment of tracked changes.
@@ -81,10 +154,7 @@ impl Default for ReaderOptions {
             columns: 80,
             tab_stop: 4,
             indented_code_classes: Vec::new(),
-            abbreviations: crate::shared::default_abbreviations()
-                .iter()
-                .map(|text| Text::from(*text))
-                .collect(),
+            abbreviations: Abbreviations::default(),
             default_image_extension: Text::default(),
             track_changes: TrackChanges::default(),
             strip_comments: false,
@@ -400,6 +470,19 @@ mod tests {
             options.abbreviations.len(),
             crate::shared::default_abbreviations().len()
         );
+    }
+
+    #[test]
+    fn custom_abbreviations_replace_the_defaults() {
+        let defaults = Abbreviations::default();
+        let copy: Abbreviations = defaults.iter().map(Text::from).collect();
+        assert_eq!(defaults, copy);
+        let custom: Abbreviations = [Text::from("Zz.")].into_iter().collect();
+        assert!(custom.contains("Zz."));
+        assert!(!custom.contains("Mr."));
+        let empty: Abbreviations = std::iter::empty().collect();
+        assert!(empty.is_empty());
+        assert_ne!(defaults, empty);
     }
 
     #[test]
