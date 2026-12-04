@@ -126,6 +126,17 @@ fn atom_of(class: Class) -> Atom {
     }
 }
 
+fn is_op_script_base(mut exp: &Exp) -> bool {
+    loop {
+        match exp {
+            Exp::Scripts { base, .. } => exp = base,
+            Exp::Group(items) if items.len() == 1 => exp = &items[0],
+            Exp::Limits(_) => return true,
+            other => return atom_of(render::class_of(other)) == Atom::Op,
+        }
+    }
+}
+
 /// The atom type of an item with its class after the rule for binary
 /// operators. `None`: a space command, which takes no automatic space.
 pub(super) fn atom(exp: &Exp, class: Class) -> Option<Atom> {
@@ -135,11 +146,7 @@ pub(super) fn atom(exp: &Exp, class: Class) -> Option<Atom> {
         Exp::Fenced { .. } | Exp::Frac { .. } => Atom::Inner,
         Exp::Display(_, body) if matches!(**body, Exp::Frac { .. }) => Atom::Inner,
         Exp::Limits(_) => Atom::Op,
-        Exp::Scripts { base, .. }
-            if matches!(**base, Exp::Limits(_)) || atom_of(render::class_of(base)) == Atom::Op =>
-        {
-            Atom::Op
-        }
+        Exp::Scripts { base, .. } if is_op_script_base(base) => Atom::Op,
         _ => atom_of(class),
     })
 }

@@ -20,11 +20,6 @@ pub(crate) fn class_of(exp: &Exp) -> Class {
         Exp::Sym(Class::Ident | Class::IdentUpright | Class::Text, _) => Class::Ord,
         Exp::Sym(Class::Func | Class::FuncLimits, _) => Class::Func,
         Exp::Sym(class, _) => *class,
-        // A large operator with scripts is an operand for a binary operator.
-        Exp::Scripts { base, .. } => match class_of(base) {
-            Class::Op => Class::Ord,
-            class => class,
-        },
         _ => Class::Ord,
     }
 }
@@ -36,11 +31,7 @@ fn step_class(items: &[Exp], i: usize, prev: Option<Class>, prev_raw_punct: bool
     let raw = class_of(&items[i]);
     let mut class = raw;
     if class == Class::Bin {
-        // A relation with scripts does not end the operand of the operator.
-        let next = items.get(i + 1).map(|next| match next {
-            Exp::Scripts { .. } => Class::Ord,
-            other => class_of(other),
-        });
+        let next = items.get(i + 1).map(class_of);
         let no_left = prev_raw_punct
             || matches!(
                 prev,

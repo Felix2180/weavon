@@ -789,3 +789,89 @@ fn styled_math_preserves_pre_mapping_estimated_width_and_passes_unicode_to_font_
         vec![(MathFont::DoubleStruck, "\u{1d55a}".to_owned())]
     );
 }
+
+#[test]
+fn mathds_matches_mathbb_in_svg_and_layout() {
+    use crate::{EstimatedMetrics, MathFont, MathItem, layout_tex};
+
+    for (arg, glyph) in [
+        ("1", "\u{1d7d9}"),
+        ("R", "\u{211d}"),
+        ("h", "\u{1d559}"),
+        ("k", "\u{1d55c}"),
+        ("A", "\u{1d538}"),
+        ("a", "\u{1d552}"),
+    ] {
+        let ds = format!(r"\mathds{{{arg}}}");
+        let bb = format!(r"\mathbb{{{arg}}}");
+        let ds_svg = svg(InlineMath, &ds);
+        assert!(ds_svg.contains(&format!(">{glyph}</text>")), "{ds_svg}");
+
+        let ds_list = layout_tex(&ds, false, DEPTH, &EstimatedMetrics).unwrap();
+        let bb_list = layout_tex(&bb, false, DEPTH, &EstimatedMetrics).unwrap();
+        assert_eq!(ds_list, bb_list, "{ds} vs {bb}");
+        assert!(ds_list.items.iter().any(|item| matches!(
+            item,
+            MathItem::Glyph { text, font: MathFont::DoubleStruck, .. } if text == glyph
+        )));
+    }
+}
+
+#[test]
+fn scripted_delimiter_and_operator_spacing_in_layout() {
+    use crate::{EstimatedMetrics, MathItem, layout_tex};
+
+    let glyph_x = |tex: &str, target: &str| {
+        let list = layout_tex(tex, false, DEPTH, &EstimatedMetrics).unwrap();
+        list.items
+            .iter()
+            .find_map(|item| match item {
+                MathItem::Glyph { x, text, .. } if text == target => Some(*x),
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    // `|g|^{2} + e` keeps binary-operator spacing around `+`, unlike bare `|g| + e`.
+    let scripted_gap = glyph_x(r"|g|^{2} + e", "e") - glyph_x(r"|g|^{2} + e", "+");
+    let bare_gap = glyph_x(r"|g| + e", "e") - glyph_x(r"|g| + e", "+");
+    let med_space = 4.0 / 18.0;
+    assert!(
+        ((scripted_gap - bare_gap) - med_space).abs() < 1e-9,
+        "scripted_gap={scripted_gap} bare_gap={bare_gap}"
+    );
+
+    // `\sin^{2} x` and nested `{\sin^{2}}^{3} x` keep thin-space (`Op` -> `Ord`) before `x`.
+    let thin_space = 3.0 / 18.0;
+    for (with_x, base_only) in [
+        (r"\sin^{2} x", r"\sin^{2}"),
+        (r"{\sin^{2}}^{3} x", r"{\sin^{2}}^{3}"),
+    ] {
+        let full = layout_tex(with_x, false, DEPTH, &EstimatedMetrics).unwrap();
+        let base = layout_tex(base_only, false, DEPTH, &EstimatedMetrics).unwrap();
+        let x_pos = full
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MathItem::Glyph { x, text, .. } if text == "x" => Some(*x),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            ((x_pos - base.width) - thin_space).abs() < 1e-9,
+            "{with_x}: x_pos={x_pos} base_width={}",
+            base.width
+        );
+    }
+
+    // SVG renders cleanly on all Issue #4 edge cases.
+    for tex in [
+        r"|g|^{2} + e",
+        r"|a|^{p} - |b|",
+        r"|g|_{1}^{2} + e",
+        r"\sin^{2} x",
+        r"\sum_{i} x_{i} + y",
+    ] {
+        svg(InlineMath, tex);
+    }
+}

@@ -759,4 +759,235 @@ mod tests {
             format!("frac{{a}}\n{}^\nm", " ".repeat(19))
         );
     }
+
+    fn inline_html(inlines: &[Inline]) -> String {
+        let mut out = String::new();
+        for inline in inlines {
+            match inline {
+                Inline::Str(s) => out.push_str(s),
+                Inline::Space => out.push(' '),
+                Inline::Emph(xs) => {
+                    out.push_str("<em>");
+                    out.push_str(&inline_html(xs));
+                    out.push_str("</em>");
+                }
+                Inline::Strong(xs) => {
+                    out.push_str("<strong>");
+                    out.push_str(&inline_html(xs));
+                    out.push_str("</strong>");
+                }
+                Inline::Subscript(xs) => {
+                    out.push_str("<sub>");
+                    out.push_str(&inline_html(xs));
+                    out.push_str("</sub>");
+                }
+                Inline::Superscript(xs) => {
+                    out.push_str("<sup>");
+                    out.push_str(&inline_html(xs));
+                    out.push_str("</sup>");
+                }
+                other => out.push_str(&format!("<?{other:?}?>")),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scripted_items_act_as_ordinary_neighbors() -> Result<(), MathError> {
+        let cases = [
+            (
+                r"|g|^{2} + e",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>g</mi><msup><mo stretchy="false" form="prefix">|</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                "|<em>g</em>|<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"|a|^{p} - |b|",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>a</mi><msup><mo stretchy="false" form="prefix">|</mo><mi>p</mi></msup><mo>−</mo><mo stretchy="false" form="prefix">|</mo><mi>b</mi><mo stretchy="false" form="prefix">|</mo></mrow>"#,
+                "|<em>a</em>|<sup><em>p</em></sup>\u{2005}−\u{2005}|<em>b</em>|",
+            ),
+            (
+                r"|g|^2 + e",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>g</mi><msup><mo stretchy="false" form="prefix">|</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                "|<em>g</em>|<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"|g|_{2} + e",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>g</mi><msub><mo stretchy="false" form="prefix">|</mo><mn>2</mn></msub><mo>+</mo><mi>e</mi></mrow>"#,
+                "|<em>g</em>|<sub>2</sub>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"|g| + e",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>g</mi><mo stretchy="false" form="prefix">|</mo><mi>+</mi><mi>e</mi></mrow>"#,
+                "|<em>g</em>|+<em>e</em>",
+            ),
+            (
+                r"|g|_{1}^{2} + e",
+                r#"<mrow><mo stretchy="false" form="prefix">|</mo><mi>g</mi><msubsup><mo stretchy="false" form="prefix">|</mo><mn>1</mn><mn>2</mn></msubsup><mo>+</mo><mi>e</mi></mrow>"#,
+                "|<em>g</em>|<sub>1</sub><sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"(^{2} + e",
+                r#"<mrow><msup><mo stretchy="false" form="prefix">(</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                "(<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"a =_{1} + b",
+                r#"<mrow><mi>a</mi><msub><mo>=</mo><mn>1</mn></msub><mo>+</mo><mi>b</mi></mrow>"#,
+                "<em>a</em>=<sub>1</sub>\u{2005}+\u{2005}<em>b</em>",
+            ),
+            (
+                r"=^{2} + e",
+                r#"<mrow><msup><mo>=</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                "=<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"+^{2} + e",
+                r#"<mrow><msup><mo>+</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                "+<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+            (
+                r"\sin^{2} x",
+                r#"<mrow><msup><mrow><mi mathvariant="normal">sin</mi><mo>&#8289;</mo></mrow><mn>2</mn></msup><mi>x</mi></mrow>"#,
+                "sin<sup>2</sup><em>x</em>",
+            ),
+            (
+                r"\sum_{i} x_{i} + y",
+                r#"<mrow><msub><mo>∑</mo><mi>i</mi></msub><msub><mi>x</mi><mi>i</mi></msub><mo>+</mo><mi>y</mi></mrow>"#,
+                "∑<sub><em>i</em></sub><em>x</em><sub><em>i</em></sub>\u{2005}+\u{2005}<em>y</em>",
+            ),
+            (
+                r"(^{2}, e",
+                r#"<mrow><msup><mo stretchy="false" form="prefix">(</mo><mn>2</mn></msup><mo>,</mo><mi>e</mi></mrow>"#,
+                "(<sup>2</sup>,\u{2006}<em>e</em>",
+            ),
+            (
+                r"a + =^{2}",
+                r#"<mrow><mi>a</mi><mo>+</mo><msup><mo>=</mo><mn>2</mn></msup></mrow>"#,
+                "<em>a</em>\u{2005}+\u{2005}=<sup>2</sup>",
+            ),
+            (
+                r"a + ,^{2}",
+                r#"<mrow><mi>a</mi><mo>+</mo><msup><mo>,</mo><mn>2</mn></msup></mrow>"#,
+                "<em>a</em>\u{2005}+\u{2005},<sup>2</sup>",
+            ),
+            (
+                r",^{2} + e",
+                r#"<mrow><msup><mo>,</mo><mn>2</mn></msup><mo>+</mo><mi>e</mi></mrow>"#,
+                ",<sup>2</sup>\u{2005}+\u{2005}<em>e</em>",
+            ),
+        ];
+
+        for (tex, expected_body, expected_inline) in cases {
+            let expected_mathml = format!(
+                r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics>{expected_body}<annotation encoding="application/x-tex">{tex}</annotation></semantics></math>"#
+            );
+            assert_eq!(
+                to_mathml(MathType::InlineMath, tex, DEFAULT_DEPTH)?,
+                expected_mathml,
+                "MathML mismatch for {tex}"
+            );
+            let inlines = to_inlines(MathType::InlineMath, tex, DEFAULT_DEPTH)?;
+            assert_eq!(
+                inline_html(&inlines),
+                expected_inline,
+                "inline mismatch for {tex}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mathds_matches_double_struck_across_renderers() -> Result<(), MathError> {
+        let cases = [
+            ("1", "mn", "\u{1d7d9}"),
+            ("R", "mi", "\u{211d}"),
+            ("h", "mi", "\u{1d559}"),
+            ("k", "mi", "\u{1d55c}"),
+            ("A", "mi", "\u{1d538}"),
+            ("a", "mi", "\u{1d552}"),
+        ];
+
+        for (arg, tag, glyph) in cases {
+            let ds = format!(r"\mathds{{{arg}}}");
+            let bb = format!(r"\mathbb{{{arg}}}");
+
+            let expected_mathml = format!(
+                r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><{tag} mathvariant="double-struck">{glyph}</{tag}><annotation encoding="application/x-tex">{ds}</annotation></semantics></math>"#
+            );
+            assert_eq!(
+                to_mathml(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                expected_mathml
+            );
+            assert_eq!(
+                to_inlines(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                vec![Inline::Str(glyph.into())]
+            );
+            assert_eq!(
+                to_typst(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                format!("bb({arg})")
+            );
+            assert_eq!(
+                to_omml(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                format!(
+                    r#"<m:oMath><m:r><m:rPr><m:scr m:val="double-struck" /><m:sty m:val="p" /></m:rPr><m:t>{arg}</m:t></m:r></m:oMath>"#
+                )
+            );
+            assert_eq!(
+                to_starmath(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                format!("nitalic {glyph}")
+            );
+            assert_eq!(
+                to_mathml_flavor(MathType::InlineMath, &ds, DEFAULT_DEPTH, MathMlFlavor::Odt)?,
+                format!(
+                    "<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><{tag} mathvariant=\"double-struck\">{glyph}</{tag}><annotation encoding=\"StarMath 5.0\">nitalic {glyph}\n%% TeX: {ds}</annotation></semantics></math>"
+                )
+            );
+            assert_eq!(
+                to_eqn(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                format!("{{{arg}}}")
+            );
+
+            assert_eq!(
+                to_inlines(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                to_inlines(MathType::InlineMath, &bb, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_typst(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                to_typst(MathType::InlineMath, &bb, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_omml(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                to_omml(MathType::InlineMath, &bb, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_starmath(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                to_starmath(MathType::InlineMath, &bb, DEFAULT_DEPTH)?
+            );
+            assert_eq!(
+                to_eqn(MathType::InlineMath, &ds, DEFAULT_DEPTH)?,
+                to_eqn(MathType::InlineMath, &bb, DEFAULT_DEPTH)?
+            );
+        }
+
+        // Also works inside \operatorname and without braces, and errors when bare.
+        assert_eq!(
+            to_mathml(
+                MathType::InlineMath,
+                r"\operatorname{\mathds{R}}",
+                DEFAULT_DEPTH
+            )?,
+            r#"<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi mathvariant="normal">ℝ</mi><annotation encoding="application/x-tex">\operatorname{\mathds{R}}</annotation></semantics></math>"#
+        );
+        assert_eq!(
+            to_inlines(MathType::InlineMath, r"\mathds x", DEFAULT_DEPTH)?,
+            to_inlines(MathType::InlineMath, r"\mathbb x", DEFAULT_DEPTH)?
+        );
+        let err = to_mathml(MathType::InlineMath, r"\mathds", DEFAULT_DEPTH).unwrap_err();
+        assert!(
+            err.detail(r"\mathds")
+                .contains(r"unexpected control sequence \mathds"),
+            "{err:?}"
+        );
+        Ok(())
+    }
 }

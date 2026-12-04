@@ -95,15 +95,13 @@ const UPRIGHT_BOLD: Alphabet = Alphabet {
     upright_bold: true,
     ..BOLD
 };
+const DOUBLE_STRUCK: Alphabet = alphabet("double-struck", "double-struck", Wrap::Plain, true);
 const SCRIPT: Alphabet = alphabet("script", "script", Wrap::Plain, true);
 
 pub(super) static ALPHABETS: &[(&str, Alphabet)] = &[
     ("bm", BOLD),
     ("boldsymbol", BOLD),
-    (
-        "mathbb",
-        alphabet("double-struck", "double-struck", Wrap::Plain, true),
-    ),
+    ("mathbb", DOUBLE_STRUCK),
     ("mathbf", UPRIGHT_BOLD),
     (
         "mathbfcal",
@@ -118,6 +116,7 @@ pub(super) static ALPHABETS: &[(&str, Alphabet)] = &[
         alphabet("bold-italic", "bold-italic", Wrap::StrongEmph, false),
     ),
     ("mathcal", SCRIPT),
+    ("mathds", DOUBLE_STRUCK),
     (
         "mathfrak",
         alphabet("fraktur", "fraktur", Wrap::Plain, true),
@@ -540,5 +539,22 @@ impl Parser {
             }
         };
         Ok(Some(exp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ALPHABETS;
+
+    #[test]
+    fn alphabets_table_is_strictly_sorted() {
+        for pair in ALPHABETS.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "ALPHABETS out of order: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
     }
 }
