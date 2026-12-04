@@ -569,6 +569,7 @@ dependencies = [
  "weavon-data",
  "weavon-html-reader",
  "weavon-layout",
+ "weavon-native",
  "weavon-templates",
 ]
 
@@ -635,6 +636,7 @@ dependencies = [
  "weavon-highlight",
  "weavon-layout",
  "weavon-lua",
+ "weavon-native",
  "weavon-pdf",
  "weavon-server",
  "weavon-templates",

@@ -867,6 +867,172 @@ fn log_text_serializes_typed_fields_for_pandoc_variants() {
     assert_eq!(field_str(arr[7], "message"), Some("404"));
 }
 
+/// The keys of each record of a log, in order.
+fn log_keys(text: &str) -> Vec<Vec<String>> {
+    let tape = weavon::ast::json::parse_value(text, 64).unwrap();
+    tape.root()
+        .as_array()
+        .unwrap()
+        .map(|record| {
+            record
+                .as_object()
+                .unwrap()
+                .map(|(key, _)| key.to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn not_rendered_contents_are_pandoc_json_with_sorted_keys() {
+    let raw_block = Block::RawBlock(Box::new((
+        weavon::ast::Format::new("latex"),
+        "\\vspace{1em}".into(),
+    )));
+    let raw_inline = Inline::RawInline(Box::new((weavon::ast::Format::new("latex"), "\\x".into())));
+    let text = log_text(&[
+        LogMessage::BlockNotRendered(weavon_native::show_block(&raw_block, 64)),
+        LogMessage::InlineNotRendered(weavon_native::show_inline(&raw_inline, 64)),
+        LogMessage::CouldNotConvertTexMath("\\foo".into(), "bad".into()),
+    ]);
+    // The text of `--log` of Pandoc 3.13 for the same messages.
+    assert_eq!(
+        text,
+        r#"[
+    {
+        "type": "BlockNotRendered",
+        "verbosity": "INFO",
+        "contents": {
+            "c": [
+                "latex",
+                "\\vspace{1em}"
+            ],
+            "t": "RawBlock"
+        },
+        "pretty": "Not rendering RawBlock (Format \"latex\") \"\\\\vspace{1em}\""
+    },
+    {
+        "type": "InlineNotRendered",
+        "verbosity": "INFO",
+        "contents": {
+            "c": [
+                "latex",
+                "\\x"
+            ],
+            "t": "RawInline"
+        },
+        "pretty": "Not rendering RawInline (Format \"latex\") \"\\\\x\""
+    },
+    {
+        "type": "CouldNotConvertTeXMath",
+        "verbosity": "WARNING",
+        "contents": "\\foo",
+        "message": "bad",
+        "pretty": "Could not convert TeX math \\foo, rendering as TeX:\nbad"
+    }
+]"#
+    );
+}
+
+#[test]
+fn not_rendered_contents_write_numbers_as_aeson_does() {
+    let table = weavon_native::read_block(
+        "Table (\"\",[],[]) (Caption Nothing []) [(AlignDefault,ColWidth 1.0),(AlignLeft,ColWidth 5.0e-2)] \
+         (TableHead (\"\",[],[]) []) [] (TableFoot (\"\",[],[]) [])",
+        64,
+    )
+    .unwrap();
+    let text = log_text(&[LogMessage::BlockNotRendered(weavon_native::show_block(
+        &table, 64,
+    ))]);
+    let compact: String = text.split_whitespace().collect();
+    assert!(
+        compact.contains(r#"[{"t":"AlignDefault"},{"c":1,"t":"ColWidth"}]"#),
+        "{text}"
+    );
+    assert!(
+        compact.contains(r#"[{"t":"AlignLeft"},{"c":5.0e-2,"t":"ColWidth"}]"#),
+        "{text}"
+    );
+}
+
+#[test]
+fn cut_not_rendered_contents_stay_text() {
+    let text = log_text(&[
+        LogMessage::BlockNotRendered("...".into()),
+        LogMessage::InlineNotRendered("Emph [...]".into()),
+    ]);
+    let tape = weavon::ast::json::parse_value(&text, 16).unwrap();
+    let records: Vec<_> = tape.root().as_array().unwrap().collect();
+    let contents = |index: usize| records[index].lookup("contents").and_then(|v| v.as_str());
+    assert_eq!(contents(0), Some("..."));
+    assert_eq!(contents(1), Some("Emph [...]"));
+}
+
+#[test]
+fn log_fields_have_the_names_and_the_key_order_of_pandoc() {
+    let open = weavon::SourcePos::new("a.md", 3, 1);
+    let close = weavon::SourcePos::new("a.md", 9, 2);
+    let text = log_text(&[
+        LogMessage::Deprecated("markdown_github".into(), "Use gfm instead.".into()),
+        LogMessage::UnclosedDiv(open.clone(), close),
+        LogMessage::MacroAlreadyDefined("\\foo".into(), open.clone()),
+        LogMessage::CouldNotLoadIncludeFile("x.tex".into(), open),
+        LogMessage::NoTranslation("Figure".into()),
+        LogMessage::IgnoredElement("foo".into()),
+        LogMessage::DuplicateAttribute("id".into(), "b".into()),
+        LogMessage::EnvironmentVariableUndefined("HOME2".into()),
+        LogMessage::MissingCharacter("x".into()),
+        LogMessage::AtxHeadingInLhs(2, "H".into()),
+    ]);
+    // `encodeLogMessages` of Pandoc 3.13 puts type, verbosity, contents,
+    // message, path, source, line and column first, then the other keys in
+    // code point order.
+    let expected: [&[&str]; 10] = [
+        &["type", "verbosity", "message", "pretty", "thing"],
+        &["type", "verbosity", "closepos", "openpos", "pretty"],
+        &[
+            "type",
+            "verbosity",
+            "source",
+            "line",
+            "column",
+            "name",
+            "pretty",
+        ],
+        &[
+            "type",
+            "verbosity",
+            "path",
+            "source",
+            "line",
+            "column",
+            "pretty",
+        ],
+        &["type", "verbosity", "pretty", "term"],
+        &["type", "verbosity", "contents", "pretty"],
+        &["type", "verbosity", "attribute", "pretty", "value"],
+        &["type", "verbosity", "pretty", "variable"],
+        &["type", "verbosity", "message", "pretty"],
+        &["type", "verbosity", "contents", "level", "pretty"],
+    ];
+    assert_eq!(
+        log_keys(&text),
+        expected.map(|keys| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+    );
+    let tape = weavon::ast::json::parse_value(&text, 16).unwrap();
+    let records: Vec<_> = tape.root().as_array().unwrap().collect();
+    assert_eq!(
+        records[9].lookup("type").and_then(|v| v.as_str()),
+        Some("ATXHeadingInLHS")
+    );
+    let closepos = records[1].lookup("closepos").unwrap();
+    let keys: Vec<_> = closepos.as_object().unwrap().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["source", "line", "column"]);
+    assert_eq!(closepos.lookup("line").and_then(|v| v.as_i64()), Some(9));
+    assert_eq!(closepos.lookup("column").and_then(|v| v.as_i64()), Some(2));
+}
+
 #[test]
 fn streaming_json_matches_buffered_output_and_respects_warnings() {
     use super::{RunHooks, run_with};

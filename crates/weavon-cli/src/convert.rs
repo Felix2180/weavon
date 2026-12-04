@@ -218,6 +218,20 @@ pub fn log_text(messages: &[LogMessage]) -> String {
         I64(i64),
         U64(u64),
         Strs(&'a [weavon::ast::Text]),
+        /// A Pandoc JSON value, written as `aeson-pretty` writes it.
+        Json(String),
+        /// An object with `source`, `line` and `column`.
+        Pos(&'a weavon::SourcePos),
+    }
+    /// The Pandoc JSON of a block or inline in `show` form, else the text
+    /// itself when the writer cut it with `...`.
+    fn shown_ast<'a, T: weavon::ast::json::ToJson>(
+        shown: &'a str,
+        read: fn(&str, usize) -> Option<T>,
+    ) -> LogVal<'a> {
+        read(shown, crate::CLI_MAX_NESTING_DEPTH).map_or(LogVal::Str(shown), |node| {
+            LogVal::Json(weavon::ast::json::value_to_json(&node))
+        })
     }
     fn pos_fields<'a>(
         contents: Option<&'a str>,
@@ -235,7 +249,7 @@ pub fn log_text(messages: &[LogMessage]) -> String {
     let mut writer = JsonWriter::pretty(4);
     writer.array(|w| {
         for message in messages {
-            let (kind, fields): (&str, Vec<(&str, LogVal<'_>)>) = match message {
+            let (kind, mut fields): (&str, Vec<(&str, LogVal<'_>)>) = match message {
                 LogMessage::NotUtf8Encoded(source) => {
                     ("NotUTF8Encoded", vec![("source", LogVal::Str(source))])
                 }
@@ -341,14 +355,20 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 LogMessage::ParsingUnescaped(contents, pos) => {
                     ("ParsingUnescaped", pos_fields(Some(contents), pos))
                 }
-                LogMessage::CouldNotLoadIncludeFile(contents, pos) => {
-                    ("CouldNotLoadIncludeFile", pos_fields(Some(contents), pos))
+                LogMessage::CouldNotLoadIncludeFile(path, pos) => {
+                    let mut fields = vec![("path", LogVal::Str(path))];
+                    fields.extend(pos_fields(None, pos));
+                    ("CouldNotLoadIncludeFile", fields)
                 }
-                LogMessage::CouldNotParseIncludeFile(contents, pos) => {
-                    ("CouldNotParseIncludeFile", pos_fields(Some(contents), pos))
+                LogMessage::CouldNotParseIncludeFile(path, pos) => {
+                    let mut fields = vec![("path", LogVal::Str(path))];
+                    fields.extend(pos_fields(None, pos));
+                    ("CouldNotParseIncludeFile", fields)
                 }
-                LogMessage::MacroAlreadyDefined(contents, pos) => {
-                    ("MacroAlreadyDefined", pos_fields(Some(contents), pos))
+                LogMessage::MacroAlreadyDefined(name, pos) => {
+                    let mut fields = vec![("name", LogVal::Str(name))];
+                    fields.extend(pos_fields(None, pos));
+                    ("MacroAlreadyDefined", fields)
                 }
                 LogMessage::ScriptingInfo(detail, pos) => {
                     let mut fields = vec![("message", LogVal::Str(detail))];
@@ -372,28 +392,30 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 LogMessage::CouldNotConvertTexMath(input, detail) => (
                     "CouldNotConvertTeXMath",
                     vec![
-                        ("input", LogVal::Str(input)),
+                        ("contents", LogVal::Str(input)),
                         ("message", LogVal::Str(detail)),
                     ],
                 ),
                 LogMessage::IgnoredElement(element) => {
-                    ("IgnoredElement", vec![("element", LogVal::Str(element))])
+                    ("IgnoredElement", vec![("contents", LogVal::Str(element))])
                 }
-                LogMessage::InlineNotRendered(shown) => {
-                    ("InlineNotRendered", vec![("contents", LogVal::Str(shown))])
-                }
-                LogMessage::BlockNotRendered(shown) => {
-                    ("BlockNotRendered", vec![("contents", LogVal::Str(shown))])
-                }
+                LogMessage::InlineNotRendered(shown) => (
+                    "InlineNotRendered",
+                    vec![("contents", shown_ast(shown, weavon_native::read_inline))],
+                ),
+                LogMessage::BlockNotRendered(shown) => (
+                    "BlockNotRendered",
+                    vec![("contents", shown_ast(shown, weavon_native::read_block))],
+                ),
                 LogMessage::DocxParserWarning(detail) => {
-                    ("DocxParserWarning", vec![("message", LogVal::Str(detail))])
+                    ("DocxParserWarning", vec![("contents", LogVal::Str(detail))])
                 }
                 LogMessage::PowerpointTemplateWarning(detail) => (
                     "PowerpointTemplateWarning",
-                    vec![("message", LogVal::Str(detail))],
+                    vec![("contents", LogVal::Str(detail))],
                 ),
                 LogMessage::IgnoredIoError(detail) => {
-                    ("IgnoredIOError", vec![("message", LogVal::Str(detail))])
+                    ("IgnoredIOError", vec![("contents", LogVal::Str(detail))])
                 }
                 LogMessage::CouldNotParseCss(detail) => {
                     ("CouldNotParseCSS", vec![("message", LogVal::Str(detail))])
@@ -403,7 +425,7 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 }
                 LogMessage::MissingCharacter(character) => (
                     "MissingCharacter",
-                    vec![("character", LogVal::Str(character))],
+                    vec![("message", LogVal::Str(character))],
                 ),
                 LogMessage::UnusualConversion(detail) => {
                     ("UnusualConversion", vec![("message", LogVal::Str(detail))])
@@ -420,7 +442,7 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                     vec![("option", LogVal::Str(option))],
                 ),
                 LogMessage::AtxHeadingInLhs(level, text) => (
-                    "AtxHeadingInLhs",
+                    "ATXHeadingInLHS",
                     vec![
                         ("level", LogVal::I64(*level)),
                         ("contents", LogVal::Str(text)),
@@ -428,20 +450,20 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 ),
                 LogMessage::EnvironmentVariableUndefined(name) => (
                     "EnvironmentVariableUndefined",
-                    vec![("name", LogVal::Str(name))],
+                    vec![("variable", LogVal::Str(name))],
                 ),
-                LogMessage::DuplicateAttribute(attribute, element) => (
+                LogMessage::DuplicateAttribute(attribute, value) => (
                     "DuplicateAttribute",
                     vec![
                         ("attribute", LogVal::Str(attribute)),
-                        ("element", LogVal::Str(element)),
+                        ("value", LogVal::Str(value)),
                     ],
                 ),
-                LogMessage::MakePdfInfo(command, detail) => (
+                LogMessage::MakePdfInfo(description, detail) => (
                     "MakePDFInfo",
                     vec![
-                        ("command", LogVal::Str(command)),
-                        ("message", LogVal::Str(detail)),
+                        ("description", LogVal::Str(description)),
+                        ("contents", LogVal::Str(detail)),
                     ],
                 ),
                 LogMessage::MakePdfWarning(detail) => {
@@ -450,11 +472,8 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 LogMessage::UnclosedDiv(open, close) => (
                     "UnclosedDiv",
                     vec![
-                        ("source", LogVal::Str(&open.source)),
-                        ("line", LogVal::U64(u64::from(open.line))),
-                        ("column", LogVal::U64(u64::from(open.column))),
-                        ("closeLine", LogVal::U64(u64::from(close.line))),
-                        ("closeColumn", LogVal::U64(u64::from(close.column))),
+                        ("openpos", LogVal::Pos(open)),
+                        ("closepos", LogVal::Pos(close)),
                     ],
                 ),
                 LogMessage::UnsupportedCodePage(codepage) => (
@@ -462,7 +481,20 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                     vec![("codepage", LogVal::I64(*codepage))],
                 ),
             };
-            let pretty = message.text();
+            fields.push(("pretty", LogVal::Owned(message.text().into())));
+            // The key order of `encodeLogMessages` in Pandoc: these keys
+            // first, then the other keys in code point order.
+            const KEY_ORDER: [&str; 6] =
+                ["contents", "message", "path", "source", "line", "column"];
+            fields.sort_by_key(|&(name, _)| {
+                (
+                    KEY_ORDER
+                        .iter()
+                        .position(|key| *key == name)
+                        .unwrap_or(KEY_ORDER.len()),
+                    name,
+                )
+            });
             w.item(|w| {
                 w.object(|w| {
                     w.field_str("type", kind)
@@ -481,6 +513,28 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                             LogVal::U64(n) => {
                                 w.field_u64(name, *n);
                             }
+                            LogVal::Pos(pos) => {
+                                w.field(name, |w| {
+                                    w.object(|w| {
+                                        w.field_str("source", &pos.source)
+                                            .field_u64("line", u64::from(pos.line))
+                                            .field_u64("column", u64::from(pos.column));
+                                    });
+                                });
+                            }
+                            LogVal::Json(json) => {
+                                let depth = weavon::ast::json::nesting_depth(json) + 1;
+                                match weavon::ast::json::parse_value(json, depth) {
+                                    Ok(tape) => {
+                                        w.field(name, |w| {
+                                            w.aeson_value(tape.root());
+                                        });
+                                    }
+                                    Err(_) => {
+                                        w.field_raw(name, json);
+                                    }
+                                }
+                            }
                             LogVal::Strs(items) => {
                                 w.field(name, |w| {
                                     w.array(|w| {
@@ -492,7 +546,6 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                             }
                         }
                     }
-                    w.field_str("pretty", &pretty);
                 });
             });
         }
@@ -1256,6 +1309,11 @@ fn convert(
             native_steps::alias_extracted_latex_svgs(dir, context);
         }
     }
+    // Pandoc reports `NoLangSpecified` and `NoTitleElement` after the
+    // messages of the writer and before `LoadedResource` of
+    // `--embed-resources`. The checks run now because the template needs
+    // `pagetitle`, so their messages wait until the writer is done.
+    context.hold_messages();
     if is_html_format(&to_spec.name) && writer_options.template.is_some() {
         if template_refs.lang {
             crate::template::warn_missing_lang(&writer_options.variables, &doc, context);
@@ -1264,9 +1322,17 @@ fn convert(
             crate::template::page_title_fallback(&mut writer_options.variables, &doc, context);
         }
     }
+    let mut template_messages = context.release_messages();
+    let mut report_template_messages = |context: &mut Context| {
+        for message in template_messages.drain(..) {
+            context.report(message);
+        }
+    };
     if embedded_pdf {
-        return weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, context)
-            .map(Converted::Bytes);
+        let result =
+            weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, context);
+        report_template_messages(context);
+        return result.map(Converted::Bytes);
     }
     if let Some(plan) = pdf_plan {
         let variables = writer_options
@@ -1285,7 +1351,7 @@ fn convert(
             .iter()
             .map(|s| s.as_str().into())
             .collect();
-        return weavon_pdf::make_pdf(
+        let result = weavon_pdf::make_pdf(
             &plan,
             &doc,
             &writer_options,
@@ -1296,9 +1362,14 @@ fn convert(
                 variables,
                 stderr: Some(&mut std::io::stderr()),
             },
-            |doc, options, context| writer.write(doc, options, context),
-        )
-        .map(Converted::Bytes);
+            |doc, options, context| {
+                let output = writer.write(doc, options, context);
+                report_template_messages(context);
+                output
+            },
+        );
+        report_template_messages(context);
+        return result.map(Converted::Bytes);
     }
     // Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS
     // does not double while the Pandoc AST is still live.
@@ -1324,7 +1395,10 @@ fn convert(
     } else {
         std::collections::BTreeSet::new()
     };
-    let bytes = match writer.write(&doc, &writer_options, context)? {
+    let written = writer.write(&doc, &writer_options, context);
+    report_template_messages(context);
+    let written = written?;
+    let bytes = match written {
         Output::Text(text) => {
             if latex_media_output {
                 native_steps::write_latex_media_pngs(

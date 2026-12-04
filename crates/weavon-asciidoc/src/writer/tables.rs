@@ -34,7 +34,7 @@ impl Renderer<'_> {
                 })
         {
             self.messages
-                .push(LogMessage::BlockNotRendered(show_table(table).into()));
+                .push(LogMessage::BlockNotRendered(show_table(table)));
         }
         let width: f64 = table
             .col_specs
@@ -360,83 +360,8 @@ fn alignment(value: Alignment) -> &'static str {
     }
 }
 
-// The native renderer is outside this crate's dependencies. This summary
-// uses Rust Debug for block and inline types it does not format.
-fn show_table(table: &Table) -> String {
-    let cols = table
-        .col_specs
-        .iter()
-        .map(|col| {
-            let width = match col.width {
-                ColWidth::ColWidth(value) => {
-                    format!("ColWidth {}", weavon_ast::json::show_double(value))
-                }
-                ColWidth::ColWidthDefault => "ColWidthDefault".into(),
-            };
-            format!("({:?},{width})", col.align)
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let bodies = table
-        .bodies
-        .iter()
-        .map(|body| {
-            let rows = body
-                .body
-                .iter()
-                .map(|row| {
-                    let cells = row
-                        .cells
-                        .iter()
-                        .map(|cell| {
-                            let contents = cell
-                                .content
-                                .iter()
-                                .map(|block| match block {
-                                    Block::Table(table) => show_table(table),
-                                    Block::Plain(xs) | Block::Para(xs) => {
-                                        let inlines = xs
-                                            .iter()
-                                            .map(|x| match x {
-                                                weavon_ast::Inline::Str(text) => format!(
-                                                    "Str {}",
-                                                    weavon_ast::json::show_string(text)
-                                                ),
-                                                weavon_ast::Inline::Space => "Space".into(),
-                                                _ => format!("{x:?}"),
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join(",");
-                                        let kind = if matches!(block, Block::Plain(_)) {
-                                            "Plain"
-                                        } else {
-                                            "Para"
-                                        };
-                                        format!("{kind} [{inlines}]")
-                                    }
-                                    _ => format!("{block:?}"),
-                                })
-                                .collect::<Vec<_>>()
-                                .join(",");
-                            format!(
-                                "Cell (\"\",[],[]) {:?} (RowSpan {}) (ColSpan {}) [{contents}]",
-                                cell.align, cell.row_span, cell.col_span
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("Row (\"\",[],[]) [{cells}]")
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            format!(
-                "TableBody (\"\",[],[]) (RowHeadColumns {}) [] [{rows}]",
-                body.row_head_columns
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "Table (\"\",[],[]) (Caption Nothing []) [{cols}] (TableHead (\"\",[],[]) []) [{bodies}] (TableFoot (\"\",[],[]) [])"
-    )
+/// Shows the table as the Haskell function `show` does, as Pandoc reports
+/// it. [`write`](super::write) checks the nesting depth first.
+fn show_table(table: &Table) -> weavon_ast::Text {
+    weavon_native::show_block(&Block::Table(Box::new(table.clone())), usize::MAX)
 }

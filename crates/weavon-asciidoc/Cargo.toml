@@ -15,6 +15,7 @@ weavon-core = { workspace = true }
 weavon-data = { workspace = true }
 weavon-html-reader = { workspace = true }
 weavon-layout = { workspace = true }
+weavon-native = { workspace = true }
 weavon-templates = { workspace = true }
 
 [dev-dependencies]

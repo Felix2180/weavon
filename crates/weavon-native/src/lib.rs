@@ -47,6 +47,28 @@ pub fn show_block(block: &Block, max_depth: usize) -> Text {
     show_one(Builder::new(max_depth).block(block, 0))
 }
 
+/// Reads one block from the text of [`show_block`].
+///
+/// Returns `None` when the text is not one block, for example when
+/// [`show_block`] put `...` in place of a part deeper than `max_depth` levels.
+pub fn read_block(text: &str, max_depth: usize) -> Option<Block> {
+    let block =
+        decode::block(&parse::parse(text, max_depth.saturating_mul(VALUE_LEVELS_PER_NODE)).ok()?)?;
+    Builder::new(max_depth).block(&block, 0).ok()?;
+    Some(block)
+}
+
+/// Reads one inline from the text of [`show_inline`].
+///
+/// Returns `None` when the text is not one inline, for example when
+/// [`show_inline`] put `...` in place of a part deeper than `max_depth` levels.
+pub fn read_inline(text: &str, max_depth: usize) -> Option<Inline> {
+    let inline =
+        decode::inline(&parse::parse(text, max_depth.saturating_mul(VALUE_LEVELS_PER_NODE)).ok()?)?;
+    Builder::new(max_depth).inline(&inline, 0).ok()?;
+    Some(inline)
+}
+
 fn show_one(value: std::result::Result<Value, value::TooDeep>) -> Text {
     let mut out = String::new();
     match value {
@@ -678,5 +700,40 @@ mod tests {
             }
         }
         assert!(trees >= 300, "only {trees} trees");
+    }
+
+    #[test]
+    fn read_block_and_read_inline_invert_show() {
+        let raw_block = Block::RawBlock(Box::new((
+            Format::new("latex"),
+            Text::from("\\vspace{1em} \"q\""),
+        )));
+        let shown = show_block(&raw_block, 64);
+        assert_eq!(
+            &*shown,
+            r#"RawBlock (Format "latex") "\\vspace{1em} \"q\"""#
+        );
+        assert_eq!(read_block(&shown, 64), Some(raw_block));
+        let raw_inline = Inline::RawInline(Box::new((Format::new("tex"), Text::from("\\x"))));
+        let shown = show_inline(&raw_inline, 64);
+        assert_eq!(read_inline(&shown, 64), Some(raw_inline));
+        let para = sample().blocks.remove(0);
+        assert_eq!(read_block(&show_block(&para, 64), 64), Some(para));
+    }
+
+    #[test]
+    fn read_block_rejects_cut_and_foreign_text() {
+        let deep = (0..8).fold(Inline::Str("x".into()), |inner, _| {
+            Inline::Emph(vec![inner])
+        });
+        let block = Block::Para(vec![deep]);
+        let shown = show_block(&block, 3);
+        assert!(shown.contains("..."), "{shown}");
+        assert_eq!(read_block(&shown, 64), None);
+        assert_eq!(read_block("...", 64), None);
+        assert_eq!(read_block("Str \"x\"", 64), None);
+        assert_eq!(read_inline("Para []", 64), None);
+        assert_eq!(read_inline("Emph [Str \"x\"]", 1), None);
+        assert_eq!(read_block(&show_block(&block, 64), 2), None);
     }
 }

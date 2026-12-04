@@ -27,6 +27,89 @@ fn write_u64(out: &mut String, mut rest: u64) {
     out.extend(buffer[at..].iter().map(|&b| char::from(b)));
 }
 
+/// Formats a decimal lexeme as an exact integer string when it represents an
+/// integer with magnitude at most `10^19`, preserving decimal digits without
+/// `f64` rounding (as `aeson-pretty` formats `Scientific`).
+fn exact_decimal_integer(lexeme: &str) -> Option<String> {
+    let (negative, rest) = match lexeme.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, lexeme),
+    };
+    let (mantissa, exp) = match rest.find(['e', 'E']) {
+        Some(pos) => (&rest[..pos], rest[pos + 1..].parse::<i32>().ok()?),
+        None => (rest, 0),
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some("0".to_owned());
+    }
+    let frac_len = i32::try_from(frac_part.len()).ok()?;
+    let shift = exp.checked_sub(frac_len)?;
+    let trailing_zeros = trimmed.len() - trimmed.trim_end_matches('0').len();
+    let trimmed_len = i32::try_from(trimmed.len()).ok()?;
+    let int_digits_len = trimmed_len.checked_add(shift)?;
+    // Needs to be an integer (all fractional digits must be zero).
+    if shift < 0 && usize::try_from(-shift).ok()? > trailing_zeros {
+        return None;
+    }
+    // Check magnitude <= 10^19 ("1" followed by 19 zeros -> 20 digits max).
+    if int_digits_len > 20 {
+        return None;
+    }
+    let out_digits = if shift >= 0 {
+        let mut s = String::with_capacity(usize::try_from(int_digits_len).ok()?);
+        s.push_str(trimmed);
+        for _ in 0..shift {
+            s.push('0');
+        }
+        s
+    } else {
+        let keep = usize::try_from(int_digits_len).ok()?;
+        trimmed[..keep].to_owned()
+    };
+    if out_digits.len() == 20 && out_digits != "10000000000000000000" {
+        return None;
+    }
+    if negative {
+        let mut s = String::with_capacity(out_digits.len() + 1);
+        s.push('-');
+        s.push_str(&out_digits);
+        Some(s)
+    } else {
+        Some(out_digits)
+    }
+}
+
+/// The text of a JSON number as `aeson-pretty` writes it from a
+/// `Scientific`: digits without a point for an integer up to 10^19 in
+/// magnitude, else the `show` text of the `Double`. An integer lexeme stays
+/// as it is.
+fn aeson_number(lexeme: &str) -> std::borrow::Cow<'_, str> {
+    if !lexeme.contains(['.', 'e', 'E']) {
+        return lexeme.into();
+    }
+    if let Some(exact) = exact_decimal_integer(lexeme) {
+        return exact.into();
+    }
+    let Ok(value) = lexeme.parse::<f64>() else {
+        return lexeme.into();
+    };
+    if !value.is_finite() {
+        return lexeme.into();
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    show_double(value).into()
+}
+
 /// A lightweight JSON writer with automatic separator tracking and optional
 /// indentation.
 ///
@@ -188,13 +271,47 @@ impl JsonWriter {
     /// Writes a parsed [`JsonValue`] without recursion, preserving exact
     /// number lexemes and respecting this writer's indentation setting.
     pub fn value(&mut self, root: JsonValue<'_>) -> &mut Self {
+        self.write_value(root, false)
+    }
+
+    /// Writes a parsed [`JsonValue`] as `aeson-pretty` writes an `aeson`
+    /// `Value`, as in the `--log` file of Pandoc: the keys of each object in
+    /// code point order (`"c"` before `"t"`), and each number as a
+    /// `Scientific` (`1.0` as `1`).
+    ///
+    /// ```
+    /// use weavon_ast::json::{JsonWriter, parse_value};
+    ///
+    /// let tape = parse_value(r#"{"t":"Span","c":[{"z":1.0,"a":0.25}]}"#, 8).unwrap();
+    /// let mut w = JsonWriter::new();
+    /// w.aeson_value(tape.root());
+    /// assert_eq!(w.into_string(), r#"{"c":[{"a":0.25,"z":1}],"t":"Span"}"#);
+    /// ```
+    pub fn aeson_value(&mut self, root: JsonValue<'_>) -> &mut Self {
+        self.write_value(root, true)
+    }
+
+    fn write_value(&mut self, root: JsonValue<'_>, aeson: bool) -> &mut Self {
+        enum Entries<'t> {
+            Ordered(JsonEntries<'t>),
+            Sorted(std::vec::IntoIter<(&'t str, JsonValue<'t>)>),
+        }
+        impl<'t> Iterator for Entries<'t> {
+            type Item = (&'t str, JsonValue<'t>);
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Entries::Ordered(entries) => entries.next(),
+                    Entries::Sorted(entries) => entries.next(),
+                }
+            }
+        }
         enum Frame<'t> {
             Array {
                 items: JsonItems<'t>,
                 had_items: bool,
             },
             Object {
-                entries: JsonEntries<'t>,
+                entries: Entries<'t>,
                 had_items: bool,
             },
         }
@@ -212,6 +329,7 @@ impl JsonWriter {
             match value.kind() {
                 JsonKind::Null => self.out.push_str("null"),
                 JsonKind::Bool(flag) => self.out.push_str(if flag { "true" } else { "false" }),
+                JsonKind::Number(text) if aeson => self.out.push_str(&aeson_number(text)),
                 JsonKind::Number(text) => self.out.push_str(text),
                 JsonKind::String(text) => write_string(&mut self.out, text),
                 JsonKind::Array => {
@@ -225,8 +343,15 @@ impl JsonWriter {
                 JsonKind::Object => {
                     self.out.push('{');
                     self.depth += 1;
+                    let entries = if aeson {
+                        let mut sorted: Vec<_> = value.entries().collect();
+                        sorted.sort_by_key(|&(key, _)| key);
+                        Entries::Sorted(sorted.into_iter())
+                    } else {
+                        Entries::Ordered(value.entries())
+                    };
                     frames.push(Frame::Object {
-                        entries: value.entries(),
+                        entries,
                         had_items: false,
                     });
                 }
@@ -610,6 +735,26 @@ mod tests {
     use crate::json::parse_value;
 
     #[test]
+    fn aeson_value_sorts_keys_and_writes_scientific_numbers() {
+        let tape = parse_value(
+            r#"{"t":"X","c":[{"b":1.0,"a":[0.5,-0.0,2.5e-2,1.0e7,1.0e20,7,-3.0]}],"A":{}}"#,
+            8,
+        )
+        .unwrap();
+        let mut w = JsonWriter::pretty(2);
+        w.aeson_value(tape.root());
+        assert_eq!(
+            w.as_str(),
+            "{\n  \"A\": {},\n  \"c\": [\n    {\n      \"a\": [\n        0.5,\n        0,\n        \
+             2.5e-2,\n        10000000,\n        1.0e20,\n        7,\n        -3\n      ],\n      \
+             \"b\": 1\n    }\n  ],\n  \"t\": \"X\"\n}"
+        );
+        let mut plain = JsonWriter::new();
+        plain.value(tape.root());
+        assert_eq!(plain.as_str(), tape.root().to_compact_json());
+    }
+
+    #[test]
     fn compact_and_pretty_writer_round_trip() {
         let mut w = JsonWriter::new();
         w.object(|w| {
@@ -672,5 +817,15 @@ mod tests {
         let input = format!("{}1.50{}", "[".repeat(depth), "]".repeat(depth));
         let tape = parse_value(&input, depth).unwrap();
         assert_eq!(tape.root().to_compact_json(), input);
+    }
+
+    #[test]
+    fn aeson_number_preserves_exact_large_decimal_integers() {
+        assert_eq!(aeson_number("9.999999999999998e18"), "9999999999999998000");
+        assert_eq!(aeson_number("-1e19"), "-10000000000000000000");
+        assert_eq!(aeson_number("1.0"), "1");
+        assert_eq!(aeson_number("-0.0"), "0");
+        assert_eq!(aeson_number("1.5"), "1.5");
+        assert_eq!(aeson_number("1e20"), "1.0e20");
     }
 }
