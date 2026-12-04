@@ -24,12 +24,12 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 
     pandoc_rust = {
         "title": "Pandoc in Rust, fast and Pandoc 3.13 compatible",
-        "description": "Weavon is a clean-room Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.",
+        "description": "Weavon is an independent Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.",
         "h1": "Pandoc 3.13 rewritten in Rust",
         "crumb": "Pandoc in Rust",
         "graph": GRAPH_HOWTO,
         "art": "terminal",
-        "answer": "Weavon is a clean-room Pandoc 3.13 converter in Rust that matches [[units_pass]] of [[units_total]] test units ([[units_pct]]) and runs [[speed_span]] faster.",
+        "answer": "Weavon is an independent Pandoc 3.13 converter in Rust that matches [[units_pass]] of [[units_total]] test units ([[units_pct]]) and runs [[speed_span]] faster.",
         "body": f"""<section id="numbers" aria-labelledby="numbers-title">
 <h2 id="numbers-title">One Rust binary with no Haskell runtime</h2>
 {_tiles([
@@ -41,9 +41,9 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <p class="prose">Weavon compiles 52 readers, 77 writers, Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all 194 syntax definitions into one [[weavon_mb]] binary.</p>
 </section>
 <section id="architecture" aria-labelledby="architecture-title">
-<h2 id="architecture-title">Built clean-room for memory safety and speed</h2>
+<h2 id="architecture-title">Built in Rust for memory safety and speed</h2>
 {_checks([
-    "Clean-room MIT or Apache-2.0 codebase with zero GPL Pandoc code",
+    "MIT or Apache-2.0 codebase with zero Pandoc Haskell source or GPL assets",
     "47 of 50 crates enforce `#![forbid(unsafe_code)]`",
     "Links only `/usr/lib/libSystem.B.dylib` on macOS ARM64",
     "Bounded parser limits stop runaway memory on untrusted input",
@@ -80,7 +80,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
             ],
         },
         "faqs": [
-            ("Is Weavon a port of Pandoc's Haskell source code?", "No. Weavon is a clean-room Rust implementation written from the Pandoc manual and black-box output testing, licensed under MIT or Apache-2.0."),
+            ("Is Weavon a port of Pandoc's Haskell source code?", "No. Weavon was built with AI coding tools from the Pandoc manual, documented interfaces, and black-box Pandoc 3.13 tests, with companion library notices in `THIRD_PARTY_NOTICES.md`."),
             ("How compatible is Weavon with Pandoc 3.13?", "65,891 of 65,937 conformance units match Pandoc 3.13 output, warnings, and exit codes (99.93%). 46 units differ on purpose because of GPL data files or oracle crashes."),
             ("How much smaller is the Rust binary than Pandoc?", "The stripped ARM64 Weavon 0.2.0 binary is 9.26 MB (8.83 MiB), which is 21.1 times smaller than the 195.35 MB Pandoc 3.13 release binary."),
             ("Does Weavon use unsafe Rust?", "47 of 50 workspace crates set `#![forbid(unsafe_code)]`. Only the three FFI and WebAssembly boundary crates (`weavon-c`, `weavon-lua`, `weavon-wasm`) use audited `unsafe` blocks."),
@@ -243,7 +243,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <section id="limits" aria-labelledby="limits-title">
 <h2 id="limits-title">Known limits for Word conversion</h2>
 <ul class="caveats">
-<li>When writing new DOCX files from Markdown without <code>--reference-doc</code>, Weavon uses its own clean-room styles instead of Pandoc's GPL reference template.</li>
+<li>When writing new DOCX files from Markdown without <code>--reference-doc</code>, Weavon uses its own default styles instead of Pandoc's GPL reference template.</li>
 <li>Complex Word macros and ActiveX controls are ignored by design for safety.</li>
 </ul>
 </section>

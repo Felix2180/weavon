@@ -150,15 +150,22 @@ const PRESETS = {
 function previewStyle() {
   const dark = document.documentElement.dataset.theme === "dark";
   const fg = dark ? "#eee9e0" : "#161513";
+  const muted = dark ? "#c4bdb1" : "#3f3b35";
+  const thFg = dark ? "#a39c8f" : "#544f46";
   const bg = dark ? "#1c1b19" : "#ffffff";
-  const border = dark ? "#3a3732" : "#d5cdc0";
+  const border = dark ? "#2e2b27" : "#e4ddd1";
+  const thBorder = dark ? "#45413b" : "#c5bdb0";
   const preBg = dark ? "#131211" : "#f7f4ee";
+  const preBorder = dark ? "#2a2824" : "#e8e3d8";
   const insBg = dark ? "#153d31" : "#d1fae5";
   const delBg = dark ? "#45201a" : "#fee2e2";
   return (
-    `<style>body{font:16px/1.6 system-ui,sans-serif;margin:1.25rem;color:${fg};background:${bg}}` +
-    `table{border-collapse:collapse}td,th{border:1px solid ${border};padding:.25rem .6rem}` +
-    `pre{background:${preBg};padding:.75rem;overflow:auto}ins{background:${insBg}}del{background:${delBg}}</style>`
+    `<style>body{font:15.5px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:1.2rem 1.4rem;color:${fg};background:${bg};font-variant-numeric:tabular-nums}` +
+    `h1,h2{font-family:Georgia,'Iowan Old Style',serif;font-weight:400;letter-spacing:-.02em}p{color:${muted}}` +
+    `table{border-collapse:collapse;margin:.75rem 0}td,th{border-bottom:1px solid ${border};padding:.35rem .8rem .35rem .25rem;text-align:left}` +
+    `thead th{border-bottom:1.5px solid ${thBorder};color:${thFg};font-weight:600}` +
+    `pre{background:${preBg};border:1px solid ${preBorder};padding:.75rem .95rem;border-radius:6px;overflow:auto;font:13px/1.55 ui-monospace,'SF Mono',Menlo,monospace}` +
+    `ins{background:${insBg};text-decoration:none;padding:0 2px}del{background:${delBg}}</style>`
   );
 }
 
@@ -295,10 +302,7 @@ function setView(kind) {
 const PREVIEW_CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">";
 
 function withPreviewCsp(html) {
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (tag) => `${tag}${PREVIEW_CSP}`);
-  }
-  return `<!doctype html><meta charset="utf-8">${PREVIEW_CSP}${html}`;
+  return `<!doctype html><html><head><meta charset="utf-8">${PREVIEW_CSP}${html}`;
 }
 
 function showText(text, kind = "text") {

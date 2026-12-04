@@ -110,36 +110,38 @@
 </header>
 <noscript><p class="noscript-note">The playground needs JavaScript and WebAssembly. <a href="./install.html">Install Weavon</a> to run the same conversions on the command line, or read the <a href="./dashboard.html">compatibility report</a>.</p></noscript>
 <div class="tool" id="playground">
+<div class="tool-controls">
 <div class="toolbar">
 <div class="tab-list" role="tablist" id="pg-modes" aria-label="Operation"><button type="button" role="tab" id="pg-tab-convert" data-mode="convert" aria-controls="pg-opt-convert" aria-selected="true">Convert</button><button type="button" role="tab" id="pg-tab-diff" data-mode="diff" aria-controls="pg-opt-diff" aria-selected="false">Diff</button><button type="button" role="tab" id="pg-tab-chunk" data-mode="chunk" aria-controls="pg-opt-chunk" aria-selected="false">Chunk</button><button type="button" role="tab" id="pg-tab-lint" data-mode="lint" aria-controls="pg-opt-lint" aria-selected="false">Lint</button><button type="button" role="tab" id="pg-tab-sniff" data-mode="sniff" aria-controls="pg-opt-sniff" aria-selected="false">Sniff</button></div>
-<label class="field"><span>Example</span><select id="pg-preset"></select></label>
+<label class="field"><span>Example</span><span class="select-wrap"><select id="pg-preset"></select><svg class="icon select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg></span></label>
 <label class="check"><input id="pg-auto" type="checkbox" checked> Auto-run</label>
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
-<p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-convert" aria-labelledby="pg-tab-convert">
-<label class="field"><span>From</span><select id="pg-from">
+<label class="field"><span>From</span><span class="select-wrap"><select id="pg-from">
 <option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="commonmark_x">CommonMark with extensions</option><option value="html">HTML</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF (open a file)</option><option value="auto" data-native="true">Detect the format</option>
-</select></label>
-<label class="field"><span>To</span><select id="pg-to">
+</select><svg class="icon select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg></span></label>
+<label class="field"><span>To</span><span class="select-wrap"><select id="pg-to">
 <option value="html">HTML (MathML)</option><option value="html-svg" data-native="true">HTML with SVG math</option><option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="plain">Plain text</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF 1.7</option>
-</select></label>
+</select><svg class="icon select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg></span></label>
 <label class="check"><input id="pg-standalone" type="checkbox"> Standalone</label>
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
 <label class="check"><input id="pg-compat" type="checkbox"> Pandoc 3.13 compat mode</label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
-<label class="field"><span>Output</span><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select></label>
+<label class="field"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select><svg class="icon select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg></span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-chunk" aria-labelledby="pg-tab-chunk">
 <label class="field"><span>Maximum tokens</span><input id="pg-max-tokens" type="number" min="8" max="8192" value="512"></label>
 <label class="field"><span>Overlap tokens</span><input id="pg-overlap" type="number" min="0" max="4096" value="0"></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-lint" aria-labelledby="pg-tab-lint">
-<label class="field"><span>Format</span><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select></label>
+<label class="field"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select><svg class="icon select-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg></span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff">
 <p class="small muted">Weavon reads the first bytes and names the input format.</p>
+</div>
+<div class="tool-status-bar"><p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p></div>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">
@@ -191,7 +193,8 @@
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0. MIT or Apache-2.0. Not affiliated with the Pandoc project.</span>
+<span>Weavon 0.2.0. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
+<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 </body>

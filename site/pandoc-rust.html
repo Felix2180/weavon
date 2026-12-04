@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandoc in Rust, fast and Pandoc 3.13 compatible</title>
-<meta name="description" content="Weavon is a clean-room Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
+<meta name="description" content="Weavon is an independent Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
@@ -22,7 +22,7 @@
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Pandoc in Rust, fast and Pandoc 3.13 compatible">
-<meta property="og:description" content="Weavon is a clean-room Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
+<meta property="og:description" content="Weavon is an independent Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
 <meta property="og:url" content="https://weavon.org/pandoc-rust.html">
 <meta property="og:image" content="https://weavon.org/assets/og-card.png">
 <meta property="og:image:type" content="image/png">
@@ -32,7 +32,7 @@
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Pandoc in Rust, fast and Pandoc 3.13 compatible">
-<meta name="twitter:description" content="Weavon is a clean-room Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
+<meta name="twitter:description" content="Weavon is an independent Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
 <meta name="twitter:image:alt" content="The Weavon panda, a minimalist black and white panda head on warm archival paper, beside Pandoc 3.13 speed bars and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
@@ -44,7 +44,7 @@
       "@type": "TechArticle",
       "@id": "https://weavon.org/pandoc-rust.html#article",
       "headline": "Pandoc in Rust, fast and Pandoc 3.13 compatible",
-      "description": "Weavon is a clean-room Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.",
+      "description": "Weavon is an independent Pandoc 3.13 document converter in Rust. One 9.26 MB binary, 15.3x to 49.7x faster, matching 65,891 of 65,937 test units.",
       "url": "https://weavon.org/pandoc-rust.html",
       "mainEntityOfPage": "https://weavon.org/pandoc-rust.html",
       "inLanguage": "en",
@@ -138,7 +138,7 @@
           "name": "Is Weavon a port of Pandoc's Haskell source code?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Weavon is a clean-room Rust implementation written from the Pandoc manual and black-box output testing, licensed under MIT or Apache-2.0."
+            "text": "No. Weavon was built with AI coding tools from the Pandoc manual, documented interfaces, and black-box Pandoc 3.13 tests, with companion library notices in THIRD_PARTY_NOTICES.md."
           }
         },
         {
@@ -190,7 +190,7 @@
 <header class="page-head has-art">
 <div class="page-head-copy">
 <h1>Pandoc 3.13 rewritten in Rust</h1>
-<p class="direct-answer">Weavon is a clean-room Pandoc 3.13 converter in Rust that matches 65,891 of 65,937 test units (99.93%) and runs 15.3 to 49.7 times faster.</p>
+<p class="direct-answer">Weavon is an independent Pandoc 3.13 converter in Rust that matches 65,891 of 65,937 test units (99.93%) and runs 15.3 to 49.7 times faster.</p>
 </div>
 <div class="page-art"><span class="panda-scene panda-terminal" aria-hidden="true"><span class="panda-motion"><img src="./assets/panda-terminal.png" alt="" width="512" height="512" loading="lazy" decoding="async"></span></span></div>
 </header>
@@ -201,8 +201,8 @@
 <p class="prose">Weavon compiles 52 readers, 77 writers, Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all 194 syntax definitions into one 9.26 MB binary.</p>
 </section>
 <section id="architecture" aria-labelledby="architecture-title">
-<h2 id="architecture-title">Built clean-room for memory safety and speed</h2>
-<ul class="checks"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Clean-room MIT or Apache-2.0 codebase with zero GPL Pandoc code</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>47 of 50 crates enforce <code>#![forbid(unsafe_code)]</code></span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Links only <code>/usr/lib/libSystem.B.dylib</code> on macOS ARM64</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Bounded parser limits stop runaway memory on untrusted input</span></li><li style="--i:4"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Embedded PDF engine, MCP, LSP, and WASM filters in native mode</span></li><li style="--i:5"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Drop-in <code>--compat=pandoc-3.13</code> mode keeps existing Makefiles working</span></li></ul>
+<h2 id="architecture-title">Built in Rust for memory safety and speed</h2>
+<ul class="checks"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>MIT or Apache-2.0 codebase with zero Pandoc Haskell source or GPL assets</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>47 of 50 crates enforce <code>#![forbid(unsafe_code)]</code></span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Links only <code>/usr/lib/libSystem.B.dylib</code> on macOS ARM64</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Bounded parser limits stop runaway memory on untrusted input</span></li><li style="--i:4"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Embedded PDF engine, MCP, LSP, and WASM filters in native mode</span></li><li style="--i:5"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><span>Drop-in <code>--compat=pandoc-3.13</code> mode keeps existing Makefiles working</span></li></ul>
 </section>
 <section id="when-pandoc" aria-labelledby="when-pandoc-title">
 <h2 id="when-pandoc-title">When to keep Haskell Pandoc</h2>
@@ -224,7 +224,7 @@
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Common questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>Is Weavon a port of Pandoc's Haskell source code?</summary><div class="faq-answer"><div class="faq-inner"><p>No. Weavon is a clean-room Rust implementation written from the Pandoc manual and black-box output testing, licensed under MIT or Apache-2.0.</p></div></div></details>
+<details class="faq-item"><summary>Is Weavon a port of Pandoc's Haskell source code?</summary><div class="faq-answer"><div class="faq-inner"><p>No. Weavon was built with AI coding tools from the Pandoc manual, documented interfaces, and black-box Pandoc 3.13 tests, with companion library notices in <code>THIRD_PARTY_NOTICES.md</code>.</p></div></div></details>
 <details class="faq-item"><summary>How compatible is Weavon with Pandoc 3.13?</summary><div class="faq-answer"><div class="faq-inner"><p>65,891 of 65,937 conformance units match Pandoc 3.13 output, warnings, and exit codes (99.93%). 46 units differ on purpose because of GPL data files or oracle crashes.</p></div></div></details>
 <details class="faq-item"><summary>How much smaller is the Rust binary than Pandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>The stripped ARM64 Weavon 0.2.0 binary is 9.26 MB (8.83 MiB), which is 21.1 times smaller than the 195.35 MB Pandoc 3.13 release binary.</p></div></div></details>
 <details class="faq-item"><summary>Does Weavon use unsafe Rust?</summary><div class="faq-answer"><div class="faq-inner"><p>47 of 50 workspace crates set <code>#![forbid(unsafe_code)]</code>. Only the three FFI and WebAssembly boundary crates (<code>weavon-c</code>, <code>weavon-lua</code>, <code>weavon-wasm</code>) use audited <code>unsafe</code> blocks.</p></div></div></details>
@@ -243,7 +243,8 @@
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0. MIT or Apache-2.0. Not affiliated with the Pandoc project.</span>
+<span>Weavon 0.2.0. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
+<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 </body>

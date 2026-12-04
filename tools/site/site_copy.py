@@ -171,11 +171,12 @@ INSTALL_MORE = [
 
 INDEX = {
     "title": "Weavon, Pandoc 3.13 compatible document converter in Rust",
-    "description": "Weavon 0.2.0 is a clean-room Pandoc 3.13 converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
+    "description": "Weavon 0.2.0 is a Pandoc 3.13 compatible document converter in Rust. 15.3x to 49.7x faster, 9.26 MB binary, 99.93% parity, embedded PDF, MCP, and LSP.",
     "h1": "Pandoc 3.13 output,<br>[[speed_min]]× to [[speed_max]]× faster.",
-    "lede": "Weavon is a clean-room document converter in Rust. It matches Pandoc 3.13 in [[units_pass]] of [[units_total]] test units and writes PDF without TeX.",
+    "lede": "Weavon is an independent document converter in Rust. It matches Pandoc 3.13 in [[units_pass]] of [[units_total]] test units and writes PDF without TeX.",
     "faqs": [
-        ("What is Weavon?", "Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. It is free under the MIT licence or Apache License 2.0, and is not affiliated with the Pandoc project."),
+        ("What is Weavon?", "Weavon is an independent Rust converter compatible with Pandoc 3.13 under MIT or Apache-2.0. It owes its design to John MacFarlane and the Pandoc contributors, and is not affiliated with or endorsed by Pandoc."),
+        ("How was Weavon built?", "Weavon was built with AI coding tools against the Pandoc manual and Pandoc 3.13 as a black-box oracle. The repository holds no Pandoc Haskell source or tests, and tracks permissively licensed companion libraries in `THIRD_PARTY_NOTICES.md`."),
         ("Can Weavon replace Pandoc in existing scripts?", "Yes. Run it as `pandoc` or pass `--compat=pandoc-3.13`, and [[units_pass]] of [[units_total]] conformance units match Pandoc 3.13 output, warnings, and exit codes."),
         ("How fast is Weavon compared with Pandoc and Carta?", "On quiet Apple Silicon 1 MB medians, Weavon 0.2.0 is [[speed_span]] faster than Pandoc 3.13 with 5.6 to 19.2 times lower peak RSS. It beats Carta on 9 of 11 workloads and lowers memory on all 11."),
         ("Does Weavon need TeX to write a PDF?", "No. `--pdf-engine=embedded` writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with bundled Croscore Arimo and Cousine fonts, presets, and SVG vectors, while CJK and Arabic use `weavon setup --fonts`."),
@@ -478,7 +479,7 @@ VERSUS = {
 <tr><th scope="row">DOCX (106 KB) to JSON</th><td>1,805.26 ms, 463.2 MiB</td><td>54.65 ms, 35.9 MiB (33.0x faster)</td></tr>
 <tr><th scope="row">Filters</th><td>Lua 5.4 and JSON</td><td>Lua 5.4 (468 of 468 APIs), JSON, and sandboxed <code>.wasm</code> filters</td></tr>
 <tr><th scope="row">PDF</th><td>15 external engines</td><td>The same 15 engines, plus <code>--pdf-engine=embedded</code></td></tr>
-<tr><th scope="row">Highlighting</th><td>194 built-in languages</td><td>194 built-in languages (62 KDE plus Alerts helper, 132 clean-room)</td></tr>
+<tr><th scope="row">Highlighting</th><td>194 built-in languages</td><td>194 built-in languages (62 KDE plus Alerts helper, 132 written for Weavon)</td></tr>
 <tr><th scope="row">Servers and editors</th><td><code>pandoc-server</code></td><td><code>weavon server</code> (sandboxed Lua), <code>weavon mcp</code>, <code>weavon lsp</code>, <code>weavon preview</code></td></tr>
 <tr><th scope="row">Browser and bindings</th><td>No official WASM or native bindings</td><td>WebAssembly (1.86 MiB gz core), PyO3 Python, N-API Node.js</td></tr>
 <tr><th scope="row">Workflows</th><td>Single-file conversion</td><td><code>diff</code>, <code>chunk</code>, <code>extract</code>, <code>redact</code>, <code>lint</code>, <code>git-setup</code>, <code>init --template</code></td></tr>
@@ -508,14 +509,14 @@ VERSUS = {
 {_related([
     ("./benchmarks.html", "Benchmarks", "Full Apple Silicon tables, competitor runs, and SVG plots."),
     ("./weavon-vs-carta.html", "Weavon vs Carta", "Detailed 11-case comparison against Carta 0.0.16."),
-    ("./pandoc-rust.html", "Pandoc in Rust", "Why Weavon ships as a single clean-room Rust binary."),
+    ("./pandoc-rust.html", "Pandoc in Rust", "Why Weavon ships as one self-contained Rust binary."),
 ])}""",
     "faqs": [
-        ("What is the main difference between Pandoc and Weavon?", "Pandoc is written in Haskell under the GPL. Weavon is a clean-room Rust implementation under MIT or Apache-2.0, with a native mode that adds extra workflows."),
+        ("What is the main difference between Pandoc and Weavon?", "Pandoc is written in Haskell under the GPL. Weavon is an independent Rust implementation under MIT or Apache-2.0, built with AI coding tools against the Pandoc manual and black-box oracle tests."),
         ("Which formats do Pandoc and Weavon support?", "Both cover the 52 input formats and 77 output formats of Pandoc 3.13. Weavon passes 50 input and 75 output formats in full, with JSON reader, JSON writer, and mdoc reader partial."),
         ("Which program is faster?", "Weavon. On 1 MB documents it is [[speed_span]] faster in median wall time, starting in 2.65 ms compared with 29.94 ms for Pandoc 3.13."),
         ("Which program is smaller?", "Weavon. The stripped ARM64 dist binary is 9.26 MB (8.83 MiB), which is 21.1 times smaller than Pandoc 3.13 (195.35 MB) and 120.7 KB smaller than Weavon 0.1.0."),
-        ("What does Pandoc include that Weavon omits?", "Pandoc ships its own GPL data files such as `default.csl`, office reference documents, `epub.css`, and translation files. Weavon ships clean-room replacements for them and highlights all 194 Pandoc 3.13 languages."),
+        ("What does Pandoc include that Weavon omits?", "Pandoc ships its own GPL data files such as `default.csl`, office reference documents, `epub.css`, and translation files. Weavon ships its own replacements for them and highlights all 194 Pandoc 3.13 languages."),
         ("Can I keep Pandoc and Weavon on one machine?", "Yes. Install Weavon as `weavon` while keeping `pandoc`, and run `weavon setup --as-pandoc` only when you are ready."),
     ],
 }
@@ -1153,7 +1154,7 @@ ARTICLES = {
 
 LLMS_TXT = f"""# Weavon
 
-> Weavon {D.WEAVON_VERSION} is a clean-room document converter in Rust compatible with Pandoc 3.13. It reads 52 formats and writes 77 formats, matches 65,891 of 65,937 conformance units (99.93%) byte for byte, ships as one 9.26 MB stripped binary linking 1 dynamic library on macOS, and adds an embedded PDF engine, lossless DOCX and PPTX round-trip, sandboxed WASM filters, MCP, LSP, live preview, extract, and redact. It is free software under MIT or Apache-2.0 and is not affiliated with the Pandoc project.
+> Weavon {D.WEAVON_VERSION} is an independent document converter in Rust compatible with Pandoc 3.13. It reads 52 formats and writes 77 formats, matches 65,891 of 65,937 conformance units (99.93%) byte for byte, ships as one 9.26 MB stripped binary linking 1 dynamic library on macOS, and adds an embedded PDF engine, lossless DOCX and PPTX round-trip, sandboxed WASM filters, MCP, LSP, live preview, extract, and redact. Weavon was built with AI coding tools against the Pandoc manual and Pandoc 3.13 as a black-box test oracle, holds no Pandoc Haskell source or test files, and tracks permissively licensed companion libraries in `THIRD_PARTY_NOTICES.md`. It owes its design to John MacFarlane and the Pandoc contributors, is free software under MIT or Apache-2.0, and is not affiliated with or endorsed by John MacFarlane or the Pandoc project.
 
 ## Direct answers
 
@@ -1162,7 +1163,7 @@ LLMS_TXT = f"""# Weavon
 - [[lua_equal]] of [[lua_total]] Pandoc 3.13 Lua 5.4 API names are equal ([[lua_pct]]).
 - [[in_pass]] of [[in_total]] input formats and [[out_pass]] of [[out_total]] output formats pass, and so do [[ext_pass]] of [[ext_total]] extensions and [[opt_pass]] of [[opt_total]] options. No entry fails.
 - 47 of 50 workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI boundary code).
-- Syntax highlighting covers all 194 of 194 Pandoc 3.13 built-in languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.
+- Syntax highlighting covers all 194 of 194 Pandoc 3.13 built-in languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon, with 0 differences across 13,986 replay cases.
 - On quiet Apple Silicon ARM64 11-workload medians (1 MB inputs, 106 KB DOCX), Weavon {D.WEAVON_VERSION} is [[speed_span]] faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS (9.3 MiB to 35.9 MiB vs 141.4 MiB to 463.2 MiB).
 - Against Carta 0.0.16, Weavon {D.WEAVON_VERSION} is faster on 9 of 11 workloads, uses lower peak RSS on all 11 of 11 (1.08x to 3.35x lower), and matches Pandoc 3.13 byte for byte on all 11 (Carta matches 4 default). Carta is 1.2 to 3.0 ms faster on highlighted `json-html` and `json-latex` because `weavon-highlight` compiles with `opt-level = "z"` for binary size.
 - Against ferrodoc 1.0.1 across the 6 measured core workloads, Weavon {D.WEAVON_VERSION} is faster and uses lower peak RSS on all 6 of 6 while matching Pandoc 3.13 on all 6 (ferrodoc matches 3 and has no LaTeX reader).
@@ -1178,7 +1179,7 @@ LLMS_TXT = f"""# Weavon
 - [Benchmarks]({D.SITE_URL}/benchmarks.html): all 11 v0.2.0 workloads, comparison with v0.1.0, Carta, ferrodoc, and Pandoc 3.13, SVG plots, and method.
 - [Compatibility]({D.SITE_URL}/dashboard.html): status of each format, extension, option, and deliberate difference.
 - [Install]({D.SITE_URL}/install.html): one-line installers, Homebrew, Scoop, Cargo, GitHub Actions, Docker, pre-commit, Python, Node.js, VS Code, Neovim, and the pandoc link.
-- [Pandoc in Rust]({D.SITE_URL}/pandoc-rust.html): clean-room Rust architecture, safety, and drop-in migration.
+- [Pandoc in Rust]({D.SITE_URL}/pandoc-rust.html): Rust architecture, provenance, safety, and drop-in migration.
 - [Weavon vs Carta]({D.SITE_URL}/weavon-vs-carta.html): 11-workload head-to-head comparison with Carta 0.0.16.
 - [Weavon vs ferrodoc]({D.SITE_URL}/weavon-vs-ferrodoc.html): 6-workload comparison with ferrodoc 1.0.1 and scope tradeoffs.
 - [DOCX to Markdown]({D.SITE_URL}/docx-to-markdown.html): fast Word conversion, tracked changes, lossless round-trip, and Git diffs.
@@ -1244,11 +1245,11 @@ def llms_full(latest: dict, bench: dict) -> str:
     deliberate = "\n".join(f"  - {g['id']} covers {g['units']} units. {g['reason']}" for g in server["deliberateGroups"])
     return f"""# Weavon complete reference
 
-> Weavon is a clean-room document converter in Rust compatible with Pandoc 3.13. This file describes version {D.WEAVON_VERSION}. Weavon is free software under the MIT licence or the Apache License 2.0. The source is at {D.REPO_URL} and the website is at {D.ORIGIN}. Weavon is not affiliated with the Pandoc project.
+> Weavon is an independent document converter in Rust compatible with Pandoc 3.13. This file describes version {D.WEAVON_VERSION}. Weavon is free software under the MIT licence or the Apache License 2.0. The source is at {D.REPO_URL} and the website is at {D.ORIGIN}. Weavon owes its design to John MacFarlane and the Pandoc contributors, and is not affiliated with or endorsed by John MacFarlane or the Pandoc project.
 
 ## What Weavon is
 
-Weavon reads and writes the formats of Pandoc 3.13, and it accepts the same command-line options. For most documents, its output is equal to the output of Pandoc 3.13, byte for byte. It is a clean-room implementation, and the project rules forbid reading the Haskell source of Pandoc. The behaviour comes from the Pandoc manual, documented interfaces, and black-box testing against Pandoc 3.13.
+Weavon reads and writes the formats of Pandoc 3.13, and it accepts the same command-line options. For most documents, its output is equal to the output of Pandoc 3.13, byte for byte. Weavon was built with heavy use of AI coding tools against the Pandoc manual, documented interfaces, and Pandoc 3.13 run as a black-box test oracle. The repository contains no Pandoc Haskell source code and no Pandoc test files, and project rules forbid reading Pandoc's Haskell source. Permissively licensed companion libraries are tracked in `THIRD_PARTY_NOTICES.md`, and GPL Pandoc assets are excluded.
 
 ## Measured compatibility
 
@@ -1264,7 +1265,7 @@ These results were measured for Weavon {D.MEASURED_RELEASE} on {D.MEASURED_DATE}
 - 120 of 120 server contract cases pass, and 25 of 25 parity groups are equal over HTTP and CGI (50 of 50 checks). The full server matrix has {server["matrixEqual"]:,} of {server["matrixTotal"]:,} equal units, and the {server["deliberate"]} other units are deliberate.
 {deliberate}
 - 468 of 468 Pandoc 3.13 Lua API names match.
-- Syntax highlighting covers all 194 of 194 Pandoc 3.13 built-in languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.
+- Syntax highlighting covers all 194 of 194 Pandoc 3.13 built-in languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon, with 0 differences across 13,986 replay cases.
 
 The input formats are {inputs}.
 

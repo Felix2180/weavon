@@ -15,7 +15,7 @@
     <link rel="alternate" type="text/html" href="https://weavon.org/"/>
     <updated>2026-12-04T00:00:00Z</updated>
     <published>2026-12-04T00:00:00Z</published>
-    <summary>Weavon 0.2.0 is a clean-room Pandoc 3.13 converter in Rust. 65,891 of 65,937 conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, and quiet Apple Silicon medians run 15.3 to 49.7 times faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact.</summary>
+    <summary>Weavon 0.2.0 is an independent Pandoc 3.13 compatible converter in Rust. 65,891 of 65,937 conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, and quiet Apple Silicon medians run 15.3 to 49.7 times faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact.</summary>
   </entry>
   <entry>
     <title>Weavon website on weavon.org</title>

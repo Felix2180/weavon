@@ -88,7 +88,7 @@ DIFFERENCES = [
     ("DOCX, ODT, FODT, and PPTX styles", "Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ.", "Use `--reference-doc` with your reference document."),
     ("EPUB stylesheet", "Weavon uses its own default stylesheet.", "Use `--css`."),
     ("Translated labels", "Weavon has its own labels (for example Abstract) for 107 language tags. Some labels differ from Pandoc.", "Put translation files in `DATADIR/translations/`."),
-    ("Syntax highlighting", "Weavon highlights all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.", "Use `--syntax-definition FILE.xml` to add custom languages."),
+    ("Syntax highlighting", "Weavon highlights all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon, with 0 differences across 13,986 replay cases.", "Use `--syntax-definition FILE.xml` to add custom languages."),
     ("`--print-default-data-file`", "Templates and some built-in data are available. Pandoc translation files are not.", "Get other files from the Pandoc distribution."),
     ("Shell completion", "Weavon makes its own completion scripts.", "None."),
     ("Limits", "Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input.", "None for normal documents."),
@@ -99,7 +99,7 @@ DIFFERENCES = [
 KNOWN_LIMITS = [
     (
         "46 deliberate conformance differences",
-        "46 of 65,937 conformance units and 15 of 67,828 server units differ on purpose because of GPL data files or Pandoc crashes. Default CSL, Office styles, EPUB CSS, and shell completions are clean-room replacements.",
+        "46 of 65,937 conformance units and 15 of 67,828 server units differ on purpose because of GPL data files or Pandoc crashes. Default CSL, Office styles, EPUB CSS, and shell completions are independent replacements.",
         "./dashboard.html#deliberate",
         "Inspect all 46 units",
     ),

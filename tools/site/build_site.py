@@ -296,7 +296,7 @@ def hero_race_html() -> str:
         items.append(
             f'<li class="race-row is-{kind}" data-ms="{ms:.2f}" style="--v:{share:.4f}">'
             f'<span class="race-head"><span class="race-name">{escape(name)}</span>'
-            f'<span class="race-nums"><data value="{ms:.2f}">{fmt_ms(ms)}</data>'
+            f'<span class="race-nums"><data class="race-ms" value="{ms:.2f}">{fmt_ms(ms)}</data>'
             f'<span class="race-rss">{rss:.1f} MiB</span></span></span>'
             f'<span class="race-bar-row"><span class="race-track"><span class="race-bar"></span></span>'
             f'<span class="race-status is-{status}">{escape(badge_text)}</span></span></li>'
@@ -319,7 +319,7 @@ def hero_race_html() -> str:
 <tbody>{table_rows}</tbody></table></div>
 <div class="race-foot">
 <button type="button" class="btn btn-soft race-replay" id="hero-race-replay">{icons.icon("replay")}<span>Replay at real speed</span></button>
-<p class="small race-meta">Apple Silicon ARM64 medians. <a href="./benchmarks.html">Method and data</a></p>
+<p class="small race-meta">Apple Silicon ARM64. <a href="./benchmarks.html">Method and data</a></p>
 </div>
 </figure>"""
 
@@ -329,14 +329,15 @@ def receipts_strip_html() -> str:
     t = facts_tokens()
     size_ratio = D.BINARY_SIZES[-1][1] / D.BINARY_SIZES[0][1]
     items = [
-        (f"{t['units_pass']} of {t['units_total']} units equal Pandoc {D.PANDOC_VERSION}", "./dashboard.html"),
-        (f"{t['weavon_mb']} binary, {size_ratio:.1f}× smaller than Pandoc", "./benchmarks.html#size"),
-        (f"{t['rss_min']}× to {t['rss_max']}× lower peak memory", "./benchmarks.html#memory"),
-        ("Embedded PDF 1.7 with zero TeX", "./embedded-pdf.html"),
+        (f"{t['units_pass']} of {t['units_total']} units", f"Equal to Pandoc {D.PANDOC_VERSION}", "./dashboard.html"),
+        (f"{t['weavon_mb']} binary", f"{size_ratio:.1f}× smaller than Pandoc", "./benchmarks.html#size"),
+        (f"{t['rss_min']}× to {t['rss_max']}× less memory", "Lower peak RSS on 1 MB", "./benchmarks.html#memory"),
+        ("Embedded PDF 1.7", "Built in with zero TeX", "./embedded-pdf.html"),
     ]
     links = "".join(
-        f'<li><a href="{href}"><span>{escape(label)}</span>{icons.icon("arrow")}</a></li>'
-        for label, href in items
+        f'<li><a href="{href}"><span class="receipt-copy"><span class="receipt-val">{escape(val)}</span>'
+        f'<span class="receipt-sub">{escape(sub)}</span></span>{icons.icon("arrow")}</a></li>'
+        for val, sub, href in items
     )
     return f'<ul class="receipts" aria-label="Verified receipts">{links}</ul>'
 
@@ -360,7 +361,6 @@ def hero_html(spec: dict) -> str:
 <div class="hero-actions">
 <a class="btn btn-primary hero-cta" href="#workbench">{icons.icon("play", "icon")}<span>Try it on this page</span></a>
 <a class="text-link quiet-link" href="./playground.html"><span>Full playground</span>{icons.icon("arrow")}</a>
-<a class="text-link quiet-link" href="{REPO}"><span>GitHub</span>{icons.icon("arrow")}</a>
 </div>
 </div>
 </div>
@@ -381,13 +381,15 @@ def workbench_html() -> str:
     preview_doc = (
         "<!doctype html><meta charset=\"utf-8\">"
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">"
-        "<style>body{font:15px/1.6 system-ui,-apple-system,sans-serif;margin:1rem 1.2rem;color:#161513;background:#fff}"
-        "h1{font-size:1.35rem;margin:0 0 .6rem}p{margin:0 0 .8rem}"
-        "table{border-collapse:collapse;margin:.6rem 0;font-size:.92rem}"
-        "th,td{border:1px solid #d5cdc0;padding:.25rem .65rem}"
-        "pre{background:#f7f4ee;padding:.7rem .9rem;border-radius:4px;overflow:auto;font-size:.86rem}"
-        "@media (prefers-color-scheme:dark){body{color:#eee9e0;background:#1c1b19}"
-        "th,td{border-color:#3a3732}pre{background:#131211}}</style>"
+        "<style>body{font:15px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:1.15rem 1.35rem;color:#161513;background:#fff;font-variant-numeric:tabular-nums}"
+        "h1{font:400 1.45rem/1.2 Georgia,'Iowan Old Style',serif;letter-spacing:-.02em;margin:0 0 .55rem}p{margin:0 0 .85rem;color:#3f3b35}"
+        "table{border-collapse:collapse;margin:.65rem 0 .9rem;font-size:.9rem;min-width:13rem}"
+        "th,td{border-bottom:1px solid #e4ddd1;padding:.35rem .85rem .35rem .25rem;text-align:left}"
+        "thead th{border-bottom:1.5px solid #c5bdb0;color:#544f46;font-weight:600}"
+        "pre{background:#f7f4ee;border:1px solid #e8e3d8;padding:.7rem .9rem;border-radius:6px;overflow:auto;font:13px/1.55 ui-monospace,'SF Mono',Menlo,monospace;margin:.75rem 0 0}"
+        "@media (prefers-color-scheme:dark){body{color:#eee9e0;background:#1c1b19}p{color:#c4bdb1}"
+        "th,td{border-bottom-color:#2e2b27}thead th{border-bottom-color:#45413b;color:#a39c8f}"
+        "pre{background:#131211;border-color:#2a2824}}</style>"
         + D.WORKBENCH_SAMPLE_HTML
     )
     out_tabs = [
@@ -408,13 +410,13 @@ def workbench_html() -> str:
 <div class="wb-bar">
 <div class="wb-bar-group">
 <label class="wb-field"><span>Input</span>
-<select id="wb-from" aria-label="Input format">
+<span class="select-wrap"><select id="wb-from" aria-label="Input format">
 <option value="markdown" selected>Pandoc Markdown</option>
 <option value="commonmark">CommonMark</option>
 <option value="gfm">GitHub Markdown</option>
 <option value="html">HTML</option>
 <option value="json">Pandoc JSON</option>
-</select></label>
+</select>{icons.icon("chevron", "icon select-chevron")}</span></label>
 <button type="button" class="pane-button" id="wb-open">Open file</button>
 <input id="wb-file" type="file" accept=".md,.markdown,.html,.htm,.json,.txt,.pdf" hidden>
 </div>
@@ -457,8 +459,8 @@ def _arrow() -> str:
 def _desk_pdf() -> str:
     code = "<b>---</b>\ntitle: Quarterly report\npdf-preset: report\n<b>---</b>\n\n<b>## Summary</b>\n\n| Region | Q3  | Q4  |\n|--------|-----|-----|\n| North  | 410 | 452 |\n| South  | 388 | 437 |\n\nFigures include renewals."
     marks = "".join(
-        f'<li class="{klass}" style="--k:{k}">{label}</li>'
-        for k, (klass, label) in enumerate((("is-on", "1 Summary"), ("", "2 SVG chart")))
+        f'<li class="{klass}" style="--k:{k}"><span class="pdf-num">{num}</span><span>{label}</span></li>'
+        for k, (klass, num, label) in enumerate((("is-on", "1", "Summary"), ("", "2", "SVG chart")))
     )
     cells = "".join(
         f'<span class="pdf-row ty" style="--k:{2 + r}">' + "".join(f"<span>{c}</span>" for c in row) + "</span>"
@@ -930,8 +932,9 @@ def compare_bar(key: str, name: str, value: float, scale: float, text: str, mark
     if mark in kinds:
         glyph, label = kinds[mark]
         mark_html = f'<span class="cbar-mark is-{mark}">{icons.icon(glyph)}<span>{label}</span></span>'
+    skip_attr = ' data-skip=""' if mark == "skip" else ""
     return (
-        f'<li class="cbar cbar-{key}" style="--v:{max(value / scale, 0.012):.4f}" tabindex="0">'
+        f'<li class="cbar cbar-{key}" style="--v:{max(value / scale, 0.012):.4f}"{skip_attr} tabindex="0">'
         f'<span class="cbar-name">{escape(name)}</span>'
         f'<span class="cbar-track"><span class="cbar-fill"></span></span>'
         f'<span class="cbar-value">{text}</span>{mark_html}'
@@ -994,9 +997,9 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
     )
     metrics = [
         ("speed", "Speed", "gauge", "".join(compare_group("speed", case) for case in chosen), True),
-        ("memory", "Peak Memory", "memory", "".join(compare_group("memory", case) for case in chosen), True),
-        ("size", "Binary Size", "size", f'<div class="compare-group"><h3 class="compare-title">Release binary size</h3><ul class="cbars">{size_bars}</ul>{compare_axis(size_scale / 1e6, "MB")}</div>', False),
-        ("parity", "Pandoc Parity", "equal", f'<div class="compare-group"><h3 class="compare-title">Byte-equal cases against Pandoc 3.13</h3><ul class="cbars">{parity_bars}</ul>{compare_axis(total, "count")}</div>', False),
+        ("memory", "Peak memory", "memory", "".join(compare_group("memory", case) for case in chosen), True),
+        ("size", "Binary size", "size", f'<div class="compare-group"><h3 class="compare-title">Release binary size</h3><ul class="cbars">{size_bars}</ul>{compare_axis(size_scale / 1e6, "MB")}</div>', False),
+        ("parity", "Pandoc parity", "equal", f'<div class="compare-group"><h3 class="compare-title">Byte-equal cases against Pandoc 3.13</h3><ul class="cbars">{parity_bars}</ul>{compare_axis(total, "count")}</div>', False),
     ]
     tabs, panels = [], []
     for index, (key, label, glyph, body, by_case) in enumerate(metrics):
@@ -1027,7 +1030,7 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
     return (
         f'<figure class="compare" id="{chart_id}" data-compare>'
         f'<div class="compare-head"><div class="seg tab-list compare-tabs" role="tablist" aria-label="Metric">{"".join(tabs)}</div>'
-        f'<label class="field compare-case"><span>Conversion</span><select data-compare-case>{options}</select></label></div>'
+        f'<label class="field compare-case"><span>Conversion</span><span class="select-wrap"><select data-compare-case>{options}</select>{icons.icon("chevron", "icon select-chevron")}</span></label></div>'
         f'<ul class="compare-legend">{legend}</ul>'
         f'{"".join(panels)}'
         '<figcaption>Apple Silicon ARM64 medians. Shorter bars win for speed, memory, and size.</figcaption></figure>'
@@ -1571,7 +1574,7 @@ def facts_json() -> dict:
     t = facts_tokens()
     return {
         "name": "Weavon",
-        "description": "A clean-room document converter in Rust compatible with Pandoc 3.13.",
+        "description": "An independent document converter in Rust compatible with Pandoc 3.13.",
         "url": ORIGIN,
         "repository": REPO,
         "version": D.WEAVON_VERSION,
@@ -1579,7 +1582,7 @@ def facts_json() -> dict:
         "compatibleWith": f"Pandoc {D.PANDOC_VERSION}",
         "language": "Rust",
         "license": "MIT OR Apache-2.0",
-        "affiliation": "Not affiliated with the Pandoc project.",
+        "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
         "siteCommit": D.SITE_COMMIT,
         "updated": D.SITE_DATE,
         "facts": [
@@ -1848,17 +1851,17 @@ def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, 
         )
     toggle_id = f"{widget_id}-as-pandoc"
     more_html = (
-        f'<details class="fold install-more-menu"><summary>More</summary><div class="install-more-panel">{extra_menu}</div></details>'
+        f'<details class="fold install-more-menu"><summary>More methods</summary><div class="install-more-panel">{extra_menu}</div></details>'
         if extra_menu
         else ""
     )
     klass = "install-widget install" if compact else "install-widget"
     return (
         f'<div class="{klass}" id="{widget_id}" data-install>'
-        f'<div class="install-head"><div class="seg tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div>{more_html}</div>'
+        f'<div class="install-head"><div class="seg tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div></div>'
         f'{"".join(panels)}'
         f'<div class="install-foot"><label class="check install-pandoc-toggle" for="{toggle_id}">'
-        f'<input id="{toggle_id}" type="checkbox" data-as-pandoc> Also install as <code>pandoc</code></label></div>'
+        f'<input id="{toggle_id}" type="checkbox" data-as-pandoc><span>Also install as <code>pandoc</code></span></label>{more_html}</div>'
         f'<noscript><p class="panel-note">Drop-in Pandoc install <code>{escape(site_copy.INSTALL_AS_PANDOC, quote=False)}</code></p></noscript>'
         "</div>"
     )
@@ -1897,7 +1900,8 @@ def footer() -> str:
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon {D.WEAVON_VERSION}. MIT or Apache-2.0. Not affiliated with the Pandoc project.</span>
+<span>Weavon {D.WEAVON_VERSION}. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
+<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>"""
 
@@ -2017,7 +2021,7 @@ def software() -> dict:
         "@id": SOFTWARE_ID,
         "name": "Weavon",
         "url": ORIGIN,
-        "description": "A clean-room document converter in Rust compatible with Pandoc 3.13. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
+        "description": "An independent document converter in Rust compatible with Pandoc 3.13. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux, Windows",
         "softwareVersion": D.WEAVON_VERSION,
@@ -2444,7 +2448,7 @@ def dashboard_body(latest: dict) -> str:
 <h2 id="filter-title">Filter the tables</h2>
 <div class="filters">
 <label class="field"><span>Name or text</span><input id="filter-text" type="search" placeholder="docx" autocomplete="off"></label>
-<label class="field"><span>Status</span><select id="filter-status"><option value="all">All</option><option value="pass">Pass</option><option value="partial">Partial</option><option value="na">Not applicable</option></select></label>
+<label class="field"><span>Status</span><span class="select-wrap"><select id="filter-status"><option value="all">All</option><option value="pass">Pass</option><option value="partial">Partial</option><option value="na">Not applicable</option></select>{icons.icon("chevron", "icon select-chevron")}</span></label>
 <p id="filter-count" class="filter-count" aria-live="polite"></p>
 </div>
 <noscript><p class="noscript-note">The filter needs JavaScript. All tables below are complete static HTML.</p></noscript>
@@ -2468,6 +2472,7 @@ def playground_main() -> str:
         f'<button type="button" role="tab" id="pg-tab-{key}" data-mode="{key}" aria-controls="pg-opt-{key}" aria-selected="{"true" if index == 0 else "false"}">{label}</button>'
         for index, (key, label) in enumerate(tabs)
     )
+    chevron = icons.icon("chevron", "icon select-chevron")
     return f"""<div class="wrap">
 <header class="tool-head">
 <div class="tool-head-copy">
@@ -2478,36 +2483,38 @@ def playground_main() -> str:
 </header>
 <noscript><p class="noscript-note">The playground needs JavaScript and WebAssembly. <a href="./install.html">Install Weavon</a> to run the same conversions on the command line, or read the <a href="./dashboard.html">compatibility report</a>.</p></noscript>
 <div class="tool" id="playground">
+<div class="tool-controls">
 <div class="toolbar">
 <div class="tab-list" role="tablist" id="pg-modes" aria-label="Operation">{tab_html}</div>
-<label class="field"><span>Example</span><select id="pg-preset"></select></label>
+<label class="field"><span>Example</span><span class="select-wrap"><select id="pg-preset"></select>{chevron}</span></label>
 <label class="check"><input id="pg-auto" type="checkbox" checked> Auto-run</label>
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
-<p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-convert" aria-labelledby="pg-tab-convert">
-<label class="field"><span>From</span><select id="pg-from">
+<label class="field"><span>From</span><span class="select-wrap"><select id="pg-from">
 <option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="commonmark_x">CommonMark with extensions</option><option value="html">HTML</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF (open a file)</option><option value="auto" data-native="true">Detect the format</option>
-</select></label>
-<label class="field"><span>To</span><select id="pg-to">
+</select>{chevron}</span></label>
+<label class="field"><span>To</span><span class="select-wrap"><select id="pg-to">
 <option value="html">HTML (MathML)</option><option value="html-svg" data-native="true">HTML with SVG math</option><option value="markdown">Pandoc Markdown</option><option value="commonmark">CommonMark</option><option value="gfm">GitHub Markdown</option><option value="plain">Plain text</option><option value="json">Pandoc JSON</option><option value="pdf" data-native="true">PDF 1.7</option>
-</select></label>
+</select>{chevron}</span></label>
 <label class="check"><input id="pg-standalone" type="checkbox"> Standalone</label>
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
 <label class="check"><input id="pg-compat" type="checkbox"> Pandoc 3.13 compat mode</label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
-<label class="field"><span>Output</span><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select></label>
+<label class="field"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-chunk" aria-labelledby="pg-tab-chunk">
 <label class="field"><span>Maximum tokens</span><input id="pg-max-tokens" type="number" min="8" max="8192" value="512"></label>
 <label class="field"><span>Overlap tokens</span><input id="pg-overlap" type="number" min="0" max="4096" value="0"></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-lint" aria-labelledby="pg-tab-lint">
-<label class="field"><span>Format</span><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select></label>
+<label class="field"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select>{chevron}</span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff">
 <p class="small muted">Weavon reads the first bytes and names the input format.</p>
+</div>
+<div class="tool-status-bar"><p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p></div>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">
@@ -2728,7 +2735,7 @@ def sitemap_xml() -> str:
 def feed_xml() -> str:
     t = facts_tokens()
     entry_text = (
-        f"Weavon {D.WEAVON_VERSION} is a clean-room Pandoc 3.13 converter in Rust. "
+        f"Weavon {D.WEAVON_VERSION} is an independent Pandoc 3.13 compatible converter in Rust. "
         f"{t['units_pass']} of {t['units_total']} conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, "
         f"and quiet Apple Silicon medians run {t['speed_span']} faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, "
         "lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact."

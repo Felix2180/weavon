@@ -97,7 +97,7 @@ EXPECTED_GRAPHS = {
 }
 
 FAQ_COUNTS = {
-    "index.html": 6,
+    "index.html": 7,
     "pandoc-rust.html": 4,
     "weavon-vs-carta.html": 4,
     "weavon-vs-ferrodoc.html": 4,
@@ -1136,6 +1136,20 @@ class SiteSeoTests(unittest.TestCase):
             text = (SITE / name).read_text(encoding="utf-8")
             for needle in needles:
                 self.assertIn(needle, text, name)
+
+    def test_honest_provenance_and_pandoc_acknowledgement(self) -> None:
+        for path in text_files():
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"clean[- ]room", f"stale clean-room wording in {path.relative_to(SITE)}")
+        for name in ("index.html", "llms.txt", "llms-full.txt"):
+            text = (SITE / name).read_text(encoding="utf-8")
+            self.assertIn("John MacFarlane", text, name)
+            self.assertIn("THIRD_PARTY_NOTICES.md", text, name)
+        csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
+        self.assertIn(csp, html.unescape((SITE / "index.html").read_text(encoding="utf-8")), "index.html")
+        for name in ("workbench.js", "playground.js"):
+            self.assertIn(csp, (SITE / name).read_text(encoding="utf-8"), name)
+        self.assertIn("default-src \\'none\\'; style-src \\'unsafe-inline\\'; img-src data:; font-src data:;", (SITE / "index.js").read_text(encoding="utf-8"))
 
     def test_no_internal_commit_names(self) -> None:
         for path in text_files():

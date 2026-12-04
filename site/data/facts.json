@@ -1,6 +1,6 @@
 {
   "name": "Weavon",
-  "description": "A clean-room document converter in Rust compatible with Pandoc 3.13.",
+  "description": "An independent document converter in Rust compatible with Pandoc 3.13.",
   "url": "https://weavon.org/",
   "repository": "https://github.com/weavon/weavon",
   "version": "0.2.0",
@@ -8,7 +8,7 @@
   "compatibleWith": "Pandoc 3.13",
   "language": "Rust",
   "license": "MIT OR Apache-2.0",
-  "affiliation": "Not affiliated with the Pandoc project.",
+  "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
   "siteCommit": "01a07bc",
   "updated": "2026-12-04",
   "facts": [
