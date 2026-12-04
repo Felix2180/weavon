@@ -503,10 +503,17 @@ jobs:
               if already_published(name, ver):
                   print(f"skip {name} {ver} (already on crates.io)", flush=True)
                   continue
+              has_ws_dev_dep = any(
+                  d["name"] in pkgs and d.get("kind") == "dev"
+                  for d in pkgs[name]["dependencies"]
+              )
+              cmd = ["cargo", "publish", "-p", name, "--locked"]
+              if has_ws_dev_dep:
+                  cmd.append("--no-verify")
               while True:
                   print(f"publishing {name} {ver}...", flush=True)
                   proc = subprocess.run(
-                      ["cargo", "publish", "-p", name, "--locked"],
+                      cmd,
                       stdout=subprocess.PIPE,
                       stderr=subprocess.STDOUT,
                       text=True,
