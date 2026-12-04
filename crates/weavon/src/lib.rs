@@ -56,6 +56,7 @@ pub mod json_format;
 pub mod lint;
 pub mod pipeline;
 pub mod rag;
+pub mod redact;
 mod util;
 
 pub use weavon_ast as ast;

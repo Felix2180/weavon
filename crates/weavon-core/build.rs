@@ -31,6 +31,10 @@ mod nfc_tables;
 #[path = "data/emoji_tables.rs"]
 mod emoji_tables;
 
+#[rustfmt::skip]
+#[path = "data/entity_tables.rs"]
+mod entity_tables;
+
 fn varint(out: &mut Vec<u8>, mut value: u32) {
     while value >= 0x80 {
         out.push((value as u8) | 0x80);
@@ -151,6 +155,24 @@ fn pack_emoji() -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
+/// Packs the HTML named entity table as NUL-delimited UTF-8 pairs `{name}\0{value}\0`.
+fn pack_entities() -> io::Result<Vec<u8>> {
+    use entity_tables::{ENTITIES, ENTITIES_TEXT};
+    let mut out = String::new();
+    for &(name, value) in &ENTITIES {
+        let name = packed::text(ENTITIES_TEXT, name).ok_or_else(|| invalid("ENTITIES"))?;
+        let value = packed::text(ENTITIES_TEXT, value).ok_or_else(|| invalid("ENTITIES"))?;
+        if name.is_empty() || name.contains('\0') || value.contains('\0') {
+            return Err(invalid("ENTITIES"));
+        }
+        out.push_str(name);
+        out.push('\0');
+        out.push_str(value);
+        out.push('\0');
+    }
+    Ok(out.into_bytes())
+}
+
 fn compress(raw: &[u8]) -> io::Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(raw)?;
@@ -161,10 +183,12 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=data/nfc_tables.rs");
     println!("cargo:rerun-if-changed=data/emoji_tables.rs");
+    println!("cargo:rerun-if-changed=data/entity_tables.rs");
     let out_dir = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
     fs::write(out_dir.join("nfc.zlib"), compress(&pack_nfc()?)?)?;
     fs::write(out_dir.join("emoji.zlib"), compress(&pack_emoji()?)?)?;
+    fs::write(out_dir.join("entities.zlib"), compress(&pack_entities()?)?)?;
     Ok(())
 }

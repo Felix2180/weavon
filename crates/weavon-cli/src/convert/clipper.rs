@@ -67,7 +67,7 @@ pub(crate) fn is_http_url(input: &str) -> bool {
 }
 
 /// A fetched remote page ready for article clipping or direct format reading.
-pub(super) struct ClippedPage {
+pub(crate) struct ClippedPage {
     /// Original URL requested by the user before any redirects.
     pub original_url: String,
     /// Final URL after any HTTP redirects.
@@ -81,7 +81,7 @@ pub(super) struct ClippedPage {
 }
 
 /// Fetches a single `http://` or `https://` URL and sniffs its format.
-pub(super) fn fetch_page(url: &str, context: &mut Context) -> Result<ClippedPage> {
+pub(crate) fn fetch_page(url: &str, context: &mut Context) -> Result<ClippedPage> {
     if url.contains(|c: char| c.is_ascii_control() || c.is_whitespace()) {
         return Err(Error::Http {
             url: url.into(),
@@ -132,7 +132,7 @@ pub(super) fn fetch_page(url: &str, context: &mut Context) -> Result<ClippedPage
 /// Parses a fetched HTML page with readability (`--main-content`), merges
 /// OpenGraph and JSON-LD metadata, resolves relative URLs against the final
 /// URL, and populates `context.media` with safely fetched images.
-pub(super) fn clip_html_article(
+pub(crate) fn clip_html_article(
     page: ClippedPage,
     settings: &Settings,
     reader_options: &ReaderOptions,

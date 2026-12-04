@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use weavon_ast::{Block, Cell, ColSpec, Inline, Pandoc, Row, Table, TableBody, TableHead};
@@ -108,6 +109,213 @@ pub fn read_table(input: &str, options: CsvOptions, limits: &Limits) -> Result<O
         bodies: vec![body],
         ..Table::default()
     }))
+}
+
+/// Converts raw field text into a Pandoc table [`Cell`].
+pub fn parse_cell(text: &str) -> Cell {
+    cell(text)
+}
+
+/// Streams records from delimited text without copying the full input or
+/// building AST cells upfront.
+///
+/// Handles `\r\n`, `\n`, and `\r` line endings in place, keeps all columns of
+/// ragged rows (never dropping extra fields), enforces `max_fields_per_row`
+/// while scanning each row, and stops immediately when `on_record` returns
+/// [`ControlFlow::Break`].
+///
+/// # Errors
+///
+/// Invalid options, malformed quotes, or a row exceeding `max_fields_per_row`
+/// return an error.
+pub fn scan_records<'a, F>(
+    input: &'a str,
+    options: CsvOptions,
+    max_fields_per_row: usize,
+    mut on_record: F,
+) -> Result<()>
+where
+    F: FnMut(&[Cow<'a, str>]) -> Result<ControlFlow<()>>,
+{
+    if !options.delimiter.is_ascii()
+        || matches!(options.delimiter, b'\n' | b'\r')
+        || options.quote.is_some_and(|quote| {
+            !quote.is_ascii() || matches!(quote, b'\n' | b'\r') || quote == options.delimiter
+        })
+    {
+        return Err(Error::App("invalid delimited text options".into()));
+    }
+    let mut scanner = StreamScanner {
+        input,
+        options,
+        pos: 0,
+    };
+    let mut fields: Vec<Cow<'a, str>> = Vec::new();
+    while scanner.record(&mut fields, max_fields_per_row)? {
+        if let ControlFlow::Break(()) = on_record(&fields)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct StreamScanner<'a> {
+    input: &'a str,
+    options: CsvOptions,
+    pos: usize,
+}
+
+impl<'a> StreamScanner<'a> {
+    fn byte(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.pos).copied()
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.input[self.pos..]
+    }
+
+    fn at_line_end(&self) -> bool {
+        matches!(self.byte(), Some(b'\n' | b'\r'))
+    }
+
+    fn consume_line_end(&mut self) {
+        if self.byte() == Some(b'\r') {
+            self.pos += 1;
+            if self.byte() == Some(b'\n') {
+                self.pos += 1;
+            }
+        } else if self.byte() == Some(b'\n') {
+            self.pos += 1;
+        }
+    }
+
+    fn record(&mut self, fields: &mut Vec<Cow<'a, str>>, max_fields: usize) -> Result<bool> {
+        fields.clear();
+        if self.byte().is_none() || self.at_line_end() {
+            self.finish()?;
+            return Ok(false);
+        }
+        loop {
+            if fields.len() >= max_fields {
+                return Err(Error::App(
+                    format!("row exceeds the maximum field limit of {max_fields}").into(),
+                ));
+            }
+            let text = match self.options.quote {
+                Some(quote) if self.byte() == Some(quote) => self.quoted(quote)?,
+                _ => self.unquoted(),
+            };
+            fields.push(text);
+            if self.byte() != Some(self.options.delimiter) {
+                if self.at_line_end() {
+                    self.consume_line_end();
+                } else {
+                    self.finish()?;
+                }
+                return Ok(true);
+            }
+            self.pos += 1;
+            if !self.options.keep_space {
+                while self.byte().is_some_and(|byte| {
+                    byte != self.options.delimiter && matches!(byte, b' ' | b'\t')
+                }) {
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+
+    fn unquoted(&mut self) -> Cow<'a, str> {
+        let start = self.pos;
+        let bytes = self.input.as_bytes();
+        while let Some(&byte) = bytes.get(self.pos) {
+            if byte == self.options.delimiter || byte == b'\n' || byte == b'\r' {
+                break;
+            }
+            self.pos += 1;
+        }
+        Cow::Borrowed(&self.input[start..self.pos])
+    }
+
+    fn quoted(&mut self, quote: u8) -> Result<Cow<'a, str>> {
+        self.pos += 1;
+        let start = self.pos;
+        let mut segment = start;
+        let mut decoded = None::<String>;
+        loop {
+            let Some(end_rel) = self
+                .rest()
+                .as_bytes()
+                .iter()
+                .position(|&byte| byte == quote)
+            else {
+                self.pos = self.input.len();
+                return Err(self.error(None, true));
+            };
+            self.pos += end_rel + 1;
+            let end = self.pos - 1;
+            if self.byte() != Some(quote) {
+                let text = if let Some(mut text) = decoded {
+                    push_without_cr(&mut text, &self.input[segment..end]);
+                    Cow::Owned(text)
+                } else {
+                    let raw = &self.input[start..end];
+                    if raw.as_bytes().contains(&b'\r') {
+                        let mut clean = String::with_capacity(raw.len());
+                        push_without_cr(&mut clean, raw);
+                        Cow::Owned(clean)
+                    } else {
+                        Cow::Borrowed(raw)
+                    }
+                };
+                if self.byte() != Some(self.options.delimiter) {
+                    while self.byte().is_some_and(|byte| {
+                        byte != self.options.delimiter && matches!(byte, b' ' | b'\t')
+                    }) {
+                        self.pos += 1;
+                    }
+                    if self.byte().is_some()
+                        && !self.at_line_end()
+                        && self.byte() != Some(self.options.delimiter)
+                    {
+                        return Err(self.error(Some("white space or end of input"), false));
+                    }
+                }
+                return Ok(text);
+            }
+            let text = decoded.get_or_insert_with(String::new);
+            push_without_cr(text, &self.input[segment..end]);
+            text.push(char::from(quote));
+            self.pos += 1;
+            segment = self.pos;
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.pos = self.input.len() - self.rest().trim_start().len();
+        if self.byte().is_none() {
+            Ok(())
+        } else {
+            Err(self.error(Some("end of input"), false))
+        }
+    }
+
+    fn error(&self, expected: Option<&str>, quoted_eof: bool) -> Error {
+        Scanner {
+            input: self.input,
+            options: self.options,
+            pos: self.pos,
+        }
+        .error(expected, quoted_eof)
+    }
+}
+
+fn push_without_cr(out: &mut String, slice: &str) {
+    if slice.as_bytes().contains(&b'\r') {
+        out.extend(slice.chars().filter(|&ch| ch != '\r'));
+    } else {
+        out.push_str(slice);
+    }
 }
 
 fn input_limit() -> Error {
@@ -412,5 +620,37 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn scan_records_stops_early_handles_crlf_and_preserves_ragged_rows() {
+        let options = CsvOptions {
+            delimiter: b',',
+            quote: Some(b'"'),
+            keep_space: false,
+        };
+        let input = "a,b,c\r\n1,2,3,4\r\n\"x\r\ny\",\"q\"\"r\",5\r\n\"broken";
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        scan_records(input, options, 16, |fields| {
+            rows.push(fields.iter().map(|f| f.to_string()).collect());
+            if rows.len() == 3 {
+                Ok(ControlFlow::Break(()))
+            } else {
+                Ok(ControlFlow::Continue(()))
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                vec!["a", "b", "c"],
+                vec!["1", "2", "3", "4"],
+                vec!["x\ny", "q\"r", "5"],
+            ]
+        );
+
+        let err =
+            scan_records("1,2,3,4,5\n", options, 3, |_| Ok(ControlFlow::Continue(()))).unwrap_err();
+        assert!(err.to_string().contains("limit"), "{err}");
     }
 }

@@ -20,14 +20,24 @@ fn main() -> io::Result<()> {
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("Missing OUT_DIR"))?);
     let mut encoder = ZlibEncoder::new(File::create(out.join("mime.zlib"))?, Compression::best());
     let text = table::MIME_TEXT;
-    let len = u16::try_from(text.len()).map_err(io::Error::other)?;
-    encoder.write_all(&len.to_le_bytes())?;
-    encoder.write_all(text.as_bytes())?;
+    let mut out_text = String::new();
     for &((a, b), (c, d)) in &table::MIME_TYPES {
-        for offset in [a, b, c, d] {
-            encoder.write_all(&offset.to_le_bytes())?;
+        let ext = text
+            .get(usize::from(a)..usize::from(b))
+            .ok_or_else(|| io::Error::other("invalid mime extension span"))?;
+        let mime = text
+            .get(usize::from(c)..usize::from(d))
+            .ok_or_else(|| io::Error::other("invalid mime type span"))?;
+        if ext.contains(['\t', '\n']) || mime.contains(['\t', '\n']) {
+            return Err(io::Error::other("mime entry contains delimiter"));
         }
+        out_text.push_str(ext);
+        out_text.push('\t');
+        out_text.push_str(mime);
+        out_text.push('\n');
     }
+    let _ = u16::try_from(out_text.len()).map_err(io::Error::other)?;
+    encoder.write_all(out_text.as_bytes())?;
     encoder.finish()?;
     Ok(())
 }

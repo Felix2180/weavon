@@ -402,3 +402,224 @@ fn the_cache_gives_each_fetch_to_the_inner_host() {
         [("https://allowed.test/start".to_owned(), 0)]
     );
 }
+
+#[test]
+fn template_source_and_digest_caches_avoid_recompilation_across_threads() {
+    let cache = BatchCache::new();
+    let source = "<html><title>$title$</title><body>$body$</body></html>";
+    let results: Vec<Arc<Template>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    let mut none =
+                        |_: &str| -> Result<String> { Err(Error::Template("none".into())) };
+                    let mut tpl = cache
+                        .get_or_compile_template_source("book.html", source, 64, &mut none)
+                        .unwrap();
+                    for _ in 0..4 {
+                        tpl = cache
+                            .get_or_compile_template_source("book.html", source, 64, &mut none)
+                            .unwrap();
+                    }
+                    tpl
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let first = &results[0];
+    for tpl in &results {
+        assert_eq!(tpl.source(), source);
+    }
+    let again = cache
+        .get_or_compile_template_source("book.html", source, 64, &mut |_| {
+            Err(Error::Template("none".into()))
+        })
+        .unwrap();
+    assert!(results.iter().any(|tpl| Arc::ptr_eq(tpl, &again)));
+    let stats = cache.stats();
+    assert!(stats.hits >= 25, "{stats:?}");
+    assert_eq!(stats.entries, 1);
+
+    // Changing source produces a distinct digest and recompiles.
+    let updated = cache
+        .get_or_compile_template_source("book.html", "<main>$body$</main>", 64, &mut |_| {
+            Err(Error::Template("none".into()))
+        })
+        .unwrap();
+    assert!(!Arc::ptr_eq(first, &updated));
+    assert_eq!(updated.source(), "<main>$body$</main>");
+
+    // Digest-keyed cache skips partial loader completely on hits.
+    let mut partial_loads = 0usize;
+    let first_with_partial = cache
+        .get_or_compile_template_by_digest(
+            "shell.html",
+            "digest-v1",
+            "<style>$css()$</style>$body$",
+            64,
+            &mut |_| {
+                partial_loads += 1;
+                Ok("body{}".to_owned())
+            },
+        )
+        .unwrap();
+    let second_with_partial = cache
+        .get_or_compile_template_by_digest(
+            "shell.html",
+            "digest-v1",
+            "<style>$css()$</style>$body$",
+            64,
+            &mut |_| {
+                partial_loads += 1;
+                Ok("body{}".to_owned())
+            },
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&first_with_partial, &second_with_partial));
+    assert_eq!(partial_loads, 1);
+}
+
+#[cfg(feature = "citeproc")]
+#[test]
+fn csl_style_and_bibliography_parse_once() {
+    let dir = TempDir::new("csl-bib");
+    let bib = dir.file(
+        "refs.bib",
+        "@article{k1, author={A. Smith}, title={T}, year={2025}}\n",
+    );
+    let csl = dir.file(
+        "mini.csl",
+        r#"<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0">
+<info><title>Mini</title><id>http://example.org/mini</id></info>
+<citation><layout><text variable="title"/></layout></citation>
+<bibliography><layout><text variable="title"/></layout></bibliography>
+</style>"#,
+    );
+    let cache = BatchCache::new();
+    let mut ctx = weavon_core::Context::pure();
+    let b1 = cache.get_or_parse_bibliography(&bib, &mut ctx).unwrap();
+    let b2 = cache.get_or_parse_bibliography(&bib, &mut ctx).unwrap();
+    assert!(Arc::ptr_eq(&b1, &b2));
+    assert_eq!(b1.len(), 1);
+
+    let s1 = cache.get_or_parse_csl_style(&csl, &mut ctx).unwrap();
+    let s2 = cache.get_or_parse_csl_style(&csl, &mut ctx).unwrap();
+    assert!(Arc::ptr_eq(&s1, &s2));
+}
+
+#[cfg(feature = "citeproc")]
+#[test]
+fn bibliography_cache_keys_separate_formats_and_settings() {
+    let dir = TempDir::new("bib-key");
+    let bib = dir.file(
+        "refs.bib",
+        "@article{k1, author={A. Smith}, title={T}, date={2025-04}}\n",
+    );
+    let cache = BatchCache::new();
+    let mut ctx = weavon_core::Context::pure();
+    let bibtex = cache
+        .get_or_parse_references(&bib, weavon_citeproc::filter::BibFormat::BibTeX, &mut ctx)
+        .unwrap();
+    let biblatex = cache
+        .get_or_parse_references(&bib, weavon_citeproc::filter::BibFormat::BibLaTeX, &mut ctx)
+        .unwrap();
+    assert!(
+        !Arc::ptr_eq(&bibtex, &biblatex),
+        "BibTeX and BibLaTeX parses of the same file must use separate cache keys"
+    );
+    let biblatex_again = cache
+        .get_or_parse_references(&bib, weavon_citeproc::filter::BibFormat::BibLaTeX, &mut ctx)
+        .unwrap();
+    assert!(Arc::ptr_eq(&biblatex, &biblatex_again));
+
+    // Changing parser depth setting creates a separate entry.
+    ctx.limits.max_nesting_depth += 1;
+    let biblatex_other_depth = cache
+        .get_or_parse_references(&bib, weavon_citeproc::filter::BibFormat::BibLaTeX, &mut ctx)
+        .unwrap();
+    assert!(!Arc::ptr_eq(&biblatex, &biblatex_other_depth));
+}
+
+#[test]
+fn concurrent_template_misses_single_flight_compile_once() {
+    use std::sync::Barrier;
+    use std::sync::atomic::AtomicUsize;
+
+    let cache = BatchCache::new();
+    let threads = 8usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let compiles = Arc::new(AtomicUsize::new(0));
+
+    let results: Vec<Arc<Template>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                let barrier = Arc::clone(&barrier);
+                let compiles = Arc::clone(&compiles);
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache
+                        .get_or_compile_template_by_digest(
+                            "single-flight.html",
+                            "digest-sf",
+                            "<style>$p()$</style>$body$",
+                            64,
+                            &mut |_| {
+                                compiles.fetch_add(1, Ordering::SeqCst);
+                                std::thread::sleep(Duration::from_millis(20));
+                                Ok("body{}".to_owned())
+                            },
+                        )
+                        .unwrap()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    assert_eq!(compiles.load(Ordering::SeqCst), 1);
+    let stats = cache.stats();
+    assert_eq!(stats.misses, 1);
+    assert_eq!(stats.hits, (threads - 1) as u64);
+    for tpl in &results[1..] {
+        assert!(Arc::ptr_eq(&results[0], tpl));
+    }
+    assert!(
+        lock(&cache.template_gates).is_empty(),
+        "single-flight gate map must clean up after all callers finish"
+    );
+
+    // File-backed templates also single-flight and key on max_depth.
+    let dir = TempDir::new("sf-file");
+    let path = dir.file("t.html", "<p>$body$</p>");
+    let file_cache = BatchCache::new();
+    let barrier2 = Arc::new(Barrier::new(threads));
+    let file_results: Vec<Arc<Template>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let cache = Arc::clone(&file_cache);
+                let barrier = Arc::clone(&barrier2);
+                let path = path.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache
+                        .get_or_compile_template(&path, 64, &mut |_| {
+                            Err(Error::Template("none".into()))
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for tpl in &file_results[1..] {
+        assert!(Arc::ptr_eq(&file_results[0], tpl));
+    }
+    assert_eq!(file_cache.stats().hits, (threads - 1) as u64);
+    let diff_depth = file_cache
+        .get_or_compile_template(&path, 32, &mut |_| Err(Error::Template("none".into())))
+        .unwrap();
+    assert!(!Arc::ptr_eq(&file_results[0], &diff_depth));
+}

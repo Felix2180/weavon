@@ -15,31 +15,31 @@ use std::path::{Path, PathBuf};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-/// The Lua sources that the crate embeds compressed, as paths in the crate.
-const LUA_SOURCES: [&str; 4] = [
+/// The Lua sources that the crate embeds compressed in one solid zlib stream.
+const LUA_SOURCES: [&str; 5] = [
     "src/prelude.lua",
     "src/docs.lua",
     "src/cli.lua",
     "lpeg-1.1.0/re.lua",
+    "src/sandbox.lua",
 ];
 
-/// Writes `$OUT_DIR/NAME.zlib` for each Lua source.
+/// Writes `$OUT_DIR/chunks.zlib` with all Lua sources concatenated after u32 lengths.
 fn compress_lua_sources() -> std::io::Result<()> {
     let out = PathBuf::from(
         std::env::var_os("OUT_DIR").ok_or_else(|| std::io::Error::other("OUT_DIR is missing"))?,
     );
+    let mut bundle = Vec::new();
     for path in LUA_SOURCES {
         println!("cargo:rerun-if-changed={path}");
         let source = std::fs::read(path)?;
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(&source)?;
-        let name = Path::new(path)
-            .file_name()
-            .ok_or_else(|| std::io::Error::other(format!("{path} has no file name")))?;
-        let mut file = name.to_os_string();
-        file.push(".zlib");
-        std::fs::write(out.join(file), encoder.finish()?)?;
+        let len = u32::try_from(source.len()).map_err(std::io::Error::other)?;
+        bundle.extend_from_slice(&len.to_le_bytes());
+        bundle.extend_from_slice(&source);
     }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&bundle)?;
+    std::fs::write(out.join("chunks.zlib"), encoder.finish()?)?;
     Ok(())
 }
 

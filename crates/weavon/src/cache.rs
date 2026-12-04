@@ -21,10 +21,11 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
 use weavon_ast::Text;
+use weavon_core::shared::sha256_hex;
 use weavon_core::templates::{CompileError, Template};
 use weavon_core::{
     Context, Diagnostic, Error, FetchRequest, FetchResponse, Host, LogMessage, PathKind, PathTimes,
@@ -124,10 +125,38 @@ struct Reported<T> {
     diagnostics: Vec<Diagnostic>,
 }
 
+/// Cache key for a parsed file value: file identity, Rust result type, and
+/// parse settings (such as bibliography format or nesting depth limit).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ParsedKey {
+    file: FileKey,
+    ty: TypeId,
+    settings: String,
+}
+
+/// Cache key for a compiled template identified by name/path, content digest,
+/// and nesting limit.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TemplateDigestKey {
+    name: String,
+    digest: String,
+    max_depth: usize,
+}
+
+/// Key for single-flight template compilation deduplication.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TemplateFlightKey {
+    File(ParsedKey),
+    Digest(TemplateDigestKey),
+}
+
 /// Immutable parsed files, shared by the worker threads of a batch.
 pub struct BatchCache {
     bytes: RwLock<HashMap<FileKey, Arc<[u8]>>>,
-    parsed: RwLock<HashMap<(FileKey, TypeId), Parsed>>,
+    parsed: RwLock<HashMap<ParsedKey, Parsed>>,
+    templates: RwLock<HashMap<TemplateDigestKey, Arc<Template>>>,
+    /// Per-key gates preventing duplicate concurrent template compilations.
+    template_gates: Mutex<HashMap<TemplateFlightKey, Arc<Mutex<()>>>>,
     /// The file versions that [`BatchCache::read_shared`] read one time.
     seen: RwLock<HashSet<FileKey>>,
     hits: AtomicU64,
@@ -143,6 +172,8 @@ impl Default for BatchCache {
         BatchCache {
             bytes: RwLock::default(),
             parsed: RwLock::default(),
+            templates: RwLock::default(),
+            template_gates: Mutex::default(),
             seen: RwLock::default(),
             hits: AtomicU64::default(),
             misses: AtomicU64::default(),
@@ -211,11 +242,50 @@ impl BatchCache {
     }
 
     /// Keeps a parsed value while the table has space.
-    fn keep_parsed(&self, slot: (FileKey, TypeId), value: Parsed) {
+    fn keep_parsed(&self, slot: ParsedKey, value: Parsed) {
         let mut parsed = write(&self.parsed);
         if parsed.len() < MAX_PARSED_ENTRIES {
             parsed.insert(slot, value);
         }
+    }
+
+    /// Runs `f` under a per-key single-flight lock so concurrent cache misses
+    /// for the same template key compile at most once, while distinct keys
+    /// compile in parallel.
+    fn with_template_gate<R>(&self, key: TemplateFlightKey, f: impl FnOnce() -> R) -> R {
+        struct Cleanup<'a> {
+            gates: &'a Mutex<HashMap<TemplateFlightKey, Arc<Mutex<()>>>>,
+            key: TemplateFlightKey,
+            gate: Arc<Mutex<()>>,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let mut map = lock(self.gates);
+                if let Some(current) = map.get(&self.key)
+                    && Arc::ptr_eq(current, &self.gate)
+                    && Arc::strong_count(current) == 2
+                {
+                    map.remove(&self.key);
+                }
+            }
+        }
+        let gate = {
+            let mut map = lock(&self.template_gates);
+            Arc::clone(
+                map.entry(key.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let cleanup = Cleanup {
+            gates: &self.template_gates,
+            key,
+            gate,
+        };
+        let _guard = lock(&cleanup.gate);
+        let out = f();
+        drop(_guard);
+        drop(cleanup);
+        out
     }
 
     /// Returns the bytes of a file. The first call for a file version
@@ -273,10 +343,34 @@ impl BatchCache {
         T: Any + Send + Sync,
         F: FnOnce(&[u8]) -> Result<T>,
     {
+        self.get_or_parse_keyed(path, "", parse)
+    }
+
+    /// Returns the value that `parse` makes from the bytes of a file, keyed by
+    /// file identity, result type `T`, and `settings` (for example format or
+    /// parser options).
+    ///
+    /// # Errors
+    ///
+    /// As for [`BatchCache::get_or_parse`].
+    pub fn get_or_parse_keyed<T, F>(
+        &self,
+        path: impl AsRef<Path>,
+        settings: &str,
+        parse: F,
+    ) -> Result<Arc<T>>
+    where
+        T: Any + Send + Sync,
+        F: FnOnce(&[u8]) -> Result<T>,
+    {
         let path = path.as_ref();
         let name = path.to_string_lossy();
         let key = FileKey::of(path).map_err(|error| io_error(&name, &error))?;
-        let slot = (key, TypeId::of::<T>());
+        let slot = ParsedKey {
+            file: key,
+            ty: TypeId::of::<T>(),
+            settings: settings.to_owned(),
+        };
         if let Some(value) = read(&self.parsed).get(&slot).cloned()
             && let Ok(value) = value.downcast::<T>()
         {
@@ -311,8 +405,29 @@ impl BatchCache {
         T: Any + Send + Sync,
         F: FnOnce(&[u8], &mut Context) -> Result<T>,
     {
+        self.get_or_parse_keyed_with_context(path, "", context, parse)
+    }
+
+    /// Like [`BatchCache::get_or_parse_with_context`], but includes `settings`
+    /// in the cache key so parses with different formats or options never
+    /// collide.
+    ///
+    /// # Errors
+    ///
+    /// As for [`BatchCache::get_or_parse`].
+    pub fn get_or_parse_keyed_with_context<T, F>(
+        &self,
+        path: impl AsRef<Path>,
+        settings: &str,
+        context: &mut Context,
+        parse: F,
+    ) -> Result<Arc<T>>
+    where
+        T: Any + Send + Sync,
+        F: FnOnce(&[u8], &mut Context) -> Result<T>,
+    {
         let mut fresh = false;
-        let entry = self.get_or_parse(path, |bytes| {
+        let entry = self.get_or_parse_keyed(path, settings, |bytes| {
             fresh = true;
             let first_diagnostic = context.diagnostics().len();
             context.hold_messages();
@@ -353,7 +468,8 @@ impl BatchCache {
     /// The text loses a byte order mark and each carriage return, as in
     /// Pandoc. `load` gives the text of each partial. The cache keeps a
     /// template with no partial only, because the key does not cover the
-    /// partial files.
+    /// partial files. Concurrent misses for the same key share a single
+    /// compilation.
     ///
     /// # Errors
     ///
@@ -367,41 +483,134 @@ impl BatchCache {
         load: &mut dyn FnMut(&str) -> Result<String>,
     ) -> Result<Arc<Template>> {
         let key = FileKey::of(path).map_err(|error| io_error(path, &error))?;
-        let slot = (key, TypeId::of::<Template>());
+        let slot = ParsedKey {
+            file: key,
+            ty: TypeId::of::<Template>(),
+            settings: format!("tpl:depth={max_depth}"),
+        };
         if let Some(value) = read(&self.parsed).get(&slot).cloned()
             && let Ok(template) = value.downcast::<Template>()
         {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(template);
         }
-        let bytes = self
-            .get_or_load_bytes(path)
-            .map_err(|error| io_error(path, &error))?;
-        self.misses.fetch_add(1, Ordering::Relaxed);
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&text)
-            .replace('\r', "");
-        let mut partials = 0usize;
-        let mut counting = |name: &str| {
-            partials += 1;
-            load(name)
+        self.with_template_gate(TemplateFlightKey::File(slot.clone()), || {
+            if let Some(value) = read(&self.parsed).get(&slot).cloned()
+                && let Ok(template) = value.downcast::<Template>()
+            {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(template);
+            }
+            let bytes = self
+                .get_or_load_bytes(path)
+                .map_err(|error| io_error(path, &error))?;
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            let text = clean_template_text(&String::from_utf8_lossy(&bytes));
+            let mut partials = 0usize;
+            let mut counting = |name: &str| {
+                partials += 1;
+                load(name)
+            };
+            let template = Arc::new(compile_template(path, &text, max_depth, &mut counting)?);
+            if partials == 0 {
+                self.keep_parsed(slot, template.clone());
+            }
+            Ok(template)
+        })
+    }
+
+    /// Returns a compiled template keyed by `(name, digest, max_depth)`.
+    ///
+    /// Use this for built-in or in-memory templates, or when the caller has
+    /// already computed a composite digest covering the template and its
+    /// partials. Concurrent misses for the same key compile once and share the
+    /// resulting `Arc<Template>`.
+    ///
+    /// # Errors
+    ///
+    /// A syntax error or excessive nesting gives [`Error::Template`]. Any
+    /// partial loader error is returned as it is.
+    pub fn get_or_compile_template_by_digest(
+        &self,
+        name: &str,
+        digest: &str,
+        source: &str,
+        max_depth: usize,
+        load: &mut dyn FnMut(&str) -> Result<String>,
+    ) -> Result<Arc<Template>> {
+        let key = TemplateDigestKey {
+            name: name.to_owned(),
+            digest: digest.to_owned(),
+            max_depth,
         };
-        let template = Template::compile(path, &text, max_depth, &mut counting).map_err(
-            |error| match error {
-                CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
-                CompileError::Partial(error) => error,
-                CompileError::TooDeep => {
-                    Error::Template(format!("'{path}': the template is nested too deeply").into())
-                }
-            },
-        )?;
-        let template = Arc::new(template);
-        if partials == 0 {
-            self.keep_parsed(slot, template.clone());
+        if let Some(template) = read(&self.templates).get(&key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::clone(template));
         }
-        Ok(template)
+        self.with_template_gate(TemplateFlightKey::Digest(key.clone()), || {
+            if let Some(template) = read(&self.templates).get(&key) {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(Arc::clone(template));
+            }
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            let cleaned = clean_template_text(source);
+            let template = Arc::new(compile_template(name, &cleaned, max_depth, load)?);
+            self.keep_template(key, Arc::clone(&template));
+            Ok(template)
+        })
+    }
+
+    /// Returns a compiled template keyed by `(name, sha256(source), max_depth)`.
+    ///
+    /// Templates with no partials are kept in the cache so subsequent targets
+    /// or worker threads reuse the compiled `Arc<Template>` directly.
+    /// Concurrent misses for the same key compile once.
+    ///
+    /// # Errors
+    ///
+    /// As for [`BatchCache::get_or_compile_template_by_digest`].
+    pub fn get_or_compile_template_source(
+        &self,
+        name: &str,
+        source: &str,
+        max_depth: usize,
+        load: &mut dyn FnMut(&str) -> Result<String>,
+    ) -> Result<Arc<Template>> {
+        let digest = sha256_hex(source.as_bytes());
+        let key = TemplateDigestKey {
+            name: name.to_owned(),
+            digest,
+            max_depth,
+        };
+        if let Some(template) = read(&self.templates).get(&key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::clone(template));
+        }
+        self.with_template_gate(TemplateFlightKey::Digest(key.clone()), || {
+            if let Some(template) = read(&self.templates).get(&key) {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(Arc::clone(template));
+            }
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            let cleaned = clean_template_text(source);
+            let mut partials = 0usize;
+            let mut counting = |partial: &str| {
+                partials += 1;
+                load(partial)
+            };
+            let template = Arc::new(compile_template(name, &cleaned, max_depth, &mut counting)?);
+            if partials == 0 {
+                self.keep_template(key, Arc::clone(&template));
+            }
+            Ok(template)
+        })
+    }
+
+    fn keep_template(&self, key: TemplateDigestKey, template: Arc<Template>) {
+        let mut templates = write(&self.templates);
+        if templates.len() < MAX_PARSED_ENTRIES {
+            templates.insert(key, template);
+        }
     }
 
     /// Returns the references of a BibTeX, BibLaTeX or RIS bibliography.
@@ -420,8 +629,92 @@ impl BatchCache {
         format: weavon_citeproc::filter::BibFormat,
         context: &mut Context,
     ) -> Result<Arc<Vec<weavon_ast::MetaValue>>> {
-        self.get_or_parse_with_context(path, context, |bytes, context| {
+        let format_tag = match format {
+            weavon_citeproc::filter::BibFormat::BibTeX => "bibtex",
+            weavon_citeproc::filter::BibFormat::BibLaTeX => "biblatex",
+            weavon_citeproc::filter::BibFormat::Ris => "ris",
+        };
+        let settings = format!(
+            "bib:{format_tag}:compat={:?}:depth={}",
+            context.compat_mode(),
+            context.limits.max_nesting_depth
+        );
+        self.get_or_parse_keyed_with_context(path, &settings, context, |bytes, context| {
             weavon_bibtex::references(context, &String::from_utf8_lossy(bytes), path, format)
+        })
+    }
+
+    /// Returns the parsed bibliography references for `path`, inferring the
+    /// format from the file extension (`.bibtex` -> BibTeX, `.ris` -> RIS,
+    /// otherwise BibLaTeX).
+    ///
+    /// # Errors
+    ///
+    /// As for [`BatchCache::get_or_parse_references`].
+    #[cfg(feature = "citeproc")]
+    pub fn get_or_parse_bibliography(
+        &self,
+        path: &str,
+        context: &mut Context,
+    ) -> Result<Arc<Vec<weavon_ast::MetaValue>>> {
+        let ext = path
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let format = match ext.as_str() {
+            "bibtex" => weavon_citeproc::filter::BibFormat::BibTeX,
+            "ris" => weavon_citeproc::filter::BibFormat::Ris,
+            _ => weavon_citeproc::filter::BibFormat::BibLaTeX,
+        };
+        self.get_or_parse_references(path, format, context)
+    }
+
+    /// Returns the parsed CSL style for `path`, parsing each file version at
+    /// most once across threads.
+    ///
+    /// # Errors
+    ///
+    /// A file that cannot be read gives [`Error::Io`]. Invalid UTF-8 or CSL
+    /// XML gives the corresponding [`Error`].
+    #[cfg(feature = "citeproc")]
+    pub fn get_or_parse_csl_style(
+        &self,
+        path: &str,
+        context: &mut Context,
+    ) -> Result<Arc<weavon_citeproc::Style>> {
+        let settings = format!(
+            "csl-style:compat={:?}:depth={}",
+            context.compat_mode(),
+            context.limits.max_nesting_depth
+        );
+        self.get_or_parse_keyed_with_context(path, &settings, context, |bytes, ctx| {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| Error::App(format!("{path}: CSL style is not valid UTF-8").into()))?;
+            let cleaned = clean_template_text(text);
+            weavon_citeproc::parse_style(ctx, &cleaned)
+        })
+    }
+
+    /// Returns the parsed CSL locale for `path`, parsing each file version at
+    /// most once across threads.
+    ///
+    /// # Errors
+    ///
+    /// A file that cannot be read gives [`Error::Io`]. Invalid UTF-8 or locale
+    /// XML gives [`Error::App`].
+    #[cfg(feature = "citeproc")]
+    pub fn get_or_parse_csl_locale(
+        &self,
+        path: &str,
+        context: &mut Context,
+    ) -> Result<Arc<weavon_citeproc::Locale>> {
+        let settings = format!("csl-locale:depth={}", context.limits.max_nesting_depth);
+        self.get_or_parse_keyed_with_context(path, &settings, context, |bytes, ctx| {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| Error::App(format!("{path}: CSL locale is not valid UTF-8").into()))?;
+            let cleaned = clean_template_text(text);
+            weavon_citeproc::parse_locale(&cleaned, ctx.limits.max_nesting_depth)
+                .map_err(|err| Error::App(format!("{path}: {err}").into()))
         })
     }
 
@@ -430,9 +723,36 @@ impl BatchCache {
         BatchCacheStats {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
-            entries: (read(&self.bytes).len() + read(&self.parsed).len()) as u64,
+            entries: (read(&self.bytes).len()
+                + read(&self.parsed).len()
+                + read(&self.templates).len()) as u64,
         }
     }
+}
+
+fn clean_template_text(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace('\r', "")
+}
+
+fn compile_template(
+    name: &str,
+    text: &str,
+    max_depth: usize,
+    load: &mut dyn FnMut(&str) -> Result<String>,
+) -> Result<Template> {
+    Template::compile(name, text, max_depth, load).map_err(|error| match error {
+        CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
+        CompileError::Partial(error) => error,
+        CompileError::TooDeep => {
+            Error::Template(format!("'{name}': the template is nested too deeply").into())
+        }
+    })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {

@@ -37,6 +37,7 @@ pub(super) fn add(reference: &mut Reference, doc: &Pandoc, stamp: i64, count: us
         ),
     ] {
         if path != "docProps/core.xml"
+            || !reference.from_shadow
             || !doc.meta.0.is_empty()
             || !reference.parts.contains_key(path)
         {

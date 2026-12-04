@@ -6,9 +6,8 @@ use std::sync::OnceLock;
 use weavon_ast::{Attr, Inline};
 
 use crate::MathMlFlavor;
-use crate::symbols::{is_accent_symbol, symbols};
+use crate::symbols::{is_accent_symbol, is_unprintable, symbols};
 use crate::tree::{Aligns, Alphabet, Class, Exp, Row, Wrap};
-use crate::unprintable::UNPRINTABLE;
 
 /// Large operators that take their scripts above and below in display math.
 const LIMIT_OPS: &[&str] = &[
@@ -151,18 +150,7 @@ fn not_printable(c: char) -> bool {
     if code < 0xAD {
         return code <= 0x9F;
     }
-    c.is_control()
-        || UNPRINTABLE
-            .binary_search_by(|&(start, end)| {
-                if end < code {
-                    std::cmp::Ordering::Less
-                } else if start > code {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
+    c.is_control() || is_unprintable(code)
 }
 
 /// The character pairs of a `mathvariant` value.

@@ -105,7 +105,6 @@ weavon-html = { path = "crates/weavon-html", version = "0.1.0" }
 weavon-markdown = { path = "crates/weavon-markdown", version = "0.1.0" }
 weavon-native = { path = "crates/weavon-native", version = "0.1.0" }
 weavon-citeproc = { path = "crates/weavon-citeproc", version = "0.1.0" }
-quick-xml = { version = "=0.42.0", default-features = false }
 weavon-math = { path = "crates/weavon-math", version = "0.1.0" }
 weavon-html-reader = { path = "crates/weavon-html-reader", version = "0.1.0" }
 weavon-commonmark = { path = "crates/weavon-commonmark", version = "0.1.0" }
@@ -217,9 +216,6 @@ panic = "abort"
 opt-level = "s"
 
 [profile.dist.package.weavon-layout]
-opt-level = "s"
-
-[profile.dist.package.weavon-highlight]
 opt-level = "s"
 
 [profile.dist.package.weavon-commonmark]

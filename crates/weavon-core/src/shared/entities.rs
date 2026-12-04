@@ -4,8 +4,53 @@
 //! BSD-3-Clause, from TagSoup). The Markdown and CommonMark readers of Pandoc
 //! 3.13 decode references with this table.
 
-use super::packed::{self, Span};
-use super::tables::{ENTITIES, ENTITIES_TEXT};
+use std::sync::OnceLock;
+
+type Span = (u32, u32);
+
+static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/entities.zlib"));
+
+#[derive(Default)]
+struct EntityTable {
+    text: String,
+    rows: Vec<(Span, Span)>,
+}
+
+impl EntityTable {
+    fn load() -> Option<Self> {
+        let bytes = weavon_data::inflate_zlib(BLOB).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        let mut rows = Vec::new();
+        let mut iter = text.split('\0');
+        let mut offset = 0usize;
+        while let Some(name) = iter.next() {
+            if name.is_empty() && iter.next().is_none() {
+                break;
+            }
+            let value = iter.next()?;
+            let name_start = u32::try_from(offset).ok()?;
+            let name_end = name_start.checked_add(u32::try_from(name.len()).ok()?)?;
+            let val_start = name_end.checked_add(1)?;
+            let val_end = val_start.checked_add(u32::try_from(value.len()).ok()?)?;
+            offset = usize::try_from(val_end).ok()?.checked_add(1)?;
+            rows.push(((name_start, name_end), (val_start, val_end)));
+        }
+        Some(Self { text, rows })
+    }
+
+    fn text(&self, (start, end): Span) -> &str {
+        usize::try_from(start)
+            .ok()
+            .zip(usize::try_from(end).ok())
+            .and_then(|(s, e)| self.text.get(s..e))
+            .unwrap_or_default()
+    }
+}
+
+fn table() -> &'static EntityTable {
+    static TABLE: OnceLock<EntityTable> = OnceLock::new();
+    TABLE.get_or_init(|| EntityTable::load().unwrap_or_default())
+}
 
 /// Returns the text of a named character reference.
 ///
@@ -23,7 +68,21 @@ use super::tables::{ENTITIES, ENTITIES_TEXT};
 /// assert_eq!(named_entity("nosuch;"), None);
 /// ```
 pub fn named_entity(name: &str) -> Option<&'static str> {
-    packed::lookup(ENTITIES_TEXT, &ENTITIES, name)
+    match name {
+        "amp;" | "amp" | "AMP;" | "AMP" => return Some("&"),
+        "lt;" | "lt" | "LT;" | "LT" => return Some("<"),
+        "gt;" | "gt" | "GT;" | "GT" => return Some(">"),
+        "quot;" | "quot" | "QUOT;" | "QUOT" => return Some("\""),
+        "apos;" => return Some("'"),
+        "nbsp;" | "nbsp" => return Some("\u{A0}"),
+        _ => {}
+    }
+    let table = table();
+    let index = table
+        .rows
+        .binary_search_by(|&(key, _)| table.text(key).cmp(name))
+        .ok()?;
+    table.rows.get(index).map(|&(_, value)| table.text(value))
 }
 
 /// Returns the preferred entity name of one non-ASCII character, without
@@ -46,21 +105,23 @@ pub fn named_entity(name: &str) -> Option<&'static str> {
 /// assert_eq!(entity_name('\u{10FFFF}'), None);
 /// ```
 pub fn entity_name(c: char) -> Option<&'static str> {
-    static NAMES: std::sync::OnceLock<Vec<(char, Span)>> = std::sync::OnceLock::new();
+    static NAMES: OnceLock<Vec<(char, Span)>> = OnceLock::new();
     let names = NAMES.get_or_init(preferred_names);
     let index = names.binary_search_by_key(&c, |&(key, _)| key).ok()?;
+    let table = table();
     names
         .get(index)
-        .map(|&(_, (start, end))| packed::text(ENTITIES_TEXT, (start, end - 1)))
+        .map(|&(_, (start, end))| table.text((start, end - 1)))
 }
 
 /// The preferred name of each non-ASCII character with a name, sorted by
 /// character. Each span includes the final `;`.
 fn preferred_names() -> Vec<(char, Span)> {
+    let table = table();
     let mut best: std::collections::BTreeMap<char, Span> = std::collections::BTreeMap::new();
-    for &(name, value) in &ENTITIES {
-        let name_text = packed::text(ENTITIES_TEXT, name);
-        let mut chars = packed::text(ENTITIES_TEXT, value).chars();
+    for &(name, value) in &table.rows {
+        let name_text = table.text(name);
+        let mut chars = table.text(value).chars();
         let (Some(c), None) = (chars.next(), chars.next()) else {
             continue;
         };
@@ -76,8 +137,7 @@ fn preferred_names() -> Vec<(char, Span)> {
         };
         let better = best.get(&c).is_none_or(|&current| {
             let (length, folded, exact) = order(name_text);
-            let (current_length, current_folded, current_exact) =
-                order(packed::text(ENTITIES_TEXT, current));
+            let (current_length, current_folded, current_exact) = order(table.text(current));
             length
                 .cmp(&current_length)
                 .then_with(|| folded.cmp(current_folded))
@@ -132,12 +192,11 @@ mod tests {
     use super::*;
 
     fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
-        ENTITIES.iter().map(|&(name, value)| {
-            (
-                packed::text(ENTITIES_TEXT, name),
-                packed::text(ENTITIES_TEXT, value),
-            )
-        })
+        let table = table();
+        table
+            .rows
+            .iter()
+            .map(move |&(name, value)| (table.text(name), table.text(value)))
     }
 
     #[test]
@@ -165,16 +224,22 @@ mod tests {
 
     #[test]
     fn table_is_sorted_for_binary_search() {
-        packed::assert_valid(ENTITIES_TEXT, ENTITIES.iter().flat_map(|&(a, b)| [a, b]));
+        let table = table();
         assert!(entries().zip(entries().skip(1)).all(|(a, b)| a.0 < b.0));
-        assert_eq!(ENTITIES.len(), 2231);
+        assert_eq!(table.rows.len(), 2231);
     }
 
     // The fingerprint of the `[(&str, &str)]` table before it was packed.
     #[test]
     fn each_name_gives_its_text() {
         let fields = entries().flat_map(|(name, value)| [name, value]);
-        assert_eq!(packed::fingerprint(fields), 0x8139_41D2_107E_9B8F);
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for field in fields {
+            for byte in field.bytes().chain([0xFF]) {
+                fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(fp, 0x8139_41D2_107E_9B8F);
         for (name, value) in entries() {
             assert_eq!(named_entity(name), Some(value));
             assert_eq!(named_entity(&format!("{name}\0")), None);

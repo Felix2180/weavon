@@ -481,7 +481,7 @@ pub(super) struct Reference {
     selected_layout: Option<usize>,
     pub(super) native: bool,
     pub(super) source_slides: Vec<String>,
-    from_shadow: bool,
+    pub(super) from_shadow: bool,
     reserved_notes: HashSet<String>,
     width: i64,
     height: i64,

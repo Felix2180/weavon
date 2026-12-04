@@ -1,0 +1,1280 @@
+//! The Language Server Protocol 3.17 server (`weavon lsp`) over stdio.
+//!
+//! A reader thread reads the frames. It handles `$/cancelRequest` at once,
+//! so a cancel reaches the [`CancelToken`] of a request that runs. The main
+//! thread handles the other messages in order. The queue between the two
+//! threads has a limit; when it is full, the reader thread waits. The
+//! server keeps open documents in memory and publishes lint and parse
+//! diagnostics after each change.
+//!
+//! The server reads files only in the workspace roots of `initialize`, or
+//! without roots, in the folder of the document.
+
+use std::collections::VecDeque;
+use std::io::{self, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use weavon::ast::json::JsonValue;
+use weavon::fmt::{FmtOptions, format_markdown};
+use weavon::lint::{LintOptions, lint_document};
+use weavon::pipeline::read_bytes;
+use weavon::{
+    CancelToken, CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, Diagnostic,
+    NetworkPolicy, PolicyHost, Severity, formats,
+};
+
+use crate::preview::PreviewHandle;
+use crate::rpc::{
+    self, Call, FrameReader, Framing, INVALID_REQUEST, METHOD_NOT_FOUND, REQUEST_CANCELLED,
+    quote as json_str,
+};
+
+/// The largest number of bytes of all bibliography files of a document.
+const MAX_BIB_BYTES: usize = 4 << 20;
+/// The largest number of queued messages and of their bytes.
+const MAX_QUEUED: usize = 64;
+const MAX_QUEUED_BYTES: usize = 16 << 20;
+const CROSSREF_PREFIXES: &[&str] = &["fig:", "sec:", "tbl:", "eq:", "lst:"];
+const X_OPTIONS: &[(&str, &str)] = &[
+    (
+        "x_include",
+        "Transclude a file: `!include part.md` or `::: {.include file=\"part.md\"}`.",
+    ),
+    (
+        "x_crossref",
+        "Number figures, tables, equations and sections; cite them as `@fig:id`.",
+    ),
+    (
+        "x_diagrams",
+        "Render Mermaid, Graphviz and other diagram code blocks.",
+    ),
+    ("x_callouts", "Callout boxes: `::: {.callout-note}`."),
+    ("x_alerts", "GitHub alerts: `> [!NOTE]`."),
+    (
+        "x_criticmarkup",
+        "CriticMarkup changes: `{++add++}`, `{--remove--}`.",
+    ),
+    ("x_embeds", "Embed media and documents."),
+    ("x_block_refs", "Block references: `^id` anchors."),
+    ("x_tags", "Hashtags as tags."),
+    ("x_mdx_safe", "Keep MDX components as raw blocks."),
+];
+const DIV_CLASSES: &[&str] = &[
+    ".callout-note",
+    ".callout-tip",
+    ".callout-warning",
+    ".callout-important",
+    ".callout-caution",
+    ".include",
+];
+
+/// A heading of a Markdown source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heading {
+    pub(crate) level: usize,
+    pub(crate) title: String,
+    /// The byte range of the heading line (both lines of a setext heading).
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+/// Returns the ATX and setext headings of Markdown text, outside YAML
+/// front matter and fenced code.
+pub(crate) fn headings(text: &str) -> Vec<Heading> {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    let mut previous: Option<(usize, &str)> = None;
+    let mut front = text.starts_with("---\n") || text.starts_with("---\r\n");
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
+        let start = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let trimmed = line.trim_start();
+        if front {
+            front = index == 0 || !matches!(line, "---" | "...");
+            continue;
+        }
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(marker);
+            previous = None;
+            continue;
+        }
+        let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
+        let indent = line.len() - trimmed.len();
+        if indent < 4
+            && (1..=6).contains(&hashes)
+            && trimmed[hashes..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+        {
+            let mut title = trimmed[hashes..].trim();
+            if let Some(cut) = title.rfind(" {").filter(|_| title.ends_with('}')) {
+                title = &title[..cut];
+            }
+            out.push(Heading {
+                level: hashes,
+                title: title.trim_end_matches('#').trim().to_owned(),
+                start,
+                end: start + line.len(),
+            });
+            previous = None;
+            continue;
+        }
+        let underline = !trimmed.is_empty()
+            && indent < 4
+            && (trimmed.bytes().all(|b| b == b'=') || trimmed.bytes().all(|b| b == b'-'));
+        match previous {
+            Some((first, title)) if underline => {
+                out.push(Heading {
+                    level: if trimmed.starts_with('=') { 1 } else { 2 },
+                    title: title.trim().to_owned(),
+                    start: first,
+                    end: start + line.len(),
+                });
+                previous = None;
+            }
+            _ => previous = (!trimmed.is_empty()).then_some((start, line)),
+        }
+    }
+    out
+}
+
+/// Returns each `{#label ...}` identifier with the byte offset of its first
+/// character.
+fn labels(text: &str) -> Vec<(&str, usize)> {
+    text.match_indices("{#")
+        .filter_map(|(at, _)| {
+            let rest = &text[at + 2..];
+            let len = rest
+                .find(|c: char| c.is_whitespace() || c == '}')
+                .unwrap_or(rest.len());
+            (len > 0).then(|| (&rest[..len], at + 2))
+        })
+        .collect()
+}
+
+/// One BibTeX entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BibEntry {
+    pub(crate) key: String,
+    /// The line of the entry, from 0.
+    pub(crate) line: usize,
+    pub(crate) title: String,
+    pub(crate) author: String,
+    pub(crate) year: String,
+}
+
+/// Returns the entries of BibTeX or BibLaTeX text, without `@string`,
+/// `@preamble` and `@comment`.
+pub(crate) fn bib_entries(text: &str) -> Vec<BibEntry> {
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        let rest = &text[at + 1..];
+        let Some(open) = rest.find(['{', '(']) else {
+            continue;
+        };
+        let kind = rest[..open].trim();
+        if kind.is_empty()
+            || !kind.bytes().all(|b| b.is_ascii_alphabetic())
+            || ["string", "preamble", "comment"]
+                .iter()
+                .any(|k| kind.eq_ignore_ascii_case(k))
+        {
+            continue;
+        }
+        let body = &rest[open + 1..];
+        let Some(comma) = body.find(',') else {
+            continue;
+        };
+        let key = body[..comma].trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            continue;
+        }
+        let end = body.find("\n@").unwrap_or(body.len());
+        let fields = &body[comma..end];
+        out.push(BibEntry {
+            key: key.to_owned(),
+            line: text[..at].matches('\n').count(),
+            title: bib_field(fields, "title"),
+            author: bib_field(fields, "author"),
+            year: bib_field(fields, "year"),
+        });
+    }
+    out
+}
+
+fn bib_field(fields: &str, name: &str) -> String {
+    let lower = fields.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(name) {
+        let at = from + found;
+        from = at + name.len();
+        let before = lower[..at].chars().next_back();
+        let after = lower[from..].trim_start();
+        if !before.is_some_and(|c| c == ',' || c.is_whitespace()) || !after.starts_with('=') {
+            continue;
+        }
+        let value = after[1..].trim_start();
+        let offset = fields.len() - value.len();
+        let value = &fields[offset..];
+        let text = match value.chars().next() {
+            Some('{') => {
+                let mut depth = 0;
+                let end = value
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        depth += i32::from(c == '{') - i32::from(c == '}');
+                        depth == 0
+                    })
+                    .map_or(value.len(), |(i, _)| i);
+                &value[1..end]
+            }
+            Some('"') => value[1..].split('"').next().unwrap_or_default(),
+            _ => value.split([',', '\n', '}']).next().unwrap_or_default(),
+        };
+        return text
+            .replace(['{', '}'], "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    String::new()
+}
+
+/// Returns the line and the column of a byte offset. The column counts
+/// UTF-16 code units, or bytes with `utf8`.
+fn position(text: &str, byte: usize, utf8: bool) -> (usize, usize) {
+    let mut byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    let start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
+    let line = text[..start].matches('\n').count();
+    let column = if utf8 {
+        byte - start
+    } else {
+        text[start..byte].encode_utf16().count()
+    };
+    (line, column)
+}
+
+/// Returns the byte offset of a line and a column.
+fn offset(text: &str, line: usize, column: usize, utf8: bool) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match text[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return text.len(),
+        }
+    }
+    let row = &text[start..text[start..].find('\n').map_or(text.len(), |i| start + i)];
+    let mut units = 0;
+    for (i, c) in row.char_indices() {
+        if units >= column {
+            return start + i;
+        }
+        units += if utf8 { c.len_utf8() } else { c.len_utf16() };
+    }
+    start + row.len()
+}
+
+fn key_char(c: char) -> bool {
+    c.is_alphanumeric() || "_:.#@-+/".contains(c)
+}
+
+/// Returns the byte range of the citation, label or word at a byte offset.
+fn token(text: &str, at: usize) -> (usize, usize) {
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| key_char(c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let end = text[at..]
+        .find(|c: char| !key_char(c))
+        .map_or(text.len(), |i| at + i);
+    let trimmed = text[start..end].trim_end_matches(['.', ':', ',', '-']);
+    (start, start + trimmed.len())
+}
+
+/// Returns the key of a token: `@key`, `-@key` or `#label`.
+fn key_of(token: &str) -> Option<&str> {
+    let token = token.trim_start_matches(['-', '[']);
+    token
+        .strip_prefix('@')
+        .or_else(|| token.strip_prefix('#'))
+        .filter(|k| !k.is_empty())
+}
+
+/// Returns the file path of a `file:` URI.
+fn uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+/// Returns the `file:` URI of a path.
+fn path_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+struct Doc {
+    text: String,
+    from: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// A message that waits for the main thread, with the ids of its requests.
+struct Queued {
+    bytes: Vec<u8>,
+    ids: Vec<String>,
+}
+
+/// The state that the reader thread shares with the main thread.
+#[derive(Default)]
+struct Shared {
+    frames: VecDeque<Queued>,
+    /// The number of bytes in `frames`.
+    bytes: usize,
+    done: bool,
+    /// The ids of queued requests with a cancel.
+    cancelled: Vec<String>,
+    /// The request that runs.
+    current: Option<(String, CancelToken)>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Returns the id of a `$/cancelRequest`, or else the ids of the requests
+/// of a message, as compact JSON.
+fn scan(frame: &[u8]) -> (Option<String>, Vec<String>) {
+    let Ok(tape) = rpc::parse(frame) else {
+        return (None, Vec::new());
+    };
+    let root = tape.root();
+    let id = |value: JsonValue<'_>| {
+        value.lookup("method")?;
+        value.lookup("id").map(|id| id.to_compact_json())
+    };
+    if root.lookup("method").and_then(|m| m.as_str()) == Some("$/cancelRequest") {
+        let cancel = root.lookup("params").and_then(|p| p.lookup("id"));
+        return (cancel.map(|id| id.to_compact_json()), Vec::new());
+    }
+    let ids = if root.is_array() {
+        root.items().filter_map(id).collect()
+    } else {
+        id(root).into_iter().collect()
+    };
+    (None, ids)
+}
+
+type Fail = (i64, String);
+
+struct Lsp<'p> {
+    docs: Vec<(String, Doc)>,
+    utf8: bool,
+    shutdown: bool,
+    preview: Option<&'p PreviewHandle>,
+    /// The canonical workspace roots of `initialize`.
+    roots: Vec<PathBuf>,
+}
+
+/// Serves LSP on a byte stream with `Content-Length` framing until `exit`
+/// or the end of the input. Returns the exit code: 0 after `shutdown`,
+/// else 1.
+///
+/// # Errors
+///
+/// A write error of the output.
+pub fn serve_lsp(
+    input: Box<dyn Read + Send>,
+    out: &mut dyn Write,
+    preview: Option<&PreviewHandle>,
+) -> io::Result<i32> {
+    let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
+    let reader_shared = Arc::clone(&shared);
+    thread::spawn(move || {
+        let (state, ready) = &*reader_shared;
+        let mut input = BufReader::new(input);
+        let mut reader = FrameReader::new(&mut input, Some(Framing::Headers));
+        while let Ok(Some(frame)) = reader.read_frame() {
+            let (cancel, ids) = scan(&frame);
+            let mut state = lock(state);
+            match cancel {
+                Some(id) => match &state.current {
+                    Some((current, token)) if *current == id => token.cancel(),
+                    _ if !state.cancelled.contains(&id)
+                        && state.frames.iter().any(|q| q.ids.contains(&id)) =>
+                    {
+                        state.cancelled.push(id);
+                    }
+                    _ => {}
+                },
+                None => {
+                    while !state.frames.is_empty()
+                        && (state.frames.len() >= MAX_QUEUED
+                            || state.bytes + frame.len() > MAX_QUEUED_BYTES)
+                    {
+                        state = ready.wait(state).unwrap_or_else(|e| e.into_inner());
+                    }
+                    state.bytes += frame.len();
+                    state.frames.push_back(Queued { bytes: frame, ids });
+                }
+            }
+            ready.notify_all();
+        }
+        lock(state).done = true;
+        ready.notify_all();
+    });
+    let mut lsp = Lsp {
+        docs: Vec::new(),
+        utf8: false,
+        shutdown: false,
+        preview,
+        roots: Vec::new(),
+    };
+    let (state, ready) = &*shared;
+    loop {
+        let (frame, frame_ids) = {
+            let mut guard = lock(state);
+            while guard.frames.is_empty() && !guard.done {
+                guard = ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            let Some(queued) = guard.frames.pop_front() else {
+                break;
+            };
+            guard.bytes -= queued.bytes.len();
+            ready.notify_all();
+            (queued.bytes, queued.ids)
+        };
+        let mut notices = Vec::new();
+        let mut exit = false;
+        let reply = rpc::dispatch(&frame, None, &mut |call| {
+            if call.method == "exit" {
+                exit = true;
+                return None;
+            }
+            let Some(_) = call.id else {
+                lsp.notify(call, &mut notices);
+                return None;
+            };
+            let id = call.id_json();
+            let token = CancelToken::new();
+            {
+                let mut state = lock(state);
+                if let Some(at) = state.cancelled.iter().position(|p| *p == id) {
+                    state.cancelled.swap_remove(at);
+                    return Some(rpc::error(&id, REQUEST_CANCELLED, "cancelled"));
+                }
+                state.current = Some((id.clone(), token.clone()));
+            }
+            let result = if lsp.shutdown {
+                Err((INVALID_REQUEST, "the server is shut down".to_owned()))
+            } else {
+                lsp.request(call, &token)
+            };
+            lock(state).current = None;
+            Some(match result {
+                _ if token.is_cancelled() => rpc::error(&id, REQUEST_CANCELLED, "cancelled"),
+                Ok(result) => rpc::response(&id, &result),
+                Err((code, message)) => rpc::error(&id, code, &message),
+            })
+        });
+        if !frame_ids.is_empty() {
+            let mut guard = lock(state);
+            for id in &frame_ids {
+                if !guard.frames.iter().any(|q| q.ids.contains(id)) {
+                    guard.cancelled.retain(|c| c != id);
+                }
+            }
+        }
+        for message in notices.iter().chain(reply.as_ref()) {
+            rpc::write_frame(out, Framing::Headers, message)?;
+        }
+        if exit {
+            break;
+        }
+    }
+    Ok(if lsp.shutdown { 0 } else { 1 })
+}
+
+/// Serves LSP on standard input and standard output.
+///
+/// # Errors
+///
+/// See [`serve_lsp`].
+pub fn run_lsp_stdio(preview: Option<&PreviewHandle>) -> io::Result<i32> {
+    serve_lsp(Box::new(io::stdin()), &mut io::stdout().lock(), preview)
+}
+
+fn str_at<'t>(value: Option<JsonValue<'t>>, path: &[&str]) -> Option<&'t str> {
+    path.iter()
+        .try_fold(value?, |v, key| v.lookup(key))?
+        .as_str()
+}
+
+fn num_at(value: Option<JsonValue<'_>>, path: &[&str]) -> usize {
+    path.iter()
+        .try_fold(value, |v, key| v?.lookup(key).map(Some))
+        .flatten()
+        .and_then(|v| v.as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+impl Lsp<'_> {
+    fn doc(&self, uri: &str) -> Option<&Doc> {
+        self.docs.iter().find(|(u, _)| u == uri).map(|(_, d)| d)
+    }
+
+    fn doc_mut(&mut self, uri: &str) -> Option<&mut Doc> {
+        self.docs.iter_mut().find(|(u, _)| u == uri).map(|(_, d)| d)
+    }
+
+    /// Returns the folders in which the server reads files for a document:
+    /// the workspace roots, or else the canonical folder of the document.
+    fn roots(&self, uri: &str) -> Vec<PathBuf> {
+        if !self.roots.is_empty() {
+            return self.roots.clone();
+        }
+        uri_path(uri)
+            .and_then(|path| std::fs::canonicalize(path.parent()?).ok())
+            .into_iter()
+            .collect()
+    }
+
+    /// Returns the canonical path of the regular file `name`, relative to
+    /// the folder of the document `uri`, when the file is in a root of
+    /// [`Lsp::roots`]. A symbolic link that points out of the roots, `..`
+    /// and an absolute path out of the roots give `None`.
+    fn jail(&self, uri: &str, name: &str) -> Option<PathBuf> {
+        let dir = uri_path(uri)?.parent()?.to_path_buf();
+        let path = std::fs::canonicalize(dir.join(name)).ok()?;
+        (self.roots(uri).iter().any(|root| path.starts_with(root))
+            && std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()))
+        .then_some(path)
+    }
+
+    /// Returns a context whose host reads files only in [`Lsp::roots`].
+    fn context(&self, token: Option<&CancelToken>, uri: &str) -> Context {
+        let mut policy = CapabilityPolicy::deny_all();
+        policy.sandboxed = false;
+        for root in self.roots(uri) {
+            policy = policy.allow_read_root(root.to_string_lossy());
+        }
+        let host = PolicyHost::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled), policy);
+        let mut context = Context::new(Box::new(host));
+        context.set_compat_mode(CompatMode::Native);
+        context.set_cancel_token(token.cloned());
+        context.set_deadline(Instant::now().checked_add(Duration::from_secs(10)));
+        context
+    }
+
+    fn notify(&mut self, call: Call<'_>, notices: &mut Vec<String>) {
+        let Some(uri) = str_at(call.params, &["textDocument", "uri"]) else {
+            return;
+        };
+        match call.method {
+            "textDocument/didOpen" => {
+                let text = str_at(call.params, &["textDocument", "text"]).unwrap_or_default();
+                let language =
+                    str_at(call.params, &["textDocument", "languageId"]).unwrap_or_default();
+                let from = match language {
+                    "markdown" | "pandoc" | "quarto" | "rmarkdown" => Some("markdown"),
+                    _ if formats::reader_with_mode(language, CompatMode::Native).is_some() => {
+                        Some(language)
+                    }
+                    _ if uri.ends_with(".md") => Some("markdown"),
+                    _ => None,
+                };
+                let doc = Doc {
+                    text: text.to_owned(),
+                    from: from.map(str::to_owned),
+                    diagnostics: Vec::new(),
+                };
+                self.docs.retain(|(u, _)| u != uri);
+                self.docs.push((uri.to_owned(), doc));
+            }
+            "textDocument/didChange" => {
+                // Full sync: the last change holds the whole text.
+                let text = call
+                    .param("contentChanges")
+                    .and_then(|changes| changes.items().last())
+                    .and_then(|change| change.lookup("text")?.as_str());
+                if let (Some(doc), Some(text)) = (self.doc_mut(uri), text) {
+                    doc.text = text.to_owned();
+                }
+            }
+            "textDocument/didSave" => {}
+            "textDocument/didClose" => {
+                self.docs.retain(|(u, _)| u != uri);
+                notices.push(rpc::notification(
+                    "textDocument/publishDiagnostics",
+                    &format!(r#"{{"uri":{},"diagnostics":[]}}"#, json_str(uri)),
+                ));
+                return;
+            }
+            _ => return,
+        }
+        notices.push(self.diagnose(uri));
+        if let (Some(preview), Some(doc)) = (self.preview, self.doc(uri)) {
+            preview.update(
+                &uri_path(uri).unwrap_or_default().to_string_lossy(),
+                &doc.text,
+            );
+        }
+    }
+
+    /// Reads the bibliography files of the front matter, in the roots, with
+    /// at most [`MAX_BIB_BYTES`] bytes in all.
+    fn bibliography(
+        &self,
+        uri: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Vec<(PathBuf, Vec<BibEntry>)> {
+        let text = self.doc(uri).map_or("", |d| d.text.as_str());
+        let mut names: Vec<&str> = Vec::new();
+        let mut in_list = false;
+        let front = if text.starts_with("---") { 200 } else { 0 };
+        for line in text
+            .lines()
+            .skip(1)
+            .take(front)
+            .take_while(|l| !l.starts_with("..."))
+        {
+            if line == "---" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("bibliography:") {
+                let value = value.trim().trim_matches(['"', '\'']);
+                in_list = value.is_empty();
+                if !in_list {
+                    names.push(value);
+                }
+            } else if in_list && let Some(item) = line.trim_start().strip_prefix("- ") {
+                names.push(item.trim().trim_matches(['"', '\'']));
+            } else {
+                in_list = false;
+            }
+        }
+        let mut budget = MAX_BIB_BYTES;
+        let mut out = Vec::new();
+        for name in names {
+            if budget == 0 || cancel.is_some_and(CancelToken::is_cancelled) {
+                break;
+            }
+            let Some(path) = self.jail(uri, name) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            let read = std::fs::File::open(&path).and_then(|file| {
+                if !file.metadata()?.is_file() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                file.take(budget as u64).read_to_end(&mut bytes)
+            });
+            if read.is_ok() {
+                budget -= bytes.len();
+                out.push((path, bib_entries(&String::from_utf8_lossy(&bytes))));
+            }
+        }
+        out
+    }
+
+    fn diagnose(&mut self, uri: &str) -> String {
+        let bib = self.bibliography(uri, None);
+        let mut cx = self.context(None, uri);
+        let path = uri_path(uri);
+        let utf8 = self.utf8;
+        let Some(doc) = self.doc_mut(uri) else {
+            return String::new();
+        };
+        let name = path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        doc.diagnostics = match read_bytes(
+            doc.text.as_bytes(),
+            &name,
+            doc.from.as_deref(),
+            false,
+            false,
+            &mut cx,
+        ) {
+            Ok(read) => {
+                let options = LintOptions {
+                    base_dir: path
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    check_local_files: path.is_some(),
+                    known_citations: (!bib.is_empty()).then(|| {
+                        bib.iter()
+                            .flat_map(|(_, entries)| entries.iter().map(|e| e.key.clone()))
+                            .collect()
+                    }),
+                    ..LintOptions::default()
+                };
+                let mut all = cx.diagnostics().to_vec();
+                all.extend(lint_document(
+                    &read.document,
+                    Some(&doc.text),
+                    &options,
+                    &mut cx,
+                ));
+                all
+            }
+            Err(error) => vec![Diagnostic::error("E_PARSE", error.to_string())],
+        };
+        let items: Vec<String> = doc
+            .diagnostics
+            .iter()
+            .map(|d| diagnostic(d, &doc.text, utf8))
+            .collect();
+        let params = format!(
+            r#"{{"uri":{},"diagnostics":[{}]}}"#,
+            json_str(uri),
+            items.join(",")
+        );
+        rpc::notification("textDocument/publishDiagnostics", &params)
+    }
+
+    fn request(&mut self, call: Call<'_>, cancel: &CancelToken) -> Result<String, Fail> {
+        if call.method == "initialize" {
+            self.utf8 = call
+                .params
+                .and_then(|p| {
+                    p.lookup("capabilities")?
+                        .lookup("general")?
+                        .lookup("positionEncodings")
+                })
+                .is_some_and(|list| list.items().any(|e| e.as_str() == Some("utf-8")));
+            let folders = call.param("workspaceFolders");
+            let uris = folders
+                .iter()
+                .flat_map(|list| list.items())
+                .filter_map(|folder| folder.lookup("uri")?.as_str())
+                .chain(call.param("rootUri").and_then(|u| u.as_str()));
+            self.roots = uris
+                .filter_map(uri_path)
+                .chain(
+                    call.param("rootPath")
+                        .and_then(|p| p.as_str())
+                        .map(PathBuf::from),
+                )
+                .filter_map(|root| std::fs::canonicalize(root).ok())
+                .filter(|root| root.is_dir())
+                .collect();
+            let encoding = if self.utf8 { "utf-8" } else { "utf-16" };
+            return Ok(format!(
+                r#"{{"capabilities":{{"positionEncoding":"{encoding}","textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentSymbolProvider":true,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{{"triggerCharacters":["@",":","_","."]}},"documentFormattingProvider":true,"codeActionProvider":{{"codeActionKinds":["quickfix"]}}}},"serverInfo":{{"name":"weavon","version":"{}"}}}}"#,
+                weavon::WEAVON_VERSION
+            ));
+        }
+        if call.method == "shutdown" {
+            self.shutdown = true;
+            return Ok("null".to_owned());
+        }
+        let uri = str_at(call.params, &["textDocument", "uri"]).unwrap_or_default();
+        let doc = self
+            .doc(uri)
+            .ok_or((rpc::INVALID_PARAMS, format!("unknown document {uri}")))?;
+        let (text, utf8) = (doc.text.as_str(), self.utf8);
+        let at = offset(
+            text,
+            num_at(call.params, &["position", "line"]),
+            num_at(call.params, &["position", "character"]),
+            utf8,
+        );
+        let items: Vec<String> = match call.method {
+            "textDocument/documentSymbol" => return Ok(symbols(&headings(text), text, utf8, text.len())),
+            "textDocument/completion" => return Ok(self.completion(uri, text, at, cancel)),
+            "textDocument/definition" => self
+                .definition(uri, text, at, cancel)
+                .into_iter()
+                .map(|(target, (l1, c1, l2, c2))| {
+                    format!(
+                        r#"{{"uri":{},"range":{{"start":{{"line":{l1},"character":{c1}}},"end":{{"line":{l2},"character":{c2}}}}}}}"#,
+                        json_str(&target)
+                    )
+                })
+                .collect(),
+            "textDocument/references" => {
+                let (start, end) = token(text, at);
+                let key = key_of(&text[start..end]).unwrap_or(&text[start..end]);
+                let declaration = call
+                    .param("context")
+                    .and_then(|c| c.lookup("includeDeclaration")?.as_bool())
+                    .unwrap_or(false);
+                let marks: &[char] = if declaration { &['@', '#'] } else { &['@'] };
+                text.match_indices(key)
+                    .take_while(|_| !cancel.is_cancelled())
+                    .filter(|(found, _)| {
+                        let before = text[..*found].chars().next_back();
+                        let after = text[found + key.len()..].chars().next();
+                        !key.is_empty()
+                            && before.is_some_and(|c| marks.contains(&c))
+                            && !after.is_some_and(|c| key_char(c) && !".:,".contains(c))
+                    })
+                    .map(|(found, _)| {
+                        format!(r#"{{"uri":{},"range":{}}}"#, json_str(uri), range(text, found - 1, found + key.len(), utf8))
+                    })
+                    .collect()
+            }
+            "textDocument/hover" => {
+                let (start, end) = token(text, at);
+                return Ok(self.hover(uri, &text[start..end], cancel).map_or_else(
+                    || "null".to_owned(),
+                    |value| {
+                        format!(
+                            r#"{{"contents":{{"kind":"markdown","value":{}}},"range":{}}}"#,
+                            json_str(&value),
+                            range(text, start, end, utf8)
+                        )
+                    },
+                ));
+            }
+            "textDocument/formatting" => {
+                let mut cx = self.context(Some(cancel), uri);
+                (doc.from.as_deref() == Some("markdown"))
+                    .then(|| format_markdown(text, &FmtOptions::default(), &mut cx).ok())
+                    .flatten()
+                    .filter(|result| result.changed)
+                    .map(|result| edit(text, 0, text.len(), &result.formatted, utf8))
+                    .into_iter()
+                    .collect()
+            }
+            "textDocument/codeAction" => {
+                let range = call.param("range");
+                let point = |key| offset(text, num_at(range, &[key, "line"]), num_at(range, &[key, "character"]), utf8);
+                let (from, to) = (point("start"), point("end"));
+                doc.diagnostics
+                    .iter()
+                    .filter_map(|d| {
+                        let (span, fix) = (d.primary?, d.suggestion.as_deref()?);
+                        let (start, end) = (span.start as usize, span.end as usize);
+                        (start <= to && end >= from).then(|| {
+                            format!(
+                                r#"{{"title":{},"kind":"quickfix","isPreferred":true,"diagnostics":[{}],"edit":{{"changes":{{{}:[{}]}}}}}}"#,
+                                json_str(&format!("Replace with {fix}")),
+                                diagnostic(d, text, utf8),
+                                json_str(uri),
+                                edit(text, start, end, fix, utf8)
+                            )
+                        })
+                    })
+                    .collect()
+            }
+            method => return Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
+        };
+        Ok(format!("[{}]", items.join(",")))
+    }
+
+    fn definition(
+        &self,
+        uri: &str,
+        text: &str,
+        at: usize,
+        cancel: &CancelToken,
+    ) -> Vec<(String, (usize, usize, usize, usize))> {
+        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = &text[line_start..text[at..].find('\n').map_or(text.len(), |i| at + i)];
+        let include = line
+            .trim()
+            .strip_prefix("!include ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .or_else(|| {
+                line.trim()
+                    .strip_prefix("{{< include ")
+                    .and_then(|rest| rest.split_whitespace().next())
+            })
+            .or_else(|| {
+                line.split("file=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+            });
+        if let Some(path) = include {
+            return self
+                .jail(uri, path)
+                .map(|path| (path_uri(&path), (0, 0, 0, 0)))
+                .into_iter()
+                .collect();
+        }
+        let (start, end) = token(text, at);
+        let Some(key) = key_of(&text[start..end]) else {
+            return Vec::new();
+        };
+        if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
+            let (l1, c1) = position(text, found, self.utf8);
+            let (l2, c2) = position(text, found + key.len(), self.utf8);
+            return vec![(uri.to_owned(), (l1, c1, l2, c2))];
+        }
+        for (path, entries) in self.bibliography(uri, Some(cancel)) {
+            if let Some(entry) = entries.iter().find(|e| e.key == key) {
+                return vec![(path_uri(&path), (entry.line, 0, entry.line, 0))];
+            }
+        }
+        Vec::new()
+    }
+
+    fn hover(&self, uri: &str, token: &str, cancel: &CancelToken) -> Option<String> {
+        if let Some((name, summary)) = X_OPTIONS
+            .iter()
+            .find(|(name, _)| token.trim_start_matches(['+', '-']) == *name)
+        {
+            return Some(format!("**{name}**: {summary}"));
+        }
+        let key = key_of(token)?;
+        let text = &self.doc(uri)?.text;
+        if let Some(&(_, found)) = labels(text).iter().find(|(label, _)| *label == key) {
+            let start = text[..found].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[found..].find('\n').map_or(text.len(), |i| found + i);
+            return Some(format!("**{key}**\n\n{}", text[start..end].trim()));
+        }
+        self.bibliography(uri, Some(cancel))
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .find(|e| e.key == key)
+            .map(|e| format!("**@{}**: {} ({}). *{}*", e.key, e.author, e.year, e.title))
+    }
+
+    fn completion(&self, uri: &str, text: &str, at: usize, cancel: &CancelToken) -> String {
+        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let before = &text[line_start..at];
+        let word_start = before
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| key_char(c))
+            .last()
+            .map_or(before.len(), |(i, _)| i);
+        let word = &before[word_start..];
+        let mut items: Vec<(String, u8, String)> = Vec::new();
+        let mut replace = word.len();
+        if let Some(rest) = word.rsplit('@').next().filter(|_| word.contains('@')) {
+            replace = rest.len();
+            let prefix = CROSSREF_PREFIXES.iter().find(|p| rest.starts_with(**p));
+            for (label, _) in labels(text) {
+                if label.starts_with(prefix.copied().unwrap_or(""))
+                    && (prefix.is_some() || label.contains(':'))
+                {
+                    items.push((label.to_owned(), 18, "cross-reference".to_owned()));
+                }
+            }
+            if prefix.is_none() {
+                for (_, entries) in self.bibliography(uri, Some(cancel)) {
+                    for e in entries {
+                        let detail = format!("{} ({}) {}", e.author, e.year, e.title);
+                        items.push((e.key, 18, detail));
+                    }
+                }
+            }
+        } else if word.trim_start_matches(['+', '-']).starts_with("x_") {
+            replace = word.trim_start_matches(['+', '-']).len();
+            items.extend(
+                X_OPTIONS
+                    .iter()
+                    .map(|(name, s)| ((*name).to_owned(), 10, (*s).to_owned())),
+            );
+        } else if before.trim_start().starts_with(":::") && word.starts_with('.') {
+            items.extend(
+                DIV_CLASSES
+                    .iter()
+                    .map(|c| ((*c).to_owned(), 12, "fenced div class".to_owned())),
+            );
+        }
+        let items: Vec<String> = items
+            .iter()
+            .map(|(label, kind, detail)| {
+                format!(
+                    r#"{{"label":{},"kind":{kind},"detail":{},"textEdit":{}}}"#,
+                    json_str(label),
+                    json_str(detail),
+                    edit(text, at - replace, at, label, self.utf8)
+                )
+            })
+            .collect();
+        format!(r#"{{"isIncomplete":false,"items":[{}]}}"#, items.join(","))
+    }
+}
+
+/// Returns an LSP range.
+fn range(text: &str, start: usize, end: usize, utf8: bool) -> String {
+    let ((l1, c1), (l2, c2)) = (position(text, start, utf8), position(text, end, utf8));
+    format!(
+        r#"{{"start":{{"line":{l1},"character":{c1}}},"end":{{"line":{l2},"character":{c2}}}}}"#
+    )
+}
+
+fn edit(text: &str, start: usize, end: usize, new_text: &str, utf8: bool) -> String {
+    format!(
+        r#"{{"range":{},"newText":{}}}"#,
+        range(text, start, end, utf8),
+        json_str(new_text)
+    )
+}
+
+fn diagnostic(d: &Diagnostic, text: &str, utf8: bool) -> String {
+    let (start, end) = d
+        .primary
+        .map_or((0, 0), |s| (s.start as usize, s.end as usize));
+    let severity = match d.severity {
+        Severity::Error => 1,
+        Severity::Warning => 2,
+        Severity::Info => 3,
+        Severity::Hint => 4,
+    };
+    format!(
+        r#"{{"range":{},"severity":{severity},"code":{},"source":"weavon","message":{}}}"#,
+        range(text, start, end, utf8),
+        json_str(&d.code),
+        json_str(&d.message)
+    )
+}
+
+/// Returns the heading outline as nested document symbols.
+fn symbols(heads: &[Heading], text: &str, utf8: bool, end: usize) -> String {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while let Some(head) = heads.get(i) {
+        let next = heads[i + 1..]
+            .iter()
+            .position(|h| h.level <= head.level)
+            .map_or(heads.len(), |n| i + 1 + n);
+        let stop = heads.get(next).map_or(end, |h| h.start);
+        let name = if head.title.is_empty() {
+            "(empty)"
+        } else {
+            &head.title
+        };
+        items.push(format!(
+            r#"{{"name":{},"kind":15,"detail":"{}","range":{},"selectionRange":{},"children":{}}}"#,
+            json_str(name),
+            "#".repeat(head.level),
+            range(text, head.start, stop.max(head.end), utf8),
+            range(text, head.start, head.end, utf8),
+            symbols(&heads[i + 1..next], text, utf8, stop)
+        ));
+        i = next;
+    }
+    format!("[{}]", items.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn finds_headings_outside_code_and_front_matter() {
+        let text = "---\ntitle: x\n# no\n---\n# One {#sec:one}\n\n```\n# code\n```\nTwo\n---\n### Three ###\n";
+        let found: Vec<(usize, String)> = headings(text)
+            .into_iter()
+            .map(|h| (h.level, h.title))
+            .collect();
+        assert_eq!(
+            found,
+            [(1, "One".into()), (2, "Two".into()), (3, "Three".into())]
+        );
+    }
+
+    #[test]
+    fn converts_positions_in_both_encodings() {
+        let text = "a\n😀b\n";
+        assert_eq!(position(text, 7, false), (1, 3));
+        assert_eq!(position(text, 7, true), (1, 5));
+        assert_eq!(offset(text, 1, 2, false), 6);
+        assert_eq!(offset(text, 1, 4, true), 6);
+        assert_eq!(offset(text, 9, 0, false), text.len());
+    }
+
+    fn lsp_with(uri: &str, text: &str) -> Lsp<'static> {
+        Lsp {
+            docs: vec![(
+                uri.to_owned(),
+                Doc {
+                    text: text.to_owned(),
+                    from: Some("markdown".into()),
+                    diagnostics: Vec::new(),
+                },
+            )],
+            utf8: false,
+            shutdown: false,
+            preview: None,
+            roots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn file_reads_stay_in_the_workspace() {
+        let base = std::env::temp_dir().join(format!("weavon-lsp-jail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let docs = base.join("work/docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        let docs = base.join("work/docs");
+        std::fs::write(base.join("secret.bib"), "@book{secret, title={S}}\n").unwrap();
+        std::fs::write(base.join("work/shared.bib"), "@book{shared, title={W}}\n").unwrap();
+        std::fs::write(docs.join("refs.bib"), "@book{mine, title={M}}\n").unwrap();
+        let uri = path_uri(&docs.join("doc.md"));
+        let mut lsp = lsp_with(
+            &uri,
+            "---\nbibliography:\n- refs.bib\n- ../shared.bib\n- ../../secret.bib\n---\n",
+        );
+        assert!(lsp.jail(&uri, "refs.bib").is_some());
+        assert!(lsp.jail(&uri, "../../secret.bib").is_none());
+        assert!(
+            lsp.jail(&uri, &base.join("secret.bib").to_string_lossy())
+                .is_none()
+        );
+        assert!(
+            lsp.jail(&uri, ".").is_none(),
+            "a folder is not a regular file"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("secret.bib"), docs.join("link.bib")).unwrap();
+            assert!(lsp.jail(&uri, "link.bib").is_none());
+        }
+        let keys = |lsp: &Lsp<'_>| -> Vec<String> {
+            lsp.bibliography(&uri, None)
+                .into_iter()
+                .flat_map(|(_, entries)| entries.into_iter().map(|e| e.key))
+                .collect()
+        };
+        assert_eq!(keys(&lsp), ["mine"]);
+        // A workspace root above the document permits its files.
+        lsp.roots = vec![base.join("work")];
+        assert_eq!(keys(&lsp), ["mine", "shared"]);
+        let definition =
+            lsp.definition(&uri, "!include ../../secret.bib\n", 2, &CancelToken::new());
+        assert!(definition.is_empty());
+        // A cancelled request reads no file.
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(lsp.bibliography(&uri, Some(&cancelled)).is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn bibliographies_share_one_byte_budget() {
+        let dir = std::env::temp_dir().join(format!("weavon-lsp-bib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let filler = "%".repeat(3 << 20);
+        std::fs::write(
+            dir.join("a.bib"),
+            format!("@book{{a, title={{A}}}}\n{filler}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.bib"),
+            format!("{filler}\n@book{{b, title={{B}}}}\n"),
+        )
+        .unwrap();
+        let uri = path_uri(&dir.join("doc.md"));
+        let lsp = lsp_with(&uri, "---\nbibliography:\n- a.bib\n- b.bib\n---\n");
+        let bib = lsp.bibliography(&uri, None);
+        let keys: Vec<&str> = bib
+            .iter()
+            .flat_map(|(_, e)| e.iter().map(|e| e.key.as_str()))
+            .collect();
+        assert_eq!(keys, ["a"], "the entry after the budget is not read");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scans_cancel_ids_and_request_ids() {
+        assert_eq!(
+            scan(br#"{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":"x"}}"#),
+            (Some(r#""x""#.to_owned()), Vec::new())
+        );
+        assert_eq!(
+            scan(br#"[{"jsonrpc":"2.0","id":1,"method":"a"},{"jsonrpc":"2.0","method":"n"},{"jsonrpc":"2.0","id":2,"result":0}]"#),
+            (None, vec!["1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_cancel_for_a_request_that_is_not_queued_is_dropped() {
+        let frame = |message: &str| format!("Content-Length: {}\r\n\r\n{message}", message.len());
+        let mut input = String::new();
+        for id in 0..2000 {
+            input.push_str(&frame(&format!(
+                r#"{{"jsonrpc":"2.0","method":"$/cancelRequest","params":{{"id":{id}}}}}"#
+            )));
+        }
+        input.push_str(&frame(r#"{"jsonrpc":"2.0","id":5,"method":"shutdown"}"#));
+        input.push_str(&frame(r#"{"jsonrpc":"2.0","method":"exit"}"#));
+        let mut out = Vec::new();
+        let code = serve_lsp(
+            Box::new(io::Cursor::new(input.into_bytes())),
+            &mut out,
+            None,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.ends_with(r#"{"jsonrpc":"2.0","id":5,"result":null}"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn reads_bib_entries_tokens_and_uris() {
+        let bib = "@string{x = \"y\"}\n@article{smith2020,\n  author = {Smith, Ann},\n  title = {A {Big} Study},\n  year = 2020\n}\n";
+        let entries = bib_entries(bib);
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].key.as_str(), entries[0].line), ("smith2020", 1));
+        assert_eq!(entries[0].title, "A Big Study");
+        assert_eq!(entries[0].year, "2020");
+        let text = "See [-@smith2020, p. 4] and @fig:cat.";
+        let (s, e) = token(text, 12);
+        assert_eq!(key_of(&text[s..e]), Some("smith2020"));
+        let (s, e) = token(text, 32);
+        assert_eq!(key_of(&text[s..e]), Some("fig:cat"));
+        let path = uri_path("file:///tmp/a%20b/c.md").unwrap();
+        assert_eq!(path, PathBuf::from("/tmp/a b/c.md"));
+        assert_eq!(path_uri(&path), "file:///tmp/a%20b/c.md");
+    }
+}

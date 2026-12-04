@@ -46,6 +46,8 @@ pub const UNSAFE_KEYS: &[&str] = &[
     "reference-doc",
     "csl",
     "bibliography",
+    "template",
+    "css",
 ];
 
 /// The top-level keys of a project file for the "did you mean?" warning.
@@ -58,6 +60,15 @@ const KNOWN_KEYS: &[&str] = &[
     "standalone",
     "output-file",
     "output-dir",
+    "title",
+    "author",
+    "chapters",
+    "targets",
+    "search",
+    "pdf-preset",
+    "pdf-standard",
+    "pdf-fallback",
+    "docx-live-fields",
     "columns",
     "wrap",
     "clean",
@@ -171,6 +182,31 @@ impl std::fmt::Display for ConfigOrigin {
     }
 }
 
+/// Settings for one output target of a multi-target project (`targets` in `weavon.yaml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetConfig {
+    /// The output format name (for example `pdf`, `epub`, `docx`, or `html`).
+    pub format: String,
+    /// Optional explicit output file name relative to `output-dir`.
+    pub output_file: Option<String>,
+    /// Embedded PDF layout preset (`article`, `report`, `book`, `letter`, `resume`, `slides`).
+    pub preset: Option<String>,
+    /// Embedded PDF archival/accessibility standards (for example `a-2u,ua-1` or `none`).
+    pub standard: Option<String>,
+    /// Style sheet paths or inline CSS for this target.
+    pub css: Vec<String>,
+    /// Enables or disables the static HTML search index (`search.json`) for this target.
+    pub search: Option<bool>,
+    /// Optional custom template path for this target.
+    pub template: Option<String>,
+    /// Optional reference document path (for DOCX/ODT/PPTX).
+    pub reference_doc: Option<String>,
+    /// Optional table of contents toggle for this target.
+    pub toc: Option<bool>,
+    /// Optional section numbering toggle for this target.
+    pub number_sections: Option<bool>,
+}
+
 /// The effective settings of a project file and a profile.
 ///
 /// A field that is `None` or empty has no value in the file. The command
@@ -188,6 +224,26 @@ pub struct ResolvedConfig {
     pub output_file: Option<String>,
     /// The output folder of a batch (`output-dir`).
     pub output_dir: Option<String>,
+    /// The book or document title (`title`).
+    pub title: Option<String>,
+    /// The book or document authors (`author`, a string or list of strings).
+    pub author: Vec<String>,
+    /// Ordered chapter source files of a multi-chapter book or project (`chapters`).
+    pub chapters: Vec<String>,
+    /// Output targets of a multi-target project (`targets`), in declaration order.
+    pub targets: Vec<TargetConfig>,
+    /// Enables the static HTML book search index (`search`).
+    pub search: Option<bool>,
+    /// Enables citation processing (`citeproc`).
+    pub citeproc: Option<bool>,
+    /// Enables table of contents (`toc` or `table-of-contents`).
+    pub toc: Option<bool>,
+    /// Enables numbered sections (`number-sections`).
+    pub number_sections: Option<bool>,
+    /// Project-level style sheets (`css`).
+    pub css: Vec<String>,
+    /// Project-level custom template (`template`).
+    pub template: Option<String>,
     /// The line width (`columns`).
     pub columns: Option<usize>,
     /// The line wrapping: `auto`, `none` or `preserve` (`wrap`).
@@ -236,6 +292,12 @@ pub struct ResolvedConfig {
 }
 
 impl ResolvedConfig {
+    /// Returns `true` when the project file declares multi-chapter or
+    /// multi-target build settings (`chapters` or `targets`).
+    pub fn is_multi_target(&self) -> bool {
+        !self.chapters.is_empty() || !self.targets.is_empty()
+    }
+
     /// Returns each key with a value that the command line applies only
     /// from a trusted file. These are the keys of [`UNSAFE_KEYS`], and
     /// `from (x_include)` when `from` turns on the `x_include` extension.
@@ -244,11 +306,34 @@ impl ResolvedConfig {
         let present = [
             ("filters", !self.filters.is_empty()),
             ("lua-filters", !self.lua_filters.is_empty()),
-            ("output-file", self.output_file.is_some()),
+            (
+                "output-file",
+                self.output_file.is_some()
+                    || self
+                        .targets
+                        .iter()
+                        .any(|target| target.output_file.is_some()),
+            ),
             ("output-dir", self.output_dir.is_some()),
-            ("reference-doc", self.reference_doc.is_some()),
+            (
+                "reference-doc",
+                self.reference_doc.is_some()
+                    || self
+                        .targets
+                        .iter()
+                        .any(|target| target.reference_doc.is_some()),
+            ),
             ("csl", self.csl.is_some()),
             ("bibliography", !self.bibliography.is_empty()),
+            (
+                "template",
+                self.template.is_some()
+                    || self.targets.iter().any(|target| target.template.is_some()),
+            ),
+            (
+                "css",
+                !self.css.is_empty() || self.targets.iter().any(|target| !target.css.is_empty()),
+            ),
             (
                 "from (x_include)",
                 self.from.as_deref().is_some_and(enables_include),
@@ -260,6 +345,21 @@ impl ResolvedConfig {
             }
         }
         keys
+    }
+
+    /// Removes untrusted book/target file and style settings (`template`, `css`,
+    /// and per-target `output-file`, `css`, `template`, `reference-doc`).
+    pub fn restrict_book_targets(&mut self) {
+        self.template = None;
+        self.css.clear();
+        self.origins.remove("template");
+        self.origins.remove("css");
+        for target in &mut self.targets {
+            target.output_file = None;
+            target.css.clear();
+            target.template = None;
+            target.reference_doc = None;
+        }
     }
 }
 
@@ -463,11 +563,17 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
             *value = join_path(dir, value);
         }
     };
+    let resolve_css = |value: &mut String| {
+        if !value.contains('{') {
+            resolve(value);
+        }
+    };
     for value in [
         &mut config.output_file,
         &mut config.output_dir,
         &mut config.csl,
         &mut config.reference_doc,
+        &mut config.template,
     ]
     .into_iter()
     .flatten()
@@ -478,7 +584,18 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
         .bibliography
         .iter_mut()
         .chain(config.lua_filters.iter_mut())
+        .chain(config.chapters.iter_mut())
         .for_each(resolve);
+    config.css.iter_mut().for_each(resolve_css);
+    for target in &mut config.targets {
+        if let Some(tpl) = &mut target.template {
+            resolve(tpl);
+        }
+        if let Some(ref_doc) = &mut target.reference_doc {
+            resolve(ref_doc);
+        }
+        target.css.iter_mut().for_each(resolve_css);
+    }
     config
         .filters
         .iter_mut()
@@ -594,6 +711,129 @@ fn filter_paths(path: &str, node: &Node) -> Result<(Vec<String>, Vec<String>)> {
     Ok((json, lua))
 }
 
+/// Known keys inside a `targets.<format>` mapping.
+const TARGET_KEYS: &[&str] = &[
+    "output-file",
+    "preset",
+    "standard",
+    "css",
+    "search",
+    "template",
+    "reference-doc",
+    "toc",
+    "number-sections",
+];
+
+/// Parses `targets` as either a list (`[pdf, epub, docx, html]`) or a map
+/// (`pdf: { preset: book, standard: "a-2u,ua-1" }`).
+fn parse_targets(path: &str, node: &Node, warnings: &mut Vec<String>) -> Result<Vec<TargetConfig>> {
+    match &node.kind {
+        Kind::Sequence(items) => {
+            let mut targets = Vec::with_capacity(items.len());
+            for item in items {
+                match &item.kind {
+                    Kind::Mapping(entries) if entries.len() == 1 => {
+                        let (name, body) = &entries[0];
+                        let format = text(path, "targets", name)?;
+                        targets.push(parse_target_body(path, format, body, warnings)?);
+                    }
+                    Kind::Mapping(_) => {
+                        let fmt_node = item.get("format").ok_or_else(|| {
+                            type_error(
+                                path,
+                                "targets",
+                                item,
+                                "a target format name or a map with `format`",
+                            )
+                        })?;
+                        let format = text(path, "targets.format", fmt_node)?;
+                        targets.push(parse_target_body(path, format, item, warnings)?);
+                    }
+                    _ => {
+                        let format = text(path, "targets", item)?;
+                        targets.push(TargetConfig {
+                            format,
+                            ..TargetConfig::default()
+                        });
+                    }
+                }
+            }
+            Ok(targets)
+        }
+        Kind::Mapping(entries) => {
+            let mut targets = Vec::with_capacity(entries.len());
+            for (name, body) in entries {
+                let format = text(path, "targets", name)?;
+                targets.push(parse_target_body(path, format, body, warnings)?);
+            }
+            Ok(targets)
+        }
+        Kind::Scalar { text: value, .. } if value.trim().is_empty() => Ok(Vec::new()),
+        _ => Err(type_error(
+            path,
+            "targets",
+            node,
+            "a list of target names or a mapping",
+        )),
+    }
+}
+
+fn parse_target_body(
+    path: &str,
+    format: String,
+    node: &Node,
+    warnings: &mut Vec<String>,
+) -> Result<TargetConfig> {
+    let mut cfg = TargetConfig {
+        format: format.clone(),
+        ..TargetConfig::default()
+    };
+    let entries = match &node.kind {
+        Kind::Mapping(entries) => entries,
+        Kind::Scalar { text: value, .. } if value.trim().is_empty() || value.trim() == "null" => {
+            return Ok(cfg);
+        }
+        _ => {
+            return Err(type_error(
+                path,
+                &format!("targets.{format}"),
+                node,
+                "a mapping",
+            ));
+        }
+    };
+    for (k_node, v_node) in entries {
+        let key = k_node.scalar_text().unwrap_or_default();
+        let full_key = format!("targets.{format}.{key}");
+        match key {
+            "format" => {}
+            "output-file" => cfg.output_file = Some(text(path, &full_key, v_node)?),
+            "preset" | "pdf-preset" => cfg.preset = Some(text(path, &full_key, v_node)?),
+            "standard" | "pdf-standard" => {
+                let items = texts(path, &full_key, v_node)?;
+                cfg.standard = Some(items.join(","));
+            }
+            "css" => cfg.css = texts(path, &full_key, v_node)?,
+            "search" => cfg.search = Some(flag(path, &full_key, v_node)?),
+            "template" => cfg.template = Some(text(path, &full_key, v_node)?),
+            "reference-doc" => cfg.reference_doc = Some(text(path, &full_key, v_node)?),
+            "toc" | "table-of-contents" => cfg.toc = Some(flag(path, &full_key, v_node)?),
+            "number-sections" => cfg.number_sections = Some(flag(path, &full_key, v_node)?),
+            _ => {
+                let mut warning = format!(
+                    "{path}: line {}: unknown key `{full_key}`",
+                    v_node.mark.line
+                );
+                if let Some(near) = did_you_mean(key, TARGET_KEYS.iter().copied()) {
+                    warning.push_str(&format!(". Did you mean `{near}`?"));
+                }
+                warnings.push(warning);
+            }
+        }
+    }
+    Ok(cfg)
+}
+
 /// Applies one key. A key that this type does not hold, for example a
 /// Pandoc defaults key such as `toc`, has no effect here.
 fn apply(
@@ -622,6 +862,46 @@ fn apply(
         }
         "output-dir" => {
             config.output_dir = Some(text(path, key, node)?);
+            key
+        }
+        "title" => {
+            config.title = Some(text(path, key, node)?);
+            key
+        }
+        "author" => {
+            config.author = texts(path, key, node)?;
+            key
+        }
+        "chapters" => {
+            config.chapters = texts(path, key, node)?;
+            key
+        }
+        "targets" => {
+            config.targets = parse_targets(path, node, &mut config.unknown_key_warnings)?;
+            key
+        }
+        "search" => {
+            config.search = Some(flag(path, key, node)?);
+            key
+        }
+        "citeproc" => {
+            config.citeproc = Some(flag(path, key, node)?);
+            key
+        }
+        "toc" | "table-of-contents" => {
+            config.toc = Some(flag(path, key, node)?);
+            "toc"
+        }
+        "number-sections" => {
+            config.number_sections = Some(flag(path, key, node)?);
+            key
+        }
+        "css" => {
+            config.css = texts(path, key, node)?;
+            key
+        }
+        "template" => {
+            config.template = Some(text(path, key, node)?);
             key
         }
         "columns" => {
@@ -752,6 +1032,8 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "standalone", flag(cfg.standalone), true);
     scalar(&mut out, "output-file", cfg.output_file.clone(), false);
     scalar(&mut out, "output-dir", cfg.output_dir.clone(), false);
+    scalar(&mut out, "title", cfg.title.clone(), false);
+    scalar(&mut out, "search", flag(cfg.search), true);
     scalar(&mut out, "columns", number(cfg.columns), true);
     scalar(&mut out, "wrap", cfg.wrap.clone(), false);
     scalar(&mut out, "clean", flag(cfg.clean), true);
@@ -765,6 +1047,8 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "csl", cfg.csl.clone(), false);
     scalar(&mut out, "reference-doc", cfg.reference_doc.clone(), false);
     for (key, items) in [
+        ("author", &cfg.author),
+        ("chapters", &cfg.chapters),
         ("bibliography", &cfg.bibliography),
         ("filters", &cfg.filters),
         ("lua-filters", &cfg.lua_filters),
@@ -774,6 +1058,12 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
             for item in items {
                 out.push_str(&format!("  - {}\n", yaml_text(item)));
             }
+        }
+    }
+    if !cfg.targets.is_empty() {
+        out.push_str(&format!("targets:  # {}\n", origin("targets")));
+        for target in &cfg.targets {
+            out.push_str(&format!("  - {}\n", yaml_text(&target.format)));
         }
     }
     for (key, map) in [("metadata", &cfg.metadata), ("variables", &cfg.variables)] {

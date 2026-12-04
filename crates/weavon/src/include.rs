@@ -19,6 +19,10 @@
 //! the `end` text), `code` (the text becomes a code block of that language),
 //! `shift-headings` (a number to add to each heading level), `dedent`
 //! (`true` removes the common indent) and `format` (the reader of the file).
+//! Data files (`.csv`, `.tsv`, `.xlsx`, `.json`, or explicit `format`) turn
+//! into bounded Pandoc tables with optional `header`, `limit`, `columns`,
+//! `caption`, `sheet`, `range` (Excel A1), and `pointer` (RFC 6901)
+//! attributes.
 //!
 //! Each read goes through [`weavon_core::Host::read_file_limited`], so the
 //! sandbox and a virtual file system apply. A relative path starts at the
@@ -31,6 +35,8 @@
 //! total size of the included text have a budget (`E_INCLUDE_BUDGET`), and
 //! each file selection is read and parsed one time only.
 
+mod data;
+
 use std::collections::HashMap;
 
 use weavon_ast::{Attr, Block, Inline, Meta, Pandoc};
@@ -39,6 +45,7 @@ use weavon_core::{
     Stage, default_extensions,
 };
 
+use self::data::{DataFormat, JsonOutcome, TableSpec};
 use crate::formats;
 use crate::util::{child_block_lists_mut, is_absolute_path, join_path, parent_dir, stringify};
 
@@ -169,6 +176,7 @@ pub fn expand_includes(
 /// One include directive.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Directive {
+    id: String,
     file: String,
     lines: Option<String>,
     start: Option<String>,
@@ -177,14 +185,23 @@ struct Directive {
     shift_headings: Option<String>,
     dedent: bool,
     format: Option<String>,
+    header: Option<String>,
+    limit: Option<String>,
+    columns: Option<String>,
+    caption: Option<String>,
+    sheet: Option<String>,
+    range: Option<String>,
+    pointer: Option<String>,
 }
 
 impl Directive {
     fn from_pairs<'a>(
+        id: String,
         file: String,
         pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Directive {
         let mut directive = Directive {
+            id,
             file,
             ..Directive::default()
         };
@@ -198,10 +215,30 @@ impl Directive {
                 "shift-headings" => directive.shift_headings = value,
                 "dedent" => directive.dedent = value.as_deref() != Some("false"),
                 "format" => directive.format = value,
+                "header" => directive.header = value,
+                "limit" => directive.limit = value,
+                "columns" => directive.columns = value,
+                "caption" => directive.caption = value,
+                "sheet" => directive.sheet = value,
+                "range" => directive.range = value,
+                "pointer" => directive.pointer = value,
                 _ => {}
             }
         }
         directive
+    }
+
+    fn table_spec(&self) -> TableSpec<'_> {
+        TableSpec {
+            id: &self.id,
+            header: self.header.as_deref(),
+            limit: self.limit.as_deref(),
+            columns: self.columns.as_deref(),
+            caption: self.caption.as_deref(),
+            sheet: self.sheet.as_deref(),
+            range: self.range.as_deref(),
+            pointer: self.pointer.as_deref(),
+        }
     }
 
     /// Reads a fenced div directive.
@@ -214,31 +251,35 @@ impl Directive {
             .attributes
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()));
-        Some(Directive::from_pairs(file, pairs))
+        Some(Directive::from_pairs(attr.id.to_string(), file, pairs))
     }
 
     /// Reads a paragraph directive: `!include PATH KEY=VALUE...` or
-    /// `{{< include PATH >}}`.
+    /// `{{< include PATH KEY=VALUE... >}}`.
     fn from_inlines(inlines: &[Inline]) -> Option<Directive> {
-        let text = stringify(inlines);
+        let text = directive_text(inlines);
         let text = text.trim();
-        let words: Vec<&str> = if let Some(rest) = text.strip_prefix("!include ") {
-            rest.split_whitespace().collect()
+        let rest = if let Some(rest) = text.strip_prefix("!include ") {
+            rest
         } else {
             let inner = text.strip_prefix("{{<")?.strip_suffix(">}}")?;
             let rest = inner.trim().strip_prefix("include")?;
             if !rest.starts_with(char::is_whitespace) {
                 return None;
             }
-            rest.split_whitespace().collect()
+            rest
         };
+        let words = split_directive_args(rest);
         let (file, args) = words.split_first()?;
-        let file = file.trim_matches(['"', '\'']).to_owned();
-        let pairs = args.iter().filter_map(|arg| {
-            let (key, value) = arg.split_once('=')?;
-            Some((key, value.trim_matches(['"', '\''])))
-        });
-        Some(Directive::from_pairs(file, pairs))
+        let file = strip_quotes(file).to_owned();
+        let pairs: Vec<(&str, &str)> = args
+            .iter()
+            .filter_map(|arg| {
+                let (key, value) = arg.split_once('=')?;
+                Some((key, strip_quotes(value)))
+            })
+            .collect();
+        Some(Directive::from_pairs(String::new(), file, pairs))
     }
 
     fn from_block(block: &Block) -> Option<Directive> {
@@ -251,6 +292,85 @@ impl Directive {
             _ => None,
         }
     }
+}
+
+/// Splits directive arguments on whitespace while keeping quoted values
+/// (`key="value with spaces"` or `"path with spaces"`) together.
+fn split_directive_args(rest: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in rest.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                current.push(ch);
+                quote = None;
+            }
+            Some(_) => current.push(ch),
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    args.push(std::mem::take(&mut current));
+                }
+            }
+            None if matches!(ch, '"' | '\'') => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
+fn strip_quotes(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(value)
+}
+
+/// Converts directive paragraph inlines back to raw directive text, preserving
+/// Markdown syntax tokens such as `~...~` (subscript) that occur inside RFC
+/// 6901 JSON Pointers (`~0`/`~1`).
+fn directive_text(inlines: &[Inline]) -> String {
+    fn push(out: &mut String, inlines: &[Inline]) {
+        for inline in inlines {
+            match inline {
+                Inline::Subscript(children) => {
+                    out.push('~');
+                    push(out, children);
+                    out.push('~');
+                }
+                Inline::Strikeout(children) => {
+                    out.push_str("~~");
+                    push(out, children);
+                    out.push_str("~~");
+                }
+                Inline::Superscript(children) => {
+                    out.push('^');
+                    push(out, children);
+                    out.push('^');
+                }
+                Inline::Quoted(quote, children) => {
+                    let mark = match quote {
+                        weavon_ast::QuoteType::SingleQuote => '\'',
+                        weavon_ast::QuoteType::DoubleQuote => '"',
+                    };
+                    out.push(mark);
+                    push(out, children);
+                    out.push(mark);
+                }
+                other => out.push_str(&stringify(std::slice::from_ref(other))),
+            }
+        }
+    }
+    let mut out = String::new();
+    push(&mut out, inlines);
+    out
 }
 
 struct State<'a> {
@@ -281,6 +401,7 @@ struct State<'a> {
 /// A file and the directive attributes that select and parse its text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
+    id: String,
     path: String,
     lines: Option<String>,
     start: Option<String>,
@@ -288,6 +409,13 @@ struct CacheKey {
     code: Option<String>,
     dedent: bool,
     format: Option<String>,
+    header: Option<String>,
+    limit: Option<String>,
+    columns: Option<String>,
+    caption: Option<String>,
+    sheet: Option<String>,
+    range: Option<String>,
+    pointer: Option<String>,
 }
 
 /// The content of one expansion, with its nested expansions, and the cost
@@ -368,6 +496,7 @@ impl State<'_> {
         }
         self.check_depth(1, &path, context)?;
         let key = CacheKey {
+            id: directive.id.clone(),
             path: path.clone(),
             lines: directive.lines.clone(),
             start: directive.start.clone(),
@@ -375,6 +504,13 @@ impl State<'_> {
             code: directive.code.clone(),
             dedent: directive.dedent,
             format: directive.format.clone(),
+            header: directive.header.clone(),
+            limit: directive.limit.clone(),
+            columns: directive.columns.clone(),
+            caption: directive.caption.clone(),
+            sheet: directive.sheet.clone(),
+            range: directive.range.clone(),
+            pointer: directive.pointer.clone(),
         };
         let expanded = match self.cache.get(&key) {
             Some(hit) => {
@@ -438,58 +574,130 @@ impl State<'_> {
                 ));
             }
         };
-        let text = String::from_utf8_lossy(&bytes_read);
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let selected = select_text(text, directive).map_err(|message| {
-            fail(
-                context,
-                "E_INCLUDE_DIRECTIVE",
-                format!("{path}: {message}"),
-                "check the `lines`, `start` and `end` attributes",
-            )
-        })?;
-        self.spend(0, selected.len(), &path, context)?;
-        if !self.included.contains(&path) {
-            self.included.push(path.clone());
-        }
-        self.deepest = self.deepest.max(stack_len + 1);
-        let (blocks, meta) = if let Some(language) = &directive.code {
-            let classes = if language.is_empty() {
-                Vec::new()
-            } else {
-                vec![language.as_str().into()]
-            };
-            let code = selected.trim_end_matches('\n');
-            (
-                vec![Block::code_block(
-                    Attr::new("", classes, vec![]),
-                    code.into(),
-                )],
-                Meta::default(),
-            )
+        let data_format = if directive.code.is_none() {
+            DataFormat::detect(&path, directive.format.as_deref())
         } else {
-            let format = directive
-                .format
-                .clone()
-                .unwrap_or_else(|| format_for_path(&path).to_owned());
-            let reader = formats::text_reader_with_mode(&format, CompatMode::Native)
-                .ok_or_else(|| Error::UnknownReader(format.as_str().into()))?;
-            let mut options = self.reader_options.clone();
-            if format != "markdown" {
-                options.extensions = default_extensions(&format);
+            None
+        };
+        let (blocks, meta) = if let Some(data_fmt) = data_format {
+            if !self.included.contains(&path) {
+                self.included.push(path.clone());
             }
-            let sources = Sources(vec![Source {
-                name: path.as_str().into(),
-                text: selected.into(),
-            }]);
-            let mut included = reader.read(&sources, &options, context)?;
-            self.stack.push(path.clone());
-            let mut blocks = std::mem::take(&mut included.blocks);
-            let result =
-                self.expand_list(&mut blocks, &parent_dir(&path), &mut included.meta, context);
-            self.stack.pop();
-            result?;
-            (blocks, included.meta)
+            self.deepest = self.deepest.max(stack_len + 1);
+            let spec = directive.table_spec();
+            let has_text_select = directive.lines.is_some()
+                || directive.start.is_some()
+                || directive.end.is_some()
+                || directive.dedent;
+            if data_fmt.is_binary() {
+                self.spend(0, bytes_read.len(), &path, context)?;
+                let blocks = data::parse_xlsx(&bytes_read, &spec, &path, context)?;
+                (blocks, Meta::default())
+            } else if data_fmt == DataFormat::Json {
+                let has_json_table_attrs = directive.format.is_some() || spec.has_table_attrs();
+                if !has_json_table_attrs {
+                    let text = String::from_utf8_lossy(&bytes_read);
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                    let selected = if has_text_select {
+                        std::borrow::Cow::Owned(select_text(text, directive).map_err(
+                            |message| {
+                                fail(
+                                    context,
+                                    "E_INCLUDE_DIRECTIVE",
+                                    format!("{path}: {message}"),
+                                    "check the `lines`, `start` and `end` attributes",
+                                )
+                            },
+                        )?)
+                    } else {
+                        std::borrow::Cow::Borrowed(text)
+                    };
+                    self.spend(0, selected.len(), &path, context)?;
+                    // A JSON table without `pointer` must be a top-level array `[...]`.
+                    // Objects (including deeply nested Pandoc AST JSON) and text-selected
+                    // non-arrays go straight to the regular Pandoc JSON reader so the
+                    // table depth/value cap never rejects valid Pandoc AST JSON.
+                    if selected.trim_start().starts_with('[') {
+                        match data::parse_json(selected.as_bytes(), &spec, &path, context)? {
+                            JsonOutcome::Blocks(blocks) => (blocks, Meta::default()),
+                            JsonOutcome::PandocAst => self.parse_text_document(
+                                selected.into_owned(),
+                                "json",
+                                &path,
+                                context,
+                            )?,
+                        }
+                    } else {
+                        self.parse_text_document(selected.into_owned(), "json", &path, context)?
+                    }
+                } else {
+                    self.spend(0, bytes_read.len(), &path, context)?;
+                    match data::parse_json(&bytes_read, &spec, &path, context)? {
+                        JsonOutcome::Blocks(blocks) => (blocks, Meta::default()),
+                        JsonOutcome::PandocAst => {
+                            let text = String::from_utf8_lossy(&bytes_read);
+                            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                            self.parse_text_document(text.to_owned(), "json", &path, context)?
+                        }
+                    }
+                }
+            } else {
+                let decoded = data::decode_delimited_bytes(&bytes_read, &path, context)?;
+                let selected = if has_text_select {
+                    std::borrow::Cow::Owned(select_text(&decoded, directive).map_err(
+                        |message| {
+                            fail(
+                                context,
+                                "E_INCLUDE_DIRECTIVE",
+                                format!("{path}: {message}"),
+                                "check the `lines`, `start` and `end` attributes",
+                            )
+                        },
+                    )?)
+                } else {
+                    decoded
+                };
+                self.spend(0, selected.len(), &path, context)?;
+                let blocks = data::parse_delimited(&selected, data_fmt, &spec, &path, context)?;
+                (blocks, Meta::default())
+            }
+        } else {
+            let text = String::from_utf8_lossy(&bytes_read);
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let selected = select_text(text, directive).map_err(|message| {
+                fail(
+                    context,
+                    "E_INCLUDE_DIRECTIVE",
+                    format!("{path}: {message}"),
+                    "check the `lines`, `start` and `end` attributes",
+                )
+            })?;
+            self.spend(0, selected.len(), &path, context)?;
+            if !self.included.contains(&path) {
+                self.included.push(path.clone());
+            }
+            self.deepest = self.deepest.max(stack_len + 1);
+            if let Some(language) = &directive.code {
+                let classes = if language.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![language.as_str().into()]
+                };
+                let code = selected.trim_end_matches('\n');
+                (
+                    vec![Block::code_block(
+                        Attr::new("", classes, vec![]),
+                        code.into(),
+                    )],
+                    Meta::default(),
+                )
+            } else {
+                let format = directive
+                    .format
+                    .clone()
+                    .unwrap_or_else(|| format_for_path(&path).to_owned());
+                self.parse_text_document(selected, &format, &path, context)?
+            }
         };
         Ok(Expanded {
             blocks,
@@ -499,6 +707,32 @@ impl State<'_> {
             visits: self.visits[visits..].to_vec(),
             depth: self.deepest.saturating_sub(stack_len).max(1),
         })
+    }
+
+    fn parse_text_document(
+        &mut self,
+        selected: String,
+        format: &str,
+        path: &str,
+        context: &mut Context,
+    ) -> Result<(Vec<Block>, Meta)> {
+        let reader = formats::text_reader_with_mode(format, CompatMode::Native)
+            .ok_or_else(|| Error::UnknownReader(format.into()))?;
+        let mut options = self.reader_options.clone();
+        if format != "markdown" {
+            options.extensions = default_extensions(format);
+        }
+        let sources = Sources(vec![Source {
+            name: path.into(),
+            text: selected.into(),
+        }]);
+        let mut included = reader.read(&sources, &options, context)?;
+        self.stack.push(path.to_owned());
+        let mut blocks = std::mem::take(&mut included.blocks);
+        let result = self.expand_list(&mut blocks, &parent_dir(path), &mut included.meta, context);
+        self.stack.pop();
+        result?;
+        Ok((blocks, included.meta))
     }
 
     /// Checks that a file is in the root folder. A host with real files

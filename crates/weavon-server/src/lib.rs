@@ -9,15 +9,25 @@ mod citations;
 mod cli;
 mod convert;
 mod http;
+pub mod lsp;
+pub mod mcp;
 mod metrics;
 mod params;
+pub mod preview;
 mod routes;
+pub mod rpc;
 mod server;
+pub mod sse;
 mod v1;
+pub mod ws;
 
 pub use cgi::run_cgi;
 pub use cli::{ServerArgError, ServerCliAction, parse_server_args};
+pub use lsp::{run_lsp_stdio, serve_lsp};
+pub use mcp::{McpConfig, McpServer, bind_mcp_http, run_mcp_stdio};
+pub use preview::{PreviewConfig, PreviewFormat, PreviewHandle, start_preview};
 pub use server::{ServerHandle, bind_server, bind_server_with_limits, run_server};
+pub use sse::ServeHandle;
 pub use weavon_core::CompatMode;
 
 const MAX_LUA_INSTRUCTIONS: u64 = 10_000_000;

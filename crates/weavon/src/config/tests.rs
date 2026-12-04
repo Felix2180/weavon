@@ -338,3 +338,105 @@ fn print_config_escapes_control_characters() {
     let node = weavon_yaml::parse_single(&text, weavon_yaml::Limits::default()).unwrap();
     assert_eq!(node.scalar_text(), Some("x\r\u{7}y"));
 }
+
+#[test]
+fn multi_target_book_config_supports_list_and_map_targets() {
+    let list_yaml = "\
+title: Rust Systems Book
+author: Ada Lovelace
+output-dir: dist
+chapters:
+  - ch01.md
+  - sub/ch02.md
+targets: [pdf, epub, docx, html]
+search: true
+number-sections: true
+";
+    let mut h = host(&[("book/weavon.yaml", list_yaml)]);
+    let cfg = load_project_config("book/weavon.yaml", None, &mut h).unwrap();
+    assert!(cfg.is_multi_target());
+    assert!(
+        cfg.unknown_key_warnings.is_empty(),
+        "{:?}",
+        cfg.unknown_key_warnings
+    );
+    assert_eq!(cfg.title.as_deref(), Some("Rust Systems Book"));
+    assert_eq!(cfg.author, ["Ada Lovelace"]);
+    assert_eq!(cfg.output_dir.as_deref(), Some("book/dist"));
+    assert_eq!(cfg.chapters, ["book/ch01.md", "book/sub/ch02.md"]);
+    assert_eq!(cfg.search, Some(true));
+    assert_eq!(cfg.number_sections, Some(true));
+    let fmts: Vec<&str> = cfg.targets.iter().map(|t| t.format.as_str()).collect();
+    assert_eq!(fmts, ["pdf", "epub", "docx", "html"]);
+
+    let map_yaml = "\
+title: Architecture Manual
+author: [Alice, Bob]
+output-dir: build
+chapters: [intro.md, deep.md]
+targets:
+  pdf:
+    preset: book
+    standard: \"a-2u,ua-1\"
+    css: print.css
+  html:
+    search: true
+    css: \"body { margin: 0; }\"
+  epub: {}
+  docx:
+    reference-doc: ref.docx
+";
+    let mut h = host(&[("proj/weavon.yaml", map_yaml)]);
+    let cfg = load_project_config("proj/weavon.yaml", None, &mut h).unwrap();
+    assert!(
+        cfg.unknown_key_warnings.is_empty(),
+        "{:?}",
+        cfg.unknown_key_warnings
+    );
+    assert_eq!(cfg.author, ["Alice", "Bob"]);
+    assert_eq!(cfg.targets.len(), 4);
+    assert_eq!(cfg.targets[0].format, "pdf");
+    assert_eq!(cfg.targets[0].preset.as_deref(), Some("book"));
+    assert_eq!(cfg.targets[0].standard.as_deref(), Some("a-2u,ua-1"));
+    assert_eq!(cfg.targets[0].css, ["proj/print.css"]);
+    assert_eq!(cfg.targets[1].format, "html");
+    assert_eq!(cfg.targets[1].search, Some(true));
+    assert_eq!(cfg.targets[1].css, ["body { margin: 0; }"]);
+    assert_eq!(cfg.targets[2].format, "epub");
+    assert_eq!(cfg.targets[3].format, "docx");
+    assert_eq!(
+        cfg.targets[3].reference_doc.as_deref(),
+        Some("proj/ref.docx")
+    );
+    let printed = format_resolved_config(&cfg);
+    assert!(weavon_yaml::parse_single(&printed, weavon_yaml::Limits::default()).is_ok());
+}
+
+#[test]
+fn unsafe_keys_detect_and_restrict_top_level_and_target_settings() {
+    let yaml = "\
+template: custom.html
+css: style.css
+targets:
+  html:
+    output-file: ../escape.html
+    template: t.html
+    css: t.css
+  docx:
+    reference-doc: ref.docx
+";
+    let mut h = host(&[("proj/weavon.yaml", yaml)]);
+    let mut cfg = load_project_config("proj/weavon.yaml", None, &mut h).unwrap();
+    assert_eq!(
+        cfg.unsafe_keys_present(),
+        ["output-file", "reference-doc", "template", "css"]
+    );
+    cfg.restrict_book_targets();
+    assert!(cfg.template.is_none());
+    assert!(cfg.css.is_empty());
+    assert!(cfg.targets.iter().all(|t| t.output_file.is_none()
+        && t.css.is_empty()
+        && t.template.is_none()
+        && t.reference_doc.is_none()));
+    assert!(cfg.unsafe_keys_present().is_empty());
+}

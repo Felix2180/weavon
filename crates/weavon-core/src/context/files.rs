@@ -218,12 +218,60 @@ pub fn write_real_media_file(root_dir: &str, rel_path: &str, contents: &[u8]) ->
     }
 }
 
+/// Reads a real regular file without blocking on FIFOs or devices.
+///
+/// Opens with `O_NONBLOCK` on Unix and verifies `file.metadata()?.is_file()` on
+/// the opened handle BEFORE reading (never clearing `O_NONBLOCK` on a
+/// non-regular file).
+pub fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(unix)]
+    let file = {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(OFlag::O_NONBLOCK.bits())
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{path}: is a directory"),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{path}: not a regular file"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    match max_bytes {
+        Some(max) => {
+            let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+            file.take(limit).read_to_end(&mut bytes)?;
+            if bytes.len() > max {
+                return Err(too_large(max));
+            }
+        }
+        None => {
+            let mut file = file;
+            file.read_to_end(&mut bytes)?;
+        }
+    }
+    Ok(bytes)
+}
+
 /// Reads at most `max_bytes` bytes of a real file and stops the read after
 /// one more byte, so that a large file or an endless stream does not fill
-/// the memory.
+/// the memory. On Unix, the open of a FIFO without a writer does not wait.
 pub fn read_real_file_limited(path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let file = open_without_waiting(path)?;
     let limit = u64::try_from(max_bytes)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
@@ -233,6 +281,27 @@ pub fn read_real_file_limited(path: &str, max_bytes: usize) -> io::Result<Vec<u8
         return Err(too_large(max_bytes));
     }
     Ok(bytes)
+}
+
+/// Opens a file to read. On Unix the open uses `O_NONBLOCK`, so that it
+/// does not wait for the writer of a FIFO; a file that is not regular then
+/// goes back to blocking reads.
+fn open_without_waiting(path: &str) -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(OFlag::O_NONBLOCK.bits())
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            fcntl(&file, FcntlArg::F_SETFL(OFlag::empty())).map_err(io::Error::from)?;
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    std::fs::File::open(path)
 }
 
 pub(super) fn unsupported(path: &str) -> io::Error {

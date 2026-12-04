@@ -45,21 +45,22 @@ fn table() -> &'static Table {
 impl Table {
     fn load() -> Option<Self> {
         let bytes = weavon_data::inflate_zlib(BLOB).ok()?;
-        let (len, payload) = bytes.split_first_chunk()?;
-        let (text, rows) = payload.split_at_checked(usize::from(u16::from_le_bytes(*len)))?;
-        let text = std::str::from_utf8(text).ok()?.to_owned();
-        let (rows, remainder) = rows.as_chunks::<8>();
-        if !remainder.is_empty() {
-            return None;
+        let text = String::from_utf8(bytes).ok()?;
+        let mut rows = Vec::new();
+        let mut offset = 0usize;
+        for line in text.split('\n') {
+            if line.is_empty() {
+                offset += 1;
+                continue;
+            }
+            let tab = line.find('\t')?;
+            let name_start = u16::try_from(offset).ok()?;
+            let name_end = u16::try_from(offset + tab).ok()?;
+            let val_start = u16::try_from(offset + tab + 1).ok()?;
+            let val_end = u16::try_from(offset + line.len()).ok()?;
+            rows.push(((name_start, name_end), (val_start, val_end)));
+            offset += line.len() + 1;
         }
-        let rows = rows
-            .iter()
-            .map(|&[a, b, c, d, e, f, g, h]| {
-                let first = (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
-                let second = (u16::from_le_bytes([e, f]), u16::from_le_bytes([g, h]));
-                (first, second)
-            })
-            .collect();
         Some(Self { text, rows })
     }
 

@@ -13,7 +13,6 @@ authors.workspace = true
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 weavon-data = { workspace = true }
-quick-xml = { workspace = true }
 flate2 = { workspace = true }
 
 [build-dependencies]

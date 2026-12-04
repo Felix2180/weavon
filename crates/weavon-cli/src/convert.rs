@@ -1,7 +1,7 @@
 //! The conversion: read the inputs, call the reader, change the document,
 //! call the writer and write the output.
 
-mod clipper;
+pub(crate) mod clipper;
 mod input;
 mod metadata;
 pub(crate) mod native_steps;

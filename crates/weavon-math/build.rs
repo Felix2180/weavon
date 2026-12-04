@@ -15,9 +15,20 @@ use flate2::{Compression, write::ZlibEncoder};
 mod class;
 #[path = "data/symbols.rs"]
 mod table;
+#[path = "data/unprintable.rs"]
+mod unprintable;
+
+fn write_varint(out: &mut impl Write, mut value: u32) -> io::Result<()> {
+    while value >= 0x80 {
+        out.write_all(&[(value as u8) | 0x80])?;
+        value >>= 7;
+    }
+    out.write_all(&[value as u8])
+}
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=data/symbols.rs");
+    println!("cargo:rerun-if-changed=data/unprintable.rs");
     println!("cargo:rerun-if-changed=src/class.rs");
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("Missing OUT_DIR"))?);
@@ -59,6 +70,19 @@ fn main() -> io::Result<()> {
         &table::SIZED,
     ] {
         write_rows(&mut encoder, rows, write_span)?;
+    }
+    write_len(&mut encoder, unprintable::UNPRINTABLE.len())?;
+    let mut prev = 0u32;
+    for &(start, end) in unprintable::UNPRINTABLE {
+        let gap = start
+            .checked_sub(prev)
+            .ok_or_else(|| io::Error::other("UNPRINTABLE ranges out of order"))?;
+        let span = end
+            .checked_sub(start)
+            .ok_or_else(|| io::Error::other("UNPRINTABLE range inverted"))?;
+        write_varint(&mut encoder, gap)?;
+        write_varint(&mut encoder, span)?;
+        prev = end;
     }
     encoder.finish()?;
     Ok(())

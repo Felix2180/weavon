@@ -203,6 +203,10 @@ impl Host for NativeHost {
         read_real_file_limited(path, max_bytes)
     }
 
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        super::files::read_real_regular_file(path, max_bytes)
+    }
+
     fn file_exists(&mut self, path: &str) -> bool {
         std::path::Path::new(path).is_file()
     }
@@ -413,93 +417,81 @@ impl Host for NativeHost {
         };
         check_abort()?;
         let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
+        // Detached threads move the input and read the pipes. A grandchild
+        // can keep a pipe open after the child ends; a timeout or a cancel
+        // then returns at once and does not wait for those threads.
+        if let Some(mut stdin) = child.stdin.take() {
+            let input = request.input.to_vec();
+            std::thread::spawn(move || {
+                // The process can end before it reads all of its input.
+                let _ = stdin.write_all(&input);
+            });
+        }
+        let (ready, done) = std::sync::mpsc::channel();
         let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let mut stdout_bytes = Vec::new();
-        let mut stderr_bytes = Vec::new();
-        let status = std::thread::scope(|scope| {
-            if let Some(mut stdin) = stdin {
-                scope.spawn(move || {
-                    // The process can end before it reads all of its input.
-                    let _ = stdin.write_all(request.input);
-                });
-            }
-            let (stdout_ready, done) = std::sync::mpsc::channel();
-            let stderr_ready = stdout_ready.clone();
-            let stdout_bytes = &mut stdout_bytes;
-            let stderr_bytes = &mut stderr_bytes;
-            scope.spawn(move || {
-                read_process_pipe(
-                    stdout,
-                    request.max_stdout_bytes,
-                    "Standard output",
-                    stdout_bytes,
-                    stdout_ready,
-                );
-            });
-            scope.spawn(move || {
-                read_process_pipe(
-                    stderr,
-                    request.max_stderr_bytes,
-                    "Standard error",
-                    stderr_bytes,
-                    stderr_ready,
-                );
-            });
-
-            // Stop the child before the scope waits for the other threads.
-            let mut finished_pipes = 0usize;
-            while finished_pipes < 2 {
-                let wait_step = if deadline.is_some() || cancel.is_some() {
-                    Some(std::time::Duration::from_millis(25))
-                } else {
-                    None
-                };
-                let recv = match wait_step {
-                    Some(step) => match done.recv_timeout(step) {
-                        Ok(res) => Some(res),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if let Err(err) = check_abort() {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                return Err(err);
-                            }
-                            None
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Err(io::Error::other("process pipe channel disconnected"));
-                        }
-                    },
-                    None => Some(done.recv().map_err(io::Error::other)?),
-                };
-                if let Some(result) = recv {
-                    if let Err(error) = result {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(error);
+        spawn_pipe_reader(
+            0,
+            stdout,
+            request.max_stdout_bytes,
+            "Standard output",
+            ready.clone(),
+        );
+        spawn_pipe_reader(
+            1,
+            child.stderr.take(),
+            request.max_stderr_bytes,
+            "Standard error",
+            ready,
+        );
+        let stop = |child: &mut std::process::Child, error: io::Error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        };
+        let step = (deadline.is_some() || cancel.is_some())
+            .then_some(std::time::Duration::from_millis(25));
+        let mut outputs = [Vec::new(), Vec::new()];
+        let mut finished = 0;
+        while finished < 2 {
+            let received = match step {
+                Some(step) => done.recv_timeout(step),
+                None => done
+                    .recv()
+                    .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok((index, Ok(bytes))) => {
+                    outputs[index] = bytes;
+                    finished += 1;
+                }
+                Ok((_, Err(error))) => return stop(&mut child, error),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(error) = check_abort() {
+                        return stop(&mut child, error);
                     }
-                    finished_pipes += 1;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return stop(
+                        &mut child,
+                        io::Error::other("process pipe channel disconnected"),
+                    );
                 }
             }
-            if deadline.is_none() && cancel.is_none() {
-                child.wait()
-            } else {
-                loop {
-                    if let Some(status) = child.try_wait()? {
-                        break Ok(status);
-                    }
-                    if let Err(err) = check_abort() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(err);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let status = if step.is_none() {
+            child.wait()?
+        } else {
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    break status;
                 }
+                if let Err(error) = check_abort() {
+                    return stop(&mut child, error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-        })?;
+        };
+        let [stdout_bytes, stderr_bytes] = outputs;
         Ok(ProcessOutput {
             exit_code: exit_code(status),
             stdout: stdout_bytes,
@@ -558,33 +550,44 @@ pub(super) fn check_environment_change(name: &str, value: Option<&str>) -> io::R
     Ok(())
 }
 
+/// Reads a pipe of a child process on a detached thread and sends the bytes
+/// with the index of the pipe.
+fn spawn_pipe_reader(
+    index: usize,
+    pipe: Option<impl io::Read + Send + 'static>,
+    limit: Option<u64>,
+    name: &'static str,
+    ready: std::sync::mpsc::Sender<(usize, io::Result<Vec<u8>>)>,
+) {
+    std::thread::spawn(move || {
+        let _ = ready.send((index, read_process_pipe(pipe, limit, name)));
+    });
+}
+
+/// Reads a pipe of a child process, with an optional byte limit.
 fn read_process_pipe(
     pipe: Option<impl io::Read>,
     limit: Option<u64>,
     name: &str,
-    bytes: &mut Vec<u8>,
-    ready: std::sync::mpsc::Sender<io::Result<()>>,
-) {
-    let read = || -> io::Result<()> {
-        use std::io::Read;
+) -> io::Result<Vec<u8>> {
+    use std::io::Read;
 
-        let Some(mut pipe) = pipe else {
-            return Ok(());
-        };
-        if let Some(limit) = limit {
-            pipe.take(limit.saturating_add(1)).read_to_end(bytes)?;
-            if bytes.len() as u64 > limit {
-                return Err(io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    format!("{name} exceeds {limit} bytes."),
-                ));
-            }
-        } else {
-            pipe.read_to_end(bytes)?;
-        }
-        Ok(())
+    let mut bytes = Vec::new();
+    let Some(mut pipe) = pipe else {
+        return Ok(bytes);
     };
-    let _ = ready.send(read());
+    if let Some(limit) = limit {
+        pipe.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("{name} exceeds {limit} bytes."),
+            ));
+        }
+    } else {
+        pipe.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 #[cfg(unix)]
@@ -668,6 +671,7 @@ impl Host for ConfiguredNativeHost {
         fn random_bytes(&mut self, count: usize) -> Vec<u8>;
         fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
         fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>>;
+        fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>>;
         fn file_exists(&mut self, path: &str) -> bool;
         fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()>;
         fn write_media_file(&mut self, root_dir: &str, rel_path: &str, contents: &[u8]) -> io::Result<()>;

@@ -10,10 +10,16 @@ mod completions;
 mod diff;
 mod doctor;
 mod document;
+mod extract;
 mod fmt;
+mod git_setup;
 mod init;
 mod inspect;
 mod lint;
+mod lsp;
+mod mcp;
+mod preview;
+mod redact;
 mod setup;
 mod watch;
 
@@ -44,6 +50,18 @@ pub enum Subcommand {
     Setup,
     /// `weavon completions`: the shell completion scripts.
     Completions,
+    /// `weavon mcp`: Model Context Protocol server (stdio and Streamable HTTP).
+    Mcp,
+    /// `weavon lsp`: Language Server Protocol server over stdio.
+    Lsp,
+    /// `weavon preview`: live browser preview with hot reload.
+    Preview,
+    /// `weavon extract`: extract documents and URLs into Markdown, JSON or chunks.
+    Extract,
+    /// `weavon redact`: deterministic PII, secret and metadata redaction.
+    Redact,
+    /// `weavon git-setup`: configure Git textconv diffs for binary documents.
+    GitSetup,
 }
 
 /// The `server` command. The program dispatches it before the other
@@ -52,7 +70,7 @@ pub(crate) const SERVER: (&str, &str) = ("server", "Run the HTTP conversion serv
 
 impl Subcommand {
     /// Each subcommand.
-    pub const ALL: [Subcommand; 11] = [
+    pub const ALL: [Subcommand; 17] = [
         Subcommand::Init,
         Subcommand::Build,
         Subcommand::Watch,
@@ -64,6 +82,12 @@ impl Subcommand {
         Subcommand::Doctor,
         Subcommand::Setup,
         Subcommand::Completions,
+        Subcommand::Mcp,
+        Subcommand::Lsp,
+        Subcommand::Preview,
+        Subcommand::Extract,
+        Subcommand::Redact,
+        Subcommand::GitSetup,
     ];
 
     /// Returns the word of the subcommand.
@@ -80,6 +104,12 @@ impl Subcommand {
             Subcommand::Build => "build",
             Subcommand::Watch => "watch",
             Subcommand::Completions => "completions",
+            Subcommand::Mcp => "mcp",
+            Subcommand::Lsp => "lsp",
+            Subcommand::Preview => "preview",
+            Subcommand::Extract => "extract",
+            Subcommand::Redact => "redact",
+            Subcommand::GitSetup => "git-setup",
         }
     }
 
@@ -87,9 +117,9 @@ impl Subcommand {
     /// completion scripts.
     pub fn summary(self) -> &'static str {
         match self {
-            Subcommand::Init => "Write a starter weavon.yaml",
-            Subcommand::Setup => "Set up drop-in mode (weavon as pandoc)",
-            Subcommand::Build => "Convert many files in parallel",
+            Subcommand::Init => "Write a starter weavon.yaml or project template",
+            Subcommand::Setup => "Set up drop-in mode (weavon as pandoc) or fonts",
+            Subcommand::Build => "Convert many files or multi-target books in parallel",
             Subcommand::Watch => "Convert again after each change of a dependency",
             Subcommand::Chunk => "Split a document into JSON Lines chunks for retrieval",
             Subcommand::Diff => "Show a semantic diff of two documents",
@@ -98,6 +128,12 @@ impl Subcommand {
             Subcommand::Inspect => "Show the format, extensions and tree of a document",
             Subcommand::Doctor => "Check the environment",
             Subcommand::Completions => "Print a shell completion script",
+            Subcommand::Mcp => "Run the Model Context Protocol (MCP) server",
+            Subcommand::Lsp => "Run the Language Server Protocol (LSP) server",
+            Subcommand::Preview => "Start a live preview server with hot reload",
+            Subcommand::Extract => "Extract documents or URLs to Markdown, JSON or chunks",
+            Subcommand::Redact => "Redact PII, secrets and metadata deterministically",
+            Subcommand::GitSetup => "Configure Git textconv diffs for Office and PDF files",
         }
     }
 
@@ -119,6 +155,12 @@ impl Subcommand {
             Subcommand::Build => batch::USAGE,
             Subcommand::Watch => watch::USAGE,
             Subcommand::Completions => completions::USAGE,
+            Subcommand::Mcp => mcp::USAGE,
+            Subcommand::Lsp => lsp::USAGE,
+            Subcommand::Preview => preview::USAGE,
+            Subcommand::Extract => extract::USAGE,
+            Subcommand::Redact => redact::USAGE,
+            Subcommand::GitSetup => git_setup::USAGE,
         }
     }
 }
@@ -151,5 +193,11 @@ pub fn run(command: Subcommand, arguments: &[String]) -> Result<i32> {
         Subcommand::Build => batch::run(arguments),
         Subcommand::Watch => watch::run(arguments),
         Subcommand::Completions => completions::run(arguments),
+        Subcommand::Mcp => mcp::run(arguments),
+        Subcommand::Lsp => lsp::run(arguments),
+        Subcommand::Preview => preview::run(arguments),
+        Subcommand::Extract => extract::run(arguments),
+        Subcommand::Redact => redact::run(arguments),
+        Subcommand::GitSetup => git_setup::run(arguments),
     }
 }

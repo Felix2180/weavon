@@ -15,18 +15,6 @@ pub(super) fn text(text: &'static str, (start, end): Span) -> &'static str {
         .unwrap_or_default()
 }
 
-/// Returns the value of `key` in a packed table of pairs sorted by key.
-pub(super) fn lookup(
-    text: &'static str,
-    table: &[(Span, Span)],
-    key: &str,
-) -> Option<&'static str> {
-    let index = table
-        .binary_search_by(|&(k, _)| self::text(text, k).cmp(key))
-        .ok()?;
-    table.get(index).map(|&(_, value)| self::text(text, value))
-}
-
 /// FNV-1a 64 over each field of each row, in order, with 0xFF after each field.
 ///
 /// The tests compare it with the fingerprint of the table before it was packed.

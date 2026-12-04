@@ -98,7 +98,7 @@ pub(crate) struct Compiled {
 impl Compiled {
     /// False when no match can start with `c`: [`Compiled::search`] then
     /// returns `None` at once.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn can_start_with(&self, c: char) -> bool {
         self.first.as_ref().is_none_or(|first| first.allows(c))
     }
@@ -208,7 +208,7 @@ impl FirstChars {
     }
 
     /// Tests whether a match can start with `c`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn allows(&self, c: char) -> bool {
         match u8::try_from(c) {
             Ok(b) if b < 128 => self.ascii >> b & 1 == 1,

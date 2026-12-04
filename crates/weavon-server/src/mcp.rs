@@ -1,0 +1,1006 @@
+//! The Model Context Protocol server (`weavon mcp`), protocol version
+//! `2025-03-26`, over stdio and Streamable HTTP.
+//!
+//! Each tool call gets a new [`Context`] with a deadline. With a root, a
+//! [`PolicyHost`] limits reads (and writes, with `allow_write`) to the root.
+//! Without a root (sandbox mode), the host has no files and no network.
+
+use std::io::{self, BufRead, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use weavon::Host as _;
+use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
+use weavon::ast::json::JsonValue;
+use weavon::ast::walk::query_inlines;
+use weavon::ast::{Block, Inline, Pandoc};
+use weavon::citations_lock::{
+    CitationLockOptions, DEFAULT_LOCKFILE, ResolveCitationsMode, resolve_document_citations,
+};
+use weavon::fmt::{FmtOptions, format_markdown};
+use weavon::lint::{LintOptions, lint_document};
+use weavon::pipeline::{PipelineOptions, convert_bytes, read_bytes};
+use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
+use weavon::{
+    CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, HtmlMathMethod, NetworkPolicy,
+    Output, PolicyHost, Reader, Result as WResult, WrapOption, WriterOptions, formats, render_json,
+    sniff_format,
+};
+use weavon_archive::media::{base64_decode, base64_encode};
+
+use crate::http::{Deadline, RequestReader};
+use crate::rpc::{self, Call, FrameReader, Framing, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
+use crate::sse::{self, ServeHandle};
+
+/// The MCP protocol version of the server.
+pub const PROTOCOL_VERSION: &str = "2025-03-26";
+const MAX_INPUT: usize = 16 << 20;
+const MAX_SESSIONS: usize = 256;
+/// A session that gets no request for this time ends.
+const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
+const CITATION_HOSTS: &[&str] = &[
+    "api.crossref.org",
+    "export.arxiv.org",
+    "api.ncbi.nlm.nih.gov",
+    "openlibrary.org",
+];
+
+/// The settings of the MCP server.
+#[derive(Debug, Clone)]
+pub struct McpConfig {
+    /// The folder that file paths of tool calls must be in. `None` is
+    /// sandbox mode: tools take only inline input.
+    pub root: Option<PathBuf>,
+    /// Permits writes in the root (the citation lockfile).
+    pub allow_write: bool,
+    /// Permits fetches from the citation services.
+    pub allow_network: bool,
+    /// The bearer token that Streamable HTTP requests must send.
+    pub token: Option<String>,
+    /// The time limit of one tool call.
+    pub timeout: Duration,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        McpConfig {
+            root: None,
+            allow_write: false,
+            allow_network: false,
+            token: None,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// The protocol state of an MCP server, shared by the transports.
+#[derive(Debug)]
+pub struct McpServer {
+    config: McpConfig,
+    root: Option<String>,
+}
+
+type Fail = (i64, String);
+
+enum Out {
+    Text(String),
+    Blob(Vec<u8>, &'static str),
+}
+
+#[derive(Clone, Copy)]
+struct Args<'t>(Option<JsonValue<'t>>);
+
+impl<'t> Args<'t> {
+    fn str(self, key: &str) -> Option<&'t str> {
+        self.0?.lookup(key)?.as_str()
+    }
+    fn num(self, key: &str) -> Option<usize> {
+        usize::try_from(self.0?.lookup(key)?.as_u64()?).ok()
+    }
+    fn flag(self, key: &str) -> bool {
+        self.0
+            .and_then(|args| args.lookup(key))
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+    fn need(self, key: &str) -> Result<&'t str, String> {
+        self.str(key)
+            .ok_or_else(|| format!("missing argument `{key}`"))
+    }
+}
+
+/// (name, description, properties as (name, JSON type), required).
+type ToolSpec = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static [&'static str],
+);
+
+const SOURCE: [(&str, &str); 3] = [("input", "string"), ("path", "string"), ("from", "string")];
+
+const TOOLS: &[ToolSpec] = &[
+    (
+        "convert",
+        "Convert a document. Give `input` text (Base64 for a binary `from`) or a `path` in the root. `to` defaults to html; docx, odt, epub and pdf come back as Base64.",
+        &[
+            SOURCE[0],
+            SOURCE[1],
+            SOURCE[2],
+            ("to", "string"),
+            ("standalone", "boolean"),
+            ("clean", "boolean"),
+            ("math", "string"),
+        ],
+        &[],
+    ),
+    (
+        "extract",
+        "Extract clean text from a document. `format` is markdown (default), json or chunks.",
+        &[SOURCE[0], SOURCE[1], SOURCE[2], ("format", "string")],
+        &[],
+    ),
+    (
+        "chunk",
+        "Split a document into JSON Lines chunks for retrieval.",
+        &[
+            SOURCE[0],
+            SOURCE[1],
+            SOURCE[2],
+            ("max_tokens", "integer"),
+            ("overlap", "integer"),
+            ("clean", "boolean"),
+        ],
+        &[],
+    ),
+    (
+        "diff",
+        "Semantic diff of two documents. `to` is criticmarkup (default) or a writer format.",
+        &[
+            ("old", "string"),
+            ("new", "string"),
+            ("from", "string"),
+            ("to", "string"),
+        ],
+        &["old", "new"],
+    ),
+    (
+        "lint",
+        "Check a document. Returns the diagnostics as JSON.",
+        &SOURCE,
+        &[],
+    ),
+    (
+        "inspect",
+        "Show the format, the outline and the metadata keys of a document.",
+        &SOURCE,
+        &[],
+    ),
+    (
+        "fmt",
+        "Format Markdown in canonical form. `width` wraps lines.",
+        &[("input", "string"), ("width", "integer")],
+        &["input"],
+    ),
+    (
+        "resolve_citations",
+        "Check the citation keys of Markdown `input` against BibTeX `bibliography` text or path (mode verify), or resolve DOI, arXiv, PMID and ISBN keys into the lockfile (mode update).",
+        &[
+            ("input", "string"),
+            ("bibliography", "string"),
+            ("mode", "string"),
+        ],
+        &["input"],
+    ),
+];
+
+impl McpServer {
+    /// Makes a server. The root becomes its canonical path.
+    ///
+    /// # Errors
+    ///
+    /// A root that does not exist.
+    pub fn new(config: McpConfig) -> io::Result<Self> {
+        let root = match &config.root {
+            Some(root) => Some(std::fs::canonicalize(root)?.to_string_lossy().into_owned()),
+            None => None,
+        };
+        Ok(McpServer { config, root })
+    }
+
+    /// Returns the settings.
+    pub fn config(&self) -> &McpConfig {
+        &self.config
+    }
+
+    /// Handles one JSON-RPC message or batch and returns the response, or
+    /// `None` when no message needs one. All messages of a batch share one
+    /// time limit, [`McpConfig::timeout`].
+    pub fn handle(&self, bytes: &[u8]) -> Option<String> {
+        self.respond(bytes).0
+    }
+
+    /// Handles a message like [`McpServer::handle`]. The flag is `true`
+    /// when an `initialize` request succeeded.
+    fn respond(&self, bytes: &[u8]) -> (Option<String>, bool) {
+        let deadline = Instant::now().checked_add(self.config.timeout);
+        let mut initialized = false;
+        let reply = rpc::dispatch(bytes, deadline, &mut |call| {
+            let result = match call.method {
+                "initialize" => Ok(initialize(call)),
+                "ping" => Ok("{}".to_owned()),
+                "tools/list" => Ok(tools_list()),
+                "tools/call" => self.tools_call(call, deadline),
+                method => Err((METHOD_NOT_FOUND, format!("unknown method {method}"))),
+            };
+            call.id?;
+            initialized |= call.method == "initialize" && result.is_ok();
+            let id = call.id_json();
+            Some(match result {
+                Ok(result) => rpc::response(&id, &result),
+                Err((code, message)) => rpc::error(&id, code, &message),
+            })
+        });
+        (reply, initialized)
+    }
+
+    fn context(&self, deadline: Option<Instant>) -> Context {
+        let mut context = match &self.root {
+            None => Context::pure(),
+            Some(root) => {
+                let mut policy = CapabilityPolicy::deny_all().allow_read_root(root.as_str());
+                if self.config.allow_write {
+                    policy = policy.allow_write_root(root.as_str());
+                }
+                let mut network = NetworkPolicy::Disabled;
+                if self.config.allow_network {
+                    network = NetworkPolicy::Enabled;
+                    for host in CITATION_HOSTS {
+                        policy = policy.allow_network_host(*host);
+                    }
+                }
+                let host = PolicyHost::new(ConfiguredNativeHost::new(network), policy);
+                Context::new(Box::new(host))
+            }
+        };
+        context.set_compat_mode(CompatMode::Native);
+        context.limits = crate::convert::conversion_limits(MAX_INPUT, 2 * MAX_INPUT);
+        context.set_deadline(deadline);
+        context
+    }
+
+    fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
+        let name = call
+            .param("name")
+            .and_then(|name| name.as_str())
+            .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
+        let a = Args(call.param("arguments"));
+        let mut cx = self.context(deadline);
+        let cx = &mut cx;
+        let out = match name {
+            "convert" => self.convert(a, cx),
+            "extract" => self.extract(a, cx),
+            "chunk" => self.chunk(a, cx),
+            "diff" => diff(a, cx),
+            "lint" => self.lint(a, cx),
+            "inspect" => self.inspect(a, cx),
+            "fmt" => fmt(a, cx),
+            "resolve_citations" => self.citations(a, cx),
+            _ => return Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
+        };
+        Ok(tool_result(out))
+    }
+
+    fn source(&self, a: Args<'_>, cx: &mut Context) -> Result<(Vec<u8>, Option<String>), String> {
+        if let Some(path) = a.str("path") {
+            return self
+                .read_file(path, cx)
+                .map(|(bytes, full)| (bytes, Some(full)));
+        }
+        let input = a.need("input")?;
+        let binary = a
+            .str("from")
+            .and_then(|from| formats::reader_with_mode(from, CompatMode::Native))
+            .is_some_and(|reader| matches!(reader, Reader::Binary(_)));
+        if binary {
+            return base64_decode(input)
+                .map(|bytes| (bytes, None))
+                .ok_or_else(|| "`input` of a binary format must be Base64".to_owned());
+        }
+        Ok((input.as_bytes().to_vec(), None))
+    }
+
+    /// Reads a file in the root through the policy host.
+    fn read_file(&self, path: &str, cx: &mut Context) -> Result<(Vec<u8>, String), String> {
+        let root = self
+            .root
+            .as_deref()
+            .ok_or("file paths are off in sandbox mode; give `input`")?;
+        let full = Path::new(root).join(path).to_string_lossy().into_owned();
+        let bytes = cx
+            .host()
+            .read_file_limited(&full, MAX_INPUT)
+            .map_err(|error| format!("{path}: {error}"))?;
+        Ok((bytes, full))
+    }
+
+    fn options(&self, a: Args<'_>, to: &str) -> PipelineOptions {
+        let mut options = PipelineOptions::new(CompatMode::Native, to);
+        options.from = a.str("from").map(str::to_owned);
+        options.clean = a.flag("clean");
+        options.base_dir.clone_from(&self.root);
+        options.include_root.clone_from(&self.root);
+        options
+    }
+
+    /// Reads the source of a call. Returns the document, the source text
+    /// and the input format.
+    fn read(
+        &self,
+        a: Args<'_>,
+        cx: &mut Context,
+    ) -> Result<(Pandoc, Option<String>, String), String> {
+        let (bytes, name) = self.source(a, cx)?;
+        let from = a.str("from").unwrap_or_else(|| sniff_format(&bytes).format);
+        let name = name.as_deref().unwrap_or_default();
+        let read =
+            read_bytes(&bytes, name, Some(from), false, a.flag("clean"), cx).map_err(text)?;
+        Ok((read.document, read.text, from.to_owned()))
+    }
+
+    fn convert(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let to = a.str("to").unwrap_or("html");
+        let mut options = self.options(a, to);
+        if a.flag("standalone") {
+            standalone(&mut options.writer_options, to, cx)?;
+        }
+        if let Some(math) = a.str("math") {
+            options.writer_options.html_math_method = math_method(math)?;
+        }
+        let (bytes, name) = self.source(a, cx)?;
+        if to == "pdf" {
+            return pdf(&bytes, name.as_deref().unwrap_or_default(), &options, cx)
+                .map(|(pdf, _)| Out::Blob(pdf, "application/pdf"))
+                .map_err(text);
+        }
+        let result = convert_bytes(&bytes, name.as_deref(), &options, cx).map_err(text)?;
+        Ok(output(result.output, to))
+    }
+
+    fn extract(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let to = match a.str("format").unwrap_or("markdown") {
+            "chunks" => return self.chunk(a, cx),
+            "markdown" => "llm-markdown",
+            "json" => "json",
+            other => return Err(format!("unknown extract format `{other}`")),
+        };
+        let (bytes, name) = self.source(a, cx)?;
+        let result =
+            convert_bytes(&bytes, name.as_deref(), &self.options(a, to), cx).map_err(text)?;
+        Ok(output(result.output, to))
+    }
+
+    fn chunk(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let (doc, ..) = self.read(a, cx)?;
+        let mut options = ChunkOptions::default();
+        options.max_tokens = a.num("max_tokens").unwrap_or(options.max_tokens).max(1);
+        options.overlap_tokens = a.num("overlap").unwrap_or(options.overlap_tokens);
+        let chunks = chunk_document(&doc, &options, cx).map_err(text)?;
+        Ok(Out::Text(chunks_to_jsonl(&chunks)))
+    }
+
+    fn lint(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let (doc, source, _) = self.read(a, cx)?;
+        let options = LintOptions {
+            base_dir: self.root.clone(),
+            check_local_files: self.root.is_some(),
+            ..LintOptions::default()
+        };
+        let diagnostics = lint_document(&doc, source.as_deref(), &options, cx);
+        Ok(Out::Text(render_json(&diagnostics, cx.source_map())))
+    }
+
+    fn inspect(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let (doc, _, format) = self.read(a, cx)?;
+        let keys: Vec<String> = doc.meta.0.keys().map(|key| q(key)).collect();
+        let outline: Vec<String> = doc
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Header(b) => Some(format!(
+                    r#"{{"level":{},"id":{},"text":{}}}"#,
+                    b.0,
+                    q(&b.1.id),
+                    q(&plain(&b.2))
+                )),
+                _ => None,
+            })
+            .collect();
+        Ok(Out::Text(format!(
+            r#"{{"format":{},"blocks":{},"metadata":[{}],"outline":[{}]}}"#,
+            q(&format),
+            doc.blocks.len(),
+            keys.join(","),
+            outline.join(",")
+        )))
+    }
+
+    fn citations(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+        let input = a.need("input")?;
+        let mut doc = read_bytes(
+            input.as_bytes(),
+            "",
+            Some(a.str("from").unwrap_or("markdown")),
+            false,
+            false,
+            cx,
+        )
+        .map_err(text)?
+        .document;
+        let cited = cite_keys(&doc);
+        let mut bib = a.str("bibliography").unwrap_or_default().to_owned();
+        if bib.ends_with(".bib") && !bib.contains('\n') {
+            let (bytes, _) = self.read_file(&bib, cx)?;
+            bib = String::from_utf8_lossy(&bytes).into_owned();
+        }
+        let known: Vec<String> = crate::lsp::bib_entries(&bib)
+            .into_iter()
+            .map(|e| e.key)
+            .collect();
+        let persistent = |key: &&String| weavon::citations_lock::parse_persistent_id(key).is_some();
+        let missing: Vec<&String> = cited
+            .iter()
+            .filter(|key| !known.contains(key) && !persistent(key))
+            .collect();
+        let list = |items: &mut dyn Iterator<Item = &String>| {
+            items.map(|item| q(item)).collect::<Vec<_>>().join(",")
+        };
+        let mut stats = None;
+        if a.str("mode") == Some("update") {
+            let root = match (
+                &self.root,
+                self.config.allow_write,
+                self.config.allow_network,
+            ) {
+                (Some(root), true, true) => root,
+                _ => {
+                    return Err(
+                        "mode update needs --root, --allow-write and --allow-network".into(),
+                    );
+                }
+            };
+            let options = CitationLockOptions {
+                mode: ResolveCitationsMode::Update,
+                lockfile_path: Path::new(root)
+                    .join(DEFAULT_LOCKFILE)
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            stats = Some(resolve_document_citations(&mut doc, &options, cx).map_err(text)?);
+        }
+        let counts = stats.map_or_else(String::new, |stats| {
+            format!(
+                r#","fetched":{},"locked":{},"injected":{}"#,
+                stats.fetched, stats.locked, stats.injected
+            )
+        });
+        Ok(Out::Text(format!(
+            r#"{{"cited":[{}],"missing":[{}],"persistent":[{}]{counts}}}"#,
+            list(&mut cited.iter()),
+            list(&mut missing.iter().copied()),
+            list(&mut cited.iter().filter(persistent))
+        )))
+    }
+}
+
+fn text(error: weavon::Error) -> String {
+    error.to_string()
+}
+
+fn output(output: Output, to: &str) -> Out {
+    match output {
+        Output::Text(text) => Out::Text(text.into_string()),
+        Output::Binary(bytes) => Out::Blob(
+            bytes,
+            match to {
+                "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "pptx" => {
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                }
+                "odt" => "application/vnd.oasis.opendocument.text",
+                "epub" | "epub3" | "epub2" => "application/epub+zip",
+                _ => "application/octet-stream",
+            },
+        ),
+    }
+}
+
+fn math_method(name: &str) -> Result<HtmlMathMethod, String> {
+    let url = |default: &str| HtmlMathMethod::default_url(name).unwrap_or(default).into();
+    Ok(match name {
+        "mathml" => HtmlMathMethod::MathMl,
+        "plain" => HtmlMathMethod::PlainMath,
+        "svg" => HtmlMathMethod::MathSvg,
+        "mathjax" => HtmlMathMethod::MathJax(url("")),
+        "katex" => HtmlMathMethod::KaTex(url("")),
+        _ => return Err(format!("unknown math method `{name}`")),
+    })
+}
+
+fn diff(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+    let from = a.str("from").unwrap_or("markdown");
+    let read = |key: &str, cx: &mut Context| -> Result<Pandoc, String> {
+        let source = a.need(key)?;
+        Ok(
+            read_bytes(source.as_bytes(), "", Some(from), false, false, cx)
+                .map_err(text)?
+                .document,
+        )
+    };
+    let (old, new) = (read("old", cx)?, read("new", cx)?);
+    let result = diff_documents_with_check(&old, &new, &DiffOptions::default(), &mut || {
+        cx.check_deadline().is_ok()
+    })
+    .map_err(|error| error.to_string())?;
+    match a.str("to").unwrap_or("criticmarkup") {
+        "criticmarkup" => Ok(Out::Text(render_criticmarkup_diff(&result.document))),
+        to => write_doc(&result.document, to, cx)
+            .map(|o| output(o, to))
+            .map_err(text),
+    }
+}
+
+fn fmt(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
+    let width = a.num("width");
+    let options = FmtOptions {
+        columns: width.unwrap_or(80),
+        wrap: if width.is_some() {
+            WrapOption::WrapAuto
+        } else {
+            WrapOption::WrapPreserve
+        },
+        verify_ast: true,
+    };
+    let result = format_markdown(a.need("input")?, &options, cx).map_err(text)?;
+    Ok(Out::Text(result.formatted))
+}
+
+/// Converts a document to PDF with the embedded engine. The document gets
+/// the steps of [`convert_bytes`] first, `x_include` too. Returns the PDF
+/// and the files that `x_include` read.
+pub(crate) fn pdf(
+    bytes: &[u8],
+    name: &str,
+    options: &PipelineOptions,
+    cx: &mut Context,
+) -> WResult<(Vec<u8>, Vec<String>)> {
+    let mut steps = options.clone();
+    steps.to = "plain".to_owned();
+    steps.writer_options = WriterOptions::default();
+    let source = (!name.is_empty()).then_some(name);
+    let result = convert_bytes(bytes, source, &steps, cx)?;
+    let pdf = weavon_pdf::write_embedded_pdf_from_writer_options(
+        &result.document,
+        &options.writer_options,
+        cx,
+    )?;
+    Ok((pdf, result.included_files))
+}
+
+/// Sets the default template of a format, for standalone output.
+pub(crate) fn standalone(
+    options: &mut WriterOptions,
+    to: &str,
+    cx: &mut Context,
+) -> Result<(), String> {
+    let name = formats::format_spec_with_mode(to, CompatMode::Native).name;
+    let mut budget = crate::convert::file_budget();
+    options.template =
+        crate::convert::compile_template(None, &name, &mut budget, cx).map_err(text)?;
+    Ok(())
+}
+
+/// Writes a document with a writer in native mode.
+pub(crate) fn write_doc(doc: &Pandoc, to: &str, cx: &mut Context) -> WResult<Output> {
+    let spec = formats::format_spec_with_mode(to, CompatMode::Native);
+    let writer = formats::writer_with_mode(&spec.name, CompatMode::Native)
+        .ok_or_else(|| weavon::Error::UnknownWriter(to.into()))?;
+    let mut options = WriterOptions::default();
+    options.extensions = spec.extensions_with_mode(CompatMode::Native)?;
+    options.native_features = true;
+    writer.write(doc, &options, cx)
+}
+
+/// Returns the plain text of inlines.
+pub(crate) fn plain(inlines: &Vec<Inline>) -> String {
+    let mut out = String::new();
+    query_inlines(inlines, |inline| match inline {
+        Inline::Str(text) => out.push_str(text),
+        Inline::Code(b) => out.push_str(&b.1),
+        Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
+        _ => {}
+    });
+    out
+}
+
+/// Returns the distinct citation keys of a document in document order.
+pub(crate) fn cite_keys(doc: &Pandoc) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    query_inlines(doc, |inline| {
+        if let Inline::Cite(b) = inline {
+            for citation in &b.0 {
+                if !keys.iter().any(|key| *key == *citation.id) {
+                    keys.push(citation.id.to_string());
+                }
+            }
+        }
+    });
+    keys
+}
+
+fn tool_result(out: Result<Out, String>) -> String {
+    let content = match &out {
+        Ok(Out::Blob(bytes, mime)) => format!(
+            r#"{{"type":"resource","resource":{{"uri":"weavon:output","mimeType":"{mime}","blob":"{}"}}}}"#,
+            base64_encode(bytes)
+        ),
+        Ok(Out::Text(text)) | Err(text) => format!(r#"{{"type":"text","text":{}}}"#, q(text)),
+    };
+    format!(r#"{{"content":[{content}],"isError":{}}}"#, out.is_err())
+}
+
+fn initialize(call: Call<'_>) -> String {
+    let version = match call.param("protocolVersion").and_then(|v| v.as_str()) {
+        Some(v @ ("2025-03-26" | "2024-11-05")) => v,
+        _ => PROTOCOL_VERSION,
+    };
+    format!(
+        r#"{{"protocolVersion":"{version}","capabilities":{{"tools":{{"listChanged":false}}}},"serverInfo":{{"name":"weavon","version":"{}"}}}}"#,
+        weavon::WEAVON_VERSION
+    )
+}
+
+fn tools_list() -> String {
+    let tools: Vec<String> = TOOLS
+        .iter()
+        .map(|(name, description, properties, required)| {
+            let props: Vec<String> = properties.iter().map(|(key, kind)| format!(r#""{key}":{{"type":"{kind}"}}"#)).collect();
+            let required: Vec<String> = required.iter().map(|key| format!(r#""{key}""#)).collect();
+            format!(
+                r#"{{"name":"{name}","description":{},"inputSchema":{{"type":"object","properties":{{{}}},"required":[{}]}}}}"#,
+                q(description),
+                props.join(","),
+                required.join(",")
+            )
+        })
+        .collect();
+    format!(r#"{{"tools":[{}]}}"#, tools.join(","))
+}
+
+/// Serves MCP over a byte stream until its end. The framing comes from the
+/// first byte; each response uses the same framing.
+///
+/// # Errors
+///
+/// A read or write error of the streams, or a frame over the size limit.
+pub fn serve_stream(
+    server: &McpServer,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let mut reader = FrameReader::new(input, None);
+    while let Some(frame) = reader.read_frame()? {
+        if let Some(reply) = server.handle(&frame) {
+            rpc::write_frame(out, reader.framing().unwrap_or(Framing::Lines), &reply)?;
+        }
+    }
+    Ok(())
+}
+
+/// Serves MCP on standard input and standard output. Messages for people
+/// go to standard error only.
+///
+/// # Errors
+///
+/// See [`serve_stream`].
+pub fn run_mcp_stdio(server: &McpServer) -> io::Result<()> {
+    serve_stream(server, &mut io::stdin().lock(), &mut io::stdout().lock())
+}
+
+struct HttpState {
+    server: McpServer,
+    /// Each session id with the time of its last request.
+    sessions: Mutex<Vec<(String, Instant)>>,
+}
+
+/// Starts the Streamable HTTP transport on `addr` and serves `/mcp`.
+///
+/// # Errors
+///
+/// The bind error of the address.
+pub fn bind_mcp_http(server: McpServer, addr: &str) -> io::Result<ServeHandle> {
+    let listener = TcpListener::bind(addr)?;
+    let state = Arc::new(HttpState {
+        server,
+        sessions: Mutex::new(Vec::new()),
+    });
+    sse::serve(
+        listener,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |stream| serve_http(&state, &stream)),
+    )
+}
+
+impl HttpState {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, Vec<(String, Instant)>> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|(_, last)| last.elapsed() < SESSION_IDLE);
+        sessions
+    }
+
+    /// Returns `true` for a live session, and records the request.
+    fn has_session(&self, id: Option<&str>) -> bool {
+        let mut sessions = self.sessions();
+        let found = id.and_then(|id| {
+            sessions
+                .iter_mut()
+                .find(|(s, _)| sse::constant_time_eq(s.as_bytes(), id.as_bytes()))
+        });
+        found.map(|(_, last)| *last = Instant::now()).is_some()
+    }
+
+    /// Starts a session, or returns `None` when the server has the largest
+    /// number of live sessions. The id comes from the system random source
+    /// (`/dev/urandom` on Unix; elsewhere the standard library hash keys,
+    /// which come from the random source of the operating system).
+    fn new_session(&self) -> Option<String> {
+        let mut sessions = self.sessions();
+        if sessions.len() >= MAX_SESSIONS {
+            return None;
+        }
+        let id = loop {
+            let id: String = weavon::NativeHost
+                .random_bytes(16)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if !sessions.iter().any(|(s, _)| *s == id) {
+                break id;
+            }
+        };
+        sessions.push((id.clone(), Instant::now()));
+        Some(id)
+    }
+}
+
+fn serve_http(state: &HttpState, stream: &TcpStream) {
+    let mut reader = RequestReader::new(stream, Deadline::new(Duration::from_secs(30)));
+    let Ok(request) = reader.head(false) else {
+        return;
+    };
+    let mut out = stream;
+    let mut reply = |status: u16, headers: &[(&str, &str)], body: &[u8]| {
+        let _ = sse::write_response(&mut out, status, headers, body);
+    };
+    if request.target.split('?').next() != Some("/mcp") {
+        return reply(404, &[], b"");
+    }
+    if !sse::local_request(request.header("host"), request.headers("origin")) {
+        return reply(403, &[], b"forbidden origin");
+    }
+    if let Some(token) = &state.server.config.token
+        && !sse::bearer_matches(request.header("authorization"), token)
+    {
+        return reply(401, &[("WWW-Authenticate", "Bearer")], b"");
+    }
+    let session = request.header("mcp-session-id");
+    match request.method.as_str() {
+        "POST" => {
+            let Ok(body) = reader.body(&request, rpc::MAX_FRAME_BYTES) else {
+                return reply(413, &[], b"");
+            };
+            // An `initialize` request is one message, never a batch.
+            let init = rpc::parse(&body).is_ok_and(|tape| {
+                let root = tape.root();
+                root.is_object()
+                    && root.lookup("method").and_then(|m| m.as_str()) == Some("initialize")
+            });
+            if !init && session.is_none() {
+                return reply(400, &[], b"missing Mcp-Session-Id");
+            }
+            if !init && !state.has_session(session) {
+                return reply(404, &[], b"unknown session");
+            }
+            if init && state.sessions().len() >= MAX_SESSIONS {
+                return reply(503, &[("Retry-After", "60")], b"too many sessions");
+            }
+            let (Some(json), initialized) = state.server.respond(&body) else {
+                return reply(202, &[], b"");
+            };
+            let id = if init && initialized {
+                match state.new_session() {
+                    Some(id) => Some(id),
+                    None => return reply(503, &[("Retry-After", "60")], b"too many sessions"),
+                }
+            } else {
+                None
+            };
+            let mut headers = vec![("Content-Type", "application/json")];
+            if let Some(id) = &id {
+                headers.push(("Mcp-Session-Id", id));
+            }
+            let accept = request.header("accept").unwrap_or("application/json");
+            if accept.contains(sse::EVENT_STREAM) && !accept.contains("application/json") {
+                headers[0].1 = sse::EVENT_STREAM;
+                return reply(
+                    200,
+                    &headers,
+                    sse::event(Some("message"), None, &json).as_bytes(),
+                );
+            }
+            reply(200, &headers, json.as_bytes());
+        }
+        "DELETE" if state.has_session(session) => {
+            state
+                .sessions()
+                .retain(|(s, _)| Some(s.as_str()) != session);
+            reply(200, &[], b"");
+        }
+        "DELETE" => reply(404, &[], b"unknown session"),
+        // The server sends no requests of its own, so it has no GET stream.
+        _ => reply(405, &[("Allow", "POST, DELETE")], b""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn call(server: &McpServer, tool: &str, args: &str) -> String {
+        let message = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#
+        );
+        server.handle(message.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn initializes_and_lists_eight_tools() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let init = server
+            .handle(br#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
+            .unwrap();
+        assert!(init.contains(r#""protocolVersion":"2025-03-26""#), "{init}");
+        assert!(
+            server
+                .handle(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none()
+        );
+        let list = server
+            .handle(br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+            .unwrap();
+        assert_eq!(list.matches(r#""inputSchema""#).count(), 8);
+        assert!(
+            server
+                .handle(br#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#)
+                .unwrap()
+                .contains("-32601")
+        );
+    }
+
+    #[test]
+    fn runs_tools_in_sandbox_mode() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let html = call(
+            &server,
+            "convert",
+            r##"{"input":"# Hi\n\nText.","from":"markdown","to":"html"}"##,
+        );
+        assert!(html.contains(r#"<h1"#) || html.contains("<h1"), "{html}");
+        assert!(html.contains(r#""isError":false"#));
+        let docx = call(&server, "convert", r##"{"input":"Hi","to":"docx"}"##);
+        assert!(docx.contains(r#""type":"resource""#), "{docx}");
+        let jail = call(&server, "lint", r#"{"path":"x.md"}"#);
+        assert!(
+            jail.contains(r#""isError":true"#) && jail.contains("sandbox"),
+            "{jail}"
+        );
+        let fmt = call(&server, "fmt", r##"{"input":"Title\n=====\n"}"##);
+        assert!(fmt.contains("# Title"), "{fmt}");
+        let cites = call(
+            &server,
+            "resolve_citations",
+            r#"{"input":"See [@a; @b].","bibliography":"@book{a, title={A}}"}"#,
+        );
+        assert!(cites.contains(r#"\"missing\":[\"b\"]"#), "{cites}");
+    }
+
+    #[test]
+    fn a_batch_shares_one_deadline_and_has_a_length_limit() {
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let batch = |n: usize| format!("[{}]", vec![ping; n].join(","));
+        let expired = McpServer::new(McpConfig {
+            timeout: Duration::ZERO,
+            ..McpConfig::default()
+        })
+        .unwrap();
+        let reply = expired.handle(batch(2).as_bytes()).unwrap();
+        assert_eq!(reply.matches("the deadline passed").count(), 2, "{reply}");
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let reply = server
+            .handle(batch(rpc::MAX_BATCH_LEN + 1).as_bytes())
+            .unwrap();
+        assert!(
+            reply.starts_with('{') && reply.contains("-32600"),
+            "{reply}"
+        );
+        assert!(server.handle(b"[]").unwrap().contains("-32600"));
+        let null_id = server
+            .handle(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)
+            .unwrap();
+        assert_eq!(null_id, r#"{"jsonrpc":"2.0","id":null,"result":{}}"#);
+    }
+
+    #[test]
+    fn pdf_output_expands_includes() {
+        let dir = std::env::temp_dir().join(format!("weavon-mcp-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.md"), "# Main\n\n!include part.md\n").unwrap();
+        std::fs::write(dir.join("part.md"), "Included text.\n").unwrap();
+        let server = McpServer::new(McpConfig {
+            root: Some(dir.clone()),
+            ..McpConfig::default()
+        })
+        .unwrap();
+        let mut cx = server.context(None);
+        let (bytes, full) = server.read_file("main.md", &mut cx).unwrap();
+        let mut options = server.options(Args(None), "pdf");
+        options.from = Some("markdown+x_include".into());
+        let (out, deps) = pdf(&bytes, &full, &options, &mut cx).unwrap();
+        assert!(out.starts_with(b"%PDF"));
+        assert!(deps.iter().any(|d| d.ends_with("part.md")), "{deps:?}");
+        let reply = call(
+            &server,
+            "convert",
+            r#"{"path":"main.md","from":"markdown+x_include","to":"pdf"}"#,
+        );
+        assert!(reply.contains(r#""mimeType":"application/pdf""#), "{reply}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sessions_expire_and_a_full_table_refuses_new_ones() {
+        let state = HttpState {
+            server: McpServer::new(McpConfig::default()).unwrap(),
+            sessions: Mutex::new(Vec::new()),
+        };
+        let ids: Vec<String> = (0..MAX_SESSIONS)
+            .map(|_| state.new_session().unwrap())
+            .collect();
+        assert!(state.new_session().is_none());
+        assert!(state.has_session(Some(&ids[0])));
+        assert!(!state.has_session(Some("0")));
+        if let Some(old) = Instant::now().checked_sub(SESSION_IDLE) {
+            state.sessions.lock().unwrap()[1].1 = old;
+            assert!(!state.has_session(Some(&ids[1])));
+            assert!(state.new_session().is_some());
+        }
+    }
+
+    #[test]
+    fn serves_a_line_stream() {
+        let server = McpServer::new(McpConfig::default()).unwrap();
+        let mut out = Vec::new();
+        serve_stream(
+            &server,
+            &mut &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"[..],
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+    }
+}

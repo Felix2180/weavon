@@ -13,45 +13,64 @@ use std::sync::OnceLock;
 
 use crate::blob::inflate_zlib;
 
-static ARIMO_REGULAR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/arimo-regular.ttf.zlib"));
-static ARIMO_BOLD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/arimo-bold.ttf.zlib"));
-static COUSINE_REGULAR: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/cousine-regular.ttf.zlib"));
-static SRGB_V2_ICC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/srgb_v2.icc.zlib"));
+static FONTS_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts-bundle.zlib"));
 
-/// Decompresses `stream` once and keeps the result in `cell`.
-fn inflate(cell: &'static OnceLock<Vec<u8>>, stream: &[u8]) -> &'static [u8] {
-    cell.get_or_init(|| inflate_zlib(stream).unwrap_or_default())
+struct FontBundle {
+    raw: Vec<u8>,
+    ranges: [(usize, usize); 4],
+}
+
+fn bundle() -> &'static FontBundle {
+    static CELL: OnceLock<FontBundle> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let raw = inflate_zlib(FONTS_BUNDLE).unwrap_or_default();
+        let mut ranges = [(0, 0); 4];
+        let mut pos = 0usize;
+        for slot in &mut ranges {
+            let Some(len_bytes) = raw.get(pos..pos + 4) else {
+                break;
+            };
+            let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]])
+                as usize;
+            let start = pos + 4;
+            let end = start.saturating_add(len).min(raw.len());
+            *slot = (start, end);
+            pos = end;
+        }
+        FontBundle { raw, ranges }
+    })
+}
+
+fn slice_at(index: usize) -> &'static [u8] {
+    let b = bundle();
+    let (start, end) = b.ranges[index];
+    b.raw.get(start..end).unwrap_or_default()
 }
 
 /// Returns the Arimo Regular subset (TrueType, Apache-2.0).
 pub fn arimo_regular() -> &'static [u8] {
-    static CELL: OnceLock<Vec<u8>> = OnceLock::new();
-    inflate(&CELL, ARIMO_REGULAR)
+    slice_at(0)
 }
 
 /// Returns the Arimo Bold subset (TrueType, Apache-2.0).
 pub fn arimo_bold() -> &'static [u8] {
-    static CELL: OnceLock<Vec<u8>> = OnceLock::new();
-    inflate(&CELL, ARIMO_BOLD)
+    slice_at(1)
 }
 
 /// Returns the Cousine Regular subset (monospaced TrueType, Apache-2.0).
 pub fn cousine_regular() -> &'static [u8] {
-    static CELL: OnceLock<Vec<u8>> = OnceLock::new();
-    inflate(&CELL, COUSINE_REGULAR)
+    slice_at(2)
 }
 
 /// Returns the ICC v2.1 sRGB display profile (MIT).
 pub fn srgb_v2_icc() -> &'static [u8] {
-    static CELL: OnceLock<Vec<u8>> = OnceLock::new();
-    inflate(&CELL, SRGB_V2_ICC)
+    slice_at(3)
 }
 
 /// Returns the compressed size in bytes of the three core fonts and the
 /// ICC profile together, as the binary embeds them.
 pub fn compressed_size() -> usize {
-    ARIMO_REGULAR.len() + ARIMO_BOLD.len() + COUSINE_REGULAR.len() + SRGB_V2_ICC.len()
+    FONTS_BUNDLE.len()
 }
 
 /// A font pack that the program can download on demand.

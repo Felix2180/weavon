@@ -1,6 +1,11 @@
 //! Shared entry points for image metadata.
 
+use std::borrow::Cow;
 use std::fmt;
+
+use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scanner};
+
+use crate::xml::resolve_builtin_or_char_ref;
 
 /// An image format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,16 +199,19 @@ fn jpeg_size(bytes: &[u8]) -> Option<ImageSize> {
     size.map(|size| size.with_dpi(dpi.0, dpi.1))
 }
 
-fn svg_root(bytes: &[u8]) -> Option<quick_xml::events::BytesStart<'_>> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_reader(bytes);
-    reader.config_mut().trim_text(true);
+fn svg_root(bytes: &[u8]) -> Option<(&str, usize)> {
+    let mut reader = Scanner::new(bytes);
     loop {
-        match reader.read_event().ok()? {
-            Event::Start(tag) | Event::Empty(tag) => {
-                return (tag.local_name().as_ref() == "svg").then_some(tag);
+        let event = reader.read().ok()?;
+        let body = std::str::from_utf8(&bytes[event.body]).ok()?;
+        match event.kind {
+            Kind::Start | Kind::Empty => {
+                let name = xml_scan::split_name(body).0;
+                let local = name.split_once(':').map_or(name, |(_, local)| local);
+                return (local == "svg").then_some((body, name.len()));
             }
-            Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {}
+            Kind::Text if body.bytes().all(xml_scan::is_space) => {}
+            Kind::Declaration | Kind::Comment | Kind::Pi | Kind::Doctype => {}
             _ => return None,
         }
     }
@@ -213,24 +221,25 @@ fn svg_size(bytes: &[u8], dpi: u32) -> Option<ImageSize> {
     let mut width = None;
     let mut height = None;
     let mut viewbox_size = None;
-    for attr in svg_root(bytes)?.attributes() {
-        let attr = attr.ok()?;
-        match attr.key.as_ref() {
+    let (tag, name_end) = svg_root(bytes)?;
+    let mut attributes = Attributes::new(tag, name_end);
+    let mut names = AttributeNames::new(tag);
+    while let Some(attr) = attributes.read().ok()? {
+        if names.insert(&attr).is_some() {
+            return None;
+        }
+        match attr.name {
             "width" | "height" => {
-                let value = attr
-                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .ok()?;
+                let value = svg_attribute_value(attr.value)?;
                 let px = svg_length(&value, dpi);
-                if attr.key.as_ref() == "width" {
+                if attr.name == "width" {
                     width = px;
                 } else {
                     height = px;
                 }
             }
             "viewBox" => {
-                let value = attr
-                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .ok()?;
+                let value = svg_attribute_value(attr.value)?;
                 viewbox_size = numbers(&value, |c: char| c.is_ascii_whitespace() || c == ',')
                     .and_then(|[_, _, width, height]| Some((pixels(width)?, pixels(height)?)));
             }
@@ -239,6 +248,37 @@ fn svg_size(bytes: &[u8], dpi: u32) -> Option<ImageSize> {
     }
     let (view_width, view_height) = viewbox_size.unzip();
     Some(ImageSize::pixels(width.or(view_width)?, height.or(view_height)?).with_dpi(dpi, dpi))
+}
+
+fn svg_attribute_value(raw: &str) -> Option<Cow<'_, str>> {
+    const SPECIAL: [char; 4] = ['&', '\r', '\n', '\t'];
+    let Some(mut at) = raw.find(SPECIAL) else {
+        return Some(Cow::Borrowed(raw));
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        out.push_str(&rest[..at]);
+        let byte = rest.as_bytes()[at];
+        rest = &rest[at + 1..];
+        if byte == b'&' {
+            let (name, after) = rest.split_once(';')?;
+            out.push_str(&resolve_builtin_or_char_ref(name)?.ok()?);
+            rest = after;
+        } else {
+            out.push(' ');
+            if byte == b'\r' {
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
+            }
+        }
+        match rest.find(SPECIAL) {
+            Some(next) => at = next,
+            None => {
+                out.push_str(rest);
+                return Some(Cow::Owned(out));
+            }
+        }
+    }
 }
 
 fn svg_length(text: &str, dpi: u32) -> Option<u32> {
@@ -513,6 +553,14 @@ mod tests {
             image_size(br#"<svg width="1in" height="2in"/>"#, 144),
             Ok(ImageSize::pixels(144, 288).with_dpi(144, 144))
         );
+        check(
+            b"\xef\xbb\xbf<!DOCTYPE svg SYSTEM 'svg[>id'><s:svg xmlns:s='urn:svg' width='&#x31;2' viewBox='0,0\r\n64,32'>\xff",
+            ImageType::Svg,
+            12,
+            32,
+            (96, 96),
+        );
+        assert!(image_size(br#"<svg width="1" width="2" height="3"/>"#, 96).is_err());
         assert!(image_size(b"<svg/>", 96).is_err());
     }
 

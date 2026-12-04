@@ -6,6 +6,8 @@ mod package;
 mod pptx;
 mod xlsx;
 
+pub use xlsx::extract_sheet_rows;
+
 use weavon_core::{Reader, Writer};
 
 /// Returns a reader for the requested format, if available.

@@ -1,14 +1,10 @@
-//! The XML layer: a document tree from `quick-xml` events (ADR 10), with the
-//! error texts of the Haskell library `xml-conduit`, which the oracle shows
-//! after `CiteprocXMLError: `. The texts come from the oracle matrix in
-//! `tests/replay/parse-errors.txt`.
+//! Builds a document tree from XML events.
+//! The parser uses the error text of `xml-conduit` in `tests/replay/parse-errors.txt`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use quick_xml::Reader;
-use quick_xml::errors::{Error as QuickError, IllFormedError, SyntaxError};
-use quick_xml::events::{BytesStart, Event};
 use weavon_core::shared::show_string;
+use weavon_core::shared::xml_scan::{self, Attributes, Error as ScanError, Kind, Scanner};
 
 /// The largest number of bytes that entity references can add to one document.
 const MAX_ENTITY_BYTES: usize = 16 << 20;
@@ -113,19 +109,6 @@ struct Parser<'a> {
     expanding: BTreeSet<String>,
 }
 
-/// The configuration of `quick-xml` for a document and for the replacement text of an entity.
-fn new_reader(input: &str) -> Reader<&[u8]> {
-    let mut reader = Reader::from_str(input);
-    let config = reader.config_mut();
-    config.trim_text(false);
-    config.check_end_names = false;
-    config.allow_unmatched_ends = true;
-    config.check_comments = false;
-    config.expand_empty_elements = false;
-    config.allow_dangling_amp = true;
-    reader
-}
-
 /// Why the replacement text of an entity does not expand.
 enum FragmentError {
     /// An error that the oracle shows as it is.
@@ -150,60 +133,50 @@ impl<'a> Parser<'a> {
     }
 
     fn run(mut self) -> Result<XmlElement, XmlError> {
-        let mut reader = new_reader(self.input);
+        let mut reader = Scanner::new(self.input.as_bytes());
         loop {
-            let start = offset(reader.buffer_position());
-            let event = match reader.read_event() {
-                Ok(event) => event,
-                Err(error) => {
-                    return Err(self.quick_error(&error, offset(reader.error_position()), start));
+            let start = reader.position();
+            let event = reader
+                .read()
+                .map_err(|error| self.scan_error(error, start, reader.position()))?;
+            let end = reader.position();
+            let body = &self.input[event.body];
+            match event.kind {
+                Kind::Start | Kind::Empty => {
+                    self.start(body, start, end, event.kind == Kind::Empty)?
                 }
-            };
-            let end = offset(reader.buffer_position());
-            match event {
-                Event::Start(tag) => self.start(&tag, start, end, false)?,
-                Event::Empty(tag) => self.start(&tag, start, end, true)?,
-                Event::End(tag) => {
-                    let local = tag.name().0.to_owned();
+                Kind::End => {
+                    let local = xml_scan::end_name(body);
                     if local.is_empty() {
                         return Err(name_error("close tag", &position(self.input, start + 2)));
                     }
-                    self.end(&local, start, end)?;
+                    self.end(local, start, end)?;
                 }
-                Event::Text(text) => {
-                    let content = text.xml10_content();
-                    if let Some(index) = content.find('&') {
-                        return Err(self.text_error(ValueError::Syntax, start + index));
+                Kind::Text => {
+                    if body.starts_with('&') {
+                        return Err(self.text_error(ValueError::Syntax, start));
                     }
-                    self.text(&content, start, end)?;
+                    self.text(&xml_scan::normalize_text(body), start, end)?;
                 }
-                Event::CData(data) => self.text(&data.into_inner(), start, end)?,
-                Event::GeneralRef(reference) => {
-                    let name: &str = &reference;
-                    match self.simple_reference(name) {
-                        Some(text) => {
-                            let text = text.map_err(|e| self.text_error(e, start))?;
-                            self.text(&text, start, end)?;
-                        }
-                        None => self.content_entity(name, start, end)?,
+                Kind::CData => self.text(body, start, end)?,
+                Kind::Reference => match self.simple_reference(body) {
+                    Some(text) => {
+                        let text = text.map_err(|e| self.text_error(e, start))?;
+                        self.text(&text, start, end)?;
                     }
-                }
-                Event::DocType(_) => self.doctype(start, end)?,
-                Event::PI(pi) => {
-                    if !pi
-                        .target()
-                        .chars()
-                        .next()
-                        .is_some_and(|c| !c.is_ascii_whitespace())
-                    {
+                    None => self.content_entity(body, start, end)?,
+                },
+                Kind::Doctype => self.doctype(start, end)?,
+                Kind::Pi => {
+                    if xml_scan::split_name(body).0.is_empty() {
                         return Err(name_error_in(
                             &["instruction", "identifier"],
                             &position(self.input, start + 2),
                         ));
                     }
                 }
-                Event::Comment(_) | Event::Decl(_) => {}
-                Event::Eof => return self.finish(),
+                Kind::Comment | Kind::Declaration => {}
+                Kind::Eof => return self.finish(),
             }
         }
     }
@@ -238,13 +211,12 @@ impl<'a> Parser<'a> {
 
     fn start(
         &mut self,
-        tag: &BytesStart<'_>,
+        content: &str,
         start: usize,
         end: usize,
         empty: bool,
     ) -> Result<(), XmlError> {
-        // `xml-conduit` skips spaces after `<`; `quick-xml` puts them in the name.
-        let content = format!("{}{}", tag.name().0, tag.attributes_raw());
+        // The oracle skips spaces after `<`.
         let lead = content.len() - content.trim_start().len();
         let name_length = content[lead..]
             .find(|c: char| !is_name_char(c))
@@ -255,25 +227,28 @@ impl<'a> Parser<'a> {
                 &position(self.input, start + 1 + lead),
             ));
         }
-        let qname = content[lead..lead + name_length].to_owned();
-        if let Some(second) = second_colon(&qname) {
+        let name_end = lead + name_length;
+        let qname = &content[lead..name_end];
+        if let Some(second) = second_colon(qname) {
             return Err(self.open_tag_error(start + 1 + lead + second));
         }
-        let raw = &content[lead + name_length..];
-        let attributes_offset = start + 1 + lead + name_length;
-        let raw_attributes = scan_attributes(raw, true).map_err(|error| match error {
-            ScanError::At(at) => self.open_tag_error(attributes_offset + at),
-            ScanError::Eof => self.unclosed_tag_error(),
-        })?;
+        let mut attributes = Attributes::new(content, name_end);
+        let mut raw_attributes = Vec::new();
+        while let Some(attr) = attributes
+            .read()
+            .map_err(|error| self.open_tag_error(start + 1 + error.at))?
+        {
+            raw_attributes.push(attr);
+        }
         let mut bindings = Vec::new();
         let mut plain = Vec::new();
-        for (at, name, value) in raw_attributes {
-            if let Some(second) = second_colon(name) {
-                let _ = second;
-                return Err(self.open_tag_error(attributes_offset + at));
+        for attr in raw_attributes {
+            let name = attr.name;
+            if second_colon(name).is_some() {
+                return Err(self.open_tag_error(start + 1 + attr.at));
             }
-            let value = self.attribute_value(value).map_err(|e| match e {
-                ValueError::Syntax => self.open_tag_error(attributes_offset + at),
+            let value = self.attribute_value(attr.value).map_err(|e| match e {
+                ValueError::Syntax => self.open_tag_error(start + 1 + attr.at),
                 ValueError::Unresolved(name) => unresolved(&name),
                 ValueError::Budget => budget_error(),
             })?;
@@ -292,7 +267,7 @@ impl<'a> Parser<'a> {
                 plain.push((name.to_owned(), value));
             }
         }
-        let name = self.resolve(&qname, false);
+        let name = self.resolve(qname, false);
         let attributes: Vec<(Name, String)> = plain
             .into_iter()
             .map(|(qname, value)| (self.resolve(&qname, true), value))
@@ -521,48 +496,39 @@ impl<'a> Parser<'a> {
     }
 
     fn fragment(&mut self, value: &str, start: usize, end: usize) -> Result<(), FragmentError> {
-        let mut reader = new_reader(value);
+        let mut reader = Scanner::new(value.as_bytes());
         loop {
-            let event = reader.read_event().map_err(|_| FragmentError::Unresolved)?;
-            match event {
-                Event::Start(tag) => self
-                    .start(&tag, start, end, false)
+            let event = reader.read().map_err(|_| FragmentError::Unresolved)?;
+            let body = &value[event.body];
+            match event.kind {
+                Kind::Start | Kind::Empty => self
+                    .start(body, start, end, event.kind == Kind::Empty)
                     .map_err(FragmentError::Keep)?,
-                Event::Empty(tag) => self
-                    .start(&tag, start, end, true)
+                Kind::End => self
+                    .end(xml_scan::end_name(body), start, end)
                     .map_err(FragmentError::Keep)?,
-                Event::End(tag) => {
-                    let local = tag.name().0.to_owned();
-                    self.end(&local, start, end).map_err(FragmentError::Keep)?;
-                }
-                Event::Text(text) => {
-                    let content = text.xml10_content();
-                    if content.contains('&') {
+                Kind::Text => {
+                    if body.starts_with('&') {
                         return Err(FragmentError::Unresolved);
                     }
-                    self.text(&content, start, end)
+                    self.text(&xml_scan::normalize_text(body), start, end)
                         .map_err(FragmentError::Keep)?;
                 }
-                Event::CData(data) => self
-                    .text(&data.into_inner(), start, end)
-                    .map_err(FragmentError::Keep)?,
-                Event::GeneralRef(reference) => {
-                    let name: &str = &reference;
-                    match self.simple_reference(name) {
-                        Some(Ok(text)) => {
-                            self.text(&text, start, end).map_err(FragmentError::Keep)?;
-                        }
-                        Some(Err(ValueError::Budget)) => {
-                            return Err(FragmentError::Keep(budget_error()));
-                        }
-                        Some(Err(_)) => return Err(FragmentError::Unresolved),
-                        None => self
-                            .content_entity(name, start, end)
-                            .map_err(|_| FragmentError::Unresolved)?,
+                Kind::CData => self.text(body, start, end).map_err(FragmentError::Keep)?,
+                Kind::Reference => match self.simple_reference(body) {
+                    Some(Ok(text)) => {
+                        self.text(&text, start, end).map_err(FragmentError::Keep)?;
                     }
-                }
-                Event::Eof => return Ok(()),
-                Event::DocType(_) | Event::PI(_) | Event::Comment(_) | Event::Decl(_) => {}
+                    Some(Err(ValueError::Budget)) => {
+                        return Err(FragmentError::Keep(budget_error()));
+                    }
+                    Some(Err(_)) => return Err(FragmentError::Unresolved),
+                    None => self
+                        .content_entity(body, start, end)
+                        .map_err(|_| FragmentError::Unresolved)?,
+                },
+                Kind::Eof => return Ok(()),
+                Kind::Doctype | Kind::Pi | Kind::Comment | Kind::Declaration => {}
             }
         }
     }
@@ -591,20 +557,21 @@ impl<'a> Parser<'a> {
 
     fn attribute_fragment(&mut self, name: &str, value: &str) -> Result<String, ValueError> {
         let unresolved = || ValueError::Unresolved(name.to_owned());
-        let mut reader = new_reader(value);
+        let mut reader = Scanner::new(value.as_bytes());
         let mut out = String::new();
         loop {
-            match reader.read_event().map_err(|_| unresolved())? {
-                Event::Text(text) => {
-                    let content = text.xml10_content();
-                    if content.contains('&') {
+            let event = reader.read().map_err(|_| unresolved())?;
+            let body = &value[event.body];
+            match event.kind {
+                Kind::Text => {
+                    if body.starts_with('&') {
                         return Err(unresolved());
                     }
-                    out.push_str(&content);
+                    out.push_str(&xml_scan::normalize_text(body));
                 }
-                Event::CData(data) => out.push_str(&data.into_inner()),
-                Event::GeneralRef(reference) => {
-                    let inner: &str = &reference;
+                Kind::CData => out.push_str(body),
+                Kind::Reference => {
+                    let inner = body;
                     let text = match self.simple_reference(inner) {
                         Some(text) => text,
                         None => self.attribute_entity_text(inner),
@@ -615,7 +582,7 @@ impl<'a> Parser<'a> {
                         Err(_) => return Err(unresolved()),
                     }
                 }
-                Event::Eof => return Ok(out),
+                Kind::Eof => return Ok(out),
                 _ => {}
             }
         }
@@ -674,15 +641,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn quick_error(&self, error: &QuickError, at: usize, start: usize) -> XmlError {
+    fn scan_error(&self, error: ScanError, start: usize, end: usize) -> XmlError {
         let eof = position(self.input, self.input.len());
         match error {
-            QuickError::Syntax(
-                SyntaxError::UnclosedComment
-                | SyntaxError::UnclosedCData
-                | SyntaxError::InvalidBangMarkup,
-            ) => parse_error(&["DOCTYPE"], "string", &position(self.input, start + 2)),
-            QuickError::Syntax(SyntaxError::UnclosedDoctype) => {
+            ScanError::Comment | ScanError::CData | ScanError::Bang => {
+                parse_error(&["DOCTYPE"], "string", &position(self.input, start + 2))
+            }
+            ScanError::Doctype => {
                 // With an internal subset, the recursive upstream parser
                 // reports the first item of the subset.
                 match self.input.get(start..).and_then(|rest| rest.find('[')) {
@@ -698,24 +663,11 @@ impl<'a> Parser<'a> {
                     None => parse_error(&["DOCTYPE"], "not enough input", &eof),
                 }
             }
-            QuickError::Syntax(SyntaxError::UnclosedXmlDecl) => {
+            ScanError::Declaration => {
                 parse_error(&["instruction", "'?'"], "not enough input", &eof)
             }
-            QuickError::Syntax(SyntaxError::UnclosedPI) => {
-                parse_error(&["instruction"], "not enough input", &eof)
-            }
-            QuickError::IllFormed(IllFormedError::MissingEndTag(_)) => match self.stack.last() {
-                Some(open) => XmlError(format!(
-                    "Expected end element for: {}, but received: EventEndDocument",
-                    show_name(&open.element.name)
-                )),
-                None => XmlError("Missing root element".to_owned()),
-            },
-            QuickError::Syntax(
-                SyntaxError::UnclosedTag
-                | SyntaxError::UnclosedSingleQuotedAttributeValue
-                | SyntaxError::UnclosedDoubleQuotedAttributeValue,
-            ) => {
+            ScanError::Pi => parse_error(&["instruction"], "not enough input", &eof),
+            ScanError::Tag | ScanError::Quote(_) => {
                 let tag = self.input.get(start + 1..).unwrap_or("");
                 if tag.starts_with('/') {
                     return parse_error(&["close tag", "'>'"], "not enough input", &eof);
@@ -724,17 +676,17 @@ impl<'a> Parser<'a> {
                 let name_length = tag[lead..]
                     .find(|c: char| !is_name_char(c))
                     .unwrap_or(tag.len() - lead);
-                let at = start + 1 + lead + name_length;
-                match scan_attributes(tag.get(lead + name_length..).unwrap_or(""), false) {
-                    Err(ScanError::At(offset)) => self.open_tag_error(at + offset),
-                    _ => self.unclosed_tag_error(),
+                let mut attributes = Attributes::unclosed(tag, lead + name_length);
+                loop {
+                    match attributes.read() {
+                        Ok(Some(_)) => {}
+                        Ok(None) => break self.unclosed_tag_error(),
+                        Err(error) if error.incomplete => break self.unclosed_tag_error(),
+                        Err(error) => break self.open_tag_error(start + 1 + error.at),
+                    }
                 }
             }
-            _ => parse_error(
-                &["open tag", "'>'"],
-                "Failed reading: satisfy",
-                &position(self.input, at),
-            ),
+            ScanError::DoctypeName => self.open_tag_error(end - 1),
         }
     }
 }
@@ -946,81 +898,6 @@ fn char_reference(number: &str) -> Option<char> {
     char::from_u32(value).filter(|&c| {
         matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
     })
-}
-
-/// Why the attributes of a tag do not parse.
-enum ScanError {
-    /// The attribute at this offset does not parse.
-    At(usize),
-    /// The input ends inside the tag.
-    Eof,
-}
-
-/// Splits the attributes of a tag into (offset, name, raw value). With
-/// `bounded`, `raw` is the text between the name and the end of the tag. Else
-/// `raw` runs to the end of the input, and a quoted value can contain `>`, as
-/// in the attoparsec grammar of `xml-conduit`.
-fn scan_attributes(raw: &str, bounded: bool) -> Result<Vec<(usize, &str, &str)>, ScanError> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let skip = |mut i: usize| {
-        while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
-            i += 1;
-        }
-        i
-    };
-    loop {
-        i = skip(i);
-        match bytes.get(i) {
-            None if bounded => return Ok(out),
-            None => return Err(ScanError::Eof),
-            Some(b'>' | b'/') if !bounded => return Ok(out),
-            Some(_) => {}
-        }
-        let at = i;
-        while bytes
-            .get(i)
-            .is_some_and(|&b| b >= 0x80 || is_name_char(char::from(b)))
-        {
-            i += 1;
-        }
-        let name = &raw[at..i];
-        i = skip(i);
-        if name.is_empty() {
-            return Err(ScanError::At(at));
-        }
-        match bytes.get(i) {
-            Some(b'=') => {}
-            None if !bounded => return Err(ScanError::Eof),
-            _ => return Err(ScanError::At(at)),
-        }
-        i = skip(i + 1);
-        let quote = match bytes.get(i) {
-            Some(&q @ (b'"' | b'\'')) => q,
-            None if !bounded => return Err(ScanError::Eof),
-            _ => return Err(ScanError::At(at)),
-        };
-        let value_start = i + 1;
-        let Some(length) = bytes
-            .get(value_start..)
-            .and_then(|rest| rest.iter().position(|&b| b == quote))
-        else {
-            return Err(ScanError::At(at));
-        };
-        out.push((at, name, &raw[value_start..value_start + length]));
-        i = value_start + length + 1;
-        match bytes.get(i) {
-            Some(b) if b.is_ascii_whitespace() => {}
-            Some(b'>' | b'/') if !bounded => {}
-            None => {}
-            Some(_) => return Err(ScanError::At(at)),
-        }
-    }
-}
-
-fn offset(position: u64) -> usize {
-    usize::try_from(position).unwrap_or(usize::MAX)
 }
 
 /// The `xml-conduit` position of a byte offset: `LINE:COLUMN (OFFSET)`,

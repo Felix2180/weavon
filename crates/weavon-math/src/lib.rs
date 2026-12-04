@@ -26,7 +26,6 @@ mod symbols;
 mod tree;
 mod typst;
 mod typst_symbols;
-mod unprintable;
 
 pub use svg::{
     DisplayList, EstimatedMetrics, GlyphMetrics, MathFont, MathItem, MathMetrics, MathPathSeg,

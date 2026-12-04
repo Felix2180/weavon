@@ -617,7 +617,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
     }
 
     /// The character at the cursor.
-    #[inline]
+    #[inline(always)]
     fn next_char(&self) -> Option<char> {
         match self.line.as_bytes().get(self.cursor.byte_pos) {
             Some(&b) if b < 128 => Some(char::from(b)),

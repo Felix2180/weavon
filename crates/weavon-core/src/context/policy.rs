@@ -125,8 +125,11 @@ impl CapabilityPolicy {
 ///
 /// The host resolves each `.` and `..` part and each symbolic link of a
 /// path before it compares the path with the roots, so that a path cannot
-/// leave a root. The host does not prevent a race in which another process
-/// changes a link between the check and the access.
+/// leave a root. A read or a write uses the canonical path of the check,
+/// and a read accepts only a regular file, so that a FIFO or a device
+/// cannot stop a read. After a read, the host checks the canonical path
+/// again and refuses the bytes when it changed. The host cannot prevent
+/// each race in which another process changes a link during the access.
 #[derive(Debug)]
 pub struct PolicyHost<H> {
     inner: H,
@@ -188,22 +191,61 @@ impl<H: Host> PolicyHost<H> {
         self.inner
     }
 
-    fn permits(&mut self, path: &str, access: Access) -> bool {
-        let Some(resolved) = resolve(&mut self.inner, path) else {
-            return false;
-        };
+    /// Returns the canonical form of `path` as text when the policy
+    /// permits the access.
+    fn permitted(&mut self, path: &str, access: Access) -> io::Result<String> {
         let (roots, files): (&[PathBuf], &[PathBuf]) = match access {
             Access::Read => (&self.read_roots, &self.read_files),
             Access::Write => (&self.write_roots, &[]),
         };
-        files.contains(&resolved) || roots.iter().any(|root| resolved.starts_with(root))
+        resolve(&mut self.inner, path)
+            .filter(|resolved| {
+                files.contains(resolved) || roots.iter().any(|root| resolved.starts_with(root))
+            })
+            .and_then(|resolved| resolved.to_str().map(str::to_owned))
+            .ok_or_else(|| denied(path, access.name()))
     }
 
     fn check(&mut self, path: &str, access: Access) -> io::Result<()> {
-        if self.permits(path, access) {
-            Ok(())
-        } else {
-            Err(denied(path, access.name()))
+        self.permitted(path, access).map(drop)
+    }
+
+    /// Refuses a path that is not a regular file. A host without file kinds
+    /// passes.
+    fn ensure_regular(&mut self, canonical: &str) -> io::Result<()> {
+        let kind = match self.inner.is_regular_file(canonical) {
+            Ok(true) => return Ok(()),
+            Ok(false) => self.inner.path_kind(canonical, false),
+            Err(error) => Err(error),
+        };
+        match kind {
+            Ok(PathKind::Missing) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{canonical}: does not exist"),
+            )),
+            Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{canonical}: not a regular file"),
+            )),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads a permitted regular file through its canonical path. The
+    /// canonical path must be the same after the read.
+    fn read_checked(
+        &mut self,
+        path: &str,
+        read: impl FnOnce(&mut H, &str) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Vec<u8>> {
+        let canonical = self.permitted(path, Access::Read)?;
+        self.ensure_regular(&canonical)?;
+        let bytes = read(&mut self.inner, &canonical)?;
+        match self.permitted(path, Access::Read) {
+            Ok(again) if again == canonical => Ok(bytes),
+            _ => Err(denied(path, "read of a changed path")),
         }
     }
 
@@ -249,12 +291,12 @@ impl<H: Host> PolicyHost<H> {
         }
     }
 
-    /// Rejects writes to directories, FIFOs, devices, and sockets even when the
-    /// policy grants write-only access (so metadata checks on the outer policy
-    /// host are denied). Missing paths and hosts that do not support metadata
-    /// probes proceed normally.
+    /// Rejects writes to directories, FIFOs, devices, sockets and symbolic
+    /// links even when the policy grants write-only access (so metadata
+    /// checks on the outer policy host are denied). Missing paths and hosts
+    /// that do not support metadata probes proceed normally.
     fn ensure_writable_regular(&mut self, path: &str) -> io::Result<()> {
-        match self.inner.path_kind(path, true) {
+        match self.inner.path_kind(path, false) {
             Ok(PathKind::Missing) => Ok(()),
             Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
             Ok(PathKind::File) => match self.inner.is_regular_file(path) {
@@ -404,23 +446,34 @@ impl<H: Host> Host for PolicyHost<H> {
     }
 
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        self.check(path, Access::Read)?;
-        self.inner.read_file(path)
+        self.read_checked(path, |inner, canonical| {
+            inner.read_regular_file(canonical, None)
+        })
     }
 
     fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
-        self.check(path, Access::Read)?;
-        self.inner.read_file_limited(path, max_bytes)
+        self.read_checked(path, |inner, canonical| {
+            inner.read_regular_file(canonical, Some(max_bytes))
+        })
+    }
+
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        self.read_checked(path, |inner, canonical| {
+            inner.read_regular_file(canonical, max_bytes)
+        })
     }
 
     fn file_exists(&mut self, path: &str) -> bool {
-        self.permits(path, Access::Read) && self.inner.file_exists(path)
+        self.permitted(path, Access::Read)
+            .is_ok_and(|canonical| self.inner.file_exists(&canonical))
     }
 
+    /// Writes through the canonical path of the check. The parent of the
+    /// path is in a write root, and a symbolic link at the path is refused.
     fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
-        self.check(path, Access::Write)?;
-        self.ensure_writable_regular(path)?;
-        self.inner.write_file(path, contents)
+        let canonical = self.permitted(path, Access::Write)?;
+        self.ensure_writable_regular(&canonical)?;
+        self.inner.write_file(&canonical, contents)
     }
 
     fn write_media_file(
@@ -520,9 +573,10 @@ impl<H: Host> Host for PolicyHost<H> {
     }
 
     fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
-        self.check(from, Access::Read)?;
+        let from = self.permitted(from, Access::Read)?;
+        self.ensure_regular(&from)?;
         self.check(to, Access::Write)?;
-        self.inner.copy_file(from, to)
+        self.inner.copy_file(&from, to)
     }
 
     fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind> {
@@ -795,9 +849,12 @@ mod tests {
         inner.files.insert("secret.md".into(), b"s".to_vec());
         let mut host = PolicyHost::new(inner, CapabilityPolicy::deny_all().allow_read_root("docs"));
         assert_eq!(host.read_file("docs/a.md").unwrap(), b"a");
-        // The policy permits the path; the pure host has no file at that key.
-        let other_form = host.read_file("./docs/x/../a.md").unwrap_err();
-        assert_eq!(other_form.kind(), io::ErrorKind::NotFound);
+        // The inner host gets the normal form of the path.
+        assert_eq!(host.read_file("./docs/x/../a.md").unwrap(), b"a");
+        assert_eq!(
+            host.read_file("docs/missing.md").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         assert!(host.read_file("secret.md").is_err());
         assert!(host.read_file("docs/../secret.md").is_err());
         assert!(host.read_file("../docs/a.md").is_err());
@@ -854,6 +911,45 @@ mod tests {
         );
         let output = host.run_process("true", &[], b"").unwrap();
         assert_eq!(output.exit_code, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_refuses_a_fifo_and_a_folder_without_waiting() {
+        let dir = scratch("fifo");
+        let fifo = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success());
+        let mut host = PolicyHost::new(
+            NativeHost,
+            CapabilityPolicy::deny_all().allow_read_root(text(&dir)),
+        );
+        if made {
+            let started = std::time::Instant::now();
+            for result in [
+                host.read_file_limited(&text(&fifo), 10),
+                host.read_file(&text(&fifo)),
+            ] {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            }
+            assert!(host.copy_file(&text(&fifo), &text(&dir.join("c"))).is_err());
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        }
+        assert_eq!(
+            host.read_file_limited(&text(&dir), 10).unwrap_err().kind(),
+            io::ErrorKind::IsADirectory
+        );
+        // A link in the root to a file in the root reads its target.
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("l.txt")).unwrap();
+        assert_eq!(
+            host.read_file_limited(&text(&dir.join("l.txt")), 4)
+                .unwrap(),
+            b"a"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

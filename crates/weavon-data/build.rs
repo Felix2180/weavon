@@ -87,8 +87,8 @@ fn labels(table: &str) -> io::Result<Labels> {
 
 /// Writes the compressed groups and the ranges of their texts.
 fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
-    const MAX_ITEMS: usize = 16;
-    const MAX_BYTES: usize = 16 * 1024;
+    const MAX_ITEMS: usize = 64;
+    const MAX_BYTES: usize = 64 * 1024;
     let mut texts = texts.iter().peekable();
     let mut blob = Vec::new();
     let mut groups = String::new();
@@ -118,25 +118,28 @@ fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
     Ok((blob, groups, slots))
 }
 
-/// Compresses each binary file into `out`. The build stops if the total
-/// compressed size is above `MAX_BINARY_BYTES`.
+/// Compresses the embedded fonts and ICC profile into one solid zlib stream
+/// so the Arimo regular/bold and Cousine TrueType tables share dictionary hits.
+/// The build stops if the compressed size is above `MAX_BINARY_BYTES`.
 fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
-    let mut total = 0;
+    let mut bundle = Vec::new();
     for path in BINARIES {
         println!("cargo:rerun-if-changed=data/{path}");
         let bytes = fs::read(data.join(path))?;
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(&bytes)?;
-        let stream = encoder.finish()?;
-        total += stream.len();
-        let name = path.rsplit('/').next().unwrap_or(path);
-        fs::write(out.join(format!("{name}.zlib")), stream)?;
+        let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+        bundle.extend_from_slice(&len.to_le_bytes());
+        bundle.extend_from_slice(&bytes);
     }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&bundle)?;
+    let stream = encoder.finish()?;
+    let total = stream.len();
     if total > MAX_BINARY_BYTES {
         return Err(io::Error::other(format!(
             "the compressed fonts and ICC profile have {total} bytes, more than {MAX_BINARY_BYTES}"
         )));
     }
+    fs::write(out.join("fonts-bundle.zlib"), stream)?;
     Ok(())
 }
 
@@ -162,9 +165,8 @@ fn main() -> io::Result<()> {
     let mut texts = Vec::new();
     for path in &paths {
         println!("cargo:rerun-if-changed=data/{path}");
-        // Default templates and citation data are read before their dependencies.
-        let standalone =
-            path.starts_with("templates/default.") || PRIVATE.iter().any(|(name, _)| name == path);
+        // Only large citation tables stay standalone; templates share boilerplate well.
+        let standalone = PRIVATE.iter().any(|(name, _)| name == path);
         texts.push((fs::read_to_string(data.join(path))?, standalone));
     }
     println!("cargo:rerun-if-changed=data/{TERMS}");

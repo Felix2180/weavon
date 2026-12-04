@@ -142,8 +142,8 @@ struct Blob {
 
 impl Blob {
     fn add(&mut self, bytes: &[u8]) -> io::Result<(u16, u32, u32)> {
-        const MAX_ITEMS: usize = 16;
-        const MAX_BYTES: usize = 128 * 1024;
+        const MAX_ITEMS: usize = 64;
+        const MAX_BYTES: usize = 512 * 1024;
         if self.items == MAX_ITEMS || (self.items != 0 && self.raw.len() + bytes.len() > MAX_BYTES)
         {
             self.flush()?;

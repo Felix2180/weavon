@@ -1,0 +1,481 @@
+//! Extracts document text and structure for downstream tools.
+
+#![forbid(unsafe_code)]
+
+use std::time::{Duration, Instant};
+
+use weavon::ast::json::{JsonWriter, value_to_json};
+use weavon::ast::{Block, Inline, Pandoc, Row, Text, walk};
+use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm};
+use weavon::shared::{stringify, stringify_blocks};
+use weavon::{
+    CompatMode, ConfiguredNativeHost, Context, Error, FetchRequest, FetchResponse, Host,
+    NativeHost, NetworkPolicy, PdfPageFallback, PdfPageInfo, ProcessRequest, ReaderOptions, Result,
+    WriterOptions, formats, read_pdf_with_fallback,
+};
+
+use crate::convert::clipper::{ClippedPage, clip_html_article, fetch_page};
+use crate::convert::is_http_url;
+
+use super::args::{Arg, Args};
+use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
+
+pub(super) const USAGE: &str = "\
+Usage: weavon extract INPUT [OPTIONS]
+
+  -f, --from FORMAT       Set the input format.
+  -o, --output PATH       Write the result to PATH.
+      --format FORMAT     Use markdown, json or chunks. The default is markdown.
+      --max-tokens N      Set the largest chunk size estimate.
+      --overlap N         Set the number of tokens that a chunk repeats.
+      --clean             Remove markup from the document.
+      --main-content      Extract the main article of an HTML page.
+      --allow-network     Permit HTTP and HTTPS input.
+      --timeout SECS      Set the time limit. The default is 30 seconds.
+      --ocr CMD           Run CMD for scanned PDF pages. Send the PDF to stdin.
+                          Set WEAVON_OCR_PAGE, WEAVON_OCR_WIDTH_PT,
+                          WEAVON_OCR_HEIGHT_PT, and WEAVON_OCR_IMAGE_COUNT.
+";
+
+const OPTIONS: &[&str] = &[
+    "from",
+    "output",
+    "format",
+    "max-tokens",
+    "overlap",
+    "clean",
+    "main-content",
+    "ocr",
+    "allow-network",
+    "timeout",
+];
+
+pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    let mut args = Args::new("extract", OPTIONS, arguments);
+    let mut load = LoadOptions::default();
+    let mut chunks = ChunkOptions::default();
+    let (mut input, mut output, mut ocr) = (None, None, None);
+    let (mut allow_network, mut timeout) = (false, 30);
+    let mut format = "markdown".to_owned();
+    while let Some(arg) = args.next_arg() {
+        match arg {
+            Arg::Positional(path) if input.is_none() => input = Some(path),
+            Arg::Positional(path) => return Err(args.extra(&path)),
+            Arg::Option(name, value) => match name.as_str() {
+                "-f" | "--from" => load.from = Some(args.value(&name, value)?),
+                "-o" | "--output" => output = Some(args.value(&name, value)?),
+                "--format" => format = args.value(&name, value)?,
+                "--max-tokens" => chunks.max_tokens = args.number(&name, value)?,
+                "--overlap" => chunks.overlap_tokens = args.number(&name, value)?,
+                "--timeout" => timeout = args.number(&name, value)?,
+                "--ocr" => ocr = Some(command_words(&args.value(&name, value)?)?),
+                "--clean" | "--main-content" | "--allow-network" => {
+                    args.flag(&name, value)?;
+                    match name.as_str() {
+                        "--clean" => load.clean = true,
+                        "--main-content" => load.main_content = true,
+                        _ => allow_network = true,
+                    }
+                }
+                _ => return Err(args.unknown(&name)),
+            },
+        }
+    }
+    if !matches!(format.as_str(), "markdown" | "json" | "chunks") {
+        return Err(Error::Option(
+            "Use markdown, json or chunks with --format.".into(),
+        ));
+    }
+    let input = input.ok_or_else(|| Error::Option("Specify an input for extract.".into()))?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(timeout as u64))
+        .filter(|_| timeout != 0)
+        .ok_or_else(|| Error::Option("Specify a positive timeout in seconds.".into()))?;
+    let host: Box<dyn Host> = if is_http_url(&input) {
+        if !allow_network
+            || crate::native::offline_env_enabled(
+                std::env::var(crate::native::OFFLINE_VARIABLE)
+                    .ok()
+                    .as_deref(),
+            )
+        {
+            return Err(Error::Option(
+                "Use --allow-network and disable offline mode for URL input.".into(),
+            ));
+        }
+        Box::new(RemoteHost(deadline))
+    } else {
+        Box::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled))
+    };
+    let mut context = Context::new(host);
+    context.set_compat_mode(CompatMode::Native);
+    context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+    context.set_deadline(Some(deadline));
+    let (doc, source_format) = read_document(&input, &mut load, ocr, deadline, &mut context)?;
+    let result = match format.as_str() {
+        "chunks" => chunks_to_jsonl(&chunk_document(&doc, &chunks, &mut context)?),
+        "json" => {
+            let markdown = markdown(&doc, load.clean, &mut context)?;
+            extraction_json(&doc, &source_format, &markdown, &context)
+        }
+        _ => markdown(&doc, load.clean, &mut context)?,
+    };
+    context.check_deadline()?;
+    if format != "json" && !context.diagnostics().is_empty() {
+        note(weavon::render_human(context.diagnostics(), context.source_map(), false).trim_end());
+    }
+    write_output(output.as_deref(), result.as_bytes())?;
+    Ok(0)
+}
+
+fn read_document(
+    input: &str,
+    load: &mut LoadOptions,
+    ocr: Option<Vec<Text>>,
+    deadline: Instant,
+    context: &mut Context,
+) -> Result<(Pandoc, String)> {
+    let remote = is_http_url(input);
+    let (bytes, name) = if remote {
+        let page = fetch_page(input, context)?;
+        if load.from.is_none() {
+            load.from = Some(page.format.clone());
+        }
+        let spec = formats::format_spec_with_mode(
+            load.from.as_deref().unwrap_or_default(),
+            CompatMode::Native,
+        );
+        if page.is_html && spec.name == "html" && load.main_content {
+            let mut options = ReaderOptions::default();
+            options.native_features = true;
+            options.extensions = spec.extensions_with_mode(CompatMode::Native)?;
+            let mut doc = clip_html_article(
+                page,
+                &crate::settings::Settings::default(),
+                &options,
+                context,
+            )?;
+            if load.clean {
+                clean_ast_for_llm(&mut doc, None);
+            }
+            return Ok((doc, "html".to_owned()));
+        }
+        let ClippedPage {
+            bytes, final_url, ..
+        } = page;
+        if formats::text_reader_with_mode(&spec.name, CompatMode::Native).is_some() {
+            load.base_url = Some(final_url.clone());
+        }
+        (bytes, final_url)
+    } else {
+        (
+            read_bytes(Some(input), context)?,
+            if input == "-" {
+                String::new()
+            } else {
+                input.to_owned()
+            },
+        )
+    };
+    if let Some(argv) = ocr {
+        let format = load.from.as_deref().unwrap_or_else(|| {
+            crate::convert::format_from_extension(&name)
+                .unwrap_or_else(|| weavon::sniff_format(&bytes).format)
+        });
+        let spec = formats::format_spec_with_mode(format, CompatMode::Native);
+        if spec.name != "pdf" {
+            return Err(Error::Option("Use --ocr with PDF input.".into()));
+        }
+        let mut options = ReaderOptions::default();
+        options.extensions = spec.extensions_with_mode(CompatMode::Native)?;
+        let mut ocr = Ocr {
+            argv,
+            bytes: &bytes,
+            deadline,
+            context: Context::new(Box::new(NativeHost)),
+        };
+        let mut doc = read_pdf_with_fallback(&bytes, &options, context, Some(&mut ocr))?;
+        if load.clean {
+            clean_ast_for_llm(&mut doc, None);
+        }
+        return Ok((doc, "pdf".to_owned()));
+    }
+    let loaded = load_bytes(&bytes, &name, load, context)?;
+    Ok((loaded.doc, loaded.format))
+}
+
+struct RemoteHost(Instant);
+
+impl Host for RemoteHost {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        Context::check_deadline_at(Some(self.0))?;
+        let left = self.0.saturating_duration_since(Instant::now());
+        ConfiguredNativeHost::new(NetworkPolicy::Enabled).fetch(&FetchRequest {
+            timeout: Some(request.timeout.map_or(left, |limit| limit.min(left))),
+            ..*request
+        })
+    }
+}
+
+struct Ocr<'a> {
+    argv: Vec<Text>,
+    bytes: &'a [u8],
+    deadline: Instant,
+    context: Context,
+}
+
+impl PdfPageFallback for Ocr<'_> {
+    fn extract_page(&mut self, page: &PdfPageInfo) -> Option<Vec<Block>> {
+        let (program, arguments) = self.argv.split_first()?;
+        let environment = [
+            (
+                "WEAVON_OCR_PAGE".into(),
+                Some(page.page_number.to_string().into()),
+            ),
+            (
+                "WEAVON_OCR_WIDTH_PT".into(),
+                Some(page.width_pt.to_string().into()),
+            ),
+            (
+                "WEAVON_OCR_HEIGHT_PT".into(),
+                Some(page.height_pt.to_string().into()),
+            ),
+            (
+                "WEAVON_OCR_IMAGE_COUNT".into(),
+                Some(page.image_count.to_string().into()),
+            ),
+        ];
+        let request = ProcessRequest {
+            program,
+            arguments,
+            environment: &environment,
+            input: self.bytes,
+            working_directory: None,
+            max_stdout_bytes: Some(1 << 20),
+            max_stderr_bytes: Some(64 << 10),
+        };
+        let page = page.page_number;
+        let result =
+            match self
+                .context
+                .host()
+                .run_process_until(&request, Some(self.deadline), None)
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    note(&format!("Warning: OCR failed on page {page}. {error}"));
+                    return None;
+                }
+            };
+        if result.exit_code != 0 {
+            note(&format!(
+                "Warning: OCR failed on page {page} with exit code {}.",
+                result.exit_code
+            ));
+            return None;
+        }
+        let Ok(text) = String::from_utf8(result.stdout) else {
+            note(&format!(
+                "Warning: OCR returned invalid UTF-8 on page {page}."
+            ));
+            return None;
+        };
+        let blocks: Vec<_> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut inlines = Vec::new();
+                for word in line.split_whitespace() {
+                    if !inlines.is_empty() {
+                        inlines.push(Inline::Space);
+                    }
+                    inlines.push(Inline::Str(word.into()));
+                }
+                Block::Para(inlines)
+            })
+            .collect();
+        (!blocks.is_empty()).then_some(blocks)
+    }
+}
+
+fn command_words(command: &str) -> Result<Vec<Text>> {
+    if std::path::Path::new(command).is_file() {
+        return Ok(vec![command.into()]);
+    }
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = command.chars();
+    let invalid =
+        || Error::Option("Specify an OCR executable and correctly quoted arguments.".into());
+    while let Some(ch) = chars.next() {
+        match (ch, quote) {
+            ('\\', None | Some('"')) => word.push(chars.next().ok_or_else(invalid)?),
+            ('\'' | '"', None) => quote = Some(ch),
+            (_, Some(end)) if ch == end => quote = None,
+            (_, None) if ch.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word).into());
+                    started = false;
+                }
+                continue;
+            }
+            _ => word.push(ch),
+        }
+        started = true;
+    }
+    if started {
+        words.push(word.into());
+    }
+    if quote.is_some() || words.first().is_none_or(Text::is_empty) {
+        return Err(invalid());
+    }
+    Ok(words)
+}
+
+fn markdown(doc: &Pandoc, clean: bool, context: &mut Context) -> Result<String> {
+    let mut copy;
+    let doc = if clean {
+        doc
+    } else {
+        copy = doc.clone();
+        clean_ast_for_llm(&mut copy, None);
+        &copy
+    };
+    let mode = CompatMode::Native;
+    let writer = formats::writer_with_mode("markdown", mode)
+        .ok_or_else(|| Error::UnknownWriter("markdown".into()))?;
+    let mut options = WriterOptions::default();
+    options.extensions = weavon::FormatSpec::parse("markdown").extensions_with_mode(mode)?;
+    options.wrap_text = weavon::WrapOption::WrapNone;
+    let bytes = writer.write(doc, &options, context)?.into_bytes();
+    String::from_utf8(bytes)
+        .map_err(|_| Error::App("The Markdown writer returned invalid UTF-8.".into()))
+}
+
+fn extraction_json(doc: &Pandoc, format: &str, markdown: &str, context: &Context) -> String {
+    let mut json = JsonWriter::new();
+    json.object(|w| {
+        w.field_str("format", format);
+        w.field_raw("metadata", &value_to_json(&doc.meta));
+        w.field_str("markdown", markdown);
+        w.field("headings", |w| {
+            w.array(|w| {
+                walk::query_blocks(&doc.blocks, |b| {
+                    if let Block::Header(b) = b {
+                        w.item(|w| {
+                            w.object(|w| {
+                                w.field_i64("level", b.0);
+                                w.field_str("id", &b.1.id);
+                                w.field_str("text", &stringify(&b.2));
+                            });
+                        });
+                    }
+                })
+            });
+        });
+        w.field("tables", |w| {
+            w.array(|w| {
+                walk::query_blocks(&doc.blocks, |b| {
+                    if let Block::Table(table) = b {
+                        w.item(|w| {
+                            w.object(|w| {
+                                w.field("headers", |w| rows(w, table.head.rows.iter()));
+                                w.field("rows", |w| {
+                                    rows(
+                                        w,
+                                        table
+                                            .bodies
+                                            .iter()
+                                            .flat_map(|body| body.head.iter().chain(&body.body))
+                                            .chain(&table.foot.rows),
+                                    )
+                                });
+                            });
+                        });
+                    }
+                })
+            });
+        });
+        w.field("links", |w| {
+            w.array(|w| {
+                walk::query_inlines(&doc.blocks, |i| {
+                    if let Inline::Link(link) = i {
+                        w.item(|w| {
+                            w.object(|w| {
+                                w.field_str("text", &stringify(&link.1));
+                                w.field_str("url", &link.2.url);
+                            });
+                        });
+                    }
+                })
+            });
+        });
+        w.field("code_blocks", |w| {
+            w.array(|w| {
+                walk::query_blocks(&doc.blocks, |b| {
+                    if let Block::CodeBlock(b) = b {
+                        w.item(|w| {
+                            w.object(|w| {
+                                let language =
+                                    b.0.classes.iter().find(|c| c.as_str() != "sourceCode");
+                                w.field_opt_str("language", language.map(Text::as_str));
+                                w.field_str("code", &b.1);
+                            });
+                        });
+                    }
+                })
+            });
+        });
+        w.field("citations", |w| {
+            w.array(|w| {
+                walk::query_inlines(&doc.blocks, |i| {
+                    if let Inline::Cite(cite) = i {
+                        for citation in &cite.0 {
+                            w.item_str(&citation.id);
+                        }
+                    }
+                })
+            });
+        });
+        w.field("media", |w| {
+            w.array(|w| {
+                for (path, item) in context.media.iter() {
+                    w.item(|w| {
+                        w.object(|w| {
+                            w.field_str("path", path);
+                            w.field_str("mime_type", &item.mime_type);
+                            w.field_usize("bytes", item.contents.len());
+                        });
+                    });
+                }
+            });
+        });
+        w.field_raw(
+            "diagnostics",
+            &weavon::render_json(context.diagnostics(), context.source_map()),
+        );
+    });
+    let mut result = json.into_string();
+    result.push('\n');
+    result
+}
+
+fn rows<'a>(w: &mut JsonWriter, rows: impl Iterator<Item = &'a Row>) {
+    w.array(|w| {
+        for row in rows {
+            w.item(|w| {
+                w.array(|w| {
+                    for cell in &row.cells {
+                        w.item_str(&stringify_blocks(&cell.content));
+                    }
+                });
+            });
+        }
+    });
+}

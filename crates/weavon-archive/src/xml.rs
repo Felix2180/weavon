@@ -3,17 +3,15 @@
 //! Designed for strict OOXML (DOCX/PPTX/XLSX), ODF (ODT/FODT), EPUB (OPF/NCX),
 //! and future XML readers without recursion on document depth.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use quick_xml::Reader;
-use quick_xml::events::attributes::AttrError;
-use quick_xml::events::{BytesStart, Event};
 use weavon_ast::Text;
 use weavon_core::Limits;
 use weavon_core::shared::named_entity;
+use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scanner};
 
 /// Default maximum bytes expanded by entity references in one document (16 MiB).
 pub const DEFAULT_MAX_ENTITY_BYTES: usize = 16 << 20;
@@ -36,9 +34,8 @@ const ELEMENT_OVERHEAD_BYTES: usize = 64;
 /// Maximum depth of nested entity expansion.
 const MAX_ENTITY_DEPTH: usize = 64;
 
-/// The largest attribute count of a tag that [`Parser::on_start`] checks
-/// for duplicate names itself. `quick_xml` scans linearly up to 32 too.
-const OWN_DUPLICATE_CHECK_MAX: usize = 32;
+/// The largest attribute count for a linear check of resolved names.
+const LINEAR_ATTR_CHECK_MAX: usize = 32;
 
 /// Cap on the initial `Vec` capacity pre-reserved for non-`xmlns` attributes
 /// on a single start tag so attacker-controlled inputs cannot over-allocate
@@ -544,9 +541,6 @@ struct Parser<'a> {
     /// element moves its children to a vector of the exact size, which
     /// saves the growth copies and the spare capacity of each element.
     pending: Vec<XmlNode>,
-    /// The name ranges of the attributes of the current tag, for the
-    /// duplicate check.
-    attr_keys: Vec<Range<usize>>,
     nodes: Vec<XmlNode>,
     fragment: bool,
     namespaces: BTreeMap<Option<Arc<str>>, Vec<Arc<str>>>,
@@ -564,19 +558,6 @@ struct Parser<'a> {
     prefix_cache: Option<(Arc<str>, Option<Arc<str>>, u64)>,
 }
 
-fn new_strict_reader(input: &str) -> Reader<&[u8]> {
-    let mut reader = Reader::from_str(input);
-    let cfg = reader.config_mut();
-    cfg.trim_text(false);
-    // The DOM stack checks close tags and supplies their full error span.
-    cfg.check_end_names = false;
-    cfg.allow_unmatched_ends = true;
-    cfg.allow_dangling_amp = false;
-    cfg.expand_empty_elements = false;
-    cfg.check_comments = true;
-    reader
-}
-
 impl<'a> Parser<'a> {
     fn new(root_input: &'a str, limits: XmlLimits, options: XmlOptions, fragment: bool) -> Self {
         let mut parser = Self {
@@ -585,7 +566,6 @@ impl<'a> Parser<'a> {
             options,
             stack: Vec::new(),
             pending: Vec::new(),
-            attr_keys: Vec::new(),
             nodes: Vec::new(),
             fragment,
             namespaces: BTreeMap::new(),
@@ -668,39 +648,39 @@ impl<'a> Parser<'a> {
             src
         };
         let bom_len = src.len() - input.len();
-        let mut reader = new_strict_reader(input);
+        let mut reader = Scanner::new(input.as_bytes());
         let base_depth = self.stack.len();
         loop {
-            let start = reader.buffer_position() as usize + bom_len;
-            let event = reader.read_event();
-            let end = reader.buffer_position() as usize + bom_len;
+            let start = reader.position() + bom_len;
+            let event = reader.read();
+            let end = reader.position() + bom_len;
             let span = origin.clone().unwrap_or(start..end);
-            let event = event.map_err(|err| {
-                let err_pos = reader.error_position() as usize + bom_len;
-                self.syntax_span(
-                    origin.clone().unwrap_or(err_pos..end.max(err_pos)),
-                    err.to_string(),
-                )
+            let event = event.map_err(|error| {
+                let at = if matches!(error, xml_scan::Error::DoctypeName) {
+                    end - 1
+                } else {
+                    start
+                };
+                self.syntax_span(origin.clone().unwrap_or(at..end), error.message())
             })?;
-            match event {
-                Event::Start(tag) => self.on_start(&tag, &span, false)?,
-                Event::Empty(tag) => self.on_start(&tag, &span, true)?,
-                Event::End(tag) => self.on_end(tag.name().0, span, base_depth)?,
-                Event::Text(text) => {
-                    let content = text.xml10_content();
-                    if content.contains('&') {
-                        return Err(self.syntax_span(span, "unescaped '&' in text"));
+            let body = &input[event.body];
+            match event.kind {
+                Kind::Start | Kind::Empty => {
+                    self.on_start(body, &span, event.kind == Kind::Empty)?
+                }
+                Kind::End => self.on_end(xml_scan::end_name(body), span, base_depth)?,
+                Kind::Text => {
+                    if body.starts_with('&') {
+                        return Err(self.syntax_span(
+                            span,
+                            "entity or character reference not closed: `;` not found before end of input",
+                        ));
                     }
-                    self.push_text(&content, &span)?;
+                    self.push_text(&xml_scan::normalize_text(body), &span)?;
                 }
-                Event::CData(data) => {
-                    let content = data.into_inner();
-                    self.push_text(&content, &span)?;
-                }
-                Event::GeneralRef(ref_ev) => {
-                    self.on_general_ref(&ref_ev, span, entity_depth)?;
-                }
-                Event::DocType(dt) => {
+                Kind::CData => self.push_text(body, &span)?,
+                Kind::Reference => self.on_general_ref(body, span, entity_depth)?,
+                Kind::Doctype => {
                     if entity_depth > 0 {
                         return Err(self.syntax_span(span, "DOCTYPE not allowed inside entity"));
                     }
@@ -713,10 +693,22 @@ impl<'a> Parser<'a> {
                         return Err(self.syntax_span(span, "unexpected DOCTYPE"));
                     }
                     self.seen_doctype = true;
-                    self.parse_doctype(&dt.into_inner(), span)?;
+                    self.parse_doctype(body, span)?;
                 }
-                Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
-                Event::Eof => {
+                Kind::Comment => {
+                    if let Some(at) = body
+                        .find("--")
+                        .or_else(|| body.ends_with('-').then(|| body.len() - 1))
+                    {
+                        let at = start + "<!--".len() + at;
+                        return Err(self.syntax_span(
+                            origin.clone().unwrap_or(at..end),
+                            "forbidden string `--` was found in a comment",
+                        ));
+                    }
+                }
+                Kind::Declaration | Kind::Pi => {}
+                Kind::Eof => {
                     if self.stack.len() > base_depth
                         && let Some(open) = self.stack.last()
                     {
@@ -731,12 +723,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn on_start(
-        &mut self,
-        tag: &BytesStart<'_>,
-        span: &Range<usize>,
-        empty: bool,
-    ) -> Result<(), XmlError> {
+    fn on_start(&mut self, tag: &str, span: &Range<usize>, empty: bool) -> Result<(), XmlError> {
         if !self.fragment && !self.nodes.is_empty() {
             return Err(self.syntax_span(span.clone(), "multiple root elements"));
         }
@@ -744,9 +731,12 @@ impl<'a> Parser<'a> {
             return Err(XmlError::Depth(self.limits.max_depth));
         }
 
-        let raw_name = tag.name().0;
+        let (raw_name, raw_attrs) = xml_scan::split_name(tag);
         if raw_name.is_empty() {
             return Err(self.syntax_span(span.clone(), "empty element name"));
+        }
+        if !self.fragment && !xml_scan::is_name(raw_name) {
+            return Err(self.syntax_span(span.clone(), "invalid element name"));
         }
 
         let mut ns_decls: Vec<(Option<Arc<str>>, Arc<str>)> = Vec::new();
@@ -755,50 +745,32 @@ impl<'a> Parser<'a> {
         // declarations of the whole tag are known.
         let mut attrs: Vec<(QName, Text)> = Vec::new();
 
-        // Estimate non-xmlns attribute capacity safely without trusting it for
-        // duplicate-detection complexity.
-        let attr_bound = count_unquoted_eq(tag.attributes_raw().as_bytes());
-        // Track duplicate attribute keys linearly in the reused `self.attr_keys`
-        // buffer for small tags, and switch dynamically to a hash map once the
-        // actual parsed attribute count exceeds `OWN_DUPLICATE_CHECK_MAX` (32).
-        let mut attributes = tag.attributes();
-        attributes.with_checks(false);
-        let tag_bytes = tag.as_bytes();
-        let tag_start = tag_bytes.as_ptr() as usize;
-        self.attr_keys.clear();
-        let mut attr_key_set: Option<HashMap<&[u8], usize>> = None;
-        for attr_res in attributes {
-            let attr = attr_res.map_err(|err| self.syntax_span(span.clone(), err.to_string()))?;
-            let key = attr.key.0;
-            let key_bytes = key.as_bytes();
-            let start = (key.as_ptr() as usize).wrapping_sub(tag_start);
-            if let Some(seen) = attr_key_set.as_mut() {
-                if let Some(&prev_start) = seen.get(key_bytes) {
-                    let err = AttrError::Duplicated(start, prev_start);
-                    return Err(self.syntax_span(span.clone(), err.to_string()));
-                }
-                seen.insert(key_bytes, start);
-            } else {
-                let same = |r: &&Range<usize>| tag_bytes.get((*r).clone()) == Some(key_bytes);
-                if let Some(prev) = self.attr_keys.iter().find(same) {
-                    let err = AttrError::Duplicated(start, prev.start);
-                    return Err(self.syntax_span(span.clone(), err.to_string()));
-                }
-                if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
-                    self.attr_keys.push(start..start + key.len());
-                } else {
-                    let mut seen = HashMap::with_capacity(OWN_DUPLICATE_CHECK_MAX * 2);
-                    for r in &self.attr_keys {
-                        if let Some(prev_key) = tag_bytes.get(r.clone()) {
-                            seen.insert(prev_key, r.start);
-                        }
-                    }
-                    seen.insert(key_bytes, start);
-                    attr_key_set = Some(seen);
-                }
+        let attr_bound = count_unquoted_eq(raw_attrs.as_bytes());
+        let mut attributes = Attributes::new(tag, raw_name.len());
+        let mut names = AttributeNames::new(tag);
+        while let Some(attr) = attributes.read().map_err(|error| {
+            self.syntax_span(
+                span.clone(),
+                format!("position {}: malformed attribute", error.at),
+            )
+        })? {
+            if let Some(previous) = names.insert(&attr) {
+                return Err(self.syntax_span(
+                    span.clone(),
+                    format!(
+                        "position {}: duplicated attribute, previous declaration at position {previous}",
+                        attr.at,
+                    ),
+                ));
             }
-            let raw_val_str = attr.value.as_ref();
-            let value = self.expand_attr_value(raw_val_str, span)?;
+            let key = attr.name;
+            if !self.fragment && !xml_scan::is_name(key) {
+                return Err(self.syntax_span(span.clone(), "invalid attribute name"));
+            }
+            if !self.fragment && attr.value.contains('<') {
+                return Err(self.syntax_span(span.clone(), "unescaped '<' in attribute"));
+            }
+            let value = self.expand_attr_value(attr.value, span)?;
             if value.len() > self.limits.max_attr_bytes {
                 return Err(XmlError::EntityBudget);
             }
@@ -1086,7 +1058,7 @@ impl<'a> Parser<'a> {
         if attrs.len() <= 1 {
             return Ok(());
         }
-        if attrs.len() <= OWN_DUPLICATE_CHECK_MAX {
+        if attrs.len() <= LINEAR_ATTR_CHECK_MAX {
             for i in 1..attrs.len() {
                 let (name, _) = &attrs[i];
                 let Some(ns) = &name.ns else {
@@ -1255,75 +1227,48 @@ impl<'a> Parser<'a> {
         };
         let subset = &raw[start..start + rel_end];
         let mut cur = subset;
-        while let Some(decl_idx) = cur.find("<!") {
-            cur = &cur[decl_idx + 2..];
-            if let Some(after_comment) = cur.strip_prefix("--") {
-                if let Some(end_c) = after_comment.find("-->") {
-                    cur = &after_comment[end_c + 3..];
-                } else {
-                    return Err(self.syntax_span(span, "unclosed comment in DTD"));
-                }
+        while let Some(at) = cur.find('<') {
+            cur = &cur[at..];
+            let Some(length) = xml_scan::dtd_markup_len(cur.as_bytes()) else {
+                return Err(self.syntax_span(span, "unclosed markup in DTD"));
+            };
+            let (markup, next) = cur.split_at(length);
+            cur = next;
+            let Some(rest) = markup.strip_prefix("<!ENTITY").filter(|rest| {
+                rest.as_bytes()
+                    .first()
+                    .is_some_and(|&b| xml_scan::is_space(b))
+            }) else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            if rest.starts_with('%') {
                 continue;
             }
-            if let Some(after_ent) = cur.strip_prefix("ENTITY")
-                && after_ent
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_whitespace())
-            {
-                let rest = after_ent.trim_start();
-                // Skip parameter entities (`<!ENTITY % ...>`).
-                if rest.starts_with('%') {
-                    if let Some(gt) = rest.find('>') {
-                        cur = &rest[gt + 1..];
-                    } else {
-                        break;
-                    }
-                    continue;
+            let (name, after_name) = xml_scan::split_name(rest);
+            let after_name = after_name.trim_start();
+            let Some(&quote @ (b'"' | b'\'')) = after_name.as_bytes().first() else {
+                // Skip external entities.
+                continue;
+            };
+            let body = &after_name[1..];
+            if let Some(end_q) = body.find(char::from(quote)) {
+                let value = &body[..end_q];
+                if self.entities.len() >= self.limits.max_entities {
+                    return Err(XmlError::EntityBudget);
                 }
-                let name_end = rest
-                    .find(|c: char| c.is_ascii_whitespace())
-                    .unwrap_or(rest.len());
-                let name = &rest[..name_end];
-                let after_name = rest[name_end..].trim_start();
-                if let Some(quote) = after_name.as_bytes().first().copied()
-                    && (quote == b'"' || quote == b'\'')
-                {
-                    let body = &after_name[1..];
-                    if let Some(end_q) = body.find(char::from(quote)) {
-                        let val = &body[..end_q];
-                        if self.entities.len() >= self.limits.max_entities {
-                            return Err(XmlError::EntityBudget);
-                        }
-                        // First declaration wins per XML 1.0 §4.2.
-                        if !self.entities.contains_key(name) {
-                            self.charge_dom(1, name.len().saturating_add(val.len()))?;
-                            self.entities.insert(Text::from(name), Text::from(val));
-                        }
-                        let after_val = &body[end_q + 1..];
-                        if let Some(gt) = after_val.find('>') {
-                            cur = &after_val[gt + 1..];
-                            continue;
-                        }
-                    }
+                // The first declaration wins.
+                if !self.entities.contains_key(name) {
+                    self.charge_dom(1, name.len().saturating_add(value.len()))?;
+                    self.entities.insert(Text::from(name), Text::from(value));
                 }
-                // External entity or unrecognized form: ignore without fetching.
-                if let Some(gt) = after_name.find('>') {
-                    cur = &after_name[gt + 1..];
-                } else {
-                    break;
-                }
-            } else if let Some(gt) = cur.find('>') {
-                cur = &cur[gt + 1..];
-            } else {
-                break;
             }
         }
         Ok(())
     }
 }
 
-fn resolve_builtin_or_char_ref(name: &str) -> Option<Result<String, &'static str>> {
+pub(crate) fn resolve_builtin_or_char_ref(name: &str) -> Option<Result<String, &'static str>> {
     match name {
         "amp" => Some(Ok("&".to_owned())),
         "lt" => Some(Ok("<".to_owned())),
@@ -1394,40 +1339,39 @@ fn is_valid_xml_char(ch: char) -> bool {
 mod tests {
     use super::*;
 
-    /// The error of `quick_xml` for the first duplicate attribute of `tag`.
-    fn quick_xml_duplicate_error(tag: &str) -> Text {
-        let mut reader = new_strict_reader(tag);
-        let Ok(Event::Empty(start)) = reader.read_event() else {
-            return Text::default();
-        };
-        weavon_ast::Text::from(
-            start
-                .attributes()
-                .find_map(Result::err)
-                .map(|err| err.to_string())
-                .unwrap_or_default(),
-        )
-    }
-
     #[test]
-    fn duplicate_attributes_give_the_error_of_quick_xml() {
+    fn duplicate_attributes_report_both_offsets() {
         let many: String = (0..40).map(|i| format!(" a{i}=\"1\"")).collect();
-        let cases = [
-            r#"<e x="1" y="2" x="3"/>"#.to_owned(),
-            r#"<p:e xmlns:p="u" p:x="1" xmlns:p="v"/>"#.to_owned(),
-            format!("<e{many} a3=\"2\"/>"),
-            format!("<e{many}/>"),
-        ];
-        for tag in cases {
-            let expected = quick_xml_duplicate_error(&tag);
-            let detail = match parse(&tag, &XmlLimits::default(), XmlOptions::default()) {
-                Err(XmlError::Syntax { detail, .. }) => detail,
-                Ok(_) => Text::default(),
-                Err(other) => other.to_string().into(),
+        for (tag, key) in [
+            (r#"<e x="1" y="2" x="3"/>"#.to_owned(), "x="),
+            (
+                r#"<p:e xmlns:p="u" p:x="1" xmlns:p="v"/>"#.to_owned(),
+                "xmlns:p=",
+            ),
+            (format!("<e{many} a3=\"2\"/>"), "a3="),
+        ] {
+            let first = tag.find(key).expect("first attribute") - 1;
+            let last = tag.rfind(key).expect("last attribute") - 1;
+            let result = parse(&tag, &XmlLimits::default(), XmlOptions::default());
+            let Err(XmlError::Syntax { detail, .. }) = result else {
+                unreachable!("expected duplicate attribute error for {tag}");
             };
-            assert_eq!(detail, expected, "{tag}");
+            assert_eq!(
+                detail,
+                format!(
+                    "position {last}: duplicated attribute, previous declaration at position {first}"
+                ),
+                "{tag}",
+            );
         }
-        assert!(quick_xml_duplicate_error(r#"<e x="1" x="2"/>"#).contains("duplicated"));
+        assert!(
+            parse(
+                &format!("<e{many}/>"),
+                &XmlLimits::default(),
+                XmlOptions::default()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1589,6 +1533,37 @@ mod tests {
             parse(&bomb, &limits, XmlOptions::default()).err(),
             Some(XmlError::EntityBudget)
         );
+    }
+
+    #[test]
+    fn skips_comments_and_instructions_in_the_dtd() {
+        let input = r#"<!DOCTYPE doc SYSTEM "external[>id" [
+            <?example ]> <!ENTITY value "wrong"> ?>
+            <!-- ]> <!ENTITY value "wrong"> -->
+            <!ENTITY value "correct > ]">
+        ]><doc>&value;</doc>"#;
+        let doc = parse(input, &XmlLimits::default(), XmlOptions::default()).expect("XML with DTD");
+        assert_eq!(doc.root.text(), "correct > ]");
+    }
+
+    #[test]
+    fn rejects_malformed_attribute_syntax() {
+        for input in [
+            r#"<a x="1"y="2"/>"#,
+            r#"<a x = 1/>"#,
+            r#"<a 1x="1"/>"#,
+            r#"<a x="1">"#,
+            r#"<a x="1/>"#,
+            r#"<a x="<"/>"#,
+        ] {
+            assert!(
+                matches!(
+                    parse(input, &XmlLimits::default(), XmlOptions::default()),
+                    Err(XmlError::Syntax { .. })
+                ),
+                "{input}"
+            );
+        }
     }
 
     #[test]

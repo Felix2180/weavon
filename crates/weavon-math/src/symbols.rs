@@ -76,6 +76,22 @@ pub(crate) fn is_sized_delimiter(name: &str) -> bool {
     table.contains(&table.sized, name)
 }
 
+/// Returns `true` when `code` is in the MathML unprintable range table.
+pub(crate) fn is_unprintable(code: u32) -> bool {
+    table()
+        .unprintable
+        .binary_search_by(|&(start, end)| {
+            if end < code {
+                std::cmp::Ordering::Less
+            } else if start > code {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
 type Span = (u16, u16);
 
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/symbols.zlib"));
@@ -91,6 +107,7 @@ struct Table {
     accents: Vec<Span>,
     delimiters: Vec<Span>,
     sized: Vec<Span>,
+    unprintable: Vec<(u32, u32)>,
 }
 
 fn table() -> &'static Table {
@@ -130,6 +147,17 @@ impl Table {
         let accents = read_rows(&mut input, |row| Some(span(row)))?;
         let delimiters = read_rows(&mut input, |row| Some(span(row)))?;
         let sized = read_rows(&mut input, |row| Some(span(row)))?;
+        let unprintable_count = read_len(&mut input)?;
+        let mut unprintable = Vec::with_capacity(unprintable_count);
+        let mut prev = 0u32;
+        for _ in 0..unprintable_count {
+            let gap = read_varint(&mut input)?;
+            let span_len = read_varint(&mut input)?;
+            let start = prev.checked_add(gap)?;
+            let end = start.checked_add(span_len)?;
+            unprintable.push((start, end));
+            prev = end;
+        }
         if !input.is_empty() {
             return None;
         }
@@ -143,6 +171,7 @@ impl Table {
             accents,
             delimiters,
             sized,
+            unprintable,
         })
     }
 
@@ -169,6 +198,23 @@ fn read_len(input: &mut &[u8]) -> Option<usize> {
     let (len, rest) = input.split_first_chunk()?;
     *input = rest;
     Some(usize::from(u16::from_le_bytes(*len)))
+}
+
+fn read_varint(input: &mut &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let (&byte, rest) = input.split_first()?;
+        *input = rest;
+        value |= u32::from(byte & 0x7F).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift >= 32 {
+            return None;
+        }
+    }
 }
 
 fn read_rows<const N: usize, T>(

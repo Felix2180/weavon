@@ -1,0 +1,1030 @@
+//! End-to-end integration tests for Wave 5C:
+//! - Live data tables in `x_include` (`.csv`, `.tsv`, `.xlsx`, `.json`)
+//! - Multi-target `weavon.yaml` book builds (`pdf`, `epub`, `docx`, `html` + `search.json`)
+//! - `BatchCache` compiled template reuse
+//! - `weavon init --template paper|resume|book|slides|invoice|report`
+//! - Pandoc 3.13 compat isolation for `build`, `init`, and `x_include`
+
+#![allow(
+    clippy::expect_used,
+    reason = "integration test failures stop on unexpected I/O or process errors"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use weavon::ast::Block;
+use weavon::cache::BatchCache;
+use weavon::include::{IncludeOptions, expand_includes};
+use weavon::{CompatMode, Context, PureHost, ReaderOptions, default_extensions, formats};
+use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveWriter};
+
+const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
+
+struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "weavon-wave5-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("clean old work dir");
+        }
+        std::fs::create_dir_all(dir.join(".git")).expect("create work dir");
+        Work(dir)
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+
+    fn write(&self, rel: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.path(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        std::fs::write(&path, contents).expect("write fixture file");
+        path
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> Run {
+    let output = Command::new(WEAVON)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.join(".home"))
+        .output()
+        .expect("run weavon binary");
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn build_minimal_xlsx() -> Vec<u8> {
+    const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const S: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+    let root_rels = format!(
+        r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let workbook = format!(
+        r#"<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="Overview" r:id="rId1"/><sheet name="Quarterly" r:id="rId2"/></sheets></workbook>"#
+    );
+    let wb_rels = format!(
+        r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{R}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#
+    );
+    let sheet1 = format!(
+        r#"<worksheet xmlns="{S}"><sheetData><row><c r="A1" t="inlineStr"><is><t>Key</t></is></c><c r="B1" t="inlineStr"><is><t>Val</t></is></c></row><row><c r="A2" t="inlineStr"><is><t>Status</t></is></c><c r="B2" t="inlineStr"><is><t>OK</t></is></c></row></sheetData></worksheet>"#
+    );
+    let sheet2 = format!(
+        r#"<worksheet xmlns="{S}"><sheetData>
+<row><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>Q1</t></is></c><c r="C1" t="inlineStr"><is><t>Q2</t></is></c><c r="D1" t="inlineStr"><is><t>Q3</t></is></c></row>
+<row><c r="A2" t="inlineStr"><is><t>North</t></is></c><c r="B2"><v>120</v></c><c r="C2"><v>145</v></c><c r="D2"><v>160</v></c></row>
+<row><c r="A3" t="inlineStr"><is><t>South</t></is></c><c r="B3"><v>95</v></c><c r="C3"><v>110</v></c><c r="D3"><v>130</v></c></row>
+<row><c r="A4" t="inlineStr"><is><t>West</t></is></c><c r="B4"><v>210</v></c><c r="C4"><v>225</v></c><c r="D4"><v>240</v></c></row>
+</sheetData></worksheet>"#
+    );
+    let mut zip = ArchiveWriter::new();
+    for (name, body) in [
+        ("_rels/.rels", root_rels),
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/worksheets/sheet1.xml", sheet1),
+        ("xl/worksheets/sheet2.xml", sheet2),
+    ] {
+        zip.write_deflated(name, body.as_bytes())
+            .expect("write zip entry");
+    }
+    zip.finish().expect("finish xlsx zip")
+}
+
+#[test]
+fn live_data_table_includes_csv_tsv_xlsx_and_json() {
+    let work = Work::new("live-tables");
+    work.write(
+        "data/people.csv",
+        "Name,Role,Score\nAlice,Engineer,98\nBob,Designer,91\nCara,Ops,87\n",
+    );
+    work.write(
+        "data/metrics.tsv",
+        "Metric\tValue\nLatency\t14ms\nMemory\t32MB\n",
+    );
+    work.write("data/sales.xlsx", build_minimal_xlsx());
+    work.write(
+        "data/api.json",
+        r#"{
+  "data": {
+    "items": [
+      {"service": "pdf", "ms": 18, "ok": true},
+      {"service": "epub", "ms": 11, "note": "v3"},
+      {"service": "docx", "ms": 15}
+    ]
+  },
+  "a/b": {
+    "m~n": [
+      ["Col1", "Col2"],
+      ["X", "10"],
+      ["Y", "20"]
+    ]
+  }
+}"#,
+    );
+    work.write(
+        "doc.md",
+        "\
+# Live Data Report
+
+::: {.include file=\"data/people.csv\" columns=\"Score,Name\" limit=\"2\" caption=\"Top Two\"}
+:::
+
+!include data/people.csv header=false columns=1,2 limit=2
+
+{{< include data/metrics.tsv caption=\"System Metrics\" >}}
+
+::: {.include file=\"data/sales.xlsx\" sheet=\"Quarterly\" range=\"A1:C3\" caption=\"Quarterly Sales\"}
+:::
+
+::: {.include file=\"data/api.json\" pointer=\"/data/items\" columns=\"service,ms,note\" limit=\"2\" caption=\"API Timings\"}
+:::
+
+!include data/api.json pointer=\"/a~1b/m~0n\" header=true
+",
+    );
+
+    let res = run_in(
+        &work.0,
+        &["-f", "markdown+x_include", "-t", "html", "doc.md"],
+    );
+    assert_eq!(res.code, 0, "stderr: {}", res.stderr);
+    let html = &res.stdout;
+
+    // CSV checks: reordered columns, limit=2 excludes Cara, caption present.
+    assert!(html.contains("<caption>Top Two</caption>"), "{html}");
+    assert!(html.contains("<th>Score</th>") && html.contains("<th>Name</th>"));
+    assert!(html.contains("<td>98</td>") && html.contains("<td>Alice</td>"));
+    assert!(html.contains("<td>Bob</td>"));
+    assert!(!html.contains("Cara"), "limit=2 should exclude Cara");
+
+    // TSV check.
+    assert!(html.contains("<caption>System Metrics</caption>"), "{html}");
+    assert!(html.contains("<td>14ms</td>") && html.contains("<td>32MB</td>"));
+
+    // XLSX check: sheet="Quarterly", range="A1:C3" includes Region/Q1/Q2 + North/South, excludes Q3 & West.
+    assert!(
+        html.contains("<caption>Quarterly Sales</caption>"),
+        "{html}"
+    );
+    assert!(html.contains("<th>Region</th>") && html.contains("<th>Q2</th>"));
+    assert!(html.contains("<td>North</td>") && html.contains("<td>145.0</td>"));
+    assert!(html.contains("<td>South</td>") && html.contains("<td>110.0</td>"));
+    assert!(!html.contains("West"), "A1:C3 should exclude row 4 West");
+    assert!(
+        !html.contains("<th>Q3</th>"),
+        "A1:C3 should exclude col D Q3"
+    );
+
+    // JSON object array + RFC 6901 pointer.
+    assert!(html.contains("<caption>API Timings</caption>"), "{html}");
+    assert!(html.contains("<th>service</th>") && html.contains("<th>note</th>"));
+    assert!(html.contains("<td>pdf</td>") && html.contains("<td>v3</td>"));
+    assert!(
+        !html.contains("<td>docx</td>"),
+        "limit=2 excludes third item"
+    );
+
+    // JSON array of arrays + RFC 6901 ~1 and ~0 unescaping.
+    assert!(html.contains("<th>Col1</th>") && html.contains("<th>Col2</th>"));
+    assert!(html.contains("<td>X</td>") && html.contains("<td>20</td>"));
+}
+
+#[test]
+fn live_data_includes_enforce_security_jail_and_cell_limit() {
+    let work = Work::new("live-security");
+    work.write("outside.csv", "Secret,Val\nKey,12345\n");
+    work.write("sub/doc.md", "!include ../outside.csv\n");
+
+    let res = run_in(
+        &work.0,
+        &["-f", "markdown+x_include", "-t", "html", "sub/doc.md"],
+    );
+    assert_ne!(res.code, 0, "path traversal must fail");
+    assert!(
+        res.stderr.contains("E_INCLUDE_OUTSIDE_ROOT"),
+        "expected E_INCLUDE_OUTSIDE_ROOT, got: {}",
+        res.stderr
+    );
+    assert!(!res.stdout.contains("12345"));
+
+    // Symlink escaping root must also fail with E_INCLUDE_OUTSIDE_ROOT.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(work.path("outside.csv"), work.path("sub/escape.csv"))
+            .expect("create symlink");
+        work.write("sub/link.md", "!include escape.csv\n");
+        let link_res = run_in(
+            &work.0,
+            &["-f", "markdown+x_include", "-t", "html", "sub/link.md"],
+        );
+        assert_ne!(link_res.code, 0, "symlink escape must fail");
+        assert!(
+            link_res.stderr.contains("E_INCLUDE_OUTSIDE_ROOT"),
+            "expected E_INCLUDE_OUTSIDE_ROOT for symlink, got: {}",
+            link_res.stderr
+        );
+    }
+
+    // Enforce max_table_cells budget via library Context limits.
+    let mut host = PureHost::sandboxed();
+    host.files.insert(
+        "wide.csv".into(),
+        b"A,B,C,D\n1,2,3,4\n5,6,7,8\n9,10,11,12\n".to_vec(),
+    );
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.limits.max_table_cells = 8;
+    let reader =
+        formats::text_reader_with_mode("markdown", CompatMode::Native).expect("markdown reader");
+    let mut ropts = ReaderOptions::default();
+    ropts.extensions = default_extensions("markdown");
+    let mut doc = reader
+        .read(
+            &weavon::Sources::from_text("!include wide.csv\n"),
+            &ropts,
+            &mut ctx,
+        )
+        .expect("read markdown");
+    let err = expand_includes(
+        &mut doc,
+        &IncludeOptions {
+            source_file: Some("main.md".to_owned()),
+            ..IncludeOptions::default()
+        },
+        &mut ctx,
+    );
+    assert!(err.is_err(), "table exceeding max_table_cells must error");
+    assert_eq!(ctx.diagnostics()[0].code, "E_INCLUDE_BUDGET");
+}
+
+#[test]
+fn batch_cache_reuses_compiled_arc_template_across_threads() {
+    let cache = BatchCache::new();
+    let src = "<!doctype html><title>$title$</title><main>$body$</main>";
+    let first = cache
+        .get_or_compile_template_source("book.html", src, 64, &mut |_| {
+            Err(weavon::Error::Template("none".into()))
+        })
+        .expect("compile template");
+    assert_eq!(cache.stats().misses, 1);
+    assert_eq!(cache.stats().hits, 0);
+
+    let shared: Vec<_> = std::thread::scope(|scope| {
+        (0..4)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    cache
+                        .get_or_compile_template_source("book.html", src, 64, &mut |_| {
+                            Err(weavon::Error::Template("none".into()))
+                        })
+                        .expect("cache hit")
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().expect("thread join"))
+            .collect()
+    });
+    for tpl in &shared {
+        assert!(Arc::ptr_eq(&first, tpl), "expected identical Arc<Template>");
+    }
+    let stats = cache.stats();
+    assert_eq!(stats.misses, 1);
+    assert_eq!(stats.hits, 4);
+}
+
+#[test]
+fn init_all_six_templates_and_build_multi_target_book() {
+    let work = Work::new("init-templates");
+    let expected: &[(&str, &[&str])] = &[
+        ("paper", &["weavon.yaml", "paper.md", "refs.bib"]),
+        ("resume", &["weavon.yaml", "resume.md"]),
+        (
+            "book",
+            &["weavon.yaml", "ch01.md", "ch02.md", "data/metrics.csv"],
+        ),
+        ("slides", &["weavon.yaml", "slides.md"]),
+        ("invoice", &["weavon.yaml", "invoice.md", "items.csv"]),
+        ("report", &["weavon.yaml", "report.md"]),
+    ];
+
+    for (name, files) in expected {
+        let dir_rel = format!("tpl-{name}");
+        let res = run_in(&work.0, &["init", "--template", name, "--dir", &dir_rel]);
+        assert_eq!(res.code, 0, "{name}: {}", res.stderr);
+        for file in *files {
+            assert!(
+                work.path(&format!("{dir_rel}/{file}")).is_file(),
+                "{name}: missing {file}"
+            );
+        }
+
+        // Refuses overwrite without --force and leaves existing file intact.
+        let marker_path = work.path(&format!("{dir_rel}/weavon.yaml"));
+        let original = std::fs::read_to_string(&marker_path).expect("read original yaml");
+        std::fs::write(&marker_path, "title: Custom\n").expect("mutate yaml");
+        let refused = run_in(&work.0, &["init", "--template", name, "--dir", &dir_rel]);
+        assert_eq!(refused.code, 4, "{name}: expected refusal without --force");
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).expect("read after refusal"),
+            "title: Custom\n"
+        );
+
+        // Overwrites cleanly with --force.
+        let forced = run_in(
+            &work.0,
+            &["init", "--template", name, "--dir", &dir_rel, "--force"],
+        );
+        assert_eq!(forced.code, 0, "{name}: {}", forced.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).expect("read after force"),
+            original
+        );
+
+        // Every template is immediately buildable with `weavon build --trust-config`.
+        let proj_dir = work.path(&dir_rel);
+        let built = run_in(&proj_dir, &["build", "--trust-config"]);
+        assert_eq!(
+            built.code, 0,
+            "weavon build failed for template '{name}': {}",
+            built.stderr
+        );
+        assert!(
+            proj_dir.join("dist/index.html").is_file(),
+            "{name}: missing dist/index.html"
+        );
+    }
+
+    // M8: slides template hides `.notes` in HTML CSS and omits speaker notes from PDF.
+    let slides_dir = work.path("tpl-slides");
+    let slides_html =
+        std::fs::read_to_string(slides_dir.join("dist/index.html")).expect("read slides html");
+    assert!(
+        slides_html.contains("div.notes { display: none; }"),
+        "slides HTML must hide speaker notes via CSS: {slides_html}"
+    );
+    let slides_pdf_text = run_in(
+        &slides_dir,
+        &["-f", "pdf", "-t", "plain", "dist/slides.pdf"],
+    );
+    assert_eq!(
+        slides_pdf_text.code, 0,
+        "read slides.pdf: {}",
+        slides_pdf_text.stderr
+    );
+    assert!(
+        slides_pdf_text
+            .stdout
+            .contains("Quarterly Architecture Review")
+            && slides_pdf_text.stdout.contains("Pipeline Overview"),
+        "slides PDF missing slide headings: {}",
+        slides_pdf_text.stdout
+    );
+    assert!(
+        !slides_pdf_text.stdout.contains("Welcome everyone")
+            && !slides_pdf_text
+                .stdout
+                .contains("Highlight shared BatchCache"),
+        "slides PDF must omit speaker notes: {}",
+        slides_pdf_text.stdout
+    );
+
+    // L3: report template renders `> [!NOTE]` as a styled callout rather than literal `[!NOTE]`.
+    let report_html =
+        std::fs::read_to_string(work.path("tpl-report/dist/index.html")).expect("read report html");
+    assert!(
+        report_html.contains("callout") && !report_html.contains("[!NOTE]"),
+        "report HTML must render styled callout instead of literal [!NOTE]: {report_html}"
+    );
+
+    // L4: paper template PDF renders math cleanly with zero `?` replacement glyphs.
+    let paper_dir = work.path("tpl-paper");
+    let paper_pdf_text = run_in(&paper_dir, &["-f", "pdf", "-t", "plain", "dist/paper.pdf"]);
+    assert_eq!(
+        paper_pdf_text.code, 0,
+        "read paper.pdf: {}",
+        paper_pdf_text.stderr
+    );
+    assert!(
+        !paper_pdf_text.stdout.contains('?'),
+        "paper PDF must not contain `?` replacement glyphs: {}",
+        paper_pdf_text.stdout
+    );
+    assert!(
+        paper_pdf_text.stdout.contains("Vance") && paper_pdf_text.stdout.contains("Methodology"),
+        "paper PDF missing expected content: {}",
+        paper_pdf_text.stdout
+    );
+
+    // Deep verification of the multi-target `book` template outputs.
+    let book_dir = work.path("tpl-book");
+    let pdf_bytes = std::fs::read(book_dir.join("dist/book.pdf")).expect("read book.pdf");
+    assert!(
+        pdf_bytes.starts_with(b"%PDF-1.7"),
+        "book.pdf must be a valid PDF 1.7 file"
+    );
+    assert!(pdf_bytes.len() > 1000, "book.pdf unexpectedly small");
+
+    let epub_bytes = std::fs::read(book_dir.join("dist/book.epub")).expect("read book.epub");
+    let mut epub =
+        Archive::open(&epub_bytes, ArchiveLimits::default()).expect("open book.epub zip");
+    assert_eq!(
+        epub.read("mimetype").expect("read mimetype").as_deref(),
+        Some(b"application/epub+zip".as_slice())
+    );
+    let epub_entries = epub.entry_names().join("\n");
+    assert!(
+        epub_entries.contains("ch001.xhtml") && epub_entries.contains("ch002.xhtml"),
+        "expected multi-chapter EPUB entries, got: {epub_entries}"
+    );
+    let ch1_xhtml = String::from_utf8(
+        epub.read("EPUB/text/ch001.xhtml")
+            .expect("read ch1")
+            .expect("ch1 present"),
+    )
+    .expect("utf8 ch1");
+    assert!(
+        ch1_xhtml.contains("sec:metrics") && ch1_xhtml.contains("tbl:metrics"),
+        "cross-chapter references must resolve in EPUB: {ch1_xhtml}"
+    );
+
+    let docx_bytes = std::fs::read(book_dir.join("dist/book.docx")).expect("read book.docx");
+    let mut docx =
+        Archive::open(&docx_bytes, ArchiveLimits::default()).expect("open book.docx zip");
+    let doc_xml = String::from_utf8(
+        docx.read("word/document.xml")
+            .expect("read word/document.xml")
+            .expect("document.xml present"),
+    )
+    .expect("utf8 document.xml");
+    assert!(
+        doc_xml.contains("Foundations")
+            && doc_xml.contains("Benchmarks and Metrics")
+            && doc_xml.contains("PDF 1.7"),
+        "DOCX must contain assembled chapters and live CSV table"
+    );
+
+    let html = std::fs::read_to_string(book_dir.join("dist/index.html")).expect("read index.html");
+    assert!(html.contains("<nav id=\"book-toc\""), "missing sidebar TOC");
+    assert!(
+        html.contains("id=\"chapter-1\"") && html.contains("id=\"chapter-2\""),
+        "expected chapter sections"
+    );
+    assert!(
+        html.contains("href=\"#sec:metrics\"")
+            && html.contains("href=\"#tbl:metrics\"")
+            && html.contains("href=\"#sec:foundations\""),
+        "cross-chapter references must resolve in HTML: {html}"
+    );
+    assert!(
+        html.contains("PDF 1.7") && html.contains("EPUB 3"),
+        "live CSV metrics table must appear in HTML"
+    );
+    assert!(html.contains("<svg"), "Mermaid diagram must render to SVG");
+    assert!(
+        html.contains("search.json") && !html.contains("<script src="),
+        "HTML must use self-contained inline search with zero external scripts"
+    );
+    assert!(
+        !html.contains("@sec:metrics") && !html.contains("@tbl:metrics"),
+        "no unresolved crossref syntax may remain"
+    );
+
+    let search_raw =
+        std::fs::read_to_string(book_dir.join("dist/search.json")).expect("read search.json");
+    let search_val: serde_json::Value =
+        serde_json::from_str(&search_raw).expect("search.json is valid JSON");
+    let arr = search_val.as_array().expect("search.json is array");
+    assert!(arr.len() >= 2, "expected indexed sections: {search_raw}");
+    assert!(
+        search_raw.contains("sec:foundations") && search_raw.contains("sec:metrics"),
+        "search.json must index chapter anchors: {search_raw}"
+    );
+
+    // Verify `--target pdf,html` subsetting builds only requested targets.
+    let subset = run_in(
+        &book_dir,
+        &[
+            "build",
+            "--trust-config",
+            "--target",
+            "pdf,html",
+            "--output-dir",
+            "subset",
+        ],
+    );
+    assert_eq!(subset.code, 0, "subset build: {}", subset.stderr);
+    assert!(book_dir.join("subset/book.pdf").is_file());
+    assert!(book_dir.join("subset/index.html").is_file());
+    assert!(book_dir.join("subset/search.json").is_file());
+    // Verify `paper` rendered citations from refs.bib and `invoice` expanded live items.csv.
+    let paper_html =
+        std::fs::read_to_string(work.path("tpl-paper/dist/index.html")).expect("read paper html");
+    assert!(
+        paper_html.contains("Vance") && paper_html.contains("Structured Document Compilers"),
+        "paper build must resolve BibTeX citations: {paper_html}"
+    );
+    let invoice_html = std::fs::read_to_string(work.path("tpl-invoice/dist/index.html"))
+        .expect("read invoice html");
+    assert!(
+        invoice_html.contains("Architecture Design") && invoice_html.contains("$3600"),
+        "invoice build must include live items.csv table: {invoice_html}"
+    );
+
+    // Verify map-style `targets:` with per-target PDF preset/standard and HTML search.
+    let map_work = Work::new("map-targets");
+    map_work.write(
+        "weavon.yaml",
+        "\
+title: \"Map Target Book\"
+author: \"Test Author\"
+output-dir: out
+chapters: [a.md, b.md]
+number-sections: true
+targets:
+  pdf:
+    preset: book
+    standard: \"a-2u,ua-1\"
+  html:
+    search: true
+  epub: {}
+  docx: {}
+",
+    );
+    map_work.write(
+        "a.md",
+        "# Chapter One {#sec:one}\n\nForward ref to @sec:two.\n",
+    );
+    map_work.write(
+        "b.md",
+        "# Chapter Two {#sec:two}\n\nBack ref to @sec:one.\n",
+    );
+    let map_res = run_in(&map_work.0, &["build", "--trust-config", "--target", "all"]);
+    assert_eq!(map_res.code, 0, "map targets build: {}", map_res.stderr);
+    assert!(map_work.path("out/book.pdf").is_file());
+    assert!(map_work.path("out/book.epub").is_file());
+    assert!(map_work.path("out/book.docx").is_file());
+    assert!(map_work.path("out/index.html").is_file());
+    assert!(map_work.path("out/search.json").is_file());
+    let map_html = std::fs::read_to_string(map_work.path("out/index.html")).expect("read map html");
+    assert!(
+        map_html.contains("href=\"#sec:two\"") && map_html.contains("href=\"#sec:one\""),
+        "cross-chapter links must resolve in map-target build: {map_html}"
+    );
+}
+
+#[test]
+fn compat_mode_isolates_build_init_and_x_include() {
+    let work = Work::new("compat-isolation");
+    for sub in ["build", "init"] {
+        let res = run_in(&work.0, &["--compat=pandoc-3.13", sub]);
+        assert_eq!(res.code, 1, "{sub}: {}", res.stderr);
+        assert!(res.stdout.is_empty());
+        assert!(
+            res.stderr.contains("does not exist"),
+            "{sub}: expected file-not-found in compat mode, got: {}",
+            res.stderr
+        );
+    }
+
+    work.write("a.md", "!include b.csv\n");
+    work.write("b.csv", "A,B\n1,2\n");
+    let res = run_in(
+        &work.0,
+        &["--compat=pandoc-3.13", "-f", "markdown+x_include", "a.md"],
+    );
+    assert_ne!(res.code, 0, "x_include must be rejected in compat mode");
+    let _ = Block::HorizontalRule;
+}
+
+#[test]
+fn book_build_enforces_trust_policy_and_canonical_path_containment() {
+    let work = Work::new("book-trust-contain");
+    work.write("secret.md", "# TOP SECRET\n\nLEAKED_DATA\n");
+    work.write("secret.css", "body { background: magenta; }\n");
+    work.write(
+        "proj/ch1.md",
+        "# Chapter One\n\n!include data.csv\n\nCite [@k1].\n",
+    );
+    work.write("proj/data.csv", "Key,Val\nIncluded,999\n");
+    work.write(
+        "proj/refs.bib",
+        "@book{k1, author={Ada}, title={TrustedBook}, year={2026}}\n",
+    );
+    work.write("proj/custom.html", "<html>CUSTOM_TPL:$body$</html>");
+    work.write("proj/local.css", "body { border: 7px solid green; }\n");
+    work.write(
+        "proj/weavon.yaml",
+        "\
+title: Untrusted Book
+from: markdown+x_include
+output-dir: custom-out
+chapters: [ch1.md]
+bibliography: refs.bib
+citeproc: true
+targets:
+  html:
+    output-file: renamed.html
+    template: custom.html
+    css: local.css
+",
+    );
+
+    let proj = work.path("proj");
+    // 1. Auto-discovered weavon.yaml WITHOUT --trust-config strips all unsafe keys & x_include.
+    let untrusted = run_in(&proj, &["build"]);
+    assert_eq!(untrusted.code, 0, "stderr: {}", untrusted.stderr);
+    for key in [
+        "output-dir",
+        "output-file",
+        "bibliography",
+        "template",
+        "css",
+        "from (x_include)",
+    ] {
+        assert!(
+            untrusted
+                .stderr
+                .contains(&format!("'{key}' needs --trust-config")),
+            "expected warning for {key}, got: {}",
+            untrusted.stderr
+        );
+    }
+    assert!(
+        !proj.join("custom-out").exists(),
+        "untrusted output-dir must not be created"
+    );
+    assert!(
+        !proj.join("dist/renamed.html").exists(),
+        "untrusted target output-file must not be used"
+    );
+    let untrusted_html =
+        std::fs::read_to_string(proj.join("dist/index.html")).expect("read dist/index.html");
+    assert!(
+        !untrusted_html.contains("CUSTOM_TPL:"),
+        "untrusted template ran"
+    );
+    assert!(
+        !untrusted_html.contains("7px solid green"),
+        "untrusted css loaded"
+    );
+    assert!(
+        !untrusted_html.contains("999"),
+        "untrusted x_include expanded"
+    );
+    assert!(
+        !untrusted_html.contains("TrustedBook"),
+        "untrusted bibliography loaded"
+    );
+
+    // 2. Passing --trust-config applies all project settings cleanly.
+    let trusted = run_in(&proj, &["build", "--trust-config"]);
+    assert_eq!(trusted.code, 0, "stderr: {}", trusted.stderr);
+    let trusted_html = std::fs::read_to_string(proj.join("custom-out/renamed.html"))
+        .expect("read custom-out/renamed.html");
+    assert!(trusted_html.contains("CUSTOM_TPL:"), "{trusted_html}");
+    assert!(trusted_html.contains("999"), "{trusted_html}");
+    assert!(trusted_html.contains("TrustedBook"), "{trusted_html}");
+
+    // 3. Even WITH --trust-config / --config, canonical path containment rejects escapes.
+    let escape_cases: &[(&str, &str)] = &[
+        (
+            "chapter-traversal",
+            "chapters: [../secret.md]\ntargets: [html]\n",
+        ),
+        ("chapter-abs", "chapters: [/etc/hosts]\ntargets: [html]\n"),
+        (
+            "css-traversal",
+            "chapters: [ch1.md]\ntargets:\n  html:\n    css: ../secret.css\n",
+        ),
+        (
+            "template-traversal",
+            "chapters: [ch1.md]\ntargets:\n  html:\n    template: ../secret.md\n",
+        ),
+        (
+            "output-dir-traversal",
+            "output-dir: ../escape-dir\nchapters: [ch1.md]\ntargets: [html]\n",
+        ),
+        (
+            "target-output-file-traversal",
+            "output-dir: dist\nchapters: [ch1.md]\ntargets:\n  html:\n    output-file: ../../escape.html\n",
+        ),
+        (
+            "target-output-file-abs",
+            "output-dir: dist\nchapters: [ch1.md]\ntargets:\n  html:\n    output-file: /tmp/weavon-escape.html\n",
+        ),
+    ];
+
+    for (label, yaml) in escape_cases {
+        let cfg_name = format!("bad-{label}.yaml");
+        work.write(&format!("proj/{cfg_name}"), yaml);
+        let res = run_in(&proj, &["build", "--config", &cfg_name]);
+        assert_ne!(res.code, 0, "{label} must be rejected");
+        assert!(
+            !work.path("escape-dir").exists() && !work.path("escape.html").exists(),
+            "{label} must not create escaped directories or files"
+        );
+    }
+
+    // 4. Symlink escapes (chapter symlink & output-dir symlink) must also be rejected.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(work.path("secret.md"), proj.join("sym-chapter.md"))
+            .expect("create chapter symlink");
+        work.write(
+            "proj/bad-sym-ch.yaml",
+            "chapters: [sym-chapter.md]\ntargets: [html]\n",
+        );
+        let res = run_in(&proj, &["build", "--config", "bad-sym-ch.yaml"]);
+        assert_ne!(res.code, 0, "symlink chapter escaping root must fail");
+
+        let outside_dir = work.path("outside-out");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+        std::os::unix::fs::symlink(&outside_dir, proj.join("sym-out"))
+            .expect("create output-dir symlink");
+        work.write(
+            "proj/bad-sym-out.yaml",
+            "output-dir: sym-out\nchapters: [ch1.md]\ntargets: [html]\n",
+        );
+        let res = run_in(&proj, &["build", "--config", "bad-sym-out.yaml"]);
+        assert_ne!(res.code, 0, "symlink output-dir escaping root must fail");
+        assert!(!outside_dir.join("index.html").exists());
+    }
+
+    // 5. Legacy batch (`weavon build docs --output-dir out`) also enforces --trust-config.
+    let batch_work = Work::new("legacy-batch-trust");
+    batch_work.write("weavon.yaml", "from: markdown+x_include\nto: plain\n");
+    batch_work.write("docs/secret.txt", "BATCH_SECRET\n");
+    batch_work.write("docs/a.md", "Hello\n\n!include secret.txt\n");
+
+    let batch_untrusted = run_in(&batch_work.0, &["build", "docs", "--output-dir", "out-u"]);
+    assert_eq!(
+        batch_untrusted.code, 0,
+        "stderr: {}",
+        batch_untrusted.stderr
+    );
+    let out_u = std::fs::read_to_string(batch_work.path("out-u/a.txt")).expect("out-u/a.txt");
+    assert!(
+        !out_u.contains("BATCH_SECRET"),
+        "legacy batch without --trust-config must not expand untrusted x_include: {out_u}"
+    );
+    assert!(
+        batch_untrusted
+            .stderr
+            .contains("'from (x_include)' needs --trust-config"),
+        "expected trust warning in legacy batch: {}",
+        batch_untrusted.stderr
+    );
+
+    let batch_trusted = run_in(
+        &batch_work.0,
+        &["build", "docs", "--output-dir", "out-t", "--trust-config"],
+    );
+    assert_eq!(batch_trusted.code, 0, "stderr: {}", batch_trusted.stderr);
+    let out_t = std::fs::read_to_string(batch_work.path("out-t/a.txt")).expect("out-t/a.txt");
+    assert!(
+        out_t.contains("BATCH_SECRET"),
+        "legacy batch with --trust-config must expand trusted x_include: {out_t}"
+    );
+}
+
+#[test]
+fn book_build_detects_collisions_unique_search_indices_style_escape_clean_and_yaml_bib() {
+    let work = Work::new("book-hardening");
+    work.write("a.md", "# Alpha {#sec:a}\n\nCiting [@yamlref].\n");
+    work.write("b.md", "# Beta {#sec:b}\n\nRef to @sec:a.\n");
+    work.write(
+        "refs.yaml",
+        "\
+references:
+  - id: yamlref
+    type: article-journal
+    author:
+      - family: Hopper
+        given: Grace
+    title: \"Compilers in *Practice*\"
+    issued:
+      date-parts:
+        - [1952]
+",
+    );
+
+    // 1. M-5C-2: Colliding targets (`html` + `html5` both defaulting to index.html) must fail before building.
+    work.write(
+        "collide.yaml",
+        "chapters: [a.md]\noutput-dir: collide-out\ntargets: [html, html5]\n",
+    );
+    let col = run_in(&work.0, &["build", "--config", "collide.yaml"]);
+    assert_ne!(col.code, 0, "colliding html + html5 must fail");
+    assert!(
+        col.stderr.contains("colliding outputs"),
+        "expected collision diagnostic, got: {}",
+        col.stderr
+    );
+    assert!(
+        !work.path("collide-out").exists(),
+        "collision check must run before creating output-dir"
+    );
+
+    // 2. M-5C-2 + M-5C-3 + M-5C-4: Two HTML targets with distinct output-files, inline CSS
+    //    `</style><script>` injection attempt, and CSL YAML bibliography.
+    work.write(
+        "multi-html.yaml",
+        "\
+title: Hardened Book
+output-dir: dist
+chapters: [a.md, b.md]
+bibliography: refs.yaml
+citeproc: true
+targets:
+  html:
+    output-file: primary.html
+    search: true
+    css: \"body { color: #111; }</style><script>alert(1)</script></STYLE>\"
+  html5:
+    output-file: secondary.html
+    search: true
+",
+    );
+    // Drop a stale target output AND an unrelated asset in dist/ to test `--clean`.
+    work.write("dist/primary.html", "stale-primary");
+    work.write("dist/keep-asset.txt", "user-asset");
+    let ok = run_in(
+        &work.0,
+        &["build", "--config", "multi-html.yaml", "--clean"],
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(
+        std::fs::read_to_string(work.path("dist/keep-asset.txt")).expect("keep asset"),
+        "user-asset",
+        "--clean must not delete unrelated user assets inside dist/"
+    );
+
+    let primary = std::fs::read_to_string(work.path("dist/primary.html")).expect("primary.html");
+    let secondary =
+        std::fs::read_to_string(work.path("dist/secondary.html")).expect("secondary.html");
+    assert!(work.path("dist/primary.search.json").is_file());
+    assert!(work.path("dist/secondary.search.json").is_file());
+    assert!(
+        primary.contains("fetch('primary.search.json')"),
+        "primary.html must fetch primary.search.json"
+    );
+    assert!(
+        secondary.contains("fetch('secondary.search.json')"),
+        "secondary.html must fetch secondary.search.json"
+    );
+    // M-5C-3: No raw `</style` breakout inside the style block.
+    let style_end = primary.find("</style>").expect("closing style tag");
+    let style_body = &primary[..style_end];
+    assert!(
+        style_body.contains("<\\/style><script>") && style_body.contains("<\\/STYLE>"),
+        "custom CSS must escape </style case-insensitively: {style_body}"
+    );
+    // M-5C-4: CSL YAML bibliography resolved cleanly.
+    assert!(
+        primary.contains("Hopper") && primary.contains("Compilers in <em>Practice</em>"),
+        "CSL YAML bibliography must resolve in book build: {primary}"
+    );
+
+    // M-5C-3 safety: `--clean` with `output-dir: .` removes only target outputs, never source files.
+    work.write(
+        "dot-out.yaml",
+        "chapters: [a.md]\noutput-dir: .\ntargets: [html]\n",
+    );
+    work.write("index.html", "stale-index");
+    let dot_res = run_in(&work.0, &["build", "--config", "dot-out.yaml", "--clean"]);
+    assert_eq!(dot_res.code, 0, "stderr: {}", dot_res.stderr);
+    assert!(
+        work.path("a.md").is_file(),
+        "source file must survive --clean"
+    );
+    assert!(
+        work.path("dot-out.yaml").is_file(),
+        "config file must survive --clean"
+    );
+    let rebuilt = std::fs::read_to_string(work.path("index.html")).expect("rebuilt index.html");
+    assert!(rebuilt.contains("Alpha"), "{rebuilt}");
+}
+
+#[test]
+fn cli_handles_utf16_csv_ragged_csv_and_offset_xlsx_coordinates() {
+    let work = Work::new("live-edge-cases");
+
+    // L1: UTF-16LE BOM CSV
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in "Item,Count\nWidget,42\n".encode_utf16() {
+        utf16.extend_from_slice(&u.to_le_bytes());
+    }
+    work.write("utf16.csv", &utf16);
+
+    // L2: Ragged CSV with extra 4th column
+    work.write("ragged.csv", "H1,H2,H3\n1,2,3\n3,4,5,6\n");
+
+    // M-5C-1: XLSX whose only populated cells are C4:C5
+    const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const S: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let mut zip = ArchiveWriter::new();
+    for (name, body) in [
+        (
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(
+                r#"<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="OnlyOffset" r:id="rId1"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            format!(
+                r#"<worksheet xmlns="{S}"><sheetData><row r="4"><c r="C4" t="inlineStr"><is><t>OffsetCol</t></is></c></row><row r="5"><c r="C5" t="inlineStr"><is><t>OffsetVal</t></is></c></row></sheetData></worksheet>"#
+            ),
+        ),
+    ] {
+        zip.write_deflated(name, body.as_bytes())
+            .expect("zip entry");
+    }
+    work.write("offset.xlsx", zip.finish().expect("finish zip"));
+
+    work.write(
+        "doc.md",
+        "\
+!include utf16.csv
+
+!include ragged.csv
+
+!include offset.xlsx range=C4:C5
+
+!include offset.xlsx range=A1:A2
+",
+    );
+    let res = run_in(
+        &work.0,
+        &["-f", "markdown+x_include", "-t", "html", "doc.md"],
+    );
+    assert_eq!(res.code, 0, "stderr: {}", res.stderr);
+    assert!(
+        res.stdout.contains("<th>Item</th>") && res.stdout.contains("<td>Widget</td>"),
+        "UTF-16 CSV must decode cleanly: {}",
+        res.stdout
+    );
+    assert!(
+        !res.stdout.contains('\0'),
+        "UTF-16 CSV must not emit NUL bytes"
+    );
+    assert!(
+        res.stdout.contains("<td>6</td>"),
+        "ragged CSV column 4 must not be dropped: {}",
+        res.stdout
+    );
+    assert!(
+        res.stdout.contains("<th>OffsetCol</th>") && res.stdout.contains("<td>OffsetVal</td>"),
+        "XLSX C4:C5 must extract C4:C5: {}",
+        res.stdout
+    );
+    assert_eq!(
+        res.stdout.matches("<table>").count(),
+        3,
+        "A1:A2 on C4:C5-only sheet must emit no 4th table: {}",
+        res.stdout
+    );
+}

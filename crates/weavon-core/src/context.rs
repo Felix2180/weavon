@@ -221,6 +221,16 @@ pub trait Host: Send {
         Ok(bytes)
     }
 
+    /// Reads a regular file, rejecting directories, FIFOs, sockets, and devices
+    /// on the opened file handle without blocking. When `max_bytes` is `Some`,
+    /// stops after `max_bytes + 1` bytes.
+    fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+        match max_bytes {
+            Some(limit) => self.read_file_limited(path, limit),
+            None => self.read_file(path),
+        }
+    }
+
     /// Returns `true` when the file exists.
     fn file_exists(&mut self, _path: &str) -> bool {
         false

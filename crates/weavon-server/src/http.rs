@@ -68,6 +68,8 @@ pub(crate) struct Request {
     /// `true` when the client permits a next request on the connection: an
     /// `HTTP/1.1` request without the `close` option in `Connection`.
     pub keep_alive: bool,
+    /// `true` when the request line specified `HTTP/1.1`.
+    pub http_1_1: bool,
 }
 
 impl Request {
@@ -79,6 +81,7 @@ impl Request {
             headers: Vec::new(),
             body: Vec::new(),
             keep_alive: false,
+            http_1_1: true,
         }
     }
 
@@ -372,6 +375,7 @@ fn read_head(reader: &mut impl BufRead, allow_inline_lua: bool) -> ReadResult<Re
         headers: Vec::new(),
         body: Vec::new(),
         keep_alive: false,
+        http_1_1: require_host,
     };
     loop {
         let result = read_line(

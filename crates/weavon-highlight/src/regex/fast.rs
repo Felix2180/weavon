@@ -71,7 +71,7 @@ impl Pred {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn matches(&self, c: char) -> bool {
         match u8::try_from(c) {
             Ok(b) if b < 128 => self.ascii >> b & 1 == 1,
@@ -447,7 +447,7 @@ struct Run<'i> {
 
 impl Run<'_> {
     /// The character at `pos` and the offset after it.
-    #[inline]
+    #[inline(always)]
     fn next_char(&self, pos: usize) -> Option<(char, usize)> {
         let bytes = self.input.as_bytes();
         let b = *bytes.get(pos)?;
@@ -458,7 +458,7 @@ impl Run<'_> {
         Some((c, pos + c.len_utf8()))
     }
 
-    #[inline]
+    #[inline(always)]
     fn charge(&mut self) -> Result<(), BailReason> {
         if self.steps >= self.max_steps {
             return Err(BailReason::Budget);

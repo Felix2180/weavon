@@ -31,7 +31,7 @@ pub(crate) struct CharSet {
 
 impl CharSet {
     /// Tests whether `c` is in the set.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn contains(&self, c: char) -> bool {
         match u8::try_from(c) {
             Ok(b) if b < 128 => self.ascii >> b & 1 == 1,
@@ -168,7 +168,7 @@ impl WordSet {
 
     /// False when no word of the set has the length or the first byte of
     /// `word`.
-    #[inline]
+    #[inline(always)]
     fn may_contain(&self, word: &str) -> bool {
         self.lengths & length_bit(word) != 0 && self.firsts & first_bit(word) != 0
     }

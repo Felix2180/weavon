@@ -42,6 +42,7 @@ mod tables;
 pub mod sections;
 mod text;
 pub mod toc;
+pub mod xml_scan;
 
 pub use abbreviations::default_abbreviations;
 pub use date::civil_date;

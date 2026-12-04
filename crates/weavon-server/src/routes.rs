@@ -713,6 +713,7 @@ fn cors_errors_escape_the_requested_method_and_headers() {
         ],
         body: Vec::new(),
         keep_alive: false,
+        http_1_1: true,
     };
     let body = |response: Response| {
         assert_eq!(response.status, 400);

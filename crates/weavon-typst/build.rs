@@ -21,14 +21,24 @@ fn main() -> io::Result<()> {
     let mut encoder =
         ZlibEncoder::new(File::create(out.join("symbols.zlib"))?, Compression::best());
     let text = table::SYMBOL_TEXT;
-    let len = u16::try_from(text.len()).map_err(io::Error::other)?;
-    encoder.write_all(&len.to_le_bytes())?;
-    encoder.write_all(text.as_bytes())?;
+    let mut out_text = String::new();
     for &((a, b), (c, d)) in &table::SYMBOLS {
-        for offset in [a, b, c, d] {
-            encoder.write_all(&offset.to_le_bytes())?;
+        let name = text
+            .get(usize::from(a)..usize::from(b))
+            .ok_or_else(|| io::Error::other("invalid symbol name span"))?;
+        let sym = text
+            .get(usize::from(c)..usize::from(d))
+            .ok_or_else(|| io::Error::other("invalid symbol value span"))?;
+        if name.contains(['\t', '\n']) || sym.contains(['\t', '\n']) {
+            return Err(io::Error::other("symbol entry contains delimiter"));
         }
+        out_text.push_str(name);
+        out_text.push('\t');
+        out_text.push_str(sym);
+        out_text.push('\n');
     }
+    let _ = u16::try_from(out_text.len()).map_err(io::Error::other)?;
+    encoder.write_all(out_text.as_bytes())?;
     encoder.finish()?;
     Ok(())
 }

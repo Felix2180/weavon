@@ -286,6 +286,46 @@ fn process_output_limits_apply_to_each_pipe() {
     }
 }
 
+/// A grandchild that keeps the pipes open does not hold a timeout or a
+/// cancel until it ends.
+#[cfg(unix)]
+#[test]
+fn a_timeout_does_not_wait_for_a_grandchild_that_holds_the_pipes() {
+    let request = ProcessRequest {
+        program: "/bin/sh",
+        arguments: &["-c".into(), "sleep 15 & sleep 15; echo late".into()],
+        input: &[],
+        working_directory: None,
+        environment: &[],
+        max_stdout_bytes: None,
+        max_stderr_bytes: None,
+    };
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_millis(300);
+    let error = NativeHost
+        .run_process_until(&request, Some(deadline), None)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    let cancel = crate::CancelToken::new();
+    let canceller = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let started = std::time::Instant::now();
+    let error = NativeHost
+        .run_process_until(&request, None, Some(&cancel))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
 #[derive(Default)]
 struct RecordingHost {
     shown: Arc<Mutex<Vec<Text>>>,
