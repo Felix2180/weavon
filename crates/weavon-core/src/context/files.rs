@@ -565,7 +565,7 @@ impl Host for PureHost {
     /// A path of the map is a file. A path with entries in
     /// [`Host::list_directory`] is a directory. The map has no links.
     fn path_kind(&mut self, path: &str, _follow_links: bool) -> io::Result<PathKind> {
-        Ok(if self.files.contains_key(path) {
+        Ok(if self.lookup(path).is_some() {
             PathKind::File
         } else if self.directory_entries(path).next().is_some() {
             PathKind::Directory
