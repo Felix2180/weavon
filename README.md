@@ -489,6 +489,23 @@ tools. [`docs/README.md`](docs/README.md) is the index of the documentation
 and the repository, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 describes the workspace crates.
 
+## Acknowledgements
+
+Weavon owes its design to John MacFarlane and the Pandoc contributors. They
+created Pandoc, designed the document model, format behavior, and command-line
+interface that Weavon targets, and authored the permissively licensed companion
+libraries (`pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`,
+`citeproc`, `skylighting`, and `emojis`) as well as Pandoc's BSD-3-Clause
+default templates.
+
+All upstream copyright notices and licence texts are preserved in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md),
+[`third_party/licences/`](third_party/licences/), and per-crate `NOTICE.md`
+files.
+
+Weavon is an independent project and is not affiliated with or endorsed by John
+MacFarlane or the Pandoc project.
+
 ## Licence
 
 Weavon is available under the [MIT licence](LICENSE-MIT) or the
