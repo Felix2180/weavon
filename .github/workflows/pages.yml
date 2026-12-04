@@ -1,9 +1,9 @@
 name: Pages
 
-# Builds the WebAssembly module, checks the static site in site/, and
-# publishes it to https://weavon.github.io/weavon/. The site also serves the
-# installers, so that `curl -fsSL https://weavon.github.io/weavon/install.sh | sh`
-# and `irm https://weavon.github.io/weavon/install.ps1 | iex` work.
+# Builds the WebAssembly module, checks the static site in site/, publishes
+# it to https://weavon.org/, and pings IndexNow. The site also serves the
+# installers so `curl -fsSL https://weavon.org/install.sh | sh` and
+# `irm https://weavon.org/install.ps1 | iex` work.
 
 on:
   push:
@@ -64,15 +64,20 @@ jobs:
           for file in site/*.js site/wasm/weavon.mjs; do
             node --check --input-type=module < "$file"
           done
+      - name: Check custom domain CNAME
+        run: |
+          test "$(cat site/CNAME)" = "weavon.org" || { echo "site/CNAME must equal weavon.org"; exit 1; }
       - name: Check that the generated files are current
-        run: python3 tools/site/build_site.py --check
+        run: python3 -B tools/site/build_site.py --check
       - name: Check the hosted installers
         run: |
           for file in install.sh install.ps1; do
             test -s "site/$file" || { echo "site/$file is missing. Run python3 tools/site/build_site.py"; exit 1; }
-            cmp "$file" "site/$file" || { echo "site/$file differs from $file. Run python3 tools/site/build_site.py"; exit 1; }
+            grep -q 'https://weavon.org' "site/$file" || { echo "site/$file must reference https://weavon.org"; exit 1; }
           done
           head -n 1 site/install.sh | grep -q '^#!/bin/sh' || { echo "site/install.sh has no #!/bin/sh line"; exit 1; }
+      - name: Validate IndexNow payload
+        run: python3 -B tools/site/indexnow_ping.py --dry-run > /dev/null
       - name: Run the site SEO gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -90,3 +95,15 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+  notify-indexnow:
+    needs: deploy
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Notify IndexNow for weavon.org
+        run: python3 -B tools/site/indexnow_ping.py

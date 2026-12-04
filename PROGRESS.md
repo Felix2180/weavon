@@ -8,21 +8,33 @@ are in [`spec/baseline.json`](spec/baseline.json),
 
 ## Release
 
-- **Version.** The current release is 0.1.0, with the tag `v0.1.0`, from
-  2026-12-02.
-- **Changes.** [`CHANGELOG.md`](CHANGELOG.md) and the
-  [release page](https://github.com/weavon/weavon/releases) list them.
-- **Installation.** Weavon installs with `install.sh` on macOS and Linux,
-  with `install.ps1` on Windows, with
-  `cargo binstall --git https://github.com/weavon/weavon weavon-cli`, or from
-  the archives of the GitHub Release. Each archive has a SHA-256 checksum.
+The release version is `0.2.0`, dated 2026-12-04. The canonical site is
+[weavon.org](https://weavon.org/). The shell installer downloads the release
+archive and checks its SHA-256 checksum.
+
+```sh
+curl -fsSL https://weavon.org/install.sh | sh
+```
+
+Windows uses `https://weavon.org/install.ps1`. See the
+[changelog](CHANGELOG.md) for release changes and the
+[release page](https://github.com/weavon/weavon/releases) for archives.
+
+## Waves 2 to 6
+
+| Wave | Status |
+| --- | --- |
+| 2 | Reduced binary size and memory use. Added shared parsers, sandboxed Lua, bounded network fetch, and web article extraction. Closed several parity cases in [the issue list](docs/ISSUES.md). |
+| 3 | Extended embedded PDF with font subsets, mathematics, vector images, and tagged output. Added native same-format preservation for DOCX and PPTX. |
+| 4 | Added sandboxed WebAssembly filters and native Python and Node.js bindings. Added opt-in sandboxed Lua to the native HTTP service. |
+| 5 | Added `mcp`, `lsp`, `preview`, `extract`, `redact`, and `git-setup`. Added data tables, multi-target books, and starter templates. |
+| 6 | Deferred abbreviation and translation loading. Reduced work in DOCX parsing and highlighting. Set the release version and site metadata. |
 
 ## Current state of `main`
 
-- **47 Rust crates** make up the workspace, which is 46 publishable crates
-  and `weavon-harness`. The command line, Lua, the server, the C ABI
-  (`weavon-c`), and the WebAssembly crate (`weavon-wasm`) share one format
-  registry.
+- **50 Rust crates** make up the workspace. Cargo can publish 49 crates.
+  `weavon-harness` is the test tool. The command line, Lua, the server, the
+  C ABI, and the WebAssembly crate share one format registry.
 - **Formats.** The command line supports all 52 Pandoc 3.13 input formats
   and all 77 output formats, including PDF, and the PDF driver supports all
   15 `--pdf-engine` values. Lua uses the shared registry for all 52 readers
@@ -56,18 +68,15 @@ are in [`spec/baseline.json`](spec/baseline.json),
   HTML readability extraction, `llm-markdown`, DOCX redlines, the Obsidian
   preset, 5 static site writers, `--preserve-yaml-types`, and
   `SOURCE_DATE_EPOCH` archives.
-- **Subcommands.** Weavon has `weavon build`, `watch`, `chunk`, `diff`,
-  `lint`, `fmt`, `inspect`, `doctor`, `completions`, and `server`.
-  `weavon completions` prints Bash, Zsh, fish, and PowerShell scripts, and
-  `weavon doctor` reports whether the `pandoc` on the `PATH` is Weavon. The
-  new `weavon init` writes a starter `weavon.yaml`, and the new
-  `weavon setup` shows and changes the drop-in `pandoc` link.
-- **Embedded PDF engine.** `--pdf-engine=embedded` writes PDF 1.7 in pure
-  Rust (`#![forbid(unsafe_code)]`), with no TeX Live and no external
-  program. It writes bookmarks, links, tables, callouts, footnotes, Flate
-  streams, JPEG and PNG images, `PDF/UA` tags, and PDF redlines
-  (`weavon diff old new -o redline.pdf`). The CLI, `weavon-server`, and
-  `weavon-c` use it in native mode.
+- **Subcommands.** Weavon has `build`, `watch`, `chunk`, `diff`, `lint`,
+  `fmt`, `inspect`, `doctor`, `completions`, `server`, `init`, and `setup`.
+  Wave 5 added `mcp`, `lsp`, `preview`, `extract`, `redact`, and
+  `git-setup`.
+- **Embedded PDF engine.** `--pdf-engine=embedded` writes PDF 1.7 in Rust
+  without TeX. It renders math, embeds Unicode font subsets, and supports
+  vector images, links, tables, footnotes, and PDF tags. It supports a
+  subset of raw LaTeX. The command line, server, and C ABI use it in native
+  mode.
 - **PDF input.** The opt-in Cargo feature `reader-pdf` reads born-digital
   PDF in native mode (`read_pdf`, `read_pdf_with_fallback`, and the
   `PdfPageFallback` hook). A page with images and no text gives
@@ -76,27 +85,16 @@ are in [`spec/baseline.json`](spec/baseline.json),
   `GET /metrics`, and the raw-body routes `POST /v1/convert`, `/v1/diff`,
   `/v1/chunk`, and `/v1/lint`. `pandoc-server` and `--compat=pandoc-3.13`
   keep the Pandoc 3.13 behaviour.
-- **Embedding.** The C ABI (`include/weavon.h`) runs each call in a sandbox
-  with 64 MiB input and output limits, an 8 MiB stack, and panic capture.
-  The `dist-lib` profile keeps `panic = "unwind"` for the C ABI, Python
-  bindings, and the official Docker server image (`Dockerfile`), so panic
-  capture still works. `weavon-wasm` builds a browser module with an ESM
-  wrapper. The `dist` core bundle is 1.86 MiB (1,952,445 bytes) gzipped
-  (4.21 MiB raw) and converts 100 KB Markdown to HTML in 9.62 ms (6.48 ms
-  CommonMark to HTML) in Node.js, and adding `--features pdf` gives 2.04 MiB
-  (2,133,909 bytes) gzipped (4.67 MiB raw). `bindings/python` (`ctypes` over
-  the C ABI) and `bindings/node` (the `dist` WASM module, where a panic traps
-  inside the WASM instance while the Node process continues and the Vite
-  plugin resets automatically) give a typed AST and `walk` inside the process.
-- **Size and speed.** The stripped ARM64 `dist` binary is 9,377,504 bytes
-  (8.94 MiB, 9.38 MB, down 29.5% from 13.30 MB), and the shipped ARM64 binary
-  before `strip` is 9,432,128 bytes (9.43 MB), with embedded data compressed
-  and `panic = "abort"` (exit code 62 on internal error). That is 20.8 times
-  smaller than Pandoc 3.13 (195.35 MB), 18.6% smaller than Carta 0.0.16 binary
-  alone (11.52 MB), and 42.7% smaller than Carta plus its required `syntax/`
-  directory (16.37 MB). [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) has the
-  full quiet Apple M1 head-to-head results, and
-  [`docs/SERVER.md`](docs/SERVER.md) documents server deployment profiles.
+- **Embedding.** The C ABI (`include/weavon.h`) runs each call in a
+  sandbox with size limits and panic capture. The `dist-lib` profile
+  keeps `panic = "unwind"`. The browser build uses `weavon-wasm`.
+  Python and Node.js can use native modules built with PyO3 and Node-API.
+  The publish workflow packages the C library for Python and WebAssembly
+  for Node.js.
+- **Size.** The stripped ARM64 `dist` binary is 9,256,784 bytes
+  (9.26 MB, 8.83 MiB). It is 120,736 bytes smaller than the v0.1.0
+  baseline of 9,377,520 bytes. It links only to
+  `/usr/lib/libSystem.B.dylib` on macOS.
 - **Verification and measurement suites** are in `tools/measure/` and in the
   tool folders that [`docs/README.md`](docs/README.md#tools) lists.
   `weavon-harness` compares work-folder files, symlinks, and ZIP archive
@@ -143,12 +141,33 @@ are in [`spec/baseline.json`](spec/baseline.json),
   `weavon-latex`, and `weavon-cli` use, and PDF output goes through
   `weavon-pdf`.
 
-### Measured results of `v0.1.0`
+### Measured results of `v0.2.0`
 
-- **Conformance harness (`spec/baseline.json`).** 65,891 of 65,937 runnable
-  units pass (99.93%), and 65,776 of the passing units are byte-identical.
-  The 46 units that do not pass fail on purpose, 420 more units are
-  skipped, and 0 units regress.
+The conformance baseline has 65,891 exact matches out of 65,937 units
+(99.93%). The other 46 units differ on purpose.
+
+These are the quiet Apple Silicon ARM64 macOS medians on 1 MB inputs.
+RSS means resident set size. See [the full benchmark tables](docs/BENCHMARKS.md#weavon-v020)
+for the other tools.
+
+| Workload | Weavon v0.2.0 (ms) | Peak RSS (MiB) | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: |
+| `cm-json` | 28.51 | 27.1 | 26.8x |
+| `html-json` | 19.53 | 20.0 | 41.3x |
+| `json-json` | 7.87 | 9.3 | 16.5x |
+| `json-html` | 13.95 | 11.1 | 17.7x |
+| `json-html-nohl` | 9.52 | 10.2 | 21.3x |
+| `json-latex` | 14.41 | 10.7 | 15.3x |
+| `json-latex-nohl` | 9.89 | 9.9 | 18.5x |
+| `md-html` | 62.61 | 29.3 | 36.7x |
+| `md-html-nohl` | 44.82 | 28.2 | 49.7x |
+| `latex-json` | 26.06 | 27.3 | 22.0x |
+| `docx-json` | 54.65 | 35.9 | 33.0x |
+
+### Recorded compatibility checks
+
+The following results describe the recorded test suites.
+
 - **Capability matrix (`spec/capabilities.json`).** 90 of 90 extensions,
   50 of 52 input formats, 75 of 77 output formats, and 99 of 109 options
   pass. No entry fails, and the other entries are partial or not
@@ -172,46 +191,12 @@ are in [`spec/baseline.json`](spec/baseline.json),
   and the version text of I-CLI-09 (1 unit).
 - **Lua interface (`crates/weavon-lua/MODULES.md`).** 468 of 468 Pandoc 3.13
   API names match, with 0 different kinds and 0 absent names.
-- **Speed and size.** On a quiet Apple M1 (21 interleaved `posix_spawn` runs,
-  11 of 11 outputs byte-equal to Pandoc 3.13), the stripped 9.38 MB `dist`
-  binary beats Pandoc 3.13 by 16.8x to 46.1x in wall time and 4.2x to 17.5x in
-  peak RSS (CommonMark to JSON 23.88 ms, HTML to JSON 18.16 ms, JSON to HTML
-  10.06 ms, JSON to LaTeX 12.54 ms, Markdown to HTML 53.60 ms, LaTeX to JSON
-  22.02 ms, DOCX to JSON 51.27 ms, cold start 2.65 ms and 2.5 MiB RSS). It
-  also beats Carta 0.0.16 on all 11 cases in speed (1.13x to 1.77x faster
-  default, 1.22x to 1.67x with `--mathml`) and peak RSS (1.04x to 3.66x
-  lower), and beats ferrodoc 1.0.1 on all 10 supported cases in speed (1.20x
-  to 3.82x faster) and peak RSS (1.04x to 3.00x lower).
-
 ## Open priorities
 
-The working-backwards 1.0 specification and the phased roadmap are in
-[`docs/VISION.md`](docs/VISION.md).
-
-1. **Phase 1 (v0.1.0 launch).** The release is ready. Tag `v0.1.0` on a
-   commit with green CI on all 5 jobs.
-2. **Phase 2 (ADR 34 native mode).** The compatibility switch, the
-   diagnostics, the zero-glue command line, LLM and RAG ingestion, the
-   semantic diff, lint, fmt, `x_crossref`, `x_diagrams`, and citation
-   lockfiles are done and on `main`.
-3. **Phase 3 (next).** Phase 3 has four items.
-   - Add PyO3 and N-API bindings for the typed AST and for native filters
-     inside the process.
-   - Put Lua 5.4 and `lpeg` behind the virtual filesystem with CPU and
-     memory caps.
-   - Add a `Host::fetch_url` with network access, so that
-     `--resolve-citations=update` can fetch missing keys.
-   - Let LaTeX and PDF output use the `x_diagrams` SVG output from the
-     `MediaBag`.
-4. **Phase 4 (started).** The embedded PDF 1.7 engine, the native server
-   routes, images, `PDF/UA` tags, SVG math for HTML, the browser WASM
-   module, and the PDF reader are done. Three items remain.
-   - Bundle permissive Unicode, CJK, and math TrueType fonts with glyph
-     subsetting, so the embedded engine writes text outside WinAnsi.
-   - Write clean-room MIT reference documents.
-   - Add `PDF/A` output, and typeset math in the PDF.
-5. **Phase 5.** Carry out the rest of [`docs/VISION.md`](docs/VISION.md) in
-   the order of its three primary pillars.
+The [1.0 roadmap](docs/VISION.md) lists the remaining work. The embedded
+PDF engine still has limits on raw LaTeX and font coverage. See
+[the issue list](docs/ISSUES.md) for remaining Pandoc differences and
+[the architecture decisions](docs/ADR.md) for current implementation limits.
 
 ## Oracle and licence decisions
 

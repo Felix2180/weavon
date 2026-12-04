@@ -1,11 +1,54 @@
-// Shared behavior of each Weavon page: the masthead scroll state and reading
-// progress, the sticky chapter bar and its scroll-spy, sliding-pill segmented
-// controls, copy buttons, smooth FAQ accordions, scroll reveals and press
-// rules, count-up numbers, and panda motion.
-// The site has one light theme, so there is no theme switch.
+// Shared behavior of each Weavon page: light/dark theme toggle, masthead
+// scroll state, subpage chapter bar, sliding-pill segmented controls, copy
+// buttons, comparison chart switchers, and smooth FAQ accordions.
+// Zero scroll-reveal hiding: every section renders at full opacity immediately.
 
 const root = document.documentElement;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const THEME_KEY = "weavon-theme";
+
+function setupTheme() {
+  const button = document.getElementById("theme-toggle");
+  const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+  const apply = (theme, persist) => {
+    root.dataset.theme = theme;
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, theme);
+      } catch {
+        // Storage is unavailable.
+      }
+    }
+    if (button) {
+      const isDark = theme === "dark";
+      button.setAttribute("aria-pressed", String(isDark));
+      button.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
+    }
+    window.dispatchEvent(new CustomEvent("weavon:theme", { detail: { theme } }));
+  };
+  let initial = root.dataset.theme;
+  if (initial !== "dark" && initial !== "light") {
+    initial = darkQuery.matches ? "dark" : "light";
+  }
+  apply(initial, false);
+  if (button) {
+    button.addEventListener("click", () => {
+      const next = root.dataset.theme === "dark" ? "light" : "dark";
+      apply(next, true);
+      announce(next === "dark" ? "Dark theme" : "Light theme");
+    });
+  }
+  darkQuery.addEventListener("change", (event) => {
+    try {
+      if (localStorage.getItem(THEME_KEY)) {
+        return;
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+    apply(event.matches ? "dark" : "light", false);
+  });
+}
 
 function setupHeader() {
   const header = document.querySelector(".topbar");
@@ -35,12 +78,9 @@ function setupHeader() {
   update();
 }
 
-// The chapter bar sticks under the masthead. The two heights go to CSS, so the
-// bar sits flush under the masthead and a jump to a chapter clears both bars.
 function setupChapters() {
   const header = document.querySelector(".topbar");
   const bar = document.querySelector(".chapter-nav");
-  // On a narrow screen the masthead scrolls away, so the chapter bar sits at the top.
   const measure = () => {
     const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
     root.style.setProperty("--topbar-real", `${top}px`);
@@ -58,7 +98,6 @@ function setupChapters() {
   const strip = bar.querySelector(".chapter-links");
   const links = [...strip.querySelectorAll('a[href^="#"]')];
   const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));
-  // Track every section in reading order so scrolling past the last linked chapter clears the mark.
   const sections = [...document.querySelectorAll("main section[id]")].map((section) => ({
     el: section.querySelector(".press-rule, h2") ?? section,
     link: byId.get(section.id) ?? null,
@@ -120,7 +159,6 @@ function setupChapters() {
 
 const ACTIVE_ATTRS = ["aria-selected", "aria-checked", "aria-pressed"];
 
-/** Moves the sliding pill behind the active button of a segmented control or tablist. */
 export function placeSegPill(group) {
   const pill = group.querySelector(":scope > .seg-pill, :scope > .tab-indicator");
   const active = [...group.querySelectorAll("button")].find((btn) =>
@@ -171,16 +209,18 @@ function attachSegPill(group) {
   group.addEventListener("scroll", () => placeSegPill(group), { passive: true });
 }
 
-/** Selects one tab of a tab list and shows its panel. */
 export function selectTab(tab, { focus = false } = {}) {
   const list = tab.closest('[role="tablist"]');
   for (const other of list.querySelectorAll('[role="tab"]')) {
     const selected = other === tab;
     other.setAttribute("aria-selected", String(selected));
     other.tabIndex = selected ? 0 : -1;
-    const panel = document.getElementById(other.getAttribute("aria-controls"));
-    if (panel) {
-      panel.hidden = !selected;
+    const controls = other.getAttribute("aria-controls");
+    if (controls) {
+      const panel = document.getElementById(controls);
+      if (panel && !panel.hasAttribute("data-shared-panel") && panel.id !== "wb-out-panel") {
+        panel.hidden = !selected;
+      }
     }
   }
   if (focus) {
@@ -236,7 +276,6 @@ const COPIED_MS = 1800;
 
 let announcer = null;
 
-/** Tells a screen reader a short message, for example "Copied". */
 export function announce(message) {
   if (!announcer) {
     announcer = document.createElement("p");
@@ -277,7 +316,6 @@ async function writeClipboard(text) {
   return done;
 }
 
-/** Copies text and marks the button as copied for a short time. */
 export async function copyText(button, text) {
   const label = button.querySelector(".copy-label");
   const done = await writeClipboard(text);
@@ -317,12 +355,29 @@ function setupCopy() {
       }
     });
   }
+  // Clicking the command text inside an install pill copies it as one Fitts target.
+  for (const cmd of document.querySelectorAll(".install-cmd")) {
+    cmd.addEventListener("click", (event) => {
+      if (event.target.closest("button")) {
+        return;
+      }
+      const selection = window.getSelection?.();
+      if (selection && String(selection).length > 0) {
+        return;
+      }
+      const code = cmd.querySelector("pre code");
+      const button = cmd.querySelector("[data-copy]");
+      if (code && button) {
+        copyText(button, code.textContent);
+      }
+    });
+  }
 }
 
 function setupCodeBlocks() {
   for (const code of document.querySelectorAll("pre > code")) {
     const pre = code.parentElement;
-    if (pre.closest(".command, .tool, .code-block, .terminal, .desk-out")) {
+    if (pre.closest(".command, .tool, .code-block, .terminal, .desk-out, .wb-pane")) {
       continue;
     }
     const block = document.createElement("div");
@@ -339,11 +394,6 @@ function setupCodeBlocks() {
   }
 }
 
-function redraw(group) {
-  group.classList.remove("is-drawn");
-  requestAnimationFrame(() => requestAnimationFrame(() => group.classList.add("is-drawn")));
-}
-
 function setupCharts() {
   for (const chart of document.querySelectorAll("[data-compare]")) {
     const select = chart.querySelector("[data-compare-case]");
@@ -356,19 +406,14 @@ function setupCharts() {
       const panel = document.getElementById(tab.getAttribute("aria-controls"));
       for (const group of panel.querySelectorAll(".compare-group")) {
         group.hidden = byCase && group.dataset.case !== select.value;
-        if (!group.hidden && chart.classList.contains("is-revealed")) {
-          redraw(group);
-        }
       }
     };
     list.addEventListener("tabchange", show);
     select.addEventListener("change", show);
-    chart.addEventListener("reveal", show);
     show();
   }
 }
 
-// Smooth animated FAQ accordions matching Wefti.
 function setupFaq() {
   for (const item of document.querySelectorAll("details.faq-item")) {
     const summary = item.querySelector("summary");
@@ -397,250 +442,12 @@ function setupFaq() {
         }
       };
       answer.addEventListener("transitionend", done, { once: true });
-      setTimeout(done, 420);
+      setTimeout(done, 380);
     });
   }
 }
 
-// Count-up animation for the numbers marked with data-count.
-const NUM_RE = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
-
-function formatLike(sample, value) {
-  const dec = (sample.split(".")[1] || "").length;
-  return value.toLocaleString("en-US", {
-    minimumFractionDigits: dec,
-    maximumFractionDigits: dec,
-    useGrouping: sample.includes(","),
-  });
-}
-
-function runCount(el) {
-  if (el.dataset.counted || reduceMotion.matches) {
-    return;
-  }
-  el.dataset.counted = "1";
-  const walker = document.createTreeWalker(el, 4);
-  const nodes = [];
-  while (walker.nextNode()) {
-    if (/\d/.test(walker.currentNode.nodeValue)) {
-      nodes.push(walker.currentNode);
-    }
-  }
-  if (!nodes.length) {
-    return;
-  }
-  const finals = nodes.map((n) => n.nodeValue);
-  const duration = 1200;
-  const start = performance.now();
-  const step = (now) => {
-    if (reduceMotion.matches) {
-      nodes.forEach((n, i) => {
-        n.nodeValue = finals[i];
-      });
-      return;
-    }
-    const t = Math.min(1, (now - start) / duration);
-    const eased = t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
-    nodes.forEach((n, i) => {
-      n.nodeValue = finals[i].replace(NUM_RE, (m) => formatLike(m, Number(m.replace(/,/g, "")) * eased));
-    });
-    if (t < 1) {
-      requestAnimationFrame(step);
-    } else {
-      nodes.forEach((n, i) => {
-        n.nodeValue = finals[i];
-      });
-    }
-  };
-  requestAnimationFrame(step);
-}
-
-function setupMotion() {
-  for (const list of document.querySelectorAll("[data-stagger]")) {
-    let index = 0;
-    for (const child of list.children) {
-      if (!child.style.getPropertyValue("--i")) {
-        child.style.setProperty("--i", String(index));
-      }
-      index += 1;
-    }
-  }
-
-  const revealItems = [...document.querySelectorAll("[data-reveal], [data-draw-rule]")];
-  const animateItems = [...document.querySelectorAll("[data-animate]")];
-  const loopItems = [...document.querySelectorAll("[data-loop]")];
-  const countItems = [...document.querySelectorAll("[data-count]")];
-
-  const markReveal = (item) => {
-    item.classList.add("is-revealed");
-    item.dispatchEvent(new CustomEvent("reveal"));
-  };
-
-  if (reduceMotion.matches || !("IntersectionObserver" in window)) {
-    revealItems.forEach(markReveal);
-    animateItems.forEach((el) => {
-      el.classList.add("is-in");
-      el.dispatchEvent(new CustomEvent("animatein"));
-    });
-    loopItems.forEach((el) => el.classList.add("is-visible"));
-    return;
-  }
-
-  const revealIO = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          revealIO.unobserve(entry.target);
-          markReveal(entry.target);
-        }
-      }
-    },
-    { rootMargin: "0px 0px -6% 0px", threshold: 0.05 },
-  );
-  for (const item of revealItems) {
-    const box = item.getBoundingClientRect();
-    if (box.top < innerHeight * 0.94 && box.bottom > 0) {
-      item.classList.add("is-revealed", "is-instant");
-      requestAnimationFrame(() => item.dispatchEvent(new CustomEvent("reveal")));
-    } else {
-      revealIO.observe(item);
-    }
-  }
-  root.classList.add("reveal-ready");
-
-  const animIO = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          animIO.unobserve(entry.target);
-          entry.target.classList.add("is-in");
-          entry.target.dispatchEvent(new CustomEvent("animatein"));
-        }
-      }
-    },
-    { threshold: 0.2 },
-  );
-  animateItems.forEach((el) => animIO.observe(el));
-
-  const loopIO = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        entry.target.classList.toggle("is-visible", entry.isIntersecting);
-      }
-    },
-    { threshold: 0.05 },
-  );
-  loopItems.forEach((el) => loopIO.observe(el));
-
-  const countIO = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          countIO.unobserve(entry.target);
-          runCount(entry.target);
-        }
-      }
-    },
-    { threshold: 0.5 },
-  );
-  countItems.forEach((el) => countIO.observe(el));
-
-  reduceMotion.addEventListener("change", () => {
-    if (!reduceMotion.matches) {
-      return;
-    }
-    revealIO.disconnect();
-    animIO.disconnect();
-    loopIO.disconnect();
-    countIO.disconnect();
-    revealItems.forEach(markReveal);
-    animateItems.forEach((el) => {
-      el.classList.add("is-in");
-      el.dispatchEvent(new CustomEvent("animatein"));
-    });
-    loopItems.forEach((el) => el.classList.add("is-visible"));
-  });
-}
-
-function setupPandaMotion() {
-  const pandas = [...document.querySelectorAll(".panda-scene")];
-  if (!pandas.length) {
-    return;
-  }
-  const visible = new Set();
-  if ("IntersectionObserver" in window) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((e) => (e.isIntersecting ? visible.add(e.target) : visible.delete(e.target)));
-      },
-      { rootMargin: "160px 0px" },
-    );
-    pandas.forEach((p) => io.observe(p));
-  }
-  let lastY = window.scrollY;
-  let tilt = 0;
-  let raf = 0;
-  const reset = () => {
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    tilt = 0;
-    lastY = window.scrollY;
-    pandas.forEach((p) => {
-      p.style.removeProperty("--py");
-      p.style.removeProperty("--pr");
-    });
-  };
-  const frame = () => {
-    raf = 0;
-    if (reduceMotion.matches) {
-      reset();
-      return;
-    }
-    const y = window.scrollY;
-    const v = y - lastY;
-    lastY = y;
-    tilt += (Math.max(-5, Math.min(5, v * 0.25)) - tilt) * 0.16;
-    const vh = window.innerHeight || 1;
-    visible.forEach((p) => {
-      // A perched panda sits on a card, so it only tilts and never drifts off its seat.
-      const perched = p.classList.contains("is-perched") || Boolean(p.closest(".peek"));
-      if (!perched) {
-        const r = p.getBoundingClientRect();
-        const off = Math.max(-1, Math.min(1, (r.top + r.height / 2 - vh / 2) / vh));
-        p.style.setProperty("--py", `${(off * -16).toFixed(1)}px`);
-      }
-      p.style.setProperty("--pr", `${(-tilt).toFixed(2)}deg`);
-    });
-    if (Math.abs(tilt) > 0.04 || v !== 0) {
-      raf = requestAnimationFrame(frame);
-    }
-  };
-  const kick = () => {
-    if (reduceMotion.matches) {
-      reset();
-      return;
-    }
-    if (!raf) {
-      raf = requestAnimationFrame(frame);
-    }
-  };
-  window.addEventListener("scroll", kick, { passive: true });
-  window.addEventListener("resize", kick, { passive: true });
-  reduceMotion.addEventListener("change", () => {
-    if (reduceMotion.matches) {
-      reset();
-    } else {
-      lastY = window.scrollY;
-      kick();
-    }
-  });
-  if (!reduceMotion.matches) {
-    kick();
-  }
-}
-
+setupTheme();
 setupHeader();
 setupChapters();
 setupTabs();
@@ -648,5 +455,3 @@ setupCopy();
 setupCodeBlocks();
 setupCharts();
 setupFaq();
-setupMotion();
-setupPandaMotion();

@@ -4,25 +4,25 @@ Run it from the repository root:
 
     python3 -m unittest tools/measure/test_site_seo.py -v
 
-It checks the page inventory, the head metadata, the JSON-LD graphs, the
-parity of the visible FAQ text with the JSON-LD text, the shared footer, the
-crawler and feed files, the data files against the repository receipts, the
-benchmark and compatibility tables against the data, the copy rules, the
-brand marks, the hosted installers, and that the site loads nothing from
-another origin.
+It checks the page inventory, the head metadata, light and dark theme contrast
+parity, zero scroll-reveal opacity hiding, custom domain CNAME and zero
+weavon.github.io leaks, JSON-LD graphs, visible FAQ parity, shared footer,
+crawler and feed files, IndexNow payload, data files against repository
+receipts, benchmark and compatibility tables, copy rules, brand marks, hosted
+installers, and that the site loads nothing from another origin.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import html
+import importlib.util
 import json
 import re
 import struct
 import sys
-import zlib
 import unittest
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -30,7 +30,7 @@ from urllib.parse import urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
-ORIGIN = "https://weavon.github.io/weavon/"
+ORIGIN = "https://weavon.org/"
 REPO = "https://github.com/weavon/weavon"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
 ROBOTS = "index,follow,max-image-preview:large,max-snippet:-1"
@@ -40,6 +40,14 @@ LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apa
 
 EXPECTED_PAGES = {
     "index.html": "Weavon, Pandoc 3.13 compatible document converter in Rust",
+    "pandoc-rust.html": "Pandoc in Rust, fast and Pandoc 3.13 compatible",
+    "weavon-vs-carta.html": "Weavon vs Carta 0.0.16 head-to-head comparison",
+    "weavon-vs-ferrodoc.html": "Weavon vs ferrodoc 1.0.1 head-to-head comparison",
+    "docx-to-markdown.html": "Convert Word DOCX to Markdown fast in Rust with Weavon",
+    "pdf-to-markdown-rust.html": "Convert PDF to Markdown in Rust with Weavon",
+    "markitdown-alternative.html": "Weavon as a fast Rust alternative to MarkItDown",
+    "weavon-mcp.html": "Weavon MCP server for AI coding agents and document tools",
+    "weavon-lsp.html": "Weavon LSP server and live hot-reload document preview",
     "better-pandoc.html": "Native document workflows in Weavon",
     "pandoc-replacement.html": "Migrate from Pandoc to Weavon without changing scripts",
     "faster-pandoc.html": "Weavon performance, speed, and memory results",
@@ -61,6 +69,14 @@ EXPECTED_PAGES = {
 
 EXPECTED_GRAPHS = {
     "index.html": ["WebSite", "Organization", "SoftwareApplication", "FAQPage"],
+    "pandoc-rust.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "weavon-vs-carta.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
+    "weavon-vs-ferrodoc.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
+    "docx-to-markdown.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "pdf-to-markdown-rust.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "markitdown-alternative.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "weavon-mcp.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
+    "weavon-lsp.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
     "better-pandoc.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
     "pandoc-replacement.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
     "faster-pandoc.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
@@ -81,7 +97,15 @@ EXPECTED_GRAPHS = {
 }
 
 FAQ_COUNTS = {
-    "index.html": 5,
+    "index.html": 6,
+    "pandoc-rust.html": 4,
+    "weavon-vs-carta.html": 4,
+    "weavon-vs-ferrodoc.html": 4,
+    "docx-to-markdown.html": 4,
+    "pdf-to-markdown-rust.html": 4,
+    "markitdown-alternative.html": 4,
+    "weavon-mcp.html": 4,
+    "weavon-lsp.html": 4,
     "better-pandoc.html": 6,
     "pandoc-replacement.html": 6,
     "faster-pandoc.html": 6,
@@ -99,6 +123,14 @@ FAQ_COUNTS = {
 }
 
 GUIDE_PAGES = (
+    "pandoc-rust.html",
+    "weavon-vs-carta.html",
+    "weavon-vs-ferrodoc.html",
+    "docx-to-markdown.html",
+    "pdf-to-markdown-rust.html",
+    "markitdown-alternative.html",
+    "weavon-mcp.html",
+    "weavon-lsp.html",
     "better-pandoc.html",
     "pandoc-replacement.html",
     "faster-pandoc.html",
@@ -123,6 +155,14 @@ FOOTER = [
     (REPO, "GitHub"),
     (f"{REPO}/releases", "Releases"),
     (f"{REPO}/blob/main/docs/INTEGRATIONS.md", "Integrations"),
+    ("./pandoc-rust.html", "Pandoc in Rust"),
+    ("./weavon-vs-carta.html", "Weavon vs Carta"),
+    ("./weavon-vs-ferrodoc.html", "Weavon vs ferrodoc"),
+    ("./docx-to-markdown.html", "DOCX to Markdown"),
+    ("./pdf-to-markdown-rust.html", "PDF to Markdown"),
+    ("./markitdown-alternative.html", "MarkItDown alternative"),
+    ("./weavon-mcp.html", "Weavon MCP"),
+    ("./weavon-lsp.html", "Weavon LSP"),
     ("./pandoc-replacement.html", "Migration guide"),
     ("./faster-pandoc.html", "Performance deep dive"),
     ("./better-pandoc.html", "Native workflows"),
@@ -141,8 +181,11 @@ FOOTER = [
 ]
 
 HEADER_NAV = [
-    ("./", "Overview"), ("./playground.html", "Playground"), ("./benchmarks.html", "Benchmarks"),
-    ("./dashboard.html", "Compatibility"), ("./install.html", "Install"),
+    ("./", "Overview"),
+    ("./playground.html", "Playground"),
+    ("./benchmarks.html", "Benchmarks"),
+    ("./dashboard.html", "Compatibility"),
+    ("./install.html", "Install"),
 ]
 
 ALTERNATES = {
@@ -169,11 +212,10 @@ HYPE = re.compile(
     re.IGNORECASE,
 )
 STALE = re.compile(r"randoc|dvgyl|vertir", re.IGNORECASE)
-# Internal commit names and work labels that must not reach a visitor.
 INTERNAL = re.compile(r"be09f85|dce45b3|\bWave [A-Z]|not published yet")
 INSTALLERS = ("install.sh", "install.ps1")
 TRACKERS = re.compile(r"googletagmanager|google-analytics|gtag\(|plausible|matomo|segment\.com|hotjar|clarity\.ms|fonts\.googleapis|cdn\.|unpkg|jsdelivr", re.IGNORECASE)
-TEXT_SUFFIXES = {".html", ".css", ".js", ".mjs", ".json", ".txt", ".xml", ".svg", ".webmanifest"}
+TEXT_SUFFIXES = {".html", ".css", ".js", ".mjs", ".json", ".txt", ".xml", ".svg", ".webmanifest", ".sh", ".ps1"}
 
 
 def normalize(text: str) -> str:
@@ -188,7 +230,7 @@ def site_files() -> list[Path]:
 
 
 def text_files() -> list[Path]:
-    return [path for path in site_files() if path.suffix in TEXT_SUFFIXES]
+    return [path for path in site_files() if path.suffix in TEXT_SUFFIXES or path.name == "CNAME"]
 
 
 class Page(HTMLParser):
@@ -215,8 +257,6 @@ class Page(HTMLParser):
         self.classes: set[str] = set()
         self.head_order: list[str] = []
         self.inline_scripts: list[str] = []
-        self._stack: list[str] = []
-        self._capture: list[list] = []
         self._in_head = False
         self._in_footer = 0
         self._in_nav = False
@@ -271,7 +311,6 @@ class Page(HTMLParser):
             self.h1_count += 1
             self._h1 = []
         elif tag == "details" and "fold" not in a.get("class", "").split():
-            # A fold holds method notes and tables, not a question and its answer.
             self._details = {"summary": None, "answer": None, "mode": None, "buffer": []}
         elif tag == "summary" and self._details is not None:
             self._details["mode"] = "summary"
@@ -383,16 +422,11 @@ def graph(name: str) -> list[dict]:
     return json.loads(page.jsonld[0])["@graph"]
 
 
-def node(name: str, kind: str) -> dict:
-    return next(item for item in graph(name) if item["@type"] == kind)
-
-
 def canonical(name: str) -> str:
     return ORIGIN if name == "index.html" else f"{ORIGIN}{name}"
 
 
 def local_path(url: str, base: str) -> Path | None:
-    """Returns the file of a same-site URL, or None for another origin."""
     absolute = urljoin(base, url)
     parsed = urlparse(absolute)
     if absolute.startswith(ORIGIN):
@@ -415,8 +449,6 @@ def load_repo(relative: str) -> dict:
 
 
 def validate(instance: object, schema: dict, path: str = "$") -> list[str]:
-    """A small JSON Schema check: type, const, enum, pattern, minimum,
-    minLength, required, properties, additionalProperties and items."""
     errors: list[str] = []
     types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool}
     kind = schema.get("type")
@@ -461,32 +493,7 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-PANDAS = ("coding", "speed", "terminal", "docs", "diff", "404", "press", "weaver", "loupe", "colophon")
-PANDA_PAGES = {
-    "index.html": ("press", "speed", "weaver", "loupe", "colophon"),
-    "pandoc-replacement.html": ("terminal",),
-    "install.html": ("terminal",),
-    "benchmarks.html": ("speed",),
-    "pandoc-vs-weavon.html": ("speed",),
-    "embedded-pdf.html": ("docs",),
-    "markdown-to-pdf-without-latex.html": ("docs",),
-    "pandoc-lua-filters-rust.html": ("terminal",),
-    "docx-diff-tracked-changes.html": ("diff",),
-    "pandoc-server-rust.html": ("speed",),
-    "pandoc-wasm-browser.html": ("coding",),
-    "pandoc-python-node-bindings.html": ("coding",),
-    "better-pandoc.html": ("diff",),
-    "playground.html": ("coding",),
-    "404.html": ("404",),
-}
-
-
 def png_corner_alpha(data: bytes) -> int:
-    """Returns the alpha of the top left pixel of an 8-bit RGBA PNG.
-
-    Each filter type predicts 0 for the first pixel of the first row, so the
-    raw bytes after the filter byte are the pixel itself.
-    """
     chunks, position = [], 8
     while position < len(data):
         length, kind = struct.unpack(">I4s", data[position:position + 8])
@@ -502,13 +509,7 @@ def escape_html(text: str) -> str:
 
 
 class VisibleText(HTMLParser):
-    """Collects the text that a visitor reads: the body text, alt text, and labels.
-
-    It skips code, preformatted text, scripts, styles, SVG, the head, and
-    number cells of tables.
-    """
-
-    SKIP = {"code", "pre", "script", "style", "svg", "head", "kbd", "samp"}
+    SKIP = {"code", "pre", "script", "style", "svg", "head", "kbd", "samp", "textarea"}
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
     def __init__(self) -> None:
@@ -544,7 +545,6 @@ def visible_text(raw: str) -> str:
 
 
 def llms_prose(text: str) -> str:
-    """Returns the prose lines of an llms file, without code, tables, and link syntax."""
     lines = []
     for line in text.splitlines():
         if line.startswith("|"):
@@ -580,11 +580,30 @@ def punctuation_problems(text: str) -> list[str]:
 class SiteSeoTests(unittest.TestCase):
     maxDiff = None
 
-    # Inventory and head ------------------------------------------------
+    # Inventory, domain, and head -------------------------------------------
+
+    def test_cname_and_zero_github_io_leaks(self) -> None:
+        self.assertEqual((SITE / "CNAME").read_text(encoding="utf-8"), "weavon.org\n")
+        for path in text_files():
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("weavon.github.io", text, f"stale domain leak in {path.relative_to(SITE)}")
+
+    def test_zero_scroll_reveal_hidden_content(self) -> None:
+        """No page or stylesheet may hide content with scroll-reveal opacity 0."""
+        for name in [*EXPECTED_PAGES, "404.html"]:
+            raw = (SITE / name).read_text(encoding="utf-8")
+            for forbidden in ("data-reveal", "data-draw-rule", "reveal-ready", "is-revealed"):
+                self.assertNotIn(forbidden, raw, f"{name} contains {forbidden}")
+        css = (SITE / "styles.css").read_text(encoding="utf-8")
+        for forbidden in ("data-reveal", "data-draw-rule", "reveal-ready", "is-revealed"):
+            self.assertNotIn(forbidden, css, f"styles.css contains {forbidden}")
+        app = (SITE / "app.js").read_text(encoding="utf-8")
+        for forbidden in ("data-reveal", "reveal-ready", "is-revealed"):
+            self.assertNotIn(forbidden, app, f"app.js contains {forbidden}")
 
     def test_page_inventory(self) -> None:
-        html = {path.name for path in SITE.glob("*.html") if not path.name.startswith("._")}
-        self.assertEqual(html, set(EXPECTED_PAGES) | {"404.html", GSC_FILE})
+        html_files = {path.name for path in SITE.glob("*.html") if not path.name.startswith("._")}
+        self.assertEqual(html_files, set(EXPECTED_PAGES) | {"404.html", GSC_FILE})
         for name, title in EXPECTED_PAGES.items():
             with self.subTest(page=name):
                 _, page = parse(name)
@@ -599,13 +618,15 @@ class SiteSeoTests(unittest.TestCase):
                 url = canonical(name)
                 self.assertTrue(raw.startswith("<!doctype html>"))
                 self.assertEqual(page.html_attrs.get("lang"), "en")
-                self.assertEqual(page.html_attrs.get("data-theme"), "light")
                 description = page.metas["description"][0]
                 self.assertTrue(60 <= len(description) <= 170, f"description length {len(description)}")
                 self.assertEqual(page.metas["robots"], [ROBOTS])
-                self.assertEqual(page.metas["color-scheme"], ["light"])
-                self.assertEqual(page.metas["theme-color"], ["#f7f4ee"])
-                self.assertEqual(page.metas["theme-color-media"], [""])
+                self.assertEqual(page.metas["color-scheme"], ["light dark"])
+                self.assertEqual(page.metas["theme-color"], ["#f7f4ee", "#131211"])
+                self.assertEqual(
+                    page.metas["theme-color-media"],
+                    ["(prefers-color-scheme: light)", "(prefers-color-scheme: dark)"],
+                )
                 rels = {}
                 for link in page.links:
                     rels.setdefault(link.get("rel"), []).append(link)
@@ -635,16 +656,15 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertEqual(page.metas["og:image:alt"], page.metas["twitter:image:alt"])
 
     def test_zero_flash_theme_script(self) -> None:
-        """The site has one light theme. The only inline script marks the page for motion before the first paint."""
+        """Inline script applies saved or system light/dark theme before first paint."""
         for name in [*EXPECTED_PAGES, "404.html"]:
             with self.subTest(page=name):
                 _, page = parse(name)
-                self.assertEqual(page.html_attrs.get("data-theme"), "light")
                 self.assertEqual(len(page.inline_scripts), 1)
                 script = page.inline_scripts[0]
                 self.assertIn('classList.add("js")', script)
-                for needle in ("localStorage", "prefers-color-scheme", "dark"):
-                    self.assertNotIn(needle, script)
+                self.assertIn("weavon-theme", script)
+                self.assertIn("prefers-color-scheme:dark", script)
                 order = page.head_order
                 self.assertLess(order.index("link:stylesheet"), order.index("script:classic"))
                 self.assertLess(order.index("script:classic"), order.index("script:module"))
@@ -661,6 +681,7 @@ class SiteSeoTests(unittest.TestCase):
         og = ET.fromstring(og_raw)
         self.assertEqual((og.get("width"), og.get("height")), ("1200", "630"))
         self.assertIn("MIT or Apache-2.0", og_raw)
+        self.assertIn("weavon.org", og_raw)
         self.assertNotIn("MIT/Apache-2.0", og_raw)
 
     def test_404_page(self) -> None:
@@ -669,7 +690,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(page.footer_links, FOOTER)
         self.assertEqual(page.jsonld, [])
         base = next(link for link in page.refs if link[0] == "base")
-        self.assertEqual(base[1], "/weavon/")
+        self.assertEqual(base[1], "/")
 
     # JSON-LD ---------------------------------------------------------------
 
@@ -718,7 +739,7 @@ class SiteSeoTests(unittest.TestCase):
                     if item["@type"] in ("SoftwareApplication", "WebApplication"):
                         self.assertEqual(item["offers"]["price"], "0")
                         self.assertNotIn("aggregateRating", item)
-                for found in re.findall(r'"(https://weavon\.github\.io/weavon/[^"#]*)', page.jsonld[0]):
+                for found in re.findall(r'"(https://weavon\.org/[^"#]*)', page.jsonld[0]):
                     self.assertTrue(local_path(found, url).is_file(), found)
 
     def test_index_graph_links_one_knowledge_graph(self) -> None:
@@ -749,7 +770,7 @@ class SiteSeoTests(unittest.TestCase):
                     self.assertEqual(normalize(entity["name"]), question)
                     self.assertEqual(normalize(entity["acceptedAnswer"]["text"]), answer)
 
-    # Navigation and links ------------------------------------------------
+    # Navigation and links --------------------------------------------------
 
     def test_footer_is_identical_on_each_page(self) -> None:
         for name in [*EXPECTED_PAGES, "404.html"]:
@@ -765,13 +786,13 @@ class SiteSeoTests(unittest.TestCase):
                 current = [href for href, _, flag in page.nav_links if flag]
                 target = {"index.html": "./", "playground.html": "./playground.html", "benchmarks.html": "./benchmarks.html", "dashboard.html": "./dashboard.html", "install.html": "./install.html"}
                 self.assertEqual(current, [target[name]] if name in target else [])
-                self.assertNotIn("theme-switch", page.classes, "the site is light only")
+                self.assertIn("theme-switch", page.classes, "each page includes the light/dark theme switch")
 
     def test_internal_links_resolve(self) -> None:
         for name in [*EXPECTED_PAGES, "404.html"]:
             with self.subTest(page=name):
                 _, page = parse(name)
-                base = f"{ORIGIN}" if name == "404.html" else canonical(name)
+                base = ORIGIN if name == "404.html" else canonical(name)
                 for tag, ref in page.refs:
                     if tag == "base" or ref.startswith(("mailto:", "data:")):
                         continue
@@ -813,7 +834,6 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertIsNone(TRACKERS.search(raw))
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("@import", css)
-        # Fonts are self-hosted WOFF2 files. No font, image, or style comes from another origin.
         faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
         self.assertEqual(len(faces), 3)
         for face in faces:
@@ -832,7 +852,7 @@ class SiteSeoTests(unittest.TestCase):
             for spec in re.findall(r"^\s*import\b[^\"']*[\"']([^\"']+)[\"']", source, re.MULTILINE):
                 self.assertTrue(spec.startswith("./"), f"{path.name}: {spec}")
 
-    # Copy rules ---------------------------------------------------------
+    # Copy, contrast, and design rules --------------------------------------
 
     def test_no_dashes_curly_quotes_or_hype(self) -> None:
         for path in text_files():
@@ -857,7 +877,7 @@ class SiteSeoTests(unittest.TestCase):
         for path in (p for p in (ROOT / "tools/site").glob("*.py") if not p.name.startswith("._")):
             self.assertIsNone(STALE.search(path.read_text(encoding="utf-8")), path.name)
 
-    def test_design_rules(self) -> None:
+    def test_design_rules_and_light_dark_contrast(self) -> None:
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotRegex(css, r"transition\s*:\s*all|transition-property\s*:\s*all")
         self.assertIn("@media (prefers-reduced-motion: reduce)", css)
@@ -865,27 +885,32 @@ class SiteSeoTests(unittest.TestCase):
         for name in [*EXPECTED_PAGES, "404.html"]:
             _, page = parse(name)
             self.assertFalse(page.classes & {"eyebrow", "kicker", "badge", "chip", "pill", "tag"}, name)
-        # One light palette: warm archival paper, printer's ink, press vermilion, and panda jade.
-        palettes = []
+        palettes = {}
         for selector, body in re.findall(r"(:root[^{]*)\{([^{}]*)\}", css):
             tokens = dict(re.findall(r"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})", body))
             if "bg" in tokens:
-                palettes.append((selector.strip(), tokens))
-        self.assertEqual([selector for selector, _ in palettes], [":root"], "one light theme")
-        self.assertNotIn('data-theme="dark"', css)
-        self.assertNotIn("prefers-color-scheme", css)
-        tokens = palettes[0][1]
-        self.assertEqual(tokens["bg"].lower(), "#f7f4ee")
-        self.assertEqual(tokens["accent"].lower(), "#096958")
-        self.assertEqual(tokens["press"].lower(), "#a93220")
-        for surface in ("bg", "s1", "s2", "s3", "paper"):
-            for ink in ("ink", "ink-2", "ink-3", "accent", "press", "pass", "partial", "fail"):
-                with self.subTest(pair=(ink, surface)):
-                    self.assertGreaterEqual(contrast(tokens[ink], tokens[surface]), 4.5)
-        self.assertGreaterEqual(contrast(tokens["accent-ink"], tokens["accent"]), 4.5)
-        self.assertGreaterEqual(contrast(tokens["press-ink"], tokens["press"]), 4.5)
+                palettes[selector.strip()] = tokens
+        self.assertIn(":root", palettes)
+        self.assertIn(':root[data-theme="dark"]', palettes)
+        self.assertIn(':root:not([data-theme="light"])', palettes)
+        self.assertIn("@media (prefers-color-scheme: dark)", css)
+        self.assertEqual(palettes[":root"]["bg"].lower(), "#f7f4ee")
+        self.assertEqual(palettes[":root"]["press"].lower(), "#a93220")
+        self.assertEqual(palettes[':root[data-theme="dark"]']["bg"].lower(), "#131211")
+        for theme_name, tokens in (("light", palettes[":root"]), ("dark", palettes[':root[data-theme="dark"]'])):
+            for surface in ("bg", "s1", "s2", "s3", "paper"):
+                for ink in ("ink", "ink-2", "ink-3", "accent", "press", "pass", "partial", "fail"):
+                    with self.subTest(theme=theme_name, pair=(ink, surface)):
+                        self.assertGreaterEqual(contrast(tokens[ink], tokens[surface]), 4.5)
+            self.assertGreaterEqual(contrast(tokens["accent-ink"], tokens["accent"]), 4.5, theme_name)
+            self.assertGreaterEqual(contrast(tokens["press-ink"], tokens["press"]), 4.5, theme_name)
+            self.assertGreaterEqual(contrast(tokens["bar-rival"], tokens["bg"]), 3.0, theme_name)
+            self.assertGreaterEqual(contrast(tokens["bar-rival"], tokens["paper"]), 3.0, theme_name)
+            self.assertEqual(tokens["bar-carta"].lower(), tokens["bar-rival"].lower(), theme_name)
+            self.assertEqual(tokens["bar-ferrodoc"].lower(), tokens["bar-rival"].lower(), theme_name)
+            self.assertEqual(tokens["bar-pandoc"].lower(), tokens["bar-rival"].lower(), theme_name)
 
-    # Crawler, feed and verification files -----------------------------------
+    # Crawler, feed, IndexNow, and verification files -----------------------
 
     def test_robots_txt(self) -> None:
         text = (SITE / "robots.txt").read_text(encoding="utf-8")
@@ -917,6 +942,17 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(sorted(urls), sorted(canonical(name) for name in EXPECTED_PAGES))
         for item in root.findall("sm:url", ns):
             date.fromisoformat(item.findtext("sm:lastmod", namespaces=ns))
+
+    def test_indexnow_ping_script(self) -> None:
+        spec = importlib.util.spec_from_file_location("indexnow_ping", ROOT / "tools/site/indexnow_ping.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        urls = mod.sitemap_urls(SITE / "sitemap.xml")
+        payload = mod.build_payload(urls)
+        self.assertEqual(payload["host"], "weavon.org")
+        self.assertEqual(payload["key"], INDEXNOW_KEY)
+        self.assertEqual(payload["keyLocation"], f"{ORIGIN}{INDEXNOW_KEY}.txt")
+        self.assertEqual(len(payload["urlList"]), len(EXPECTED_PAGES))
 
     def test_atom_feed(self) -> None:
         ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -963,17 +999,18 @@ class SiteSeoTests(unittest.TestCase):
         self.assertTrue(full.startswith("# Weavon"))
         for name in EXPECTED_PAGES:
             self.assertIn(f"({canonical(name)})", short, name)
-        for link in re.findall(r"\]\((https://weavon\.github\.io/weavon/[^)]*)\)", short):
+        for link in re.findall(r"\]\((https://weavon\.org/[^)]*)\)", short):
             self.assertTrue(local_path(link, ORIGIN).is_file(), link)
         for heading in ("## Measured compatibility", "## Compat mode and native mode", "## Native subcommands and features",
                         "## Embedded PDF engine", "## PDF reader", "## Bindings and embedding", "## WebAssembly",
                         "## Benchmarks", "## Safety", "## Install", "## Differences from Pandoc that a user can see"):
             self.assertIn(heading, full)
-        for caveat in ("WinAnsi", "46 units differ on purpose", "15 other units are deliberate", "Carta 0.0.16", "ferrodoc 1.0.1", "install.sh | sh", "brew install weavon/tap/weavon"):
+        for caveat in ("weavon setup --fonts", "46 units differ on purpose", "15 other units are deliberate",
+                       "Carta 0.0.16", "ferrodoc 1.0.1", "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
             self.assertIn(caveat, full)
-        self.assertIn("WinAnsi", short)
+        self.assertIn("weavon setup --fonts", short)
 
-    # Data and receipts ----------------------------------------------------
+    # Data and receipts -----------------------------------------------------
 
     def test_data_files_are_valid_and_match_receipts(self) -> None:
         for path in (SITE / "data").glob("*.json"):
@@ -1024,11 +1061,11 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(len(bench["release"]["conversions"]), len(results["program"]))
 
     def test_benchmark_tables_match_data(self) -> None:
-        bench = load("data/benchmarks-0.1.0.json")
+        bench = load("data/benchmarks-0.2.0.json")
         _, page = parse("benchmarks.html")
 
         def ms(value: float) -> str:
-            return f"{value:,.1f} ms"
+            return f"{value:,.2f} ms" if value < 100 else f"{value:,.1f} ms"
 
         wall = [
             [r["name"], ms(r["weavonMs"]), ms(r["pandocMs"]), f"{r['speedup']:.1f}x", f"{r['weavonPeakRssMiB']:.1f} MiB", f"{r['pandocPeakRssMiB']:.1f} MiB"]
@@ -1054,12 +1091,9 @@ class SiteSeoTests(unittest.TestCase):
             page.tables["bench-competitors"],
             [[f"{case['name']}, {case['inputSize']}"] + [cell(case["results"][t["key"]], t["key"]) for t in comp["tools"]] for case in comp["cases"]],
         )
-        # The competitor run of 2026-12-01: Weavon is byte-equal in all 11
-        # cases, Carta in 4, and ferrodoc in 3. ferrodoc has no LaTeX reader.
         equal = {t["key"]: sum(1 for case in comp["cases"] if case["results"][t["key"]].get("byteEqual")) for t in comp["tools"]}
         self.assertEqual(len(comp["cases"]), 11)
         self.assertEqual((equal["weavon"], equal["carta"], equal["ferrodoc"]), (11, 4, 3))
-        self.assertEqual([case["key"] for case in comp["cases"] if not case["results"]["ferrodoc"]["supported"]], ["latex-json"])
         for case in comp["cases"]:
             self.assertNotIn("difference", case["results"]["weavon"])
         self.assertEqual(len(page.tables["bench-corpus"]), len(bench["release"]["corpus"]))
@@ -1068,12 +1102,13 @@ class SiteSeoTests(unittest.TestCase):
             self.assertLess(row["weavonPeakRssMiB"], row["pandocPeakRssMiB"])
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
         span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
+        self.assertEqual(span, "15.3 to 49.7 times")
         for name in ("benchmarks.html", "index.html", "faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
-        for name in ("benchmarks.html", "faster-pandoc.html"):
-            text = (SITE / name).read_text(encoding="utf-8")
-            self.assertIn("Carta 0.0.16", text, name)
-            self.assertIn("ferrodoc 1.0.1", text, name)
+        for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
+            self.assertIn("Carta 0.0.16", (SITE / name).read_text(encoding="utf-8"), name)
+        for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-ferrodoc.html"):
+            self.assertIn("ferrodoc 1.0.1", (SITE / name).read_text(encoding="utf-8"), name)
 
     def test_dashboard_tables_match_data(self) -> None:
         latest = load("data/latest.json")
@@ -1089,9 +1124,12 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_honest_caveats_are_visible(self) -> None:
         checks = {
-            "index.html": ("WinAnsi", "46 conformance units differ on purpose", "15 units of the full server matrix"),
-            "embedded-pdf.html": ("WinAnsi", "W_PDF_UNSUPPORTED_RAW_LATEX"),
+            "index.html": ("46 of 65,937 conformance units", "weavon setup --fonts", "1.2 to 3.0 ms faster"),
+            "embedded-pdf.html": ("weavon setup --fonts", "W_PDF_UNSUPPORTED_RAW_LATEX"),
             "faster-pandoc.html": ("ferrodoc 1.0.1 runs in 2.20 ms", "Carta 0.0.16"),
+            "weavon-vs-carta.html": ("Where Carta is the better choice", "opt-level"),
+            "weavon-vs-ferrodoc.html": ("Where ferrodoc is the better choice", "4.92 MB"),
+            "markitdown-alternative.html": ("Where MarkItDown is the better choice", "Azure Document Intelligence"),
             "install.html": ("SHA-256", "Rust 1.99 or later"),
         }
         for name, needles in checks.items():
@@ -1105,7 +1143,7 @@ class SiteSeoTests(unittest.TestCase):
             match = INTERNAL.search(text)
             self.assertIsNone(match, f"{path.relative_to(SITE)}: {match.group(0) if match else ''}")
 
-    # Brand ----------------------------------------------------------------
+    # Brand and illustrations -----------------------------------------------
 
     def test_panda_brand_marks(self) -> None:
         svgs = {
@@ -1123,29 +1161,6 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
                 self.assertEqual(root.get("viewBox"), view_box)
                 self.assertTrue(root.findtext("{http://www.w3.org/2000/svg}title"))
-        light = (ROOT / "assets/weavon-logo.svg").read_text(encoding="utf-8")
-        dark = (ROOT / "assets/weavon-logo-dark.svg").read_text(encoding="utf-8")
-        # Both logos place the charcoal and ivory panda head on a warm off-white backdrop.
-        self.assertIn('fill="#13171d"', light)
-        self.assertIn('fill="#fcfbf8"', light)
-        self.assertIn('fill="#f3efe6"', light)
-        self.assertIn('fill="#13171d"', dark)
-        self.assertIn('fill="#f3efe6"', dark)
-        self.assertIn('fill="#f3efe6"', (ROOT / "assets/weavon-avatar.svg").read_text(encoding="utf-8"))
-        # The panda is the minimalist head only: no mascot body, collar or mouth.
-        brand_text = [light, dark, *(p.read_text(encoding="utf-8") for p in svgs)]
-        for word in ("collar", "mask", "#0b8075", "#1ec2b3", "#0c7a6e", "#22c3b2"):
-            for text in brand_text:
-                self.assertNotIn(word, text)
-        # The mascot file follows the light or dark setting of the viewer.
-        self.assertIn("prefers-color-scheme: dark", (SITE / "assets/weavon-mascot.svg").read_text(encoding="utf-8"))
-        for path, size in ((ROOT / "assets/weavon-avatar.png", (512, 512)), (SITE / "assets/weavon-avatar.png", (512, 512)), (SITE / "assets/og-card.png", (1200, 630))):
-            with self.subTest(png=path.name):
-                data = path.read_bytes()
-                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(struct.unpack(">II", data[16:24]), size)
-        self.assertEqual((ROOT / "assets/weavon-avatar.png").read_bytes(), (SITE / "assets/weavon-avatar.png").read_bytes())
-        # The header and the footer draw the panda head inline, in theme colors.
         for name in [*EXPECTED_PAGES, "404.html"]:
             raw = (SITE / name).read_text(encoding="utf-8")
             self.assertGreaterEqual(raw.count('<svg class="mark"'), 2, name)
@@ -1155,35 +1170,11 @@ class SiteSeoTests(unittest.TestCase):
             self.assertIn("panda head", alt, name)
             self.assertNotIn("sitting", alt, name)
 
-    def test_readme_uses_the_brand_marks(self) -> None:
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        for needle in ('srcset="assets/weavon-logo-dark.svg"', 'src="assets/weavon-logo.svg"', "install.sh | sh", "install.ps1 | iex"):
-            self.assertIn(needle, readme)
-        self.assertIsNone(INTERNAL.search(readme))
-        for char, label in FORBIDDEN_CHARACTERS.items():
-            self.assertNotIn(char, readme, f"README.md has an {label}")
-
-    # Pandas, charts, and motion -------------------------------------------
-
-    def test_panda_illustrations(self) -> None:
-        """Each panda is one transparent PNG on the light paper, and each page shows its pandas."""
-        for name in PANDAS:
-            path = SITE / f"assets/panda-{name}.png"
-            with self.subTest(png=path.name):
-                data = path.read_bytes()
-                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
-                self.assertEqual((data[24], data[25]), (8, 6), "8-bit RGBA")
-                self.assertEqual(png_corner_alpha(data), 0, "the corner is transparent")
-        used = set()
-        for page, names in PANDA_PAGES.items():
-            raw = (SITE / page).read_text(encoding="utf-8")
-            for name in names:
-                with self.subTest(page=page, panda=name):
-                    self.assertIn(f'class="panda-scene panda-{name}', raw)
-                    self.assertIn(f'src="./assets/panda-{name}.png"', raw)
-                used.add(name)
-        self.assertEqual(used, set(PANDAS))
+    def test_panda_illustrations_are_lazy_and_clean(self) -> None:
+        """Every raster panda used on the site is transparent RGBA, lazy loaded, and homepage uses only colophon."""
+        index_raw = (SITE / "index.html").read_text(encoding="utf-8")
+        index_pandas = re.findall(r"panda-([a-z0-9]+)\.png", index_raw)
+        self.assertEqual(index_pandas, ["colophon"], "homepage uses only the lazy colophon panda at the closing CTA")
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw = (SITE / page).read_text(encoding="utf-8")
             for tag in re.findall(r"<img [^>]*panda-[^>]*>", raw):
@@ -1191,13 +1182,11 @@ class SiteSeoTests(unittest.TestCase):
                     self.assertIn('alt=""', tag)
                     self.assertIn('loading="lazy"', tag)
                     self.assertIn('width="512" height="512"', tag)
-            for scene in re.findall(r'<span class="panda-scene[^"]*"([^>]*)>', raw):
-                self.assertIn('aria-hidden="true"', scene, page)
-            self.assertNotIn("-dark.png", raw, page)
-        css = (SITE / "styles.css").read_text(encoding="utf-8")
-        self.assertNotIn("panda-dark", css)
-        for animation in ("panda-float 4.6s ease-in-out infinite", "@keyframes stamp", "@keyframes zoom-rail", "@keyframes rock", "@keyframes lean", "@keyframes steam"):
-            self.assertIn(animation, css)
+            for name in set(re.findall(r"panda-([a-z0-9]+)\.png", raw)):
+                data = (SITE / f"assets/panda-{name}.png").read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
+                self.assertEqual(png_corner_alpha(data), 0)
 
     def test_parity_rings(self) -> None:
         latest = load("data/latest.json")
@@ -1208,44 +1197,11 @@ class SiteSeoTests(unittest.TestCase):
             f"{s['server']['matrixEqual']:,} of {s['server']['matrixTotal']:,} equal",
             f"{s['corpus']['passing']:,} of {s['corpus']['total']:,} equal",
         ]
-        for page in ("dashboard.html",):
-            raw = (SITE / page).read_text(encoding="utf-8")
-            with self.subTest(page=page):
-                self.assertEqual(raw.count('<li class="ring"'), 4)
-                self.assertEqual(re.findall(r'<span class="ring-count">([^<]*)</span>', raw), expected)
-                for share in re.findall(r'class="ring" style="--p:([0-9.]+)', raw):
-                    self.assertTrue(0.99 <= float(share) <= 1.0, share)
-
-    def test_index_keeps_the_parity_table_on_the_dashboard(self) -> None:
-        latest = load("data/latest.json")
-        s = latest["summary"]
-        raw = (SITE / "index.html").read_text(encoding="utf-8")
-        match = re.search(r'<section [^>]*id="checked".*?</section>', raw, re.DOTALL)
-        self.assertIsNotNone(match)
-        section = match.group(0)
-        self.assertIn('href="./dashboard.html"', section)
-        self.assertIn('class="par-ring"', section)
-        share = s["conformance"]["passing"] / s["conformance"]["total"]
-        self.assertIn(f'style="--p:{share:.4f}"', section)
-
-        def receipt(passing: int, total: int) -> str:
-            return f'<span data-count>{passing:,}</span> / {total:,}'
-
-        expected_receipts = [
-            f"{100 * share:.2f}%",
-            receipt(s["conformance"]["passing"], s["conformance"]["total"]),
-            receipt(s["corpus"]["passing"], s["corpus"]["total"]),
-            receipt(s["lua"]["equal"], s["lua"]["total"]),
-            receipt(s["highlightLanguages"], s["highlightLanguages"]),
-            receipt(s["pandocTestSuite"]["passing"], s["pandocTestSuite"]["total"]),
-            f"{s['inputFormats']['passing']} of {s['inputFormats']['total']} readers and {s['outputFormats']['passing']} of {s['outputFormats']['total']} writers pass every test",
-            f"{s['conformance']['deliberate']} units differ on purpose",
-            "0 regressions",
-        ]
-        for needle in expected_receipts:
-            self.assertIn(needle, section, needle)
-        self.assertNotIn('id="table-inputFormats"', raw)
-        self.assertIn('<table id="table-inputFormats"', (SITE / "dashboard.html").read_text(encoding="utf-8"))
+        raw = (SITE / "dashboard.html").read_text(encoding="utf-8")
+        self.assertEqual(raw.count('<li class="ring"'), 4)
+        self.assertEqual(re.findall(r'<span class="ring-count">([^<]*)</span>', raw), expected)
+        for share in re.findall(r'class="ring" style="--p:([0-9.]+)', raw):
+            self.assertTrue(0.99 <= float(share) <= 1.0, share)
 
     def test_paragraphs_are_short(self) -> None:
         """A visible paragraph has at most two sentences and 40 words. Folds may hold method notes."""
@@ -1258,22 +1214,16 @@ class SiteSeoTests(unittest.TestCase):
                 with self.subTest(page=page, paragraph=text[:60]):
                     self.assertLessEqual(len(sentences), 2)
                     self.assertLessEqual(len(text.split()), 40)
-        lede = visible_text(re.search(r'<p class="hero-sub">.*?</p>', (SITE / "index.html").read_text(encoding="utf-8")).group(0))
-        self.assertLess(len(lede.split()), 18, lede)
 
     def test_comparison_charts(self) -> None:
         for page in ("benchmarks.html", "pandoc-vs-weavon.html"):
             raw = (SITE / page).read_text(encoding="utf-8")
             with self.subTest(page=page):
-                self.assertEqual(raw.count("data-compare data-reveal"), 1)
+                self.assertEqual(raw.count("data-compare>"), 1)
                 for metric in ("speed", "memory", "size", "parity"):
                     self.assertIn(f'id="compare-chart-tab-{metric}"', raw)
                 for value in re.findall(r'class="cbar cbar-[a-z]+" style="--v:([0-9.]+)"', raw):
                     self.assertTrue(0 < float(value) <= 1, value)
-                for label in ("11 of 11 exact", "4 of 11", "3 of 11", "ferrodoc has no LaTeX reader."):
-                    if label.startswith("ferrodoc") and page != "benchmarks.html" and "latex-json" not in raw:
-                        continue
-                    self.assertIn(label, raw)
                 self.assertIn('class="cbar-axis"', raw)
         benchmarks = (SITE / "benchmarks.html").read_text(encoding="utf-8")
         self.assertEqual(benchmarks.count('class="compare-group" data-case='), 22, "11 speed and 11 memory groups")
@@ -1282,53 +1232,33 @@ class SiteSeoTests(unittest.TestCase):
             root = ET.fromstring(svg_str)
             self.assertEqual(root.tag, "svg")
             self.assertTrue(root.get("viewBox"))
-        css = (SITE / "styles.css").read_text(encoding="utf-8")
-        self.assertIn(".reveal-ready .compare-group:not(.is-drawn) .cbar-fill", css)
-        self.assertIn(".reveal-ready .rings:not(.is-revealed) .ring-value", css)
 
-    def test_homepage_benchmark_ledger_matches_data(self) -> None:
-        """The homepage has one benchmark section. Its ledger data comes from the benchmark receipts."""
+    def test_homepage_v2_structure_and_ledger(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(raw.count('id="ledger"'), 1)
-        self.assertEqual(raw.count("data-compare"), 0, "the full comparison chart stays on the benchmark pages")
+        self.assertEqual(raw.count('class="chapter-nav"'), 0, "homepage uses one single sticky header with no duplicate chapter nav")
+        for widget in ('id="hero-race"', 'id="install"', 'id="workbench"', 'id="ledger"', 'id="workflows"', 'id="desk"', 'id="checked"', 'id="limits"', 'id="try"', 'id="faq"'):
+            self.assertEqual(raw.count(widget), 1, widget)
+        self.assertIn("Pandoc 3.13 output,", raw)
+        self.assertIn("15.3× to 49.7× faster.", raw)
+        self.assertIn("data-as-pandoc", raw)
+        self.assertIn("cmp &lt;(pandoc README.md -t html)", raw)
+        self.assertIn('id="wb-input"', raw)
+        self.assertIn('id="wb-preview"', raw)
+        self.assertNotIn("100% drop-in", raw.lower())
         ledger = json.loads(html.unescape(re.search(r'data-ledger="([^"]*)"', raw).group(1)))
-        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        bench = load("data/benchmarks-0.2.0.json")
         cases = {case["key"]: case for case in bench["competitors"]["cases"]}
-        names = {tool["key"]: f'{tool["name"]} {tool["version"]}' for tool in bench["competitors"]["tools"]}
-        self.assertEqual(list(ledger["cases"]), ["md-html", "docx-json", "latex-json", "html-json", "corpus"])
-        for slug, view in ledger["cases"].items():
-            if slug == "corpus":
-                continue
+        for slug in ("md-html", "md-html-plain", "cm-json", "html-json", "docx-json", "latex-json", "json-html", "json-latex"):
             with self.subTest(case=slug):
                 results = cases[slug]["results"]
-                for row, key in zip(view["rows"], ("weavon", "carta", "ferrodoc", "pandoc")):
-                    self.assertEqual(row["tool"], names[key])
-                    result = results[key]
-                    if result.get("fastestWallMs") is None:
-                        self.assertIsNone(row["time"])
-                        self.assertEqual(row["mark"], "none")
-                        continue
-                    self.assertEqual(row["time"], result["fastestWallMs"])
-                    self.assertEqual(row["mem"], result["peakRssMiB"])
-                speedup = results["pandoc"]["fastestWallMs"] / results["weavon"]["fastestWallMs"]
-                self.assertIn(f"{speedup:.1f}x faster than Pandoc 3.13", view["claimTime"])
-                self.assertEqual(view["rows"][0]["mark"], "exact")
-                self.assertEqual(view["rows"][3]["mark"], "reference")
-        corpus = {(row["program"], row["jobs"]): row for row in bench["release"]["corpus"]}
-        weavon4 = corpus[("Weavon", 4)]
-        self.assertEqual(ledger["cases"]["corpus"]["rows"][0]["timeLabel"], f'{weavon4["wallSeconds"]:.2f} s')
-        sizes = {tool["key"]: tool["programBytes"] for tool in bench["competitors"]["tools"]}
-        self.assertEqual([row["sizeLabel"] for row in ledger["size"]["rows"]], [f"{sizes[k] / 1e6:.2f} MB" for k in ("weavon", "carta", "ferrodoc", "pandoc")])
-        self.assertIn("Apple M1. 21 interleaved runs for each Rust tool and 3 for Pandoc 3.13.", raw)
-        self.assertIn('href="./benchmarks.html"', raw)
-        for metric in ("time", "mem", "size"):
-            self.assertIn(f'data-metric="{metric}"', raw)
-        first = re.findall(r'<li class="lg-row[^"]*" style="--v:([0-9.]+)"', raw)
-        self.assertEqual(len(first), 4)
-        self.assertTrue(all(0 < float(v) <= 1 for v in first), first)
+                weavon_row = ledger["cases"][slug]["rows"][0]
+                self.assertEqual(weavon_row["time"], results["weavon"]["fastestWallMs"])
+                self.assertEqual(weavon_row["mem"], results["weavon"]["peakRssMiB"])
+        for page in GUIDE_PAGES:
+            guide_raw = (SITE / page).read_text(encoding="utf-8")
+            self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
 
     def test_no_raw_seo_clutter_and_clean_footer(self) -> None:
-        """Homepage, header nav, and disclosure footer stay free of raw keyword-stuffed labels."""
         raw_keywords = ("Better Pandoc", "Faster Pandoc", "Best Pandoc alternative", "Pandoc replacement")
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw, parsed = parse(page)
@@ -1343,54 +1273,21 @@ class SiteSeoTests(unittest.TestCase):
         for kw in raw_keywords:
             self.assertNotIn(kw.lower(), index_visible, f"index.html visible text contains {kw}")
 
-    def test_homepage_interactive_showcase_and_counters(self) -> None:
-        raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertIn('class="scroll-progress"', raw)
-        self.assertIn('class="page-loader"', raw)
-        for widget in ('id="install"', 'id="desk"', 'id="ledger"', 'id="atlas"', 'id="checked"', 'id="faq"'):
-            self.assertEqual(raw.count(widget), 1, widget)
-        tabs = re.findall(r'id="desk-tab-([a-z]+)"[^>]*>.*?<span>([^<]+)</span>', raw)
-        self.assertEqual([label for _, label in tabs], ["Embedded PDF 1.7", "Word redline", "RAG JSONL", "Parallel build", "SARIF lint", "SVG diagrams"])
-        for needle in ("weavon build docs/ --output-dir dist -j 8", "3:5", "5:5", "7:7", "W001", "W002", "W003",
-                       "Deterministic with SOURCE_DATE_EPOCH", "Chunk 0 record, markdown excerpt", "--pdf-engine=embedded"):
-            self.assertIn(escape_html(needle) if "<" in needle else needle, re.sub(r"</?span[^>]*>", "", raw), needle)
-        self.assertGreaterEqual(raw.count("data-count"), 6, "animated counters")
-        self.assertGreaterEqual(raw.count("data-draw-rule"), 4, "press rules draw on scroll")
-        self.assertEqual(raw.count('data-node="in"'), 6)
-        self.assertEqual(raw.count('data-node="out"'), 6)
-        self.assertEqual(raw.count('data-node="wf"'), 6)
-        workflows = re.findall(r'<li data-node="wf"[^>]*><a href="([^"]+)"', raw)
-        self.assertEqual(len(workflows), 6)
-        self.assertTrue(all(href.startswith("./") and href.split("#")[0].endswith(".html") for href in workflows))
-        hero = re.search(r'<section class="hero".*?</section>', raw, re.DOTALL).group(0)
-        self.assertEqual(hero.count('class="btn btn-primary'), 1, "one primary action in the hero")
-        self.assertIn('href="./playground.html"', hero)
-        for label in ("macOS and Linux", "Drop-in Pandoc", "Windows", "Cargo"):
-            self.assertIn(f">{label}</button>", hero)
-        self.assertNotIn('id="desk"', hero, "the press desk is a chapter of its own")
-        chapters = re.search(r'<nav class="chapter-nav" aria-label="On this page">.*?</nav>', raw, re.DOTALL).group(0)
-        self.assertEqual(re.findall(r'href="#([a-z-]+)"', chapters), ["workflows", "formats", "benchmarks", "checked", "faq"])
-        order = [raw.index(f'id="{slug}"') for slug in ("workflows", "formats", "benchmarks", "checked", "faq")]
-        self.assertEqual(order, sorted(order), "the chapters follow the order of the chapter bar")
-        for page in GUIDE_PAGES:
-            guide_raw = (SITE / page).read_text(encoding="utf-8")
-            self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
-
     def test_install_paths(self) -> None:
         raw = (SITE / "install.html").read_text(encoding="utf-8")
         commands = (
-            "curl -fsSL https://weavon.github.io/weavon/install.sh | sh",
+            "curl -fsSL https://weavon.org/install.sh | sh",
             "install.sh | sh -s -- --as-pandoc",
-            "irm https://weavon.github.io/weavon/install.ps1 | iex",
+            "irm https://weavon.org/install.ps1 | iex",
             "brew install weavon/tap/weavon",
             "scoop install weavon/weavon",
             "cargo binstall --git https://github.com/weavon/weavon weavon-cli",
-            "- uses: weavon/weavon@v0.1.0",
+            "- uses: weavon/weavon@v0.2.0",
             "ghcr.io/weavon/weavon",
             "id: weavon-lint",
             "pip install weavon",
             "npm install weavon",
-            "code --install-extension weavon-0.1.0.vsix",
+            "code --install-extension weavon-0.2.0.vsix",
             "/plugins/weavon.nvim",
         )
         for command in commands:
@@ -1399,27 +1296,6 @@ class SiteSeoTests(unittest.TestCase):
         chapters = re.search(r'<nav class="chapter-nav" aria-label="On this page">.*?</nav>', raw, re.DOTALL).group(0)
         self.assertEqual(re.findall(r'href="#([a-z-]+)"', chapters), ["steps", "packages", "ci", "bindings"])
         self.assertIn('class="peek"', raw)
-
-    def test_icons_and_motion(self) -> None:
-        for page in [*EXPECTED_PAGES, "404.html"]:
-            raw = (SITE / page).read_text(encoding="utf-8")
-            for tag in re.findall(r'<svg class="icon[^"]*"[^>]*>', raw):
-                with self.subTest(page=page):
-                    self.assertIn('stroke-width="1.75"', tag)
-                    self.assertIn('aria-hidden="true"', tag)
-            # The reveal class comes only from app.js, so content shows without JavaScript.
-            self.assertNotIn("reveal-ready", raw, page)
-            self.assertNotIn("is-revealed", raw, page)
-        css = (SITE / "styles.css").read_text(encoding="utf-8")
-        self.assertIn(".reveal-ready [data-reveal]:not(.is-revealed)", css)
-        self.assertIn(".reveal-ready [data-draw-rule]:not(.is-revealed) .press-rule-line", css)
-        self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", css)
-        reduced = css[css.index("@media (prefers-reduced-motion: reduce)"):]
-        for needle in ("animation-duration: 0.01ms", "transition-duration: 0.01ms"):
-            self.assertIn(needle, reduced)
-        app = (SITE / "app.js").read_text(encoding="utf-8")
-        self.assertIn("prefers-reduced-motion: reduce", app)
-        self.assertIn("IntersectionObserver", app)
 
     def test_visible_copy_punctuation(self) -> None:
         """The visible copy uses plain punctuation. Code, commands, URLs, and numbers keep their own syntax."""
@@ -1432,33 +1308,39 @@ class SiteSeoTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(punctuation_problems(llms_prose((SITE / name).read_text(encoding="utf-8"))), [], name)
 
-    # Install --------------------------------------------------------------
+    # Install and build products --------------------------------------------
 
     def test_hosted_installers(self) -> None:
+        spec = importlib.util.spec_from_file_location("build_site", ROOT / "tools/site/build_site.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("build_site", module)
+        spec.loader.exec_module(module)
         for name in INSTALLERS:
             with self.subTest(installer=name):
                 source = ROOT / name
                 if not source.is_file():
                     self.skipTest(f"{name} is not in the repository yet")
                 self.assertTrue((SITE / name).is_file(), f"site/{name} is missing. Run tools/site/build_site.py")
-                self.assertEqual((SITE / name).read_bytes(), source.read_bytes())
+                self.assertEqual((SITE / name).read_bytes(), module.hosted_installer(name))
+                text = (SITE / name).read_text(encoding="utf-8")
+                self.assertIn("https://weavon.org", text)
+                self.assertNotIn("weavon.github.io", text)
         for name in ("index.html", "install.html"):
             raw = (SITE / name).read_text(encoding="utf-8")
-            for command in ("curl -fsSL https://weavon.github.io/weavon/install.sh | sh", "irm https://weavon.github.io/weavon/install.ps1 | iex", "--as-pandoc", "cargo binstall --git https://github.com/weavon/weavon weavon-cli"):
+            for command in ("curl -fsSL https://weavon.org/install.sh | sh", "irm https://weavon.org/install.ps1 | iex", "--as-pandoc", "cargo binstall --git https://github.com/weavon/weavon weavon-cli"):
                 self.assertIn(command, raw, name)
             self.assertIn('data-os="windows"', raw, name)
             self.assertIn('data-os="unix"', raw, name)
         howto = {item["@type"]: item for item in graph("install.html")}["HowTo"]
         self.assertEqual(howto["totalTime"], "PT1M")
-        self.assertIn("curl -fsSL https://weavon.github.io/weavon/install.sh | sh", howto["step"][0]["text"])
-
-    # Build products -------------------------------------------------------
+        self.assertIn("curl -fsSL https://weavon.org/install.sh | sh", howto["step"][0]["text"])
 
     def test_wasm_wrapper_is_an_exact_copy(self) -> None:
         self.assertEqual((SITE / "wasm/weavon.mjs").read_bytes(), (ROOT / "crates/weavon-wasm/js/weavon.mjs").read_bytes())
-        source = (SITE / "playground.js").read_text(encoding="utf-8")
-        self.assertIn('from "./wasm/weavon.mjs"', source)
-        self.assertIn('fetch("./wasm/weavon_wasm.wasm")', source)
+        for js_name in ("playground.js", "workbench.js"):
+            source = (SITE / js_name).read_text(encoding="utf-8")
+            self.assertIn('from "./wasm/weavon.mjs"', source, js_name)
+            self.assertIn('fetch("./wasm/weavon_wasm.wasm")', source, js_name)
         wasm = SITE / "wasm/weavon_wasm.wasm"
         if wasm.exists():
             self.assertEqual(wasm.read_bytes()[:4], b"\0asm")

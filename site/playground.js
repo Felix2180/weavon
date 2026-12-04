@@ -74,7 +74,7 @@ fn main() {
 }
 \`\`\`
 
-Visit https://github.com/weavon/weavon for the code.
+Visit https://weavon.org for the docs.
 `;
 
 const ARTICLE = `<!doctype html>
@@ -147,12 +147,21 @@ const PRESETS = {
   ],
 };
 
-const PREVIEW_STYLE =
-  "<style>body{font:16px/1.6 system-ui,sans-serif;margin:1.25rem;color:#0f172a;background:#fff}" +
-  "table{border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:.25rem .6rem}" +
-  "pre{background:#f1f5f9;padding:.75rem;overflow:auto}ins{background:#d1fae5}del{background:#fee2e2}</style>";
+function previewStyle() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const fg = dark ? "#eee9e0" : "#161513";
+  const bg = dark ? "#1c1b19" : "#ffffff";
+  const border = dark ? "#3a3732" : "#d5cdc0";
+  const preBg = dark ? "#131211" : "#f7f4ee";
+  const insBg = dark ? "#153d31" : "#d1fae5";
+  const delBg = dark ? "#45201a" : "#fee2e2";
+  return (
+    `<style>body{font:16px/1.6 system-ui,sans-serif;margin:1.25rem;color:${fg};background:${bg}}` +
+    `table{border-collapse:collapse}td,th{border:1px solid ${border};padding:.25rem .6rem}` +
+    `pre{background:${preBg};padding:.75rem;overflow:auto}ins{background:${insBg}}del{background:${delBg}}</style>`
+  );
+}
 
-// The file name extension and the media type of each output.
 const OUTPUT_FILES = {
   html: ["html", "text/html"],
   markdown: ["md", "text/markdown"],
@@ -167,21 +176,17 @@ const OUTPUT_FILES = {
   pdf: ["pdf", "application/pdf"],
 };
 
-// The output formats that are also input formats, for the Swap button.
 const SWAP_FROM = { html: "html", "html-svg": "html", markdown: "markdown", commonmark: "commonmark", gfm: "gfm", json: "json" };
 const SWAP_TO = new Set(["html", "markdown", "commonmark", "gfm", "json"]);
 const TEXT_FILE = { md: "markdown", markdown: "markdown", txt: "markdown", html: "html", htm: "html", json: "json" };
-const AUTO_RUN_MS = 220;
+const AUTO_RUN_MS = 180;
 
 let weavon = null;
 let mode = "convert";
 let timer = 0;
-// The visitor's own input stays when the operation changes.
 let ownInput = false;
-// A PDF that the visitor opened: { name, bytes }.
 let pdfInput = null;
 let baseName = "weavon-output";
-// The last result: { text } or { bytes }, with the format key of OUTPUT_FILES.
 let output = null;
 let previewUrl = null;
 let downloadUrl = null;
@@ -237,8 +242,6 @@ function applyPreset() {
   run();
 }
 
-// SVG math, PDF input and output, main content and format sniffing are native features.
-// Compat mode gives the output of Pandoc 3.13, so it turns them off.
 function syncCompat() {
   const compat = ui.compat.checked;
   for (const option of [...ui.to.options, ...ui.from.options]) {
@@ -280,7 +283,6 @@ function showMode() {
 }
 
 function setView(kind) {
-  // kind is "text", "html" or "pdf".
   const preview = kind !== "text";
   ui.viewList.hidden = !preview;
   ui.htmlFrame.hidden = kind !== "html";
@@ -290,12 +292,21 @@ function setView(kind) {
   }
 }
 
+const PREVIEW_CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">";
+
+function withPreviewCsp(html) {
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (tag) => `${tag}${PREVIEW_CSP}`);
+  }
+  return `<!doctype html><meta charset="utf-8">${PREVIEW_CSP}${html}`;
+}
+
 function showText(text, kind = "text") {
   ui.code.textContent = text;
   ui.code.classList.remove("error");
   setView(kind);
   if (kind === "html") {
-    const page = /<html[\s>]/i.test(text) ? text : `<!doctype html><meta charset="utf-8">${PREVIEW_STYLE}${text}`;
+    const page = /<html[\s>]/i.test(text) ? withPreviewCsp(text) : `<!doctype html><meta charset="utf-8">${PREVIEW_CSP}${previewStyle()}${text}`;
     ui.htmlFrame.srcdoc = page;
   }
 }
@@ -416,7 +427,6 @@ function setOutput(result) {
   ui.swap.hidden = !(mode === "diff" || (mode === "convert" && result.text !== undefined && SWAP_FROM[ui.to.value]));
 }
 
-// The timing line glows briefly after each run, so a new result is easy to see.
 function pulse() {
   ui.meta.classList.remove("is-fresh");
   void ui.meta.offsetWidth;
@@ -440,7 +450,7 @@ function run() {
     }
     setOutput(result);
     const note = result.note ? `. ${result.note}` : "";
-    ui.meta.textContent = `${ms.toFixed(1)} ms in WebAssembly, ${result.bytesIn.toLocaleString("en-US")} bytes in, ${bytesOut.toLocaleString("en-US")} bytes out, offline${note}`;
+    ui.meta.textContent = `${ms.toFixed(1)} ms on your device in WebAssembly, ${result.bytesIn.toLocaleString("en-US")} bytes in, ${bytesOut.toLocaleString("en-US")} bytes out, offline${note}`;
     pulse();
   } catch (error) {
     setOutput(null);
@@ -449,7 +459,6 @@ function run() {
   }
 }
 
-// Text output runs while the visitor types. PDF output runs on Run only.
 function schedule() {
   clearTimeout(timer);
   if (!ui.auto.checked || binaryTarget()) {
@@ -587,11 +596,20 @@ function setupFiles() {
 }
 
 async function load() {
+  if (window.location.protocol === "file:") {
+    setStatus("Serve site/ over HTTP (for example python3 -m http.server -d site) so the browser can load WebAssembly.", "error");
+    return;
+  }
   setStatus("Loading the WebAssembly module", "loading");
   ui.run.disabled = true;
   const start = performance.now();
   try {
-    weavon = await createWeavon(fetch("./wasm/weavon_wasm.wasm"));
+    const response = await fetch("./wasm/weavon_wasm.wasm");
+    if (!response.ok) {
+      setStatus(`WebAssembly binary missing locally (HTTP ${response.status}). Build weavon-wasm and copy it to site/wasm/weavon_wasm.wasm.`, "error");
+      return;
+    }
+    weavon = await createWeavon(response);
     const info = weavon.version();
     const ms = Math.round(performance.now() - start);
     setStatus(`Weavon ${info.version} ready in ${ms} ms, offline (Pandoc ${info.pandoc_version} compatible)`, "ready");
@@ -633,6 +651,11 @@ for (const control of [ui.input, ui.old, ui.new, ui.maxTokens, ui.overlap]) {
     schedule();
   });
 }
+window.addEventListener("weavon:theme", () => {
+  if (weavon && output && output.kind === "html") {
+    showText(output.text, "html");
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();

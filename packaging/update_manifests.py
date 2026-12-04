@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Writes the version and the SHA-256 values of a release into the package manifests.
 
-    python3 packaging/update_manifests.py v0.1.0 SHA256SUMS.txt
+    python3 packaging/update_manifests.py v0.2.0 SHA256SUMS.txt
 
-SHA256SUMS.txt is the checksum file of the GitHub Release, one
-"<sha256>  <archive name>" line for each archive. The script changes
+Use SHA256SUMS.txt from the GitHub Release to replace the placeholder hashes.
+The file has one "<sha256>  <archive name>" line for each archive. The script changes
 packaging/homebrew/weavon.rb and packaging/scoop/weavon.json. It changes
 no file when an archive of the release has no checksum.
 """
@@ -97,7 +97,7 @@ def update_scoop(text: str, tag: str, hashes: dict[str, str]) -> str:
 def update(tag: str, sums_text: str, packaging: Path = PACKAGING) -> list[Path]:
     """Updates both manifests in `packaging` and returns their paths."""
     if not TAG.fullmatch(tag):
-        raise ManifestError(f"the tag must look like v0.1.0, not {tag!r}")
+        raise ManifestError(f"Use a release tag such as v0.2.0. Received {tag!r}.")
     hashes = wanted_hashes(tag, read_sums(sums_text))
     formula = packaging / "homebrew" / "weavon.rb"
     scoop = packaging / "scoop" / "weavon.json"
@@ -111,7 +111,7 @@ def update(tag: str, sums_text: str, packaging: Path = PACKAGING) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write the release hashes into the package manifests.")
-    parser.add_argument("tag", help="the release tag, for example v0.1.0")
+    parser.add_argument("tag", help="the release tag, for example v0.2.0")
     parser.add_argument("sums", type=Path, help="the SHA256SUMS.txt file of the release")
     parser.add_argument("--packaging-dir", type=Path, default=PACKAGING, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

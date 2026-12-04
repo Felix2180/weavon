@@ -1,16 +1,16 @@
 {
   "name": "Weavon",
-  "description": "A document converter in Rust that is compatible with Pandoc 3.13.",
-  "url": "https://weavon.github.io/weavon/",
+  "description": "A clean-room document converter in Rust compatible with Pandoc 3.13.",
+  "url": "https://weavon.org/",
   "repository": "https://github.com/weavon/weavon",
-  "version": "0.1.0",
-  "release": "https://github.com/weavon/weavon/releases/tag/v0.1.0",
+  "version": "0.2.0",
+  "release": "https://github.com/weavon/weavon/releases/tag/v0.2.0",
   "compatibleWith": "Pandoc 3.13",
   "language": "Rust",
   "license": "MIT OR Apache-2.0",
   "affiliation": "Not affiliated with the Pandoc project.",
-  "siteCommit": "d771237",
-  "updated": "2026-12-02",
+  "siteCommit": "01a07bc",
+  "updated": "2026-12-04",
   "facts": [
     {
       "claim": "65,891 of 65,937 conformance units give the same output, warnings, and exit code as Pandoc 3.13 (99.93%).",
@@ -45,55 +45,55 @@
       "source": "PROGRESS.md"
     },
     {
-      "claim": "On 1 MB inputs and 106 KB DOCX on a quiet Apple M1, Weavon is 11.3 to 46.1 times faster than Pandoc 3.13 in wall time (16.8 to 46.1 times on conversions) and uses 4.2 to 17.5 times less peak RSS.",
+      "claim": "On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.2.0 is 15.3 to 49.7 times faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped ARM64 dist binary is 9,377,504 bytes (9.38 MB, 8.94 MiB, with 9,432,128 bytes or 9.43 MB shipped before strip), which is 20.8 times smaller than Pandoc 3.13 (195.35 MB) and 18.6% smaller than Carta 0.0.16 binary alone (42.7% smaller with Carta's syntax directory).",
+      "claim": "The stripped ARM64 dist binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, 21.1 times smaller than Pandoc 3.13 (195.35 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The WebAssembly core bundle (dist) is 1,952,445 bytes (1.86 MiB) gzipped (4.21 MiB raw) and converts 100 KB Markdown to HTML in 9.62 ms in Node.js, and adding --features pdf gives 2,133,909 bytes (2.04 MiB) gzipped (4.67 MiB raw).",
+      "claim": "Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases (Carta matches 4 default; Carta is 1.2 to 3.0 ms faster on highlighted json-html and json-latex).",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "--pdf-engine=embedded writes PDF 1.7 with no TeX installation. It uses the standard PDF fonts, so it writes Latin text only (WinAnsi).",
+      "claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, MCP, LSP, preview, extract, and redact.",
       "source": "README.md"
-    },
-    {
-      "claim": "Syntax highlighting covers all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.",
-      "source": "README.md"
-    },
-    {
-      "claim": "In a quiet Apple M1 four-tool comparison, Weavon beat Carta 0.0.16 in all 11 cases and ferrodoc 1.0.1 in all 10 supported cases on speed, peak RSS, and instructions, while matching Pandoc 3.13 byte for byte in all 11 cases (Carta matched 4, ferrodoc matched 3).",
-      "source": "docs/BENCHMARKS.md"
     }
   ],
   "pages": [
-    "https://weavon.github.io/weavon/",
-    "https://weavon.github.io/weavon/better-pandoc.html",
-    "https://weavon.github.io/weavon/pandoc-replacement.html",
-    "https://weavon.github.io/weavon/faster-pandoc.html",
-    "https://weavon.github.io/weavon/best-pandoc-alternative.html",
-    "https://weavon.github.io/weavon/pandoc-vs-weavon.html",
-    "https://weavon.github.io/weavon/embedded-pdf.html",
-    "https://weavon.github.io/weavon/llm-rag-pipeline.html",
-    "https://weavon.github.io/weavon/markdown-to-pdf-without-latex.html",
-    "https://weavon.github.io/weavon/pandoc-lua-filters-rust.html",
-    "https://weavon.github.io/weavon/docx-diff-tracked-changes.html",
-    "https://weavon.github.io/weavon/pandoc-server-rust.html",
-    "https://weavon.github.io/weavon/pandoc-wasm-browser.html",
-    "https://weavon.github.io/weavon/pandoc-python-node-bindings.html",
-    "https://weavon.github.io/weavon/benchmarks.html",
-    "https://weavon.github.io/weavon/install.html",
-    "https://weavon.github.io/weavon/playground.html",
-    "https://weavon.github.io/weavon/dashboard.html"
+    "https://weavon.org/",
+    "https://weavon.org/pandoc-rust.html",
+    "https://weavon.org/weavon-vs-carta.html",
+    "https://weavon.org/weavon-vs-ferrodoc.html",
+    "https://weavon.org/docx-to-markdown.html",
+    "https://weavon.org/pdf-to-markdown-rust.html",
+    "https://weavon.org/markitdown-alternative.html",
+    "https://weavon.org/weavon-mcp.html",
+    "https://weavon.org/weavon-lsp.html",
+    "https://weavon.org/better-pandoc.html",
+    "https://weavon.org/pandoc-replacement.html",
+    "https://weavon.org/faster-pandoc.html",
+    "https://weavon.org/best-pandoc-alternative.html",
+    "https://weavon.org/pandoc-vs-weavon.html",
+    "https://weavon.org/embedded-pdf.html",
+    "https://weavon.org/llm-rag-pipeline.html",
+    "https://weavon.org/markdown-to-pdf-without-latex.html",
+    "https://weavon.org/pandoc-lua-filters-rust.html",
+    "https://weavon.org/docx-diff-tracked-changes.html",
+    "https://weavon.org/pandoc-server-rust.html",
+    "https://weavon.org/pandoc-wasm-browser.html",
+    "https://weavon.org/pandoc-python-node-bindings.html",
+    "https://weavon.org/benchmarks.html",
+    "https://weavon.org/install.html",
+    "https://weavon.org/playground.html",
+    "https://weavon.org/dashboard.html"
   ],
   "data": {
-    "compatibility": "https://weavon.github.io/weavon/data/latest.json",
-    "benchmarks": "https://weavon.github.io/weavon/data/benchmarks-0.1.0.json",
-    "llms": "https://weavon.github.io/weavon/llms.txt",
-    "llmsFull": "https://weavon.github.io/weavon/llms-full.txt",
-    "sitemap": "https://weavon.github.io/weavon/sitemap.xml"
+    "compatibility": "https://weavon.org/data/latest.json",
+    "benchmarks": "https://weavon.org/data/benchmarks-0.2.0.json",
+    "llms": "https://weavon.org/llms.txt",
+    "llmsFull": "https://weavon.org/llms-full.txt",
+    "sitemap": "https://weavon.org/sitemap.xml"
   }
 }

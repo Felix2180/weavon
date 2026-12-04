@@ -4,14 +4,12 @@
 Usage:
     python3 tools/site/build_site.py            write the generated files
     python3 tools/site/build_site.py --check    exit 1 when a file differs
-    python3 tools/site/build_site.py --png      also render the PNG images
+    python3 tools/site/build_site.py --png      render site/assets/og-card.png
 
-The script writes each HTML page, the data files, the crawler files, the
-SVG assets of the site, and the brand marks in `assets/` at the repository
-root. `--png` renders `site/assets/og-card.png` and `assets/weavon-avatar.png`
-with headless Chrome. `styles.css` and the `*.js` files are hand-written. The shared
-head, header and footer, and the JSON-LD of each page, come from one place,
-so the visible FAQ text and the JSON-LD text cannot drift apart.
+The script writes each HTML page, CNAME, data files, crawler files, and SVG
+assets of the site. `styles.css` and the `*.js` files are hand-written. The
+shared head, header, footer, and JSON-LD of each page come from one place,
+so visible FAQ text and JSON-LD cannot drift apart.
 """
 
 from __future__ import annotations
@@ -43,7 +41,7 @@ REPO = D.REPO_URL
 RELEASES = f"{REPO}/releases"
 INTEGRATIONS = f"{REPO}/blob/main/docs/INTEGRATIONS.md"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
-OG_ALT = "The Weavon panda, a minimalist black and white panda head on warm off-white, beside the headline Drop-in Pandoc 3.13 in Rust."
+OG_ALT = "The Weavon panda, a minimalist black and white panda head on warm archival paper, beside Pandoc 3.13 speed bars and weavon.org."
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 INDEXNOW_KEY = "a8d3f6c2e9417b50d4f8c1e3a6b9072d"
 GSC_FILE = "google2f74e80c9b2d96cd.html"
@@ -57,8 +55,8 @@ NAV = [
     ("./install.html", "Install", "install.html"),
 ]
 
-# The installers at the repository root. The site serves a copy of each, so
-# that `curl -fsSL https://weavon.github.io/weavon/install.sh | sh` works.
+# The installers at the repository root. The site serves a normalized copy of
+# each pointing at https://weavon.org so `curl -fsSL https://weavon.org/install.sh | sh` works.
 INSTALLERS = ["install.sh", "install.ps1"]
 
 FOOTER_PRIMARY = [
@@ -73,6 +71,14 @@ FOOTER_PRIMARY = [
 ]
 
 FOOTER_MORE = [
+    ("./pandoc-rust.html", "Pandoc in Rust"),
+    ("./weavon-vs-carta.html", "Weavon vs Carta"),
+    ("./weavon-vs-ferrodoc.html", "Weavon vs ferrodoc"),
+    ("./docx-to-markdown.html", "DOCX to Markdown"),
+    ("./pdf-to-markdown-rust.html", "PDF to Markdown"),
+    ("./markitdown-alternative.html", "MarkItDown alternative"),
+    ("./weavon-mcp.html", "Weavon MCP"),
+    ("./weavon-lsp.html", "Weavon LSP"),
     ("./pandoc-replacement.html", "Migration guide"),
     ("./faster-pandoc.html", "Performance deep dive"),
     ("./better-pandoc.html", "Native workflows"),
@@ -105,7 +111,7 @@ def fmt_int(value: int) -> str:
 
 
 def fmt_ms(value: float) -> str:
-    return f"{value:,.1f} ms"
+    return f"{value:,.2f} ms" if value < 100 else f"{value:,.1f} ms"
 
 
 def speedups() -> list[float]:
@@ -134,15 +140,19 @@ def competitor_counts() -> dict[str, int]:
 
 
 def facts_tokens() -> dict[str, str]:
-    conversions = D.WALL_ROWS[1:]
-    weavon_rss = [row[3] for row in conversions]
-    pandoc_rss = [row[4] for row in conversions]
+    weavon_rss = [row[3] for row in D.WALL_ROWS]
+    pandoc_rss = [row[4] for row in D.WALL_ROWS]
+    rss_ratios = [row[4] / row[3] for row in D.WALL_ROWS]
+    vals = speedups()
     caps = capabilities_summary()
     comp = competitor_counts()
     corpus = load_json("spec/corpus.json")["totals"]
     return {
         "speed_span": speed_span(),
-        "speed_max": f"{max(speedups()):.0f}x",
+        "speed_min": f"{min(vals):.1f}",
+        "speed_max": f"{max(vals):.1f}",
+        "rss_min": f"{min(rss_ratios):.1f}",
+        "rss_max": f"{max(rss_ratios):.1f}",
         "rss_weavon": f"{min(weavon_rss):.1f} MiB to {max(weavon_rss):.1f} MiB",
         "rss_pandoc": f"{min(pandoc_rss):.1f} MiB to {max(pandoc_rss):.1f} MiB",
         "units_pass": fmt_int(D.CONFORMANCE["passing"]),
@@ -179,7 +189,6 @@ def facts_tokens() -> dict[str, str]:
     }
 
 
-# The cases of the comparison chart on the overview and the comparison page.
 SHORT_CASES = ["md-html", "cm-json", "html-json", "json-html", "latex-json", "docx-json"]
 
 
@@ -213,87 +222,47 @@ def fill(text: str) -> str:
 
 
 def panda(name: str, extra: str = "", fx: str = "") -> str:
-    """Returns a transparent panda scene on the warm paper, with an optional inline SVG drawn over it."""
+    """Returns a lazy-loaded transparent panda illustration."""
     klass = f"panda-scene panda-{name}" + (f" {extra}" if extra else "")
     image = f'<img src="./assets/panda-{name}.png" alt="" width="512" height="512" loading="lazy" decoding="async">'
     return f'<span class="{klass}" aria-hidden="true"><span class="panda-motion">{image}</span>{fx}</span>'
 
 
 def peek() -> str:
-    """The terminal panda, cut at the top edge of its own window, so it peeks over a card."""
+    """The terminal panda peeking over the install card on the install page."""
     return f'<span class="peek" aria-hidden="true">{panda("terminal")}</span>'
 
 
-# The SVG effects drawn over the homepage pandas. Each uses the 512 by 512
-# space of its image, so a mark sits on the same spot at each width.
-SPARK = "M0-18C1.8-5.4 5.4-1.8 18 0C5.4 1.8 1.8 5.4 0 18C-1.8 5.4-5.4 1.8-18 0C-5.4-1.8-1.8-5.4 0-18Z"
-
-
-def _fx(body: str) -> str:
-    return f'<svg class="panda-fx" viewBox="0 0 512 512" aria-hidden="true" focusable="false">{body}</svg>'
-
-
-def _sparks(points: list[tuple[int, int, float]]) -> str:
-    return "".join(
-        f'<g transform="translate({x} {y})"><path class="pfx-spark" style="--d:{d}s" d="{SPARK}"/></g>' for x, y, d in points
-    )
-
-
-SPEED_FX = _fx(
-    "".join(
-        f'<line class="pfx-wind" x1="{x1}" y1="{y}" x2="{x2}" y2="{y}" style="--d:{d}s"/>'
-        for x1, x2, y, d in ((-150, -30, 248, 0.0), (-190, -60, 296, 0.18), (-130, 0, 446, 0.34))
-    )
-)
-
-LOUPE_FX = _fx(
-    '<clipPath id="loupe-lens"><circle cx="272" cy="243" r="31"/></clipPath>'
-    '<g clip-path="url(#loupe-lens)"><g transform="rotate(32 272 243)"><rect class="pfx-glint" x="262" y="186" width="14" height="116"/></g></g>'
-    + _sparks([(392, 332, 0.5)])
-)
-
-STEAM_FX = _fx(
-    "".join(
-        f'<path class="pfx-steam" style="--d:{d}s" pathLength="1" d="M{x} 352c-9-11 9-19 0-30s9-19 0-30"/>'
-        for x, d in ((92, 0.0), (108, 1.1), (100, 2.2))
-    )
-)
-
-
 def ornament(name: str) -> str:
-    """Returns a press ornament, such as a registration mark or a fleuron."""
     return icons.ornament(name)
 
 
 def press_rule() -> str:
-    """A double press rule with a fleuron. It draws from left to right as it scrolls into view."""
-    return f'<div class="press-rule" data-draw-rule aria-hidden="true">{ornament("fleuron")}<span class="press-rule-line"></span></div>'
+    """A printer's double hairline rule with a fleuron, visible immediately."""
+    return f'<div class="press-rule" aria-hidden="true">{ornament("fleuron")}<span class="press-rule-line"></span></div>'
 
 
 def section_head(slug: str, title: str, lede: str = "") -> str:
-    """The press rule and heading of a chapter, with at most one short line beside it."""
+    """The press rule and heading of a section, with at most one short line."""
     line = f'<p class="lede">{lede}</p>' if lede else ""
-    return f'{press_rule()}<div class="section-head" data-reveal><h2 id="{slug}-title">{title}</h2>{line}</div>'
+    return f'{press_rule()}<div class="section-head"><h2 id="{slug}-title">{title}</h2>{line}</div>'
 
 
 def chapter_nav(chapters: list[tuple[str, str]]) -> str:
-    """The sticky chapter bar of a long page. `app.js` marks the chapter in view."""
+    """Sticky chapter bar for long report and install subpages."""
     links = "".join(f'<a href="#{slug}">{escape(label)}</a>' for slug, label in chapters)
     return f'<nav class="chapter-nav" aria-label="On this page"><div class="container chapter-nav-inner"><div class="chapter-links">{links}</div></div></nav>'
 
 
-HOME_CHAPTERS = [("workflows", "Workflows"), ("formats", "Architecture"), ("benchmarks", "Benchmarks"), ("checked", "Compatibility"), ("faq", "Questions")]
 BENCH_CHAPTERS = [("compare", "Compare"), ("wall-time", "Wall time"), ("corpus", "Corpus"), ("memory", "Memory"), ("size", "Binary size")]
 INSTALL_CHAPTERS = [("steps", "Command line"), ("packages", "Package managers"), ("ci", "CI and editors"), ("bindings", "Bindings")]
 
 
 def tokens(cmd: str) -> str:
-    """Wraps each word of a command, so a narrow screen breaks the line only at spaces."""
     return " ".join(f'<span class="tok">{escape(word, quote=False)}</span>' for word in cmd.split(" "))
 
 
 def command(cmd: str, label: str, klass: str = "") -> str:
-    """A copyable command line. `app.js` copies the text of the code element."""
     extra = f" {klass}" if klass else ""
     return (
         f'<div class="command{extra}"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">$ </span>'
@@ -304,7 +273,177 @@ def command(cmd: str, label: str, klass: str = "") -> str:
 
 
 # --------------------------------------------------------------------------
-# The press desk: six native workflows, each with a live output specimen
+# Hero race chart (5-second proof beside H1)
+
+
+def hero_race_html() -> str:
+    """Static linear race chart for 1 MB Markdown to HTML, with click-to-replay."""
+    md = next(c for c in D.COMPETITOR_CASES if c[0] == "md-html")
+    cells = md[3]
+    v020_ms, v020_rss, _ = cells["weavon"]
+    carta_ms, carta_rss, _ = cells["carta"]
+    pandoc_ms, pandoc_rss, _ = cells["pandoc"]
+    ratio = pandoc_ms / v020_ms
+    rows = [
+        ("Weavon 0.2.0", v020_ms, v020_rss, "weavon", "exact", "Same bytes"),
+        ("Carta 0.0.16", carta_ms, carta_rss, "rival", "differs", "Differs"),
+        (f"Pandoc {D.PANDOC_VERSION}", pandoc_ms, pandoc_rss, "rival", "reference", "Reference"),
+    ]
+    max_ms = max(r[1] for r in rows)
+    items = []
+    for name, ms, rss, kind, status, badge_text in rows:
+        share = max(ms / max_ms, 0.008)
+        items.append(
+            f'<li class="race-row is-{kind}" data-ms="{ms:.2f}" style="--v:{share:.4f}">'
+            f'<span class="race-head"><span class="race-name">{escape(name)}</span>'
+            f'<span class="race-nums"><data value="{ms:.2f}">{fmt_ms(ms)}</data>'
+            f'<span class="race-rss">{rss:.1f} MiB</span></span></span>'
+            f'<span class="race-bar-row"><span class="race-track"><span class="race-bar"></span></span>'
+            f'<span class="race-status is-{status}">{escape(badge_text)}</span></span></li>'
+        )
+    table_rows = "".join(
+        f"<tr><th scope=\"row\">{escape(name)}</th><td>{fmt_ms(ms)}</td><td>{rss:.1f} MiB</td><td>{escape(badge_text)}</td></tr>"
+        for name, ms, rss, _, _, badge_text in rows
+    )
+    return f"""<figure class="hero-race" id="hero-race" aria-labelledby="hero-race-title">
+<div class="race-top">
+<div class="race-caption">
+<p class="race-title" id="hero-race-title">Markdown to HTML, 1 MB input</p>
+<p class="race-claim"><data value="{ratio:.1f}">{ratio:.1f}×</data> faster than Pandoc {D.PANDOC_VERSION}</p>
+</div>
+<span class="race-watch" id="hero-race-watch" aria-live="off">{max_ms / 1000:.3f} s</span>
+</div>
+<ol class="race-bars" id="hero-race-bars">{"".join(items)}</ol>
+<div class="visually-hidden"><table><caption>1 MB Markdown to HTML median wall time and peak RSS on Apple Silicon ARM64.</caption>
+<thead><tr><th>Tool</th><th>Median wall time</th><th>Peak RSS</th><th>Pandoc parity</th></tr></thead>
+<tbody>{table_rows}</tbody></table></div>
+<div class="race-foot">
+<button type="button" class="btn btn-soft race-replay" id="hero-race-replay">{icons.icon("replay")}<span>Replay at real speed</span></button>
+<p class="small race-meta">Apple Silicon ARM64 medians. <a href="./benchmarks.html">Method and data</a></p>
+</div>
+</figure>"""
+
+
+def receipts_strip_html() -> str:
+    """Four clickable proof receipts directly below the hero."""
+    t = facts_tokens()
+    size_ratio = D.BINARY_SIZES[-1][1] / D.BINARY_SIZES[0][1]
+    items = [
+        (f"{t['units_pass']} of {t['units_total']} units equal Pandoc {D.PANDOC_VERSION}", "./dashboard.html"),
+        (f"{t['weavon_mb']} binary, {size_ratio:.1f}× smaller than Pandoc", "./benchmarks.html#size"),
+        (f"{t['rss_min']}× to {t['rss_max']}× lower peak memory", "./benchmarks.html#memory"),
+        ("Embedded PDF 1.7 with zero TeX", "./embedded-pdf.html"),
+    ]
+    links = "".join(
+        f'<li><a href="{href}"><span>{escape(label)}</span>{icons.icon("arrow")}</a></li>'
+        for label, href in items
+    )
+    return f'<ul class="receipts" aria-label="Verified receipts">{links}</ul>'
+
+
+def hero_html(spec: dict) -> str:
+    more_items = "".join(
+        f'<div class="install-more-row"><span>{escape(label)}</span>'
+        f'<div class="command install-more-cmd"><pre class="term-panel"><code>{escape(cmd, quote=False)}</code></pre>'
+        f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">'
+        f'{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div></div>'
+        for label, cmd in site_copy.HERO_INSTALL_MORE
+    )
+    return f"""<section class="hero" aria-labelledby="hero-title">
+<div class="container">
+<div class="hero-grid">
+<div class="hero-copy">
+<h1 class="hero-title" id="hero-title">{hero_lines(fill(spec["h1"]))}</h1>
+<p class="hero-sub">{inline(fill(spec["lede"]))}</p>
+<div class="hero-start">
+{install_widget("install", site_copy.HERO_INSTALL_TABS, compact=True, extra_menu=more_items)}
+<div class="hero-actions">
+<a class="btn btn-primary hero-cta" href="#workbench">{icons.icon("play", "icon")}<span>Try it on this page</span></a>
+<a class="text-link quiet-link" href="./playground.html"><span>Full playground</span>{icons.icon("arrow")}</a>
+<a class="text-link quiet-link" href="{REPO}"><span>GitHub</span>{icons.icon("arrow")}</a>
+</div>
+</div>
+</div>
+{hero_race_html()}
+</div>
+{receipts_strip_html()}
+<noscript><p class="noscript-note">Every command, benchmark, and output sample on this page is static HTML. JavaScript adds interactive tabs, copy buttons, replay, and local WebAssembly conversion.</p></noscript>
+</div>
+</section>"""
+
+
+# --------------------------------------------------------------------------
+# Section 2: Embedded live WebAssembly workbench
+
+
+def workbench_html() -> str:
+    """Pre-rendered live workbench on the homepage. Loads weavon-wasm lazily on first intent."""
+    preview_doc = (
+        "<!doctype html><meta charset=\"utf-8\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">"
+        "<style>body{font:15px/1.6 system-ui,-apple-system,sans-serif;margin:1rem 1.2rem;color:#161513;background:#fff}"
+        "h1{font-size:1.35rem;margin:0 0 .6rem}p{margin:0 0 .8rem}"
+        "table{border-collapse:collapse;margin:.6rem 0;font-size:.92rem}"
+        "th,td{border:1px solid #d5cdc0;padding:.25rem .65rem}"
+        "pre{background:#f7f4ee;padding:.7rem .9rem;border-radius:4px;overflow:auto;font-size:.86rem}"
+        "@media (prefers-color-scheme:dark){body{color:#eee9e0;background:#1c1b19}"
+        "th,td{border-color:#3a3732}pre{background:#131211}}</style>"
+        + D.WORKBENCH_SAMPLE_HTML
+    )
+    out_tabs = [
+        ("preview", "Preview", True),
+        ("html", "HTML", False),
+        ("json", "JSON AST", False),
+        ("chunks", "Chunks", False),
+        ("lint", "Lint", False),
+    ]
+    out_buttons = "".join(
+        f'<button type="button" role="tab" id="wb-out-tab-{k}" data-wb-out="{k}" aria-controls="wb-out-panel" aria-selected="{"true" if on else "false"}">{label}</button>'
+        for k, label, on in out_tabs
+    )
+    return f"""<section class="band home-band" id="workbench" aria-labelledby="workbench-title">
+<div class="container">
+{section_head("workbench", "Convert in your browser. Nothing leaves this page.", "Pre-rendered by Weavon 0.2.0. Edit the text or drop a file to run WebAssembly locally.")}
+<div class="wb-sheet" data-workbench>
+<div class="wb-bar">
+<div class="wb-bar-group">
+<label class="wb-field"><span>Input</span>
+<select id="wb-from" aria-label="Input format">
+<option value="markdown" selected>Pandoc Markdown</option>
+<option value="commonmark">CommonMark</option>
+<option value="gfm">GitHub Markdown</option>
+<option value="html">HTML</option>
+<option value="json">Pandoc JSON</option>
+</select></label>
+<button type="button" class="pane-button" id="wb-open">Open file</button>
+<input id="wb-file" type="file" accept=".md,.markdown,.html,.htm,.json,.txt,.pdf" hidden>
+</div>
+<div class="seg tab-list wb-out-tabs" role="tablist" id="wb-out-tabs" aria-label="Output view">{out_buttons}</div>
+</div>
+<div class="wb-panes">
+<div class="wb-pane wb-pane-in drop-zone" data-wb-drop>
+<textarea id="wb-input" class="code" spellcheck="false" aria-label="Document input">{escape(D.WORKBENCH_SAMPLE_MD, quote=False)}</textarea>
+</div>
+<div class="wb-pane wb-pane-out" id="wb-out-panel" role="tabpanel" aria-labelledby="wb-out-tab-preview">
+<iframe id="wb-preview" title="Rendered HTML preview" sandbox="" srcdoc="{escape(preview_doc)}"></iframe>
+<pre id="wb-code-wrap" hidden><code id="wb-code">{escape(D.WORKBENCH_SAMPLE_HTML, quote=False)}</code></pre>
+</div>
+</div>
+<div class="wb-foot">
+<p class="wb-status" id="wb-status" role="status" aria-live="polite">Pre-rendered output. Focus or edit to load weavon-wasm locally.</p>
+<div class="wb-cli-wrap">
+<div class="command wb-cli-cmd"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">$ </span><code id="wb-cli">weavon -f markdown -t html</code></pre>
+<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the equivalent CLI command">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>
+<a class="text-link" href="./playground.html"><span>Diff and PDF playground</span>{icons.icon("arrow")}</a>
+</div>
+</div>
+</div>
+</div>
+</section>"""
+
+
+# --------------------------------------------------------------------------
+# The press desk: six v0.2.0 native workflows, each with a clear output specimen
 
 
 def _src(name: str, code: str) -> str:
@@ -316,10 +455,10 @@ def _arrow() -> str:
 
 
 def _desk_pdf() -> str:
-    code = "<b># Quarterly report</b>\n\n<b>## Summary</b>\n\n| Region | Q3  | Q4  |\n|--------|-----|-----|\n| North  | 410 | 452 |\n| South  | 388 | 437 |\n\n<b>## Notes</b>\n\nFigures include renewals."
+    code = "<b>---</b>\ntitle: Quarterly report\npdf-preset: report\n<b>---</b>\n\n<b>## Summary</b>\n\n| Region | Q3  | Q4  |\n|--------|-----|-----|\n| North  | 410 | 452 |\n| South  | 388 | 437 |\n\nFigures include renewals."
     marks = "".join(
         f'<li class="{klass}" style="--k:{k}">{label}</li>'
-        for k, (klass, label) in enumerate((("is-on", "1 Summary"), ("", "2 Notes")))
+        for k, (klass, label) in enumerate((("is-on", "1 Summary"), ("", "2 SVG chart")))
     )
     cells = "".join(
         f'<span class="pdf-row ty" style="--k:{2 + r}">' + "".join(f"<span>{c}</span>" for c in row) + "</span>"
@@ -327,11 +466,11 @@ def _desk_pdf() -> str:
     )
     return (
         f'<div class="spec-two">{_src("report.md", code)}{_arrow()}'
-        '<figure class="spec-out"><figcaption class="spec-name">report.pdf, PDF 1.7</figcaption>'
+        '<figure class="spec-out"><figcaption class="spec-name">report.pdf, PDF 1.7, PDF/A-2u, PDF/UA-1</figcaption>'
         f'<div class="pdf-sheet"><ol class="pdf-marks">{marks}</ol><div class="pdf-page">'
         '<span class="pdf-title ty" style="--k:0">Quarterly report</span><span class="pdf-h ty" style="--k:1">1 Summary</span>'
         f'<span class="pdf-table">{cells}</span>'
-        '<span class="pdf-h ty" style="--k:5">2 Notes</span><span class="pdf-copy ty" style="--k:6">Figures include renewals.</span>'
+        '<span class="pdf-copy ty" style="--k:5">Bundled Croscore Arimo and Cousine fonts, vector SVG, zero TeX.</span>'
         '<span class="pdf-folio">1</span></div></div></figure></div>'
     )
 
@@ -354,120 +493,90 @@ def _desk_diff() -> str:
     )
 
 
-SCISSORS = (
-    '<svg class="ck-scissors" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
-    '<circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path class="ck-blade" d="M8.6 8.6L20 18"/><path class="ck-blade ck-blade-b" d="M8.6 15.4L20 6"/></svg>'
-)
-
-
-def _desk_chunk() -> str:
-    cards = [
-        (["Handbook", "Leave", "Parental leave"], 391, 4, 9),
-        (["Handbook", "Leave", "Sick leave"], 276, 9, 13),
-        (["Handbook", "Travel"], 488, 13, 21),
+def _desk_mcp() -> str:
+    cfg = '{\n  "mcpServers": {\n    "weavon": {\n      "command": "weavon",\n      "args": ["mcp", "--root", "./docs"]\n    }\n  }\n}'
+    diags = [
+        ("mcp", "8 tools", "convert, extract, chunk, diff, lint, inspect, fmt, resolve_citations"),
+        ("lsp", "stdio", "diagnostics, outline, definitions, references, hover, completion, fmt"),
+        ("preview", "live", "hot-reload browser preview for html, slides, and pdf"),
     ]
-    items = []
-    for k, (path, count, start, end) in enumerate(cards):
-        if k:
-            items.append(f'<li class="ck-cut" style="--k:{k - 1}">{SCISSORS}<span class="ck-rule"></span></li>')
-        crumbs = icons.icon("chevron").join(f"<span>{escape(part)}</span>" for part in path)
-        items.append(
-            f'<li class="ck-chunk" style="--k:{k};--v:{count / 512:.3f}"><span class="ck-path">{crumbs}</span>'
-            f'<span class="ck-meter"><span></span></span><span class="ck-stats">{count} tokens, blocks {start} to {end}</span></li>'
-        )
-    record = (
-        '{\n  "index": 0,\n  "heading_path": ["Handbook", "Leave", "Parental leave"],\n'
-        '  "markdown": "## Parental leave\\n\\nEach parent gets ...",\n'
-        '  "token_estimate": 391,\n  "char_count": 1630,\n  "block_start": 4,\n  "block_end": 9,\n'
-        '  "metadata": {"title": "Handbook"}\n}'
+    rows = "".join(
+        f'<li style="--k:{k}"><code class="lt-loc">{a}</code><code class="lt-rule">{b}</code><samp>{escape(c, quote=False)}</samp></li>'
+        for k, (a, b, c) in enumerate(diags)
     )
     return (
-        '<div class="spec-two"><figure class="spec-src"><figcaption class="spec-name">handbook.docx</figcaption>'
-        f'<ol class="ck-doc">{"".join(items)}</ol></figure>{_arrow()}'
-        '<figure class="spec-out"><figcaption class="spec-name">Chunk 0 record, markdown excerpt</figcaption>'
-        f'<pre class="spec-code ck-json"><code>{escape(record, quote=False)}</code></pre></figure></div>'
+        f'<div class="spec-two">{_src("mcp.json", escape(cfg, quote=False))}{_arrow()}'
+        f'<figure class="spec-out"><figcaption class="spec-name">Local agent and editor endpoints</figcaption><ol class="lt-diags">{rows}</ol></figure></div>'
     )
 
 
-def _desk_build() -> str:
-    files = ["intro.md", "install.md", "api.rst", "guide.tex", "faq.md", "notes.ipynb", "spec.docx", "changes.org"]
-    times = (0.62, 0.9, 1.08, 1.24, 0.56, 1.0, 1.16, 0.76)
-    lanes = "".join(
-        f'<li style="--k:{k};--t:{t:.2f}s"><span class="bd-job">job {k + 1}</span><code class="bd-file">{name}</code>'
-        f'<span class="bd-track"><span class="bd-fill"></span></span><span class="bd-done">{icons.icon("check")}</span></li>'
-        for k, (name, t) in enumerate(zip(files, times))
-    )
-    return f'<div class="spec-build"><ol class="bd-lanes">{lanes}</ol><p class="bd-sum"><code>8 of 8 written to dist</code></p></div>'
-
-
-def _desk_lint() -> str:
+def _desk_redact() -> str:
     src = [
-        ("# Install guide", None),
-        ("", None),
-        ("### ", ("Requirements", 0)),
-        ("", None),
-        ("![](", ("setup.png", 1), ")"),
-        ("", None),
-        ("Read ", ("[](https://weavon.github.io)", 2), " first."),
+        ("Contact: ", ("alice@acme.example", 0)),
+        ("Token: ", ("sk_live_99a4f21c", 1)),
+        ("Photo: ", ("EXIF GPS stripped", 2)),
     ]
     rows = []
-    for n, line in enumerate(src, start=1):
-        head, mark = line[0], line[1]
-        tail = line[2] if len(line) > 2 else ""
-        body = escape(head, quote=False)
-        if mark:
-            body += f'<span class="sq" style="--k:{mark[1]}">{escape(mark[0], quote=False)}</span>{escape(tail, quote=False)}'
-        rows.append(f'<li><span class="ln" aria-hidden="true">{n}</span><code>{body or " "}</code></li>')
+    for n, (head, mark) in enumerate(src, start=1):
+        body = escape(head, quote=False) + f'<span class="sq" style="--k:{mark[1]}">{escape(mark[0], quote=False)}</span>'
+        rows.append(f'<li><span class="ln" aria-hidden="true">{n}</span><code>{body}</code></li>')
     diags = [
-        ("3:5", "W001", 'heading level skips from H1 to H3: "Requirements"'),
-        ("5:5", "W002", "the image setup.png has no alternative text"),
-        ("7:7", "W003", "the link to https://weavon.github.io has no text"),
+        ("PII", "EMAIL", "Replaced with [REDACTED:EMAIL] deterministically"),
+        ("SEC", "KEY", "Replaced with [REDACTED:SECRET] before LLM indexing"),
+        ("META", "EXIF", "Stripped EXIF, PNG, and GIF metadata chunks"),
     ]
     diag_html = "".join(
         f'<li style="--k:{k}"><code class="lt-loc">{loc}</code><code class="lt-rule">{rule}</code><samp>{escape(msg, quote=False)}</samp></li>'
         for k, (loc, rule, msg) in enumerate(diags)
     )
     return (
-        '<div class="spec-two"><figure class="spec-src"><figcaption class="spec-name">guide.md</figcaption>'
+        '<div class="spec-two"><figure class="spec-src"><figcaption class="spec-name">contract.docx</figcaption>'
         f'<ol class="lt-src">{"".join(rows)}</ol></figure>{_arrow()}'
-        f'<figure class="spec-out"><figcaption class="spec-name">lint.sarif, SARIF 2.1.0</figcaption><ol class="lt-diags">{diag_html}</ol></figure></div>'
+        f'<figure class="spec-out"><figcaption class="spec-name">safe.md plus audit report</figcaption><ol class="lt-diags">{diag_html}</ol></figure></div>'
     )
 
 
-def _desk_diagrams() -> str:
-    source = "```mermaid\nflowchart LR\n  A[Markdown] --&gt; B[Weavon]\n  B --&gt; C[HTML]\n  B --&gt; D[PDF]\n```"
-    boxes = [(6, 74, "Markdown", ""), (150, 74, "Weavon", " is-core"), (292, 18, "HTML", ""), (292, 130, "PDF", "")]
-    box_svg = "".join(
-        f'<g class="dg-box{extra}" style="--k:{k}"><rect x="{x}" y="{y}" width="104" height="44" rx="6" pathLength="1"/>'
-        f'<text x="{x + 52}" y="{y + 27}">{label}</text></g>'
-        for k, (x, y, label, extra) in enumerate(boxes)
+def _desk_book() -> str:
+    files = ["book.pdf", "book.epub", "book.docx", "site/index.html", "site/search.json", "tables/q4.csv"]
+    times = (0.72, 0.88, 0.96, 0.62, 0.54, 0.44)
+    lanes = "".join(
+        f'<li style="--k:{k};--t:{t:.2f}s"><span class="bd-job">target {k + 1}</span><code class="bd-file">{name}</code>'
+        f'<span class="bd-track"><span class="bd-fill"></span></span><span class="bd-done">{icons.icon("check")}</span></li>'
+        for k, (name, t) in enumerate(zip(files, times))
     )
-    edges = [("M110 96H144", (144, 96)), ("M254 88C276 88 270 40 286 40", (286, 40)), ("M254 104C276 104 270 152 286 152", (286, 152))]
-    edge_svg = "".join(
-        f'<path class="dg-edge" style="--k:{k}" pathLength="1" d="{d}"/><path class="dg-tip" style="--k:{k}" d="M{x - 7} {y - 5}L{x} {y}L{x - 7} {y + 5}"/>'
-        for k, (d, (x, y)) in enumerate(edges)
+    return f'<div class="spec-build"><ol class="bd-lanes">{lanes}</ol><p class="bd-sum"><code>Multi-target book build with live CSV, TSV, XLSX, and JSON x_include</code></p></div>'
+
+
+def _desk_wasm() -> str:
+    code = "weavon doc.md --filter rewrite.wasm -o doc.html\n\n# Python (ctypes wheel; optional PyO3 native extension from source)\nimport weavon\nhtml = weavon.convert(\"# Hello\", \"html\", \"markdown\")\n\n# Node.js (WebAssembly bundle; optional N-API native addon from source)\nimport { loadWeavon } from \"weavon\";"
+    diags = [
+        ("WASM", "safe", "Pure-Rust sandbox (#![forbid(unsafe_code)]), fuel and memory caps"),
+        ("PyO3", "Python", "Zero-copy native wheels with automatic ctypes fallback"),
+        ("N-API", "Node", "Native addon with automatic WebAssembly fallback"),
+    ]
+    diag_html = "".join(
+        f'<li style="--k:{k}"><code class="lt-loc">{loc}</code><code class="lt-rule">{rule}</code><samp>{escape(msg, quote=False)}</samp></li>'
+        for k, (loc, rule, msg) in enumerate(diags)
     )
     return (
-        f'<div class="spec-two">{_src("spec.md", source)}{_arrow()}'
-        '<figure class="spec-out"><figcaption class="spec-name">spec.html, inline SVG</figcaption>'
-        '<svg class="dg-out" viewBox="0 0 400 196" role="img" aria-label="Flowchart. Markdown goes to Weavon, and Weavon goes to HTML and PDF." focusable="false">'
-        f"{edge_svg}{box_svg}</svg></figure></div>"
+        f'<div class="spec-two">{_src("filters and bindings", escape(code, quote=False))}{_arrow()}'
+        f'<figure class="spec-out"><figcaption class="spec-name">In-process execution with zero subprocesses</figcaption><ol class="lt-diags">{diag_html}</ol></figure></div>'
     )
 
 
 DESK = [
-    ("pdf", "Embedded PDF 1.7", "pdf", "weavon report.md --pdf-engine=embedded -o report.pdf",
-     "No TeX Live. Deterministic with SOURCE_DATE_EPOCH.", "Embedded PDF guide", "./embedded-pdf.html", _desk_pdf),
-    ("diff", "Word redline", "diff", 'weavon diff contract-v1.docx contract-v2.docx --author "Legal" -o redline.docx',
-     "Native tracked changes in DOCX, PDF, HTML, or JSON.", "Word DOCX diff guide", "./docx-diff-tracked-changes.html", _desk_diff),
-    ("chunk", "RAG JSONL", "chunk", "weavon chunk handbook.docx --max-tokens 512 -o chunks.jsonl",
-     "Split at headings, with the heading path on each chunk.", "LLM and RAG guide", "./llm-rag-pipeline.html", _desk_chunk),
-    ("build", "Parallel build", "build", "weavon build docs/ --output-dir dist -j 8",
-     "Whole folders in parallel, with watch mode rebuilds.", "Native workflows guide", "./better-pandoc.html#workflows", _desk_build),
-    ("lint", "SARIF lint", "lint", "weavon lint docs/*.md --diagnostics=sarif > lint.sarif",
-     "10 accessibility and DocOps rules in SARIF 2.1.0.", "Quality checks guide", "./better-pandoc.html#quality", _desk_lint),
-    ("diagrams", "SVG diagrams", "diagram", "weavon spec.md -f markdown+x_diagrams -o spec.html",
-     "Mermaid, Graphviz DOT, and D2 to inline SVG.", "Authoring tools guide", "./better-pandoc.html#quality", _desk_diagrams),
+    ("pdf", "Embedded PDF 1.7", "pdf", "weavon report.md --pdf-engine=embedded --pdf-preset=report -o report.pdf",
+     "Zero TeX. Bundled Croscore fonts, presets, SVG vectors, PDF/A-2u, and PDF/UA-1.", "Embedded PDF guide", "./embedded-pdf.html", _desk_pdf),
+    ("diff", "Lossless Office diff", "diff", 'weavon diff contract-v1.docx contract-v2.docx --author "Legal" -o redline.docx',
+     "Lossless DOCX and PPTX round-trip, --track-changes, and native Word redlines.", "Word DOCX diff guide", "./docx-diff-tracked-changes.html", _desk_diff),
+    ("mcp", "MCP and LSP", "plug", "weavon mcp --root ./docs",
+     "Eight sandboxed MCP tools over stdio or HTTP plus LSP diagnostics and live preview.", "Weavon MCP guide", "./weavon-mcp.html", _desk_mcp),
+    ("redact", "Extract and redact", "shield", "weavon redact contract.docx --profile all --typed-placeholders -o safe.md",
+     "Extract docs, URLs, and OCR PDFs, and scrub PII, secrets, and EXIF metadata.", "MarkItDown alternative", "./markitdown-alternative.html", _desk_redact),
+    ("book", "Multi-target books", "book", "weavon init --template book && weavon build -j 8",
+     "Six starter templates plus live CSV, TSV, XLSX, and JSON x_include tables.", "Native workflows guide", "./better-pandoc.html#workflows", _desk_book),
+    ("wasm", "WASM and bindings", "wasm", "weavon doc.md --filter rewrite.wasm -o doc.html",
+     "Sandboxed WebAssembly filters, Python and Node.js bindings, and Lua HTTP server.", "Python and Node bindings", "./pandoc-python-node-bindings.html", _desk_wasm),
 ]
 
 
@@ -488,49 +597,68 @@ def press_desk_html() -> str:
             f'<a class="text-link" href="{href}" aria-label="{escape(link_label)}"><span>Guide</span>{icons.icon("arrow")}</a></div>'
             "</div>"
         )
-    return f"""<div class="desk" id="desk" data-reveal>
+    return f"""<div class="desk" id="desk">
 <div class="desk-tabs" role="tablist" aria-label="Native workflows" aria-orientation="vertical">{"".join(tabs)}</div>
 <div class="desk-stage">
-{panda("press", "panda--press is-perched")}
 <div class="desk-sheet">{"".join(panels)}</div>
 </div>
 </div>"""
 
 
-def hero_html(spec: dict) -> str:
-    return f"""<section class="hero" aria-labelledby="hero-title">
-<div class="container">
-<h1 class="hero-title" id="hero-title">{hero_lines(spec["h1"])}</h1>
-<div class="hero-row">
-<p class="hero-sub">{inline(fill(spec["lede"]))}</p>
-<div class="hero-start">
-{install_widget("install", site_copy.HERO_INSTALL_TABS, compact=True)}
-<div class="hero-actions">
-<a class="btn btn-primary hero-cta" href="./playground.html">{icons.icon("play", "icon")}<span>Try in browser</span></a>
-<a class="text-link quiet-link" href="./install.html"><span>All install methods</span>{icons.icon("arrow")}</a>
-</div>
-</div>
-</div>
-<noscript><p class="noscript-note">Each install method and workflow is shown in full. JavaScript only adds the tabs, the copy buttons, and the motion.</p></noscript>
-</div>
-</section>"""
-
-
-def workflows_html() -> str:
+def modes_and_workflows_html() -> str:
+    t = facts_tokens()
+    mode_rows = [
+        ("How to activate", "Run as <code>pandoc</code> or pass <code>--compat=pandoc-3.13</code>", "Default when run as <code>weavon</code>"),
+        ("Output parity", f"Matches Pandoc {D.PANDOC_VERSION} in {t['units_pass']} of {t['units_total']} units ({t['units_pct']}, 65,776 byte-identical)", "Clean native defaults with <code>x_</code> extensions"),
+        ("PDF generation", "Calls all 15 external Pandoc PDF engines", "<code>--pdf-engine=embedded</code> with bundled Croscore fonts and presets"),
+        ("Filters", "Lua 5.4 (468 of 468 APIs) and JSON filters", "Adds sandboxed <code>.wasm</code> filters and sandboxed server Lua"),
+        ("Extra commands", "None", "<code>init</code>, <code>build</code>, <code>preview</code>, <code>extract</code>, <code>redact</code>, <code>diff</code>, <code>chunk</code>, <code>lint</code>, <code>mcp</code>, <code>lsp</code>, <code>git-setup</code>"),
+    ]
+    tr_html = "".join(
+        f'<tr><th scope="row">{label}</th><td>{compat}</td><td>{native}</td></tr>'
+        for label, compat, native in mode_rows
+    )
+    cmd_items = "".join(
+        f'<li><a href="{href}"><code>{escape(cmd)}</code><span>{inline(desc)}</span></a></li>'
+        for cmd, desc, href in D.COMMANDS
+    )
+    bindings = "".join(
+        f'<div class="bind-item"><span class="bind-label">{escape(label)}</span>'
+        f'<div class="command bind-cmd"><pre class="term-panel"><code>{escape(cmd)}</code></pre>'
+        f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy {escape(label)}">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div></div>'
+        for label, cmd in (("Python (PyO3)", "pip install weavon"), ("Node.js (N-API)", "npm install weavon"), ("Cargo CLI", site_copy.CARGO_BINSTALL))
+    )
     return f"""<section class="band home-band" id="workflows" aria-labelledby="workflows-title">
 <div class="container">
-{section_head("workflows", "Six workflows, zero extra tools.")}
+{section_head("workflows", "Pandoc mode for your scripts. Native mode for new work.", "52 input formats and 77 output formats in one 9.26 MB Rust binary.")}
+<div class="table-scroll modes-table-wrap"><table id="modes-table"><caption>Pandoc compatibility mode compared with native Weavon mode.</caption>
+<thead><tr><th scope="col">Area</th><th scope="col">Pandoc mode</th><th scope="col">Native mode</th></tr></thead>
+<tbody>{tr_html}</tbody></table></div>
 {press_desk_html()}
+<div class="cmd-index" aria-labelledby="cmd-index-title">
+<h3 id="cmd-index-title">Verified v{D.WEAVON_VERSION} command index</h3>
+<ul class="cmd-grid">{cmd_items}</ul>
+<div class="bind-strip">{bindings}</div>
+</div>
 </div>
 </section>"""
 
 
 # --------------------------------------------------------------------------
-# The benchmark ledger: four tools, three metrics, five workloads
+# The benchmark ledger: Weavon 0.2.0, Weavon 0.1.0 ghost, Carta, ferrodoc, Pandoc
 
 
-LEDGER_CASES = [("md-html", "Markdown to HTML"), ("docx-json", "DOCX to JSON"), ("latex-json", "LaTeX to JSON"), ("html-json", "HTML to JSON")]
-LEDGER_MARKS = {"exact": ("equal-ok", "Exact"), "differs": ("differs", "Differs"), "reference": ("equal", "Reference"), "none": ("skip", "Not run"), "scope": ("size", "")}
+LEDGER_CASES = [
+    ("md-html", "Markdown to HTML"),
+    ("md-html-plain", "Markdown to HTML, no highlight"),
+    ("cm-json", "CommonMark to JSON"),
+    ("html-json", "HTML to JSON"),
+    ("docx-json", "DOCX to JSON"),
+    ("latex-json", "LaTeX to JSON"),
+    ("json-html", "JSON to HTML"),
+    ("json-latex", "JSON to LaTeX"),
+]
+LEDGER_MARKS = {"exact": ("equal-ok", "Same bytes"), "differs": ("differs", "Differs"), "reference": ("equal", "Reference"), "none": ("skip", "Not run"), "scope": ("size", ""), "ghost": ("equal-ok", "v0.1.0")}
 
 
 def _ledger_noun(label: str, size: str) -> str:
@@ -545,22 +673,26 @@ def ledger_data() -> dict:
     cases = {}
     for slug, label in LEDGER_CASES:
         _, size, cells = by_slug[slug]
+        v010_ms, v010_rss = D.V010_WALL_BY_SLUG[slug]
         rows = []
-        for key in ("weavon", "carta", "ferrodoc", "pandoc"):
+        w = cells["weavon"]
+        rows.append({"tool": tools["weavon"], "win": True, "ghost": False, "time": w[0], "mem": w[1], "timeLabel": fmt_ms(w[0]), "memLabel": f"{w[1]:.1f} MiB", "mark": "exact"})
+        rows.append({"tool": "Weavon 0.1.0", "win": False, "ghost": True, "time": v010_ms, "mem": v010_rss, "timeLabel": fmt_ms(v010_ms), "memLabel": f"{v010_rss:.1f} MiB", "mark": "ghost"})
+        for key in ("carta", "ferrodoc", "pandoc"):
             cell = cells[key]
             if cell[0] == D.UNSUPPORTED:
-                missing = f"No {label.split(' to ')[0]} reader"
-                rows.append({"tool": tools[key], "win": False, "time": None, "mem": None, "timeLabel": missing, "memLabel": missing, "mark": "none"})
+                missing = "No LaTeX reader" if slug == "latex-json" and key == "ferrodoc" else "Not measured"
+                rows.append({"tool": tools[key], "win": False, "ghost": False, "time": None, "mem": None, "timeLabel": missing, "memLabel": missing, "mark": "none"})
                 continue
             mark = "reference" if cell[2] == D.REFERENCE else ("exact" if cell[2] is None else "differs")
-            rows.append({"tool": tools[key], "win": key == "weavon", "time": cell[0], "mem": cell[1], "timeLabel": fmt_ms(cell[0]), "memLabel": f"{cell[1]:.1f} MiB", "mark": mark})
-        w, p = cells["weavon"], cells["pandoc"]
+            rows.append({"tool": tools[key], "win": False, "ghost": False, "time": cell[0], "mem": cell[1], "timeLabel": fmt_ms(cell[0]), "memLabel": f"{cell[1]:.1f} MiB", "mark": mark})
+        p = cells["pandoc"]
         noun = _ledger_noun(label, size)
         target = label.split(" to ")[1]
         cases[slug] = {
             "label": label,
-            "claimTime": f"Weavon converts {noun} to {target} {p[0] / w[0]:.1f}x faster than Pandoc {D.PANDOC_VERSION}.",
-            "claimMem": f"Weavon uses {p[1] / w[1]:.1f}x less peak memory than Pandoc {D.PANDOC_VERSION} for {noun}.",
+            "claimTime": f"Weavon 0.2.0 converts {noun} to {target} {p[0] / w[0]:.1f}× faster than Pandoc {D.PANDOC_VERSION}.",
+            "claimMem": f"Weavon 0.2.0 uses {p[1] / w[1]:.1f}× less peak memory than Pandoc {D.PANDOC_VERSION} for {noun}.",
             "rows": rows,
         }
     corpus = {(program, jobs): (wall, peak) for _, jobs, program, _, wall, _, peak, _ in D.CORPUS_ROWS}
@@ -572,38 +704,43 @@ def ledger_data() -> dict:
         wall, peak = corpus[(program, jobs)]
         name = tools["weavon" if program == "Weavon" else "pandoc"]
         corpus_rows.append({
-            "tool": f"{name}, {jobs} {'job' if jobs == 1 else 'jobs'}", "win": program == "Weavon" and jobs == 4,
+            "tool": f"{name}, {jobs} {'job' if jobs == 1 else 'jobs'}", "win": program == "Weavon" and jobs == 4, "ghost": False,
             "time": wall * 1000, "mem": peak, "timeLabel": f"{wall:.2f} s", "memLabel": f"{peak:.1f} MiB",
             "mark": "exact" if program == "Weavon" else "reference",
             "note": "645 equal, 45 errors" if program == "Weavon" else None,
         })
-    for key in ("carta", "ferrodoc"):
-        corpus_rows.append({"tool": tools[key], "win": False, "time": None, "mem": None, "timeLabel": "Not run", "memLabel": "Not run", "mark": "none"})
     w4, p4 = corpus[("Weavon", 4)], corpus[("Pandoc", 4)]
     cases["corpus"] = {
         "label": f"{total}-conversion corpus",
-        "claimTime": f"Weavon builds {total} real conversions in {w4[0]:.2f} s on 4 jobs, {p4[0] / w4[0]:.1f}x faster than Pandoc {D.PANDOC_VERSION}.",
-        "claimMem": f"Weavon uses {p4[1] / w4[1]:.1f}x less peak memory than Pandoc {D.PANDOC_VERSION} on the {total}-conversion corpus.",
-        "foot": f"Apple M1. {corpus_docs} real documents, {total} conversions, 645 equal and 45 matching parse errors.",
+        "claimTime": f"Weavon builds {total} real conversions in {w4[0]:.2f} s on 4 jobs, {p4[0] / w4[0]:.1f}× faster than Pandoc {D.PANDOC_VERSION}.",
+        "claimMem": f"Weavon uses {p4[1] / w4[1]:.1f}× less peak memory than Pandoc {D.PANDOC_VERSION} on the {total}-conversion corpus.",
+        "foot": f"Apple Silicon ARM64. {corpus_docs} real documents, {total} conversions, 645 equal and 45 matching parse errors.",
         "rows": corpus_rows,
     }
     sizes = {key: size for key, _, _, size in D.COMPETITOR_TOOLS}
-    carta_full = D.BINARY_SIZES[2][1]
+    v010_size = D.BINARY_SIZES[1][1]
+    carta_full = D.BINARY_SIZES[3][1]
     caps = capabilities_summary()
-    notes = {"weavon": f"{caps['inputFormats']['total']} readers, {caps['outputFormats']['total']} writers", "carta": "Plus syntax files", "ferrodoc": "Narrower scope", "pandoc": "Reference"}
     size_rows = [
-        {"tool": tools[key], "win": key == "weavon", "size": sizes[key] / 1e6, "ext": carta_full / 1e6 if key == "carta" else None,
-         "sizeLabel": f"{sizes[key] / 1e6:.2f} MB", "mark": "reference" if key == "pandoc" else "scope", "note": notes[key]}
-        for key in ("weavon", "carta", "ferrodoc", "pandoc")
+        {"tool": tools["weavon"], "win": True, "ghost": False, "size": sizes["weavon"] / 1e6, "ext": None,
+         "sizeLabel": f"{sizes['weavon'] / 1e6:.2f} MB", "mark": "scope", "note": f"{caps['inputFormats']['total']} readers, {caps['outputFormats']['total']} writers"},
+        {"tool": "Weavon 0.1.0", "win": False, "ghost": True, "size": v010_size / 1e6, "ext": None,
+         "sizeLabel": f"{v010_size / 1e6:.2f} MB", "mark": "ghost", "note": "120.7 KB larger"},
+        {"tool": tools["carta"], "win": False, "ghost": False, "size": sizes["carta"] / 1e6, "ext": carta_full / 1e6,
+         "sizeLabel": f"{sizes['carta'] / 1e6:.2f} MB", "mark": "scope", "note": "16.37 MB with syntax dir"},
+        {"tool": tools["ferrodoc"], "win": False, "ghost": False, "size": sizes["ferrodoc"] / 1e6, "ext": None,
+         "sizeLabel": f"{sizes['ferrodoc'] / 1e6:.2f} MB", "mark": "scope", "note": "Narrower scope"},
+        {"tool": tools["pandoc"], "win": False, "ghost": False, "size": sizes["pandoc"] / 1e6, "ext": None,
+         "sizeLabel": f"{sizes['pandoc'] / 1e6:.2f} MB", "mark": "reference", "note": "Reference"},
     ]
     return {
         "cases": cases,
         "size": {
-            "claim": f"Weavon is {sizes['pandoc'] / sizes['weavon']:.1f}x smaller than Pandoc {D.PANDOC_VERSION} as a stripped ARM64 build.",
+            "claim": f"Weavon 0.2.0 is {sizes['pandoc'] / sizes['weavon']:.1f}× smaller than Pandoc {D.PANDOC_VERSION} and 120.7 KB smaller than v0.1.0.",
             "rows": size_rows,
-            "foot": f"Stripped ARM64 release builds. Carta also needs its syntax directory, {carta_full / 1e6:.2f} MB in total.",
+            "foot": f"Stripped ARM64 builds (1 dynamic library on macOS). Carta needs {carta_full / 1e6:.2f} MB with its syntax directory.",
         },
-        "foot": f"Apple M1. 21 interleaved runs for each Rust tool and 3 for Pandoc {D.PANDOC_VERSION}.",
+        "foot": "Apple Silicon ARM64 quiet medians across 11 workloads (1 MB inputs, 106 KB DOCX).",
     }
 
 
@@ -613,15 +750,19 @@ def ledger_mark(mark: str, note: str | None = None) -> str:
 
 
 def ledger_rows(rows: list[dict]) -> str:
-    """The rows of the first view. Without JavaScript they stay as printed, with their bars drawn."""
     longest = max(row["time"] for row in rows if row["time"] is not None)
     out = []
     for row in rows:
-        share = 0 if row["time"] is None else max(row["time"] / longest, 0.004)
-        klass = "lg-row" + (" is-win" if row["win"] else "") + (" is-none" if row["time"] is None else "")
+        share = 0 if row["time"] is None else max(row["time"] / longest, 0.008)
+        klass = (
+            "lg-row"
+            + (" is-win" if row["win"] else "")
+            + (" is-ghost" if row.get("ghost") else "")
+            + (" is-none" if row["time"] is None else "")
+        )
         out.append(
             f'<li class="{klass}" style="--v:{share:.4f}"><span class="lg-tool">{escape(row["tool"])}</span>'
-            f'<span class="lg-track"><span class="lg-bar"></span></span><span class="lg-val">{row["timeLabel"]}</span>{ledger_mark(row["mark"])}</li>'
+            f'<span class="lg-track"><span class="lg-bar"></span></span><span class="lg-val">{row["timeLabel"]}</span>{ledger_mark(row["mark"], row.get("note"))}</li>'
         )
     return "".join(out)
 
@@ -641,82 +782,38 @@ def ledger_html() -> str:
     icon_payload = escape(json.dumps(marks, separators=(",", ":")))
     return f"""<section class="band home-band" id="benchmarks" aria-labelledby="benchmarks-title">
 <div class="container">
-{section_head("benchmarks", "Faster than Pandoc and every alternative we measured.", f"Same bytes as Pandoc {D.PANDOC_VERSION} in all {len(D.COMPETITOR_CASES)} cases.")}
-<div class="ledger" id="ledger" data-ledger="{payload}" data-marks="{icon_payload}" data-reveal>
+{section_head("benchmarks", "Measured against Pandoc 3.13, Carta, and ferrodoc.", f"Lower is better. Weavon 0.2.0 writes identical bytes to Pandoc {D.PANDOC_VERSION} in all {len(D.COMPETITOR_CASES)} workloads.")}
+<div class="ledger" id="ledger" data-ledger="{payload}" data-marks="{icon_payload}">
 <div class="lg-controls">
 <div class="seg" role="radiogroup" aria-label="Metric" id="lg-metric">{radios}</div>
 <div class="lg-case"><select id="lg-case-select" aria-label="Workload">{options}</select>{icons.icon("chevron", "icon lg-case-icon")}</div>
 <div class="lg-replay">
-<span class="lg-watch" id="lg-watch" aria-hidden="true">0.000 s</span>
+<span class="lg-watch" id="lg-watch" aria-hidden="true">2.300 s</span>
 <button type="button" class="btn btn-soft" id="lg-replay">{icons.icon("replay")}<span>Replay</span></button>
 </div>
 </div>
 <div class="lg-head">
 <div class="lg-claim-wrap"><p class="lg-claim" id="lg-claim">{escape(first["claimTime"])}</p><span class="lg-speed small" id="lg-speed" aria-live="polite"></span></div>
-{panda("speed", "panda--speed", SPEED_FX)}
 </div>
 <ol class="lg-rows" id="lg-rows">{ledger_rows(first["rows"])}</ol>
+<p class="small lg-honest">Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS on all 11. Carta is 1.2 to 3.0 ms faster on highlighted JSON to HTML and JSON to LaTeX because <code>weavon-highlight</code> compiles for size.</p>
 <div class="lg-foot">
 <p class="small" id="lg-foot">{escape(data["foot"])}</p>
-<a class="text-link" href="./benchmarks.html"><span>All benchmarks</span>{icons.icon("arrow")}</a>
+<div class="lg-links">
+<a class="text-link" href="./data/benchmarks-{D.WEAVON_VERSION}.json"><span>Raw JSON</span>{icons.icon("arrow")}</a>
+<a class="text-link" href="./benchmarks.html"><span>All 11 benchmarks</span>{icons.icon("arrow")}</a>
 </div>
 </div>
 </div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# The format atlas: readers flow into one core, the core feeds writers and workflows
-
-
-def atlas_html() -> str:
-    caps = capabilities_summary()
-    readers, writers = caps["inputFormats"]["total"], caps["outputFormats"]["total"]
-    inputs = ["Markdown", "Word DOCX", "LaTeX", "HTML", "EPUB", "Jupyter"]
-    outputs = ["HTML", "Word DOCX", "LaTeX", "EPUB", "PowerPoint", "Typst"]
-    workflows = [
-        ("pdf", "Embedded PDF", "./embedded-pdf.html"),
-        ("diff", "Semantic diff", "./docx-diff-tracked-changes.html"),
-        ("chunk", "RAG chunks", "./llm-rag-pipeline.html"),
-        ("lint", "SARIF lint", "./better-pandoc.html#quality"),
-        ("server", "HTTP server", "./pandoc-server-rust.html"),
-        ("plug", "Python, Node, WASM", "./pandoc-python-node-bindings.html"),
-    ]
-    modules = [
-        ("Document model", "Pandoc AST"),
-        ("Filters", "Lua 5.4 + LPeg"),
-        ("Citations", "CSL 1.0.2"),
-    ]
-    in_html = "".join(f'<li data-node="in" style="--k:{k}">{escape(name)}</li>' for k, name in enumerate(inputs))
-    out_html = "".join(f'<li data-node="out" style="--k:{k}">{escape(name)}</li>' for k, name in enumerate(outputs))
-    wf_html = "".join(
-        f'<li data-node="wf" style="--k:{k}"><a href="{href}">{icons.icon(glyph)}<span>{escape(name)}</span></a></li>'
-        for k, (glyph, name, href) in enumerate(workflows)
-    )
-    mod_html = "".join(f"<li><span>{a}</span><span>{escape(b)}</span></li>" for a, b in modules)
-    size = f"{D.BINARY_SIZES[0][1] / 1e6:.2f} MB"
-    return f"""<section class="band home-band" id="formats" aria-labelledby="formats-title">
-<div class="container">
-{section_head("formats", f"{readers} readers, {writers} writers, one core.", "One Lua filter works for every format.")}
-<figure class="atlas" id="atlas" data-loop data-reveal aria-label="{readers} readers feed one Weavon core. It feeds {writers} writers and the native workflows.">
-<svg class="atlas-threads" aria-hidden="true" focusable="false"></svg>
-<div class="atlas-col atlas-in"><h3>{readers} readers</h3><ul>{in_html}<li class="more">and {readers - len(inputs)} more</li></ul></div>
-<div class="atlas-core" id="atlas-core">
-{panda("weaver", "panda--weaver is-perched")}
-<div class="core-card"><span class="core-name">Weavon core</span><span class="core-size">{size} binary</span><ul>{mod_html}</ul></div>
-</div>
-<div class="atlas-col atlas-out"><h3>{writers} writers</h3><ul>{out_html}<li class="more">and {writers - len(outputs)} more</li></ul></div>
-<div class="atlas-wf"><h3>Native workflows</h3><ul>{wf_html}</ul></div>
-</figure>
 </div>
 </section>"""
 
 
 # --------------------------------------------------------------------------
-# Verified parity, the drop-in strip, and the colophon panda
+# Verified parity and honest Known Limits (equal weight)
 
 
-def checked_html() -> str:
+def checked_and_limits_html() -> str:
     caps = capabilities_summary()
     corpus = load_json("spec/corpus.json")["totals"]
     suite = load_json("spec/pandoc-testsuite.json")["totals"]
@@ -726,29 +823,28 @@ def checked_html() -> str:
     out_p, out_t = caps["outputFormats"]["passing"], caps["outputFormats"]["total"]
     hl = D.HIGHLIGHT_LANGUAGES
     facts = [
-        (c_pass, c_total, "Conformance units"),
-        (corpus["pass"], corpus["units"], "Real documents"),
-        (D.LUA["equal"], D.LUA["total"], "Lua API names"),
-        (hl, hl, "Highlight languages"),
-        (suite["pass"], suite["run"], "Pandoc test suite"),
+        (f"{fmt_int(c_pass)} / {fmt_int(c_total)}", "Conformance units equal Pandoc 3.13"),
+        (f"{fmt_int(corpus['pass'])} / {fmt_int(corpus['units'])}", "Real-document conversions equal"),
+        (f"{fmt_int(D.LUA['equal'])} / {fmt_int(D.LUA['total'])}", "Pandoc Lua 5.4 API names"),
+        (f"{hl} / {hl}", "Built-in highlight languages"),
+        (f"{fmt_int(suite['pass'])} / {fmt_int(suite['run'])}", "Pandoc test suite cases"),
+        (f"{D.CRATES_FORBID_UNSAFE} / {D.CRATES}", "Workspace crates forbid unsafe_code"),
     ]
     fact_html = "".join(
-        f'<div style="--i:{k}"><dt class="num"><span data-count>{fmt_int(equal)}</span> / {fmt_int(total)}</dt><dd>{label}</dd></div>'
-        for k, (equal, total, label) in enumerate(facts)
+        f'<div><dt class="num">{val}</dt><dd>{label}</dd></div>'
+        for val, label in facts
     )
-    gz = D.WASM_BUNDLES[0][2] / 1048576
-    dropin = [
-        ("Same command", "Install with `--as-pandoc` and keep your scripts."),
-        ("Lua filters", "Your Pandoc filters run on Lua 5.4."),
-        ("Python and Node", "`pip install weavon` or `npm install weavon`"),
-        ("WebAssembly", f"A {gz:.2f} MiB gzipped core for the browser."),
-    ]
-    drop_html = "".join(f'<li style="--i:{k}"><strong>{title}</strong><span>{inline(text)}</span></li>' for k, (title, text) in enumerate(dropin))
+    limits_html = "".join(
+        f'<li><h3>{escape(title)}</h3><p>{inline(body)}</p>'
+        f'<a class="text-link" href="{href}"><span>{escape(link_label)}</span>{icons.icon("arrow")}</a></li>'
+        for title, body, href, link_label in D.KNOWN_LIMITS
+    )
     return f"""<section class="band home-band" id="checked" aria-labelledby="checked-title">
 <div class="container">
-{section_head("checked", "Checked unit by unit.", f"Measured against Pandoc {D.PANDOC_VERSION} itself.")}
-<div class="parity">
-<div class="parity-proof" data-reveal>
+{section_head("checked", "How Weavon is built, and where it stops.", f"Measured against Pandoc {D.PANDOC_VERSION} itself, with every deliberate difference listed up front.")}
+<div class="trust-split">
+<div class="trust-proof">
+<div class="parity-head">
 <div class="par-ring" style="--p:{share:.4f}">
 <svg viewBox="0 0 240 240" aria-hidden="true" focusable="false">
 <circle class="par-ticks" cx="120" cy="120" r="113" pathLength="100"/>
@@ -756,22 +852,56 @@ def checked_html() -> str:
 <circle class="par-track" cx="120" cy="120" r="98" pathLength="100"/>
 <circle class="par-value" cx="120" cy="120" r="98" pathLength="100"/>
 </svg>
-<div class="par-read"><span class="par-pct" data-count>{100 * share:.2f}%</span><span class="par-cap">of conformance units equal</span></div>
+<div class="par-read"><span class="par-pct">{100 * share:.2f}%</span><span class="par-cap">conformance units equal</span></div>
 </div>
-{panda("loupe", "panda--loupe", LOUPE_FX)}
+<p class="small par-note">{in_p} of {in_t} readers and {out_p} of {out_t} writers pass every test, with 0 regressions and 1 dynamic library on macOS (<code>{D.DYNAMIC_LIBS_MACOS[0]}</code>).</p>
 </div>
-<div class="parity-text" data-reveal>
 <dl class="par-facts">{fact_html}</dl>
-<p class="small par-note">{in_p} of {in_t} readers and {out_p} of {out_t} writers pass every test. {D.CONFORMANCE["deliberate"]} units differ on purpose, with 0 regressions.</p>
 <a class="text-link" href="./dashboard.html"><span>Full compatibility report</span>{icons.icon("arrow")}</a>
 </div>
+<div class="trust-limits" id="limits" aria-labelledby="limits-title">
+<h3 class="limits-heading" id="limits-title">Known limits</h3>
+<ul class="limits-list">{limits_html}</ul>
 </div>
-<div class="colophon-strip" data-loop data-reveal>
-{panda("colophon", "panda--colophon", STEAM_FX)}
-<div class="cs-body"><h3>Drop in where Pandoc runs</h3><ul class="cs-list">{drop_html}</ul></div>
 </div>
 </div>
 </section>"""
+
+
+# --------------------------------------------------------------------------
+# Closing cmp byte-equality proof and colophon panda
+
+
+def closing_proof_html() -> str:
+    cmp_script = (
+        f"curl -fsSL {SITE_URL}/install.sh | sh -s -- --as-pandoc\n"
+        "make docs\n"
+        "cmp <(pandoc README.md -t html) <(weavon --compat=pandoc-3.13 README.md -t html) && echo same"
+    )
+    return f"""<section class="band home-band" id="try" aria-labelledby="try-title">
+<div class="container">
+{section_head("try", "Test it on your own repository.", "If you keep Pandoc installed beside Weavon, line 3 proves byte equality on your own Markdown file.")}
+<div class="closing-grid">
+<div class="closing-terminal">
+<div class="command closing-cmd"><pre class="term-panel"><code>{escape(cmp_script, quote=False)}</code></pre>
+<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the verification commands">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>
+<div class="closing-links">
+<a class="btn btn-primary" href="./install.html"><span>All install methods</span></a>
+<a class="text-link" href="./playground.html"><span>Playground</span>{icons.icon("arrow")}</a>
+<a class="text-link" href="./benchmarks.html"><span>Benchmarks</span>{icons.icon("arrow")}</a>
+<a class="text-link" href="./dashboard.html"><span>Compatibility</span>{icons.icon("arrow")}</a>
+</div>
+</div>
+<div class="closing-colophon">
+{panda("colophon", "panda--colophon")}
+</div>
+</div>
+</div>
+</section>"""
+
+
+# --------------------------------------------------------------------------
+# Subpage comparison charts (single accent vermilion + single rival warm gray)
 
 
 def compare_value(metric: str, cell: tuple) -> float:
@@ -779,7 +909,6 @@ def compare_value(metric: str, cell: tuple) -> float:
 
 
 def compare_axis(scale: float, unit: str) -> str:
-    """Returns subtle numeric scale ticks aligned with the horizontal bar track."""
     ticks = []
     for fraction in (0, 0.25, 0.5, 0.75, 1.0):
         val = scale * fraction
@@ -841,12 +970,7 @@ def compare_group(metric: str, case: tuple) -> str:
 
 
 def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
-    """Returns the metric switcher chart of Weavon, Carta, ferrodoc, and Pandoc.
-
-    The static HTML shows each bar at its full length. With JavaScript, the
-    tabs pick one metric, the select picks one case, and the bars grow when
-    the chart scrolls into view.
-    """
+    """Interactive metric switcher chart, rendered at full bar widths with zero scroll hiding."""
     chosen = [case for case in D.COMPETITOR_CASES if cases is None or case[0] in cases]
     if cases:
         chosen.sort(key=lambda case: cases.index(case[0]))
@@ -856,16 +980,16 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
     total = len(D.COMPETITOR_CASES)
     size_scale = max(size for *_, size in D.COMPETITOR_TOOLS)
     size_bars = "".join(
-        compare_bar(key, name, size, size_scale, f"{size / 1e6:.1f} MB", "plain",
+        compare_bar(key, name, size, size_scale, f"{size / 1e6:.2f} MB", "plain",
                     f"{name} {version}, {fmt_int(size)} bytes.")
         for key, name, version, size in D.COMPETITOR_TOOLS
     )
     parity_bars = "".join(
         compare_bar(key, name, total if key == "pandoc" else counts[f"{key}_equal"], total,
-                    "Reference" if key == "pandoc" else f'{counts[f"{key}_equal"]} of {total}',
+                    "Reference" if key == "pandoc" else f'{counts[f"{key}_equal"]} of {counts[f"{key}_ran"]}',
                     "reference" if key == "pandoc" else ("equal" if counts[f"{key}_equal"] == total else "differs"),
                     "Pandoc 3.13 reference output." if key == "pandoc"
-                    else f'{counts[f"{key}_equal"]} of {total} cases match Pandoc 3.13 byte for byte.')
+                    else f'{counts[f"{key}_equal"]} of {counts[f"{key}_ran"]} measured cases match Pandoc 3.13 byte for byte.')
         for key, name, _, _ in D.COMPETITOR_TOOLS
     )
     metrics = [
@@ -892,7 +1016,8 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
         if key == "pandoc":
             return "Reference"
         eq = counts[f"{key}_equal"]
-        return f"{eq} of {total} exact" if eq == total else f"{eq} of {total}"
+        ran = counts[f"{key}_ran"]
+        return f"{eq} of {ran} exact" if eq == ran else f"{eq} of {ran}"
 
     legend = "".join(
         f'<li class="legend-{key}"><span class="legend-name">{escape(name)} {escape(version)}</span>'
@@ -900,24 +1025,23 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
         for key, name, version, _ in D.COMPETITOR_TOOLS
     )
     return (
-        f'<figure class="compare" id="{chart_id}" data-compare data-reveal>'
+        f'<figure class="compare" id="{chart_id}" data-compare>'
         f'<div class="compare-head"><div class="seg tab-list compare-tabs" role="tablist" aria-label="Metric">{"".join(tabs)}</div>'
         f'<label class="field compare-case"><span>Conversion</span><select data-compare-case>{options}</select></label></div>'
         f'<ul class="compare-legend">{legend}</ul>'
         f'{"".join(panels)}'
-        '<figcaption>Apple M1 measurements. Shorter bars win for speed, memory, and size.</figcaption></figure>'
+        '<figcaption>Apple Silicon ARM64 medians. Shorter bars win for speed, memory, and size.</figcaption></figure>'
     )
 
 
 def efficiency_plot_svg() -> str:
-    """Inline SVG scatter plot of 1 MB Markdown to HTML time (log ms) vs peak RSS (MiB)."""
-    md_case = next(case for case in D.COMPETITOR_CASES if case[0] == "md-html")
-    cells = md_case[3]
+    """Inline SVG scatter plot of 1 MB CommonMark to JSON time vs peak RSS (all 4 tools measured)."""
+    cm_case = next(case for case in D.COMPETITOR_CASES if case[0] == "cm-json")
+    cells = cm_case[3]
     counts = competitor_counts()
-    total = len(D.COMPETITOR_CASES)
     x0, x1, y0, y1 = 84.0, 718.0, 44.0, 292.0
-    min_ms, max_ms = 30.0, 4000.0
-    max_rss = 300.0
+    min_ms, max_ms = 20.0, 1200.0
+    max_rss = 260.0
 
     def sx(ms: float) -> float:
         return x0 + (math.log10(ms) - math.log10(min_ms)) / (math.log10(max_ms) - math.log10(min_ms)) * (x1 - x0)
@@ -926,61 +1050,51 @@ def efficiency_plot_svg() -> str:
         return y1 - (rss / max_rss) * (y1 - y0)
 
     vgrid = []
-    for tick in (30, 60, 125, 250, 500, 1000, 2000, 4000):
+    for tick in (20, 40, 80, 160, 320, 640, 1000):
         px = sx(tick)
-        label = f"{tick:,}"
         vgrid.append(
             f'<line x1="{px:.1f}" y1="{y0:.0f}" x2="{px:.1f}" y2="{y1:.0f}" class="svg-grid"/>'
-            f'<text x="{px:.1f}" y="{y1 + 20:.0f}" text-anchor="middle" font-size="12" class="svg-tick">{label}</text>'
+            f'<text x="{px:.1f}" y="{y1 + 20:.0f}" text-anchor="middle" font-size="12" class="svg-tick">{tick:,}</text>'
         )
     hgrid = []
-    for tick in (0, 75, 150, 225, 300):
+    for tick in (0, 65, 130, 195, 260):
         py = sy(tick)
         hgrid.append(
             f'<line x1="{x0:.0f}" y1="{py:.1f}" x2="{x1:.0f}" y2="{py:.1f}" class="svg-grid"/>'
             f'<text x="{x0 - 12:.0f}" y="{py + 4:.1f}" text-anchor="end" font-size="12" class="svg-tick">{tick}</text>'
         )
 
-    zone_w = sx(180) - x0
-    zone_h = y1 - sy(155)
+    zone_w = sx(90) - x0
+    zone_h = y1 - sy(90)
     zone = (
-        f'<rect x="{x0:.0f}" y="{sy(155):.1f}" width="{zone_w:.1f}" height="{zone_h:.1f}" rx="8" class="svg-zone"/>'
-        f'<text x="{x0 + 12:.0f}" y="{sy(155) + 19:.1f}" font-size="12" class="svg-zone-label">Faster and leaner</text>'
+        f'<rect x="{x0:.0f}" y="{sy(90):.1f}" width="{zone_w:.1f}" height="{zone_h:.1f}" rx="6" class="svg-zone"/>'
+        f'<text x="{x0 + 12:.0f}" y="{sy(90) + 19:.1f}" font-size="12" class="svg-zone-label">Faster and leaner</text>'
     )
 
     label_offsets = {
-        "weavon": (18, 6, "start"),
-        "carta": (-8, -36, "middle"),
-        "ferrodoc": (14, -2, "start"),
+        "weavon": (16, 4, "start"),
+        "carta": (14, -18, "start"),
+        "ferrodoc": (14, 18, "start"),
         "pandoc": (-16, 4, "end"),
     }
-    colors = {
-        "weavon": "var(--accent)",
-        "carta": "var(--bar-carta)",
-        "ferrodoc": "var(--bar-ferrodoc)",
-        "pandoc": "var(--bar-pandoc)",
-    }
     points = []
-    for key, name, version, _ in D.COMPETITOR_TOOLS:
-        ms, rss, diff = cells[key]
+    for key, name, _, _ in D.COMPETITOR_TOOLS:
+        ms, rss, _ = cells[key]
         px, py = sx(ms), sy(rss)
         dx, dy, anchor = label_offsets[key]
-        col = colors[key]
+        col = "var(--press)" if key == "weavon" else "var(--bar-rival)"
         if key == "weavon":
-            marker = (
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="14" fill="{col}" fill-opacity="0.18" class="svg-pulse"/>'
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="7.5" fill="{col}" stroke="var(--surface)" stroke-width="2.5"/>'
-            )
-            sub = f"{ms:.0f} ms, {rss:g} MiB, {counts['weavon_equal']} of {total} exact"
+            marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{col}" stroke="var(--paper)" stroke-width="2.5"/>'
+            sub = f"{ms:.1f} ms, {rss:g} MiB, {counts['weavon_equal']} of 11 exact"
         elif key == "pandoc":
-            marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--surface)" stroke-width="2"/>'
-            sub = f"{ms:,.0f} ms, {rss:g} MiB, reference"
+            marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
+            sub = f"{ms:,.1f} ms, {rss:g} MiB, reference"
         else:
             marker = (
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="11" fill="none" stroke="{col}" stroke-width="1.5" stroke-dasharray="3 2.5"/>'
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6" fill="{col}" stroke="var(--surface)" stroke-width="2"/>'
+                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="10.5" fill="none" stroke="{col}" stroke-width="1.5" stroke-dasharray="3 2.5"/>'
+                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             )
-            sub = f"{ms:.0f} ms, {rss:g} MiB, {counts[f'{key}_equal']} of {total} exact"
+            sub = f"{ms:.1f} ms, {rss:g} MiB, {counts[f'{key}_equal']} of {counts[f'{key}_ran']} exact"
         points.append(
             f'<g class="svg-point svg-point-{key}">{marker}'
             f'<text x="{px + dx:.1f}" y="{py + dy:.1f}" text-anchor="{anchor}" font-size="13.5" class="svg-label">{escape(name)}</text>'
@@ -988,25 +1102,25 @@ def efficiency_plot_svg() -> str:
         )
 
     return (
-        '<figure class="svg-card" data-reveal>'
+        '<figure class="svg-card">'
         '<div class="svg-scroll">'
         '<svg class="bench-svg" viewBox="0 0 760 360" role="img" aria-labelledby="svg-eff-title svg-eff-desc">'
-        '<title id="svg-eff-title">1 MB Markdown to HTML conversion time against peak memory</title>'
-        '<desc id="svg-eff-desc">Scatter plot comparing Weavon, Carta, ferrodoc, and Pandoc 3.13 on 1 MB Markdown to HTML wall time and peak RSS.</desc>'
+        '<title id="svg-eff-title">1 MB CommonMark to JSON median time against peak memory</title>'
+        '<desc id="svg-eff-desc">Scatter plot comparing Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13 on 1 MB CommonMark to JSON wall time and peak RSS.</desc>'
         f'{zone}{"".join(vgrid)}{"".join(hgrid)}'
         f'<line x1="{x0:.0f}" y1="{y1:.0f}" x2="{x1:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'<line x1="{x0:.0f}" y1="{y0:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
-        f'<text x="{(x0 + x1) / 2:.0f}" y="346" text-anchor="middle" font-size="12.5" class="svg-axis-title">Wall time in ms, log scale (lower is faster)</text>'
+        f'<text x="{(x0 + x1) / 2:.0f}" y="346" text-anchor="middle" font-size="12.5" class="svg-axis-title">Median wall time in ms, log axis for scatter readability (lower is faster)</text>'
         f'<text x="22" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 22 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Peak RSS in MiB (lower is leaner)</text>'
         f'{"".join(points)}'
         "</svg></div>"
-        "<figcaption>1 MB Markdown to HTML on Apple M1. Dashed rings mark tools whose output differs from Pandoc 3.13.</figcaption>"
+        "<figcaption>1 MB CommonMark to JSON on Apple Silicon ARM64, the workload where all four tools ran in v0.2.0.</figcaption>"
         "</figure>"
     )
 
 
 def binary_coverage_svg() -> str:
-    """Inline SVG scatter plot of release binary size (log MB) against Pandoc parity cases."""
+    """Inline SVG scatter plot of release binary size against byte-equal Pandoc parity."""
     counts = competitor_counts()
     total = len(D.COMPETITOR_CASES)
     x0, x1, y0, y1 = 84.0, 718.0, 44.0, 276.0
@@ -1036,16 +1150,10 @@ def binary_coverage_svg() -> str:
     zone_w = sx(28) - x0
     zone_h = sy(8.5) - y0
     zone = (
-        f'<rect x="{x0:.0f}" y="{y0:.0f}" width="{zone_w:.1f}" height="{zone_h:.1f}" rx="8" class="svg-zone"/>'
+        f'<rect x="{x0:.0f}" y="{y0:.0f}" width="{zone_w:.1f}" height="{zone_h:.1f}" rx="6" class="svg-zone"/>'
         f'<text x="{x0 + 12:.0f}" y="{y0 + zone_h - 12:.0f}" font-size="12" class="svg-zone-label">Compact and exact</text>'
     )
 
-    colors = {
-        "weavon": "var(--accent)",
-        "carta": "var(--bar-carta)",
-        "ferrodoc": "var(--bar-ferrodoc)",
-        "pandoc": "var(--bar-pandoc)",
-    }
     offsets = {
         "weavon": (16, -2, "start"),
         "carta": (14, -4, "start"),
@@ -1058,20 +1166,17 @@ def binary_coverage_svg() -> str:
         eq = total if key == "pandoc" else counts[f"{key}_equal"]
         px, py = sx(mb), sy(eq)
         dx, dy, anchor = offsets[key]
-        col = colors[key]
+        col = "var(--press)" if key == "weavon" else "var(--bar-rival)"
         if key == "weavon":
-            marker = (
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="14" fill="{col}" fill-opacity="0.18" class="svg-pulse"/>'
-                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="7.5" fill="{col}" stroke="var(--surface)" stroke-width="2.5"/>'
-            )
+            marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{col}" stroke="var(--paper)" stroke-width="2.5"/>'
             sub = f"{mb:.2f} MB, 52 readers, 77 writers, {eq} of {total} exact"
         elif key == "pandoc":
-            marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--surface)" stroke-width="2"/>'
+            marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             sub = f"{mb:.1f} MB, 52 readers, 77 writers, reference"
         else:
-            marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{col}" stroke="var(--surface)" stroke-width="2"/>'
-            extra = ", no LaTeX reader" if key == "ferrodoc" else ""
-            sub = f"{mb:.2f} MB, {eq} of {total} exact{extra}"
+            marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
+            extra = ", no LaTeX reader" if key == "ferrodoc" else ", +4.85 MB syntax dir"
+            sub = f"{mb:.2f} MB, {eq} of {counts[f'{key}_ran']} exact{extra}"
         points.append(
             f'<g class="svg-point svg-point-{key}">{marker}'
             f'<text x="{px + dx:.1f}" y="{py + dy:.1f}" text-anchor="{anchor}" font-size="13.5" class="svg-label">{escape(name)}</text>'
@@ -1079,30 +1184,27 @@ def binary_coverage_svg() -> str:
         )
 
     return (
-        '<figure class="svg-card" data-reveal>'
+        '<figure class="svg-card">'
         '<div class="svg-scroll">'
         '<svg class="bench-svg" viewBox="0 0 760 340" role="img" aria-labelledby="svg-cov-title svg-cov-desc">'
         '<title id="svg-cov-title">Release binary size against byte-equal Pandoc parity</title>'
-        '<desc id="svg-cov-desc">Scatter plot comparing binary size in megabytes and byte-equal Pandoc parity for Weavon, Carta, ferrodoc, and Pandoc 3.13.</desc>'
+        '<desc id="svg-cov-desc">Scatter plot comparing binary size in megabytes and byte-equal Pandoc parity for Weavon 0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.</desc>'
         f'{zone}{"".join(vgrid)}{"".join(hgrid)}'
         f'<line x1="{x0:.0f}" y1="{y1:.0f}" x2="{x1:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'<line x1="{x0:.0f}" y1="{y0:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
-        f'<text x="{(x0 + x1) / 2:.0f}" y="326" text-anchor="middle" font-size="12.5" class="svg-axis-title">Release binary size in MB, log scale (smaller is leaner)</text>'
-        f'<text x="24" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 24 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Byte-equal cases out of 11 (higher is better)</text>'
+        f'<text x="{(x0 + x1) / 2:.0f}" y="326" text-anchor="middle" font-size="12.5" class="svg-axis-title">Release binary size in MB (smaller is leaner)</text>'
+        f'<text x="24" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 24 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Byte-equal cases (higher is better)</text>'
         f'{"".join(points)}'
         "</svg></div>"
-        "<figcaption>Weavon combines a 9.38 MB stripped binary with 52 readers, 77 writers, and 11 of 11 byte-equal cases.</figcaption>"
+        "<figcaption>Weavon 0.2.0 pairs a 9.26 MB stripped binary (1 macOS dylib) with 52 readers, 77 writers, and 11 of 11 byte-equal cases.</figcaption>"
         "</figure>"
     )
 
 
 def workload_speedup_svg(compact: bool = False) -> str:
-    """Inline SVG horizontal speedup bar chart across all measured 1 MB wall-time workloads.
-
-    The compact chart is narrower, so its text stays legible in a half-width card.
-    """
+    """Inline SVG linear horizontal speedup bar chart across all 11 v0.2.0 workloads."""
     rows = [(name, pandoc / weavon, weavon, pandoc) for name, weavon, pandoc, _, _ in D.WALL_ROWS]
-    max_x = 50.0
+    max_x = 55.0
     width = 520 if compact else 760
     x0, x1 = (232.0, 476.0) if compact else (236.0, 686.0)
     row_h, top_pad = 34.0, 26.0
@@ -1125,24 +1227,24 @@ def workload_speedup_svg(compact: bool = False) -> str:
             f'<g class="svg-bar-row" style="--i:{idx}" tabindex="0">'
             f"<title>{escape(name)}. Weavon {w_ms:,.2f} ms, Pandoc {p_ms:,.2f} ms, {factor:.1f} times faster.</title>"
             f'<text x="{x0 - 12:.0f}" y="{cy + 4:.1f}" text-anchor="end" font-size="12.5" class="svg-bar-name">{escape(name)}</text>'
-            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{x1 - x0:.0f}" height="18" rx="5" class="svg-bar-track"/>'
-            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{bw:.1f}" height="18" rx="5" class="svg-bar-fill"/>'
+            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{x1 - x0:.0f}" height="18" rx="4" class="svg-bar-track"/>'
+            f'<rect x="{x0:.0f}" y="{cy - 9:.1f}" width="{bw:.1f}" height="18" rx="4" class="svg-bar-fill"/>'
             f'<text x="{x0 + bw + 8:.1f}" y="{cy + 4:.1f}" font-size="12.5" class="svg-bar-val">{factor:.1f}x</text>'
             "</g>"
         )
 
     return (
-        '<figure class="svg-card" data-reveal>'
+        '<figure class="svg-card">'
         '<div class="svg-scroll">'
         f'<svg class="bench-svg" viewBox="0 0 {width} {height}" role="img" aria-labelledby="svg-spd-title svg-spd-desc">'
-        '<title id="svg-spd-title">Weavon speedup over Pandoc 3.13 across workloads</title>'
-        '<desc id="svg-spd-desc">Horizontal bar chart showing Weavon wall-time speedup over Pandoc 3.13 from 11.3x to 46.1x on Apple M1.</desc>'
+        '<title id="svg-spd-title">Weavon 0.2.0 speedup over Pandoc 3.13 across 11 workloads</title>'
+        f'<desc id="svg-spd-desc">Linear horizontal bar chart showing Weavon 0.2.0 median wall-time speedup over Pandoc 3.13 from {min(speedups()):.1f}x to {max(speedups()):.1f}x on Apple Silicon ARM64.</desc>'
         f'{"".join(grid)}'
         f'<line x1="{x0:.0f}" y1="{top_pad - 6:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
         f'{"".join(bars)}'
-        f'<text x="{(x0 + x1) / 2:.0f}" y="{height - 6}" text-anchor="middle" font-size="12.5" class="svg-axis-title">Wall-time speedup over Pandoc 3.13 (higher is faster)</text>'
+        f'<text x="{(x0 + x1) / 2:.0f}" y="{height - 6}" text-anchor="middle" font-size="12.5" class="svg-axis-title">Median wall-time speedup over Pandoc 3.13 (higher is faster)</text>'
         "</svg></div>"
-        "<figcaption>Minimum wall time on Apple M1 (21 interleaved runs for Weavon, 3 for Pandoc 3.13). Conversions use 1 MB inputs (106 KB DOCX) and match Pandoc bytes, while Cold start runs --version.</figcaption>"
+        "<figcaption>Quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX). Every output matches Pandoc 3.13 byte for byte.</figcaption>"
         "</figure>"
     )
 
@@ -1156,7 +1258,7 @@ RINGS = [
 
 
 def parity_rings() -> str:
-    """Returns the four parity rings. Each ring is drawn at its value without JavaScript."""
+    """Returns the four parity rings, drawn at full value immediately."""
     corpus = load_json("spec/corpus.json")["totals"]
     items = []
     for index, (label, equal, total) in enumerate(RINGS):
@@ -1171,7 +1273,7 @@ def parity_rings() -> str:
             f'<span class="ring-pct">{pct}</span><span class="ring-label">{label}</span>'
             f'<span class="ring-count">{fmt_int(equal)} of {fmt_int(total)} equal</span></li>'
         )
-    return f'<ul class="rings" data-reveal data-stagger>{"".join(items)}</ul>'
+    return f'<ul class="rings">{"".join(items)}</ul>'
 
 
 def _format_term_line(kind: str, text: str) -> str:
@@ -1195,15 +1297,15 @@ def _format_term_line(kind: str, text: str) -> str:
 
 
 def dropin_html() -> str:
-    """The interactive drop-in showcase. Four proof points beside a 4-tab terminal."""
+    """The interactive drop-in showcase on the migration guide."""
     proof = [
-        ("filter", "Lua 5.4 filters", f"All {D.LUA['total']} Pandoc Lua APIs plus LPeg 1.1.0."),
+        ("filter", "Lua 5.4 and WASM filters", f"All {D.LUA['total']} Pandoc Lua APIs plus sandboxed `.wasm` filters."),
         ("book", "Citations", "`--citeproc` with CSL 1.0.2 styles."),
-        ("server", "HTTP and CGI server", "Drops in for `pandoc-server` and adds `/v1/convert`."),
+        ("server", "HTTP, MCP, and LSP", "Drops in for `pandoc-server` and adds `weavon mcp` and `weavon lsp`."),
         ("equal-ok", "Same output", f"{fmt_int(D.CONFORMANCE['passing'])} of {fmt_int(D.CONFORMANCE['total'])} conformance units equal."),
     ]
     items = "".join(
-        f'<li style="--i:{index}" data-reveal>{icons.icon(glyph)}<div><h3>{title}</h3><p>{inline(text)}</p></div></li>'
+        f'<li style="--i:{index}">{icons.icon(glyph)}<div><h3>{title}</h3><p>{inline(text)}</p></div></li>'
         for index, (glyph, title, text) in enumerate(proof)
     )
     sessions = [
@@ -1216,7 +1318,7 @@ def dropin_html() -> str:
                 ("out", f"pandoc {D.PANDOC_VERSION}"),
                 ("comment", f"Weavon {D.WEAVON_VERSION} (compatible with Pandoc {D.PANDOC_VERSION})"),
                 ("cmd", "pandoc paper.md --citeproc -o paper.html"),
-                ("out", "Wrote paper.html in 54 ms (byte-equal to Pandoc 3.13)"),
+                ("out", "Wrote paper.html in 62.6 ms (byte-equal to Pandoc 3.13)"),
                 ("cursor", "pandoc notes.md --lua-filter count.lua -o notes.docx"),
             ],
         ),
@@ -1225,11 +1327,11 @@ def dropin_html() -> str:
             "Embedded PDF",
             "pdf",
             [
-                ("cmd", "weavon report.md --pdf-engine=embedded -o report.pdf"),
-                ("out", "Wrote report.pdf (PDF 1.7, PDF/UA tagged, 0 external tools)"),
+                ("cmd", "weavon report.md --pdf-engine=embedded --pdf-preset=report -o report.pdf"),
+                ("out", "Wrote report.pdf (PDF 1.7, PDF/A-2u, PDF/UA-1, Croscore fonts)"),
                 ("comment", "# Reproducible bytes in CI and Docker with no TeX Live"),
                 ("cmd", "SOURCE_DATE_EPOCH=1700000000 weavon report.md --pdf-engine=embedded -o report.pdf"),
-                ("cursor", "weavon doctor"),
+                ("cursor", "weavon setup --fonts cjk,arabic"),
             ],
         ),
         (
@@ -1239,21 +1341,21 @@ def dropin_html() -> str:
             [
                 ("cmd", 'weavon diff contract-v1.docx contract-v2.docx --author "Legal" -o redline.docx'),
                 ("out", "Compared 48 blocks, wrote native <w:ins> and <w:del> tracked changes"),
-                ("comment", "# Or render a color PDF redline with no TeX"),
-                ("cmd", "weavon diff contract-v1.docx contract-v2.docx -o redline.pdf"),
-                ("cursor", "weavon diff old.md new.md -t criticmarkup"),
+                ("comment", "# Or configure Git diffs for Office and PDF files"),
+                ("cmd", "weavon git-setup"),
+                ("cursor", "weavon diff old.md new.md -o redline.pdf"),
             ],
         ),
         (
             "server",
-            "Lua and Server",
+            "Server and MCP",
             "server",
             [
                 ("cmd", "weavon server --port 3030"),
-                ("out", "Listening on 127.0.0.1:3030 (pandoc-server + /v1/* + /metrics)"),
+                ("out", "Listening on 127.0.0.1:3030 (pandoc-server + /v1/* + sandboxed Lua)"),
                 ("cmd", 'curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.pdf'),
-                ("out", "HTTP 200 application/pdf (28.4 KB in 14 ms)"),
-                ("cursor", "weavon lua inspect.lua paper.md"),
+                ("out", "HTTP 200 application/pdf (28.4 KB)"),
+                ("cursor", "weavon mcp --root ./docs"),
             ],
         ),
     ]
@@ -1272,8 +1374,8 @@ def dropin_html() -> str:
         )
     return (
         '<div class="dropin">'
-        f'<ul class="proof" data-stagger>{items}</ul>'
-        f'<div class="terminal terminal-switcher" data-reveal>{peek()}'
+        f'<ul class="proof">{items}</ul>'
+        f'<div class="terminal terminal-switcher">{peek()}'
         '<div class="terminal-head">'
         '<div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div>'
         f'<div class="tab-list terminal-tabs" role="tablist" aria-label="Workflow">{"".join(tabs)}</div>'
@@ -1284,7 +1386,6 @@ def dropin_html() -> str:
 
 
 def install_more() -> str:
-    """Every other install path, one section per group, so the chapter bar can jump to each."""
     sections = []
     for key, label, cards in site_copy.INSTALL_MORE:
         body = "".join(
@@ -1405,6 +1506,7 @@ def benchmarks_json() -> dict:
         "pandocVersion": D.PANDOC_VERSION,
         "siteCommit": D.SITE_COMMIT,
         "source": "docs/BENCHMARKS.md",
+        "coldStart": D.COLD_START,
         "wallTime": {
             "method": D.WALL_METHOD,
             "unit": "ms",
@@ -1413,6 +1515,7 @@ def benchmarks_json() -> dict:
                 for name, weavon, pandoc, w_rss, p_rss in D.WALL_ROWS
             ],
         },
+        "v010Comparison": {slug: {"medianMs": ms, "peakRssMiB": rss} for slug, (ms, rss) in D.V010_WALL_BY_SLUG.items()},
         "binarySize": [{"name": name, "bytes": size, "mib": round(size / 2**20, 2)} for name, size in D.BINARY_SIZES],
         "inProcess": [{"name": name, "inProcessMs": inner, "commandLineMs": cli} for name, inner, cli in D.IN_PROCESS_ROWS],
         "wasm": [{"name": name, "rawBytes": raw, "gzipBytes": gz} for name, raw, gz in D.WASM_BUNDLES],
@@ -1468,7 +1571,7 @@ def facts_json() -> dict:
     t = facts_tokens()
     return {
         "name": "Weavon",
-        "description": "A document converter in Rust that is compatible with Pandoc 3.13.",
+        "description": "A clean-room document converter in Rust compatible with Pandoc 3.13.",
         "url": ORIGIN,
         "repository": REPO,
         "version": D.WEAVON_VERSION,
@@ -1488,12 +1591,10 @@ def facts_json() -> dict:
             {"claim": "690 of 690 real-document conversions (230 documents, 3 output formats) are equal.", "source": "spec/corpus.json"},
             {"claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate.", "source": "PROGRESS.md"},
             {"claim": "468 of 468 Pandoc 3.13 Lua API names match.", "source": "PROGRESS.md"},
-            {"claim": f"On 1 MB inputs and 106 KB DOCX on a quiet Apple M1, Weavon is {t['speed_span']} faster than Pandoc 3.13 in wall time (16.8 to 46.1 times on conversions) and uses 4.2 to 17.5 times less peak RSS.", "source": "docs/BENCHMARKS.md"},
-            {"claim": "The stripped ARM64 dist binary is 9,377,504 bytes (9.38 MB, 8.94 MiB, with 9,432,128 bytes or 9.43 MB shipped before strip), which is 20.8 times smaller than Pandoc 3.13 (195.35 MB) and 18.6% smaller than Carta 0.0.16 binary alone (42.7% smaller with Carta's syntax directory).", "source": "docs/BENCHMARKS.md"},
-            {"claim": "The WebAssembly core bundle (dist) is 1,952,445 bytes (1.86 MiB) gzipped (4.21 MiB raw) and converts 100 KB Markdown to HTML in 9.62 ms in Node.js, and adding --features pdf gives 2,133,909 bytes (2.04 MiB) gzipped (4.67 MiB raw).", "source": "docs/BENCHMARKS.md"},
-            {"claim": "--pdf-engine=embedded writes PDF 1.7 with no TeX installation. It uses the standard PDF fonts, so it writes Latin text only (WinAnsi).", "source": "README.md"},
-            {"claim": "Syntax highlighting covers all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases.", "source": "README.md"},
-            {"claim": f"In a quiet Apple M1 four-tool comparison, Weavon beat Carta 0.0.16 in all {t['cases']} cases and ferrodoc 1.0.1 in all {t['ferrodoc_ran']} supported cases on speed, peak RSS, and instructions, while matching Pandoc 3.13 byte for byte in all {t['cases']} cases (Carta matched {t['carta_equal']}, ferrodoc matched {t['ferrodoc_equal']}).", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.2.0 is {t['speed_span']} faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS.", "source": "docs/BENCHMARKS.md"},
+            {"claim": "The stripped ARM64 dist binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, 21.1 times smaller than Pandoc 3.13 (195.35 MB), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
+            {"claim": "Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases (Carta matches 4 default; Carta is 1.2 to 3.0 ms faster on highlighted json-html and json-latex).", "source": "docs/BENCHMARKS.md"},
+            {"claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, MCP, LSP, preview, extract, and redact.", "source": "README.md"},
         ],
         "pages": [canonical(page) for page in PAGES],
         "data": {
@@ -1594,11 +1695,6 @@ def dump(data: object) -> str:
 
 
 def weave_paths(count: int, first: float, pitch: float, start: float, end: float, gap: float) -> tuple[str, str]:
-    """Returns the horizontal and the vertical strands of a plain weave.
-
-    At crossing (i, j) the vertical strand is on top when i + j is even. The
-    strand below has a gap of `gap` on each side of the strand above.
-    """
     lines = [first + index * pitch for index in range(count)]
 
     def strand(fixed: float, horizontal: bool, cuts: list[float]) -> str:
@@ -1633,6 +1729,7 @@ INLINE_MARK = (
     + "</svg>"
 )
 
+
 def field_svg(strand: str, accent: str) -> str:
     h, v = weave_paths(4, 21, 42, 0, 168, 9)
     return (
@@ -1642,27 +1739,30 @@ def field_svg(strand: str, accent: str) -> str:
 
 
 def og_svg() -> str:
-    font = "-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
-    mark = brand.head_body(brand.DARK)
-    panda_badge = brand.mascot_badge_body(brand.DARK)
-    grid_v = "".join(f'<line x1="{x}" y1="0" x2="{x}" y2="630"/>' for x in range(48, 1200, 48))
-    grid_h = "".join(f'<line x1="0" y1="{y}" x2="1200" y2="{y}"/>' for y in range(48, 630, 48))
+    """Type-foundry proof-sheet Open Graph card on warm archival paper."""
+    serif = "Georgia, 'Iowan Old Style', 'Times New Roman', serif"
+    sans = "-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
+    mono = "ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
+    mark = brand.head_body(brand.LIGHT)
+    t = facts_tokens()
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-<title>Weavon, the fast document toolchain in Rust</title>
-<defs>
-<radialGradient id="og-glow-a" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#22c3b2" stop-opacity="0.22"/><stop offset="1" stop-color="#22c3b2" stop-opacity="0"/></radialGradient>
-<radialGradient id="og-glow-b" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#d99b43" stop-opacity="0.14"/><stop offset="1" stop-color="#d99b43" stop-opacity="0"/></radialGradient>
-</defs>
-<rect width="1200" height="630" fill="#0e0e0f"/>
-<g stroke="#f4f1ea" stroke-opacity="0.045" stroke-width="1">{grid_v}{grid_h}</g>
-<circle cx="905" cy="315" r="300" fill="url(#og-glow-a)"/>
-<circle cx="340" cy="180" r="260" fill="url(#og-glow-b)"/>
-<g transform="translate(756 167) scale(1.16)">{panda_badge}</g>
-<g transform="translate(80 76) scale(1.65)">{mark}</g>
-<text x="148" y="118" fill="#f4f1ea" font-family="{font}" font-size="44" font-weight="700" letter-spacing="-1.6">Weavon</text>
-<text font-family="{font}" font-size="64" font-weight="700" letter-spacing="-2.4" fill="#f4f1ea"><tspan x="76" y="274">The fast document</tspan><tspan x="76" y="348">toolchain <tspan fill="#22c3b2">in Rust.</tspan></tspan></text>
-<text x="80" y="454" fill="#aeaba4" font-family="{font}" font-size="27" font-weight="500">Up to 46x faster than Pandoc · PDF, diff, lint, chunks</text>
-<text x="80" y="544" fill="#9f9c95" font-family="{font}" font-size="23">MIT or Apache-2.0 · 9.38 MB binary · weavon.github.io/weavon</text>
+<title>Weavon {D.WEAVON_VERSION}, Pandoc 3.13 output {t["speed_min"]}x to {t["speed_max"]}x faster</title>
+<rect width="1200" height="630" fill="#f7f4ee"/>
+<line x1="76" y1="146" x2="1124" y2="146" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
+<line x1="76" y1="518" x2="1124" y2="518" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
+<g transform="translate(76 74) scale(1.65)">{mark}</g>
+<text x="144" y="114" fill="#161513" font-family="{serif}" font-size="40" font-weight="600" letter-spacing="-1">Weavon</text>
+<text x="1124" y="112" text-anchor="end" fill="#544f46" font-family="{mono}" font-size="22">v{D.WEAVON_VERSION} · Pandoc {D.PANDOC_VERSION} compatible</text>
+<text font-family="{serif}" font-size="68" font-weight="400" letter-spacing="-2.2" fill="#161513"><tspan x="76" y="246">Pandoc 3.13 output,</tspan><tspan x="76" y="324" fill="#a93220">{t["speed_min"]}x to {t["speed_max"]}x faster.</tspan></text>
+<text x="76" y="392" fill="#3f3b35" font-family="{sans}" font-size="24">65,891 of 65,937 test units equal · 9.26 MB binary · PDF without TeX</text>
+<text x="76" y="454" fill="#161513" font-family="{sans}" font-size="18" font-weight="600">Weavon 0.2.0</text>
+<rect x="230" y="438" width="22" height="20" rx="3" fill="#a93220"/>
+<text x="266" y="454" fill="#161513" font-family="{mono}" font-size="18" font-weight="600">62.6 ms</text>
+<text x="76" y="492" fill="#544f46" font-family="{sans}" font-size="18">Pandoc 3.13</text>
+<rect x="230" y="476" width="730" height="20" rx="3" fill="#8a8478"/>
+<text x="974" y="492" fill="#544f46" font-family="{mono}" font-size="18">2,300.0 ms</text>
+<text x="76" y="572" fill="#544f46" font-family="{sans}" font-size="22">MIT or Apache-2.0 · 47 of 50 crates forbid unsafe_code</text>
+<text x="1124" y="572" text-anchor="end" fill="#a93220" font-family="{mono}" font-size="24" font-weight="600">weavon.org</text>
 </svg>
 """
 
@@ -1672,7 +1772,6 @@ def og_svg() -> str:
 
 
 def inline(text: str) -> str:
-    """Escapes text and turns `code` spans into <code> elements."""
     parts = text.split("`")
     if len(parts) % 2 == 0:
         raise SystemExit(f"unbalanced backticks: {text}")
@@ -1680,13 +1779,11 @@ def inline(text: str) -> str:
 
 
 def code_span(text: str) -> str:
-    """Short code stays on one line. Long code, such as a full command, may wrap."""
     klass = ' class="long"' if len(text) > 28 else ""
     return f"<code{klass}>{escape(text)}</code>"
 
 
 def code_paths(text: str) -> str:
-    """Escapes text and shows file paths, such as `crates/a/b.rs`, as code."""
     parts = re.split(r"(\S*[A-Za-z]/[A-Za-z0-9_.-]*[A-Za-z0-9_-])", text)
     return "".join(f"<code>{escape(part)}</code>" if index % 2 else escape(part, quote=False) for index, part in enumerate(parts))
 
@@ -1710,27 +1807,29 @@ def json_ld(graph: list[dict]) -> str:
     return f'<script type="application/ld+json">\n{text}\n</script>'
 
 
-# The site has one light theme. This script marks the page before the first
-# paint, so motion styles apply only when JavaScript runs.
-JS_SCRIPT = '<script>document.documentElement.classList.add("js")</script>'
+# Zero-flash theme and JS-marker inline script. Runs synchronously after CSS
+# so the saved or OS color theme applies before the first paint.
+JS_SCRIPT = (
+    '<script>(function(){var r=document.documentElement;r.classList.add("js");'
+    'try{var t=localStorage.getItem("weavon-theme");'
+    'if(t==="dark"||t==="light"){r.dataset.theme=t;}'
+    'else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}'
+    'else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>'
+)
 
 FONTS = ["newsreader-latin.woff2", "instrument-sans-latin.woff2"]
 
 ICON_REPO = icons.icon("github")
 ICON_COPY = icons.icon("copy", "icon icon-copy")
 ICON_CHECK = icons.icon("check", "icon icon-check")
+ICON_SUN = icons.icon("sun", "icon icon-sun")
+ICON_MOON = icons.icon("moon", "icon icon-moon")
 
 
-INSTALL_ICONS = {"unix": "terminal", "pandoc": "link", "windows": "windows", "cargo": "package", "brew": "package"}
-
-
-def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False) -> str:
-    """Returns the tabbed install commands. `index.js` selects the tab of the visitor's system.
-
-    The compact bar of the homepage hides the notes under each command.
-    """
+def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, extra_menu: str = "") -> str:
+    """OS-aware tabbed install pill with `--as-pandoc` toggle and optional More menu."""
     buttons, panels = [], []
-    for index, (key, label, code, note, system) in enumerate(tabs):
+    for index, (key, label, base_cmd, pandoc_cmd, note, system) in enumerate(tabs):
         selected = "true" if index == 0 else "false"
         os_attr = f' data-os="{system}"' if system else ""
         buttons.append(
@@ -1742,15 +1841,26 @@ def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False) 
         panels.append(
             f'<div role="tabpanel" class="install-panel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}">'
             f'<p class="panel-label">{escape(label)}</p>'
-            f'<div class="command install-cmd"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">{prompt}</span><code>{escape(code.strip(), quote=False)}</code></pre>'
+            f'<div class="command install-cmd" data-base-cmd="{escape(base_cmd)}" data-pandoc-cmd="{escape(pandoc_cmd)}">'
+            f'<pre class="term-panel"><span class="term-prompt" aria-hidden="true">{prompt}</span><code>{escape(base_cmd.strip(), quote=False)}</code></pre>'
             f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>'
             f"{note_html}</div>"
         )
+    toggle_id = f"{widget_id}-as-pandoc"
+    more_html = (
+        f'<details class="fold install-more-menu"><summary>More</summary><div class="install-more-panel">{extra_menu}</div></details>'
+        if extra_menu
+        else ""
+    )
     klass = "install-widget install" if compact else "install-widget"
     return (
         f'<div class="{klass}" id="{widget_id}" data-install>'
-        f'<div class="seg tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div>'
-        f'{"".join(panels)}</div>'
+        f'<div class="install-head"><div class="seg tab-list" role="tablist" aria-label="Install method">{"".join(buttons)}</div>{more_html}</div>'
+        f'{"".join(panels)}'
+        f'<div class="install-foot"><label class="check install-pandoc-toggle" for="{toggle_id}">'
+        f'<input id="{toggle_id}" type="checkbox" data-as-pandoc> Also install as <code>pandoc</code></label></div>'
+        f'<noscript><p class="panel-note">Drop-in Pandoc install <code>{escape(site_copy.INSTALL_AS_PANDOC, quote=False)}</code></p></noscript>'
+        "</div>"
     )
 
 
@@ -1761,7 +1871,6 @@ def header(page: str) -> str:
         extra = ' class="opt-overview"' if target == "index.html" else ""
         links.append(f'<a href="{href}"{extra}{current}>{label}</a>')
     return f"""<a class="skip-link" href="#main">Skip to content</a>
-<div class="page-loader" aria-hidden="true"></div>
 <div class="scroll-progress" aria-hidden="true"></div>
 <header class="topbar site-header">
 <div class="topbar-inner">
@@ -1769,6 +1878,7 @@ def header(page: str) -> str:
 <nav class="nav site-nav" aria-label="Main">{"".join(links)}</nav>
 <div class="topbar-actions">
 <a class="icon-btn" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
+<button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false">{ICON_MOON}{ICON_SUN}</button>
 </div>
 </div>
 </header>"""
@@ -1801,15 +1911,16 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
     t, d = escape(title), escape(description)
     preload = "".join(f'<link rel="preload" href="./assets/fonts/{name}" as="font" type="font/woff2" crossorigin>\n' for name in FONTS)
     return f"""<!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {base_tag}<title>{t}</title>
 <meta name="description" content="{d}">
 <meta name="robots" content="{robots}">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#f7f4ee">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="{url}">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms.txt" title="LLMs.txt">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms-full.txt" title="LLMs full reference">
@@ -1839,9 +1950,6 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 </head>"""
 
 
-TOOL_PAGES = {"playground.html", "dashboard.html"}
-
-
 def page_html(page: str, spec: dict, main: str, graph: list[dict]) -> str:
     return (
         head(page, spec["title"], spec["description"], spec.get("og_type", "article"), graph, spec.get("scripts", []))
@@ -1859,7 +1967,7 @@ def faq_html(faqs: list[tuple[str, str]], title: str = "Common questions") -> st
         f'<div class="faq-answer"><div class="faq-inner"><p>{inline(fill(answer))}</p></div></div></details>'
         for question, answer in faqs
     )
-    return f'<section class="band" id="faq" aria-labelledby="faq-title">\n<h2 class="band-title" id="faq-title" data-reveal>{title}</h2>\n<div class="faq-list faq" data-stagger>\n{items}\n</div>\n</section>'
+    return f'<section class="band" id="faq" aria-labelledby="faq-title">\n<h2 class="band-title" id="faq-title">{title}</h2>\n<div class="faq-list faq">\n{items}\n</div>\n</section>'
 
 
 def steps_html(steps: list[dict]) -> str:
@@ -1909,7 +2017,7 @@ def software() -> dict:
         "@id": SOFTWARE_ID,
         "name": "Weavon",
         "url": ORIGIN,
-        "description": "A document converter in Rust that is compatible with Pandoc 3.13. It reads and writes the same formats and accepts the same options.",
+        "description": "A clean-room document converter in Rust compatible with Pandoc 3.13. It reads 52 formats, writes 77 formats, and adds embedded PDF, MCP, LSP, and WASM filters.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux, Windows",
         "softwareVersion": D.WEAVON_VERSION,
@@ -1925,12 +2033,12 @@ def software() -> dict:
             "Pandoc 3.13 compatible command line (compat mode)",
             "52 input formats and 77 output formats",
             "194 of 194 Pandoc 3.13 built-in syntax highlighting languages",
-            "Lua 5.4 filters, custom readers, and custom writers",
-            "Embedded PDF 1.7 engine with no TeX installation",
-            "Semantic diff with Word tracked changes",
-            "JSON Lines chunks for retrieval-augmented generation",
-            "Lint with SARIF 2.1.0 output",
-            "WebAssembly module (1.86 MiB gzipped core, 2.04 MiB with PDF) for browsers and Node.js",
+            "Lua 5.4 filters (468 of 468 APIs) and pure-Rust sandboxed WebAssembly filters",
+            "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts and presets",
+            "Lossless DOCX and PPTX round-trip and semantic tracked-changes diff",
+            "Native MCP server (weavon mcp), LSP server (weavon lsp), and hot-reload preview",
+            "Native weavon extract, deterministic weavon redact, and weavon git-setup",
+            "Zero-copy PyO3 Python, N-API Node.js, and client-side WebAssembly bindings",
         ],
         "sameAs": [REPO],
     }
@@ -2033,10 +2141,8 @@ def item_list(page: str, name: str, items: list[tuple[str, str]]) -> dict:
 
 def article_main(spec: dict, body: str) -> str:
     faqs = faq_html(spec["faqs"]) if spec.get("faqs") else ""
-    # A long page gets a sticky chapter bar between its header and its sections.
     chapters = chapter_nav(spec["chapters"]) if spec.get("chapters") else ""
     if "widget" in spec:
-        # The install page: the commands come first, and the panda peeks over them.
         head_html = f"""<header class="page-head install-head">
 <h1>{spec["h1"]}</h1>
 <p class="direct-answer">{inline(fill(spec["answer"]))}</p>
@@ -2114,7 +2220,7 @@ def render_article(page: str, spec: dict) -> str:
 def bars_html(rows: list[tuple]) -> str:
     items = []
     for name, weavon, pandoc, *_ in rows:
-        share = weavon / pandoc
+        share = max(weavon / pandoc, 0.008)
         items.append(
             f'<li class="bar-row"><span class="bar-name">{escape(name)}</span><div class="bar-pair">'
             f'<div class="bar bar-weavon"><span class="bar-track"><span class="bar-fill" style="--w:{share:.3f}"></span></span>'
@@ -2122,8 +2228,8 @@ def bars_html(rows: list[tuple]) -> str:
             f'<div class="bar bar-pandoc"><span class="bar-track"><span class="bar-fill" style="--w:1"></span></span>'
             f'<span class="bar-value">{fmt_ms(pandoc)}</span></div></div></li>'
         )
-    legend = '<ul class="legend"><li class="legend-weavon">Weavon</li><li>Pandoc 3.13</li></ul>'
-    return legend + '\n<ul class="bars" data-reveal>\n' + "\n".join(items) + "\n</ul>"
+    legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.2.0</li><li>Pandoc 3.13</li></ul>'
+    return legend + '\n<ul class="bars">\n' + "\n".join(items) + "\n</ul>"
 
 
 def table(table_id: str, caption: str, headers: list[tuple[str, bool]], rows: list[list[str]], attrs: str = "") -> str:
@@ -2193,29 +2299,29 @@ def benchmarks_body(data: dict) -> str:
     wasm_core = data["wasm"][0]
     wasm_pdf = data["wasm"][1]
     tiles = site_copy._tiles([
-        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', "Weavon stripped binary (9.43 MB before strip)"),
-        ("package", f'{sizes["Pandoc 3.13 release binary"]["mib"]:.1f} MiB', "Pandoc program"),
+        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', "Weavon 0.2.0 stripped binary (120.7 KB smaller than v0.1.0)"),
+        ("package", f'{sizes["Pandoc 3.13 release binary"]["mib"]:.1f} MiB', "Pandoc 3.13 release binary"),
         ("globe", f'{wasm_core["gzipBytes"] / 2**20:.2f} MiB', "Core browser bundle, gzipped"),
         ("pdf", f'{wasm_pdf["gzipBytes"] / 2**20:.2f} MiB', "Browser bundle with PDF, gzipped"),
     ])
     return f"""<section id="compare" aria-labelledby="compare-title">
-<h2 id="compare-title">Weavon, Carta, ferrodoc, and Pandoc on one computer</h2>
-<p class="prose">Weavon was the fastest of the four in every case, with the same bytes as Pandoc 3.13.</p>
+<h2 id="compare-title">Weavon 0.2.0, Carta, ferrodoc, and Pandoc on one computer</h2>
+<p class="prose">Weavon 0.2.0 matches Pandoc 3.13 bytes in all 11 workloads, lowers peak RSS against every rival, and beats Carta on 9 of 11 workloads.</p>
 <!--compare-->
 <details class="fold"><summary>Full table and method</summary>
-<p class="prose">All four programs ran in one quiet session on the same Apple M1, and each output was compared with Pandoc byte for byte. Carta matched Pandoc in [[carta_equal]] cases, and ferrodoc 1.0.1 in [[ferrodoc_equal]].</p>
-{table("bench-competitors", f"Fastest wall time, peak RSS, and parity with Pandoc 3.13 on {escape(cm['date'])}.", comp_headers, competitor_rows(data))}
+<p class="prose">All tools ran in one quiet Apple Silicon ARM64 session, and each output was compared byte for byte against Pandoc 3.13. Carta matched Pandoc in [[carta_equal]] of 11 cases, and ferrodoc matched in [[ferrodoc_equal]] of [[ferrodoc_ran]] measured cases.</p>
+{table("bench-competitors", f"Median wall time, peak RSS, and parity with Pandoc 3.13 on {escape(cm['date'])}.", comp_headers, competitor_rows(data))}
 <ul class="prose small muted">{comp_notes}<li>{escape(cm["runner"])} {escape(cm["load"])}</li><li>{escape(cm["binaries"])}</li></ul>
 </details>
 </section>
 <section id="wall-time" aria-labelledby="wall-time-title">
 <h2 id="wall-time-title">Wall time on 1 MB documents</h2>
-<p class="prose">Weavon is [[speed_span]] faster than Pandoc 3.13, with process start included.</p>
+<p class="prose">Weavon 0.2.0 is [[speed_span]] faster than Pandoc 3.13 in median wall time, with process start included.</p>
 <!--svg-speedup-->
 {bars_html(D.WALL_ROWS)}
 <details class="fold"><summary>Table and method</summary>
-{table("bench-wall", f"Wall time and peak memory on {escape(m['date'])}. Peak RSS includes the shared libraries on macOS.", [("Conversion", False), ("Weavon", True), ("Pandoc 3.13", True), ("Speedup", True), ("Weavon peak RSS", True), ("Pandoc peak RSS", True)], wall_rows)}
-<ul class="prose small muted"><li>The computer is a {escape(m["machine"])}, with {escape(m["os"])}.</li><li>{escape(m["weavonBuild"])}</li><li>The Pandoc program is {escape(m["pandoc"])}.</li><li>{inline(m["runs"])}</li><li>{inline(m["binaryLocation"])} {inline(m["output"])}</li><li>Cold start (--version) takes 2.65 ms minimum (2.85 ms median) and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB).</li></ul>
+{table("bench-wall", f"Median wall time and peak memory on {escape(m['date'])}. Peak RSS includes the shared libraries on macOS.", [("Conversion", False), ("Weavon 0.2.0", True), ("Pandoc 3.13", True), ("Speedup", True), ("Weavon peak RSS", True), ("Pandoc peak RSS", True)], wall_rows)}
+<ul class="prose small muted"><li>The computer is a {escape(m["machine"])}, with {escape(m["os"])}.</li><li>{inline(m["weavonBuild"])}</li><li>The Pandoc program is {escape(m["pandoc"])}.</li><li>{inline(m["runs"])}</li><li>{inline(m["binaryLocation"])} {inline(m["output"])}</li><li>Cold start (--version) takes 2.65 ms and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB).</li></ul>
 </details>
 </section>
 <section id="corpus" aria-labelledby="corpus-title">
@@ -2228,7 +2334,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="memory" aria-labelledby="memory-title">
 <h2 id="memory-title">Peak memory</h2>
-<p class="prose">Weavon uses [[rss_weavon]] of peak memory on 1 MB inputs, and Pandoc uses [[rss_pandoc]].</p>
+<p class="prose">Weavon 0.2.0 uses [[rss_weavon]] of peak memory on 1 MB inputs, and Pandoc uses [[rss_pandoc]].</p>
 <div class="svg-charts is-wide">
 <!--svg-efficiency-->
 </div>
@@ -2241,19 +2347,19 @@ def benchmarks_body(data: dict) -> str:
 </div>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
-<p class="prose">The embedded data, including all 194 syntax definitions, CSL styles, locales, and templates, is compressed inside the program and unpacked on first use. The dist CLI and the published Docker image set panic abort (exit code 62 on internal error), dist-lib keeps panic unwind for the C ABI, Python bindings, and source-built Docker images, and Node bindings run the dist WebAssembly module.</p>
-{table("bench-wasm", "WebAssembly bundles (core Markdown and HTML, plus PDF), measured on 2026-12-02.", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
+<p class="prose">The stripped ARM64 v0.2.0 binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+{table("bench-wasm", "WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
 <p class="prose">In Node.js v22.23.2, the dist WebAssembly core bundle converts 100 KB Markdown to HTML in 9.62 ms and 100 KB CommonMark to HTML in 6.48 ms, while adding the pdf feature gives 2.04 MiB gzipped.</p>
 </details>
 </section>
 <section id="in-process" aria-labelledby="in-process-title">
 <h2 id="in-process-title">Conversion in one process</h2>
-<p class="prose">Paired library calls of <code>weavon::pipeline::convert_bytes</code> from 2026-12-01 show about 9 ms of process-start and file-read overhead avoided in process.</p>
-{table("bench-process", "Median of 15 paired library calls and command-line runs on 1 MB inputs (2026-12-01 baseline).", [("Conversion", False), ("In one process", True), ("Command line", True)], proc_rows)}
+<p class="prose">Paired library calls of <code>weavon::pipeline::convert_bytes</code> show about 9 ms of process-start and file-read overhead avoided inside a host process.</p>
+{table("bench-process", "Median of 15 paired library calls and command-line runs on 1 MB inputs.", [("Conversion", False), ("In one process", True), ("Command line", True)], proc_rows)}
 </section>
 <section id="release" aria-labelledby="release-title">
-<h2 id="release-title">Release 0.1.0 measurement in CPU time</h2>
-<p class="prose">CPU time is the user time plus the system time, and it changes less than wall time on a busy machine.</p>
+<h2 id="release-title">Historical release 0.1.0 CPU baseline</h2>
+<p class="prose">CPU time is user plus system time from the 0.1.0 release dataset, preserved here for longitudinal comparison.</p>
 {table("bench-release-summary", f"Release 0.1.0 summary, {escape(rm['date'])}.", [("Measurement", False), ("Weavon", True), ("Pandoc", True), ("Weavon to Pandoc ratio", True)], summary_rows)}
 <details class="fold"><summary>Each benchmark</summary>
 <p class="prose">{escape(rm["load"])} Each benchmark has at least 15 timed runs of each program in alternating order. The input <code>doc-xN</code> repeats one Markdown section N times, and the tool reports a ratio with its 95% confidence interval only when the two outputs are equal.</p>
@@ -2263,14 +2369,14 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="method" aria-labelledby="method-title">
 <h2 id="method-title">Run the benchmarks yourself</h2>
-<p class="prose"><code>docs/BENCHMARKS.md</code> has the commands, the statistics, and the raw data.</p>
-{code_block('''python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs
+<p class="prose"><code>docs/BENCHMARKS.md</code> has the commands, statistics, and raw data, and <a href="./data/benchmarks-{D.WEAVON_VERSION}.json">benchmarks-{D.WEAVON_VERSION}.json</a> holds the machine-readable tables.</p>
+{code_block(f'''python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs
 cp benchmarks/launch.toml BENCH/launch.toml
 cargo build --profile dist -p weavon-cli
 env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
   --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
-  --benchmarks BENCH/launch.toml --out benchmarks/results/0.1.0-macos-arm64.json''', "Benchmark commands")}
-<noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript only adds the metric tabs and the theme switch.</p></noscript>
+  --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
+<noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""
 
 
@@ -2332,7 +2438,7 @@ def dashboard_body(latest: dict) -> str:
 <h2 id="summary-title">Summary</h2>
 <!--rings-->
 <dl class="summary-figures">{figures}</dl>
-<p class="prose muted small">Measured for Weavon {latest["measuredRelease"]} on {latest["measuredDate"]}. Equal means the same output, the same warnings, and the same exit code. The data is in <a href="./data/latest.json">latest.json</a>, and its schema is in <a href="./data/dashboard.schema.json">dashboard.schema.json</a>.</p>
+<p class="prose muted small">Measured for Weavon {latest["measuredRelease"]} on {latest["measuredDate"]}. Equal means the same output, warnings, and exit code. Data lives in <a href="./data/latest.json">latest.json</a> and <a href="./data/dashboard.schema.json">dashboard.schema.json</a>.</p>
 </section>
 <section id="filter" aria-labelledby="filter-title">
 <h2 id="filter-title">Filter the tables</h2>
@@ -2349,7 +2455,7 @@ def dashboard_body(latest: dict) -> str:
 {section("options", "Options", "Command-line options and their parity units.")}
 <section id="deliberate" aria-labelledby="deliberate-title">
 <h2 id="deliberate-title">Deliberate differences</h2>
-<p class="prose">{D.CONFORMANCE["deliberate"]} conformance units differ on purpose, and {D.CONFORMANCE["regressions"]} units regress. Each deliberate unit has a GPL data part or an oracle crash. For example, the 4 shell completion units differ because the Pandoc scripts are GPL text, so Weavon writes its own.</p>
+<p class="prose">{D.CONFORMANCE["deliberate"]} conformance units differ on purpose, and {D.CONFORMANCE["regressions"]} units regress. Each deliberate unit has a GPL data part or an oracle crash.</p>
 <p class="prose">The full server matrix has {fmt_int(server["matrixEqual"])} of {fmt_int(server["matrixTotal"])} equal units. The {server["deliberate"]} other units are deliberate, and they fall into three groups.</p>
 <ul class="prose">{server_rows}</ul>
 {table("table-differences", "Differences that a user can see, and what to do.", [("Area", False), ("Difference", False), ("What to do", False)], diff_rows)}
@@ -2376,7 +2482,7 @@ def playground_main() -> str:
 <div class="tab-list" role="tablist" id="pg-modes" aria-label="Operation">{tab_html}</div>
 <label class="field"><span>Example</span><select id="pg-preset"></select></label>
 <label class="check"><input id="pg-auto" type="checkbox" checked> Auto-run</label>
-<button id="pg-run" class="button" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
+<button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 <p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-convert" aria-labelledby="pg-tab-convert">
@@ -2412,7 +2518,7 @@ def playground_main() -> str:
 <input id="pg-file" type="file" accept=".md,.markdown,.html,.htm,.json,.txt,.pdf" hidden>
 </div></div>
 <div class="drop-zone" data-drop="pg-input"><textarea id="pg-input" class="code" spellcheck="false" aria-labelledby="pg-input-title" aria-describedby="pg-drop-hint"></textarea>
-<p class="drop-hint" id="pg-drop-hint">Drop a Markdown, HTML, JSON, text, or PDF file here.</p></div>
+<p class="drop-hint" id="pg-drop-hint">Drop a Markdown, HTML, JSON, text, or PDF file here. Your file stays in this tab.</p></div>
 </section>
 <section class="pane" id="pg-pane-pair" aria-labelledby="pg-pair-title" hidden>
 <div class="pane-head"><h2 id="pg-pair-title">Old and new</h2></div>
@@ -2439,27 +2545,23 @@ def playground_main() -> str:
 <p class="pane-foot"><span id="pg-meta" class="meta" aria-live="polite"></span></p>
 </section>
 </div>
-<p class="small muted">The module is the <code>weavon-wasm</code> crate with the <code>pdf</code> feature. It reads Markdown, HTML, JSON, and PDF, and it writes these formats and plain text. Other formats need the <a href="./install.html">command line</a>. Press Ctrl+Enter or Command+Enter to run.</p>
+<p class="small muted">The module is the <code>weavon-wasm</code> crate with the <code>pdf</code> feature. It reads Markdown, HTML, JSON, and PDF, and writes those formats plus plain text and PDF 1.7. Press Ctrl+Enter or Command+Enter to run.</p>
 </div>
 </div>"""
 
 
 def hero_lines(h1: str) -> str:
-    """Wraps each line of the headline, so the lines rise one after the other."""
-    return " ".join(
-        f'<span class="h1-line" style="--k:{index}"><span>{line.strip()}</span></span>'
-        for index, line in enumerate(h1.split("<br>"))
-    )
+    return "<br>".join(line.strip() for line in h1.split("<br>"))
 
 
 def index_main(spec: dict) -> str:
-    """The homepage: a calm hero, then five chapters in reading order under one sticky chapter bar."""
+    """The Show HN homepage: claim plus race chart, workbench, benchmarks, workflows, parity plus known limits, cmp proof, FAQ."""
     return f"""{hero_html(spec)}
-{chapter_nav(HOME_CHAPTERS)}
-{workflows_html()}
-{atlas_html()}
+{workbench_html()}
 {ledger_html()}
-{checked_html()}
+{modes_and_workflows_html()}
+{checked_and_limits_html()}
+{closing_proof_html()}
 <div class="container home-faq">
 {press_rule()}
 {faq_html(spec["faqs"], "Common questions.")}
@@ -2478,10 +2580,10 @@ def render_benchmarks(data: dict) -> str:
     spec["chapters"] = BENCH_CHAPTERS
     spec["dataset"] = dataset(
         "benchmarks.html",
-        "Weavon 0.1.0 benchmarks against Pandoc 3.13",
-        "Wall time, CPU time, peak memory, program size, and WebAssembly bundle size of Weavon and Pandoc 3.13 on an Apple M1.",
+        f"Weavon {D.WEAVON_VERSION} benchmarks against Pandoc 3.13",
+        "Quiet Apple Silicon ARM64 medians, peak memory, binary size, and WebAssembly bundle size of Weavon 0.2.0, Weavon 0.1.0, Pandoc 3.13, Carta, and ferrodoc.",
         [f"data/benchmarks-{D.WEAVON_VERSION}.json"],
-        ["wall time", "CPU time", "peak resident set size", "binary size", "gzip bundle size"],
+        ["median wall time", "CPU time", "peak resident set size", "binary size", "gzip bundle size"],
     )
     return render_article("benchmarks.html", spec)
 
@@ -2526,7 +2628,7 @@ def render_embedded_pdf() -> str:
         "@type": "SoftwareApplication",
         "@id": f"{ORIGIN}embedded-pdf.html#engine",
         "name": "Weavon embedded PDF engine",
-        "description": "A PDF 1.7 writer in pure Rust inside Weavon. It needs no TeX installation and runs no external program.",
+        "description": "A PDF 1.7, PDF/A-2u, and PDF/UA-1 writer in pure Rust inside Weavon with bundled Croscore fonts, presets, and SVG vectors.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux, Windows",
         "softwareVersion": D.WEAVON_VERSION,
@@ -2540,7 +2642,7 @@ def render_embedded_pdf() -> str:
 
 
 def render_404() -> str:
-    links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_PRIMARY[:5] + FOOTER_MORE[:6])
+    links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_PRIMARY[:5] + FOOTER_MORE[:8])
     copy = site_copy.NOT_FOUND
     main = f"""<div class="container not-found">
 <div class="not-found-art">{panda("404")}</div>
@@ -2549,7 +2651,7 @@ def render_404() -> str:
 <ul class="gl-list">{links}</ul>
 </div>"""
     return (
-        head("404.html", copy["title"], copy["description"], "website", None, [], robots="noindex,follow", base="/weavon/")
+        head("404.html", copy["title"], copy["description"], "website", None, [], robots="noindex,follow", base="/")
         + "\n<body>\n"
         + header("404.html")
         + f'\n<main id="main">\n{main}\n</main>\n'
@@ -2564,6 +2666,14 @@ def render_404() -> str:
 
 PAGES = [
     "index.html",
+    "pandoc-rust.html",
+    "weavon-vs-carta.html",
+    "weavon-vs-ferrodoc.html",
+    "docx-to-markdown.html",
+    "pdf-to-markdown-rust.html",
+    "markitdown-alternative.html",
+    "weavon-mcp.html",
+    "weavon-lsp.html",
     "better-pandoc.html",
     "pandoc-replacement.html",
     "faster-pandoc.html",
@@ -2593,7 +2703,7 @@ CRAWLERS = [
 
 def robots_txt() -> str:
     lines = [
-        "# Weavon website. All crawlers and AI agents may read every page.",
+        "# Weavon website (https://weavon.org). All crawlers and AI agents may read every page.",
         f"# Short reference for language models: {ORIGIN}llms.txt",
         f"# Full reference in one file: {ORIGIN}llms-full.txt",
         f"# Release feed: {ORIGIN}feed.xml",
@@ -2618,11 +2728,12 @@ def sitemap_xml() -> str:
 def feed_xml() -> str:
     t = facts_tokens()
     entry_text = (
-        f"Weavon {D.WEAVON_VERSION} is a document converter in Rust that is compatible with Pandoc 3.13. "
-        f"{t['units_pass']} of {t['units_total']} conformance units are equal to Pandoc 3.13. "
-        f"On 1 MB inputs it is {t['speed_span']} faster in wall time. Install it with one line on macOS, Linux, or Windows."
+        f"Weavon {D.WEAVON_VERSION} is a clean-room Pandoc 3.13 converter in Rust. "
+        f"{t['units_pass']} of {t['units_total']} conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, "
+        f"and quiet Apple Silicon medians run {t['speed_span']} faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, "
+        "lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact."
     )
-    site_text = "The Weavon website has a live WebAssembly playground, interactive multi-tool benchmarks, the compatibility report, and developer guides for PDF without LaTeX, Lua filters, Word DOCX diff, HTTP server, WebAssembly, and Python and Node bindings."
+    site_text = "Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides."
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Weavon releases</title>
@@ -2643,7 +2754,7 @@ def feed_xml() -> str:
     <summary>{escape(entry_text)}</summary>
   </entry>
   <entry>
-    <title>Website, playground, and benchmarks</title>
+    <title>Weavon website on weavon.org</title>
     <id>{ORIGIN}#site-{D.SITE_DATE}</id>
     <link rel="alternate" type="text/html" href="{ORIGIN}playground.html"/>
     <updated>{D.SITE_DATE}T00:00:00Z</updated>
@@ -2673,6 +2784,13 @@ def manifest() -> str:
     )
 
 
+def hosted_installer(name: str) -> bytes:
+    """Normalizes installer host URLs to https://weavon.org without mutating repository root files."""
+    text = (ROOT / name).read_text(encoding="utf-8")
+    text = text.replace("https://weavon.github.io/weavon", SITE_URL)
+    return text.encode("utf-8")
+
+
 # --------------------------------------------------------------------------
 # Main
 
@@ -2681,6 +2799,7 @@ def outputs() -> dict[str, str | bytes]:
     latest = latest_json()
     bench = benchmarks_json()
     files: dict[str, str | bytes] = {
+        "CNAME": "weavon.org\n",
         "index.html": render_index(),
         "benchmarks.html": render_benchmarks(bench),
         "dashboard.html": render_dashboard(latest),
@@ -2710,15 +2829,15 @@ def outputs() -> dict[str, str | bytes]:
             "assets/weavon-mark.svg": brand.head_svg(brand.LIGHT),
             "assets/weavon-mark-dark.svg": brand.head_svg(brand.DARK),
             "assets/weavon-mascot.svg": brand.themed_mascot_svg(),
-            "assets/weave-field.svg": field_svg("#f4f1ea", "#22c3b2"),
-            "assets/weave-field-light.svg": field_svg("#141416", "#0c7a6e"),
+            "assets/weave-field.svg": field_svg("#f4f1ea", "#a93220"),
+            "assets/weave-field-light.svg": field_svg("#161513", "#a93220"),
             "assets/og-card.svg": og_svg(),
             "wasm/weavon.mjs": (ROOT / "crates/weavon-wasm/js/weavon.mjs").read_bytes(),
         }
     )
     for name in INSTALLERS:
         if (ROOT / name).is_file():
-            files[name] = (ROOT / name).read_bytes()
+            files[name] = hosted_installer(name)
     missing = set(PAGES) - files.keys()
     if missing:
         raise SystemExit(f"pages without a renderer: {sorted(missing)}")
@@ -2735,7 +2854,6 @@ def repo_outputs() -> dict[str, str]:
 
 
 def render_png(svg: Path, out: Path, width: int, height: int) -> None:
-    """Renders an SVG file to a PNG file of the same size with headless Chrome."""
     if not Path(CHROME).exists():
         raise SystemExit(f"Chrome is not at {CHROME}")
     with tempfile.TemporaryDirectory() as folder:
@@ -2758,14 +2876,12 @@ def render_png(svg: Path, out: Path, width: int, height: int) -> None:
 
 def render_pngs() -> None:
     render_png(SITE / "assets/og-card.svg", SITE / "assets/og-card.png", 1200, 630)
-    render_png(ASSETS / "weavon-avatar.svg", ASSETS / "weavon-avatar.png", 512, 512)
-    shutil.copyfile(ASSETS / "weavon-avatar.png", SITE / "assets/weavon-avatar.png")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs from site/")
-    parser.add_argument("--png", action="store_true", help="render the PNG images with headless Chrome")
+    parser.add_argument("--png", action="store_true", help="render site/assets/og-card.png with headless Chrome")
     args = parser.parse_args()
     stale = []
     targets = [(SITE, relative, content) for relative, content in outputs().items()]

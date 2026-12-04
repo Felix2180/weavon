@@ -1,14 +1,11 @@
-// Homepage and install page interactions: OS-aware install tabs, the press
-// desk specimens and the press panda, the benchmark ledger on a real-time
-// stopwatch with a workload menu, the threads of the format atlas, and the
-// scroll-linked speed panda.
+// Homepage and install page interactions: OS-aware install tabs with
+// --as-pandoc toggle, hero real-speed race chart replay, benchmark ledger
+// switcher and click-to-replay, press desk tabs, and lazy WASM workbench boot.
 
 import { selectTab } from "./app.js";
 
 const KEY = "weavon-install-tab";
-const SVG_NS = "http://www.w3.org/2000/svg";
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const narrow = matchMedia("(max-width: 900px)");
 
 function savedKey() {
   try {
@@ -25,16 +22,6 @@ function isWindows() {
 
 function tabKey(tab) {
   return tab.id.slice(tab.id.lastIndexOf("-tab-") + 5);
-}
-
-/** Restarts a CSS animation class, so a second click plays it again. */
-function replayClass(el, klass) {
-  if (!el || reduceMotion.matches) {
-    return;
-  }
-  el.classList.remove(klass);
-  void el.offsetWidth;
-  el.classList.add(klass);
 }
 
 function initInstall() {
@@ -57,48 +44,83 @@ function initInstall() {
         // Storage is unavailable.
       }
     });
+
+    const toggle = widget.querySelector("[data-as-pandoc]");
+    if (toggle) {
+      const syncCommands = () => {
+        const asPandoc = toggle.checked;
+        for (const cmd of widget.querySelectorAll(".install-cmd")) {
+          const code = cmd.querySelector("pre code");
+          const target = asPandoc ? cmd.dataset.pandocCmd : cmd.dataset.baseCmd;
+          if (code && target) {
+            code.textContent = target;
+          }
+        }
+      };
+      toggle.addEventListener("change", syncCommands);
+      syncCommands();
+    }
   }
 }
 
-// The press desk. Each tab replays the specimen of its workflow, and the
-// press panda gives one gentle stamp. The first stamp waits until the desk is in view.
-function initDesk() {
-  const desk = document.getElementById("desk");
-  if (!desk) {
+// Hero real-speed race chart. Starts at its full final state so static renders
+// and no-JS readers see every bar immediately. Replay runs only on click.
+function initHeroRace() {
+  const race = document.getElementById("hero-race");
+  const button = document.getElementById("hero-race-replay");
+  const watch = document.getElementById("hero-race-watch");
+  const list = document.getElementById("hero-race-bars");
+  if (!race || !button || !watch || !list) {
     return;
   }
-  const list = desk.querySelector('[role="tablist"]');
-  const press = desk.querySelector(".panda--press");
-  const stamp = () => replayClass(press, "is-stamping");
-  const play = (panel) => replayClass(panel, "is-playing");
-  const current = () => desk.querySelector(".desk-panel:not([hidden])");
+  const rows = [...list.querySelectorAll(".race-row")].map((el) => ({
+    el,
+    ms: Number(el.dataset.ms) || 0,
+  }));
+  const maxMs = Math.max(...rows.map((r) => r.ms), 1);
+  let raf = 0;
 
-  list.addEventListener("tabchange", (event) => {
-    play(current());
-    stamp();
-    const tab = event.detail.tab;
-    if (narrow.matches) {
-      const left = tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2;
-      list.scrollTo({ left, behavior: reduceMotion.matches ? "auto" : "smooth" });
+  const setFinal = () => {
+    for (const row of rows) {
+      row.el.style.setProperty("--v", Math.max(row.ms / maxMs, 0.008).toFixed(4));
+      row.el.classList.remove("is-running");
     }
-  });
-  if ("IntersectionObserver" in window && !reduceMotion.matches) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          io.disconnect();
-          play(current());
-          setTimeout(stamp, 420);
+    watch.textContent = `${(maxMs / 1000).toFixed(3)} s`;
+  };
+
+  button.addEventListener("click", () => {
+    cancelAnimationFrame(raf);
+    if (reduceMotion.matches) {
+      setFinal();
+      return;
+    }
+    for (const row of rows) {
+      row.el.style.setProperty("--v", "0");
+      row.el.classList.add("is-running");
+    }
+    const start = performance.now();
+    const frame = (now) => {
+      const elapsed = Math.min(maxMs, now - start);
+      for (const row of rows) {
+        const shown = Math.min(elapsed, row.ms);
+        row.el.style.setProperty("--v", Math.max(shown / maxMs, shown > 0 ? 0.008 : 0).toFixed(4));
+        if (elapsed >= row.ms) {
+          row.el.classList.remove("is-running");
         }
-      },
-      { threshold: 0.4 },
-    );
-    io.observe(desk);
-  }
+      }
+      watch.textContent = `${(elapsed / 1000).toFixed(3)} s`;
+      if (elapsed < maxMs) {
+        raf = requestAnimationFrame(frame);
+      } else {
+        setFinal();
+      }
+    };
+    raf = requestAnimationFrame(frame);
+  });
 }
 
-// The benchmark ledger. Wall time replays on a stopwatch in real time, or at
-// a stated speed when the slowest run takes longer than 2.4 seconds.
+// The benchmark ledger. Renders its full static bars immediately and replays
+// only when the visitor clicks Replay or switches metric or workload.
 function initLedger() {
   const ledger = document.getElementById("ledger");
   if (!ledger) {
@@ -112,7 +134,7 @@ function initLedger() {
   } catch {
     return;
   }
-  const MARK_TEXT = { exact: "Exact", differs: "Differs", reference: "Reference", none: "Not run", scope: "" };
+  const MARK_TEXT = { exact: "Same bytes", differs: "Differs", reference: "Reference", none: "Not run", scope: "", ghost: "v0.1.0" };
   const REAL_TIME_MS = 2400;
   const state = { metric: "time", kase: "md-html" };
   const rowsEl = document.getElementById("lg-rows");
@@ -121,7 +143,6 @@ function initLedger() {
   const footEl = document.getElementById("lg-foot");
   const watchEl = document.getElementById("lg-watch");
   const caseSelect = document.getElementById("lg-case-select");
-  const panda = ledger.querySelector(".panda--speed");
   let raf = 0;
 
   function model() {
@@ -145,7 +166,7 @@ function initLedger() {
 
   function rowElement(row, max) {
     const li = document.createElement("li");
-    li.className = "lg-row" + (row.win ? " is-win" : "") + (row.v == null ? " is-none" : "");
+    li.className = "lg-row" + (row.win ? " is-win" : "") + (row.ghost ? " is-ghost" : "") + (row.v == null ? " is-none" : "");
     const tool = document.createElement("span");
     tool.className = "lg-tool";
     tool.textContent = row.tool;
@@ -165,9 +186,9 @@ function initLedger() {
     val.textContent = row.label;
     const mark = document.createElement("span");
     mark.className = `lg-mark is-${row.mark}`;
-    mark.innerHTML = marks[row.mark];
+    mark.innerHTML = marks[row.mark] || "";
     const text = document.createElement("span");
-    text.textContent = row.note || MARK_TEXT[row.mark];
+    text.textContent = row.note || MARK_TEXT[row.mark] || "";
     mark.append(text);
     li.append(tool, track, val, mark);
     return li;
@@ -182,7 +203,7 @@ function initLedger() {
     const max = Math.max(0, ...m.rows.map((r) => Math.max(r.ext || 0, r.v || 0)));
     const items = m.rows.map((r) => rowElement(r, max));
     rowsEl.replaceChildren(...items);
-    const share = (v) => (max ? Math.max(v / max, v ? 0.004 : 0) : 0);
+    const share = (v) => (max ? Math.max(v / max, v ? 0.008 : 0) : 0);
     const factor = m.timed && max > REAL_TIME_MS ? max / REAL_TIME_MS : 1;
     watchEl.hidden = !m.timed;
     speedEl.textContent = m.timed
@@ -204,7 +225,7 @@ function initLedger() {
       finish();
       return;
     }
-    const duration = m.timed ? max / factor : 760;
+    const duration = m.timed ? max / factor : 600;
     items.forEach((li, i) => {
       li.style.setProperty("--v", "0");
       if (m.rows[i].v) {
@@ -281,174 +302,66 @@ function initLedger() {
     render(true);
   });
   document.getElementById("lg-replay").addEventListener("click", () => {
-    replayClass(panda, "is-zooming");
     render(true);
   });
   render(false);
-
-  if ("IntersectionObserver" in window && !reduceMotion.matches) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          io.disconnect();
-          render(true);
-        }
-      },
-      { threshold: 0.35 },
-    );
-    io.observe(rowsEl);
-  }
-
-  // The speed panda glides on a gentle diagonal while the ledger passes the viewport.
-  if (panda) {
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      if (reduceMotion.matches) {
-        panda.style.removeProperty("--sx");
-        panda.style.removeProperty("--sy");
-        return;
-      }
-      const box = ledger.getBoundingClientRect();
-      const vh = window.innerHeight || 1;
-      if (box.bottom < -200 || box.top > vh + 200) {
-        return;
-      }
-      // The track runs from the panda's seat toward the left, so it never leaves the page edge.
-      const p = Math.min(1, Math.max(0, (vh - box.top) / (vh + box.height)));
-      const reach = narrow.matches ? 40 : 96;
-      panda.style.setProperty("--sx", `${(p * -reach).toFixed(1)}px`);
-      panda.style.setProperty("--sy", `${((p - 0.5) * reach * 0.5).toFixed(1)}px`);
-    };
-    const kick = () => {
-      if (!frame) {
-        frame = requestAnimationFrame(update);
-      }
-    };
-    window.addEventListener("scroll", kick, { passive: true });
-    window.addEventListener("resize", kick, { passive: true });
-    update();
-  }
 }
 
-function svgEl(tag, attrs) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    el.setAttribute(key, String(value));
-  }
-  return el;
-}
-
-// The format atlas. Silk threads tie each reader to the core and the core to
-// each writer and workflow. Packets travel the threads while the atlas is on
-// screen, and a hovered or focused format lights its thread.
-function initAtlas() {
-  const atlas = document.getElementById("atlas");
-  if (!atlas) {
+// Lazy-load the WebAssembly workbench module on first intent inside #workbench.
+function initWorkbenchTrigger() {
+  const sheet = document.querySelector("[data-workbench]");
+  if (!sheet) {
     return;
   }
-  const svg = atlas.querySelector(".atlas-threads");
-  const core = atlas.querySelector(".core-card");
-  const nodes = [...atlas.querySelectorAll("[data-node]")];
-  const coreBox = document.getElementById("atlas-core");
-
-  const draw = () => {
-    svg.replaceChildren();
-    for (const li of nodes) {
-      li.thread = null;
-    }
-    if (narrow.matches) {
+  let booted = false;
+  const syncStaticPreviewTheme = () => {
+    if (booted) {
       return;
     }
-    const a = atlas.getBoundingClientRect();
-    const c = core.getBoundingClientRect();
-    svg.setAttribute("viewBox", `0 0 ${a.width.toFixed(1)} ${a.height.toFixed(1)}`);
-    const left = c.left - a.left;
-    const top = c.top - a.top;
-    const midY = top + c.height / 2;
-    const midX = left + c.width / 2;
-    const f = (n) => n.toFixed(1);
-    nodes.forEach((li, index) => {
-      const r = li.getBoundingClientRect();
-      const kind = li.dataset.node;
-      let d;
-      if (kind === "in") {
-        const x1 = r.right - a.left + 10;
-        const y1 = r.top - a.top + r.height / 2;
-        const x2 = left - 2;
-        const y2 = midY + (y1 - midY) * 0.24;
-        d = `M${f(x1)} ${f(y1)}C${f(x1 + (x2 - x1) * 0.55)} ${f(y1)} ${f(x2 - (x2 - x1) * 0.45)} ${f(y2)} ${f(x2)} ${f(y2)}`;
-      } else if (kind === "out") {
-        const x2 = r.left - a.left - 10;
-        const y2 = r.top - a.top + r.height / 2;
-        const x1 = left + c.width + 2;
-        const y1 = midY + (y2 - midY) * 0.24;
-        d = `M${f(x1)} ${f(y1)}C${f(x1 + (x2 - x1) * 0.45)} ${f(y1)} ${f(x2 - (x2 - x1) * 0.55)} ${f(y2)} ${f(x2)} ${f(y2)}`;
-      } else {
-        const x2 = r.left - a.left + r.width / 2;
-        const y2 = r.top - a.top - 6;
-        const x1 = midX + (x2 - midX) * 0.22;
-        const y1 = top + c.height + 2;
-        d = `M${f(x1)} ${f(y1)}C${f(x1)} ${f(y1 + (y2 - y1) * 0.62)} ${f(x2)} ${f(y2 - (y2 - y1) * 0.5)} ${f(x2)} ${f(y2)}`;
-      }
-      const thread = svgEl("path", { d, class: `thread is-${kind}`, pathLength: 1, style: `--k:${index}` });
-      svg.append(thread);
-      li.thread = thread;
-      if (!reduceMotion.matches) {
-        const packet = svgEl("circle", { r: kind === "in" ? 3.2 : 2.8, class: `packet is-${kind}` });
-        const dur = 2.6 + (index % 5) * 0.34;
-        packet.append(svgEl("animateMotion", { dur: `${dur.toFixed(2)}s`, begin: `-${((index * 0.61) % dur).toFixed(2)}s`, repeatCount: "indefinite", path: d }));
-        svg.append(packet);
-      }
-    });
-    if (!atlas.classList.contains("is-visible")) {
-      svg.pauseAnimations?.();
+    const frame = document.getElementById("wb-preview");
+    const code = document.getElementById("wb-code");
+    if (!frame || !code) {
+      return;
     }
+    const dark = document.documentElement.dataset.theme === "dark";
+    const fg = dark ? "#eee9e0" : "#161513";
+    const bg = dark ? "#1c1b19" : "#ffffff";
+    const border = dark ? "#3a3732" : "#d5cdc0";
+    const preBg = dark ? "#131211" : "#f7f4ee";
+    frame.srcdoc =
+      `<!doctype html><meta charset="utf-8"><style>body{font:15px/1.6 system-ui,-apple-system,sans-serif;margin:1rem 1.2rem;color:${fg};background:${bg}}` +
+      `h1{font-size:1.35rem;margin:0 0 .6rem}p{margin:0 0 .8rem}` +
+      `table{border-collapse:collapse;margin:.6rem 0;font-size:.92rem}` +
+      `th,td{border:1px solid ${border};padding:.25rem .65rem}` +
+      `pre{background:${preBg};padding:.7rem .9rem;border-radius:4px;overflow:auto;font-size:.86rem}</style>` +
+      code.textContent;
   };
+  syncStaticPreviewTheme();
+  window.addEventListener("weavon:theme", syncStaticPreviewTheme);
 
-  const light = (li, on) => {
-    li.classList.toggle("is-hot", on);
-    li.thread?.classList.toggle("is-hot", on);
-    coreBox.classList.toggle("is-hot", on);
+  const boot = () => {
+    if (booted) {
+      return;
+    }
+    booted = true;
+    import("./workbench.js").then((mod) => mod.initWorkbench()).catch(() => {
+      // Pre-rendered output remains intact.
+    });
   };
-  for (const li of nodes) {
-    li.addEventListener("mouseenter", () => light(li, true));
-    li.addEventListener("mouseleave", () => light(li, false));
-    li.addEventListener("focusin", () => light(li, true));
-    li.addEventListener("focusout", () => light(li, false));
+  for (const evt of ["pointerenter", "focusin", "touchstart", "click", "dragenter"]) {
+    sheet.addEventListener(evt, boot, { once: true, passive: true });
   }
-
-  draw();
-  let pending = 0;
-  const redraw = () => {
-    cancelAnimationFrame(pending);
-    pending = requestAnimationFrame(draw);
-  };
-  if ("ResizeObserver" in window) {
-    new ResizeObserver(redraw).observe(atlas);
-  } else {
-    window.addEventListener("resize", redraw, { passive: true });
-  }
-  document.fonts?.ready.then(redraw);
-  narrow.addEventListener("change", redraw);
-  reduceMotion.addEventListener("change", redraw);
-  if ("IntersectionObserver" in window) {
-    new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            svg.unpauseAnimations?.();
-          } else {
-            svg.pauseAnimations?.();
-          }
-        }
-      },
-      { threshold: 0.05 },
-    ).observe(atlas);
+  // Clicking the hero "Try it on this page" button focuses the workbench editor and boots WASM.
+  const heroCta = document.querySelector('.hero-cta[href="#workbench"]');
+  if (heroCta) {
+    heroCta.addEventListener("click", () => {
+      boot();
+      requestAnimationFrame(() => document.getElementById("wb-input")?.focus({ preventScroll: true }));
+    });
   }
 }
 
 initInstall();
-initDesk();
+initHeroRace();
 initLedger();
-initAtlas();
+initWorkbenchTrigger();

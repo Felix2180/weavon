@@ -883,13 +883,13 @@ error: m
         let mut diagnostics = diagnostics;
         diagnostics
             .push(Diagnostic::hint("broken-anchor", "m").with_span(ByteSpan::new(spaced, 0, 1)));
-        let sarif = render_sarif(&diagnostics, &map, "0.1.0");
+        let sarif = render_sarif(&diagnostics, &map, env!("CARGO_PKG_VERSION"));
         let value: serde_json::Value = serde_json::from_str(&sarif).unwrap();
         assert_eq!(value["$schema"], SARIF_SCHEMA);
         assert_eq!(value["version"], "2.1.0");
         let run = &value["runs"][0];
         assert_eq!(run["tool"]["driver"]["name"], "weavon");
-        assert_eq!(run["tool"]["driver"]["version"], "0.1.0");
+        assert_eq!(run["tool"]["driver"]["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
             run["tool"]["driver"]["rules"],
             serde_json::json!([{"id": "broken-anchor"}, {"id": "io"}])

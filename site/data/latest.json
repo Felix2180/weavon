@@ -1,12 +1,12 @@
 {
   "$schema": "./dashboard.schema.json",
   "schema": 1,
-  "weavonVersion": "0.1.0",
+  "weavonVersion": "0.2.0",
   "pandocVersion": "3.13",
-  "siteCommit": "d771237",
-  "measuredRelease": "v0.1.0",
-  "measuredDate": "2026-11-30",
-  "generatedDate": "2026-12-02",
+  "siteCommit": "01a07bc",
+  "measuredRelease": "v0.2.0",
+  "measuredDate": "2026-12-04",
+  "generatedDate": "2026-12-04",
   "sources": [
     "spec/capabilities.json",
     "spec/baseline.json",
@@ -1650,7 +1650,7 @@
       "name": "pdf",
       "status": "not_applicable",
       "checks": [],
-      "reason": "PDF output needs an external engine (pdflatex, weasyprint, typst, groff or context). The mock-engine tests in crates/weavon-cli/tests/pdf.rs test it."
+      "reason": "The Pandoc 3.13 matrix has no PDF oracle comparison. Mock-engine tests cover external engines. Native --pdf-engine=embedded has separate tests in crates/weavon-pdf/tests/embedded_pdf.rs."
     },
     {
       "name": "plain",

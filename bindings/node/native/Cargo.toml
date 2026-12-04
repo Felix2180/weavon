@@ -1,12 +1,12 @@
 [package]
 name = "weavon-napi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 description = "Zero-copy Node.js N-API native addon for Weavon"
 repository = "https://github.com/weavon/weavon"
-homepage = "https://weavon.github.io/weavon/"
+homepage = "https://weavon.org/"
 authors = ["The Weavon contributors"]
 
 [lib]

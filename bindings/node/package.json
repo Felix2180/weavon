@@ -1,9 +1,9 @@
 {
   "name": "weavon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pandoc 3.13 compatible document converter in Rust and WebAssembly for Node.js, Vite, and browsers. Convert documents, export PDF without TeX, diff, chunk for RAG, and run typed AST filters with zero dependencies.",
   "license": "MIT OR Apache-2.0",
-  "homepage": "https://weavon.github.io/weavon/",
+  "homepage": "https://weavon.org/",
   "repository": {
     "type": "git",
     "url": "https://github.com/weavon/weavon.git",

@@ -3,6 +3,81 @@
 This file records each notable change to Weavon. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-04
+
+### Wave 2. Compatibility and shared code
+
+- Reuse Unicode general category tables across the workspace. Use Weavon's
+  own XML and ZIP parsers in document conversion and its JSON codec in the
+  CLI paths that used `serde_json`.
+- Match more Pandoc 3.13 cases for defaults files, structured logs, metadata,
+  Markdown tables, and EPUB chapter templates. See the
+  [closed cases](docs/ISSUES.md).
+- Route sandboxed Lua file access through the host and bound Lua
+  execution. Add `Host::fetch` for bounded HTTP requests and support
+  extraction of the main article from a web page.
+
+### Wave 3. Embedded PDF and Office files
+
+- Extend `--pdf-engine=embedded` with subset Unicode fonts, line breaking,
+  bidirectional text, math, and vector images. The engine writes tagged PDF
+  and can declare PDF/A-2u and PDF/UA-1 in its metadata.
+- Add the `weavon-font` and `weavon-vector` crates. Render supported SVG
+  artwork in PDF and rasterize SVG where the output format requires pixels.
+- Warn when the embedded engine cannot render a raw LaTeX construct. Use
+  `--pdf-fallback=document` to report that the document needs an external
+  engine. Convert with an external engine for content such as TikZ.
+- Preserve source package parts during native DOCX-to-DOCX and
+  PPTX-to-PPTX conversions. Unchanged packages can make a lossless round
+  trip. Edited parts can require regeneration.
+- Improve reading order and table recovery in born-digital PDFs.
+
+### Wave 4. Filters and native bindings
+
+- Accept `--filter FILE.wasm` in native mode. `weavon-wasm-filter` runs
+  reactor modules and WASI Preview 1 command modules with limits on memory,
+  instructions, and output. The interpreter blocks access to host files
+  and sockets.
+- Add PyO3 and Node-API modules for in-process conversion and document tree
+  filters. The native modules have their own Cargo manifests. The registry
+  workflows build Python wheels with the C library and bundle WebAssembly
+  for npm.
+- Allow explicitly configured native HTTP services to run sandboxed Lua
+  filters. Keep filter limits in the conversion context.
+
+### Wave 5. Editor and publishing tools
+
+- Add `weavon mcp` for the Model Context Protocol, `weavon lsp` for the
+  Language Server Protocol, and `weavon preview` for a local server that
+  reloads the document when it changes.
+- Add `weavon extract` for Markdown, JSON, or chunks. Connect an external
+  optical character recognition tool to extract text from scanned PDF pages.
+- Add `weavon redact` for selected sensitive data and metadata.
+  Add `weavon git-setup` to configure text diffs for Office and PDF files.
+- Include tables from CSV, TSV, XLSX, and JSON through `x_include`.
+  Select columns, ranges, or JSON values at build time.
+- Build PDF, EPUB, DOCX, and HTML books from one project file. Optionally
+  write an HTML search index. Reuse compiled templates across book builds.
+- Add starter templates for papers, résumés, books, slides, invoices,
+  and reports.
+
+### Wave 6. Conversion performance and release
+
+- Load abbreviations and translations only when the conversion needs them.
+  Reduce work in the DOCX reader and the syntax highlighter.
+- On Apple Silicon ARM64 with macOS, the stripped `dist` binary is
+  9,256,784 bytes (9.26 MB, 8.83 MiB). It is 120,736 bytes smaller than
+  the v0.1.0 binary in this comparison. It links only to
+  `/usr/lib/libSystem.B.dylib` on macOS.
+- On the quiet 1 MB workloads, median conversion times are 15.3x to 49.7x
+  as fast as Pandoc 3.13. See [the benchmark tables](docs/BENCHMARKS.md#weavon-v020)
+  for times, memory use, and the v0.1.0 comparison.
+- Match 65,891 of 65,937 Pandoc 3.13 baseline units (99.93%). The other
+  46 units differ on purpose.
+- Set the project site to [weavon.org](https://weavon.org/). Install with
+  `curl -fsSL https://weavon.org/install.sh | sh`. The workspace, bindings,
+  package manifests, and VS Code extension use version `0.2.0`.
+
 ## [0.1.0] - 2026-12-02
 
 This is the first release of Weavon, a Rust document converter that is
@@ -20,12 +95,12 @@ configuration files, and the environment variables now use the names
 ### Installation and distribution
 
 - On macOS and Linux, one command installs Weavon.
-  `curl -fsSL https://weavon.github.io/weavon/install.sh | sh` detects the
+  `curl -fsSL https://weavon.org/install.sh | sh` detects the
   operating system and the processor, downloads the matching archive from
   the GitHub Release, checks its SHA-256 checksum, and installs `weavon`
   into `~/.local/bin`. With `--as-pandoc` the script also makes a `pandoc`
   link to `weavon`, and `--uninstall` removes both.
-- On Windows, `irm https://weavon.github.io/weavon/install.ps1 | iex` does
+- On Windows, `irm https://weavon.org/install.ps1 | iex` does
   the same job. The script works in Windows PowerShell 5.1 and in
   PowerShell 7, checks the SHA-256 checksum, installs `weavon.exe`, and
   adds its folder to the user `PATH` one time.
@@ -137,7 +212,7 @@ behaviour of Pandoc 3.13.
   `SOURCE_DATE_EPOCH` is set.
 - `--preserve-yaml-types` keeps the source text of a YAML scalar, so `3.10`
   stays `3.10`.
-- The XLSX and PPTX readers are more robust in native mode. The XLSX reader
+- Native mode handles more XLSX and PPTX input. The XLSX reader
   resolves absolute part paths (from `openpyxl` and `pandas`) and joins
   rich-text runs, and the PPTX reader reads the shapes inside group shapes.
 - `weavon watch` converts again when a file that the conversion reads
@@ -340,4 +415,5 @@ Some formats, options, and default data give different results from Pandoc
 3.13. The [README](README.md) lists the differences that users can see, and
 [`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
 
+[0.2.0]: https://github.com/weavon/weavon/releases/tag/v0.2.0
 [0.1.0]: https://github.com/weavon/weavon/releases/tag/v0.1.0

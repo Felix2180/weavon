@@ -1,7 +1,7 @@
-# Weavon website. All crawlers and AI agents may read every page.
-# Short reference for language models: https://weavon.github.io/weavon/llms.txt
-# Full reference in one file: https://weavon.github.io/weavon/llms-full.txt
-# Release feed: https://weavon.github.io/weavon/feed.xml
+# Weavon website (https://weavon.org). All crawlers and AI agents may read every page.
+# Short reference for language models: https://weavon.org/llms.txt
+# Full reference in one file: https://weavon.org/llms-full.txt
+# Release feed: https://weavon.org/feed.xml
 
 User-agent: *
 Allow: /
@@ -81,4 +81,4 @@ Allow: /
 User-agent: TavilyBot
 Allow: /
 
-Sitemap: https://weavon.github.io/weavon/sitemap.xml
+Sitemap: https://weavon.org/sitemap.xml

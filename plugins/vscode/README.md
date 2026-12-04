@@ -11,7 +11,7 @@ Install the `weavon` program first. The [integrations guide](../../docs/INTEGRAT
 ```sh
 cd plugins/vscode
 npx @vscode/vsce package
-code --install-extension weavon-0.1.0.vsix
+code --install-extension weavon-0.2.0.vsix
 ```
 
 ## Commands

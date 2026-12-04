@@ -134,6 +134,10 @@ They were written afterwards from the merge records of that time (now in the Git
 
 ## ADR 9: ZIP containers use the crate `zip` 9.5.0 (2026-11-10)
 
+In v0.2.0, `weavon-archive` reads and writes ZIP containers for conversion.
+The conformance harness still uses the `zip` crate. This entry records the
+previous conversion backend.
+
 - **Context.** Weavon must read and write the containers of `docx`, `odt`,
   `epub` and `pptx`. The input is untrusted. The harness unpacks each
   archive into a map from entry name to contents. It skips directories and
@@ -215,6 +219,9 @@ They were written afterwards from the merge records of that time (now in the Git
     names, a wrong declared size, and a fuzz target.
 
 ## ADR 10: XML reading uses `quick-xml` 0.42.0 (2026-11-10)
+
+In v0.2.0, the XML parser in `weavon-archive` replaces `quick-xml`.
+This entry records the previous parser.
 
 - **Context.** Weavon reads XML for `docx`, `odt`, `epub`, `jats`,
   `docbook`, `opml`, `fb2` and `endnotexml`. The input is untrusted. The
@@ -845,6 +852,13 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   as `core.mjs` and `core.d.ts`, and a test checks that each copy is the
   same as its source.
 
+- **Status in v0.2.0.** PyO3 and Node-API modules support in-process
+  document conversion and filters. Their source builds have separate Cargo
+  manifests. The PyPI workflow still bundles the C ABI library, and the npm
+  workflow bundles the WebAssembly module. The native CLI runs
+  `--filter FILE.wasm` through `weavon-wasm-filter`. The interpreter limits
+  memory, instructions, and output, and blocks host filesystem and socket access.
+
 ## ADR 30: Sandboxed Lua virtual filesystem and multi-tenant resource caps
 
 - **Status.** Accepted target architecture (Phase 3 in [`VISION.md`](VISION.md)).
@@ -865,18 +879,20 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Consequences.** `weavon-lua` must install instruction count hooks and a
   bounded custom allocator, and `weavon-latex-reader` must enforce macro
   expansion step limits with clear diagnostics rather than silent truncation.
+- **Status in v0.2.0.** The native CLI and opt-in native server Lua filters
+  use host-mediated access and enforce instruction and memory limits. Host
+  fetch policies can check each redirect when the host supports single-hop
+  requests.
 - **Known limits.**
   - The Lua deadline and cancel interrupt (`set_interrupt`) cannot stop a
     single long C call, for example a slow `string.find` pattern. After an
     interrupt, every later instruction of that Lua state fails, so the state is
     not reusable.
-  - `PolicyHost` is an embedder API. Its tests are its only in-repo callers.
   - `Limits::restricted()` keeps `max_macro_expansions` at 1,000,000, the same
     value as `Limits::default()`. So `weavon-server` compat output does not
     change.
-  - An inner networked host under `PolicyHost` must not follow a redirect to a
-    host outside the URL host allow list. `PolicyHost` checks only the first
-    URL.
+  - For a host that follows redirects internally, its caller must enforce
+    the host allow list on each redirect.
 
 ## ADR 31: AST-direct embedded PDF engine and built-in media rendering
 
@@ -905,6 +921,13 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   for PDF/UA. In native mode, `--math-svg` and `math=svg` convert TeX math
   to SVG during HTML conversion. The bundled TrueType fonts are not done
   yet, so the engine still writes WinAnsi text only.
+
+- **Status in v0.2.0.** The embedded engine embeds Unicode font subsets,
+  renders math and SVG, and writes tagged PDF. It declares PDF/A-2u and
+  PDF/UA-1 by default. Use font packs or supplied fonts for glyphs without
+  built-in coverage. For unsupported raw LaTeX, the engine reports
+  diagnostics. Use an external LaTeX engine for documents that need those
+  constructs.
 
 ## ADR 32: Modular packaging, WASM chunking, and shared batch state
 

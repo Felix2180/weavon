@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://weavon.github.io/weavon/data/dashboard.schema.json",
+  "$id": "https://weavon.org/data/dashboard.schema.json",
   "title": "Weavon compatibility report",
   "description": "The format of data/latest.json: the parity of Weavon with Pandoc 3.13.",
   "type": "object",

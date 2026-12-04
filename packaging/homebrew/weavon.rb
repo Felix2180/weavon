@@ -2,28 +2,28 @@
 # packaging/update_manifests.py writes the version and the SHA-256 values of a release.
 class Weavon < Formula
   desc "Convert documents between formats, compatible with Pandoc 3.13"
-  homepage "https://weavon.github.io/weavon/"
-  version "0.1.0"
+  homepage "https://weavon.org/"
+  version "0.2.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_arm do
-      url "https://github.com/weavon/weavon/releases/download/v0.1.0/weavon-v0.1.0-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-aarch64-apple-darwin.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     on_intel do
-      url "https://github.com/weavon/weavon/releases/download/v0.1.0/weavon-v0.1.0-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-x86_64-apple-darwin.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/weavon/weavon/releases/download/v0.1.0/weavon-v0.1.0-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
     on_intel do
-      url "https://github.com/weavon/weavon/releases/download/v0.1.0/weavon-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/weavon/weavon/releases/download/v0.2.0/weavon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"
     end
   end

@@ -7,32 +7,48 @@
 
 <h1 align="center">Weavon</h1>
 
-<p align="center"><strong>The Pandoc command line, rebuilt in Rust.</strong><br>16.8 to 46.1 times faster than Pandoc 3.13 on 1 MB documents. One 9.38 MB stripped binary (9.43 MB shipped). MIT or Apache-2.0.</p>
+<p align="center"><strong>Fast Rust drop-in replacement for Pandoc 3.13.</strong><br>15.3x to 49.7x the speed of Pandoc 3.13 on 1 MB inputs. One 9.26 MB stripped ARM64 binary.</p>
 
 <p align="center">
-  <a href="https://weavon.github.io/weavon/"><strong>Website</strong></a> ·
-  <a href="https://weavon.github.io/weavon/playground.html">Playground</a> ·
-  <a href="https://weavon.github.io/weavon/benchmarks.html">Benchmarks</a> ·
-  <a href="https://weavon.github.io/weavon/dashboard.html">Compatibility</a> ·
-  <a href="https://weavon.github.io/weavon/install.html">Install</a> ·
+  <a href="https://weavon.org/"><strong>Website</strong></a> ·
+  <a href="https://weavon.org/playground.html">Playground</a> ·
+  <a href="https://weavon.org/benchmarks.html">Benchmarks</a> ·
+  <a href="https://weavon.org/dashboard.html">Compatibility</a> ·
+  <a href="https://weavon.org/install.html">Install</a> ·
   <a href="docs/INTEGRATIONS.md">Integrations</a> ·
   <a href="https://github.com/weavon/weavon/tree/main/docs">Docs</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/weavon/weavon/releases/tag/v0.1.0"><img alt="Release v0.1.0" src="https://img.shields.io/badge/release-v0.1.0-0b8075"></a>
-  <a href="https://weavon.github.io/weavon/dashboard.html"><img alt="Pandoc 3.13 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.13%20parity-99.93%25-0b8075"></a>
+  <a href="https://github.com/weavon/weavon/releases/tag/v0.2.0"><img alt="Release v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-0b8075"></a>
+  <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.13 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.13%20parity-99.93%25-0b8075"></a>
   <a href="#licence"><img alt="Licence MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-0f172a"></a>
 </p>
 
-Weavon is a document converter that reads and writes the same formats as
-[Pandoc](https://pandoc.org) 3.13 and accepts the same options. For most
-documents, its output is equal to the output of Pandoc, byte for byte, so you
-can put it in place of Pandoc and keep your scripts and filters. Weavon is
-written in Rust and is free software under the MIT licence or the Apache
-License 2.0.
+Weavon converts Markdown, HTML, Word, LaTeX, and other document formats.
+Run it as `pandoc` to use your existing scripts and filters in Pandoc 3.13
+compatibility mode. Weavon matches 65,891 of 65,937 baseline test units
+(99.93%). The [known differences](#differences-from-pandoc) list the limits.
+Weavon is an independent project under the MIT or Apache 2.0 licence.
 
-Weavon is not affiliated with the Pandoc project.
+## New in v0.2.0
+
+- Write PDF with `--pdf-engine=embedded`. The Rust engine renders text,
+  math, and SVG without TeX. It embeds font subsets and writes PDF tags.
+- Keep original Word and PowerPoint package parts in native same-format
+  conversions. Unchanged documents can make a lossless round trip.
+- Run sandboxed WebAssembly filters with `--filter FILE.wasm`. The engine
+  accepts Weavon reactor modules and WASI Preview 1 command modules.
+- Use the PyO3 and Node-API bindings to parse, transform, and render
+  document trees in Python and Node.js. Build the native modules from source.
+- Connect tools through the Model Context Protocol with `weavon mcp`.
+  Use `weavon lsp` for editor diagnostics and `weavon preview` for live preview.
+- Extract text or chunks with `weavon extract`. Use `weavon redact` to remove
+  selected sensitive data and `weavon git-setup` to configure Git text diffs.
+- Build a book for PDF, EPUB, DOCX, and HTML from one project file.
+  Include tables from CSV, TSV, Excel, or JSON. Start a project with
+  `weavon init --template book` or choose `paper`, `resume`, `slides`,
+  `invoice`, or `report`.
 
 ## Quick install
 
@@ -40,7 +56,7 @@ On macOS and Linux, one line installs the `weavon` program into
 `~/.local/bin`.
 
 ```sh
-curl -fsSL https://weavon.github.io/weavon/install.sh | sh
+curl -fsSL https://weavon.org/install.sh | sh
 ```
 
 Add `--as-pandoc` to use Weavon as Pandoc right away. The installer then also
@@ -48,15 +64,15 @@ makes `~/.local/bin/pandoc` a link to Weavon, so each `pandoc` command runs
 Weavon in Pandoc 3.13 mode.
 
 ```sh
-curl -fsSL https://weavon.github.io/weavon/install.sh | sh -s -- --as-pandoc
+curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc
 ```
 
 On Windows, run the installer in PowerShell with the first line. Use the
 second line in its place to also add a `pandoc` command.
 
 ```powershell
-irm https://weavon.github.io/weavon/install.ps1 | iex
-& ([scriptblock]::Create((irm https://weavon.github.io/weavon/install.ps1))) -AsPandoc
+irm https://weavon.org/install.ps1 | iex
+& ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc
 ```
 
 The installers download the prebuilt program of the latest release from the
@@ -91,7 +107,7 @@ runners. With `as-pandoc: true`, your existing Pandoc, Quarto and Make steps
 use Weavon with no other change.
 
 ```yaml
-- uses: weavon/weavon@v0.1.0
+- uses: weavon/weavon@v0.2.0
   with:
     as-pandoc: true
 ```
@@ -178,13 +194,12 @@ and the second line names Weavon. Compat mode reads no configuration file and
 makes no network request that Pandoc does not make. Under any other name, the
 option `--compat=pandoc-3.13` turns on the same mode.
 
-We check this claim against Pandoc 3.13 itself. These results are the
-measurements for Weavon v0.1.0 (2026-11-30), and each test compares Weavon
-with Pandoc 3.13.
+We compare Weavon with Pandoc 3.13. The conformance row gives the v0.2.0
+baseline result. The remaining rows describe the recorded test suites.
 
 | Test | Result | Evidence |
 | --- | --- | --- |
-| Conformance harness (Weavon test cases with Pandoc results) | 65,891 of 65,937 units equal (99.93%). 46 units differ on purpose, and 0 units regress. | [`spec/baseline.json`](spec/baseline.json) |
+| Conformance harness (Weavon test cases with Pandoc results) | 65,891 of 65,937 units pass (99.93%, 65,776 byte-identical). 46 units differ on purpose. | [`spec/baseline.json`](spec/baseline.json) |
 | Input formats | 50 of 52 pass, 2 partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
 | Output formats | 75 of 77 pass, 1 partial, 0 fail (`pdf` has no oracle comparison) | [`spec/capabilities.json`](spec/capabilities.json) |
 | Extensions | 90 of 90 pass | [`spec/capabilities.json`](spec/capabilities.json) |
@@ -200,58 +215,30 @@ lists each difference that a user can see.
 
 ## Performance
 
-The table compares the stripped `dist` build of Weavon v0.1.0 with Pandoc 3.13
-on a quiet Apple M1 MacBook Pro (16 GiB memory, macOS 27.0.1, 2026-12-02, load
-average 3.15 to 2.25). Each time is the minimum wall time across 21 interleaved
-`posix_spawn` runs (3 runs for Pandoc 3.13), so it includes process startup.
-Peak RSS comes from `/usr/bin/time -l`. Every conversion output is byte-equal
-to Pandoc 3.13.
+Median wall time in milliseconds on Apple Silicon ARM64 with macOS, on a
+quiet system. Text workloads use 1 MB inputs and `docx-json` uses a 106 KB
+compressed DOCX corpus. The suffix `-nohl` means syntax highlighting is off.
+`N/A` indicates that the comparison has no result.
 
-| Measurement | Weavon (`dist`) | Pandoc 3.13 | Speedup | Weavon peak RSS | Pandoc peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Stripped ARM64 binary size | 9.38 MB (8.94 MiB, 9.43 MB shipped before strip) | 195.35 MB (186.30 MiB) | 20.8x smaller | | |
-| Startup (`--version`) | 2.65 ms | 29.94 ms | 11.3x | 2.5 MiB | 36.7 MiB |
-| CommonMark to JSON (1 MB) | 23.88 ms | 718.29 ms | 30.1x | 36.9 MiB | 229.3 MiB |
-| HTML to JSON (1 MB) | 18.16 ms | 721.39 ms | 39.7x | 21.3 MiB | 373.2 MiB |
-| JSON to JSON (1 MB) | 6.01 ms | 122.21 ms | 20.3x | 10.1 MiB | 141.4 MiB |
-| JSON to HTML (1 MB) | 10.06 ms | 232.91 ms | 23.2x | 10.8 MiB | 155.0 MiB |
-| JSON to HTML, no highlighting (1 MB) | 7.88 ms | 188.37 ms | 23.9x | 10.0 MiB | 149.3 MiB |
-| JSON to LaTeX (1 MB) | 12.54 ms | 211.19 ms | 16.8x | 10.8 MiB | 153.7 MiB |
-| JSON to LaTeX, no highlighting (1 MB) | 10.39 ms | 190.91 ms | 18.4x | 10.2 MiB | 151.9 MiB |
-| Markdown to HTML (1 MB) | 53.60 ms | 2,264.41 ms | 42.2x | 29.2 MiB | 262.2 MiB |
-| Markdown to HTML, no highlighting (1 MB) | 44.72 ms | 2,063.54 ms | 46.1x | 28.2 MiB | 249.5 MiB |
-| LaTeX to JSON (1 MB) | 22.02 ms | 559.54 ms | 25.4x | 36.4 MiB | 152.5 MiB |
-| DOCX (106 KB) to JSON | 51.27 ms | 1,747.23 ms | 34.1x | 32.9 MiB | 463.2 MiB |
+| Workload | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cm-json` | 28.51 | 49.37 | 50.32 | 44.59 | 762.98 | 26.8x |
+| `html-json` | 19.53 | 20.17 | 25.17 | N/A | 807.27 | 41.3x |
+| `json-json` | 7.87 | 7.49 | 9.71 | 12.36 | 129.86 | 16.5x |
+| `json-html` | 13.95 | 11.55 | 10.93 | 33.43 | 247.40 | 17.7x |
+| `json-html-nohl` | 9.52 | 9.21 | 10.79 | 29.56 | 202.81 | 21.3x |
+| `json-latex` | 14.41 | 13.96 | 13.21 | 16.60 | 220.34 | 15.3x |
+| `json-latex-nohl` | 9.89 | 11.78 | 14.20 | 16.12 | 182.80 | 18.5x |
+| `md-html` | 62.61 | 55.75 | 62.97 | N/A | 2300.01 | 36.7x |
+| `md-html-nohl` | 44.82 | 47.09 | 63.91 | N/A | 2227.26 | 49.7x |
+| `latex-json` | 26.06 | 24.47 | 41.28 | N/A | 574.36 | 22.0x |
+| `docx-json` | 54.65 | 53.83 | 95.48 | N/A | 1805.26 | 33.0x |
 
-In the same quiet 11-case head-to-head session against Carta 0.0.16 (staged
-with its required 4.85 MB `syntax/` directory) and ferrodoc 1.0.1, Weavon won
-every conversion benchmark in speed, peak RSS, instructions retired, and exact
-Pandoc 3.13 byte parity.
-
-| Tool | Byte-equal to Pandoc 3.13 | Conversion speed vs Weavon | Peak RSS vs Weavon | Stripped ARM64 size | Cold start (`--version`) |
-| --- | --- | --- | --- | --- | --- |
-| Weavon 0.1.0 (`dist`) | 11 of 11 | Fastest on 11 of 11 | Lowest on 11 of 11 | 9.38 MB self-contained | 2.65 ms, 2.5 MiB |
-| Carta 0.0.16 | 4 of 11 default (6 of 11 with `--mathml`) | 1.13x to 1.77x slower (1.22x to 1.67x with `--mathml`) | 1.04x to 3.66x higher | 11.52 MB binary (16.37 MB with `syntax/`) | 2.74 ms, 3.4 MiB |
-| ferrodoc 1.0.1 | 3 of 11 (no LaTeX reader) | 1.20x to 3.82x slower on 10 supported cases | 1.04x to 3.00x higher on 10 supported cases | 4.92 MB (omits LaTeX reader, Lua, citeproc, PDF, Office, server) | 2.20 ms, 2.3 MiB |
-| Pandoc 3.13 | Reference | 16.8x to 46.1x slower | 4.2x to 17.5x higher | 195.35 MB | 29.94 ms, 36.7 MiB |
-
-On the corpus of 230 real documents (690 conversions in sequence), Weavon
-needs 5.82 s of CPU time and Pandoc 3.13 needs 73.73 s. The median peak
-memory of one conversion is 7.2 MiB for Weavon and 109.3 MiB for Pandoc.
-
-The `dist` CLI and the published `ghcr.io/weavon/weavon` container image build
-with `panic = "abort"` (exit code 62 on internal error, saving about 2.2 MB,
-giving a 9.38 MB stripped ARM64 binary and 9.43 MB shipped before `strip`, so
-run long-lived servers with `--restart` or behind a supervisor). The `dist-lib`
-profile keeps `panic = "unwind"` for the C ABI (`weavon-c`), Python bindings,
-and source-built Docker images (`docker build --build-arg WEAVON_SOURCE=source .`)
-for in-process `catch_unwind` HTTP 500 recovery. The Node bindings
-(`bindings/node`) run the `dist` WebAssembly module, where a panic traps inside
-the WebAssembly instance while the Node process continues, and the Vite plugin
-resets automatically. For production `weavon server` deployments, see
-[`docs/SERVER.md`](docs/SERVER.md).
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) gives the full tables, medians,
-instruction counts, commands, and raw data.
+The stripped ARM64 `dist` binary is 9,256,784 bytes (9.26 MB, 8.83 MiB).
+It is 120,736 bytes smaller than the v0.1.0 binary in this comparison.
+On macOS it links only to `/usr/lib/libSystem.B.dylib`.
+See [the full benchmark tables](docs/BENCHMARKS.md#weavon-v020) for
+peak memory and binary sizes.
 
 ## Plugins and integrations
 
@@ -274,24 +261,19 @@ one.
 - **Python and pypandoc.** Install with `pip install weavon` (prebuilt wheels
   bundle `libweavon_c` for macOS, Linux, and Windows). Change one import line to
   `from weavon import compat as pypandoc` and the calls stay the same. The
-  package in [`bindings/python`](bindings/python/README.md) calls the C ABI
-  through `ctypes`, so the conversion runs in the Python process with no
-  `pandoc` program and no subprocess.
+  package workflow ships the C library and loads it through `ctypes`. You can
+  also build the PyO3 extension in [`bindings/python`](bindings/python/).
 - **Vite, Rollup and Node.js.** Install with `npm install weavon` on Node.js 22
   or later. The `weavon/vite` plugin turns each Markdown
   or HTML file that you import into an ES module with the HTML, the front
   matter and the source text. The package in
   [`bindings/node`](bindings/node/README.md) bundles the WebAssembly module in
   the process with no npm dependency and no subprocess, and it has TypeScript
-  types.
+  types. Build the optional Node-API addon from `bindings/node/native`.
 - **WebAssembly.** The `weavon-wasm` crate builds a browser module with an
   ESM wrapper (`crates/weavon-wasm/js/weavon.mjs`). It converts, diffs,
-  chunks and checks documents in a sandbox. With the `dist` profile, the core
-  bundle for Markdown and HTML is 1.86 MiB (1,952,445 bytes) gzipped
-  (4.21 MiB raw) and converts 100 KB Markdown to HTML in 9.62 ms and 100 KB
-  CommonMark to HTML in 6.48 ms in Node.js. Adding `--features pdf` writes
-  and reads PDF in the browser at 2.04 MiB (2,133,909 bytes) gzipped
-  (4.67 MiB raw).
+  chunks and checks documents in a sandbox. Build with the `pdf` feature
+  to read and write PDF in the browser.
 - **Quarto, R Markdown and Make.** These tools run a program named `pandoc`.
   Make finds the drop-in link on the PATH, and Quarto and R Markdown find it
   through an environment variable that the integrations guide names.
@@ -377,11 +359,10 @@ gives the design.
   with an empty `PATH`. The PDF has bookmarks (`/Outlines`), links, tables,
   code blocks, callouts and footnotes, and with `SOURCE_DATE_EPOCH` set, the
   PDF bytes are the same on each run. The engine embeds JPEG and PNG images,
-  and it tags each PDF for `PDF/UA` with alt text for figures. It uses the
-  standard PDF fonts, so it writes Latin text only (the WinAnsi character
-  set). Raw LaTeX gives the warning `W_PDF_UNSUPPORTED_RAW_LATEX`. For other
-  text and for raw LaTeX, use an external engine such as
-  `--pdf-engine=lualatex`.
+  and it adds accessibility tags with alt text for figures. It embeds Unicode
+  font subsets. Use a font pack or supply a font file for glyphs outside the
+  bundled fonts. The engine supports a subset of raw LaTeX. Use an external
+  engine such as `lualatex` for constructs such as TikZ.
 - **Native server.** `weavon server` and `weavon-server` add native routes on
   the same address and port. `GET /healthz` gives the health state, and
   `GET /metrics` gives Prometheus counters. `POST /v1/convert`, `/v1/diff`,
@@ -460,6 +441,8 @@ gives each difference that a user can see, and
 | Shell completion | Weavon makes its own completion scripts. | None. |
 | Limits | Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input. | None for normal documents. |
 | Error messages | Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ. | None. |
+| Native Office round trips | Same-format conversion can preserve unchanged package parts. Edited content can require regeneration. Cross-format conversion can lose Office-specific features. | Check the output after a conversion that changes the document. |
+| Embedded PDF and PDF input | The embedded engine supports a subset of LaTeX. The PDF reader needs an external optical character recognition (OCR) command for scanned pages. | Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans. |
 
 ## Safety
 
@@ -499,7 +482,7 @@ scripts/gate.sh
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) gives the rules and the test
 tools. [`docs/README.md`](docs/README.md) is the index of the documentation
 and the repository, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-describes the 47 crates.
+describes the workspace crates.
 
 ## Licence
 

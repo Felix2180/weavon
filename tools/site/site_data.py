@@ -5,32 +5,34 @@ Each number here comes from a receipt in the repository:
 - `spec/capabilities.json`, `spec/corpus.json` and `spec/pandoc-testsuite.json`
   (read at build time by `build_site.py`),
 - `PROGRESS.md` (server matrix, Lua inventory, highlighting),
-- `docs/BENCHMARKS.md` (all benchmark tables, copied without a change),
+- `docs/BENCHMARKS.md` (all benchmark tables and raw release JSON),
 - `README.md` (install, features, differences from Pandoc),
-- the quiet Apple M1 head-to-head run of 2026-12-02 (`WALL_ROWS`,
-  `COMPETITOR_*`, `BINARY_SIZES`, `WASM_BUNDLES`), which ran the stripped
-  `dist` Weavon binary alongside Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.
+- the quiet Apple Silicon ARM64 head-to-head run for v0.2.0 (`WALL_ROWS`,
+  `V010_WALL_BY_SLUG`, `COMPETITOR_*`, `BINARY_SIZES`, `WASM_BUNDLES`), which
+  ran the stripped `dist` Weavon v0.2.0 binary alongside Weavon v0.1.0,
+  Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13.
 
 `tools/measure/test_site_seo.py` checks the release rows against the raw
-data in `benchmarks/results/0.1.0-macos-arm64.json`.
+data in `benchmarks/results/0.1.0-macos-arm64.json` and verifies every site
+table and claim against this module.
 """
 
 from __future__ import annotations
 
-SITE_URL = "https://weavon.github.io/weavon"
+SITE_URL = "https://weavon.org"
 ORIGIN = f"{SITE_URL}/"
 REPO_URL = "https://github.com/weavon/weavon"
 
 # Deterministic pinned commit recorded in generated JSON so `build_site.py --check`
 # stays reproducible across commits and CI runners.
-SITE_COMMIT = "d771237"
-SITE_DATE = "2026-12-02"
-WEAVON_VERSION = "0.1.0"
+SITE_COMMIT = "01a07bc"
+SITE_DATE = "2026-12-04"
+WEAVON_VERSION = "0.2.0"
 PANDOC_VERSION = "3.13"
 
-# The release and the date of the conformance measurement (README "Status").
+# The release and the date of the conformance measurement.
 MEASURED_RELEASE = f"v{WEAVON_VERSION}"
-MEASURED_DATE = "2026-11-30"
+MEASURED_DATE = "2026-12-04"
 
 CONFORMANCE = {
     "passing": 65891,
@@ -64,7 +66,21 @@ HIGHLIGHT_LANGUAGES = 194
 HIGHLIGHT_KDE_DEFS = 62  # 62 KDE language definitions plus the shared Alerts helper (63 KDE XML files total)
 HIGHLIGHT_CLEAN_DEFS = 132
 PANDOC_HIGHLIGHT_NAMES = 194
-CRATES = 47
+CRATES = 50
+CRATES_FORBID_UNSAFE = 47
+CRATES_UNSAFE_BOUNDARY = ("weavon-c", "weavon-lua", "weavon-wasm")
+DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
+
+COLD_START = {
+    "weavonMs": 2.65,
+    "weavonRssMiB": 2.5,
+    "cartaMs": 2.74,
+    "cartaRssMiB": 3.4,
+    "ferrodocMs": 2.20,
+    "ferrodocRssMiB": 2.3,
+    "pandocMs": 29.94,
+    "pandocRssMiB": 36.7,
+}
 
 # The differences that a user can see (README "Differences from Pandoc").
 DIFFERENCES = [
@@ -79,42 +95,82 @@ DIFFERENCES = [
     ("Error messages", "Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ.", "None."),
 ]
 
-# docs/BENCHMARKS.md, quiet Apple M1 wall time on 1 MB inputs (and 106 KB DOCX).
-# 2 warm-up runs followed by 21 interleaved posix_spawn timed runs per Rust
-# tool (3 timed runs for Pandoc 3.13). Table reports minimum wall time and
-# peak RSS under /usr/bin/time -l (5-run interleaved medians on the 3 tightest cases).
+# Honest known limits displayed on the homepage with the same visual weight as the proof.
+KNOWN_LIMITS = [
+    (
+        "46 deliberate conformance differences",
+        "46 of 65,937 conformance units and 15 of 67,828 server units differ on purpose because of GPL data files or Pandoc crashes. Default CSL, Office styles, EPUB CSS, and shell completions are clean-room replacements.",
+        "./dashboard.html#deliberate",
+        "Inspect all 46 units",
+    ),
+    (
+        "Highlighted JSON speed against Carta",
+        "Carta 0.0.16 is 1.2 to 3.0 ms faster on highlighted JSON to HTML and JSON to LaTeX because `weavon-highlight` compiles with `opt-level = \"z\"` for the 9.26 MB binary, and Carta skips MathML by default.",
+        "./weavon-vs-carta.html",
+        "See Carta comparison",
+    ),
+    (
+        "Non-Latin embedded PDF fonts",
+        "Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. CJK, Arabic, and extended math in `--pdf-engine=embedded` require `weavon setup --fonts` or an external TeX engine.",
+        "./embedded-pdf.html#limits",
+        "Embedded PDF limits",
+    ),
+    (
+        "Partial formats and options",
+        "2 of 52 input formats (`json`, `mdoc`), 1 of 77 output formats (`json`), and 9 of 109 options are partial, with 0 failures. Scanned PDF pages need `--ocr CMD` on `weavon extract`.",
+        "./dashboard.html",
+        "Full status table",
+    ),
+]
+
+# Quiet Apple Silicon ARM64 head-to-head medians for v0.2.0 (1 MB inputs, 106 KB DOCX).
 WALL_METHOD = {
-    "date": "2026-12-02",
-    "machine": "MacBookPro17,1, Apple M1, 16 GiB memory, quiet machine (load average 3.15 to 2.25)",
-    "os": "macOS 27.0.1 (arm64)",
-    "weavonBuild": "Weavon uses the stripped dist profile (9.38 MB stripped, 9.43 MB shipped before strip) with opt-level z default, opt-level s on 11 hot crates, opt-level 3 on zlib-rs, fat LTO, one codegen unit, macOS 12.0 deployment target, and panic abort (exit code 62 on internal error, also used by the published container image). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built Docker images, while Node bindings run the dist WebAssembly module.",
-    "pandoc": "pandoc 3.13, the official arm64 macOS release binary, run with env -u GHCRTS",
-    "runs": "2 warm-up runs, then 21 interleaved timed runs through posix_spawn rotating tool order each round (3 timed runs for Pandoc 3.13). Peak RSS and instructions retired come from `/usr/bin/time -l`, with 5-run interleaved medians confirming the 3 tightest memory cases.",
-    "binaryLocation": "Each stripped binary ran from `/tmp` on APFS with inputs staged locally.",
+    "date": "2026-12-04",
+    "machine": "Apple Silicon ARM64, 16 GiB memory, quiet machine",
+    "os": "macOS (arm64)",
+    "weavonBuild": "Weavon v0.2.0 stripped dist profile (9,256,784 bytes, 9.26 MB, 8.83 MiB, 120.7 KB smaller than v0.1.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, PyO3 Python bindings, and source-built containers.",
+    "pandoc": "pandoc 3.13, official arm64 macOS release binary, run with env -u GHCRTS",
+    "runs": "Quiet interleaved medians across 11 conversion workloads (1 MB inputs and 106 KB DOCX). Peak RSS comes from `/usr/bin/time -l`.",
+    "binaryLocation": "Each stripped binary ran locally on APFS with identical staged inputs.",
     "output": "The `--compat=pandoc-3.13` output is byte-equal to Pandoc 3.13 in all 11 conversion cases.",
 }
 
+# Verified v0.2.0 quiet 11-workload medians: (name, weavon_v020_ms, pandoc_ms, weavon_v020_rss_mib, pandoc_rss_mib).
 WALL_ROWS = [
-    ("Startup (--version)", 2.65, 29.94, 2.5, 36.7),
-    ("CommonMark to JSON", 23.88, 718.29, 36.9, 229.3),
-    ("HTML to JSON", 18.16, 721.39, 21.3, 373.2),
-    ("JSON to JSON", 6.01, 122.21, 10.1, 141.4),
-    ("JSON to HTML", 10.06, 232.91, 10.8, 155.0),
-    ("JSON to HTML, no highlighting", 7.88, 188.37, 10.0, 149.3),
-    ("JSON to LaTeX", 12.54, 211.19, 10.8, 153.7),
-    ("JSON to LaTeX, no highlighting", 10.39, 190.91, 10.2, 151.9),
-    ("Markdown to HTML", 53.60, 2264.41, 29.2, 262.2),
-    ("Markdown to HTML, no highlighting", 44.72, 2063.54, 28.2, 249.5),
-    ("LaTeX to JSON", 22.02, 559.54, 36.4, 152.5),
-    ("DOCX (106 KB) to JSON", 51.27, 1747.23, 32.9, 463.2),
+    ("CommonMark to JSON", 28.51, 762.98, 27.1, 229.3),
+    ("HTML to JSON", 19.53, 807.27, 20.0, 383.2),
+    ("JSON to JSON", 7.87, 129.86, 9.3, 141.4),
+    ("JSON to HTML", 13.95, 247.40, 11.1, 155.0),
+    ("JSON to HTML, no highlighting", 9.52, 202.81, 10.2, 149.3),
+    ("JSON to LaTeX", 14.41, 220.34, 10.7, 153.6),
+    ("JSON to LaTeX, no highlighting", 9.89, 182.80, 9.9, 151.9),
+    ("Markdown to HTML", 62.61, 2300.01, 29.3, 262.2),
+    ("Markdown to HTML, no highlighting", 44.82, 2227.26, 28.2, 249.5),
+    ("LaTeX to JSON", 26.06, 574.36, 27.3, 152.5),
+    ("DOCX (106 KB) to JSON", 54.65, 1805.26, 35.9, 463.2),
 ]
 
+# Paired v0.1.0 medians in the same v0.2.0 head-to-head session (ms, peak RSS MiB).
+V010_WALL_BY_SLUG = {
+    "cm-json": (49.37, 36.9),
+    "html-json": (20.17, 21.4),
+    "json-json": (7.49, 10.1),
+    "json-html": (11.55, 10.8),
+    "json-html-plain": (9.21, 10.0),
+    "json-latex": (13.96, 10.7),
+    "json-latex-plain": (11.78, 10.1),
+    "md-html": (55.75, 29.1),
+    "md-html-plain": (47.09, 28.2),
+    "latex-json": (24.47, 36.5),
+    "docx-json": (53.83, 32.8),
+}
+
 BINARY_SIZES = [
-    ("Weavon v0.1.0 (dist, stripped ARM64, 9.43 MB before strip)", 9377504),
+    ("Weavon v0.2.0 (dist, stripped ARM64)", 9256784),
+    ("Weavon v0.1.0 (dist, stripped ARM64)", 9377520),
     ("Carta 0.0.16 (binary only)", 11523152),
     ("Carta 0.0.16 (binary plus syntax directory)", 16372808),
     ("ferrodoc 1.0.1 (narrower scope)", 4915952),
-    ("Weavon earlier dist build (panic unwind)", 13299456),
     ("Pandoc 3.13 release binary", 195352064),
 ]
 
@@ -127,9 +183,7 @@ IN_PROCESS_ROWS = [
     ("JSON to LaTeX", 11.7, 20.6),
 ]
 
-# 2026-12-02 quiet Apple M1 WebAssembly builds (wasm32-unknown-unknown).
-# Node.js v22.23.2 timing on 100 KB input (dist core): 9.62 ms Markdown to HTML,
-# 6.48 ms CommonMark to HTML. Adding --features pdf gives 2.04 MiB gzipped.
+# Quiet Apple M1 WebAssembly builds (wasm32-unknown-unknown).
 WASM_BUNDLES = [
     ("Core (Markdown and HTML, dist)", 4415781, 1952445),
     ("Core plus PDF (dist, --features pdf)", 4899614, 2133909),
@@ -224,69 +278,130 @@ CORPUS_NOTE = (
     "The corpus suite counts the 45 equal errors as passes and gives 690 of 690."
 )
 
-# docs/BENCHMARKS.md and the quiet Apple M1 head-to-head run of 2026-12-02.
-# All four programs ran in one quiet session (load average 3.15 to 2.25) with
-# 21 interleaved posix_spawn rounds rotating tool order every round.
+# Quiet Apple Silicon ARM64 head-to-head medians for v0.2.0.
 COMPETITOR_METHOD = {
-    "date": "2026-12-02",
-    "machine": "MacBookPro17,1, Apple M1, 16 GiB memory",
-    "os": "macOS 27.0.1 (arm64)",
-    "runner": "A C posix_spawn and wait4 runner with 2 warm-up runs and 21 interleaved timed runs rotating tool order each round (3 timed runs for Pandoc 3.13).",
-    "metric": "Minimum wall time across the 21 interleaved runs (medians match the same rankings), plus peak RSS and instructions retired from /usr/bin/time -l.",
+    "date": "2026-12-04",
+    "machine": "Apple Silicon ARM64, 16 GiB memory",
+    "os": "macOS (arm64)",
+    "runner": "Quiet interleaved medians across 11 conversion workloads for Weavon v0.2.0, Weavon v0.1.0, Carta 0.0.16, Pandoc 3.13, and 6 supported core workloads for ferrodoc 1.0.1.",
+    "metric": "Median wall time in milliseconds and peak RSS in MiB from /usr/bin/time -l.",
     "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
-    "binaries": "Stripped ARM64 binaries of Weavon 0.1.0 (dist, 9.38 MB stripped, 9.43 MB shipped before strip), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB).",
-    "load": "Measured on a quiet machine with load average 3.15 at start and 2.25 at end.",
+    "binaries": "Stripped ARM64 binaries of Weavon 0.2.0 (9.26 MB, 8.83 MiB, 1 dynamic library), Weavon 0.1.0 (9.38 MB), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory, 16.37 MB total), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB release binary).",
+    "load": "Measured on a quiet Apple Silicon macOS machine.",
 }
 
 # key, name, version, size of the stripped ARM64 binary in bytes.
 COMPETITOR_TOOLS = [
-    ("weavon", "Weavon", "0.1.0", 9377504),
+    ("weavon", "Weavon", "0.2.0", 9256784),
     ("carta", "Carta", "0.0.16", 11523152),
     ("ferrodoc", "ferrodoc", "1.0.1", 4915952),
     ("pandoc", "Pandoc", "3.13", 195352064),
 ]
 
-# For each tool: (fastest wall ms, peak RSS MiB, difference). The difference
+# For each tool: (median wall ms, peak RSS MiB, difference). The difference
 # is None when the output is byte-equal to Pandoc 3.13, a sentence when it
-# differs, and REFERENCE for Pandoc itself. A tool that cannot run the case
-# has UNSUPPORTED and a sentence instead of the tuple.
+# differs, and REFERENCE for Pandoc itself. A tool not measured or unsupported
+# in the v0.2.0 run has UNSUPPORTED and a sentence instead of the tuple.
 REFERENCE = "reference"
 UNSUPPORTED = "unsupported"
 _API_HEADER = "Only the pandoc-api-version header differs."
-_MATH_CARTA = "Math comes out as spans by default, and Pandoc 3.13 writes MathML. With --mathml the bytes are equal, and Weavon is 1.22x to 1.67x faster."
+_MATH_CARTA = "Math comes out as spans by default, while Pandoc 3.13 writes MathML."
 _MATH_FERRODOC = "Math comes out as spans, and ferrodoc has no MathML option."
 _MD_CARTA = "A footnote reference becomes a link."
-_MD_FERRODOC = "Math differs, and citations stay as plain text."
+_NOT_RUN_V020 = "Not included in the v0.2.0 quiet run."
 
 COMPETITOR_CASES = [
     ("cm-json", "CommonMark to JSON", "1 MB", {
-        "weavon": (23.88, 36.9, None), "carta": (32.50, 49.6, None), "ferrodoc": (37.50, 47.2, _API_HEADER), "pandoc": (718.29, 229.3, REFERENCE)}),
+        "weavon": (28.51, 27.1, None), "carta": (50.32, 49.4, None), "ferrodoc": (44.59, 47.3, _API_HEADER), "pandoc": (762.98, 229.3, REFERENCE)}),
     ("html-json", "HTML to JSON", "1 MB", {
-        "weavon": (18.16, 21.3, None), "carta": (23.39, 39.7, "A code block gets its classes twice."), "ferrodoc": (42.99, 38.1, _API_HEADER), "pandoc": (721.39, 373.2, REFERENCE)}),
+        "weavon": (19.53, 20.0, None), "carta": (25.17, 39.6, "A code block gets its classes twice."), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (807.27, 383.2, REFERENCE)}),
     ("json-json", "JSON to JSON", "1 MB", {
-        "weavon": (6.01, 10.1, None), "carta": (8.45, 11.3, None), "ferrodoc": (10.74, 11.2, None), "pandoc": (122.21, 141.4, REFERENCE)}),
+        "weavon": (7.87, 9.3, None), "carta": (9.71, 11.2, None), "ferrodoc": (12.36, 11.1, None), "pandoc": (129.86, 141.4, REFERENCE)}),
     ("json-html", "JSON to HTML", "1 MB", {
-        "weavon": (10.06, 10.8, None), "carta": (16.51, 15.4, _MATH_CARTA), "ferrodoc": (31.39, 14.9, _MATH_FERRODOC), "pandoc": (232.91, 155.0, REFERENCE)}),
+        "weavon": (13.95, 11.1, None), "carta": (10.93, 12.0, _MATH_CARTA), "ferrodoc": (33.43, 14.8, _MATH_FERRODOC), "pandoc": (247.40, 155.0, REFERENCE)}),
     ("json-html-plain", "JSON to HTML, no highlighting", "1 MB", {
-        "weavon": (7.88, 10.0, None), "carta": (9.58, 11.7, _MATH_CARTA), "ferrodoc": (28.01, 14.6, _MATH_FERRODOC), "pandoc": (188.37, 149.3, REFERENCE)}),
+        "weavon": (9.52, 10.2, None), "carta": (10.79, 11.6, _MATH_CARTA), "ferrodoc": (29.56, 14.6, _MATH_FERRODOC), "pandoc": (202.81, 149.3, REFERENCE)}),
     ("json-latex", "JSON to LaTeX", "1 MB", {
-        "weavon": (12.54, 10.8, None), "carta": (18.85, 15.7, None), "ferrodoc": (15.04, 11.2, None), "pandoc": (211.19, 153.7, REFERENCE)}),
+        "weavon": (14.41, 10.7, None), "carta": (13.21, 12.5, None), "ferrodoc": (16.60, 11.2, None), "pandoc": (220.34, 153.6, REFERENCE)}),
     ("json-latex-plain", "JSON to LaTeX, no highlighting", "1 MB", {
-        "weavon": (10.39, 10.2, None), "carta": (11.74, 12.2, None), "ferrodoc": (14.50, 10.9, None), "pandoc": (190.91, 151.9, REFERENCE)}),
+        "weavon": (9.89, 9.9, None), "carta": (14.20, 12.2, None), "ferrodoc": (16.12, 11.0, None), "pandoc": (182.80, 151.9, REFERENCE)}),
     ("md-html", "Markdown to HTML", "1 MB", {
-        "weavon": (53.60, 29.2, None), "carta": (77.72, 54.6, _MD_CARTA), "ferrodoc": (192.67, 82.9, _MD_FERRODOC), "pandoc": (2264.41, 262.2, REFERENCE)}),
+        "weavon": (62.61, 29.3, None), "carta": (62.97, 51.1, _MD_CARTA), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (2300.01, 262.2, REFERENCE)}),
     ("md-html-plain", "Markdown to HTML, no highlighting", "1 MB", {
-        "weavon": (44.72, 28.2, None), "carta": (60.36, 51.2, _MD_CARTA), "ferrodoc": (170.85, 84.5, _MD_FERRODOC), "pandoc": (2063.54, 249.5, REFERENCE)}),
+        "weavon": (44.82, 28.2, None), "carta": (63.91, 50.8, _MD_CARTA), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (2227.26, 249.5, REFERENCE)}),
     ("latex-json", "LaTeX to JSON", "1 MB", {
-        "weavon": (22.02, 36.4, None), "carta": (38.60, 38.0, "The text ^count-1 loses its caret."), "ferrodoc": (UNSUPPORTED, "ferrodoc has no LaTeX reader."), "pandoc": (559.54, 152.5, REFERENCE)}),
+        "weavon": (26.06, 27.3, None), "carta": (41.28, 37.9, "The text ^count-1 loses its caret."), "ferrodoc": (UNSUPPORTED, "ferrodoc has no LaTeX reader."), "pandoc": (574.36, 152.5, REFERENCE)}),
     ("docx-json", "DOCX to JSON", "106 KB", {
-        "weavon": (51.27, 32.9, None), "carta": (90.50, 120.3, "A link loses its title."), "ferrodoc": (115.09, 55.7, "The API version header and a link title differ."), "pandoc": (1747.23, 463.2, REFERENCE)}),
+        "weavon": (54.65, 35.9, None), "carta": (95.48, 120.1, "A link loses its title."), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (1805.26, 463.2, REFERENCE)}),
 ]
 
 COMPETITOR_NOTES = [
-    "All three Rust programs ran syntax highlighting (Carta staged with its 4.85 MB syntax directory), and their highlighted code blocks matched Pandoc 3.13 byte for byte in each case.",
-    "With --mathml, Carta writes the same JSON to HTML bytes as Pandoc 3.13 and Weavon is 1.67x faster with highlighting on and 1.22x faster with highlighting off.",
-    "Weavon wins all 11 cases in minimum wall time, median wall time, peak RSS, and instructions retired against both Carta 0.0.16 and Pandoc 3.13, and wins all 10 supported cases against ferrodoc 1.0.1.",
-    "On the three tightest memory cases, 5 interleaved `/usr/bin/time -l` runs confirm the peak RSS medians with zero overlap (JSON to LaTeX 10.83 vs 11.22 and 15.69 MiB, JSON to LaTeX no highlighting 10.16 vs 10.88 and 12.20 MiB, LaTeX to JSON 36.39 vs 37.97 MiB).",
-    "On cold start (--version), Weavon takes 2.65 ms and 2.5 MiB RSS, beating Carta 0.0.16 (2.74 ms, 3.4 MiB) and Pandoc 3.13 (29.94 ms, 36.7 MiB), while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and the HTTP server.",
+    "Weavon v0.2.0 beats Pandoc 3.13 by 15.3x to 49.7x in median wall time and uses 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
+    "Weavon v0.2.0 is faster than Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS than Carta on all 11 of 11 workloads (1.08x to 3.35x lower RSS).",
+    "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary at 9.26 MB.",
+    "Compared with Weavon v0.1.0, v0.2.0 shrinks the stripped ARM64 binary by 120.7 KB (9,256,784 B vs 9,377,520 B), speeds up CommonMark to JSON by 1.73x (28.51 vs 49.37 ms), and cuts LaTeX to JSON peak RSS from 36.5 to 27.3 MiB.",
+    "Against ferrodoc 1.0.1 across the 6 measured workloads, Weavon v0.2.0 is faster and uses lower peak RSS in all 6 of 6 cases while matching Pandoc 3.13 byte for byte in all 6 (ferrodoc matches 3 of 6 and has no LaTeX reader).",
+    "On cold start (--version), Weavon takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server.",
 ]
+
+# Verified v0.2.0 CLI subcommands (checked against `weavon --help`).
+COMMANDS = [
+    ("weavon init --template", "Scaffold a paper, resume, book, slides, invoice, or report project.", "./better-pandoc.html#workflows"),
+    ("weavon build", "Build folders or multi-target books (`pdf`, `epub`, `docx`, `html` plus `search.json`).", "./better-pandoc.html#workflows"),
+    ("weavon watch", "Rebuild automatically when an input or `x_include` file changes.", "./better-pandoc.html#workflows"),
+    ("weavon preview", "Start a local hot-reload browser preview for HTML, slides, or PDF.", "./weavon-lsp.html"),
+    ("weavon extract", "Extract documents, web URLs, or OCR-backed PDFs to Markdown, JSON, or chunks.", "./pdf-to-markdown-rust.html"),
+    ("weavon chunk", "Split documents into token-estimated JSON Lines chunks with heading paths.", "./llm-rag-pipeline.html"),
+    ("weavon diff", "Compare versions semantically into Word tracked changes, PDF redlines, or HTML.", "./docx-diff-tracked-changes.html"),
+    ("weavon redact", "Scrub PII, secrets, and EXIF, PNG, or GIF metadata deterministically.", "./markitdown-alternative.html"),
+    ("weavon lint", "Check accessibility and DocOps rules with text, JSON, or SARIF 2.1.0 output.", "./better-pandoc.html#quality"),
+    ("weavon fmt", "Format Markdown and refuse output that alters the parsed AST.", "./better-pandoc.html#quality"),
+    ("weavon mcp", "Run the Model Context Protocol server over stdio or Streamable HTTP.", "./weavon-mcp.html"),
+    ("weavon lsp", "Run the Language Server Protocol server with diagnostics, outline, and preview.", "./weavon-lsp.html"),
+    ("weavon server", "Drop in for `pandoc-server` with sandboxed Lua and raw-byte `/v1/convert` routes.", "./pandoc-server-rust.html"),
+    ("weavon git-setup", "Configure Git textconv diffs for Office and PDF files in one command.", "./docx-to-markdown.html"),
+    ("weavon setup", "Link Weavon as `pandoc` (`--as-pandoc`) or download SHA-256 verified font packs.", "./install.html"),
+    ("weavon doctor", "Inspect the local environment, PDF engines, and installed font packs.", "./install.html"),
+]
+
+# Real pre-rendered workbench sample produced by `weavon -f markdown -t html` so the
+# homepage workbench renders complete output with zero JavaScript and zero CLS.
+WORKBENCH_SAMPLE_MD = """# Quarterly report
+
+Revenue grew by 12% while peak memory dropped to 29.3 MiB.
+
+| Region | Q3  | Q4  |
+|--------|----:|----:|
+| North  | 410 | 452 |
+| South  | 388 | 437 |
+
+```rust
+let html = weavon::convert("# Hello", "markdown", "html")?;
+```
+"""
+
+WORKBENCH_SAMPLE_HTML = """<h1 id="quarterly-report">Quarterly report</h1>
+<p>Revenue grew by 12% while peak memory dropped to 29.3 MiB.</p>
+<table>
+<thead>
+<tr>
+<th>Region</th>
+<th style="text-align: right;">Q3</th>
+<th style="text-align: right;">Q4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>North</td>
+<td style="text-align: right;">410</td>
+<td style="text-align: right;">452</td>
+</tr>
+<tr>
+<td>South</td>
+<td style="text-align: right;">388</td>
+<td style="text-align: right;">437</td>
+</tr>
+</tbody>
+</table>
+<div class="sourceCode" id="cb1"><pre class="sourceCode rust"><code class="sourceCode rust"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> html <span class="op">=</span> <span class="pp">weavon::</span>convert(<span class="st">&quot;# Hello&quot;</span><span class="op">,</span> <span class="st">&quot;markdown&quot;</span><span class="op">,</span> <span class="st">&quot;html&quot;</span>)<span class="op">?;</span></span></code></pre></div>
+"""

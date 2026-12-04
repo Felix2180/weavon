@@ -5,6 +5,59 @@ can also compare two programs, for example a branch and `main`. Gate 6 of
 `docs/CONTRIBUTING.md` uses this comparison, and the gate requires that the
 benchmarks of the changed paths are not more than 5% slower than `main`.
 
+## Weavon v0.2.0
+
+The 2026-12-04 release comparison uses a quiet Apple Silicon ARM64 system
+with macOS and 1 MB inputs. Each result gives median wall time in
+milliseconds and peak resident set size (RSS) in mebibytes. RSS measures
+the memory that the operating system keeps resident for the process.
+`-nohl` disables syntax highlighting. `N/A` indicates that the comparison
+has no result.
+
+| Workload | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cm-json` | 28.51 / 27.1 | 49.37 / 36.9 | 50.32 / 49.4 | 44.59 / 47.3 | 762.98 / 229.3 | 26.8x |
+| `html-json` | 19.53 / 20.0 | 20.17 / 21.4 | 25.17 / 39.6 | N/A | 807.27 / 383.2 | 41.3x |
+| `json-json` | 7.87 / 9.3 | 7.49 / 10.1 | 9.71 / 11.2 | 12.36 / 11.1 | 129.86 / 141.4 | 16.5x |
+| `json-html` | 13.95 / 11.1 | 11.55 / 10.8 | 10.93 / 12.0 | 33.43 / 14.8 | 247.40 / 155.0 | 17.7x |
+| `json-html-nohl` | 9.52 / 10.2 | 9.21 / 10.0 | 10.79 / 11.6 | 29.56 / 14.6 | 202.81 / 149.3 | 21.3x |
+| `json-latex` | 14.41 / 10.7 | 13.96 / 10.7 | 13.21 / 12.5 | 16.60 / 11.2 | 220.34 / 153.6 | 15.3x |
+| `json-latex-nohl` | 9.89 / 9.9 | 11.78 / 10.1 | 14.20 / 12.2 | 16.12 / 11.0 | 182.80 / 151.9 | 18.5x |
+| `md-html` | 62.61 / 29.3 | 55.75 / 29.1 | 62.97 / 51.1 | N/A | 2300.01 / 262.2 | 36.7x |
+| `md-html-nohl` | 44.82 / 28.2 | 47.09 / 28.2 | 63.91 / 50.8 | N/A | 2227.26 / 249.5 | 49.7x |
+| `latex-json` | 26.06 / 27.3 | 24.47 / 36.5 | 41.28 / 37.9 | N/A | 574.36 / 152.5 | 22.0x |
+| `docx-json` | 54.65 / 35.9 | 53.83 / 32.8 | 95.48 / 120.1 | N/A | 1805.26 / 463.2 | 33.0x |
+
+Weavon v0.2.0 is 15.3x to 49.7x as fast as Pandoc 3.13 on these workloads.
+Against v0.1.0, the largest time decrease is in `cm-json`, from 49.37 ms
+to 28.51 ms. The `md-html` and `json-html` medians increased.
+Carta has lower medians than Weavon v0.2.0 in `json-html` and
+`json-latex`. These measurements compare conversion time and memory.
+The [compatibility matrix](../spec/capabilities.json) reports conformance.
+
+### Binary size
+
+| Tool | Size | Build |
+| --- | ---: | --- |
+| Weavon v0.2.0 | 9,256,784 B (9.26 MB, 8.83 MiB) | Stripped ARM64 `dist` binary |
+| Weavon v0.1.0 | 9,377,520 B | Stripped ARM64 baseline for this comparison |
+| Carta 0.0.16 | 16.37 MB | Includes the `syntax/` directory |
+| ferrodoc 1.0.1 | 4.92 MB | ARM64 binary |
+| Pandoc 3.13 | 195.4 MB (195,352,064 B) | ARM64 binary |
+
+The v0.2.0 binary is 120,736 bytes smaller than its v0.1.0 baseline.
+On macOS it links only to `/usr/lib/libSystem.B.dylib`.
+
+### Release changes
+
+Wave 2 reduced binary size and memory use. Wave 3 added font and vector
+rendering for embedded PDF and preserved Office package parts. Wave 4
+added sandboxed WebAssembly filters and native language bindings. Wave 5
+added editor services, document tools, and live data books. Wave 6 moved
+abbreviation and translation work off common conversion paths and reduced
+work in the DOCX reader and the syntax highlighter.
+See the [changelog](../CHANGELOG.md#020---2026-12-04) for details.
+
 ## Size and speed of v0.1.0
 
 These measurements compare the tuned `dist` build of Weavon v0.1.0 against

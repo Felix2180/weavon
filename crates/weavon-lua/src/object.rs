@@ -477,7 +477,7 @@ impl Cx<'_> {
         if let Some(active) = self.lua.app_data_ref::<ActiveObjects>()
             && let Some(map) = active.converted.borrow_mut().as_mut()
         {
-            map.insert(address, self.clone_node(&node)?);
+            map.insert(address, node.clone());
         }
         Ok(node)
     }

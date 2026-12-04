@@ -1,7 +1,7 @@
 # Installs the weavon program from a GitHub Release of Weavon on Windows.
 #
-#   irm https://weavon.github.io/weavon/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://weavon.github.io/weavon/install.ps1))) -AsPandoc
+#   irm https://weavon.org/install.ps1 | iex
+#   & ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc
 #
 # The script works in Windows PowerShell 5.1 and in PowerShell 7. It uses
 # `return` and `throw`, never `exit`, so `iex` does not close your shell.
@@ -112,7 +112,7 @@ function Install-Weavon {
         try {
             $Version = (Invoke-RestMethod -UseBasicParsing -Uri $ApiUrl).tag_name
         } catch {
-            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.1.0."
+            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.2.0."
         }
     }
     $Tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }

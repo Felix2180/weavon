@@ -1,9 +1,9 @@
 #!/bin/sh
 # Installs the weavon program from a GitHub Release of Weavon.
 #
-#   curl -fsSL https://weavon.github.io/weavon/install.sh | sh
-#   curl -fsSL https://weavon.github.io/weavon/install.sh | sh -s -- --as-pandoc
-#   curl -fsSL https://weavon.github.io/weavon/install.sh | sh -s -- --version v0.1.0 --dir ~/.local/bin
+#   curl -fsSL https://weavon.org/install.sh | sh
+#   curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc
+#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.2.0 --dir ~/.local/bin
 #
 # Run with --help for all options. The script needs only a POSIX shell,
 # curl or wget, tar, and sha256sum, shasum or openssl.
@@ -55,10 +55,10 @@ usage() {
 Install weavon from a GitHub Release.
 
 Usage: install.sh [OPTIONS]
-       curl -fsSL https://weavon.github.io/weavon/install.sh | sh -s -- [OPTIONS]
+       curl -fsSL https://weavon.org/install.sh | sh -s -- [OPTIONS]
 
 Options:
-  --version TAG   Install the release TAG, for example v0.1.0 (default: the latest).
+  --version TAG   Install the release TAG, for example v0.2.0 (default: the latest).
   --dir DIR       Install into DIR (default: ~/.local/bin).
   --as-pandoc     Also make DIR/pandoc a link to weavon (drop-in mode).
   --force         Replace a DIR/pandoc that is not a link to weavon.
@@ -183,7 +183,7 @@ detect_target() {
       fi
       ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT)
-      fail "use install.ps1 on Windows: irm https://weavon.github.io/weavon/install.ps1 | iex"
+      fail "use install.ps1 on Windows: irm https://weavon.org/install.ps1 | iex"
       ;;
     *) fail "no release build for the operating system '$os'. Run 'cargo install weavon-cli' instead." ;;
   esac

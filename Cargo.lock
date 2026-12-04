@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "weavon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-asciidoc",
  "weavon-ast",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-archive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "weavon-ast",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-asciidoc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -574,14 +574,14 @@ dependencies = [
 
 [[package]]
 name = "weavon-ast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "compact_str",
 ]
 
 [[package]]
 name = "weavon-bibtex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "weavon",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-citeproc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "nix",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-commonmark"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "toml",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "nix",
@@ -668,14 +668,14 @@ dependencies = [
 
 [[package]]
 name = "weavon-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "weavon-djot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-docx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-archive",
  "weavon-ast",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-embed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "weavon-archive",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-epub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-font"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-harness"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-highlight"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-html"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-html-reader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "toml",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-ipynb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-latex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "toml",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-latex-reader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
@@ -823,11 +823,11 @@ dependencies = [
 
 [[package]]
 name = "weavon-layout"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "weavon-light"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-lua"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "flate2",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-markdown"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "toml",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-markdown-writer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "toml",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-math"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "weavon-ast",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde_json",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-odt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-archive",
  "weavon-ast",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-office"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-org"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde_json",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde_json",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-pod"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-roff"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-rst"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-rtf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-tabular"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-tagsoup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-tail-writers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-templates"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-typst"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde_json",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-vector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "weavon-font",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-wasm-filter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-wiki"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-ast",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-xmlformats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "weavon-archive",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "weavon-yaml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]

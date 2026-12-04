@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "weavon"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pandoc 3.13 compatible document converter in Rust for Python. Convert 129 formats, diff Word DOCX files, export PDF without TeX, chunk for RAG, and run typed AST filters in process."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -52,9 +52,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://weavon.github.io/weavon/"
+Homepage = "https://weavon.org/"
 Repository = "https://github.com/weavon/weavon"
-Documentation = "https://weavon.github.io/weavon/pandoc-python-node-bindings.html"
+Documentation = "https://weavon.org/pandoc-python-node-bindings.html"
 Changelog = "https://github.com/weavon/weavon/blob/main/CHANGELOG.md"
 Issues = "https://github.com/weavon/weavon/issues"
 
