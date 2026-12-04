@@ -293,9 +293,9 @@ Weavon supports these features of Pandoc 3.13.
 - PDF output through the 15 engines of `--pdf-engine`. Native mode adds a
   built-in engine (`--pdf-engine=embedded`) that needs no TeX installation.
 - Syntax highlighting for all 194 Pandoc 3.13 built-in languages, using 62
-  KDE language definitions (plus the shared Alerts helper) and 132 clean-room
-  Rust definitions embedded in `clean-syntaxes.zlib`, with 0 differences
-  across 13,986 replay cases.
+  KDE language definitions (plus the shared Alerts helper) and 132 Rust
+  definitions written for Weavon embedded in `clean-syntaxes.zlib`, with 0
+  differences across 13,986 replay cases.
 - A server mode that is compatible with `pandoc-server`. Start it with
   `weavon server`, or run the program as `pandoc-server` or
   `pandoc-server.cgi`.
@@ -436,7 +436,7 @@ gives each difference that a user can see, and
 | DOCX, ODT, FODT, and PPTX styles | Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ. | Use `--reference-doc` with your reference document. |
 | EPUB stylesheet | Weavon uses its own default stylesheet. | Use `--css`. |
 | Translated labels | Weavon has its own labels (for example "Abstract") for 107 language tags. Some labels differ from Pandoc. | Put translation files in `DATADIR/translations/`. |
-| Syntax highlighting | Weavon highlights all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 clean-room Rust definitions, with 0 differences across 13,986 replay cases. | Use `--syntax-definition FILE.xml` to add custom languages. |
+| Syntax highlighting | Weavon highlights all 194 built-in Pandoc 3.13 languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon, with 0 differences across 13,986 replay cases. | Use `--syntax-definition FILE.xml` to add custom languages. |
 | `--print-default-data-file` | Templates and some built-in data are available. Pandoc translation files are not. | Get other files from the Pandoc distribution. |
 | Shell completion | Weavon makes its own completion scripts. | None. |
 | Limits | Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input. | None for normal documents. |
@@ -458,19 +458,24 @@ is not a sanitizer, so raw HTML in the input goes to the output, as in
 Pandoc. [`SECURITY.md`](SECURITY.md) tells you how to report a
 vulnerability.
 
-## Clean-room implementation
+## Implementation and provenance
 
-Weavon contains no Pandoc source code and no Pandoc test files, and the
-project rules forbid reading the Haskell source of Pandoc. The behaviour comes
-from the Pandoc manual, documented interfaces and the output of Pandoc 3.13
-as a black box. Pandoc runs only in the test tools, and the `weavon` program
-never calls it.
+Weavon was built with heavy use of AI coding tools, so we do not describe it as
+a strict clean-room implementation.
 
-Some libraries that Pandoc uses have permissive licences, and Weavon ports
-parts of them, for example `pandoc-types`, `doclayout`, `doctemplates`,
-`commonmark-hs`, `citeproc`, `skylighting-core` and `tagsoup`.
+In practice, the repository contains no Pandoc Haskell source code and no Pandoc
+test files, and project rules forbid reading Pandoc's Haskell source. Behavior
+is developed against the Pandoc manual, documented interfaces, and Pandoc 3.13
+run as a black-box test oracle. Pandoc runs only in the test tools, and the
+`weavon` binary never calls it.
+
+Several companion libraries that Pandoc uses have permissive licences, and
+Weavon ports parts of them, including `pandoc-types`, `doclayout`,
+`doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`,
+`hslua`, and Pandoc's BSD-3-Clause default templates.
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each item and its
-licence.
+licence. GPL-licensed Pandoc assets, such as reference Office documents and
+shell completion scripts, are excluded.
 
 ## Build and test
 
