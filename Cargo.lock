@@ -649,6 +649,7 @@ dependencies = [
  "weavon-pdf",
  "weavon-server",
  "weavon-templates",
+ "weavon-wasm-filter",
  "weavon-yaml",
 ]
 
@@ -1041,6 +1042,7 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-embed",
+ "weavon-lua",
  "weavon-pdf",
 ]
 
@@ -1122,6 +1124,14 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-pdf",
+]
+
+[[package]]
+name = "weavon-wasm-filter"
+version = "0.1.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
 ]
 
 [[package]]

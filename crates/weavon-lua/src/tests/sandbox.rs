@@ -187,6 +187,18 @@ fn reads_use_the_host_and_give_the_lua_formats() {
         ),
         "one25"
     );
+    assert_eq!(
+        run(r#"
+local path = "/srv/out/numbers.txt"
+local file = assert(io.open(path, "w"))
+assert(file:write("  -1.25e2 +0x1.fp2 ", string.rep("x", 70000)))
+assert(file:close())
+file = assert(io.open(path))
+local decimal, hex = file:read("n", "n")
+return decimal == -125 and hex == 7.75 and file:read(2) == " x"
+"#),
+        "true"
+    );
 }
 
 #[test]

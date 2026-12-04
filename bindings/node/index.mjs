@@ -1,15 +1,782 @@
 // Weavon for Node.js and browsers. It converts documents in the process, with
 // no subprocess and no npm dependency (ADR 29).
 //
-//   import { loadWeavon, walk } from "weavon";
-//   const weavon = await loadWeavon();
-//   const html = weavon.transform("# Hi", { to: "html", filter: { block: ... } });
+// In Node.js, when the compiled N-API native addon (`weavon.node`) is present,
+// operations run zero-copy in-process via Rust. Otherwise, Weavon falls back
+// seamlessly to the WebAssembly module (`weavon_wasm.wasm`).
+//
+//   import { backend, Document, CancelToken, convertAsync, loadWeavon, walk } from "weavon";
+//   const doc = Document.parse("# Hi\n\n*world*", { from: "markdown" });
+//   doc.walk({ Str: (n) => ({ t: "Str", c: n.c.toUpperCase() }) });
+//   const html = doc.toFormat("html");
 
-import { createWeavon as createCoreWeavon, WeavonError, ResultCode } from "./core.mjs";
-import { walk } from "./ast.mjs";
+import { createWeavon as createCoreWeavon, WeavonWasm, WeavonError, ResultCode } from "./core.mjs";
+import { walk, stringify } from "./ast.mjs";
 
 export * from "./ast.mjs";
 export { WeavonError, ResultCode };
+
+const strictDecoder = new TextDecoder("utf-8", { fatal: true });
+const textDecoder = new TextDecoder("utf-8");
+
+const BLOCK_TYPES = new Set([
+  "Plain", "Para", "LineBlock", "CodeBlock", "RawBlock", "BlockQuote", "OrderedList",
+  "BulletList", "DefinitionList", "Header", "HorizontalRule", "Table", "Figure", "Div",
+]);
+const INLINE_TYPES = new Set([
+  "Str", "Emph", "Underline", "Strong", "Strikeout", "Superscript", "Subscript",
+  "SmallCaps", "Quoted", "Cite", "Code", "Space", "SoftBreak", "LineBreak", "Math",
+  "RawInline", "Link", "Image", "Note", "Span",
+]);
+const BINARY_OUTPUT_FORMATS = new Set(["pdf", "docx", "odt", "epub", "epub2", "epub3", "pptx"]);
+
+// ---------------------------------------------------------------------------
+// Native N-API addon auto-detection (Node.js only; skipped cleanly in browsers)
+
+function tryLoadNativeAddon(req) {
+  const candidates = [];
+  const envPath = globalThis.process?.env?.WEAVON_NATIVE_PATH;
+  if (envPath) {
+    candidates.push(envPath);
+  }
+  candidates.push("./weavon.node");
+  if (globalThis.process?.platform && globalThis.process?.arch) {
+    candidates.push(`./weavon.${globalThis.process.platform}-${globalThis.process.arch}.node`);
+  }
+  for (const candidate of candidates) {
+    try {
+      const mod = req(candidate);
+      if (mod && typeof mod.Document === "function" && typeof mod.convert === "function") {
+        return mod;
+      }
+    } catch {
+      // Candidate absent or incompatible; try next.
+    }
+  }
+  return null;
+}
+
+let nativeAddon = null;
+if (
+  typeof globalThis.process !== "undefined" &&
+  globalThis.process.versions?.node &&
+  import.meta.url.startsWith("file:")
+) {
+  try {
+    const { createRequire } = await import("node:module");
+    nativeAddon = tryLoadNativeAddon(createRequire(import.meta.url));
+  } catch {
+    nativeAddon = null;
+  }
+}
+
+/** Returns `"native"` when the N-API addon is loaded, or `"wasm"` for the WebAssembly fallback. */
+export function backend() {
+  return nativeAddon !== null ? "native" : "wasm";
+}
+
+function wrapNativeError(error) {
+  if (error instanceof WeavonError) {
+    return error;
+  }
+  if (error && typeof error === "object" && typeof error.code === "string") {
+    switch (error.code) {
+      case "InvalidArg":
+        return new WeavonError(error.message, ResultCode.INVALID_ARG);
+      case "StringExpected":
+        return new WeavonError(error.message, ResultCode.UTF8);
+      case "Cancelled":
+      case "GenericFailure":
+        return new WeavonError(error.message, ResultCode.CONVERT);
+      default:
+        break;
+    }
+  }
+  return error;
+}
+
+function callNative(fn) {
+  try {
+    return fn();
+  } catch (error) {
+    throw wrapNativeError(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CancelToken (native N-API class or pure-JS fallback)
+
+class FallbackCancelToken {
+  #cancelled = false;
+
+  cancel() {
+    this.#cancelled = true;
+  }
+
+  get isCancelled() {
+    return this.#cancelled;
+  }
+}
+
+/** Cooperative cancellation token for sync and async Weavon conversions. */
+export const CancelToken = nativeAddon !== null ? nativeAddon.CancelToken : FallbackCancelToken;
+
+function checkNotCancelled(token) {
+  if (token && token.isCancelled) {
+    throw new WeavonError("The conversion was cancelled.", ResultCode.CONVERT);
+  }
+}
+
+function emitProgress(progress, stage) {
+  if (typeof progress === "function") {
+    try {
+      progress({ stage, fileIndex: undefined, fileTotal: undefined, message: undefined });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new WeavonError(`progress callback failed: ${msg}`, ResultCode.CONVERT);
+    }
+  }
+}
+
+const DOC_BUSY_MSG = "Document is busy (active operation or walk in progress)";
+
+/**
+ * Normalizes `ArrayBuffer` and any `ArrayBufferView` (`DataView`, `Int8Array`,
+ * `Uint16Array`, `Uint8Array`, `Buffer`, etc.) into a `Uint8Array` view before
+ * passing binary input into the N-API addon.
+ */
+function normalizeNativeInput(input) {
+  if (typeof input === "string" || input instanceof Uint8Array) {
+    return input;
+  }
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input);
+  }
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return input;
+}
+
+// ---------------------------------------------------------------------------
+// Synchronous WASM loader for Node fallback APIs (`Document.parse`, `convert`, etc.)
+
+const DEV_WASM_PATHS = [
+  "../../target/wasm32-unknown-unknown/dist/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/dist-wasm/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/release/weavon_wasm.wasm",
+  "../../target/wasm32-unknown-unknown/debug/weavon_wasm.wasm",
+];
+
+let syncWasmClient = null;
+let nodeFsSync = null;
+if (
+  nativeAddon === null &&
+  typeof globalThis.process !== "undefined" &&
+  globalThis.process.versions?.node &&
+  import.meta.url.startsWith("file:")
+) {
+  try {
+    nodeFsSync = await import("node:fs");
+  } catch {
+    nodeFsSync = null;
+  }
+}
+
+function placeholderImports(module) {
+  const imports = {};
+  for (const { module: name, name: field, kind } of WebAssembly.Module.imports(module)) {
+    if (kind !== "function" || !name.startsWith("__wbindgen")) {
+      throw new WeavonError(
+        `the module needs the import ${name}.${field}, and weavon does not have it.`,
+        ResultCode.INVALID_ARG,
+      );
+    }
+    imports[name] ??= {};
+    imports[name][field] = () => {
+      throw new WeavonError(`the module called ${name}.${field}, which is not available.`, ResultCode.PANIC);
+    };
+  }
+  return imports;
+}
+
+function resolveDefaultWasmPathSync() {
+  const envPath = globalThis.process?.env?.WEAVON_WASM_PATH;
+  if (envPath) {
+    return envPath;
+  }
+  if (nodeFsSync && import.meta.url.startsWith("file:")) {
+    const candidates = [
+      new URL("./weavon_wasm.wasm", import.meta.url),
+      ...DEV_WASM_PATHS.map((relative) => new URL(relative, import.meta.url)),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if (nodeFsSync.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Candidate absent; try next.
+      }
+    }
+  }
+  throw new WeavonError(
+    "could not find weavon_wasm.wasm next to the package or in WEAVON_WASM_PATH.",
+    ResultCode.INVALID_ARG,
+  );
+}
+
+function getSyncWasmClient() {
+  if (syncWasmClient !== null) {
+    return syncWasmClient;
+  }
+  if (!nodeFsSync) {
+    throw new WeavonError(
+      "synchronous WASM fallback requires Node.js; use await createWeavon(...) in browsers.",
+      ResultCode.INVALID_ARG,
+    );
+  }
+  const wasmPath = resolveDefaultWasmPathSync();
+  let bytes;
+  try {
+    bytes = nodeFsSync.readFileSync(wasmPath);
+  } catch (error) {
+    throw new WeavonError(`could not read the module at ${String(wasmPath)}: ${error.message}`, ResultCode.INVALID_ARG);
+  }
+  const module = new WebAssembly.Module(bytes);
+  const instance = new WebAssembly.Instance(module, placeholderImports(module));
+  syncWasmClient = new WeavonClient(new WeavonWasm(instance));
+  return syncWasmClient;
+}
+
+// ---------------------------------------------------------------------------
+// Selective-conversion walker fallback (for WASM mode)
+
+function metaValueToPlain(value) {
+  switch (value?.t) {
+    case "MetaMap":
+      return Object.fromEntries(Object.entries(value.c).map(([k, v]) => [k, metaValueToPlain(v)]));
+    case "MetaList":
+      return value.c.map(metaValueToPlain);
+    case "MetaBool":
+      return Boolean(value.c);
+    case "MetaString":
+      return String(value.c);
+    default:
+      return stringify(value);
+  }
+}
+
+function applySelectiveWalkWasm(astDoc, callbacks) {
+  if (callbacks === null || typeof callbacks !== "object" || Array.isArray(callbacks)) {
+    throw new WeavonError("walk callbacks must be an object.", ResultCode.INVALID_ARG);
+  }
+  const blockCbs = new Map();
+  const inlineCbs = new Map();
+  let anyBlock = null;
+  let anyInline = null;
+
+  for (const [key, fn] of Object.entries(callbacks)) {
+    if (fn === undefined || fn === null) continue;
+    if (typeof fn !== "function") {
+      throw new WeavonError(`callback for '${key}' must be a function.`, ResultCode.INVALID_ARG);
+    }
+    if (key === "Block" || key === "block") {
+      anyBlock = fn;
+    } else if (key === "Inline" || key === "inline") {
+      anyInline = fn;
+    } else if (BLOCK_TYPES.has(key)) {
+      blockCbs.set(key, fn);
+    } else if (INLINE_TYPES.has(key)) {
+      inlineCbs.set(key, fn);
+    } else {
+      throw new WeavonError(`unknown AST node type '${key}' in walk callbacks.`, ResultCode.INVALID_ARG);
+    }
+  }
+
+  if (blockCbs.size === 0 && inlineCbs.size === 0 && !anyBlock && !anyInline) {
+    return astDoc;
+  }
+
+  const normalizeResult = (res, kindSet, label) => {
+    if (res === undefined || res === null) return undefined;
+    if (Array.isArray(res)) {
+      for (const item of res) {
+        if (!item || typeof item !== "object" || !kindSet.has(item.t)) {
+          throw new WeavonError(`expected ${label} node in returned array.`, ResultCode.INVALID_ARG);
+        }
+      }
+      return res;
+    }
+    if (typeof res === "object" && kindSet.has(res.t)) {
+      return res;
+    }
+    throw new WeavonError(`expected ${label} node or array from callback.`, ResultCode.INVALID_ARG);
+  };
+
+  return walk(astDoc, {
+    block:
+      blockCbs.size > 0 || anyBlock
+        ? (node) => {
+            const cb = blockCbs.get(node.t) ?? anyBlock;
+            if (!cb) return undefined;
+            return normalizeResult(cb(node), BLOCK_TYPES, "Block");
+          }
+        : undefined,
+    inline:
+      inlineCbs.size > 0 || anyInline
+        ? (node) => {
+            const cb = inlineCbs.get(node.t) ?? anyInline;
+            if (!cb) return undefined;
+            return normalizeResult(cb(node), INLINE_TYPES, "Inline");
+          }
+        : undefined,
+  });
+}
+
+function toBuffer(bytes) {
+  if (typeof globalThis.Buffer === "function") {
+    return globalThis.Buffer.isBuffer(bytes) ? bytes : globalThis.Buffer.from(bytes);
+  }
+  return bytes;
+}
+
+function baseFormat(name) {
+  return String(name).split(/[+-]/, 1)[0].toLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// Managed Document class (zero-copy Rust AST on native, AST+WASM on fallback)
+
+/**
+ * In-memory Weavon document. On the native backend, holds the Rust `Pandoc` AST
+ * directly (`Arc<Mutex<Option<Pandoc>>>`) with zero-copy selective-conversion `walk()`.
+ */
+export class Document {
+  #native;
+  #ast;
+  #busy = false;
+
+  constructor(nativeDoc, astDoc) {
+    this.#native = nativeDoc;
+    this.#ast = astDoc;
+  }
+
+  #assertNotBusy() {
+    if (this.#busy) {
+      throw new WeavonError(DOC_BUSY_MSG, ResultCode.CONVERT);
+    }
+  }
+
+  /** Parses text or binary input into a managed `Document`. */
+  static parse(input, options) {
+    if (nativeAddon !== null) {
+      const inner = callNative(() =>
+        nativeAddon.Document.parse(normalizeNativeInput(input), normalizeNativeMedia(options)),
+      );
+      return new Document(inner, null);
+    }
+    const opts = options ?? {};
+    checkNotCancelled(opts.cancelToken);
+    emitProgress(opts.progress, "read");
+    const client = getSyncWasmClient();
+    const { cancelToken, progress, ...parseOpts } = opts;
+    void cancelToken;
+    void progress;
+    const astDoc = client.parse(input, parseOpts);
+    checkNotCancelled(opts.cancelToken);
+    return new Document(null, astDoc);
+  }
+
+  /** Renders this document to `to` format (`string` for text, `Buffer` for binary). */
+  toFormat(to, options) {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.toFormat(to, normalizeNativeMedia(options)));
+    }
+    this.#assertNotBusy();
+    const opts = options ?? {};
+    checkNotCancelled(opts.cancelToken);
+    emitProgress(opts.progress, "write");
+    const { cancelToken, progress, ...renderOpts } = opts;
+    void cancelToken;
+    void progress;
+    const client = getSyncWasmClient();
+    const bytes = client.renderBytes(this.#ast, { ...renderOpts, to });
+    checkNotCancelled(opts.cancelToken);
+    if (BINARY_OUTPUT_FORMATS.has(baseFormat(to))) {
+      return toBuffer(bytes);
+    }
+    try {
+      return strictDecoder.decode(bytes);
+    } catch {
+      return toBuffer(bytes);
+    }
+  }
+
+  /** Renders this document to PDF bytes using the embedded PDF engine. */
+  toPdf(options) {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.toPdf(normalizeNativeMedia(options)));
+    }
+    this.#assertNotBusy();
+    const opts = options ?? {};
+    checkNotCancelled(opts.cancelToken);
+    emitProgress(opts.progress, "layout");
+    let target = this.#ast;
+    if (opts.preset !== undefined || opts.standard !== undefined || opts.css !== undefined) {
+      target = structuredClone(this.#ast);
+      target.meta ??= {};
+      if (opts.preset !== undefined) {
+        target.meta["pdf-preset"] = { t: "MetaString", c: String(opts.preset) };
+      }
+      if (opts.standard !== undefined) {
+        target.meta["pdf-standard"] = Array.isArray(opts.standard)
+          ? { t: "MetaList", c: opts.standard.map((s) => ({ t: "MetaString", c: String(s) })) }
+          : { t: "MetaString", c: String(opts.standard) };
+      }
+      if (opts.css !== undefined) {
+        target.meta["pdf-css"] = { t: "MetaString", c: String(opts.css) };
+      }
+    }
+    emitProgress(opts.progress, "write");
+    const bytes = getSyncWasmClient().renderBytes(target, {
+      to: "pdf",
+      sourceDateEpoch: opts.sourceDateEpoch,
+    });
+    checkNotCancelled(opts.cancelToken);
+    return toBuffer(bytes);
+  }
+
+  /** Serializes this document to Pandoc JSON text. */
+  toJson() {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.toJson());
+    }
+    this.#assertNotBusy();
+    return JSON.stringify(this.#ast);
+  }
+
+  /** Returns the number of top-level blocks in this document. */
+  blockCount() {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.blockCount());
+    }
+    this.#assertNotBusy();
+    return this.#ast.blocks.length;
+  }
+
+  /** Returns document metadata as a plain JS object. */
+  meta() {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.meta());
+    }
+    this.#assertNotBusy();
+    return Object.fromEntries(
+      Object.entries(this.#ast.meta ?? {}).map(([k, v]) => [k, metaValueToPlain(v)]),
+    );
+  }
+
+  /**
+   * Walks the document in-process, converting ONLY AST nodes whose type name
+   * appears in `callbacks`, and applies returned edits atomically.
+   */
+  walk(callbacks) {
+    if (this.#native !== null) {
+      callNative(() => this.#native.walk(callbacks));
+      return this;
+    }
+    this.#assertNotBusy();
+    this.#busy = true;
+    try {
+      this.#ast = applySelectiveWalkWasm(this.#ast, callbacks);
+    } finally {
+      this.#busy = false;
+    }
+    return this;
+  }
+
+  /** Splits this document into RAG chunks. */
+  chunks(options) {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.chunks(options));
+    }
+    this.#assertNotBusy();
+    const opts = options ?? {};
+    checkNotCancelled(opts.cancelToken);
+    return getSyncWasmClient().chunk({
+      input: JSON.stringify(this.#ast),
+      from: "json",
+      maxTokens: opts.maxTokens,
+      overlapTokens: opts.overlapTokens ?? opts.overlap ?? 0,
+      clean: opts.clean,
+    });
+  }
+
+  /** Lints this document and returns findings (or SARIF/human output). */
+  lint(options) {
+    if (this.#native !== null) {
+      return callNative(() => this.#native.lint(options));
+    }
+    this.#assertNotBusy();
+    const opts = options ?? {};
+    checkNotCancelled(opts.cancelToken);
+    return getSyncWasmClient().lint({
+      input: JSON.stringify(this.#ast),
+      from: "json",
+      format: opts.format,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Top-level convenience functions (auto-dispatching native vs WASM)
+
+function splitInputAndOptions(inputOrOptions, maybeOptions) {
+  if (
+    maybeOptions === undefined &&
+    inputOrOptions !== null &&
+    typeof inputOrOptions === "object" &&
+    !ArrayBuffer.isView(inputOrOptions) &&
+    !(inputOrOptions instanceof ArrayBuffer) &&
+    ("input" in inputOrOptions || "inputBase64" in inputOrOptions)
+  ) {
+    const { input, inputBase64, ...rest } = inputOrOptions;
+    if (input !== undefined && inputBase64 !== undefined) {
+      throw new WeavonError("give input or inputBase64, not both.", ResultCode.INVALID_ARG);
+    }
+    const resolved =
+      input !== undefined
+        ? input
+        : typeof globalThis.Buffer === "function"
+          ? globalThis.Buffer.from(inputBase64, "base64")
+          : Uint8Array.from(atob(inputBase64), (c) => c.charCodeAt(0));
+    return [resolved, rest];
+  }
+  return [inputOrOptions, maybeOptions ?? {}];
+}
+
+function normalizeNativeMedia(options) {
+  if (!options?.media || typeof options.media !== "object") {
+    return options;
+  }
+  if (Array.isArray(options.media) || ArrayBuffer.isView(options.media) || options.media instanceof ArrayBuffer) {
+    throw new WeavonError(
+      "the media option must be an object that maps paths to files.",
+      ResultCode.INVALID_ARG,
+    );
+  }
+  const media = {};
+  for (const [path, value] of Object.entries(options.media)) {
+    if (typeof value === "string" && typeof globalThis.Buffer === "function") {
+      media[path] = globalThis.Buffer.from(value, "base64");
+    } else {
+      media[path] = normalizeNativeInput(value);
+    }
+  }
+  return { ...options, media };
+}
+
+/** Returns version metadata (`version`, `pandoc_version`, `features`). */
+export function version() {
+  if (nativeAddon !== null) {
+    return callNative(() => nativeAddon.version());
+  }
+  return getSyncWasmClient().version();
+}
+
+/** Synchronously converts a document (`string` for text formats, `Buffer` for binary formats). */
+export function convert(input, options) {
+  const [data, opts] = splitInputAndOptions(input, options);
+  if (nativeAddon !== null) {
+    return callNative(() =>
+      nativeAddon.convert(normalizeNativeInput(data), normalizeNativeMedia(opts)),
+    );
+  }
+  checkNotCancelled(opts.cancelToken);
+  emitProgress(opts.progress, "read");
+  const { cancelToken, progress, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  const bytes = getSyncWasmClient().convertBytes({ ...wasmOpts, input: data });
+  emitProgress(opts.progress, "write");
+  checkNotCancelled(opts.cancelToken);
+  if (BINARY_OUTPUT_FORMATS.has(baseFormat(wasmOpts.to ?? "html"))) {
+    return toBuffer(bytes);
+  }
+  try {
+    return strictDecoder.decode(bytes);
+  } catch {
+    return toBuffer(bytes);
+  }
+}
+
+/**
+ * Asynchronously converts a document. On the native backend this runs on the libuv
+ * thread pool off the JS event loop so `CancelToken.cancel()` can cancel in-flight work.
+ */
+export async function convertAsync(input, options) {
+  const [data, opts] = splitInputAndOptions(input, options);
+  if (nativeAddon !== null) {
+    try {
+      return await nativeAddon.convertAsync(normalizeNativeInput(data), normalizeNativeMedia(opts));
+    } catch (error) {
+      throw wrapNativeError(error);
+    }
+  }
+  checkNotCancelled(opts.cancelToken);
+  const client = await loadWeavon();
+  checkNotCancelled(opts.cancelToken);
+  emitProgress(opts.progress, "read");
+  const { cancelToken, progress, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  const bytes = client.convertBytes({ ...wasmOpts, input: data });
+  emitProgress(opts.progress, "write");
+  checkNotCancelled(opts.cancelToken);
+  if (BINARY_OUTPUT_FORMATS.has(baseFormat(wasmOpts.to ?? "html"))) {
+    return toBuffer(bytes);
+  }
+  try {
+    return strictDecoder.decode(bytes);
+  } catch {
+    return toBuffer(bytes);
+  }
+}
+
+/** Compares two documents block-by-block and word-by-word. */
+export function diff(oldInput, newInput, options) {
+  let oldData = oldInput;
+  let newData = newInput;
+  let opts = options ?? {};
+  if (
+    newInput === undefined &&
+    oldInput !== null &&
+    typeof oldInput === "object" &&
+    !ArrayBuffer.isView(oldInput) &&
+    !(oldInput instanceof ArrayBuffer) &&
+    "old" in oldInput &&
+    "new" in oldInput
+  ) {
+    const { old, new: next, ...rest } = oldInput;
+    oldData = old;
+    newData = next;
+    opts = rest;
+  }
+  if (nativeAddon !== null) {
+    return callNative(() =>
+      nativeAddon.diff(normalizeNativeInput(oldData), normalizeNativeInput(newData), opts),
+    );
+  }
+  checkNotCancelled(opts.cancelToken);
+  const { cancelToken, progress, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  return getSyncWasmClient().diff({
+    ...wasmOpts,
+    old: typeof oldData === "string" ? oldData : textDecoder.decode(oldData),
+    new: typeof newData === "string" ? newData : textDecoder.decode(newData),
+  });
+}
+
+/** Splits a document into RAG chunks. */
+export function chunk(input, options) {
+  const [data, opts] = splitInputAndOptions(input, options);
+  if (nativeAddon !== null) {
+    return callNative(() => nativeAddon.chunk(normalizeNativeInput(data), opts));
+  }
+  checkNotCancelled(opts.cancelToken);
+  const { cancelToken, progress, overlap, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  return getSyncWasmClient().chunk({
+    ...wasmOpts,
+    input: typeof data === "string" ? data : textDecoder.decode(data),
+    overlapTokens: wasmOpts.overlapTokens ?? overlap,
+  });
+}
+
+/** Lints a document and returns findings (or SARIF/human output). */
+export function lint(input, options) {
+  const [data, opts] = splitInputAndOptions(input, options);
+  if (nativeAddon !== null) {
+    return callNative(() => nativeAddon.lint(normalizeNativeInput(data), opts));
+  }
+  checkNotCancelled(opts.cancelToken);
+  const { cancelToken, progress, ...wasmOpts } = opts;
+  void cancelToken;
+  void progress;
+  return getSyncWasmClient().lint({
+    ...wasmOpts,
+    input: typeof data === "string" ? data : textDecoder.decode(data),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Native core adapter for `WeavonClient` (full parity with `WeavonWasm`)
+
+function createNativeCoreAdapter(addon) {
+  const extractConvert = (options) => {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      throw new WeavonError("the options must be an object.", ResultCode.INVALID_ARG);
+    }
+    const { input, inputBase64, ...rest } = options;
+    if (input !== undefined && inputBase64 !== undefined) {
+      throw new WeavonError("give input or inputBase64, not both.", ResultCode.INVALID_ARG);
+    }
+    if (input === undefined && inputBase64 === undefined) {
+      throw new WeavonError("give input or inputBase64.", ResultCode.INVALID_ARG);
+    }
+    const data =
+      input !== undefined
+        ? normalizeNativeInput(input)
+        : globalThis.Buffer.from(inputBase64, "base64");
+    return [data, normalizeNativeMedia(rest)];
+  };
+
+  return {
+    version() {
+      return callNative(() => addon.version());
+    },
+    sniffFormat(input) {
+      return callNative(() => addon.sniffFormat(normalizeNativeInput(input)));
+    },
+    convertBytes(options) {
+      const [data, opts] = extractConvert(options);
+      return callNative(() => addon.convertBytes(data, opts));
+    },
+    convert(options) {
+      const bytes = this.convertBytes(options);
+      try {
+        return strictDecoder.decode(bytes);
+      } catch {
+        throw new WeavonError(
+          `the "${options.to}" output is binary. Use convertBytes for binary output.`,
+          ResultCode.INVALID_ARG,
+        );
+      }
+    },
+    diff(options) {
+      if (options === null || typeof options !== "object" || Array.isArray(options)) {
+        throw new WeavonError("the options must be an object.", ResultCode.INVALID_ARG);
+      }
+      const { old, new: next, ...rest } = options;
+      return callNative(() =>
+        addon.diff(normalizeNativeInput(old), normalizeNativeInput(next), rest),
+      );
+    },
+    chunk(options) {
+      const [data, opts] = extractConvert(options);
+      return callNative(() => addon.chunk(data, opts));
+    },
+    lint(options) {
+      const [data, opts] = extractConvert(options);
+      return callNative(() => addon.lint(data, opts));
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// WeavonClient, createWeavon, loadWeavon (100% backward compatible!)
 
 /** One loaded Weavon module, with the AST methods. Make it with `createWeavon` or `loadWeavon`. */
 export class WeavonClient {
@@ -116,13 +883,6 @@ export async function createWeavon(source) {
   return new WeavonClient(await createCoreWeavon(source));
 }
 
-const DEV_WASM_PATHS = [
-  "../../target/wasm32-unknown-unknown/dist/weavon_wasm.wasm",
-  "../../target/wasm32-unknown-unknown/dist-wasm/weavon_wasm.wasm",
-  "../../target/wasm32-unknown-unknown/release/weavon_wasm.wasm",
-  "../../target/wasm32-unknown-unknown/debug/weavon_wasm.wasm",
-];
-
 async function resolveDefaultWasmPath() {
   const envPath = globalThis.process?.env?.WEAVON_WASM_PATH;
   if (envPath) {
@@ -155,14 +915,17 @@ async function resolveDefaultWasmPath() {
 /**
  * Loads the module in Node.js and returns a `WeavonClient`.
  *
- * `source` is a file path, a `file:` URL, or a value that `createWeavon`
- * accepts. With no `source`, the function checks `WEAVON_WASM_PATH`, then the
- * packaged `weavon_wasm.wasm` next to this module, then workspace build
- * outputs.
+ * When `source` is omitted and the native N-API addon (`weavon.node`) is present,
+ * returns a native-backed client with zero WASM overhead. Otherwise loads the
+ * WebAssembly module from `source`, `WEAVON_WASM_PATH`, packaged `weavon_wasm.wasm`,
+ * or workspace build outputs.
  */
 export async function loadWeavon(source) {
   let resolved = await source;
   if (resolved === undefined || resolved === null) {
+    if (nativeAddon !== null) {
+      return new WeavonClient(createNativeCoreAdapter(nativeAddon));
+    }
     resolved = await resolveDefaultWasmPath();
   }
   if (typeof resolved === "string" || resolved instanceof URL) {

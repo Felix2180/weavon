@@ -427,6 +427,20 @@ pub trait Host: Send {
         }
     }
 
+    /// Runs a child process bounded by an optional wall-clock `deadline` and
+    /// `cancel` token, terminating the child if either fires before exit.
+    ///
+    /// The default delegates to [`Host::run_process_with`].
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<Instant>,
+        cancel: Option<&CancelToken>,
+    ) -> io::Result<ProcessOutput> {
+        let _ = (deadline, cancel);
+        self.run_process_with(request)
+    }
+
     /// Makes a new directory in `parent` whose name starts with `template`,
     /// and returns its path.
     fn create_temporary_directory(&mut self, parent: &str, _template: &str) -> io::Result<Text> {

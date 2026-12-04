@@ -1,12 +1,12 @@
 use std::io::{self, Write};
 
 use weavon_ast::json::{JsonError, JsonTape, JsonWriter};
-use weavon_core::{CancelToken, CompatMode, Output};
+use weavon_core::{CancelToken, Output};
 
-use crate::ServerLimits;
 use crate::convert::{self, Conversion, Message};
 use crate::http::{Deadline, Request, Response};
 use crate::params::Params;
+use crate::{ServerConfig, ServerLimits};
 
 const JSON: &str = "application/json;charset=utf-8";
 const PLAIN: &str = "text/plain;charset=utf-8";
@@ -20,11 +20,11 @@ const MAX_BATCH: usize = 256;
 
 /// The settings of one request: the byte limits, the deadline, the cancel
 /// token of its job, and the server mode.
-pub(crate) struct Scope {
+pub(crate) struct Scope<'a> {
     pub limits: ServerLimits,
     pub deadline: Deadline,
     pub cancel: CancelToken,
-    pub compat: CompatMode,
+    pub config: &'a ServerConfig,
 }
 
 pub(crate) fn route(request: Request, scope: &Scope) -> Response {
@@ -47,12 +47,9 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         return cap_response(preflight(request, method), limit);
     }
 
-    let path = path
-        .strip_suffix('/')
-        .filter(|path| !path.is_empty())
-        .unwrap_or(path);
-    let path = percent_decode(path, false);
+    let path = decode_path(path);
     let native = scope
+        .config
         .compat
         .is_native()
         .then(|| crate::v1::route(request, &path, query, scope))
@@ -107,6 +104,14 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         }
     }
     response
+}
+
+pub(crate) fn decode_path(path: &str) -> String {
+    let path = path
+        .strip_suffix('/')
+        .filter(|path| !path.is_empty())
+        .unwrap_or(path);
+    percent_decode(path, false)
 }
 
 fn cap_response(response: Response, limit: usize) -> Response {

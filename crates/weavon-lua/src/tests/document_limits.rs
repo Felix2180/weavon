@@ -3,7 +3,7 @@ use weavon_ast::{Attr, Block, Caption, Cell, Inline, MetaValue, Pandoc, Row, Tab
 use weavon_core::{Context, Error};
 
 use super::{TEST_LIMITS, environment, filter_in_mode};
-use crate::{LuaFilter, LuaRuntime, Mode, RuntimeLimits, apply_filter};
+use crate::{FilterEnvironment, LuaFilter, LuaRuntime, Mode, RuntimeLimits, apply_filter};
 
 /// Runs `test` on a thread with a 2 MB stack, as standing order 21b asks.
 fn on_small_stack(test: impl FnOnce() + Send + 'static) {
@@ -233,6 +233,53 @@ fn a_filter_function_cannot_grow_the_document_past_the_limit() {
             "{message}"
         );
     });
+}
+
+#[test]
+fn shared_inline_nodes_stop_at_the_ast_node_limit() {
+    let source = r#"
+function Pandoc(doc)
+    local child = pandoc.Str("word")
+    for _ = 1, 6 do
+        local parent = pandoc.Emph{}
+        parent.content = {child, child, child, child, child, child, child, child, child, child}
+        child = parent
+    end
+    doc.blocks = {pandoc.Para{child}}
+    return doc
+end
+"#;
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let start = std::time::Instant::now();
+        let error = filter_in_mode(mode, source).unwrap_err().to_string();
+        assert!(error.contains(crate::AST_NODE_LIMIT_MESSAGE), "{error}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn repeated_text_stops_at_the_ast_string_byte_limit() {
+    let mut context = Context::pure();
+    context.limits.max_output_size = 8192;
+    let filter = LuaFilter {
+        path: "string-limit.lua",
+        source: br#"
+function Pandoc(doc)
+    local text = pandoc.Str(string.rep("x", 3000))
+    doc.blocks = {pandoc.Para{text, text, text}}
+    return doc
+end
+"#,
+    };
+    let error = apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &FilterEnvironment::sandboxed("html"),
+        &mut context,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains(crate::AST_BYTE_LIMIT_MESSAGE), "{error}");
 }
 
 #[test]

@@ -352,6 +352,55 @@ fn each_mode_has_default_limits() {
 }
 
 #[test]
+fn the_sandboxed_filter_environment_selects_the_sandboxed_host_and_limits() {
+    let environment = FilterEnvironment::sandboxed("html");
+    assert_eq!(environment.format, "html");
+    assert_eq!(environment.mode, Mode::Sandboxed);
+    assert!(environment.sandbox);
+    assert_eq!(environment.limits, RuntimeLimits::for_mode(Mode::Sandboxed));
+}
+
+#[test]
+fn limited_modes_bound_all_four_lua_pattern_functions() {
+    use std::time::{Duration, Instant};
+
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let runtime = state(mode);
+        let start = Instant::now();
+        let error = error_text(run(
+            &runtime,
+            r#"string.find(string.rep("a", 20000), ".-.-.-.-.-b")"#,
+        ));
+        assert!(error.contains(crate::PATTERN_LIMIT_MESSAGE), "{error}");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        run(
+            &runtime,
+            r#"
+local subject = ("a"):rep(20000)
+local pattern = ".-.-.-.-.-b"
+assert(string.find(subject .. pattern, pattern, 1, true) == 20001)
+for _, call in ipairs {
+    function() return subject:match(pattern) end,
+    function() return subject:gmatch(pattern) end,
+    function() return subject:gsub(pattern, "") end,
+    function() return ("x"):rep(65537):find(".") end,
+    function() return ("x"):match(("x"):rep(257)) end,
+} do
+    local ok, err = pcall(call)
+    assert(not ok and err:find("the Lua string pattern exceeds the work limit", 1, true))
+end
+assert(("abc123"):match("^(%a+)(%d+)$") == "abc")
+assert(("a+b"):find("%+") == 2)
+assert(("%+*-"):gsub("[%%+*%-]", "") == "")
+assert(("abc"):gmatch("%a+")() == "abc")
+assert(("one one"):gsub("one", "two", 1) == "two one")
+"#,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn a_filter_in_restricted_mode_runs_and_has_no_system_access() {
     let mut doc = Pandoc {
         meta: Default::default(),

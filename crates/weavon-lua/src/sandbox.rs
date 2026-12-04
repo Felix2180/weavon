@@ -22,6 +22,7 @@ local type, error, select, tostring, tonumber, setmetatable, getmetatable =
 local pcall, load, ipairs, next, rawget, rawset = pcall, load, ipairs, next, rawget, rawset
 local sub, find, format, gsub, match, rep = string.sub, string.find, string.format,
   string.gsub, string.match, string.rep
+local byte = string.byte
 local concat, unpack, pack = table.concat, table.unpack, table.pack
 local mathtype = math.type
 
@@ -214,16 +215,45 @@ local function read_line(file, keep)
   return sub(data, pos + 1, keep and stop or stop - 1)
 end
 
+local function skip_sign(data, pos)
+  local sign = sub(data, pos, pos)
+  return pos + ((sign == '+' or sign == '-') and 1 or 0)
+end
+
+local function skip_digits(data, pos, hex)
+  while true do
+    local digit = byte(data, pos)
+    if not digit or not (digit >= 48 and digit <= 57
+        or hex and (digit >= 65 and digit <= 70 or digit >= 97 and digit <= 102)) then
+      return pos
+    end
+    pos = pos + 1
+  end
+end
+
 local function read_number(file)
-  local data = file.data
-  local start = match(data, '^[ \t\n\v\f\r]*()', file.pos + 1)
-  local numeral = match(data, '^[+-]?0[xX][%x]*%.?[%x]*[pP][+-]?%d+', start)
-    or match(data, '^[+-]?0[xX][%x]*%.?[%x]*', start)
-    or match(data, '^[+-]?%d*%.?%d*[eE][+-]?%d+', start)
-    or match(data, '^[+-]?%d*%.?%d*', start)
-    or ''
-  file.pos = start - 1 + #numeral
-  return tonumber(numeral)
+  local data, start = file.data, file.pos + 1
+  -- Scan only the numeric field. The rest of the file can be large.
+  while true do
+    local space = byte(data, start)
+    if not space or not (space == 32 or space >= 9 and space <= 13) then break end
+    start = start + 1
+  end
+  local pos = skip_sign(data, start)
+  local prefix = sub(data, pos, pos + 1)
+  local hex = prefix == '0x' or prefix == '0X'
+  if hex then pos = pos + 2 end
+  pos = skip_digits(data, pos, hex)
+  if sub(data, pos, pos) == '.' then pos = skip_digits(data, pos + 1, hex) end
+  local exponent = sub(data, pos, pos)
+  if (hex and (exponent == 'p' or exponent == 'P'))
+      or (not hex and (exponent == 'e' or exponent == 'E')) then
+    local first = skip_sign(data, pos + 1)
+    local last = skip_digits(data, first, false)
+    if last > first then pos = last end
+  end
+  file.pos = pos - 1
+  return tonumber(sub(data, start, pos - 1))
 end
 
 local function read_one(file, how)

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use weavon_core::{CancelToken, CompatMode, Error, Result};
 
-use crate::http::{Deadline, Request, RequestReader, Response, write_response};
+use crate::http::{Deadline, ReadError, Request, RequestReader, Response, write_response};
 use crate::metrics::{self, ActiveJobs, ServerMetrics};
 use crate::routes::{self, Scope};
 use crate::{ServerConfig, ServerLimits, v1};
@@ -70,12 +70,12 @@ impl Drop for ServerHandle {
     }
 }
 
-/// Starts a server in the background with the default byte limits.
+/// Starts a server in the background with the default resource limits.
 pub fn bind_server(config: &ServerConfig) -> io::Result<ServerHandle> {
     bind_server_with_limits(config, ServerLimits::default())
 }
 
-/// Starts a server in the background with the specified byte limits.
+/// Starts a server in the background with the specified resource limits.
 pub fn bind_server_with_limits(
     config: &ServerConfig,
     limits: ServerLimits,
@@ -83,7 +83,7 @@ pub fn bind_server_with_limits(
     let listener = listen(config)?;
     let addr = listener.local_addr()?;
     let timeout = Duration::from_secs(config.timeout_secs);
-    let service = Service::new(limits, timeout, config.compat)?;
+    let service = Service::new(limits, timeout, config)?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     let task = thread::Builder::new()
@@ -106,7 +106,7 @@ pub fn run_server(config: &ServerConfig) -> Result<()> {
 fn run(config: &ServerConfig) -> io::Result<()> {
     let listener = listen(config)?;
     let timeout = Duration::from_secs(config.timeout_secs);
-    let service = Service::new(ServerLimits::default(), timeout, config.compat)?;
+    let service = Service::new(ServerLimits::default(), timeout, config)?;
     {
         let mut stderr = io::stderr().lock();
         writeln!(
@@ -129,6 +129,7 @@ fn listen(config: &ServerConfig) -> io::Result<TcpListener> {
 struct Shared {
     limits: ServerLimits,
     compat: CompatMode,
+    allow_inline_lua: bool,
     metrics: ServerMetrics,
     jobs: ActiveJobs,
     /// Set when the server stops: an idle persistent connection closes.
@@ -140,10 +141,11 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(limits: ServerLimits, compat: CompatMode) -> Self {
+    fn new(limits: ServerLimits, config: &ServerConfig) -> Self {
         Self {
             limits,
-            compat,
+            compat: config.compat,
+            allow_inline_lua: config.compat.is_native() && config.allow_inline_lua_filters,
             metrics: ServerMetrics::default(),
             jobs: ActiveJobs::default(),
             stopping: AtomicBool::new(false),
@@ -192,9 +194,11 @@ struct Service {
 }
 
 impl Service {
-    fn new(limits: ServerLimits, timeout: Duration, compat: CompatMode) -> io::Result<Self> {
+    fn new(limits: ServerLimits, timeout: Duration, config: &ServerConfig) -> io::Result<Self> {
+        let limits = v1::lua_limits(limits, config)?;
         let preparation = Preparation::start(timeout)?;
-        let shared = Arc::new(Shared::new(limits, compat));
+        let shared = Arc::new(Shared::new(limits, config));
+        let config = config.clone();
         let conversions = Workers::start(
             "weavon-conversion",
             CONVERSION_WORKERS,
@@ -205,7 +209,7 @@ impl Service {
                         limits,
                         deadline,
                         cancel: cancel.clone(),
-                        compat,
+                        config: &config,
                     };
                     routes::route(request, &scope)
                 })
@@ -469,25 +473,23 @@ fn serve_request<'a>(
         send_timeout(stream, conn_deadline, true);
         return false;
     }
-    let mut request = match reader.head() {
+    let native = shared.compat.is_native();
+    let mut request = match reader.head(shared.allow_inline_lua) {
         Ok(request) => request,
         Err(error) => {
             if let Some(status) = error.status() {
                 respond(status);
-                send(
-                    stream,
-                    Response::empty(status),
-                    false,
-                    deadline,
-                    conn_deadline,
-                    true,
-                );
+                let response = if error == ReadError::LuaHeaderLimit {
+                    v1::lua_header_too_large()
+                } else {
+                    Response::empty(status)
+                };
+                send(stream, response, false, deadline, conn_deadline, true);
             }
             return false;
         }
     };
     let is_head = request.method == "HEAD";
-    let native = shared.compat.is_native();
     let structured = native && v1::handles(&request.target);
     request.body = match reader.body(&request, shared.limits.max_body_bytes) {
         Ok(body) => body,
@@ -889,7 +891,7 @@ mod tests {
             });
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), CompatMode::Pandoc3_13);
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -913,7 +915,7 @@ mod tests {
 
     #[test]
     fn keep_alive_places_are_limited_and_come_back() {
-        let shared = Shared::new(ServerLimits::default(), CompatMode::Pandoc3_13);
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
         let places: Vec<_> = (0..MAX_KEEP_ALIVE)
             .map(|_| shared.reserve_keep_alive())
             .collect();
@@ -937,7 +939,7 @@ mod tests {
             run_conversion(job, |_, _, _| Response::empty(200));
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), CompatMode::Pandoc3_13);
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client

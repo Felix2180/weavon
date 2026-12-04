@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 mod cgi;
 mod citations;
 mod cli;
@@ -18,6 +20,10 @@ pub use cli::{ServerArgError, ServerCliAction, parse_server_args};
 pub use server::{ServerHandle, bind_server, bind_server_with_limits, run_server};
 pub use weavon_core::CompatMode;
 
+const MAX_LUA_INSTRUCTIONS: u64 = 10_000_000;
+const MAX_LUA_MEMORY_BYTES: usize = 32 << 20;
+const MAX_LUA_FILTER_BYTES: usize = 64 << 10;
+
 /// Settings for the HTTP conversion service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -31,6 +37,20 @@ pub struct ServerConfig {
     /// the Pandoc 3.13 routes. [`CompatMode::Native`] also serves `/healthz`,
     /// `/metrics` and the `/v1/` routes.
     pub compat: CompatMode,
+    /// Lua source by filter name. Native `/v1/convert` selects a filter
+    /// with `lua_filter=<name>`. The server checks the names and source sizes
+    /// when it starts.
+    pub lua_filters: BTreeMap<String, String>,
+    /// Permits native `/v1/convert` to accept a UTF-8 Lua filter in the
+    /// `X-Weavon-Lua-Filter` header. Use standard Base64 with padding.
+    /// The default is `false`.
+    ///
+    /// The sandbox restricts files to a virtual file system and limits Lua
+    /// memory, instructions, document tree expansion, and pattern matching.
+    /// Enable inline filters for trusted clients. Authenticate clients when
+    /// the service is reachable over a network. For untrusted multi-tenant
+    /// deployments, run conversions in isolated processes.
+    pub allow_inline_lua_filters: bool,
 }
 
 impl ServerConfig {
@@ -49,17 +69,28 @@ impl Default for ServerConfig {
             timeout_secs: 2,
             bind_addr: "0.0.0.0".into(),
             compat: CompatMode::Pandoc3_13,
+            lua_filters: BTreeMap::new(),
+            allow_inline_lua_filters: false,
         }
     }
 }
 
-/// Byte limits for the HTTP conversion service.
+/// Resource limits for the HTTP conversion service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerLimits {
     /// Maximum number of bytes in a request body after transfer decoding.
     pub max_body_bytes: usize,
     /// Maximum number of bytes in a response body.
     pub max_response_bytes: usize,
+    /// Maximum number of Lua instructions per request. The server caps this
+    /// value at 10,000,000. The runtime checks the count every 1,000 instructions.
+    pub max_lua_instructions: u64,
+    /// Maximum number of bytes in one Lua state. The server caps this value
+    /// at 32 MiB and requires a positive value when Lua filters are enabled.
+    pub max_lua_memory_bytes: usize,
+    /// Maximum number of UTF-8 bytes in a Lua script. The server caps this
+    /// value at 64 KiB. For inline scripts, it counts bytes after Base64 decoding.
+    pub max_lua_filter_bytes: usize,
 }
 
 impl Default for ServerLimits {
@@ -67,6 +98,9 @@ impl Default for ServerLimits {
         Self {
             max_body_bytes: 16 << 20,
             max_response_bytes: 32 << 20,
+            max_lua_instructions: MAX_LUA_INSTRUCTIONS,
+            max_lua_memory_bytes: MAX_LUA_MEMORY_BYTES,
+            max_lua_filter_bytes: MAX_LUA_FILTER_BYTES,
         }
     }
 }

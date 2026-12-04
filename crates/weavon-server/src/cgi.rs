@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use weavon_core::{CancelToken, CompatMode};
+use weavon_core::CancelToken;
 
 use crate::http::{Deadline, Request, Response};
 use crate::routes::{self, Scope};
@@ -92,7 +92,7 @@ fn handle(method: String, deadline: Deadline) -> Response {
         limits,
         deadline,
         cancel: CancelToken::new(),
-        compat: CompatMode::Pandoc3_13,
+        config: &crate::ServerConfig::default(),
     };
     routes::route_path(&request, &path, &query, &scope)
 }

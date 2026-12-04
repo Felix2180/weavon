@@ -4,6 +4,9 @@ use std::net::{Ipv6Addr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub(crate) const LUA_FILTER_HEADER: &str = "x-weavon-lua-filter";
+const LUA_HEADER_BYTES: usize =
+    crate::MAX_LUA_FILTER_BYTES.div_ceil(3) * 4 + LUA_FILTER_HEADER.len() + 4;
 const MAX_HEADER_BYTES: usize = 64 << 10;
 const MAX_HEADER_COUNT: usize = 128;
 const MAX_FRAMING_BYTES: usize = 64 << 10;
@@ -101,6 +104,7 @@ impl Response {
         match self.status {
             200 => "OK",
             400 => "Bad Request",
+            403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
             406 => "Not Acceptable",
@@ -213,6 +217,7 @@ impl Write for Socket<'_> {
 pub(crate) enum ReadError {
     BadRequest,
     HeaderLimit,
+    LuaHeaderLimit,
     BodyLimit,
     Expectation,
     Timeout,
@@ -222,7 +227,7 @@ pub(crate) enum ReadError {
 impl ReadError {
     pub fn status(&self) -> Option<u16> {
         Some(match self {
-            Self::BadRequest => 400,
+            Self::BadRequest | Self::LuaHeaderLimit => 400,
             Self::HeaderLimit => 431,
             Self::BodyLimit => 413,
             Self::Expectation => 417,
@@ -250,8 +255,8 @@ impl<'a> RequestReader<'a> {
         Self(BufReader::new(Socket { stream, deadline }))
     }
 
-    pub fn head(&mut self) -> ReadResult<Request> {
-        read_head(&mut self.0)
+    pub fn head(&mut self, allow_inline_lua: bool) -> ReadResult<Request> {
+        read_head(&mut self.0, allow_inline_lua)
     }
 
     /// Sets the deadline of the next request on the connection.
@@ -342,7 +347,7 @@ fn read_line(
     }
 }
 
-fn read_head(reader: &mut impl BufRead) -> ReadResult<Request> {
+fn read_head(reader: &mut impl BufRead, allow_inline_lua: bool) -> ReadResult<Request> {
     let mut line = Vec::new();
     let mut remaining = MAX_HEADER_BYTES;
     read_line(reader, &mut line, &mut remaining, ReadError::HeaderLimit)?;
@@ -357,6 +362,9 @@ fn read_head(reader: &mut impl BufRead) -> ReadResult<Request> {
         return Err(ReadError::BadRequest);
     }
     let target = request_target(method, target).ok_or(ReadError::BadRequest)?;
+    let lua_header = allow_inline_lua && method == "POST" && crate::v1::is_convert_target(&target);
+    // Reserve space for Base64 expansion while keeping the regular header limit.
+    let mut total_remaining = remaining + if lua_header { LUA_HEADER_BYTES } else { 0 };
     let require_host = version == "HTTP/1.1";
     let mut request = Request {
         method: method.to_owned(),
@@ -366,14 +374,37 @@ fn read_head(reader: &mut impl BufRead) -> ReadResult<Request> {
         keep_alive: false,
     };
     loop {
-        read_line(reader, &mut line, &mut remaining, ReadError::HeaderLimit)?;
+        let result = read_line(
+            reader,
+            &mut line,
+            &mut total_remaining,
+            ReadError::HeaderLimit,
+        );
+        if result == Err(ReadError::HeaderLimit)
+            && lua_header
+            && line
+                .get(..=LUA_FILTER_HEADER.len())
+                .and_then(|prefix| prefix.strip_suffix(b":"))
+                .is_some_and(|name| name.eq_ignore_ascii_case(LUA_FILTER_HEADER.as_bytes()))
+        {
+            return Err(ReadError::LuaHeaderLimit);
+        }
+        result?;
         if line.is_empty() {
+            if remaining < 2 {
+                return Err(ReadError::HeaderLimit);
+            }
             break;
         }
         if request.headers.len() == MAX_HEADER_COUNT {
             return Err(ReadError::HeaderLimit);
         }
         let (name, value) = parse_field(&line)?;
+        if !lua_header || name != LUA_FILTER_HEADER {
+            remaining = remaining
+                .checked_sub(line.len() + 2)
+                .ok_or(ReadError::HeaderLimit)?;
+        }
         request.headers.push((name, value));
     }
     {
@@ -684,7 +715,8 @@ mod tests {
             client
         });
         let (stream, _) = listener.accept().unwrap();
-        let request = RequestReader::new(&stream, Deadline::new(Duration::from_secs(10))).head();
+        let request =
+            RequestReader::new(&stream, Deadline::new(Duration::from_secs(10))).head(false);
         assert_eq!(
             request.map(|request| request.target),
             Ok("/version".to_owned())
@@ -715,7 +747,7 @@ mod tests {
             ("GET / HTTP/1.0\r\n\r\n", false),
             ("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", false),
         ] {
-            let request = read_head(&mut bytes.as_bytes()).unwrap();
+            let request = read_head(&mut bytes.as_bytes(), false).unwrap();
             assert_eq!(request.keep_alive, keep_alive, "{bytes:?}");
         }
     }
@@ -758,7 +790,8 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let request = RequestReader::new(&stream, Deadline::new(Duration::from_millis(200))).head();
+        let request =
+            RequestReader::new(&stream, Deadline::new(Duration::from_millis(200))).head(false);
         assert_eq!(request.err(), Some(ReadError::Timeout));
         drop(client);
     }

@@ -19,6 +19,12 @@
 //! default is `mathml`. In native mode, `svg` converts TeX math to inline
 //! SVG during the conversion (ADR 31), so the page needs no script.
 //!
+//! In native mode, `POST /v1/convert` accepts one Lua filter. Use
+//! `lua_filter=<name>` for a registered filter or `X-Weavon-Lua-Filter`
+//! for inline source when the server permits it. A request with both forms
+//! or a repeated filter parameter or header gives 400. The filter runs on
+//! the parsed document before cleaning, URL resolution and writing.
+//!
 //! An error has a JSON body `{"error":"..."}`. A response that is larger
 //! than the response byte limit gives 400, because the request input causes
 //! it.
@@ -36,13 +42,17 @@ use weavon::rag::{
     ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
 };
 use weavon_core::{
-    CompatMode, Context, Error, Extension, HtmlMathMethod, Output, PureHost, WriterOptions,
+    CompatMode, Context, Error, Extension, HtmlMathMethod, Output, PureHost, Reader, WriterOptions,
     default_extensions, render_human, render_json, render_sarif, sniff_format,
 };
 
 use crate::convert::{compile_template, conversion_limits, file_budget};
 use crate::http::{Request, Response};
-use crate::routes::{Scope, percent_decode};
+use crate::routes::{Scope, decode_path, percent_decode};
+
+mod lua;
+
+pub(crate) use lua::lua_limits;
 
 /// The response header fields that a browser client can read.
 pub(crate) const EXPOSED_HEADERS: &str = "X-Weavon-Detected-Format, X-Weavon-Duration-Ms";
@@ -59,12 +69,18 @@ const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml
 const ODT: &str = "application/vnd.oasis.opendocument.text";
 const EPUB: &str = "application/epub+zip";
 const PDF: &str = "application/pdf";
+const LUA_SOURCE_TOO_LARGE: &str = "The Lua filter exceeds the source byte limit.";
 
 /// Returns `true` when `target` names a `/v1/` route.
 pub(crate) fn handles(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or_default();
     let path = percent_decode(path, false);
     path == "/v1" || path.starts_with("/v1/")
+}
+
+pub(crate) fn is_convert_target(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or_default();
+    decode_path(path) == "/v1/convert"
 }
 
 /// Serves a `/v1/` route. Returns `None` for each other path.
@@ -115,6 +131,10 @@ pub(crate) fn read_error(status: u16) -> Response {
 /// The JSON error response for a request that passed its deadline.
 pub(crate) fn timed_out() -> Response {
     read_error(503)
+}
+
+pub(crate) fn lua_header_too_large() -> Response {
+    Failure::bad(LUA_SOURCE_TOO_LARGE).response()
 }
 
 type Outcome = Result<Response, Failure>;
@@ -195,7 +215,7 @@ fn context(scope: &Scope, mode: CompatMode) -> Context {
 }
 
 /// Returns a check that is `true` while the request has time and no cancel.
-fn running(scope: &Scope) -> impl FnMut() -> bool + '_ {
+fn running<'a>(scope: &'a Scope<'_>) -> impl FnMut() -> bool + 'a {
     || !scope.cancel.is_cancelled() && !scope.deadline.remaining().is_zero()
 }
 
@@ -330,6 +350,7 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
             "base_url",
             "compat",
             "math",
+            "lua_filter",
         ],
     )?;
     let mode = match query.get("compat") {
@@ -338,13 +359,19 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
             Failure::bad("The query parameter 'compat' must be native or pandoc-3.13.")
         })?,
     };
+    let lua = lua::source(request, &query, scope, mode)?;
     let math = math_method(query.get("math"), mode)?;
     let from = query.get("from").filter(|from| !from.is_empty());
     check_reader(from, mode)?;
+    let bytes = if mode.is_native() {
+        native_text_bytes(&request.body, from)?
+    } else {
+        Cow::Borrowed(request.body.as_slice())
+    };
     let to = query.get("to").unwrap_or("html");
     // PDF is a native output. In compat mode, `pdf` is an unknown writer.
     if mode.is_native() && formats::format_spec_with_mode(to, mode).name == "pdf" {
-        return convert_pdf(request, &query, from, scope);
+        return convert_pdf(&bytes, &query, from, lua.as_deref(), scope);
     }
     let writer = writer_name(to, mode)?;
     let standalone = query.flag("standalone")?;
@@ -369,8 +396,15 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
                 compile_template(None, &writer, &mut file_budget(), &mut context).map_err(fail)?;
         }
     }
-    let result = convert_bytes(&request.body, None, &options, &mut context).map_err(fail)?;
-    let (body, binary) = match result.output {
+    let (output, detected) = match lua.as_deref() {
+        #[cfg(feature = "lua")]
+        Some(source) => lua::convert(&bytes, &options, source, &mut context, scope)?,
+        _ => {
+            let result = convert_bytes(&bytes, None, &options, &mut context).map_err(fail)?;
+            (result.output, result.resolved_from)
+        }
+    };
+    let (body, binary) = match output {
         Output::Binary(bytes) => (bytes, true),
         Output::Text(mut text) => {
             if !standalone && !text.is_empty() && !text.ends_with('\n') {
@@ -382,8 +416,40 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let mut response = reply(output_type(&writer, binary), body, scope)?;
     response
         .headers
-        .push(("X-Weavon-Detected-Format", result.resolved_from.into()));
+        .push(("X-Weavon-Detected-Format", detected.into()));
     Ok(response)
+}
+
+/// Converts text with a UTF-16 byte order mark to UTF-8 for the shared readers.
+fn native_text_bytes<'a>(bytes: &'a [u8], from: Option<&str>) -> Result<Cow<'a, [u8]>, Failure> {
+    let (units, little_endian) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (rest, true),
+        [0xfe, 0xff, rest @ ..] => (rest, false),
+        _ => return Ok(Cow::Borrowed(bytes)),
+    };
+    let mode = CompatMode::Native;
+    let input = from.unwrap_or_else(|| sniff_format(bytes).format);
+    let spec = formats::format_spec_with_mode(input, mode);
+    if matches!(
+        formats::reader_with_mode(&spec.name, mode),
+        Some(Reader::Binary(_))
+    ) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let invalid = || Failure::bad("The input is not valid UTF-16.");
+    let (pairs, remainder) = units.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(invalid());
+    }
+    let read_unit: fn([u8; 2]) -> u16 = if little_endian {
+        u16::from_le_bytes
+    } else {
+        u16::from_be_bytes
+    };
+    let text = char::decode_utf16(pairs.iter().copied().map(read_unit))
+        .collect::<Result<String, _>>()
+        .map_err(|_| invalid())?;
+    Ok(Cow::Owned(text.into_bytes()))
 }
 
 /// Decodes the `math` query parameter of `POST /v1/convert`. SVG math is a
@@ -404,31 +470,51 @@ fn math_method(value: Option<&str>, mode: CompatMode) -> Result<HtmlMathMethod, 
 
 /// `POST /v1/convert?to=pdf`: reads the body in native mode and writes PDF
 /// with the embedded engine.
-fn convert_pdf(request: &Request, query: &Query, from: Option<&str>, scope: &Scope) -> Outcome {
+fn convert_pdf(
+    bytes: &[u8],
+    query: &Query,
+    from: Option<&str>,
+    lua: Option<&str>,
+    scope: &Scope,
+) -> Outcome {
     // A PDF is always a complete document, so `standalone` changes nothing.
     query.flag("standalone")?;
     let clean = query.flag("clean")?;
     let main_content = query.flag("main_content")?;
     let base_url = query.get("base_url").filter(|base| !base.is_empty());
     let detected = formats::format_spec_with_mode(
-        from.unwrap_or_else(|| sniff_format(&request.body).format),
+        from.unwrap_or_else(|| sniff_format(bytes).format),
         CompatMode::Native,
     )
     .name
     .to_string();
     let mut context = context(scope, CompatMode::Native);
-    let mut read = read_body(request, from, main_content, &mut context, scope)?;
-    if clean {
-        clean_ast_for_llm(&mut read.document, base_url);
-    } else if let Some(base) = base_url {
-        resolve_relative_urls(&mut read.document, base);
-    }
-    let body = write_pdf(&read.document, &mut context, scope)?;
+    let mut read = read_body(bytes, from, main_content, &mut context, scope)?;
+    let body = (|| {
+        #[cfg(feature = "lua")]
+        if let Some(source) = lua {
+            lua::apply(&mut read.document, source, "pdf", &mut context, scope)?;
+        }
+        #[cfg(not(feature = "lua"))]
+        let _ = lua;
+        clean_or_resolve(&mut read.document, clean, base_url);
+        write_pdf(&read.document, &mut context, scope)
+    })();
+    weavon_ast::drop_deep(read.document);
+    let body = body?;
     let mut response = reply(PDF, body, scope)?;
     response
         .headers
         .push(("X-Weavon-Detected-Format", detected.into()));
     Ok(response)
+}
+
+fn clean_or_resolve(document: &mut weavon_ast::Pandoc, clean: bool, base_url: Option<&str>) {
+    if clean {
+        clean_ast_for_llm(document, base_url);
+    } else if let Some(base) = base_url {
+        resolve_relative_urls(document, base);
+    }
 }
 
 /// Writes PDF with the embedded engine. The engine works in memory and its
@@ -624,14 +710,14 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
 
 /// Reads the body in native mode.
 fn read_body(
-    request: &Request,
+    bytes: &[u8],
     from: Option<&str>,
     main_content: bool,
     context: &mut Context,
     scope: &Scope,
 ) -> Result<ReadDocument, Failure> {
     check_reader(from, CompatMode::Native)?;
-    read_bytes(&request.body, "input", from, main_content, false, context)
+    read_bytes(bytes, "input", from, main_content, false, context)
         .map_err(|error| Failure::from_error(error, scope))
 }
 
@@ -659,17 +745,13 @@ fn chunk(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let from = query.get("from").filter(|from| !from.is_empty());
     let mut context = context(scope, CompatMode::Native);
     let mut read = read_body(
-        request,
+        &request.body,
         from,
         query.flag("main_content")?,
         &mut context,
         scope,
     )?;
-    if clean {
-        clean_ast_for_llm(&mut read.document, base_url);
-    } else if let Some(base) = base_url {
-        resolve_relative_urls(&mut read.document, base);
-    }
+    clean_or_resolve(&mut read.document, clean, base_url);
     let chunks = chunk_document(&read.document, &options, &mut context)
         .map_err(|error| Failure::from_error(error, scope))?;
     reply(NDJSON, chunks_to_jsonl(&chunks).into_bytes(), scope)
@@ -687,7 +769,7 @@ fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
     }
     let from = query.get("from").filter(|from| !from.is_empty());
     let mut context = context(scope, CompatMode::Native);
-    let read = read_body(request, from, false, &mut context, scope)?;
+    let read = read_body(&request.body, from, false, &mut context, scope)?;
     let options = LintOptions {
         check_local_files: false,
         ..LintOptions::default()
@@ -751,7 +833,7 @@ mod tests {
             limits: crate::ServerLimits::default(),
             deadline: crate::http::Deadline::new(std::time::Duration::from_secs(5)),
             cancel: weavon_core::CancelToken::new(),
-            compat: CompatMode::Native,
+            config: &crate::ServerConfig::default().with_compat(CompatMode::Native),
         };
         let failure = Failure::from_error(Error::Io("/home/user/secret".into()), &scope);
         assert_eq!(failure.status, 500);
@@ -783,7 +865,7 @@ mod tests {
             limits: crate::ServerLimits::default(),
             deadline: crate::http::Deadline::new(std::time::Duration::from_secs(60)),
             cancel: weavon_core::CancelToken::new(),
-            compat: CompatMode::Native,
+            config: &crate::ServerConfig::default().with_compat(CompatMode::Native),
         };
         scope.cancel.cancel();
         let started = Instant::now();

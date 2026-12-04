@@ -1,0 +1,31 @@
+[package]
+name = "weavon-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+description = "Zero-copy PyO3 native extension for Weavon"
+repository = "https://github.com/weavon/weavon"
+homepage = "https://weavon.github.io/weavon/"
+authors = ["The Weavon contributors"]
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py39"] }
+serde_json = "1"
+weavon = { path = "../../../crates/weavon", features = ["reader-pdf"] }
+weavon-ast = { path = "../../../crates/weavon-ast" }
+weavon-core = { path = "../../../crates/weavon-core" }
+weavon-data = { path = "../../../crates/weavon-data" }
+weavon-pdf = { path = "../../../crates/weavon-pdf" }
+
+[profile.dev]
+debug = false
+
+[profile.release]
+debug = false
+
+[workspace]

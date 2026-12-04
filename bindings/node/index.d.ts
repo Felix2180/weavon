@@ -100,15 +100,21 @@ export type MetaValue =
   | { t: "MetaInlines"; c: Inline[] }
   | { t: "MetaBlocks"; c: Block[] };
 
-/** A Pandoc document. */
+/** A plain Pandoc JSON AST document object. */
 export interface Document {
   "pandoc-api-version": number[];
   meta: Record<string, MetaValue>;
   blocks: Block[];
 }
 
+/** Alias for `Document` (the plain Pandoc JSON AST shape). */
+export type AstDocument = Document;
+
+/** Alias for `Document` (the plain Pandoc JSON AST shape). */
+export type PandocDocument = Document;
+
 /** The result of a visitor. `undefined` keeps the node. An array replaces it with 0 or more nodes. */
-export type VisitResult<T> = T | T[] | undefined | void;
+export type VisitResult<T> = T | T[] | null | undefined | void;
 
 /** The visitors of `walk`. */
 export interface WalkVisitors {
@@ -123,7 +129,9 @@ export declare const PANDOC_API_VERSION: readonly number[];
 /** Applies filter visitors to each node, bottom-up, and returns a new document. */
 export declare function walk(doc: Document, visitors?: WalkVisitors): Document;
 /** Returns the plain text of a document, a node, a metadata value or an array of nodes. */
-export declare function stringify(value: Document | Block | Inline | MetaValue | ReadonlyArray<Block | Inline>): string;
+export declare function stringify(
+  value: Document | Block | Inline | MetaValue | ReadonlyArray<Block | Inline>,
+): string;
 /** The deepest JSON nesting that `walk` and `stringify` accept. A deeper value gives a `WeavonError`. */
 export declare const MAX_WALK_DEPTH: number;
 
@@ -174,6 +182,146 @@ export declare function metaBlocks(blocks: Iterable<Block>): MetaValue;
 export declare function metaList(values: Iterable<MetaValue>): MetaValue;
 export declare function metaMap(entries: Record<string, MetaValue>): MetaValue;
 export declare function doc(blocks?: Iterable<Block>, meta?: Record<string, MetaValue>): Document;
+
+// Zero-copy native N-API + seamless WASM fallback API.
+
+/** Active backend identifier: `"native"` for the N-API addon, `"wasm"` for WebAssembly fallback. */
+export type BackendKind = "native" | "wasm";
+
+/** Returns `"native"` when the N-API addon is loaded, or `"wasm"` otherwise. */
+export declare function backend(): BackendKind;
+
+/** Progress event emitted during conversion stages. */
+export interface ProgressEvent {
+  stage: string;
+  fileIndex?: number;
+  fileTotal?: number;
+  message?: string;
+}
+
+/** Cooperative cancellation token for sync and async conversions. */
+export declare class CancelToken {
+  constructor();
+  cancel(): void;
+  readonly isCancelled: boolean;
+}
+
+/** Selective-conversion AST callbacks keyed by Pandoc node type name. */
+export type SelectiveWalkCallbacks = {
+  [K in Block["t"]]?: (node: Extract<Block, { t: K }>) => VisitResult<Block>;
+} & {
+  [K in Inline["t"]]?: (node: Extract<Inline, { t: K }>) => VisitResult<Inline>;
+} & {
+  Block?: (node: Block) => VisitResult<Block>;
+  Inline?: (node: Inline) => VisitResult<Inline>;
+  block?: (node: Block) => VisitResult<Block>;
+  inline?: (node: Inline) => VisitResult<Inline>;
+};
+
+export interface NativeParseOptions extends ParseOptions {
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+export interface ToFormatOptions {
+  compat?: "native" | "pandoc-3.13";
+  standalone?: boolean;
+  math?: "mathml" | "plain" | "svg";
+  sourceDateEpoch?: number;
+  media?: Record<string, string | BinaryInput>;
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+export interface ToPdfOptions {
+  preset?: "article" | "report" | "book" | "letter" | "resume" | "slides";
+  standard?: string | string[];
+  css?: string;
+  sourceDateEpoch?: number;
+  media?: Record<string, string | BinaryInput>;
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+export interface DocChunkOptions {
+  maxTokens?: number;
+  overlap?: number;
+  overlapTokens?: number;
+  clean?: boolean;
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+export interface DocLintOptions {
+  format?: "json" | "sarif" | "human";
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+export interface NativeConvertOptions extends Omit<ConvertOptions, "input" | "inputBase64"> {
+  cancelToken?: CancelToken;
+  progress?: (event: ProgressEvent) => void;
+}
+
+/**
+ * In-memory managed Weavon document returned by `Document.parse(...)`.
+ *
+ * On the native backend this holds the Rust `Pandoc` AST directly (`Arc<Mutex<Option<Pandoc>>>`)
+ * with zero-copy selective-conversion `walk()`. On the WASM fallback it wraps the AST transparently.
+ */
+export interface NativeDocument {
+  toFormat(to: string, options?: ToFormatOptions): string | Buffer;
+  toPdf(options?: ToPdfOptions): Buffer;
+  toJson(): string;
+  blockCount(): number;
+  meta(): Record<string, unknown>;
+  walk(callbacks: SelectiveWalkCallbacks): this;
+  chunks(options?: DocChunkOptions): WeavonChunk[];
+  lint(options?: DocLintOptions & { format: "human" }): string;
+  lint(options?: DocLintOptions & { format: "sarif" }): Record<string, unknown>;
+  lint(options?: DocLintOptions): LintFinding[];
+}
+
+/** Alias for `NativeDocument`. */
+export type WeavonDocument = NativeDocument;
+
+/** Runtime constructor/namespace for managed Weavon documents (`Document.parse(...)`). */
+export interface NativeDocumentConstructor {
+  readonly prototype: NativeDocument;
+  new (internal: never): NativeDocument;
+  parse(input: string | BinaryInput, options?: NativeParseOptions): NativeDocument;
+}
+
+/**
+ * Runtime value for managed in-memory documents (`Document.parse(...)` and `x instanceof Document`).
+ *
+ * In TypeScript type position, `Document` preserves backward compatibility as the plain Pandoc
+ * JSON AST interface (`AstDocument`); use `NativeDocument` / `WeavonDocument` to annotate
+ * instances returned by `Document.parse(...)`.
+ */
+export declare const Document: NativeDocumentConstructor;
+
+export declare function version(): WeavonVersion;
+export declare function convert(input: string | BinaryInput, options?: NativeConvertOptions): string | Buffer;
+export declare function convert(options: ConvertOptions & { cancelToken?: CancelToken; progress?: (event: ProgressEvent) => void }): string | Buffer;
+export declare function convertAsync(input: string | BinaryInput, options?: NativeConvertOptions): Promise<string | Buffer>;
+export declare function convertAsync(options: ConvertOptions & { cancelToken?: CancelToken; progress?: (event: ProgressEvent) => void }): Promise<string | Buffer>;
+export declare function diff(
+  oldInput: string | BinaryInput,
+  newInput: string | BinaryInput,
+  options?: Omit<DiffOptions, "old" | "new"> & { oldFormat?: string; newFormat?: string; cancelToken?: CancelToken },
+): string | Buffer;
+export declare function diff(options: DiffOptions & { cancelToken?: CancelToken }): string | Buffer;
+export declare function chunk(
+  input: string | BinaryInput,
+  options?: Omit<ChunkOptions, "input"> & { overlap?: number; cancelToken?: CancelToken },
+): WeavonChunk[];
+export declare function chunk(options: ChunkOptions & { overlap?: number; cancelToken?: CancelToken }): WeavonChunk[];
+export declare function lint(
+  input: string | BinaryInput,
+  options?: Omit<LintOptions, "input"> & { cancelToken?: CancelToken },
+): LintFinding[] | Record<string, unknown> | string;
+export declare function lint(options: LintOptions & { cancelToken?: CancelToken }): LintFinding[] | Record<string, unknown> | string;
 
 // The client.
 

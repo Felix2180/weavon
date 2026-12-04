@@ -1,0 +1,34 @@
+[package]
+name = "weavon-napi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+description = "Zero-copy Node.js N-API native addon for Weavon"
+repository = "https://github.com/weavon/weavon"
+homepage = "https://weavon.github.io/weavon/"
+authors = ["The Weavon contributors"]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3.16.3", default-features = false, features = ["napi8", "dyn-symbols", "serde-json"] }
+napi-derive = "3.7.2"
+serde_json = "1"
+weavon = { path = "../../../crates/weavon", features = ["reader-pdf"] }
+weavon-ast = { path = "../../../crates/weavon-ast" }
+weavon-core = { path = "../../../crates/weavon-core" }
+weavon-data = { path = "../../../crates/weavon-data" }
+weavon-pdf = { path = "../../../crates/weavon-pdf" }
+
+[build-dependencies]
+napi-build = "2.7.0"
+
+[profile.dev]
+debug = false
+
+[profile.release]
+debug = false
+
+[workspace]

@@ -165,7 +165,9 @@ def _convert(source: Union[str, bytes], to: str, format: Optional[str], outputfi
     # Pandoc 3.13 has no PDF writer, so the PDF comes from the native built-in engine.
     mode = CompatMode.NATIVE if _base_format(to) == "pdf" else CompatMode.PANDOC_3_13
     try:
-        data = default_client().convert_bytes(source, to, format, mode=mode)
+        from . import convert_bytes as _pkg_convert_bytes
+
+        data = _pkg_convert_bytes(source, to, format, mode=mode)
     except WeavonLibraryNotFoundError:
         raise
     except WeavonError as error:

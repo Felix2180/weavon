@@ -365,6 +365,15 @@ impl Host for NativeHost {
     }
 
     fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput> {
+        self.run_process_until(request, None, None)
+    }
+
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&crate::CancelToken>,
+    ) -> io::Result<ProcessOutput> {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut command = Command::new(request.program);
@@ -387,6 +396,22 @@ impl Host for NativeHost {
                 None => command.env_remove(name),
             };
         }
+        let check_abort = || -> io::Result<()> {
+            if cancel.is_some_and(crate::CancelToken::is_cancelled) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "The conversion was cancelled.",
+                ));
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The child process exceeded the deadline.",
+                ));
+            }
+            Ok(())
+        };
+        check_abort()?;
         let mut child = command.spawn()?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -424,18 +449,56 @@ impl Host for NativeHost {
             });
 
             // Stop the child before the scope waits for the other threads.
-            for _ in 0..2 {
-                let result = done
-                    .recv()
-                    .map_err(io::Error::other)
-                    .and_then(|result| result);
-                if let Err(error) = result {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
+            let mut finished_pipes = 0usize;
+            while finished_pipes < 2 {
+                let wait_step = if deadline.is_some() || cancel.is_some() {
+                    Some(std::time::Duration::from_millis(25))
+                } else {
+                    None
+                };
+                let recv = match wait_step {
+                    Some(step) => match done.recv_timeout(step) {
+                        Ok(res) => Some(res),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if let Err(err) = check_abort() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(err);
+                            }
+                            None
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(io::Error::other("process pipe channel disconnected"));
+                        }
+                    },
+                    None => Some(done.recv().map_err(io::Error::other)?),
+                };
+                if let Some(result) = recv {
+                    if let Err(error) = result {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                    finished_pipes += 1;
                 }
             }
-            child.wait()
+            if deadline.is_none() && cancel.is_none() {
+                child.wait()
+            } else {
+                loop {
+                    if let Some(status) = child.try_wait()? {
+                        break Ok(status);
+                    }
+                    if let Err(err) = check_abort() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(err);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
         })?;
         Ok(ProcessOutput {
             exit_code: exit_code(status),

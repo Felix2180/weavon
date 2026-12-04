@@ -295,7 +295,7 @@ test("the package imports only its own files and works from a copy", async () =>
   const dir = mkdtempSync(join(tmpdir(), "weavon-node-"));
   const savedEnv = process.env.WEAVON_WASM_PATH;
   try {
-    for (const file of [...pkg.files, "package.json"]) {
+    for (const file of [...pkg.files.filter((entry) => !entry.includes("*")), "package.json"]) {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       cpSync(new URL(file, packageDir), join(dir, file));
     }

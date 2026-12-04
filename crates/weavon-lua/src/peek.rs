@@ -4,9 +4,12 @@
 //! `pandoc-lua-marshal` 0.3.2.1 (both MIT). Each function gives the error
 //! text of its Haskell original, because a script can see that text.
 
+mod budget;
 mod document_values;
 
 pub(crate) use crate::object::ActiveObjects;
+pub(crate) use budget::Budget;
+pub use budget::{AST_BYTE_LIMIT_MESSAGE, AST_NODE_LIMIT_MESSAGE};
 
 use std::collections::BTreeMap;
 
@@ -253,13 +256,23 @@ impl Cx<'_> {
     /// does.
     pub(crate) fn text(&self, value: &Value) -> Peek<Text> {
         match value {
-            Value::String(text) => Ok(text.text()),
+            Value::String(text) => self.lua_text(text),
             Value::Integer(_) | Value::Number(_) => match self.lua.coerce_string(value.clone())? {
-                Some(text) => Ok(text.text()),
+                Some(text) => self.lua_text(&text),
                 None => Err(mismatch("string", value)),
             },
             _ => Err(mismatch("string", value)),
         }
+    }
+
+    fn lua_text(&self, text: &mlua::LuaString) -> Peek<Text> {
+        let bytes = text.as_bytes();
+        self.charge(1, bytes.len())?;
+        if let Ok(valid) = std::str::from_utf8(&bytes) {
+            return Ok(valid.into());
+        }
+        self.charge(0, bytes.len().saturating_mul(2))?;
+        Ok(text_from_bytes(&bytes))
     }
 
     /// Reads an integer: a Lua number with an integer value, or a string in
@@ -268,7 +281,7 @@ impl Cx<'_> {
         let found = match value {
             Value::Integer(number) => Some(*number),
             Value::Number(number) => float_to_integer(*number),
-            Value::String(text) => read_integer(&text.text()),
+            Value::String(text) => read_integer(&self.lua_text(text)?),
             _ => None,
         };
         found.ok_or_else(|| mismatch("Integral", value))
@@ -279,7 +292,7 @@ impl Cx<'_> {
         let found = match value {
             Value::Integer(number) => Some(*number as f64),
             Value::Number(number) => Some(*number),
-            Value::String(text) => read_double(&text.text()),
+            Value::String(text) => read_double(&self.lua_text(text)?),
             _ => None,
         };
         found.ok_or_else(|| mismatch("RealFloat", value))
@@ -299,6 +312,7 @@ impl Cx<'_> {
                 return Err(mismatch("table", value));
             };
             let length = table.raw_len();
+            self.charge(length, 0)?;
             let mut items = Vec::new();
             for index in 1..=length {
                 let element: Value = table.raw_get(index)?;
@@ -355,6 +369,7 @@ impl Cx<'_> {
         };
         let mut pairs = Vec::new();
         for pair in table.pairs::<Value, Value>() {
+            self.charge(1, 0)?;
             let (k, v) = pair?;
             let read = || {
                 let k = retrieving("key", key(&k))?;
@@ -401,13 +416,13 @@ impl Cx<'_> {
             Value::Nil => Err(PeekError::failure(format!(
                 "object has no {name} metamethod"
             ))),
-            Value::Function(function) => match function.call::<Value>(value.clone()) {
-                Ok(result) => Ok(result),
-                Err(error) => Err(PeekError::failure(format!(
-                    "failure in {name}: {}",
-                    runtime::message(&error)
-                ))),
-            },
+            Value::Function(function) => {
+                let result = function.call::<Value>(value.clone());
+                self.check_budget()?;
+                result.map_err(|error| {
+                    PeekError::failure(format!("failure in {name}: {}", runtime::message(&error)))
+                })
+            }
             _ => Err(PeekError::failure(format!(
                 "{name} metafield does not contain a function"
             ))),
@@ -427,7 +442,10 @@ impl Cx<'_> {
     /// Reads a value that can stand for one inline.
     pub(crate) fn inline_fuzzy(&self, value: &Value) -> Peek<Inline> {
         let read = || match value {
-            Value::String(text) => Ok(Inline::Str(text.text())),
+            Value::String(text) => {
+                self.charge(1, 0)?;
+                Ok(Inline::Str(self.lua_text(text)?))
+            }
             Value::Table(_) => or_else(self.inline_metamethod(value), || self.inline(value)),
             Value::UserData(_) => or_else(self.inline(value), || self.inline_metamethod(value)),
             _ => Err(mismatch("Inline-ish", value)),
@@ -438,7 +456,7 @@ impl Cx<'_> {
     /// Reads a value that can stand for a list of inlines.
     pub(crate) fn inlines_fuzzy(&self, value: &Value) -> Peek<Vec<Inline>> {
         match value {
-            Value::String(text) => Ok(text_to_inlines(&text.text())),
+            Value::String(text) => self.text_to_inlines(&self.lua_text(text)?),
             Value::Table(_) => or_else(self.inline_metamethod(value).map(|x| vec![x]), || {
                 self.list(value, |item| self.inline_fuzzy(item))
             }),
@@ -450,7 +468,10 @@ impl Cx<'_> {
     /// Reads a value that can stand for one block.
     pub(crate) fn block_fuzzy(&self, value: &Value) -> Peek<Block> {
         let result = or_else(self.block(value), || self.block_metamethod(value));
-        let result = or_else(result, || self.inlines_fuzzy(value).map(Block::Plain));
+        let result = or_else(result, || {
+            self.charge(1, 0)?;
+            self.inlines_fuzzy(value).map(Block::Plain)
+        });
         or_else(result, || Err(mismatch("Block or list of Inlines", value)))
     }
 
@@ -577,27 +598,30 @@ fn read_double(text: &str) -> Option<f64> {
     text.parse().ok()
 }
 
-/// Splits a string into words, as the function `text` of `pandoc-types`
-/// does: a run of spaces, tabs, carriage returns and newlines is a
-/// `SoftBreak` when it has a line end, and a `Space` when it has none.
-pub(crate) fn text_to_inlines(text: &str) -> Vec<Inline> {
-    let is_space = |c: char| matches!(c, ' ' | '\r' | '\n' | '\t');
-    let mut inlines = Vec::new();
-    let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let in_space = is_space(first);
-        let end = rest
-            .find(|c: char| is_space(c) != in_space)
-            .unwrap_or(rest.len());
-        let (run, tail) = rest.split_at(end);
-        inlines.push(if !in_space {
-            Inline::Str(run.to_string().into())
-        } else if run.contains(['\r', '\n']) {
-            Inline::SoftBreak
-        } else {
-            Inline::Space
-        });
-        rest = tail;
+impl Cx<'_> {
+    /// Splits text into words. A run of spaces, tabs, carriage returns, and
+    /// newlines becomes a `SoftBreak` if it contains a line end, or a `Space`.
+    fn text_to_inlines(&self, text: &str) -> Peek<Vec<Inline>> {
+        let is_space = |c: char| matches!(c, ' ' | '\r' | '\n' | '\t');
+        let mut inlines = Vec::new();
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let in_space = is_space(first);
+            let end = rest
+                .find(|c: char| is_space(c) != in_space)
+                .unwrap_or(rest.len());
+            let (run, tail) = rest.split_at(end);
+            self.charge(1, 0)?;
+            inlines.push(if !in_space {
+                self.charge(1, run.len())?;
+                Inline::Str(run.into())
+            } else if run.contains(['\r', '\n']) {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+            rest = tail;
+        }
+        Ok(inlines)
     }
-    inlines
 }

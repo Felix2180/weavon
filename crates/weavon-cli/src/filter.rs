@@ -51,6 +51,8 @@ struct Found {
     label: String,
     /// The program to start.
     program: String,
+    /// The path of the file that the search found.
+    file: String,
 }
 
 fn find(path: &str, data_dir: &str, context: &mut Context) -> Option<Found> {
@@ -72,13 +74,15 @@ fn find(path: &str, data_dir: &str, context: &mut Context) -> Option<Found> {
             format!("./{candidate}")
         };
         Found {
-            label: candidate,
+            label: candidate.clone(),
             program,
+            file: candidate,
         }
     } else {
         Found {
             label: path.to_owned(),
             program: path.to_owned(),
+            file: candidate,
         }
     })
 }
@@ -125,21 +129,13 @@ pub fn run(
             reader_options_json(reader_options, &reader_options.typst_inputs),
         ),
     ];
-    let saved: Vec<(&str, Option<weavon::ast::Text>)> = variables
-        .iter()
-        .map(|(name, _)| (*name, context.host().environment_variable(name)))
-        .collect();
-    let output = variables
-        .iter()
-        .try_for_each(|(name, value)| context.host().set_environment_variable(name, Some(value)))
-        .map_err(|error| failure(label, error.to_string()))
-        .and_then(|()| start(&found, args, &input, context));
-    for (name, value) in saved {
-        let _ = context
-            .host()
-            .set_environment_variable(name, value.as_deref());
-    }
-    let output = output?;
+    // Native mode runs a WebAssembly filter in the sandboxed interpreter.
+    // Compat mode starts it as a program, as Pandoc 3.13 does.
+    let output = if context.compat_mode().is_native() && is_wasm(path) {
+        wasm::run(&found, args, &input, &variables, context)?
+    } else {
+        start_with_variables(&found, args, &input, &variables, context)?
+    };
     // The filter shares the standard error of Pandoc.
     let _ = std::io::stderr().write_all(&output.stderr);
     if output.exit_code != 0 {
@@ -167,6 +163,214 @@ pub fn run(
         LogMessage::FilterCompleted(label.into(), milliseconds),
     );
     Ok(doc)
+}
+
+/// Starts the filter program with the filter variables in its environment.
+fn start_with_variables(
+    found: &Found,
+    args: &[Text],
+    input: &[u8],
+    variables: &[(&str, String)],
+    context: &mut Context,
+) -> Result<weavon::ProcessOutput> {
+    let label = found.label.as_str();
+    let saved: Vec<(&str, Option<weavon::ast::Text>)> = variables
+        .iter()
+        .map(|(name, _)| (*name, context.host().environment_variable(name)))
+        .collect();
+    let output = variables
+        .iter()
+        .try_for_each(|(name, value)| context.host().set_environment_variable(name, Some(value)))
+        .map_err(|error| failure(label, error.to_string()))
+        .and_then(|()| start(found, args, input, context));
+    for (name, value) in saved {
+        let _ = context
+            .host()
+            .set_environment_variable(name, value.as_deref());
+    }
+    output
+}
+
+/// Returns true for a WebAssembly filter: a path that ends with `.wasm`
+/// in any letter case.
+fn is_wasm(path: &str) -> bool {
+    path.len() >= 5
+        && path
+            .get(path.len() - 5..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".wasm"))
+}
+
+/// WebAssembly filters of native mode.
+mod wasm {
+    use std::time::{Duration, Instant};
+
+    use super::{Found, failure, on_path};
+    use weavon::{Context, ProcessOutput, ProcessRequest, Result, Text};
+    use weavon_wasm_filter::{WasmError, WasmFilterLimits};
+
+    /// The largest standard error text of the fallback runtime.
+    const MAX_STDERR: u64 = 1 << 20;
+    /// The external runtime. Only `wasmtime` is used, because its `-W`
+    /// options set hard memory, stack and time limits.
+    const RUNTIME: &str = "wasmtime";
+    /// The longest run of the fallback runtime.
+    const MAX_TIMEOUT: Duration = Duration::from_secs(30);
+    /// The largest WebAssembly stack of the fallback runtime in bytes.
+    const MAX_WASM_STACK: u64 = 1 << 20;
+    /// The host variables that the runtime process keeps. The runtime
+    /// gets no other variable of the host, and the guest gets only the
+    /// filter variables.
+    const KEPT_VARIABLES: [&str; 6] = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"];
+
+    /// Runs the filter in the interpreter. A module that uses a proposal
+    /// that the interpreter does not support runs in `wasmtime` when it is
+    /// on the `PATH`, with no preopened directory.
+    pub(super) fn run(
+        found: &Found,
+        args: &[Text],
+        input: &[u8],
+        variables: &[(&str, String)],
+        context: &mut Context,
+    ) -> Result<ProcessOutput> {
+        let label = found.label.as_str();
+        let limits = WasmFilterLimits::default();
+        let bytes = context.read_file_limited(&found.file, limits.max_module_bytes)?;
+        let wasi_args: Vec<Text> = std::iter::once(Text::from(label))
+            .chain(args.iter().cloned())
+            .collect();
+        let env: Vec<(Text, Text)> = variables
+            .iter()
+            .map(|(name, value)| (Text::from(*name), Text::from(value.as_str())))
+            .collect();
+        let output =
+            weavon_wasm_filter::run_module(&bytes, input, &wasi_args, &env, &limits, context);
+        match output.status {
+            Ok(exit_code) => Ok(ProcessOutput {
+                exit_code,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            }),
+            Err(WasmError::UnsupportedFeature(feature)) => {
+                if on_path(RUNTIME, context) {
+                    fallback(found, args, input, variables, &limits, context)
+                } else {
+                    Err(failure(
+                        label,
+                        format!(
+                            "unsupported WebAssembly feature: {feature}. \
+                             Install wasmtime to run this filter."
+                        ),
+                    ))
+                }
+            }
+            Err(WasmError::Interrupted(error)) => Err(error),
+            Err(error) => {
+                use std::io::Write;
+                let _ = std::io::stderr().write_all(&output.stderr);
+                Err(failure(label, error.to_string()))
+            }
+        }
+    }
+
+    /// The time limit of the fallback runtime: the time that remains
+    /// before the deadline, at most [`MAX_TIMEOUT`] and at least 1 ms.
+    pub(super) fn timeout(deadline: Option<Instant>, now: Instant) -> Duration {
+        deadline.map_or(MAX_TIMEOUT, |deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .clamp(Duration::from_millis(1), MAX_TIMEOUT)
+        })
+    }
+
+    /// The arguments of `wasmtime run`: the filter variables as the guest
+    /// environment, the memory, table, stack and time limits, then the module
+    /// and the filter arguments.
+    pub(super) fn arguments(
+        file: &str,
+        args: &[Text],
+        variables: &[(&str, String)],
+        max_memory_bytes: u64,
+        max_table_elements: u32,
+        timeout: Duration,
+    ) -> Vec<Text> {
+        let mut arguments: Vec<Text> = vec!["run".into()];
+        for (name, value) in variables {
+            arguments.push("--env".into());
+            arguments.push(format!("{name}={value}").into());
+        }
+        for limit in [
+            format!("max-memory-size={max_memory_bytes}"),
+            "max-memories=1".to_owned(),
+            "max-tables=64".to_owned(),
+            format!("max-table-elements={max_table_elements}"),
+            format!("max-wasm-stack={MAX_WASM_STACK}"),
+            format!("timeout={}ms", timeout.as_millis()),
+        ] {
+            arguments.push("-W".into());
+            arguments.push(limit.into());
+        }
+        arguments.push("--".into());
+        arguments.push(file.into());
+        arguments.extend(args.iter().cloned());
+        arguments
+    }
+
+    /// The environment changes of the runtime process: each host variable
+    /// that is not in [`KEPT_VARIABLES`] is removed.
+    pub(super) fn environment(host: &[(Text, Text)]) -> Vec<(Text, Option<Text>)> {
+        host.iter()
+            .filter(|(name, _)| !KEPT_VARIABLES.contains(&name.as_str()))
+            .map(|(name, _)| (name.clone(), None))
+            .chain(
+                super::ENVIRONMENT_VARIABLES
+                    .iter()
+                    .filter(|name| !KEPT_VARIABLES.contains(name))
+                    .map(|name| (Text::from(*name), None)),
+            )
+            .collect()
+    }
+
+    /// Runs the filter in `wasmtime`. The guest gets no directory and only
+    /// the filter variables as its environment. The runtime process gets a
+    /// minimal environment, and hard memory, stack and time limits.
+    fn fallback(
+        found: &Found,
+        args: &[Text],
+        input: &[u8],
+        variables: &[(&str, String)],
+        limits: &WasmFilterLimits,
+        context: &mut Context,
+    ) -> Result<ProcessOutput> {
+        context.check_deadline()?;
+        let now = Instant::now();
+        let timeout = timeout(context.deadline(), now);
+        let process_deadline = now.checked_add(timeout);
+        let cancel = context.cancel_token().cloned();
+        let arguments = arguments(
+            &found.file,
+            args,
+            variables,
+            limits.max_memory_bytes,
+            limits.max_table_elements,
+            timeout,
+        );
+        let host = context.host().environment().unwrap_or_default();
+        let environment = environment(&host);
+        let max_stdout = limits.max_output_bytes.min(context.limits.max_output_size);
+        let request = ProcessRequest {
+            program: RUNTIME,
+            arguments: &arguments,
+            input,
+            working_directory: None,
+            environment: &environment,
+            max_stdout_bytes: Some(max_stdout),
+            max_stderr_bytes: Some(MAX_STDERR),
+        };
+        context
+            .host()
+            .run_process_until(&request, process_deadline, cancel.as_ref())
+            .map_err(|error| failure(found.label.as_str(), error.to_string()))
+    }
 }
 
 /// Starts the filter program or its interpreter.
@@ -297,6 +501,80 @@ mod tests {
         assert_eq!(interpreter("x.py"), Some("python"));
         assert_eq!(interpreter("x.r"), Some("Rscript"));
         assert_eq!(interpreter("x.sh"), None);
+    }
+
+    #[test]
+    fn the_wasmtime_fallback_has_hard_limits() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert_eq!(wasm::timeout(None, now), Duration::from_secs(30));
+        let soon = now + Duration::from_millis(1500);
+        assert_eq!(wasm::timeout(Some(soon), now), Duration::from_millis(1500));
+        let late = now + Duration::from_secs(600);
+        assert_eq!(wasm::timeout(Some(late), now), Duration::from_secs(30));
+        assert_eq!(wasm::timeout(Some(now), now), Duration::from_millis(1));
+        let variables = [("PANDOC_VERSION", "3.13".to_owned())];
+        let arguments = wasm::arguments(
+            "f.wasm",
+            &["html".into()],
+            &variables,
+            33_554_432,
+            65_536,
+            Duration::from_secs(30),
+        );
+        assert_eq!(
+            arguments,
+            [
+                "run",
+                "--env",
+                "PANDOC_VERSION=3.13",
+                "-W",
+                "max-memory-size=33554432",
+                "-W",
+                "max-memories=1",
+                "-W",
+                "max-tables=64",
+                "-W",
+                "max-table-elements=65536",
+                "-W",
+                "max-wasm-stack=1048576",
+                "-W",
+                "timeout=30000ms",
+                "--",
+                "f.wasm",
+                "html"
+            ]
+            .map(Text::from)
+        );
+    }
+
+    #[test]
+    fn the_wasmtime_process_gets_a_minimal_environment() {
+        let host: Vec<(Text, Text)> = [
+            ("PATH", "/bin"),
+            ("HOME", "/home/u"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("WASMTIME_BACKTRACE_DETAILS", "1"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into();
+        let removed: Vec<Text> = wasm::environment(&host)
+            .into_iter()
+            .map(|(name, value)| {
+                assert_eq!(value, None);
+                name
+            })
+            .collect();
+        assert_eq!(
+            removed,
+            [
+                "AWS_SECRET_ACCESS_KEY",
+                "WASMTIME_BACKTRACE_DETAILS",
+                "PANDOC_VERSION",
+                "PANDOC_READER_OPTIONS"
+            ]
+            .map(Text::from)
+        );
     }
 
     #[test]

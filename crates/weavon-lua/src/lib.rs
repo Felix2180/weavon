@@ -78,8 +78,9 @@ pub use convert::{ReaderLookup, WriterLookup};
 pub use filter::{
     FilterEnvironment, JsonFilter, LuaFilter, References, apply_filter, apply_filter_files,
 };
+pub use peek::{AST_BYTE_LIMIT_MESSAGE, AST_NODE_LIMIT_MESSAGE};
 pub use runtime::{
     CANCELLED_MESSAGE, DEADLINE_MESSAGE, FINALIZER_MESSAGE, INSTRUCTION_LIMIT_MESSAGE, LuaRuntime,
-    Mode, RuntimeLimits,
+    Mode, PATTERN_LIMIT_MESSAGE, RuntimeLimits,
 };
 pub use script::{CustomScript, Invocation, ScriptKind, read_script, run_script};

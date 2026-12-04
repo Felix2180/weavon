@@ -93,6 +93,16 @@ pub struct FilterEnvironment {
 }
 
 impl FilterEnvironment {
+    /// Returns an environment that runs filters with the sandboxed host and limits.
+    pub fn sandboxed(format: impl Into<Text>) -> Self {
+        Self {
+            mode: Mode::Sandboxed,
+            limits: RuntimeLimits::for_mode(Mode::Sandboxed),
+            sandbox: true,
+            ..Self::new(format)
+        }
+    }
+
     /// Returns the environment of a conversion to `format` with the
     /// defaults of Pandoc: full mode, no input file, the resource path `.`,
     /// the request header `User-Agent: pandoc/3.13`, the verbosity
@@ -238,6 +248,11 @@ pub(crate) fn in_scope<T>(
         .map_err(|error| PeekError::Thrown(lua_error_text(&error)))?;
     let lua = runtime.lua();
     let cx = Cx { lua, max_depth };
+    let previous_budget = lua.set_app_data(crate::peek::Budget::new(
+        environment.mode,
+        environment.limits,
+        &context.limits,
+    ));
     let previous_limit = lua.set_app_data(TableCellLimit(context.limits.max_table_cells));
     // Native-only option values, such as the `mathsvg` math method, need
     // the compatibility mode of the run.
@@ -388,7 +403,7 @@ pub(crate) fn in_scope<T>(
             let add: Function = native.get("system_functions")?;
             add.call::<()>(system)?;
         }
-        let result = body(&cx);
+        let result = body(&cx).and_then(|value| cx.check_budget().map(|()| value));
         if sandboxed {
             // Write each open file while the host is still available. After
             // a failed script, the error of the script is the result.
@@ -400,6 +415,11 @@ pub(crate) fn in_scope<T>(
         }
         Ok(result)
     });
+    if let Some(budget) = previous_budget {
+        lua.set_app_data(budget);
+    } else {
+        lua.remove_app_data::<crate::peek::Budget>();
+    }
     if let Some(limit) = previous_limit {
         lua.set_app_data(limit);
     } else {

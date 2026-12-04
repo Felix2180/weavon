@@ -482,6 +482,50 @@ class Document:
         """Returns the Pandoc JSON text of the document."""
         return json.dumps(self.to_dict(), ensure_ascii=False, separators=(",", ":"))
 
+    @classmethod
+    def parse(
+        cls,
+        data: Any,
+        from_format: Optional[str] = None,
+        *,
+        compat: Union[str, int] = "native",
+        standalone: bool = False,
+        main_content: bool = False,
+        clean: bool = False,
+        base_url: Optional[str] = None,
+        cancel_token: Any = None,
+        progress: Any = None,
+        read_file: Any = None,
+        fetch: Any = None,
+    ) -> "Document":
+        """Parses text or bytes into an in-memory ``Document``.
+
+        Uses the zero-copy PyO3 native extension when available, falling back
+        seamlessly to the ctypes backend otherwise.
+
+        Security note: when a custom ``fetch`` callback is supplied on the
+        native backend, Weavon validates that requested URLs use ``http://`` or
+        ``https://`` before invoking the callback and enforces response size
+        limits before copying into Rust. User-supplied ``fetch`` callbacks are
+        responsible for their own network, host-allowlist, SSRF, timeout, and
+        redirect policies.
+        """
+        from . import _parse_managed_document
+
+        return _parse_managed_document(
+            data,
+            from_format,
+            compat=compat,
+            standalone=standalone,
+            main_content=main_content,
+            clean=clean,
+            base_url=base_url,
+            cancel_token=cancel_token,
+            progress=progress,
+            read_file=read_file,
+            fetch=fetch,
+        )
+
 
 BlockResult = Union[None, Block, Sequence[Block]]
 InlineResult = Union[None, Inline, Sequence[Inline]]

@@ -6,7 +6,7 @@ use weavon_ast::{
 };
 
 use super::{
-    Cx, LuaText, Peek, PeekError, all_choices, depth_message, haskell_type_name, is_none_or_nil,
+    Cx, Peek, PeekError, all_choices, depth_message, haskell_type_name, is_none_or_nil,
     metatable_name, mismatch, optional, or_else, retrieving,
 };
 use crate::object::Node;
@@ -49,7 +49,10 @@ impl Cx<'_> {
             attr.id = id.clone();
         }
         if let Some((_, class)) = pairs.iter().find(|(key, _)| key == "class") {
-            attr.classes = class.split_whitespace().map(Text::from).collect();
+            for class in class.split_whitespace() {
+                self.charge(1, class.len())?;
+                attr.classes.push(class.into());
+            }
         }
         attr.attributes = pairs
             .into_iter()
@@ -62,7 +65,7 @@ impl Cx<'_> {
     /// or a table.
     pub(crate) fn attr(&self, value: &Value) -> Peek<Attr> {
         let read = || match value {
-            Value::String(text) => Ok(Attr::new(text.text(), Vec::new(), Vec::new())),
+            Value::String(text) => Ok(Attr::new(self.lua_text(text)?, Vec::new(), Vec::new())),
             Value::UserData(_) => match self.object("Attr", value)? {
                 Node::Attr(attr) => Ok(attr),
                 _ => Err(mismatch("Attr", value)),
@@ -80,7 +83,7 @@ impl Cx<'_> {
     pub(crate) fn attr_arguments(&self, id: &Value, classes: &Value, pairs: &Value) -> Peek<Attr> {
         match id {
             Value::String(text) => Ok(Attr::new(
-                text.text(),
+                self.lua_text(text)?,
                 optional(self.list(classes, |class| self.text(class)))?.unwrap_or_default(),
                 optional(self.attribute_list(pairs))?.unwrap_or_default(),
             )),
@@ -227,13 +230,16 @@ impl Cx<'_> {
                 Node::Cell(cell) => Ok(cell),
                 _ => Err(mismatch("Cell", value)),
             },
-            Value::Table(_) => Ok(Cell {
-                attr: self.field(value, "attr", |item| self.attr(item))?,
-                align: self.field(value, "alignment", |item| self.alignment(item))?,
-                row_span: self.field(value, "row_span", |item| self.integral(item))?,
-                col_span: self.field(value, "col_span", |item| self.integral(item))?,
-                content: self.field(value, "contents", |item| self.blocks_fuzzy(item))?,
-            }),
+            Value::Table(_) => {
+                self.charge(1, 0)?;
+                Ok(Cell {
+                    attr: self.field(value, "attr", |item| self.attr(item))?,
+                    align: self.field(value, "alignment", |item| self.alignment(item))?,
+                    row_span: self.field(value, "row_span", |item| self.integral(item))?,
+                    col_span: self.field(value, "col_span", |item| self.integral(item))?,
+                    content: self.field(value, "contents", |item| self.blocks_fuzzy(item))?,
+                })
+            }
             _ => Err(mismatch("Cell or table", value)),
         }
     }
@@ -246,6 +252,7 @@ impl Cx<'_> {
                 _ => Err(mismatch("Row", value)),
             },
             Value::Table(_) => {
+                self.charge(1, 0)?;
                 let (attr, cells) = self.pair(
                     value,
                     |item| self.attr(item),
@@ -319,13 +326,20 @@ impl Cx<'_> {
         if depth > self.max_depth {
             return Err(PeekError::Thrown(depth_message(self.max_depth)));
         }
+        self.charge(1, 0)?;
         let read = || match value {
             Value::Boolean(flag) => Ok(MetaValue::MetaBool(*flag)),
-            Value::String(text) => Ok(MetaValue::MetaString(text.text())),
-            Value::Integer(number) => Ok(MetaValue::MetaString(number.to_string().into())),
-            Value::Number(number) => Ok(MetaValue::MetaString(weavon_ast::Text::from(
-                weavon_ast::json::show_double(*number),
-            ))),
+            Value::String(text) => self.lua_text(text).map(MetaValue::MetaString),
+            Value::Integer(number) => {
+                let text = number.to_string();
+                self.charge(1, text.len())?;
+                Ok(MetaValue::MetaString(text.into()))
+            }
+            Value::Number(number) => {
+                let text = weavon_ast::json::show_double(*number);
+                self.charge(1, text.len())?;
+                Ok(MetaValue::MetaString(text.into()))
+            }
             Value::UserData(_) => or_else(
                 self.inline(value).map(|x| MetaValue::MetaInlines(vec![x])),
                 || self.block(value).map(|x| MetaValue::MetaBlocks(vec![x])),

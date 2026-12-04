@@ -424,17 +424,18 @@ pub(crate) fn block_tag(block: &Block) -> &'static str {
 
 impl Cx<'_> {
     pub(crate) fn object(&self, type_name: &str, value: &Value) -> Peek<Node> {
-        let base = with_node(value, |node| {
-            (node.type_name() == type_name).then(|| node.clone())
-        });
-        let Some(Some(node)) = base else {
-            return Err(mismatch(type_name, value));
+        let base = || {
+            with_node(value, |node| self.clone_node(node))
+                .unwrap_or_else(|| Err(mismatch(type_name, value)))
         };
+        if with_node(value, Node::type_name) != Some(type_name) {
+            return Err(mismatch(type_name, value));
+        }
         let Value::UserData(userdata) = value else {
-            return Ok(node);
+            return base();
         };
         let Some(cache) = cache_of(userdata).filter(|cache| !cache.is_empty()) else {
-            return Ok(node);
+            return base();
         };
         let address = userdata.to_pointer() as usize;
         let Some(active) = self.lua.app_data_ref::<ActiveObjects>() else {
@@ -446,13 +447,16 @@ impl Cx<'_> {
             let converted = active.converted.borrow();
             let done = converted
                 .as_ref()
-                .and_then(|map| map.get(&address).cloned());
+                .and_then(|map| map.get(&address))
+                .map(|node| self.clone_node(node))
+                .transpose()?;
             (done, converted.is_none())
         };
         drop(active);
         if let Some(done) = done {
             return Ok(done);
         }
+        let node = base()?;
         if outermost {
             let Some(order) = self.inner_objects(&cache)? else {
                 // A converter of Lua code can give a new value at each
@@ -464,6 +468,7 @@ impl Cx<'_> {
                 if let Some(type_name) = with_node(value, Node::type_name) {
                     // The error, if any, comes again from the outer conversion.
                     let _ = self.object(type_name, value);
+                    self.check_budget()?;
                 }
             }
             return self.apply_cache(node, address, &cache);
@@ -472,7 +477,7 @@ impl Cx<'_> {
         if let Some(active) = self.lua.app_data_ref::<ActiveObjects>()
             && let Some(map) = active.converted.borrow_mut().as_mut()
         {
-            map.insert(address, node.clone());
+            map.insert(address, self.clone_node(&node)?);
         }
         Ok(node)
     }

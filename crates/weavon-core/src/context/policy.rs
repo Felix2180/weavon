@@ -582,6 +582,16 @@ impl<H: Host> Host for PolicyHost<H> {
         self.inner.run_process_with(request)
     }
 
+    fn run_process_until(
+        &mut self,
+        request: &ProcessRequest<'_>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<&crate::CancelToken>,
+    ) -> io::Result<ProcessOutput> {
+        self.check_process(request.program)?;
+        self.inner.run_process_until(request, deadline, cancel)
+    }
+
     fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {
         if !is_plain_file_name(template) {
             return Err(io::Error::new(
