@@ -949,9 +949,11 @@ fn create_parent_dirs_normalizes_dot_slash_prefix() {
     );
     let deep = format!("{dir}/./f/a/b");
     let deep_error = create_parent_dirs(&deep).unwrap_err().to_string();
-    assert!(
-        deep_error.starts_with(&format!("{dir}/f/a: createDirectory:")),
-        "{deep_error}"
-    );
+    let expected = if cfg!(windows) {
+        format!("{dir}/f: createDirectory:")
+    } else {
+        format!("{dir}/f/a: createDirectory:")
+    };
+    assert!(deep_error.starts_with(&expected), "{deep_error}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -46,7 +46,7 @@ UPDATE_SCRIPT = ROOT / "packaging" / "update_manifests.py"
 VSCODE = ROOT / "plugins" / "vscode"
 NVIM = ROOT / "plugins" / "weavon.nvim"
 GUIDE = ROOT / "docs" / "INTEGRATIONS.md"
-TAG = "v0.1.0"
+TAG = "v0.2.0"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 
@@ -157,7 +157,7 @@ class ActionStructureTest(unittest.TestCase):
 FAKE_WEAVON = b"""#!/bin/sh
 case "$(basename "$0")" in
   pandoc) echo 'pandoc 3.13' ;;
-  *) echo 'weavon 0.1.0' ;;
+  *) echo 'weavon 0.2.0' ;;
 esac
 """
 
@@ -247,12 +247,12 @@ class ActionRunTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         bin_dir = self.runner_temp / "weavon-bin"
         self.assertEqual(outputs["resolve"]["tag"], TAG)
-        self.assertEqual(outputs["check"], {"version": "0.1.0", "path": str(bin_dir / "weavon")})
+        self.assertEqual(outputs["check"], {"version": "0.2.0", "path": str(bin_dir / "weavon")})
         self.assertEqual(paths, [str(bin_dir)])
         self.assertFalse((bin_dir / "pandoc").exists())
 
     def test_install_as_pandoc_and_a_version_without_v(self):
-        outputs, paths, result = self.run_action("0.1.0", "true")
+        outputs, paths, result = self.run_action("0.2.0", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(outputs["resolve"]["tag"], TAG)
         pandoc = self.runner_temp / "weavon-bin" / "pandoc"
@@ -469,13 +469,13 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(auto["hash"], {"url": "$url.sha256"})
 
     def test_update_writes_every_hash_and_the_version(self):
-        tag = "v0.2.0"
+        tag = "v0.3.0"
         sums = self.sums(tag)
         paths = self.update.update(tag, sums, self.packaging)
         self.assertEqual(len(paths), 2)
         formula = (self.packaging / "homebrew" / "weavon.rb").read_text()
-        self.assertIn('version "0.2.0"', formula)
-        self.assertNotIn("v0.1.0", formula)
+        self.assertIn('version "0.3.0"', formula)
+        self.assertNotIn("v0.2.0", formula)
         for target in self.update.HOMEBREW_TARGETS:
             name = self.update.archive_name(tag, target)
             digest = hashlib.sha256(name.encode()).hexdigest()
@@ -483,7 +483,7 @@ class PackagingTest(unittest.TestCase):
                           f'      sha256 "{digest}"', formula)
         scoop = json.loads((self.packaging / "scoop" / "weavon.json").read_text())
         name = f"weavon-{tag}-x86_64-pc-windows-msvc.zip"
-        self.assertEqual(scoop["version"], "0.2.0")
+        self.assertEqual(scoop["version"], "0.3.0")
         self.assertEqual(scoop["architecture"]["64bit"]["hash"], hashlib.sha256(name.encode()).hexdigest())
         self.assertEqual(scoop["architecture"]["64bit"]["extract_dir"], name[:-4])
         if shutil.which("ruby"):

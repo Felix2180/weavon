@@ -7,9 +7,9 @@ branding:
 
 inputs:
   version:
-    description: The release to install, for example v0.1.0, or latest for the newest release
+    description: The release to install, for example v0.2.0, or latest for the newest release
     required: false
-    default: v0.1.0
+    default: v0.2.0
   as-pandoc:
     description: Also put a pandoc command on the PATH that runs weavon, so Pandoc, Quarto and Make steps use Weavon with no change
     required: false
@@ -17,7 +17,7 @@ inputs:
 
 outputs:
   version:
-    description: The installed version, for example 0.1.0
+    description: The installed version, for example 0.2.0
     value: ${{ steps.check.outputs.version }}
   path:
     description: The full path of the installed weavon program
