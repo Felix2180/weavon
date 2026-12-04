@@ -460,14 +460,72 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          flags=(--workspace --locked --exclude weavon-harness)
           if [[ "$DRY_RUN" == true ]]; then
-            flags+=(--dry-run)
-          elif [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
+            cargo publish --workspace --locked --exclude weavon-harness --dry-run
+            exit 0
+          fi
+          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
             echo "Set the secret CARGO_REGISTRY_TOKEN to publish the crates."
             exit 1
           fi
-          cargo publish "${flags[@]}"
+          python3 - <<'PY'
+          import datetime, email.utils, json, re, subprocess, sys, time, urllib.error, urllib.request
+
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version=1", "--no-deps"], text=True))
+          pkgs = {p["name"]: p for p in meta["packages"] if p["publish"] != [] and p["name"] != "weavon-harness"}
+          deps = {n: {d["name"] for d in p["dependencies"] if d["name"] in pkgs and d.get("kind") != "dev"} for n, p in pkgs.items()}
+          order = []
+          while deps:
+              ready = sorted(n for n, ds in deps.items() if not ds)
+              if not ready:
+                  sys.exit(f"cycle in workspace dependencies: {deps}")
+              for n in ready:
+                  order.append(n)
+                  deps.pop(n)
+              for ds in deps.values():
+                  ds.difference_update(ready)
+
+          def already_published(name, version):
+              req = urllib.request.Request(
+                  f"https://crates.io/api/v1/crates/{name}/{version}",
+                  headers={"User-Agent": "weavon-release-workflow (+https://weavon.org)"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      return resp.status == 200
+              except urllib.error.HTTPError as err:
+                  if err.code == 404:
+                      return False
+                  raise
+
+          for name in order:
+              ver = pkgs[name]["version"]
+              if already_published(name, ver):
+                  print(f"skip {name} {ver} (already on crates.io)", flush=True)
+                  continue
+              while True:
+                  print(f"publishing {name} {ver}...", flush=True)
+                  proc = subprocess.run(
+                      ["cargo", "publish", "-p", name, "--locked"],
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT,
+                      text=True,
+                  )
+                  print(proc.stdout, flush=True)
+                  if proc.returncode == 0 or "already exists on crates.io" in proc.stdout or "already uploaded" in proc.stdout:
+                      break
+                  if "429 Too Many Requests" in proc.stdout:
+                      m = re.search(r"Please try again after ([^\n]+ GMT)", proc.stdout)
+                      wait = 90
+                      if m:
+                          target = email.utils.parsedate_to_datetime(m.group(1))
+                          now = datetime.datetime.now(datetime.timezone.utc)
+                          wait = max(15, min(900, int((target - now).total_seconds()) + 10))
+                      print(f"crates.io rate limit hit; sleeping {wait}s before retrying {name}", flush=True)
+                      time.sleep(wait)
+                      continue
+                  sys.exit(proc.returncode)
+          PY
 
   publish-vscode:
     needs: [verify-version]

@@ -475,6 +475,18 @@ impl PureHost {
     }
 }
 
+impl PureHost {
+    fn lookup(&self, path: &str) -> Option<&Vec<u8>> {
+        self.files.get(path).or_else(|| {
+            if path.contains('\\') {
+                self.files.get(path.replace('\\', "/").as_str())
+            } else {
+                None
+            }
+        })
+    }
+}
+
 impl Host for PureHost {
     fn is_sandboxed(&self) -> bool {
         self.sandboxed
@@ -486,11 +498,11 @@ impl Host for PureHost {
     }
 
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        self.files.get(path).cloned().ok_or_else(|| not_found(path))
+        self.lookup(path).cloned().ok_or_else(|| not_found(path))
     }
 
     fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
-        let bytes = self.files.get(path).ok_or_else(|| not_found(path))?;
+        let bytes = self.lookup(path).ok_or_else(|| not_found(path))?;
         if bytes.len() > max_bytes {
             return Err(too_large(max_bytes));
         }
@@ -498,7 +510,7 @@ impl Host for PureHost {
     }
 
     fn file_exists(&mut self, path: &str) -> bool {
-        self.files.contains_key(path)
+        self.lookup(path).is_some()
     }
 
     fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
