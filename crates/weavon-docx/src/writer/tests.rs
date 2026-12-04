@@ -193,6 +193,38 @@ fn uses_custom_template_and_context_terms() {
     assert!(xml.contains(">Outline &amp; index</w:t>"));
 }
 
+#[test]
+fn list_titles_use_lazy_translations() {
+    use weavon_ast::MetaValue;
+
+    let mut doc = Pandoc::default();
+    // Keep the translation loader pending until the writer renders the list titles.
+    doc.meta.0.insert(
+        "abstract-title".into(),
+        MetaValue::MetaString("Summary".into()),
+    );
+    let mut context = Context::pure();
+    context.set_lazy_translations(Box::new(|context| {
+        context.set_translations(Some(
+            [
+                ("ListOfFigures".into(), "Figure index".into()),
+                ("ListOfTables".into(), "Table index".into()),
+            ]
+            .into(),
+        ));
+    }));
+    let mut options = WriterOptions::default();
+    options.list_of_figures = true;
+    options.list_of_tables = true;
+
+    let output = super::DocxWriter
+        .write(&doc, &options, &mut context)
+        .unwrap();
+    let xml = document_xml(&output, "word/document.xml");
+    assert!(xml.contains(">Figure index</w:t>"));
+    assert!(xml.contains(">Table index</w:t>"));
+}
+
 fn document_xml(bytes: &[u8], part: &str) -> String {
     use weavon_archive::zip::{Archive, ArchiveLimits};
 

@@ -190,6 +190,9 @@ impl Parser {
                 (level, Cow::Owned(text), 1 + extra, true)
             }
         } else {
+            if self.no_final_newline && at + 2 == all.len() {
+                return None;
+            }
             let next = lines.get(1)?;
             let level = match is_setext_underline(next.t()).then(|| next.t().chars().next()) {
                 Some(Some('=')) => 1,

@@ -125,6 +125,58 @@ fn meta_list(key: &str, values: &[&str]) -> String {
     )
 }
 
+#[test]
+fn nordic_bibliography_order_matches_pandoc() {
+    use weavon_ast::Block;
+
+    let style = replay_style();
+    for (language, expected) in [
+        ("sv-SE", ["aahl", "ohl", "zed", "ring", "ae", "ouml"]),
+        ("da", ["ohl", "zed", "ae", "ouml", "ring", "aahl"]),
+        ("nb", ["ohl", "zed", "ae", "ouml", "ring", "aahl"]),
+        ("nn", ["ohl", "zed", "ae", "ouml", "ring", "aahl"]),
+    ] {
+        let mut context = context(&style);
+        context
+            .host()
+            .write_file(
+                "nordic.json",
+                br#"[
+            {"id":"ouml","type":"book","author":[{"family":"\u00d6hl"}],"title":"Test"},
+            {"id":"aahl","type":"book","author":[{"family":"Aahl"}],"title":"Test"},
+            {"id":"zed","type":"book","author":[{"family":"Zed"}],"title":"Test"},
+            {"id":"ae","type":"book","author":[{"family":"\u00c6hl"}],"title":"Test"},
+            {"id":"ring","type":"book","author":[{"family":"\u00c5hl"}],"title":"Test"},
+            {"id":"ohl","type":"book","author":[{"family":"Ohl"}],"title":"Test"}
+        ]"#,
+            )
+            .unwrap();
+        let input = document(
+            &format!(
+                "{},{},{}",
+                meta_string("lang", language),
+                meta_string("csl", "s.csl"),
+                meta_string("bibliography", "nordic.json")
+            ),
+            &["ouml", "aahl", "zed", "ae", "ring", "ohl"],
+            &[0; 6],
+        );
+        let output = filter(&mut context, &input).unwrap();
+        let Some(Block::Div(bibliography)) = output.blocks.last() else {
+            panic!("Missing bibliography for {language}");
+        };
+        let ids: Vec<_> = bibliography
+            .1
+            .iter()
+            .filter_map(|block| match block {
+                Block::Div(entry) => entry.0.id.as_str().strip_prefix("ref-"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, expected, "{language}");
+    }
+}
+
 /// A host that reads only with a limit, and records each limit.
 struct LimitedHost {
     files: std::collections::BTreeMap<String, Vec<u8>>,

@@ -1392,3 +1392,28 @@ fn table_in_endnote_observes_document_sect_pr_page_width() {
         weavon_ast::ColWidth::ColWidth(9016.0 / (11906.0 - 1440.0 - 1440.0))
     );
 }
+
+#[test]
+fn linked_footnotes_use_their_own_relations_and_keep_parent_runs() {
+    let link = |label: &str, url: &str| {
+        Inline::link(
+            Attr::default(),
+            text(label),
+            weavon_ast::Target::new(url, ""),
+        )
+    };
+    let first = vec![
+        Inline::Strong(text("Before")),
+        Inline::Note(vec![Block::Para(vec![link(
+            "Footnote",
+            "https://example.test/note",
+        )])]),
+        Inline::Emph(text("After")),
+    ];
+    let second = vec![link("Body", "https://example.test/body")];
+    let blocks = vec![Block::Para(first), Block::Para(second)];
+    assert_eq!(
+        round_trip(blocks.clone(), &ReaderOptions::default()),
+        blocks
+    );
+}

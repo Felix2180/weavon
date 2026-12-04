@@ -247,14 +247,24 @@ impl Template {
         max_depth: usize,
         load: &mut dyn FnMut(&str) -> Result<String, E>,
     ) -> Result<Template, CompileError<E>> {
-        match parser::compile(path, source, max_depth, load) {
+        let mut load_error = None;
+        let result = parser::compile(path, source, max_depth, &mut |name| match load(name) {
+            Ok(source) => Some(source),
+            Err(error) => {
+                load_error = Some(error);
+                None
+            }
+        });
+        match result {
             Ok(node) => Ok(Template(std::sync::Arc::new(CompiledTemplate {
                 source: source.to_owned(),
                 node,
             }))),
-            Err(Ok(text)) => Err(CompileError::Syntax(text)),
-            Err(Err(parser::Fatal::Load(e))) => Err(CompileError::Partial(e)),
-            Err(Err(parser::Fatal::TooDeep)) => Err(CompileError::TooDeep),
+            Err(parser::Error::Syntax(text)) => Err(CompileError::Syntax(text)),
+            Err(parser::Error::Load) => {
+                Err(load_error.map_or(CompileError::TooDeep, CompileError::Partial))
+            }
+            Err(parser::Error::TooDeep) => Err(CompileError::TooDeep),
         }
     }
 

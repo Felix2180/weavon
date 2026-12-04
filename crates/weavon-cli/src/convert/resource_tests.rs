@@ -175,6 +175,70 @@ fn translation_lookup_tries_the_tag_then_the_script_then_the_language() {
     assert_eq!(figure_label(&user, "sr-Latn-RS").0, "user");
 }
 
+/// A host with memory files that counts each file access.
+struct CountingHost {
+    files: PureHost,
+    accesses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingHost {
+    fn count(&self) {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl weavon::Host for CountingHost {
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.count();
+        self.files.file_exists(path)
+    }
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.count();
+        self.files.read_file_limited(path, max_bytes)
+    }
+    fn list_directory(&mut self, path: &str) -> std::io::Result<Vec<Text>> {
+        self.count();
+        self.files.list_directory(path)
+    }
+}
+
+#[test]
+fn translations_load_at_the_first_label_lookup() {
+    use std::sync::atomic::Ordering;
+    let accesses = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut files = PureHost::default();
+    files
+        .files
+        .insert("/u/translations/de.yaml".into(), b"Figure: Bild\n".to_vec());
+    let mut context = Context::new(Box::new(CountingHost {
+        files,
+        accesses: std::sync::Arc::clone(&accesses),
+    }));
+    load_translations(Some("de-DE"), Phase::Writer, "/u", &mut context);
+    // A conversion that uses no label reads no translation file.
+    assert_eq!(accesses.load(Ordering::SeqCst), 0);
+    assert!(context.has_pending_translations());
+    assert_eq!(context.term(weavon::Term::Figure), "Bild");
+    assert!(accesses.load(Ordering::SeqCst) > 0);
+    assert_eq!(
+        context
+            .translations_loaded()
+            .and_then(|table| table.get("Figure"))
+            .map(Text::as_str),
+        Some("Bild")
+    );
+    // A new phase replaces the table of the last phase.
+    load_translations(Some("fr"), Phase::Writer, "/u", &mut context);
+    assert_eq!(
+        context
+            .translations_loaded()
+            .and_then(|table| table.get("Figure"))
+            .map(Text::as_str),
+        Some("Figure")
+    );
+}
+
 #[test]
 fn invalid_lang_reports_once_and_gives_empty_labels() {
     let (label, log) = figure_label(&[], "@@");
@@ -245,6 +309,7 @@ fn a_template_outside_the_data_folder_gives_a_log_record() {
     assert_eq!(
         find_template("t.json", "json", &files, &mut context)
             .unwrap()
+            .0
             .render(&Default::default())
             .render(None),
         "t"
@@ -256,6 +321,7 @@ fn a_template_outside_the_data_folder_gives_a_log_record() {
     assert_eq!(
         find_template("d.json", "json", &files, &mut context)
             .unwrap()
+            .0
             .render(&Default::default())
             .render(None),
         "d"
@@ -895,7 +961,17 @@ fn theme_file_is_read_only_once_across_validation_and_html_write() {
         ..Default::default()
     };
     let mut ctx = Context::new(Box::new(host));
-    let out = convert(&settings, &["in.md".to_owned()], "", &mut ctx, None, false).unwrap();
+    let out = convert(
+        &settings,
+        &["in.md".to_owned()],
+        "",
+        &mut ctx,
+        None,
+        false,
+        false,
+    )
+    .unwrap()
+    .into_bytes();
     let html = String::from_utf8(out).unwrap();
     assert!(html.contains("sourceCode rust"));
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);

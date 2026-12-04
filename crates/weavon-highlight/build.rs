@@ -1,11 +1,10 @@
-//! Builds the lookup indexes for the bundled XML and clean-room syntax
-//! definitions, and compresses each definition into its own zlib stream so
-//! that the crate decompresses only the definitions that a run uses.
+//! Packs the bundled syntax definitions and their lookup index.
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 
 use flate2::Compression;
@@ -13,7 +12,7 @@ use flate2::write::ZlibEncoder;
 
 #[expect(
     dead_code,
-    reason = "The build script uses the XML parser and reads only root attributes."
+    reason = "The build script uses only part of the XML parser."
 )]
 #[path = "src/xml.rs"]
 mod xml;
@@ -30,13 +29,6 @@ mod syntax {
 }
 
 mod clean_defs;
-
-fn compress_bytes(blob: &mut Vec<u8>, data: &[u8]) -> io::Result<()> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(data)?;
-    blob.extend(encoder.finish()?);
-    Ok(())
-}
 
 fn short_name(path: &str) -> String {
     let filename = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -63,11 +55,149 @@ fn short_name(path: &str) -> String {
     }
 }
 
-fn split_extensions(patterns: &str) -> Vec<&str> {
-    patterns
-        .split(|c: char| c == ';' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .collect()
+/// Writes XML text without changing the parsed value.
+fn xml_text(out: &mut String, text: &str, attribute: bool) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            '\t' if attribute => out.push_str("&#9;"),
+            '\n' if attribute => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn xml_space(text: &str) -> bool {
+    text.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+fn compact_xml(out: &mut String, element: &xml::Element, preserve_space: bool) {
+    let preserve_space = match element.attr("xml:space") {
+        "preserve" => true,
+        "default" => false,
+        _ => preserve_space,
+    };
+    out.push('<');
+    out.push_str(&element.name);
+    for (key, value) in &element.attrs {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        xml_text(out, value, true);
+        out.push('"');
+    }
+    if element.children.is_empty() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    let indentation = !preserve_space
+        && element.child_elements().next().is_some()
+        && element.children.iter().all(|child| match child {
+            xml::Node::Element(_) => true,
+            xml::Node::Text(text) => xml_space(text),
+        });
+    for child in &element.children {
+        match child {
+            xml::Node::Element(child) => compact_xml(out, child, preserve_space),
+            xml::Node::Text(text) if !indentation => xml_text(out, text, false),
+            xml::Node::Text(_) => {}
+        }
+    }
+    out.push_str("</");
+    out.push_str(&element.name);
+    out.push('>');
+}
+
+#[derive(Default)]
+struct StringPool(String);
+
+impl StringPool {
+    fn intern(&mut self, text: &str) -> io::Result<(u16, u16)> {
+        let start = self.0.find(text).unwrap_or_else(|| {
+            let start = self.0.len();
+            self.0.push_str(text);
+            start
+        });
+        let end = start + text.len();
+        Ok((
+            u16::try_from(start).map_err(io::Error::other)?,
+            u16::try_from(end).map_err(io::Error::other)?,
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Blob {
+    compressed: Vec<u8>,
+    raw: Vec<u8>,
+    items: usize,
+    ends: Vec<u32>,
+}
+
+impl Blob {
+    fn add(&mut self, bytes: &[u8]) -> io::Result<(u16, u32, u32)> {
+        const MAX_ITEMS: usize = 16;
+        const MAX_BYTES: usize = 128 * 1024;
+        if self.items == MAX_ITEMS || (self.items != 0 && self.raw.len() + bytes.len() > MAX_BYTES)
+        {
+            self.flush()?;
+        }
+        let group = u16::try_from(self.ends.len()).map_err(io::Error::other)?;
+        let start = u32::try_from(self.raw.len()).map_err(io::Error::other)?;
+        let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+        self.raw.extend(bytes);
+        self.items += 1;
+        Ok((group, start, len))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.items != 0 {
+            let mut encoder = ZlibEncoder::new(&mut self.compressed, Compression::best());
+            encoder.write_all(&self.raw)?;
+            encoder.finish()?;
+            self.ends
+                .push(u32::try_from(self.compressed.len()).map_err(io::Error::other)?);
+            self.raw.clear();
+            self.items = 0;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, path: PathBuf) -> io::Result<()> {
+        self.flush()?;
+        fs::write(path, &self.compressed)
+    }
+}
+
+struct Definition<'a> {
+    name: &'a str,
+    short_name: &'a str,
+    extensions: &'a str,
+    path: &'a str,
+    bytes: &'a [u8],
+}
+
+fn add_definition(
+    strings: &mut StringPool,
+    builtins: &mut BTreeMap<String, String>,
+    blob: &mut Blob,
+    definition: Definition<'_>,
+) -> io::Result<()> {
+    let name = strings.intern(definition.name)?;
+    let short_name = strings.intern(definition.short_name)?;
+    let extensions = strings.intern(definition.extensions)?;
+    let path = strings.intern(definition.path)?;
+    let (group, start, len) = blob.add(definition.bytes)?;
+    builtins.insert(definition.name.to_owned(), format!(
+        "BuiltinMeta {{ name: {name:?}, short_name: {short_name:?}, extensions: {extensions:?}, path: {path:?}, group: {group}, start: {start}, len: {len} }},"
+    ));
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -83,22 +213,10 @@ fn main() -> io::Result<()> {
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
 
-    // Track all built-in definitions keyed by full syntax name (exact BTreeMap
-    // ordering; a clean-room definition replaces an XML definition of the same name).
-    struct BuiltinEntry {
-        short_name: String,
-        extensions: Vec<String>,
-        is_clean: bool,
-        index: usize,
-    }
-    let mut builtins: BTreeMap<String, BuiltinEntry> = BTreeMap::new();
-
-    // 1. Embedded XML syntax definitions.
+    let mut strings = StringPool::default();
+    let mut builtins = BTreeMap::new();
+    let mut xml_blob = Blob::default();
     let source = fs::read_to_string(manifest.join("data/syntax-definitions.txt"))?;
-    let mut output = BufWriter::new(File::create(out_dir.join("syntax-index.rs"))?);
-    let mut blob = Vec::new();
-    let mut xml_idx = 0usize;
-    writeln!(output, "[")?;
     for part in source.split('\u{c}') {
         let Some((path, text)) = part.split_once('\n') else {
             continue;
@@ -110,86 +228,55 @@ fn main() -> io::Result<()> {
                 "{path}: expected a language element"
             )));
         }
-        let name = root.attr("name");
-        let ext_raw = root.attr("extensions");
-        let start = blob.len();
-        compress_bytes(&mut blob, text.as_bytes())?;
-        writeln!(
-            output,
-            "XmlMetadata {{ path: {path:?}, name: {name:?}, range: {start}..{}, len: {} }},",
-            blob.len(),
-            text.len(),
-        )?;
-        builtins.insert(
-            name.to_string(),
-            BuiltinEntry {
-                short_name: short_name(path),
-                extensions: split_extensions(ext_raw)
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-                is_clean: false,
-                index: xml_idx,
+        let extensions = root
+            .attr("extensions")
+            .split(|c: char| c == ';' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\0");
+        let mut compact = String::new();
+        compact_xml(&mut compact, &root, false);
+        add_definition(
+            &mut strings,
+            &mut builtins,
+            &mut xml_blob,
+            Definition {
+                name: root.attr("name"),
+                short_name: &short_name(path),
+                extensions: &extensions,
+                path,
+                bytes: compact.as_bytes(),
             },
-        );
-        xml_idx += 1;
-    }
-    writeln!(output, "]")?;
-    output.flush()?;
-    fs::write(out_dir.join("syntax-definitions.zlib"), &blob)?;
-
-    // 2. Clean-room syntax definitions.
-    let mut clean_index = BufWriter::new(File::create(out_dir.join("clean-index.rs"))?);
-    let mut clean_blob = Vec::new();
-    writeln!(clean_index, "[")?;
-    for (clean_idx, &(language, build)) in clean_defs::DEFINITIONS.iter().enumerate() {
-        let encoded = build().encode();
-        let start = clean_blob.len();
-        compress_bytes(&mut clean_blob, &encoded)?;
-        writeln!(
-            clean_index,
-            "CleanMetadata {{ name: {:?}, short_name: {:?}, extensions: &{:?}, range: {start}..{}, len: {} }},",
-            language.name,
-            language.short_name,
-            language.extensions,
-            clean_blob.len(),
-            encoded.len(),
         )?;
-        builtins.insert(
-            language.name.to_string(),
-            BuiltinEntry {
-                short_name: language.short_name.to_string(),
-                extensions: language
-                    .extensions
-                    .iter()
-                    .map(|e| (*e).to_string())
-                    .collect(),
-                is_clean: true,
-                index: clean_idx,
+    }
+    xml_blob.write(out_dir.join("syntax-definitions.zlib"))?;
+
+    let mut clean_blob = Blob::default();
+    for &(language, build) in clean_defs::DEFINITIONS {
+        add_definition(
+            &mut strings,
+            &mut builtins,
+            &mut clean_blob,
+            Definition {
+                name: language.name,
+                short_name: language.short_name,
+                extensions: &language.extensions.join("\0"),
+                path: "",
+                bytes: &build().encode(),
             },
-        );
-    }
-    writeln!(clean_index, "]")?;
-    clean_index.flush()?;
-    fs::write(out_dir.join("clean-syntaxes.zlib"), &clean_blob)?;
-
-    // 3. Unified sorted built-in lookup index (zero runtime allocation).
-    let mut builtin_index = BufWriter::new(File::create(out_dir.join("builtin-index.rs"))?);
-    writeln!(builtin_index, "[")?;
-    for (name, entry) in &builtins {
-        let source_expr = if entry.is_clean {
-            format!("BuiltinSource::Clean({})", entry.index)
-        } else {
-            format!("BuiltinSource::Xml({})", entry.index)
-        };
-        let ext_refs: Vec<&str> = entry.extensions.iter().map(String::as_str).collect();
-        writeln!(
-            builtin_index,
-            "BuiltinMeta {{ name: {name:?}, short_name: {:?}, extensions: &{ext_refs:?}, source: {source_expr} }},",
-            entry.short_name,
         )?;
     }
-    writeln!(builtin_index, "]")?;
-    builtin_index.flush()?;
-    Ok(())
+    clean_blob.write(out_dir.join("clean-syntaxes.zlib"))?;
+
+    let mut index = String::new();
+    writeln!(index, "const INDEX_TEXT: &str = {:?};", strings.0).map_err(io::Error::other)?;
+    writeln!(index, "const XML_ENDS: &[u32] = &{:?};", xml_blob.ends).map_err(io::Error::other)?;
+    writeln!(index, "const CLEAN_ENDS: &[u32] = &{:?};", clean_blob.ends)
+        .map_err(io::Error::other)?;
+    writeln!(index, "const BUILTIN_INDEX: &[BuiltinMeta] = &[").map_err(io::Error::other)?;
+    for entry in builtins.values() {
+        writeln!(index, "    {entry}").map_err(io::Error::other)?;
+    }
+    writeln!(index, "];").map_err(io::Error::other)?;
+    fs::write(out_dir.join("syntax-index.rs"), index)
 }

@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod class;
 mod eqn;
 mod eqn_symbols;
 mod macros;

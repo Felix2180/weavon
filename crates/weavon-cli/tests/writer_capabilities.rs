@@ -269,28 +269,6 @@ fn standalone_output_preserves_the_oracle_result_or_reports_the_scope_gap() {
         {
             assert_eq!(expected.1.pop(), Some(b'\n'));
         }
-        // A custom EPUB chapter has an empty template title and a final
-        // newline. See I-EPUB-03 in docs/ISSUES.md.
-        if is_epub(&record.writer) && custom {
-            if titled {
-                let body = expected
-                    .1
-                    .strip_prefix(b"marker:Title|")
-                    .expect("the EPUB title");
-                expected.1 = [b"marker:|".as_slice(), body].concat();
-            }
-            expected.1.push(b'\n');
-        }
-        // See I-TAIL-03 in docs/ISSUES.md.
-        match (record.writer.as_str(), record.request.as_str(), titled) {
-            ("icml", "template" | "both", true) => {
-                let text = String::from_utf8(expected.1).expect("ICML text");
-                let (_, body) = text.split_once('|').expect("the template body separator");
-                expected.1 = format!("marker:Title|{body}").into_bytes();
-            }
-            ("chunkedhtml", "template" | "both", _) => expected.1.push(b'\n'),
-            _ => {}
-        }
         let stdout = if output.status.success() {
             document_body(&record.writer, output.stdout)
         } else {

@@ -29,6 +29,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod chunks;
+mod clock;
 mod construct;
 mod convert;
 mod filter;
@@ -53,6 +54,7 @@ mod references;
 mod repl;
 mod run_filter;
 mod runtime;
+mod sandbox;
 mod script;
 mod show;
 mod simple_table;
@@ -68,6 +70,7 @@ mod template;
 mod tests;
 mod text;
 mod utils;
+mod vfs;
 mod walk;
 mod zip;
 
@@ -76,6 +79,7 @@ pub use filter::{
     FilterEnvironment, JsonFilter, LuaFilter, References, apply_filter, apply_filter_files,
 };
 pub use runtime::{
-    CANCELLED_MESSAGE, DEADLINE_MESSAGE, INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits,
+    CANCELLED_MESSAGE, DEADLINE_MESSAGE, FINALIZER_MESSAGE, INSTRUCTION_LIMIT_MESSAGE, LuaRuntime,
+    Mode, RuntimeLimits,
 };
 pub use script::{CustomScript, Invocation, ScriptKind, read_script, run_script};

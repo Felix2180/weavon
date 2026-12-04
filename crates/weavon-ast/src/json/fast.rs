@@ -36,25 +36,11 @@ const COMPACT_TAG_CONTENT: &[u8] = br#"","c":"#;
 const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
 const INLINE_STR_PREFIX: &[u8] = br#"{"t":"Str","c":"#;
 
-/// The bytes that end the plain part of a string literal: `"`, `\\` and the
-/// control characters, which the tape parser refuses.
-const STRING_STOP: [bool; 256] = {
-    let mut table = [false; 256];
-    let mut byte = 0;
-    while byte < 0x20 {
-        table[byte] = true;
-        byte += 1;
-    }
-    table[b'"' as usize] = true;
-    table[b'\\' as usize] = true;
-    table
-};
-
-/// Returns the index of the first byte of `bytes` that ends the plain part of a string.
+/// Returns the index of the first byte of `bytes` that ends the plain part
+/// of a string: `"`, `\\` or a control character, which the tape parser
+/// refuses.
 fn string_stop(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .iter()
-        .position(|&byte| STRING_STOP[usize::from(byte)])
+    super::swar::find_special(bytes, 0)
 }
 
 /// Reads a document. `None` means that the tape path must read the text.

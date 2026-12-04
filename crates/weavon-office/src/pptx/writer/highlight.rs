@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::sync::OnceLock;
 
 use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
 use weavon_highlight::{Registry, Style};
@@ -24,7 +23,7 @@ impl Highlight {
             Style::builtin(name)
                 .ok_or_else(|| Error::App(format!("Unknown highlight style {name}.").into()))?
         };
-        let mut registry = Cow::Borrowed(registry()?);
+        let mut registry = Cow::Borrowed(Registry::embedded());
         if !options.syntax_definitions.is_empty() {
             registry
                 .to_mut()
@@ -38,22 +37,6 @@ impl Highlight {
         }
         Ok(Self { registry, theme })
     }
-}
-
-fn registry() -> Result<&'static Registry> {
-    let embedded = Registry::embedded();
-    if embedded.lookup("python").is_some() {
-        return Ok(embedded);
-    }
-    static REGISTRY: OnceLock<std::result::Result<Registry, String>> = OnceLock::new();
-    REGISTRY
-        .get_or_init(|| {
-            let mut registry = embedded.clone();
-            registry.add_definition("python.xml", include_str!("python.xml"))?;
-            Ok(registry)
-        })
-        .as_ref()
-        .map_err(|error| Error::App(error.clone().into()))
 }
 
 pub(super) fn style_name(options: &WriterOptions) -> Option<&str> {

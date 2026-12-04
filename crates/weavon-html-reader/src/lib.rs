@@ -41,10 +41,14 @@ const SOURCE_NAME: &str = "input";
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     // Pandoc gives its HTML reader one more newline after the joined input.
     // An element or a comment that the input does not close shows it.
-    let mut input = sources.concat();
-    if !input.is_empty() {
-        input.push('\n');
-    }
+    let input = match sources.as_cow() {
+        std::borrow::Cow::Borrowed("") => String::new(),
+        std::borrow::Cow::Borrowed(text) => [text, "\n"].concat(),
+        std::borrow::Cow::Owned(mut text) => {
+            text.push('\n');
+            text
+        }
+    };
     read_html(&input, SOURCE_NAME, options, context)
 }
 
@@ -111,12 +115,17 @@ fn read_document(
                 .unwrap_or_default(),
         })
     })?;
+    let line_index = std::cell::OnceCell::new();
     let position = |index: usize| {
-        let (line, column) = tokens
-            .tokens
-            .get(index)
-            .or(tokens.tokens.last())
-            .map_or((1, 1), |token| (token.line, token.column));
+        let (line, column) =
+            tokens
+                .tokens
+                .get(index)
+                .or(tokens.tokens.last())
+                .map_or((1, 1), |token| {
+                    let idx = line_index.get_or_init(|| weavon_tagsoup::LineIndex::new(input));
+                    idx.position(input, token.start_byte())
+                });
         SourcePos::new(source, line, column)
     };
     let mut logs = std::mem::take(&mut parser.logs);

@@ -3,8 +3,8 @@
 //! The Pandoc data templates use the BSD-3-Clause option. The dzslides
 //! template uses the WTFPL. Weavon prepared the document labels and CSL data.
 //!
-//! The build compresses the data files. Each file is decompressed once,
-//! when a caller first asks for it.
+//! The build compresses the data files in groups. The crate decompresses
+//! each group when a caller first asks for a file in that group.
 
 mod blob;
 pub mod csl;
@@ -12,6 +12,7 @@ pub mod terms;
 
 use blob::{FILES, index_text};
 
+pub use blob::inflate_zlib;
 pub use csl::{default_style, locale_tags, locale_xml, page_labels};
 
 /// Format name and the path of its default template.

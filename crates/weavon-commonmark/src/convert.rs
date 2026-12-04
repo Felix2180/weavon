@@ -9,15 +9,17 @@ use weavon_ast::{
 
 use crate::Config;
 use crate::attrs;
-use crate::blocks::{Align, Kind, ListKind, NumStyle, TableData, Tree};
+use crate::blocks::{Align, Kind, ListKind, Node, NumStyle, TableData, Tree};
 use crate::inlines::{Env, LinkDef, parse_inlines};
 use crate::sourcepos::{CellPos, InlineSource};
 use weavon_core::shared::{CommonmarkIdentifierSet, commonmark_auto_identifier};
 
 struct Converter<'a> {
     config: &'a Config,
-    tree: &'a Tree,
-    refs: HashMap<String, LinkDef>,
+    nodes: &'a mut [Node],
+    refs: &'a HashMap<String, LinkDef>,
+    tables: &'a mut [TableData],
+    implicit_refs: HashMap<String, LinkDef>,
     notes: HashMap<String, Vec<Block>>,
     /// The label of the footnote body that is converted.
     current_note: Option<String>,
@@ -25,26 +27,29 @@ struct Converter<'a> {
     buffers: crate::inlines::Buffers,
 }
 
-/// Converts the block tree of a document.
-pub(crate) fn convert(tree: &Tree, config: &Config) -> Vec<Block> {
+/// Converts the block tree of a document, draining node content as blocks are built.
+pub(crate) fn convert(tree: &mut Tree, config: &Config) -> Vec<Block> {
+    let root: Vec<usize> = tree
+        .nodes
+        .first_mut()
+        .map(|n| std::mem::take(&mut n.children))
+        .unwrap_or_default();
+    let note_indices = std::mem::take(&mut tree.notes);
     let mut converter = Converter {
         config,
-        tree,
-        refs: tree.refs.clone(),
+        nodes: &mut tree.nodes,
+        refs: &tree.refs,
+        tables: &mut tree.tables,
+        implicit_refs: HashMap::new(),
         notes: HashMap::new(),
         current_note: None,
         heading_ids: HashMap::new(),
         buffers: crate::inlines::Buffers::default(),
     };
-    let root: Vec<usize> = tree
-        .nodes
-        .first()
-        .map(|n| n.children.clone())
-        .unwrap_or_default();
     if config.footnotes {
         let mut labels: Vec<(String, usize)> = Vec::new();
-        for &index in &tree.notes {
-            if let Some(node) = tree.nodes.get(index)
+        for index in note_indices {
+            if let Some(node) = converter.nodes.get(index)
                 && let Kind::FootnoteDef(label) = &node.kind
                 && !converter.notes.contains_key(label)
             {
@@ -54,20 +59,20 @@ pub(crate) fn convert(tree: &Tree, config: &Config) -> Vec<Block> {
         }
         let mut notes = HashMap::new();
         for (label, index) in &labels {
-            let children = tree
+            let (children, depth) = converter
                 .nodes
-                .get(*index)
-                .map(|n| n.children.clone())
-                .unwrap_or_default();
+                .get_mut(*index)
+                .map_or((Vec::new(), 1), |n| {
+                    (std::mem::take(&mut n.children), n.depth)
+                });
             converter.current_note = Some(label.clone());
-            let depth = tree.nodes.get(*index).map_or(1, |n| n.depth);
             notes.insert(label.clone(), converter.blocks(&children, depth));
         }
         converter.notes = notes;
         converter.current_note = None;
     }
     if config.auto_identifiers || config.implicit_refs {
-        converter.assign_heading_ids();
+        converter.assign_heading_ids(&root);
     }
     let mut blocks = converter.blocks(&root, 1);
     if config.implicit_figures {
@@ -156,12 +161,12 @@ fn add_block_attrs(pairs: &attrs::Pairs, block: &mut Block) {
 }
 
 /// The node indexes of the tree in document order.
-fn document_order(tree: &Tree) -> Vec<usize> {
+fn document_order(nodes: &[Node], root: &[usize]) -> Vec<usize> {
     let mut order = Vec::new();
-    let mut stack = vec![0];
+    let mut stack: Vec<usize> = root.iter().copied().rev().collect();
     while let Some(index) = stack.pop() {
         order.push(index);
-        if let Some(node) = tree.nodes.get(index) {
+        if let Some(node) = nodes.get(index) {
             stack.extend(node.children.iter().rev());
         }
     }
@@ -169,15 +174,17 @@ fn document_order(tree: &Tree) -> Vec<usize> {
 }
 
 impl Converter<'_> {
-    /// Gives each heading without an identifier a unique identifier, and adds
-    /// the implicit heading references.
-    fn assign_heading_ids(&mut self) {
-        let order = document_order(self.tree);
+    /// Gives each heading without an identifier a unique identifier using
+    /// first-pass inlines (without implicit heading references, matching
+    /// Pandoc 3.13 / I-SHARED-05), and then registers implicit heading
+    /// references for the final inline conversion pass.
+    fn assign_heading_ids(&mut self, root: &[usize]) {
+        let order = document_order(self.nodes, root);
         let explicit: Vec<&str> = order
             .iter()
-            .filter_map(|&index| self.tree.nodes.get(index))
-            .filter(|node| matches!(node.kind, Kind::Heading { .. }) && !node.attr.id.is_empty())
-            .map(|node| node.attr.id.as_str())
+            .filter_map(|&index| self.nodes.get(index))
+            .filter(|node| matches!(node.kind, Kind::Heading { .. }) && !node.id().is_empty())
+            .map(Node::id)
             .collect();
         let mut set = CommonmarkIdentifierSet::with_explicit(explicit);
         let extensions = if self.config.ascii_identifiers {
@@ -185,32 +192,36 @@ impl Converter<'_> {
         } else {
             weavon_core::Extensions::empty()
         };
+        let mut pending_implicit: Vec<(String, String)> = Vec::new();
         for &index in &order {
-            let Some(node) = self.tree.nodes.get(index) else {
+            let Some(node) = self.nodes.get(index) else {
                 continue;
             };
             if !matches!(node.kind, Kind::Heading { .. }) {
                 continue;
             }
-            let id = if node.attr.id.is_empty() && self.config.auto_identifiers {
+            let id = if node.id().is_empty() && self.config.auto_identifiers {
                 let inlines = self.inlines(&node.content, node.depth);
                 let base = commonmark_auto_identifier(&inlines, extensions);
                 let id = set.unique(&base);
                 self.heading_ids.insert(index, id.to_string());
-                id
+                id.to_string()
             } else {
-                node.attr.id.clone()
+                node.id().to_owned()
             };
             if self.config.implicit_refs {
                 let label = crate::scan::normalize_label(node.content.trim());
                 if !label.is_empty() {
-                    self.refs.entry(label).or_insert(LinkDef {
-                        url: format!("#{id}"),
-                        title: String::new(),
-                        attr: Attr::default(),
-                    });
+                    pending_implicit.push((label, id));
                 }
             }
+        }
+        for (label, id) in pending_implicit {
+            self.implicit_refs.entry(label).or_insert(LinkDef {
+                url: format!("#{id}"),
+                title: String::new(),
+                attr: Attr::default(),
+            });
         }
     }
 
@@ -222,17 +233,22 @@ impl Converter<'_> {
         self.parse_inlines(text, depth, dir, None)
     }
 
-    fn node_inlines(&self, node: &crate::blocks::Node, depth: usize) -> Vec<Inline> {
-        self.parse_inlines(
-            &node.content,
-            depth,
-            self.config.source_dir(node.start_line),
-            self.config.sourcepos.then_some(InlineSource {
-                anchors: &node.anchors,
-                origin: node.content_origin,
-                escapes: &[],
-            }),
-        )
+    fn take_node_inlines(&mut self, index: usize, depth: usize) -> Vec<Inline> {
+        let Some(node) = self.nodes.get_mut(index) else {
+            return Vec::new();
+        };
+        let content = std::mem::take(&mut node.content);
+        let start_line = node.start_line;
+        let content_origin = node.content_origin;
+        let source = self.config.sourcepos.then(|| InlineSource {
+            anchors: self.nodes[index]
+                .source
+                .as_deref()
+                .map_or(&[], |s| s.anchors.as_slice()),
+            origin: content_origin,
+            escapes: &[],
+        });
+        self.parse_inlines(&content, depth, self.config.source_dir(start_line), source)
     }
 
     fn parse_inlines(
@@ -244,7 +260,8 @@ impl Converter<'_> {
     ) -> Vec<Inline> {
         let env = Env {
             config: self.config,
-            refs: &self.refs,
+            refs: self.refs,
+            implicit_refs: &self.implicit_refs,
             notes: &self.notes,
             current_note: self.current_note.as_deref(),
             depth_budget: self.config.max_depth.saturating_sub(depth),
@@ -254,25 +271,34 @@ impl Converter<'_> {
         parse_inlines(text, &env, source)
     }
 
-    fn blocks(&self, children: &[usize], depth: usize) -> Vec<Block> {
+    fn blocks(&mut self, children: &[usize], depth: usize) -> Vec<Block> {
         let mut out = Vec::new();
         for &index in children {
             let before = out.len();
             self.block(index, depth, &mut out);
-            let Some(node) = self.tree.nodes.get(index) else {
+            let Some(node) = self.nodes.get_mut(index) else {
                 continue;
             };
+            let source = self.config.sourcepos.then(|| node.source.take()).flatten();
+            let block_attrs = node.block_attrs.take();
             for block in out.iter_mut().skip(before) {
-                if self.config.sourcepos {
-                    let rendered = node.source.render();
+                if let Some(source) = &source {
+                    let rendered = source.render();
                     if let Block::Header(b) = block {
                         b.1.attributes
                             .push(("data-pos".into(), weavon_ast::Text::new(&rendered)));
                     } else {
                         add_block_attrs(&vec![("data-pos".to_owned(), rendered)], block);
                     }
+                } else if self.config.sourcepos {
+                    if let Block::Header(b) = block {
+                        b.1.attributes
+                            .push(("data-pos".into(), weavon_ast::Text::default()));
+                    } else {
+                        add_block_attrs(&vec![("data-pos".to_owned(), String::new())], block);
+                    }
                 }
-                if let Some(pairs) = &node.block_attrs {
+                if let Some(pairs) = block_attrs.as_deref() {
                     add_block_attrs(pairs, block);
                 }
             }
@@ -282,12 +308,14 @@ impl Converter<'_> {
 
     /// The blocks of a list item or a definition. The attributes of the item go to
     /// each of its blocks, as `renderChildren` of `Commonmark/Blocks.hs` adds them.
-    fn item_blocks(&self, item: usize, depth: usize) -> Vec<Block> {
-        let Some(node) = self.tree.nodes.get(item) else {
+    fn item_blocks(&mut self, item: usize, depth: usize) -> Vec<Block> {
+        let Some(node) = self.nodes.get_mut(item) else {
             return Vec::new();
         };
-        let mut blocks = self.blocks(&node.children, depth);
-        if let Some(pairs) = &node.block_attrs {
+        let children = std::mem::take(&mut node.children);
+        let block_attrs = node.block_attrs.take();
+        let mut blocks = self.blocks(&children, depth);
+        if let Some(pairs) = block_attrs.as_deref() {
             for block in &mut blocks {
                 add_block_attrs(pairs, block);
             }
@@ -295,26 +323,54 @@ impl Converter<'_> {
         blocks
     }
 
-    fn block(&self, index: usize, depth: usize, out: &mut Vec<Block>) {
-        let Some(node) = self.tree.nodes.get(index) else {
+    fn block(&mut self, index: usize, depth: usize, out: &mut Vec<Block>) {
+        if index >= self.nodes.len() {
             return;
-        };
-        match &node.kind {
+        }
+        enum Dispatch {
+            Skip,
+            DefList,
+            Paragraph,
+            Heading(i64),
+            ThematicBreak,
+            CodeBlock,
+            HtmlBlock,
+            BlockQuote,
+            Div,
+            List(crate::blocks::ListData),
+            Table(usize),
+        }
+        let dispatch = match &self.nodes[index].kind {
             Kind::Document
             | Kind::Item(_)
             | Kind::FootnoteDef(_)
             | Kind::DefItem { .. }
-            | Kind::Definition { .. } => {}
-            Kind::DefList => {
+            | Kind::Definition { .. } => Dispatch::Skip,
+            Kind::DefList => Dispatch::DefList,
+            Kind::Paragraph => Dispatch::Paragraph,
+            Kind::Heading { level, .. } => Dispatch::Heading(*level),
+            Kind::ThematicBreak => Dispatch::ThematicBreak,
+            Kind::CodeBlock(_) => Dispatch::CodeBlock,
+            Kind::HtmlBlock(_) => Dispatch::HtmlBlock,
+            Kind::BlockQuote => Dispatch::BlockQuote,
+            Kind::Div { .. } => Dispatch::Div,
+            Kind::List(data) => Dispatch::List(*data),
+            Kind::Table(table) => Dispatch::Table(*table),
+        };
+        match dispatch {
+            Dispatch::Skip => {}
+            Dispatch::DefList => {
+                let list_children = std::mem::take(&mut self.nodes[index].children);
                 let mut items = Vec::new();
-                for &item in &node.children {
-                    let Some(item_node) = self.tree.nodes.get(item) else {
+                for item in list_children {
+                    if item >= self.nodes.len() {
                         continue;
-                    };
-                    let tight = matches!(item_node.kind, Kind::DefItem { tight: true });
-                    let term = self.node_inlines(item_node, depth + 1);
+                    }
+                    let tight = matches!(self.nodes[item].kind, Kind::DefItem { tight: true });
+                    let term = self.take_node_inlines(item, depth + 1);
+                    let def_children = std::mem::take(&mut self.nodes[item].children);
                     let mut definitions = Vec::new();
-                    for &definition in &item_node.children {
+                    for definition in def_children {
                         let mut blocks = self.item_blocks(definition, depth + 2);
                         if tight {
                             make_tight(&mut blocks);
@@ -325,64 +381,78 @@ impl Converter<'_> {
                 }
                 out.push(Block::DefinitionList(items));
             }
-            Kind::Paragraph => {
-                let inlines = self.node_inlines(node, depth);
+            Dispatch::Paragraph => {
+                let inlines = self.take_node_inlines(index, depth);
                 out.push(Block::Para(inlines));
             }
-            Kind::Heading { level, .. } => {
-                let inlines = self.node_inlines(node, depth);
-                let mut attr = node.attr.clone();
+            Dispatch::Heading(level) => {
+                let inlines = self.take_node_inlines(index, depth);
+                let mut attr = self.nodes[index]
+                    .attr
+                    .take()
+                    .map_or_else(Attr::default, |b| *b);
                 if let Some(id) = self.heading_ids.get(&index) {
                     attr.id = weavon_ast::Text::new(id);
                 }
-                out.push(Block::header(*level, attr, inlines));
+                out.push(Block::header(level, attr, inlines));
             }
-            Kind::ThematicBreak => out.push(Block::HorizontalRule),
-            Kind::CodeBlock { fenced, info, .. } => {
-                let text = node.content.strip_suffix('\n').unwrap_or(&node.content);
-                if *fenced {
-                    out.push(self.fenced_code(info, text));
-                } else {
-                    out.push(Block::code_block(
-                        Attr::default(),
-                        weavon_ast::Text::new(text),
-                    ));
+            Dispatch::ThematicBreak => out.push(Block::HorizontalRule),
+            Dispatch::CodeBlock => {
+                let content = std::mem::take(&mut self.nodes[index].content);
+                let text = content.strip_suffix('\n').unwrap_or(&content);
+                if let Kind::CodeBlock(code) = &self.nodes[index].kind {
+                    if code.fenced {
+                        out.push(self.fenced_code(&code.info, text));
+                    } else {
+                        out.push(Block::code_block(
+                            Attr::default(),
+                            weavon_ast::Text::new(text),
+                        ));
+                    }
                 }
             }
-            Kind::HtmlBlock(_) => {
+            Dispatch::HtmlBlock => {
+                let content = std::mem::take(&mut self.nodes[index].content);
                 out.push(Block::raw_block(
                     Format::new("html"),
-                    self.config.raw_text("html", &node.content),
+                    self.config.raw_text("html", &content),
                 ));
             }
-            Kind::BlockQuote => {
+            Dispatch::BlockQuote => {
+                let marker = std::mem::take(&mut self.nodes[index].content);
+                let children = std::mem::take(&mut self.nodes[index].children);
                 if self.config.alerts
-                    && let Some(block) = self.alert(&node.content, &node.children, depth)
+                    && let Some(block) = self.alert(&marker, &children, depth)
                 {
                     out.push(block);
                     return;
                 }
-                out.push(Block::BlockQuote(self.blocks(&node.children, depth + 1)));
+                out.push(Block::BlockQuote(self.blocks(&children, depth + 1)));
             }
-            Kind::Div { .. } => {
-                out.push(Block::div(
-                    node.attr.clone(),
-                    self.blocks(&node.children, depth + 1),
-                ));
+            Dispatch::Div => {
+                let attr = self.nodes[index]
+                    .attr
+                    .take()
+                    .map_or_else(Attr::default, |b| *b);
+                let children = std::mem::take(&mut self.nodes[index].children);
+                out.push(Block::div(attr, self.blocks(&children, depth + 1)));
             }
-            Kind::List(data) => {
+            Dispatch::List(data) => {
+                let children = std::mem::take(&mut self.nodes[index].children);
                 let mut items = Vec::new();
-                for &item in &node.children {
-                    let Some(item_node) = self.tree.nodes.get(item) else {
+                for item in children {
+                    if item >= self.nodes.len() {
                         continue;
+                    }
+                    let task = match &self.nodes[item].kind {
+                        Kind::Item(item_data) => item_data.task,
+                        _ => None,
                     };
                     let mut blocks = self.item_blocks(item, depth + 1);
                     if data.tight {
                         make_tight(&mut blocks);
                     }
-                    if let Kind::Item(item_data) = &item_node.kind
-                        && let Some(checked) = item_data.task
-                    {
+                    if let Some(checked) = task {
                         let mark =
                             Inline::Str(if checked { "\u{2612}" } else { "\u{2610}" }.into());
                         let first = match blocks.first_mut() {
@@ -425,22 +495,23 @@ impl Converter<'_> {
                     )),
                 }
             }
-            Kind::Table(table) => {
-                let Some(TableData {
+            Dispatch::Table(table) => {
+                let Some(data) = self.tables.get_mut(table).map(std::mem::take) else {
+                    return;
+                };
+                let start_line = self.nodes[index].start_line;
+                let TableData {
                     aligns,
                     header,
                     rows,
                     positions,
                     ..
-                }) = self.tree.tables.get(*table)
-                else {
-                    return;
-                };
+                } = data;
                 let cell = |text: &String, position: Option<&CellPos>| {
                     let inlines = self.parse_inlines(
                         text,
                         depth + 1,
-                        self.config.source_dir(node.start_line),
+                        self.config.source_dir(start_line),
                         position.map(|cell| InlineSource {
                             anchors: std::slice::from_ref(&cell.anchor),
                             origin: 0,
@@ -484,7 +555,7 @@ impl Converter<'_> {
                     col_specs,
                     head: TableHead {
                         attr: Attr::default(),
-                        rows: vec![row(0, header)],
+                        rows: vec![row(0, &header)],
                     },
                     bodies: vec![TableBody {
                         attr: Attr::default(),
@@ -547,7 +618,7 @@ impl Converter<'_> {
         )
     }
 
-    fn alert(&self, marker: &str, children: &[usize], depth: usize) -> Option<Block> {
+    fn alert(&mut self, marker: &str, children: &[usize], depth: usize) -> Option<Block> {
         let title = crate::blocks::alert_title(marker)?;
         let mut blocks = vec![Block::div(
             Attr::new("", vec!["title".into()], Vec::new()),

@@ -72,6 +72,11 @@ impl TextSpan {
     }
 
     #[inline]
+    pub(crate) fn raw_start(self) -> u32 {
+        self.start
+    }
+
+    #[inline]
     pub(crate) fn len(self) -> usize {
         self.len as usize
     }
@@ -172,7 +177,7 @@ impl TextPool {
 
     pub(crate) fn intern_tok(&mut self, input: &str, tok: &mut Tok) -> Result<(), SpanLimit> {
         tok.span = self.intern_span(input, tok.span)?;
-        if let Kind::InlineCode(idx) = tok.kind
+        if let Kind::InlineCode(idx) = tok.kind()
             && let Some(body) = self.inline_codes.get(idx as usize).map(|(_, body)| *body)
             && body.is_source()
         {
@@ -222,7 +227,7 @@ impl TextPool {
             let e = s + tok.span.len();
             min_start = min_start.min(s);
             max_end = max_end.max(e);
-            if let Kind::InlineCode(idx) = tok.kind {
+            if let Kind::InlineCode(idx) = tok.kind() {
                 inline_count += 1;
                 let (_, body) = &temp_pool.inline_codes[idx as usize];
                 debug_assert!(body.is_source());
@@ -248,11 +253,12 @@ impl TextPool {
         for tok in tokens.iter_mut() {
             let rel_start = tok.span.byte_start() - min_start;
             tok.span = TextSpan::try_arena(arena_base + rel_start, tok.span.len())?;
-            if let Kind::InlineCode(idx) = &mut tok.kind {
-                let (lang, body) = &temp_pool.inline_codes[*idx as usize];
+            if let Kind::InlineCode(idx) = tok.kind() {
+                let (lang, body) = &temp_pool.inline_codes[idx as usize];
                 let rel_body = body.byte_start() - min_start;
                 let body_span = TextSpan::try_arena(arena_base + rel_body, body.len())?;
-                *idx = self.push_inline_code(lang.clone(), body_span)?;
+                let new_idx = self.push_inline_code(lang.clone(), body_span)?;
+                tok.set_kind(Kind::InlineCode(new_idx));
             }
         }
         Ok(())
@@ -296,9 +302,10 @@ impl TextPool {
             tok.span = tok.span.try_offset_arena(arena_delta)?;
         }
         if code_delta != 0
-            && let Kind::InlineCode(idx) = &mut tok.kind
+            && let Kind::InlineCode(idx) = tok.kind()
         {
-            *idx = idx.checked_add(code_delta).ok_or(SpanLimit)?;
+            let new_idx = idx.checked_add(code_delta).ok_or(SpanLimit)?;
+            tok.set_kind(Kind::InlineCode(new_idx));
         }
         Ok(())
     }
@@ -348,20 +355,140 @@ pub(crate) enum Kind {
     Verbatim,
 }
 
-/// A token with its source span, its position and its macro expansion depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum KindTag {
+    Word = 0,
+    Symbol = 1,
+    Letters = 2,
+    Other = 3,
+    Space = 4,
+    Newline = 5,
+    Par = 6,
+    Comment = 7,
+    Open = 8,
+    Close = 9,
+    Dollar = 10,
+    Tab = 11,
+    Param = 12,
+    Sup = 13,
+    Sub = 14,
+    Tilde = 15,
+    Verb = 16,
+    InlineCode = 17,
+    Verbatim = 18,
+}
+
+impl Kind {
+    #[inline]
+    fn encode(self) -> (KindTag, u32) {
+        match self {
+            Kind::Word => (KindTag::Word, 0),
+            Kind::Symbol(c) => (KindTag::Symbol, c as u32),
+            Kind::Letters => (KindTag::Letters, 0),
+            Kind::Other(c) => (KindTag::Other, c as u32),
+            Kind::Space => (KindTag::Space, 0),
+            Kind::Newline => (KindTag::Newline, 0),
+            Kind::Par => (KindTag::Par, 0),
+            Kind::Comment => (KindTag::Comment, 0),
+            Kind::Open => (KindTag::Open, 0),
+            Kind::Close => (KindTag::Close, 0),
+            Kind::Dollar => (KindTag::Dollar, 0),
+            Kind::Tab => (KindTag::Tab, 0),
+            Kind::Param(n) => (KindTag::Param, u32::from(n)),
+            Kind::Sup => (KindTag::Sup, 0),
+            Kind::Sub => (KindTag::Sub, 0),
+            Kind::Tilde => (KindTag::Tilde, 0),
+            Kind::Verb {
+                trim_start,
+                trim_end,
+            } => (
+                KindTag::Verb,
+                u32::from(trim_start) | (u32::from(trim_end) << 8),
+            ),
+            Kind::InlineCode(idx) => (KindTag::InlineCode, idx),
+            Kind::Verbatim => (KindTag::Verbatim, 0),
+        }
+    }
+}
+
+/// A token with its source span and its macro expansion depth.
+///
+/// Line and column numbers are computed on demand from the byte offset in
+/// `span` rather than stored per token, keeping `Tok` to 16 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Tok {
-    pub(crate) kind: Kind,
     pub(crate) span: TextSpan,
-    pub(crate) line: u32,
-    pub(crate) column: u32,
+    payload: u32,
     /// The number of macro expansions that made this token. Source tokens have 0.
     pub(crate) depth: u16,
+    tag: KindTag,
     /// A control sequence copied by `\let` before it had a macro definition.
     pub(crate) frozen: bool,
 }
 
+const _: () = assert!(std::mem::size_of::<Tok>() <= 16);
+
 impl Tok {
+    #[inline]
+    pub(crate) fn new(kind: Kind, span: TextSpan) -> Self {
+        let (tag, payload) = kind.encode();
+        Self {
+            span,
+            payload,
+            depth: 0,
+            tag,
+            frozen: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn with_meta(kind: Kind, span: TextSpan, depth: u16, frozen: bool) -> Self {
+        let (tag, payload) = kind.encode();
+        Self {
+            span,
+            payload,
+            depth,
+            tag,
+            frozen,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn kind(&self) -> Kind {
+        match self.tag {
+            KindTag::Word => Kind::Word,
+            KindTag::Symbol => Kind::Symbol(char::from_u32(self.payload).unwrap_or('\0')),
+            KindTag::Letters => Kind::Letters,
+            KindTag::Other => Kind::Other(char::from_u32(self.payload).unwrap_or('\0')),
+            KindTag::Space => Kind::Space,
+            KindTag::Newline => Kind::Newline,
+            KindTag::Par => Kind::Par,
+            KindTag::Comment => Kind::Comment,
+            KindTag::Open => Kind::Open,
+            KindTag::Close => Kind::Close,
+            KindTag::Dollar => Kind::Dollar,
+            KindTag::Tab => Kind::Tab,
+            KindTag::Param => Kind::Param(self.payload as u8),
+            KindTag::Sup => Kind::Sup,
+            KindTag::Sub => Kind::Sub,
+            KindTag::Tilde => Kind::Tilde,
+            KindTag::Verb => Kind::Verb {
+                trim_start: self.payload as u8,
+                trim_end: (self.payload >> 8) as u8,
+            },
+            KindTag::InlineCode => Kind::InlineCode(self.payload),
+            KindTag::Verbatim => Kind::Verbatim,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_kind(&mut self, kind: Kind) {
+        let (tag, payload) = kind.encode();
+        self.tag = tag;
+        self.payload = payload;
+    }
+
     #[inline]
     pub(crate) fn text<'a>(&self, input: &'a str, pool: &'a TextPool) -> &'a str {
         pool.resolve(input, self.span)
@@ -369,7 +496,7 @@ impl Tok {
 
     #[inline]
     pub(crate) fn word<'a>(&self, input: &'a str, pool: &'a TextPool) -> Option<&'a str> {
-        if self.kind == Kind::Word {
+        if self.tag == KindTag::Word {
             let text = pool.resolve(input, self.span);
             Some(text.strip_prefix('\\').unwrap_or(text))
         } else {
@@ -379,7 +506,7 @@ impl Tok {
 
     #[inline]
     pub(crate) fn is_word(&self, name: &str, input: &str, pool: &TextPool) -> bool {
-        if self.kind != Kind::Word || self.span.len() != name.len() + 1 {
+        if self.tag != KindTag::Word || self.span.len() != name.len() + 1 {
             return false;
         }
         let text = pool.resolve(input, self.span);
@@ -392,7 +519,7 @@ impl Tok {
         if let Kind::Verb {
             trim_start,
             trim_end,
-        } = self.kind
+        } = self.kind()
         {
             &text[trim_start as usize..text.len() - trim_end as usize]
         } else {
@@ -401,9 +528,28 @@ impl Tok {
     }
 }
 
+/// Computes the 1-based `(line, column)` of a byte offset in `input`.
+#[cfg(test)]
+pub(crate) fn line_column_at(input: &str, byte_offset: usize) -> (u32, u32) {
+    let clamped = byte_offset.min(input.len());
+    let prefix = input.get(..clamped).unwrap_or(input);
+    let mut line = 1u32;
+    let mut last_nl = 0usize;
+    for (idx, b) in prefix.bytes().enumerate() {
+        if b == b'\n' {
+            line = line.saturating_add(1);
+            last_nl = idx + 1;
+        }
+    }
+    let col = prefix[last_nl..].chars().count() + 1;
+    (line, u32::try_from(col).unwrap_or(u32::MAX))
+}
+
 /// Result of tokenizing the primary document input.
 pub(crate) struct Tokenized {
     pub(crate) tokens: Vec<Tok>,
+    /// Byte offsets after escaped newlines that do not start a logical line.
+    pub(crate) skipped_line_starts: Vec<usize>,
     pub(crate) has_part: bool,
     pub(crate) has_chapter: bool,
 }
@@ -416,16 +562,16 @@ pub(crate) fn tokenize(
 ) -> Result<Tokenized, SpanLimit> {
     let base_start = TextSpan::try_source(0, input.len())?.start;
     let capacity = (input.len() * 2) / 5 + 32;
+    let mut skipped_line_starts = Vec::new();
     let mut tokenizer = Tokenizer {
         input,
         bytes: input.as_bytes(),
         pos: 0,
-        line: 1,
-        column: 1,
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
         out: Vec::with_capacity(capacity),
+        skipped_line_starts: Some(&mut skipped_line_starts),
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -441,6 +587,7 @@ pub(crate) fn tokenize(
         tokens: tokenizer.out,
         has_part: tokenizer.has_part,
         has_chapter: tokenizer.has_chapter,
+        skipped_line_starts,
     })
 }
 
@@ -462,12 +609,11 @@ pub(crate) fn tokenize_into_arena(
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        line: 1,
-        column: 1,
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
         out: Vec::with_capacity(capacity),
+        skipped_line_starts: None,
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -501,12 +647,11 @@ pub(crate) fn tokenize_for_include(
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        line: 1,
-        column: 1,
         at_letter: false,
         expl_syntax: false,
         literate_haskell,
         out: Vec::with_capacity(capacity),
+        skipped_line_starts: None,
         line_end: 0,
         line_last: HashMap::new(),
         pool,
@@ -525,12 +670,11 @@ struct Tokenizer<'a, 'p> {
     input: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    line: u32,
-    column: u32,
     at_letter: bool,
     expl_syntax: bool,
     literate_haskell: bool,
     out: Vec<Tok>,
+    skipped_line_starts: Option<&'p mut Vec<usize>>,
     /// The end byte offset of the line that `line_last` describes.
     line_end: usize,
     /// For the rest of the line before `line_end`: the last byte offset of
@@ -563,61 +707,16 @@ impl<'a> Tokenizer<'a, '_> {
     fn push_ascii(&mut self, kind: Kind, byte_len: usize) {
         let start = self.pos;
         let end = start + byte_len;
-        let (line, column) = (self.line, self.column);
         self.pos = end;
-        self.column += byte_len as u32;
-        self.out.push(Tok {
-            kind,
-            span: self.make_span(start, end),
-            line,
-            column,
-            depth: 0,
-            frozen: false,
-        });
+        self.out.push(Tok::new(kind, self.make_span(start, end)));
     }
 
-    /// Emits a token spanning `self.pos..end`, advancing `line`/`column`
-    /// accurately for any UTF-8 and newlines inside the span.
+    /// Emits a token spanning `self.pos..end`.
+    #[inline]
     fn take_to(&mut self, kind: Kind, end: usize) {
         let start = self.pos;
-        let (line, column) = (self.line, self.column);
-        let slice = &self.input[start..end];
-        if slice.is_ascii() {
-            let mut col = self.column;
-            let mut ln = self.line;
-            for &b in slice.as_bytes() {
-                if b == b'\n' {
-                    ln += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-            }
-            self.line = ln;
-            self.column = col;
-        } else {
-            let mut col = self.column;
-            let mut ln = self.line;
-            for c in slice.chars() {
-                if c == '\n' {
-                    ln += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-            }
-            self.line = ln;
-            self.column = col;
-        }
         self.pos = end;
-        self.out.push(Tok {
-            kind,
-            span: self.make_span(start, end),
-            line,
-            column,
-            depth: 0,
-            frozen: false,
-        });
+        self.out.push(Tok::new(kind, self.make_span(start, end)));
     }
 
     #[inline]
@@ -634,8 +733,6 @@ impl<'a> Tokenizer<'a, '_> {
         let len = bytes.len();
         let base_start = self.base_start;
         let mut pos = self.pos;
-        let mut line = self.line;
-        let mut column = self.column;
         while pos < len {
             let b = bytes[pos];
             if b < 0x80 {
@@ -648,26 +745,17 @@ impl<'a> Tokenizer<'a, '_> {
                         }
                         if pos < len && bytes[pos] >= 0x80 {
                             self.pos = start;
-                            self.line = line;
-                            self.column = column;
                             self.letters_unicode(pos);
                             pos = self.pos;
-                            line = self.line;
-                            column = self.column;
                         } else {
                             let n = (pos - start) as u32;
-                            self.out.push(Tok {
-                                kind: Kind::Letters,
-                                span: TextSpan {
+                            self.out.push(Tok::new(
+                                Kind::Letters,
+                                TextSpan {
                                     start: base_start + start as u32,
                                     len: n,
                                 },
-                                line,
-                                column,
-                                depth: 0,
-                                frozen: false,
-                            });
-                            column += n;
+                            ));
                         }
                     }
                     b' ' | b'\t' => {
@@ -677,162 +765,109 @@ impl<'a> Tokenizer<'a, '_> {
                             pos += 1;
                         }
                         let n = (pos - start) as u32;
-                        self.out.push(Tok {
-                            kind: Kind::Space,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Space,
+                            TextSpan {
                                 start: base_start + start as u32,
                                 len: n,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
-                        column += n;
+                        ));
                     }
                     b'\\' => {
                         self.pos = pos;
-                        self.line = line;
-                        self.column = column;
                         self.control_sequence();
                         pos = self.pos;
-                        line = self.line;
-                        column = self.column;
                     }
                     b'\n' => {
                         self.pos = pos;
-                        self.line = line;
-                        self.column = column;
                         self.newline();
                         pos = self.pos;
-                        line = self.line;
-                        column = self.column;
                     }
                     b'{' => {
                         self.open_groups += 1;
-                        self.out.push(Tok {
-                            kind: Kind::Open,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Open,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'}' => {
                         self.open_groups = self.open_groups.saturating_sub(1);
-                        self.out.push(Tok {
-                            kind: Kind::Close,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Close,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'$' => {
-                        self.out.push(Tok {
-                            kind: Kind::Dollar,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Dollar,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'&' => {
-                        self.out.push(Tok {
-                            kind: Kind::Tab,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Tab,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'^' => {
-                        self.out.push(Tok {
-                            kind: Kind::Sup,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Sup,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'_' => {
-                        self.out.push(Tok {
-                            kind: Kind::Sub,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Sub,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'~' => {
-                        self.out.push(Tok {
-                            kind: Kind::Tilde,
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Tilde,
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                     b'#' => {
                         let (kind, n) = match bytes.get(pos + 1).copied() {
                             Some(d @ b'0'..=b'9') => (Kind::Param(d - b'0'), 2u32),
                             _ => (Kind::Param(0), 1u32),
                         };
-                        self.out.push(Tok {
+                        self.out.push(Tok::new(
                             kind,
-                            span: TextSpan {
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: n,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += n as usize;
-                        column += n;
                     }
                     b'%' => {
                         let start = pos;
@@ -840,45 +875,24 @@ impl<'a> Tokenizer<'a, '_> {
                         while end < len && bytes[end] != b'\n' {
                             end += 1;
                         }
-                        if self.input[start..end].is_ascii() {
-                            let n = (end - start) as u32;
-                            self.out.push(Tok {
-                                kind: Kind::Comment,
-                                span: TextSpan {
-                                    start: base_start + start as u32,
-                                    len: n,
-                                },
-                                line,
-                                column,
-                                depth: 0,
-                                frozen: false,
-                            });
-                            pos = end;
-                            column += n;
-                        } else {
-                            self.pos = start;
-                            self.line = line;
-                            self.column = column;
-                            self.take_to(Kind::Comment, end);
-                            pos = self.pos;
-                            line = self.line;
-                            column = self.column;
-                        }
+                        self.out.push(Tok::new(
+                            Kind::Comment,
+                            TextSpan {
+                                start: base_start + start as u32,
+                                len: (end - start) as u32,
+                            },
+                        ));
+                        pos = end;
                     }
                     _ => {
-                        self.out.push(Tok {
-                            kind: Kind::Other(b as char),
-                            span: TextSpan {
+                        self.out.push(Tok::new(
+                            Kind::Other(b as char),
+                            TextSpan {
                                 start: base_start + pos as u32,
                                 len: 1,
                             },
-                            line,
-                            column,
-                            depth: 0,
-                            frozen: false,
-                        });
+                        ));
                         pos += 1;
-                        column += 1;
                     }
                 }
             } else {
@@ -887,34 +901,23 @@ impl<'a> Tokenizer<'a, '_> {
                 };
                 if ch.is_alphanumeric() {
                     self.pos = pos;
-                    self.line = line;
-                    self.column = column;
                     self.letters_unicode(pos + ch.len_utf8());
                     pos = self.pos;
-                    line = self.line;
-                    column = self.column;
                 } else {
                     let start = pos;
                     let n = ch.len_utf8();
-                    self.out.push(Tok {
-                        kind: Kind::Other(ch),
-                        span: TextSpan {
+                    self.out.push(Tok::new(
+                        Kind::Other(ch),
+                        TextSpan {
                             start: base_start + start as u32,
                             len: n as u32,
                         },
-                        line,
-                        column,
-                        depth: 0,
-                        frozen: false,
-                    });
+                    ));
                     pos += n;
-                    column += 1;
                 }
             }
         }
         self.pos = pos;
-        self.line = line;
-        self.column = column;
         if let Some(err) = self.error {
             return Err(err);
         }
@@ -951,29 +954,19 @@ impl<'a> Tokenizer<'a, '_> {
         }
         let at_end = self.skip_spaces_from(end) >= len;
         let prev = match self.out.last() {
-            Some(tok) if tok.kind == Kind::Space => {
+            Some(tok) if tok.kind() == Kind::Space => {
                 self.out.len().checked_sub(2).map(|i| &self.out[i])
             }
             other => other,
         };
-        let after_escaped_newline = prev.is_some_and(|tok| tok.kind == Kind::Symbol('\n'));
+        let after_escaped_newline = prev.is_some_and(|tok| tok.kind() == Kind::Symbol('\n'));
         let kind = if breaks == 0 && !at_end && !after_escaped_newline {
             Kind::Newline
         } else {
             Kind::Par
         };
-        let (line, column) = (self.line, self.column);
         self.pos = end;
-        self.line += 1 + breaks;
-        self.column = 1;
-        self.out.push(Tok {
-            kind,
-            span: self.make_span(start, end),
-            line,
-            column,
-            depth: 0,
-            frozen: false,
-        });
+        self.out.push(Tok::new(kind, self.make_span(start, end)));
     }
 
     fn control_sequence(&mut self) {
@@ -999,51 +992,22 @@ impl<'a> Tokenizer<'a, '_> {
             }
             let next_b = bytes[start + 1];
             if next_b == b'\n' {
-                let after = self.skip_spaces_from(start + 2);
-                if bytes.get(after) != Some(&b'\n') {
-                    let (line, column) = (self.line, self.column);
-                    self.pos = start + 2;
-                    self.line = line;
-                    self.column = column + 2;
-                    self.out.push(Tok {
-                        kind: Kind::Symbol('\n'),
-                        span: self.make_span(start, start + 2),
-                        line,
-                        column,
-                        depth: 0,
-                        frozen: false,
-                    });
-                    return;
+                let line_start = start + 2;
+                if bytes.get(self.skip_spaces_from(line_start)) != Some(&b'\n')
+                    && let Some(starts) = &mut self.skipped_line_starts
+                {
+                    starts.push(line_start);
                 }
-                let (line, column) = (self.line, self.column);
-                self.pos = start + 2;
-                self.line = line + 1;
-                self.column = 1;
-                self.out.push(Tok {
-                    kind: Kind::Symbol('\n'),
-                    span: self.make_span(start, start + 2),
-                    line,
-                    column,
-                    depth: 0,
-                    frozen: false,
-                });
+                self.push_ascii(Kind::Symbol('\n'), 2);
                 return;
             }
             if next_b < 0x80 {
                 self.push_ascii(Kind::Symbol(next_b as char), 2);
             } else if let Some(ch) = self.input[start + 1..].chars().next() {
                 let tok_end = start + 1 + ch.len_utf8();
-                let (line, column) = (self.line, self.column);
                 self.pos = tok_end;
-                self.column += 2;
-                self.out.push(Tok {
-                    kind: Kind::Symbol(ch),
-                    span: self.make_span(start, tok_end),
-                    line,
-                    column,
-                    depth: 0,
-                    frozen: false,
-                });
+                self.out
+                    .push(Tok::new(Kind::Symbol(ch), self.make_span(start, tok_end)));
             }
             return;
         }
@@ -1360,7 +1324,7 @@ mod tests {
         let tokens = tokenize(input, &mut pool, false).expect("tokenize").tokens;
         let summary: Vec<(Kind, &str)> = tokens
             .iter()
-            .map(|tok| (tok.kind, tok.text(input, &pool)))
+            .map(|tok| (tok.kind(), tok.text(input, &pool)))
             .collect();
         assert_eq!(
             summary,
@@ -1384,7 +1348,7 @@ mod tests {
             .expect("tokenize")
             .tokens
             .into_iter()
-            .map(|tok| tok.kind)
+            .map(|tok| tok.kind())
             .collect();
         assert_eq!(
             kinds,
@@ -1403,13 +1367,13 @@ mod tests {
         let input = "\\verb|a %b|";
         let mut pool = TextPool::default();
         let tokens = tokenize(input, &mut pool, false).expect("tokenize").tokens;
-        assert!(matches!(tokens[1].kind, Kind::Verb { .. }));
+        assert!(matches!(tokens[1].kind(), Kind::Verb { .. }));
         assert_eq!(tokens[1].verb_body(input, &pool), "a %b");
 
         let input = "\\begin{verbatim}x}%\n\\end{verbatim}";
         let mut pool = TextPool::default();
         let tokens = tokenize(input, &mut pool, false).expect("tokenize").tokens;
-        assert_eq!(tokens[4].kind, Kind::Verbatim);
+        assert_eq!(tokens[4].kind(), Kind::Verbatim);
         assert_eq!(tokens[4].text(input, &pool), "x}%\n");
         assert!(tokens[5].is_word("end", input, &pool));
     }
@@ -1420,7 +1384,12 @@ mod tests {
         let mut pool = TextPool::default();
         let tokens = tokenize(input, &mut pool, false).expect("tokenize").tokens;
         let last = &tokens[tokens.len() - 1];
-        assert_eq!((last.line, last.column), (2, 2));
+        assert_eq!(line_column_at(input, last.span.byte_start()), (2, 2));
+    }
+
+    #[test]
+    fn tok_size_is_at_most_16_bytes() {
+        assert!(std::mem::size_of::<Tok>() <= 16);
     }
 
     #[test]

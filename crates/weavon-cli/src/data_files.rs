@@ -1,361 +1,159 @@
-//! The names of the data files of Pandoc 3.13. The program does not embed the files yet.
+//! The names of the data files of Pandoc 3.13, grouped by shared prefix and
+//! suffix so the static table stays compact.
 
 /// Returns `true` when `path` is one of the default data files of Pandoc 3.13.
 pub(crate) fn contains(path: &str) -> bool {
-    DATA_FILES
-        .binary_search_by(|&span| text(span).cmp(path))
-        .is_ok()
+    if let Some(tag) = path
+        .strip_prefix("translations/")
+        .and_then(|rest| rest.strip_suffix(".yaml"))
+    {
+        return has_word(TRANSLATION_TAGS, tag);
+    }
+    if let Some(rest) = path.strip_prefix("templates/") {
+        return match rest.strip_prefix("default.") {
+            Some(name) => has_word(DEFAULT_TEMPLATES, name),
+            None => has_word(OTHER_TEMPLATES, rest),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("pptx/") {
+        return match rest.strip_prefix("ppt/") {
+            Some(ppt) => contains_pptx_ppt(ppt),
+            None => has_word(PPTX_ROOT, rest),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("docx/") {
+        return match rest.strip_prefix("word/") {
+            Some(word) => has_word(DOCX_WORD, word),
+            None => has_word(DOCX_ROOT, rest),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("odt/") {
+        return has_word(ODT_FILES, rest);
+    }
+    has_word(ROOT_FILES, path)
 }
 
-/// Iterates over the paths of the default data files, relative to the data directory.
-#[cfg(test)]
-pub(crate) fn iter() -> impl Iterator<Item = &'static str> {
-    DATA_FILES.iter().map(|&span| text(span))
+fn contains_pptx_ppt(ppt: &str) -> bool {
+    if let Some(num) = ppt
+        .strip_prefix("slideLayouts/_rels/slideLayout")
+        .and_then(|rest| rest.strip_suffix(".xml.rels"))
+        .or_else(|| {
+            ppt.strip_prefix("slideLayouts/slideLayout")
+                .and_then(|rest| rest.strip_suffix(".xml"))
+        })
+    {
+        return matches!(
+            num,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11"
+        );
+    }
+    if let Some(num) = ppt
+        .strip_prefix("slides/_rels/slide")
+        .and_then(|rest| rest.strip_suffix(".xml.rels"))
+        .or_else(|| {
+            ppt.strip_prefix("slides/slide")
+                .and_then(|rest| rest.strip_suffix(".xml"))
+        })
+    {
+        return matches!(num, "1" | "2" | "3" | "4");
+    }
+    has_word(PPTX_PPT, ppt)
 }
 
-/// A string of `DATA_FILES_TEXT`: its start and end byte offsets.
-type Span = (u16, u16);
-
-fn text((start, end): Span) -> &'static str {
-    DATA_FILES_TEXT
-        .get(usize::from(start)..usize::from(end))
-        .unwrap_or_default()
+fn has_word(list: &str, needle: &str) -> bool {
+    !needle.is_empty() && list.split(' ').any(|entry| entry == needle)
 }
 
-/// The text of `DATA_FILES`.
-const DATA_FILES_TEXT: &str = concat!(
-    "pptx/ppt/slideLayouts/_rels/slideLayout10.xml.relspptx/ppt/slideLayouts/_rels/slideLayou",
-    "t11.xml.relspptx/ppt/notesMasters/_rels/notesMaster1.xml.relspptx/ppt/slideLayouts/_rels",
-    "/slideLayout1.xml.relspptx/ppt/slideLayouts/_rels/slideLayout2.xml.relspptx/ppt/slideLay",
-    "outs/_rels/slideLayout3.xml.relspptx/ppt/slideLayouts/_rels/slideLayout4.xml.relspptx/pp",
-    "t/slideLayouts/_rels/slideLayout5.xml.relspptx/ppt/slideLayouts/_rels/slideLayout6.xml.r",
-    "elspptx/ppt/slideLayouts/_rels/slideLayout7.xml.relspptx/ppt/slideLayouts/_rels/slideLay",
-    "out8.xml.relspptx/ppt/slideLayouts/_rels/slideLayout9.xml.relspptx/ppt/slideMasters/_rel",
-    "s/slideMaster1.xml.relspptx/ppt/notesSlides/_rels/notesSlide1.xml.relspptx/ppt/notesSlid",
-    "es/_rels/notesSlide2.xml.relspptx/ppt/slideLayouts/slideLayout10.xmlpptx/ppt/slideLayout",
-    "s/slideLayout11.xmltemplates/default.jats_articleauthoringpptx/ppt/notesMasters/notesMas",
-    "ter1.xmlpptx/ppt/slideLayouts/slideLayout1.xmlpptx/ppt/slideLayouts/slideLayout2.xmlpptx",
-    "/ppt/slideLayouts/slideLayout3.xmlpptx/ppt/slideLayouts/slideLayout4.xmlpptx/ppt/slideLa",
-    "youts/slideLayout5.xmlpptx/ppt/slideLayouts/slideLayout6.xmlpptx/ppt/slideLayouts/slideL",
-    "ayout7.xmlpptx/ppt/slideLayouts/slideLayout8.xmlpptx/ppt/slideLayouts/slideLayout9.xmlpp",
-    "tx/ppt/slideMasters/slideMaster1.xmlpptx/ppt/slides/_rels/slide1.xml.relspptx/ppt/slides",
-    "/_rels/slide2.xml.relspptx/ppt/slides/_rels/slide3.xml.relspptx/ppt/slides/_rels/slide4.",
-    "xml.relstemplates/after-header-includes.latexpptx/ppt/_rels/presentation.xml.relspptx/pp",
-    "t/notesSlides/notesSlide1.xmlpptx/ppt/notesSlides/notesSlide2.xmldocx/word/_rels/footnot",
-    "es.xml.relsdocx/word/_rels/document.xml.relstemplates/article.jats_publishingtemplates/d",
-    "efault.jats_publishingtemplates/document-metadata.latextemplates/default.jats_archivingt",
-    "emplates/styles.citations.htmltemplates/default.opendocumenttemplates/default.chunkedhtm",
-    "ltemplates/font-settings.latextemplates/default.commonmarktemplates/affiliations.jatstem",
-    "plates/default.mediawikitemplates/passoptions.latexdocx/word/theme/theme1.xmlpptx/ppt/sl",
-    "ides/slide1.xmlpptx/ppt/slides/slide2.xmlpptx/ppt/slides/slide3.xmlpptx/ppt/slides/slide",
-    "4.xmltemplates/default.asciidoctemplates/default.biblatextemplates/default.docbook4templ",
-    "ates/default.docbook5templates/default.dokuwikitemplates/default.dzslidestemplates/defau",
-    "lt.markdowntemplates/default.revealjstemplates/default.slideoustemplates/hypersetup.late",
-    "xtranslations/ckb-Arab.yamltranslations/ckb-Latn.yamltranslations/kmr-Arab.yamltranslati",
-    "ons/kmr-Latn.yamldocx/word/webSettings.xmlodt/META-INF/manifest.xmlpptx/ppt/presentation",
-    ".xmlpptx/ppt/theme/theme1.xmlpptx/ppt/theme/theme2.xmltemplates/default.contexttemplates",
-    "/default.haddocktemplates/default.openxmltemplates/default.texinfotemplates/default.text",
-    "iletemplates/default.zimwikitranslations/sr-Cyrl.yamltranslations/sr-Latn.yamltranslatio",
-    "ns/zh-Hans.yamltranslations/zh-Hant.yamldocx/[Content_Types].xmldocx/docProps/custom.xml",
-    "pptx/[Content_Types].xmlpptx/ppt/tableStyles.xmltemplates/default.bbcodetemplates/defaul",
-    "t.beamertemplates/default.bibtextemplates/default.markuatemplates/default.vimdoctemplate",
-    "s/template.typstdocx/word/fontTable.xmldocx/word/footnotes.xmldocx/word/numbering.xmltem",
-    "plates/default.epub2templates/default.epub3templates/default.html4templates/default.html",
-    "5templates/default.latextemplates/default.plaintemplates/default.slidytemplates/default.",
-    "typsttemplates/default.xwikitranslations/es-ES.yamltranslations/es-MX.yamltranslations/p",
-    "t-BR.yamltranslations/pt-PT.yamldocx/docProps/core.xmldocx/word/comments.xmldocx/word/do",
-    "cument.xmldocx/word/settings.xmldzslides/template.htmlpptx/docProps/core.xmlpptx/ppt/pre",
-    "sProps.xmlpptx/ppt/viewProps.xmltemplates/common.latextemplates/default.ansitemplates/de",
-    "fault.djottemplates/default.icmltemplates/default.jiratemplates/default.musetemplates/de",
-    "fault.opmldocx/docProps/app.xmlpptx/docProps/app.xmltemplates/default.mantemplates/defau",
-    "lt.orgtemplates/default.rsttemplates/default.rtftemplates/default.t2ttemplates/default.t",
-    "eitemplates/fonts.latextemplates/styles.htmltranslations/alt.yamltranslations/ast.yamltr",
-    "anslations/bua.yamltranslations/dsb.yamltranslations/fil.yamltranslations/fur.yamltransl",
-    "ations/grc.yamltranslations/hsb.yamltranslations/nko.yamltranslations/pms.yamldocbook-en",
-    "tities.txtdocx/word/styles.xmltemplates/default.mstemplates/default.s5translations/af.ya",
-    "mltranslations/am.yamltranslations/ar.yamltranslations/as.yamltranslations/az.yamltransl",
-    "ations/be.yamltranslations/bg.yamltranslations/bn.yamltranslations/bo.yamltranslations/b",
-    "r.yamltranslations/bs.yamltranslations/ca.yamltranslations/cs.yamltranslations/cu.yamltr",
-    "anslations/cy.yamltranslations/cz.yamltranslations/da.yamltranslations/de.yamltranslatio",
-    "ns/el.yamltranslations/en.yamltranslations/eo.yamltranslations/es.yamltranslations/et.ya",
-    "mltranslations/eu.yamltranslations/fa.yamltranslations/fi.yamltranslations/fr.yamltransl",
-    "ations/ga.yamltranslations/gd.yamltranslations/gl.yamltranslations/gu.yamltranslations/h",
-    "a.yamltranslations/he.yamltranslations/hi.yamltranslations/hr.yamltranslations/hu.yamltr",
-    "anslations/hy.yamltranslations/ia.yamltranslations/id.yamltranslations/is.yamltranslatio",
-    "ns/it.yamltranslations/ja.yamltranslations/ka.yamltranslations/km.yamltranslations/kn.ya",
-    "mltranslations/ko.yamltranslations/la.yamltranslations/lb.yamltranslations/lo.yamltransl",
-    "ations/lt.yamltranslations/lv.yamltranslations/mk.yamltranslations/ml.yamltranslations/m",
-    "n.yamltranslations/mr.yamltranslations/ms.yamltranslations/nb.yamltranslations/nl.yamltr",
-    "anslations/nn.yamltranslations/no.yamltranslations/oc.yamltranslations/or.yamltranslatio",
-    "ns/pa.yamltranslations/pl.yamltranslations/pt.yamltranslations/rm.yamltranslations/ro.ya",
-    "mltranslations/ru.yamltranslations/se.yamltranslations/si.yamltranslations/sk.yamltransl",
-    "ations/sl.yamltranslations/sq.yamltranslations/sr.yamltranslations/sv.yamltranslations/t",
-    "a.yamltranslations/te.yamltranslations/th.yamltranslations/tk.yamltranslations/tr.yamltr",
-    "anslations/ua.yamltranslations/ug.yamltranslations/uk.yamltranslations/ur.yamltranslatio",
-    "ns/vi.yamldocx/_rels/.relsodt/manifest.rdfpptx/_rels/.relsodt/content.xmlodt/styles.xmla",
-    "bbreviationsodt/meta.xmlodt/mimetypedefault.cslcreole.luaepub.cssinit.lua",
-);
+const ROOT_FILES: &str = "abbreviations creole.lua default.csl docbook-entities.txt \
+dzslides/template.html epub.css init.lua";
 
-/// The paths of the default data files, sorted in byte order, as spans of `DATA_FILES_TEXT`.
-static DATA_FILES: [Span; 247] = [
-    (6071, 6084),
-    (6119, 6129),
-    (6108, 6119),
-    (4214, 4234),
-    (2856, 2880),
-    (5994, 6010),
-    (3794, 3815),
-    (3464, 3486),
-    (2880, 2904),
-    (1595, 1628),
-    (1561, 1595),
-    (3486, 3508),
-    (3508, 3530),
-    (3096, 3119),
-    (3119, 3142),
-    (3142, 3165),
-    (3530, 3552),
-    (4234, 4254),
-    (1987, 2013),
-    (2481, 2506),
-    (3552, 3574),
-    (6129, 6137),
-    (6137, 6145),
-    (2506, 2531),
-    (6042, 6057),
-    (6010, 6026),
-    (6084, 6096),
-    (6096, 6108),
-    (6057, 6071),
-    (2904, 2928),
-    (6026, 6042),
-    (3815, 3836),
-    (3574, 3596),
-    (1453, 1489),
-    (100, 149),
-    (850, 888),
-    (639, 686),
-    (686, 733),
-    (1489, 1525),
-    (1525, 1561),
-    (3596, 3618),
-    (2531, 2556),
-    (149, 198),
-    (0, 50),
-    (50, 100),
-    (198, 247),
-    (247, 296),
-    (296, 345),
-    (345, 394),
-    (394, 443),
-    (443, 492),
-    (492, 541),
-    (541, 590),
-    (888, 926),
-    (733, 772),
-    (772, 811),
-    (926, 964),
-    (964, 1002),
-    (1002, 1040),
-    (1040, 1078),
-    (1078, 1116),
-    (1116, 1154),
-    (1154, 1192),
-    (1192, 1230),
-    (590, 639),
-    (1230, 1268),
-    (1268, 1305),
-    (1305, 1342),
-    (1342, 1379),
-    (1379, 1416),
-    (2013, 2039),
-    (2039, 2065),
-    (2065, 2091),
-    (2091, 2117),
-    (2928, 2952),
-    (2556, 2581),
-    (2581, 2606),
-    (3618, 3640),
-    (1906, 1933),
-    (1416, 1453),
-    (1628, 1661),
-    (3640, 3662),
-    (3662, 3684),
-    (2117, 2143),
-    (2952, 2976),
-    (2976, 3000),
-    (2143, 2169),
-    (3000, 3024),
-    (1820, 1849),
-    (1878, 1906),
-    (2606, 2631),
-    (3684, 3706),
-    (2169, 2195),
-    (2195, 2221),
-    (2221, 2247),
-    (2247, 2273),
-    (3165, 3188),
-    (3188, 3211),
-    (2631, 2656),
-    (3211, 3234),
-    (3234, 3257),
-    (3706, 3728),
-    (1727, 1759),
-    (811, 850),
-    (1661, 1694),
-    (3728, 3750),
-    (3257, 3280),
-    (3836, 3857),
-    (2273, 2299),
-    (3024, 3048),
-    (1933, 1960),
-    (4254, 4274),
-    (3750, 3772),
-    (1790, 1820),
-    (2656, 2681),
-    (3772, 3794),
-    (3857, 3878),
-    (3280, 3303),
-    (2299, 2325),
-    (3878, 3899),
-    (3899, 3920),
-    (4274, 4294),
-    (2325, 2351),
-    (3303, 3326),
-    (3920, 3941),
-    (3941, 3962),
-    (2681, 2706),
-    (2706, 2731),
-    (3326, 3349),
-    (3048, 3072),
-    (3349, 3372),
-    (2731, 2756),
-    (1694, 1727),
-    (1849, 1878),
-    (3962, 3983),
-    (2351, 2377),
-    (1960, 1987),
-    (1759, 1790),
-    (3983, 4004),
-    (3072, 3096),
-    (4294, 4314),
-    (4004, 4025),
-    (4314, 4334),
-    (4334, 4354),
-    (4354, 4374),
-    (4025, 4046),
-    (4374, 4394),
-    (4394, 4414),
-    (4414, 4434),
-    (4434, 4454),
-    (4454, 4474),
-    (4474, 4494),
-    (4494, 4514),
-    (4046, 4067),
-    (4514, 4534),
-    (2377, 2403),
-    (2403, 2429),
-    (4534, 4554),
-    (4554, 4574),
-    (4574, 4594),
-    (4594, 4614),
-    (4614, 4634),
-    (4634, 4654),
-    (4067, 4088),
-    (4654, 4674),
-    (4674, 4694),
-    (4694, 4714),
-    (3372, 3395),
-    (3395, 3418),
-    (4714, 4734),
-    (4734, 4754),
-    (4754, 4774),
-    (4774, 4794),
-    (4794, 4814),
-    (4088, 4109),
-    (4814, 4834),
-    (4109, 4130),
-    (4834, 4854),
-    (4854, 4874),
-    (4874, 4894),
-    (4130, 4151),
-    (4894, 4914),
-    (4914, 4934),
-    (4934, 4954),
-    (4954, 4974),
-    (4974, 4994),
-    (4151, 4172),
-    (4994, 5014),
-    (5014, 5034),
-    (5034, 5054),
-    (5054, 5074),
-    (5074, 5094),
-    (5094, 5114),
-    (5114, 5134),
-    (5134, 5154),
-    (5154, 5174),
-    (2429, 2455),
-    (2455, 2481),
-    (5174, 5194),
-    (5194, 5214),
-    (5214, 5234),
-    (5234, 5254),
-    (5254, 5274),
-    (5274, 5294),
-    (5294, 5314),
-    (5314, 5334),
-    (5334, 5354),
-    (5354, 5374),
-    (5374, 5394),
-    (5394, 5414),
-    (5414, 5434),
-    (4172, 4193),
-    (5434, 5454),
-    (5454, 5474),
-    (5474, 5494),
-    (5494, 5514),
-    (5514, 5534),
-    (5534, 5554),
-    (5554, 5574),
-    (4193, 4214),
-    (3418, 3441),
-    (3441, 3464),
-    (5574, 5594),
-    (5594, 5614),
-    (5614, 5634),
-    (5634, 5654),
-    (5654, 5674),
-    (5674, 5694),
-    (5694, 5714),
-    (5714, 5734),
-    (5734, 5754),
-    (2756, 2781),
-    (2781, 2806),
-    (5754, 5774),
-    (5774, 5794),
-    (5794, 5814),
-    (5814, 5834),
-    (5834, 5854),
-    (5854, 5874),
-    (5874, 5894),
-    (5894, 5914),
-    (5914, 5934),
-    (5934, 5954),
-    (5954, 5974),
-    (5974, 5994),
-    (2806, 2831),
-    (2831, 2856),
-];
+const DOCX_ROOT: &str =
+    "[Content_Types].xml _rels/.rels docProps/app.xml docProps/core.xml docProps/custom.xml";
+
+const DOCX_WORD: &str = "_rels/document.xml.rels _rels/footnotes.xml.rels comments.xml \
+document.xml fontTable.xml footnotes.xml numbering.xml settings.xml styles.xml \
+theme/theme1.xml webSettings.xml";
+
+const ODT_FILES: &str =
+    "META-INF/manifest.xml content.xml manifest.rdf meta.xml mimetype styles.xml";
+
+const PPTX_ROOT: &str = "[Content_Types].xml _rels/.rels docProps/app.xml docProps/core.xml";
+
+const PPTX_PPT: &str = "_rels/presentation.xml.rels \
+notesMasters/_rels/notesMaster1.xml.rels notesMasters/notesMaster1.xml \
+notesSlides/_rels/notesSlide1.xml.rels notesSlides/_rels/notesSlide2.xml.rels \
+notesSlides/notesSlide1.xml notesSlides/notesSlide2.xml \
+presProps.xml presentation.xml \
+slideMasters/_rels/slideMaster1.xml.rels slideMasters/slideMaster1.xml \
+tableStyles.xml theme/theme1.xml theme/theme2.xml viewProps.xml";
+
+const OTHER_TEMPLATES: &str = "affiliations.jats after-header-includes.latex \
+article.jats_publishing common.latex document-metadata.latex font-settings.latex \
+fonts.latex hypersetup.latex passoptions.latex styles.citations.html styles.html \
+template.typst";
+
+const DEFAULT_TEMPLATES: &str = "ansi asciidoc bbcode beamer biblatex bibtex chunkedhtml \
+commonmark context djot docbook4 docbook5 dokuwiki dzslides epub2 epub3 haddock html4 \
+html5 icml jats_archiving jats_articleauthoring jats_publishing jira latex man markdown \
+markua mediawiki ms muse opendocument openxml opml org plain revealjs rst rtf s5 \
+slideous slidy t2t tei texinfo textile typst vimdoc xwiki zimwiki";
+
+const TRANSLATION_TAGS: &str = "af alt am ar as ast az be bg bn bo br bs bua ca ckb-Arab \
+ckb-Latn cs cu cy cz da de dsb el en eo es-ES es-MX es et eu fa fi fil fr fur ga gd gl \
+grc gu ha he hi hr hsb hu hy ia id is it ja ka km kmr-Arab kmr-Latn kn ko la lb lo lt lv \
+mk ml mn mr ms nb nko nl nn no oc or pa pl pms pt-BR pt-PT pt rm ro ru se si sk sl sq \
+sr-Cyrl sr-Latn sr sv ta te th tk tr ua ug uk ur vi zh-Hans zh-Hant";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn all_paths() -> Vec<String> {
+        let mut paths = Vec::new();
+        for item in ROOT_FILES.split(' ') {
+            paths.push(item.to_owned());
+        }
+        for item in DOCX_ROOT.split(' ') {
+            paths.push(format!("docx/{item}"));
+        }
+        for item in DOCX_WORD.split(' ') {
+            paths.push(format!("docx/word/{item}"));
+        }
+        for item in ODT_FILES.split(' ') {
+            paths.push(format!("odt/{item}"));
+        }
+        for item in PPTX_ROOT.split(' ') {
+            paths.push(format!("pptx/{item}"));
+        }
+        for item in PPTX_PPT.split(' ') {
+            paths.push(format!("pptx/ppt/{item}"));
+        }
+        for n in 1..=11 {
+            paths.push(format!(
+                "pptx/ppt/slideLayouts/_rels/slideLayout{n}.xml.rels"
+            ));
+            paths.push(format!("pptx/ppt/slideLayouts/slideLayout{n}.xml"));
+        }
+        for n in 1..=4 {
+            paths.push(format!("pptx/ppt/slides/_rels/slide{n}.xml.rels"));
+            paths.push(format!("pptx/ppt/slides/slide{n}.xml"));
+        }
+        for item in OTHER_TEMPLATES.split(' ') {
+            paths.push(format!("templates/{item}"));
+        }
+        for item in DEFAULT_TEMPLATES.split(' ') {
+            paths.push(format!("templates/default.{item}"));
+        }
+        for tag in TRANSLATION_TAGS.split(' ') {
+            paths.push(format!("translations/{tag}.yaml"));
+        }
+        paths.sort();
+        paths
+    }
+
     #[test]
     fn every_translation_file_has_an_embedded_table() {
-        let tags: Vec<_> = iter()
-            .filter_map(|name| name.strip_prefix("translations/")?.strip_suffix(".yaml"))
-            .collect();
+        let tags: Vec<_> = TRANSLATION_TAGS.split(' ').collect();
         assert_eq!(tags.len(), 107);
         for tag in tags {
             assert!(weavon_data::terms::term_table(tag).is_some(), "{tag}");
@@ -364,12 +162,10 @@ mod tests {
 
     #[test]
     fn data_files_table_matches_pre_pack_fingerprint() {
-        assert!(DATA_FILES.windows(2).all(|w| text(w[0]) < text(w[1])));
+        let paths = all_paths();
+        assert_eq!(paths.len(), 247);
         let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
-        for &span in &DATA_FILES {
-            let path = DATA_FILES_TEXT
-                .get(usize::from(span.0)..usize::from(span.1))
-                .expect("valid span");
+        for path in &paths {
             assert!(contains(path), "{path}");
             for byte in path.bytes().chain([0xFF]) {
                 fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
@@ -378,5 +174,8 @@ mod tests {
         assert_eq!(fp, 0x0c1c_c93c_81dc_9b77);
         assert!(!contains(""));
         assert!(!contains("nosuch"));
+        assert!(!contains("translations/.yaml"));
+        assert!(!contains("pptx/ppt/slides/slide0.xml"));
+        assert!(!contains("pptx/ppt/slideLayouts/slideLayout12.xml"));
     }
 }

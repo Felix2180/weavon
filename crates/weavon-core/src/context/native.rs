@@ -3,13 +3,19 @@ use std::io;
 
 use weavon_ast::Text;
 
+use crate::compat::CompatMode;
+use crate::error::Result;
 use crate::logging::LogMessage;
 
 use super::files::{
     copy_real_file, is_plain_file_name, list_real_directory, read_real_file_limited,
     real_path_kind, write_real_media_file,
 };
-use super::{Host, PathKind, PathTimes, ProcessOutput, ProcessRequest, Timestamp};
+use super::net::{curl_fetch_once, follow_redirects, http_error, http_scheme};
+use super::{
+    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
+    Timestamp,
+};
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
     let since_epoch = time
@@ -71,9 +77,92 @@ pub(super) fn os_text(text: &std::ffi::OsStr) -> Text {
     }
 }
 
+/// Whether a [`ConfiguredNativeHost`] can use the network.
+///
+/// ```
+/// use weavon_core::{CompatMode, NetworkPolicy};
+///
+/// assert_eq!(NetworkPolicy::default(), NetworkPolicy::Disabled);
+/// assert_eq!(NetworkPolicy::for_mode(CompatMode::Native, false), NetworkPolicy::Enabled);
+/// assert_eq!(NetworkPolicy::for_mode(CompatMode::Native, true), NetworkPolicy::Disabled);
+/// assert_eq!(NetworkPolicy::for_mode(CompatMode::Pandoc3_13, false), NetworkPolicy::Disabled);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkPolicy {
+    /// Each fetch fails with [`crate::Error::Http`]. This is the default.
+    #[default]
+    Disabled,
+    /// A fetch sends an HTTP or HTTPS request through `curl`.
+    Enabled,
+}
+
+impl NetworkPolicy {
+    /// Returns the policy of a conversion: enabled in native mode, unless
+    /// the conversion is offline; disabled in compat mode.
+    pub fn for_mode(mode: CompatMode, offline: bool) -> Self {
+        match mode {
+            CompatMode::Native if !offline => NetworkPolicy::Enabled,
+            _ => NetworkPolicy::Disabled,
+        }
+    }
+}
+
+/// Fetches `request` through `curl` when `network` permits it, and follows
+/// each redirect in Rust.
+fn native_fetch(network: NetworkPolicy, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+    if network == NetworkPolicy::Disabled {
+        return Err(http_error(request.url, "network access is not available"));
+    }
+    follow_redirects(
+        request,
+        |hop| curl_fetch_once(&mut NativeHost, hop),
+        |url| match http_scheme(url) {
+            Some(_) => Ok(()),
+            None => Err(http_error(url, "only http and https URLs can be fetched")),
+        },
+    )
+}
+
+/// Returns the processor time of the process, from the clock
+/// `CLOCK_PROCESS_CPUTIME_ID`: the user time and the system time of all its
+/// threads.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+))]
+pub(super) fn processor_time() -> io::Result<std::time::Duration> {
+    use nix::time::{ClockId, clock_gettime};
+    clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)
+        .map(std::time::Duration::from)
+        .map_err(io::Error::from)
+}
+
+/// Gives an error of the kind [`io::ErrorKind::Unsupported`]: this system
+/// has no processor clock that safe Rust can read.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+)))]
+pub(super) fn processor_time() -> io::Result<std::time::Duration> {
+    Err(super::files::not_available("the processor time"))
+}
+
 /// A host that uses the real file system, clock and environment.
 ///
-/// Network access and the processor time are not available in this host yet.
+/// The host has no network: each fetch fails. [`ConfiguredNativeHost`] is
+/// the same host with a [`NetworkPolicy`] of its own. The processor time comes from the clock
+/// `CLOCK_PROCESS_CPUTIME_ID` on Linux, macOS and the BSD systems; other
+/// systems give [`io::ErrorKind::Unsupported`].
 /// Environment changes are a table of the program that
 /// [`Host::environment_variable`], [`Host::environment`] and
 /// [`Host::run_process`] apply; the process environment stays unchanged.
@@ -131,8 +220,29 @@ impl Host for NativeHost {
         write_real_media_file(root_dir, rel_path, contents)
     }
 
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        native_fetch(NetworkPolicy::Disabled, request)
+    }
+
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        headers: &[(Text, Text)],
+    ) -> Result<(Vec<u8>, Option<Text>)> {
+        let response = self.fetch(&FetchRequest::new(url, headers))?;
+        success_body(url, response)
+    }
+
     fn current_time(&mut self) -> Timestamp {
         timestamp(std::time::SystemTime::now())
+    }
+
+    fn processor_time(&mut self) -> io::Result<std::time::Duration> {
+        processor_time()
     }
 
     fn environment_variable(&mut self, name: &str) -> Option<Text> {
@@ -363,6 +473,16 @@ impl Host for NativeHost {
     }
 }
 
+/// Returns the body and the content type of a successful response, or an
+/// HTTP error with the status.
+pub(super) fn success_body(url: &str, response: FetchResponse) -> Result<(Vec<u8>, Option<Text>)> {
+    if response.is_success() {
+        Ok((response.body, response.content_type))
+    } else {
+        Err(http_error(url, format!("HTTP status {}", response.status)))
+    }
+}
+
 /// Refuses an empty variable name, a name with `=` or NUL, and a value
 /// with NUL.
 pub(super) fn check_environment_change(name: &str, value: Option<&str>) -> io::Result<()> {
@@ -416,4 +536,97 @@ pub(super) fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(not(unix))]
 pub(super) fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
+}
+
+/// A [`NativeHost`] with a [`NetworkPolicy`] of its own.
+///
+/// Each conversion gets its own host, so two conversions in one process
+/// can have different policies. With [`NetworkPolicy::Enabled`], a fetch
+/// starts `curl` without a shell, and the host follows each redirect
+/// itself. Each other access is the access of [`NativeHost`].
+///
+/// ```
+/// use weavon_core::{ConfiguredNativeHost, FetchRequest, Host, NetworkPolicy};
+///
+/// let mut host = ConfiguredNativeHost::new(NetworkPolicy::Disabled);
+/// assert_eq!(host.network(), NetworkPolicy::Disabled);
+/// assert!(host.fetch(&FetchRequest::new("https://example.org/", &[])).is_err());
+/// ```
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ConfiguredNativeHost {
+    network: NetworkPolicy,
+}
+
+impl ConfiguredNativeHost {
+    /// Makes a host with the network policy `network`.
+    pub fn new(network: NetworkPolicy) -> Self {
+        ConfiguredNativeHost { network }
+    }
+
+    /// Returns the network policy of the host.
+    pub fn network(&self) -> NetworkPolicy {
+        self.network
+    }
+}
+
+/// Implements each listed method of [`Host`] with the method of
+/// [`NativeHost`].
+macro_rules! native_methods {
+    ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
+        $(fn $name(&mut self $(, $arg: $ty)*) -> $ret {
+            NativeHost.$name($($arg),*)
+        })*
+    };
+}
+
+impl Host for ConfiguredNativeHost {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        native_fetch(self.network, request)
+    }
+
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        headers: &[(Text, Text)],
+    ) -> Result<(Vec<u8>, Option<Text>)> {
+        let response = self.fetch(&FetchRequest::new(url, headers))?;
+        success_body(url, response)
+    }
+
+    fn show_log_message(&mut self, message: &LogMessage) {
+        NativeHost.show_log_message(message);
+    }
+
+    native_methods! {
+        fn random_bytes(&mut self, count: usize) -> Vec<u8>;
+        fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
+        fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>>;
+        fn file_exists(&mut self, path: &str) -> bool;
+        fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()>;
+        fn write_media_file(&mut self, root_dir: &str, rel_path: &str, contents: &[u8]) -> io::Result<()>;
+        fn current_time(&mut self) -> Timestamp;
+        fn processor_time(&mut self) -> io::Result<std::time::Duration>;
+        fn environment_variable(&mut self, name: &str) -> Option<Text>;
+        fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>>;
+        fn create_directory(&mut self, path: &str, parents: bool) -> io::Result<()>;
+        fn remove_file(&mut self, path: &str) -> io::Result<()>;
+        fn remove_directory(&mut self, path: &str, recursive: bool) -> io::Result<()>;
+        fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
+        fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()>;
+        fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind>;
+        fn is_regular_file(&mut self, path: &str) -> io::Result<bool>;
+        fn path_times(&mut self, path: &str) -> io::Result<PathTimes>;
+        fn working_directory(&mut self) -> io::Result<Text>;
+        fn canonical_path(&mut self, path: &str) -> io::Result<Text>;
+        fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
+        fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
+        fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;
+        fn run_process(&mut self, program: &str, arguments: &[Text], input: &[u8]) -> io::Result<ProcessOutput>;
+        fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput>;
+        fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text>;
+    }
 }

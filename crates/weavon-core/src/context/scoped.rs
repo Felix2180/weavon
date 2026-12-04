@@ -94,6 +94,11 @@ impl ScopedNativeHost {
 }
 
 impl Host for ScopedNativeHost {
+    /// The host has no network, so it follows no redirect.
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
     fn random_bytes(&mut self, count: usize) -> Vec<u8> {
         NativeHost.random_bytes(count)
     }
@@ -288,6 +293,10 @@ impl Host for ScopedNativeHost {
             };
         }
         run_command(command, request, self.deadline)
+    }
+
+    fn processor_time(&mut self) -> io::Result<Duration> {
+        super::native::processor_time()
     }
 
     fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text> {

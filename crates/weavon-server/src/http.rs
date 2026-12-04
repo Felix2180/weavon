@@ -1,12 +1,16 @@
 use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv6Addr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_HEADER_BYTES: usize = 64 << 10;
 const MAX_HEADER_COUNT: usize = 128;
 const MAX_FRAMING_BYTES: usize = 64 << 10;
 const MAX_TRAILER_COUNT: usize = 128;
+/// The longest socket wait in [`RequestReader::wait_for_request`], so that
+/// a server stop ends an idle wait soon.
+const IDLE_SLICE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Deadline {
@@ -20,6 +24,16 @@ impl Deadline {
             started: Instant::now(),
             timeout,
         }
+    }
+
+    /// Creates a deadline that expires at `end` without taking a second clock
+    /// reading. Returns `None` if `end` is already at or before `now`.
+    pub fn until_from(now: Instant, end: Instant) -> Option<Self> {
+        let timeout = end.checked_duration_since(now)?;
+        (!timeout.is_zero()).then_some(Self {
+            started: now,
+            timeout,
+        })
     }
 
     pub fn remaining(self) -> Duration {
@@ -48,6 +62,9 @@ pub(crate) struct Request {
     pub target: String,
     pub(crate) headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// `true` when the client permits a next request on the connection: an
+    /// `HTTP/1.1` request without the `close` option in `Connection`.
+    pub keep_alive: bool,
 }
 
 impl Request {
@@ -58,6 +75,7 @@ impl Request {
             target: target.into(),
             headers: Vec::new(),
             body: Vec::new(),
+            keep_alive: false,
         }
     }
 
@@ -112,10 +130,23 @@ impl Response {
         }
     }
 
-    /// Returns the status line and the header fields, with the empty line after them.
+    /// Returns the status line and the header fields, with the empty line
+    /// after them, for a response after which the server closes the connection.
     pub fn head(&self) -> String {
+        self.head_for(false)
+    }
+
+    /// Returns the status line and the header fields, with the empty line
+    /// after them. With `keep_alive`, the head has no `Connection: close`:
+    /// an `HTTP/1.1` connection stays open by default.
+    pub fn head_for(&self, keep_alive: bool) -> String {
+        let connection = if keep_alive {
+            ""
+        } else {
+            "Connection: close\r\n"
+        };
         let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\n{connection}",
             self.status,
             self.reason(),
             self.body.len(),
@@ -223,6 +254,40 @@ impl<'a> RequestReader<'a> {
         read_head(&mut self.0)
     }
 
+    /// Sets the deadline of the next request on the connection.
+    pub fn set_deadline(&mut self, deadline: Deadline) {
+        self.0.get_mut().deadline = deadline;
+    }
+
+    /// Waits up to `idle` for the first byte of a next request. Returns
+    /// `false` when the client closes the connection, the wait ends, or
+    /// `stop` is set. Bytes of a pipelined request that the reader holds
+    /// already count.
+    pub fn wait_for_request(&mut self, idle: Duration, stop: &AtomicBool) -> bool {
+        let started = Instant::now();
+        loop {
+            if !self.0.buffer().is_empty() {
+                return true;
+            }
+            let remaining = idle.saturating_sub(started.elapsed());
+            if remaining.is_zero() || stop.load(Ordering::Acquire) {
+                return false;
+            }
+            self.set_deadline(Deadline::new(remaining.min(IDLE_SLICE)));
+            match self.0.fill_buf() {
+                Ok(bytes) => return !bytes.is_empty(),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
     pub fn body(&mut self, request: &Request, limit: usize) -> ReadResult<Vec<u8>> {
         let framing = framing(request, limit)?;
         let mut expect = request.headers("expect");
@@ -298,6 +363,7 @@ fn read_head(reader: &mut impl BufRead) -> ReadResult<Request> {
         target: target.into_owned(),
         headers: Vec::new(),
         body: Vec::new(),
+        keep_alive: false,
     };
     loop {
         read_line(reader, &mut line, &mut remaining, ReadError::HeaderLimit)?;
@@ -320,6 +386,11 @@ fn read_head(reader: &mut impl BufRead) -> ReadResult<Request> {
             return Err(ReadError::BadRequest);
         }
     }
+    request.keep_alive = require_host
+        && !request
+            .headers("connection")
+            .flat_map(|value| value.split(','))
+            .any(|option| option.trim().eq_ignore_ascii_case("close"));
     Ok(request)
 }
 
@@ -583,9 +654,10 @@ pub(crate) fn write_response(
     response: Response,
     head: bool,
     deadline: Deadline,
+    keep_alive: bool,
 ) -> io::Result<()> {
     let mut output = Socket { stream, deadline };
-    output.write_all(response.head().as_bytes())?;
+    output.write_all(response.head_for(keep_alive).as_bytes())?;
     if !head {
         output.write_all(&response.body)?;
     }
@@ -618,6 +690,67 @@ mod tests {
             Ok("/version".to_owned())
         );
         drop(client.join().unwrap());
+    }
+
+    #[test]
+    fn only_http_11_without_close_keeps_the_connection() {
+        for (bytes, keep_alive) in [
+            ("GET / HTTP/1.1\r\nHost: a\r\n\r\n", true),
+            (
+                "GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n",
+                true,
+            ),
+            (
+                "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+                false,
+            ),
+            (
+                "GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade, CLOSE\r\n\r\n",
+                false,
+            ),
+            (
+                "GET / HTTP/1.1\r\nHost: a\r\nConnection: x\r\nConnection: close\r\n\r\n",
+                false,
+            ),
+            ("GET / HTTP/1.0\r\n\r\n", false),
+            ("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", false),
+        ] {
+            let request = read_head(&mut bytes.as_bytes()).unwrap();
+            assert_eq!(request.keep_alive, keep_alive, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_keep_alive_head_has_no_connection_field() {
+        let response = Response::empty(200);
+        assert_eq!(
+            response.head_for(true),
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        );
+        assert_eq!(
+            response.head(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn an_idle_wait_ends_on_close_on_a_stop_and_after_the_idle_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = RequestReader::new(&stream, Deadline::new(Duration::from_secs(10)));
+        let started = Instant::now();
+        assert!(!reader.wait_for_request(Duration::from_millis(250), &AtomicBool::new(false)));
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        let started = Instant::now();
+        assert!(!reader.wait_for_request(Duration::from_secs(10), &AtomicBool::new(true)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        (&client).write_all(b"G").unwrap();
+        assert!(reader.wait_for_request(Duration::from_secs(5), &AtomicBool::new(false)));
+        drop(client);
+        let mut rest = Vec::new();
+        assert!(reader.0.read_to_end(&mut rest).is_ok());
+        assert!(!reader.wait_for_request(Duration::from_secs(5), &AtomicBool::new(false)));
     }
 
     #[test]

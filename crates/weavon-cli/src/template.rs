@@ -111,6 +111,104 @@ pub fn default_template(
     })
 }
 
+/// Static references to top-level HTML metadata variables in a compiled
+/// template and its partials.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TemplateRefs {
+    /// True when the template or any partial references top-level `lang`.
+    pub lang: bool,
+    /// True when the template or any partial references top-level `pagetitle`.
+    pub pagetitle: bool,
+}
+
+/// Scans template source text for top-level references to `lang` and
+/// `pagetitle`, skipping `$--` comments, escaped `$$`, and dotted paths like
+/// `$lang.foo$`.
+fn scan_template_refs(source: &str, refs: &mut TemplateRefs) {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        let next = i + 1;
+        if next >= bytes.len() {
+            break;
+        }
+        if bytes[next] == b'$' {
+            i += 2;
+            continue;
+        }
+        if bytes.get(next..next + 2) == Some(b"--") {
+            i = match source[next + 2..].find('\n') {
+                Some(offset) => next + 2 + offset + 1,
+                None => bytes.len(),
+            };
+            continue;
+        }
+        let (directive, after) = if bytes[next] == b'{' {
+            let rest = &source[next + 1..];
+            match rest.find('}') {
+                Some(offset) => (&rest[..offset], next + 1 + offset + 1),
+                None => {
+                    i = next;
+                    continue;
+                }
+            }
+        } else if bytes[next].is_ascii_alphabetic() || matches!(bytes[next], b' ' | b'\t') {
+            // Pandoc 3.13 permits white space inside the delimiters, as in
+            // `$ pagetitle $`.
+            let rest = &source[next..];
+            let first = rest.trim_start_matches([' ', '\t']);
+            if !first.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                i = next;
+                continue;
+            }
+            let line_end = rest.find('\n').unwrap_or(rest.len());
+            match rest[..line_end].find('$') {
+                Some(offset) => (&rest[..offset], next + offset + 1),
+                None => {
+                    i = next;
+                    continue;
+                }
+            }
+        } else {
+            i = next;
+            continue;
+        };
+        record_directive_ref(directive.trim(), refs);
+        i = after;
+    }
+}
+
+fn record_directive_ref(directive: &str, refs: &mut TemplateRefs) {
+    let expr = if let Some(inner) = directive
+        .strip_prefix("if(")
+        .or_else(|| directive.strip_prefix("elseif("))
+        .or_else(|| directive.strip_prefix("for("))
+    {
+        inner.strip_suffix(')').unwrap_or(inner).trim()
+    } else if directive.contains('(') {
+        // Partial call `$partial()$` or applied partial `$var:partial()$`.
+        match directive.split_once(':') {
+            Some((var, _)) => var.trim(),
+            None => return,
+        }
+    } else {
+        directive
+            .split(['/', '['])
+            .next()
+            .unwrap_or(directive)
+            .trim()
+    };
+    match expr {
+        "lang" => refs.lang = true,
+        "pagetitle" => refs.pagetitle = true,
+        _ => {}
+    }
+}
+
 /// Compiles a template. A partial `$name()$` of a template file is read in
 /// the folders of the resource path, then as `templates/FILE` of the user
 /// data folder, then from `weavon-data`; a partial of a default template only
@@ -121,7 +219,19 @@ pub fn compile(
     files: &TemplateFiles,
     context: &mut Context,
 ) -> Result<Template> {
+    compile_with_refs(template, files, context).map(|(compiled, _)| compiled)
+}
+
+/// Compiles a template and collects static `lang` / `pagetitle` references
+/// across the template and its loaded partials.
+pub(crate) fn compile_with_refs(
+    template: &TemplateText,
+    files: &TemplateFiles,
+    context: &mut Context,
+) -> Result<(Template, TemplateRefs)> {
     let max_depth = context.limits.max_nesting_depth;
+    let mut refs = TemplateRefs::default();
+    scan_template_refs(&template.text, &mut refs);
     let mut load = |path: &str| -> Result<String> {
         let file = path.rsplit('/').next().unwrap_or(path);
         let data_path = format!("templates/{file}");
@@ -141,28 +251,30 @@ pub fn compile(
                         context.report(LogMessage::LoadedResource(path.into(), candidate.into()));
                     }
                     crate::convert::check_utf8(path, &bytes)?;
-                    return Ok(
-                        String::from_utf8_lossy(&crate::convert::clean_template(bytes))
-                            .into_owned(),
-                    );
+                    let partial = String::from_utf8_lossy(&crate::convert::clean_template(bytes))
+                        .into_owned();
+                    scan_template_refs(&partial, &mut refs);
+                    return Ok(partial);
                 }
                 Err(error) if is_local => unreadable_absolute_path(path, &candidate, &error)?,
                 Err(_) => {}
             }
         }
-        weavon_data::data_file(&data_path)
+        let partial = weavon_data::data_file(&data_path)
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .ok_or_else(|| Error::CouldNotFindDataFile(data_path.into()))
+            .ok_or_else(|| Error::CouldNotFindDataFile(data_path.into()))?;
+        scan_template_refs(&partial, &mut refs);
+        Ok(partial)
     };
-    Template::compile(&template.path, &template.text, max_depth, &mut load).map_err(|error| {
-        match error {
+    let compiled = Template::compile(&template.path, &template.text, max_depth, &mut load)
+        .map_err(|error| match error {
             CompileError::Syntax(text) => Error::Template(format!("'{text}'").into()),
             CompileError::Partial(error) => error,
             CompileError::TooDeep => Error::Template(
                 format!("'{}': the template is nested too deeply", template.path).into(),
             ),
-        }
-    })
+        })?;
+    Ok((compiled, refs))
 }
 
 /// Pandoc reads an absolute template name or partial name at once, so a
@@ -427,6 +539,24 @@ pub fn exact_numbers(text: &str) -> String {
     out
 }
 
+/// Reports `NoLangSpecified` for an HTML format when the compiled template
+/// references `lang` and neither variables nor metadata supply a text value
+/// (I-CLI-35). Must run before [`page_title_fallback`] to match Pandoc's
+/// verbose log order.
+pub(crate) fn warn_missing_lang(vars: &Variables, doc: &Pandoc, context: &mut Context) {
+    let has_lang = match vars.get("lang") {
+        Some(Val::Simple(_)) => true,
+        Some(_) => false,
+        None => matches!(
+            doc.meta.0.get("lang"),
+            Some(MetaValue::MetaString(_) | MetaValue::MetaInlines(_) | MetaValue::MetaBlocks(_))
+        ),
+    };
+    if !has_lang {
+        context.report(LogMessage::NoLangSpecified);
+    }
+}
+
 /// Sets `pagetitle` for an HTML format when the page has no usable title,
 /// from the first `sourcefile` without folder and extension.
 ///
@@ -516,7 +646,7 @@ pub(crate) fn find_template(
     format: &str,
     files: &TemplateFiles,
     context: &mut Context,
-) -> Result<weavon_templates::Template> {
+) -> Result<(weavon_templates::Template, TemplateRefs)> {
     let candidates = template_candidates(name, format, files.data_dir, files.resource_path);
     // The first file of a name that can be read is the one attempt for that
     // name: when the attempt fails, the search goes on with the next name,
@@ -556,7 +686,7 @@ fn compile_template_file(
     bytes: Vec<u8>,
     files: &TemplateFiles,
     context: &mut Context,
-) -> Result<weavon_templates::Template> {
+) -> Result<(weavon_templates::Template, TemplateRefs)> {
     if !candidate.in_data_dir {
         context.report(LogMessage::LoadedResource(
             candidate.name.as_str().into(),
@@ -569,7 +699,7 @@ fn compile_template_file(
         text: String::from_utf8_lossy(&clean_template(bytes)).into_owned(),
         is_file: true,
     };
-    crate::template::compile(&text, files, context)
+    crate::template::compile_with_refs(&text, files, context)
 }
 
 /// Returns the part of a path after the last `/`.
@@ -1068,5 +1198,53 @@ mod tests {
              expecting \" \", \"\\t\", \"$--\", \"\\n\", \"\\r\\n\", \"\\r\", \"$\", \"${\" or \"$$\"'"
         );
         assert_eq!(error.exit_code(), 5);
+    }
+
+    #[test]
+    fn template_refs_detect_top_level_lang_and_pagetitle() {
+        let scan = |text: &str| {
+            let mut refs = TemplateRefs::default();
+            scan_template_refs(text, &mut refs);
+            refs
+        };
+        assert_eq!(
+            scan("$lang$ $pagetitle$"),
+            TemplateRefs {
+                lang: true,
+                pagetitle: true
+            }
+        );
+        assert_eq!(
+            scan("${if(lang)}x${endif}"),
+            TemplateRefs {
+                lang: true,
+                pagetitle: false
+            }
+        );
+        assert_eq!(
+            scan("$lang/uppercase$"),
+            TemplateRefs {
+                lang: true,
+                pagetitle: false
+            }
+        );
+        assert_eq!(
+            scan("$lang.foo$ $if(lang.bar)$x$endif$ $-- $lang$\n$$lang$$ $body$"),
+            TemplateRefs {
+                lang: false,
+                pagetitle: false
+            }
+        );
+        // White space inside the delimiters, as Pandoc 3.13 permits.
+        for text in [
+            "<title>$ pagetitle $</title>",
+            "<title>${ pagetitle }</title>",
+            "<title>$\tpagetitle\t$</title>",
+            "$ if(pagetitle) $x$ endif $",
+        ] {
+            assert!(scan(text).pagetitle, "{text}");
+        }
+        assert!(scan("<html lang=\"$ lang $\">").lang);
+        assert_eq!(scan("$ $ $ 5$ $\n$"), TemplateRefs::default());
     }
 }

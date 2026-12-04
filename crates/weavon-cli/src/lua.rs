@@ -80,9 +80,7 @@ fn environment(
     environment.readers = weavon::formats::reader;
     environment.writers = weavon::formats::writer;
     environment.citeproc = Some(|context, doc, environment| {
-        crate::convert::with_lua_citation_hooks(context, environment, |context, hooks| {
-            weavon_citeproc::filter::process_citations(context, doc, hooks)
-        })
+        crate::convert::run_lua_citeproc(context, doc, environment)
     });
     environment.references = Some(|context, doc, environment| {
         crate::convert::with_lua_citation_hooks(context, environment, |context, mut hooks| {
@@ -107,6 +105,10 @@ fn environment(
         result
     });
     environment.sandbox = settings.sandbox;
+    if settings.native.mode.is_native() && settings.sandbox {
+        environment.mode = weavon_lua::Mode::Sandboxed;
+        environment.limits = weavon_lua::RuntimeLimits::for_mode(weavon_lua::Mode::Sandboxed);
+    }
     // Standard input is the input file `-`.
     environment.input_files = if context.state.input_files.is_empty() {
         vec!["-".into()]

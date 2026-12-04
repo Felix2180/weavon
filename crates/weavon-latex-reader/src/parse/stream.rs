@@ -28,7 +28,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     #[inline]
     pub(super) fn tok_word_cow(&self, tok: &Tok) -> Option<std::borrow::Cow<'a, str>> {
-        if tok.kind != Kind::Word {
+        if tok.kind() != Kind::Word {
             return None;
         }
         if tok.span.is_source() {
@@ -67,6 +67,89 @@ impl<'a, 'c> Parser<'a, 'c> {
         })
     }
 
+    /// Logical line starts for token `(line, column)` reporting, matching
+    /// Pandoc's tokenizer where `\` followed by `\n` without a following blank
+    /// line advances column by 2 without starting a new line.
+    fn logical_line_offsets(&self) -> &[usize] {
+        if self.skipped_line_starts.is_empty() {
+            return self.line_offsets();
+        }
+        self.logical_line_offsets.get_or_init(|| {
+            let mut skipped_starts = self.skipped_line_starts.iter().copied().peekable();
+            self.line_offsets()
+                .iter()
+                .copied()
+                .filter(|start| skipped_starts.next_if_eq(start).is_none())
+                .collect()
+        })
+    }
+
+    /// Computes the 1-based `(line, column)` of a byte offset in `self.input`.
+    pub(super) fn offset_line_column(&self, offset: usize) -> (u32, u32) {
+        let offsets = self.logical_line_offsets();
+        let clamped = offset.min(self.input.len());
+        let line_idx = offsets
+            .partition_point(|&start| start <= clamped)
+            .saturating_sub(1);
+        let line_start = offsets.get(line_idx).copied().unwrap_or(0);
+        let col = self
+            .input
+            .get(line_start..clamped)
+            .map_or(0, |s| s.chars().count());
+        (
+            u32::try_from(line_idx + 1).unwrap_or(u32::MAX),
+            u32::try_from(col + 1).unwrap_or(u32::MAX),
+        )
+    }
+
+    /// Resolves a deferred `Origin` to a 1-based `(line, column)`.
+    pub(super) fn resolve_origin(&self, origin: Origin) -> (u32, u32) {
+        match origin {
+            Origin::Pos(line, col) => (line, col),
+            Origin::Token(tok) if tok.span.is_source() => {
+                self.offset_line_column(tok.span.byte_start())
+            }
+            Origin::Token(_) => (0, 0),
+        }
+    }
+
+    /// Returns the deferred source origin of `tok` without scanning line offsets.
+    pub(super) fn tok_origin(&self, tok: &Tok) -> Origin {
+        if tok.depth > 0 {
+            if let Some(&(_, origin)) = self.pending_origins.last() {
+                return origin;
+            }
+            if let Some(origin) = self.last_origin {
+                return origin;
+            }
+        }
+        if tok.span.is_source() {
+            return Origin::Token(*tok);
+        }
+        if let Some(&(_, origin)) = self.pending_origins.last() {
+            return origin;
+        }
+        if let Some(origin) = self.last_origin {
+            return origin;
+        }
+        Origin::Pos(0, 0)
+    }
+
+    /// Computes the 1-based `(line, column)` of `tok` on demand.
+    pub(super) fn tok_position(&self, tok: &Tok) -> (u32, u32) {
+        self.resolve_origin(self.tok_origin(tok))
+    }
+
+    /// Takes the active macro expansion call or builds one from the next token.
+    pub(super) fn take_call_origin(&mut self) -> Option<(Tok, Origin)> {
+        let origin = self.expansion_call.take();
+        origin.or_else(|| {
+            self.peek_raw()
+                .copied()
+                .map(|tok| (tok, self.tok_origin(&tok)))
+        })
+    }
+
     #[inline]
     pub(super) fn peek_raw(&self) -> Option<&Tok> {
         if self.finished {
@@ -86,9 +169,18 @@ impl<'a, 'c> Parser<'a, 'c> {
         let tok = match self.pending.pop() {
             Some(tok) => {
                 self.profile_valid = self.profile_valid.min(self.pending.len());
+                self.last_origin = self.pending_origins.last().map(|&(_, pos)| pos);
+                while self
+                    .pending_origins
+                    .last()
+                    .is_some_and(|&(floor, _)| self.pending.len() <= floor)
+                {
+                    self.pending_origins.pop();
+                }
                 tok
             }
             None => {
+                self.last_origin = None;
                 let pos = self.raw_position();
                 let tok = *self.tokens.get(pos)?;
                 self.position = pos + 1;
@@ -151,14 +243,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     pub(super) fn synthetic(&mut self, kind: Kind, text: &str) -> R<Tok> {
         let span = self.pool.push_str(text)?;
-        Ok(Tok {
-            kind,
-            span,
-            line: 0,
-            column: 0,
-            depth: 0,
-            frozen: false,
-        })
+        Ok(Tok::new(kind, span))
     }
 
     /// The tokens from the next one on, without macro expansion.
@@ -237,6 +322,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             let saved_tokens = std::mem::replace(&mut parser.tokens, tokens);
             let saved_position = std::mem::replace(&mut parser.position, 0);
             let saved_pending = std::mem::take(&mut parser.pending);
+            let saved_origins = std::mem::take(&mut parser.pending_origins);
+            let saved_last_origin = parser.last_origin.take();
             let saved_expansion_call = parser.expansion_call.take();
             let saved_profile = std::mem::take(&mut parser.fi_profile);
             let saved_valid = std::mem::replace(&mut parser.profile_valid, 0);
@@ -259,6 +346,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.tokens = saved_tokens;
             parser.position = saved_position;
             parser.pending = saved_pending;
+            parser.pending_origins = saved_origins;
+            parser.last_origin = saved_last_origin;
             parser.expansion_call = saved_expansion_call;
             parser.fi_profile = saved_profile;
             parser.profile_valid = saved_valid;
@@ -270,10 +359,11 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// The position of the next token, or the end of the input.
     pub(super) fn position_of_next(&self) -> SourcePos {
         let (line, column) = match self.peek_raw() {
-            Some(tok) => (tok.line, tok.column),
+            Some(tok) => self.tok_position(tok),
             None => self.tokens.last().map_or((1, 1), |tok| {
+                let (line, col) = self.tok_position(tok);
                 let width = u32::try_from(self.tok_text(tok).chars().count()).unwrap_or(0);
-                (tok.line, tok.column + width)
+                (line, col + width)
             }),
         };
         SourcePos::new(self.source_name.as_str(), line, column)
@@ -285,7 +375,7 @@ pub(super) fn match_groups(tokens: &[Tok]) -> HashMap<usize, usize> {
     let mut open = Vec::new();
     let mut ends = HashMap::new();
     for (index, tok) in tokens.iter().enumerate() {
-        match tok.kind {
+        match tok.kind() {
             Kind::Open => open.push(index),
             Kind::Close => {
                 if let Some(start) = open.pop() {
@@ -303,7 +393,7 @@ pub(super) fn match_environments(tokens: &[Tok], input: &str, pool: &TextPool) -
     let mut open: HashMap<Text, Vec<usize>> = HashMap::new();
     let mut closed = HashSet::new();
     for (index, tok) in tokens.iter().enumerate() {
-        if tok.kind != Kind::Word {
+        if tok.kind() != Kind::Word {
             continue;
         }
         let begins = tok.is_word("begin", input, pool);
@@ -324,12 +414,12 @@ pub(super) fn match_environments(tokens: &[Tok], input: &str, pool: &TextPool) -
 }
 
 pub(super) fn after_document(tokens: &[Tok], input: &str, pool: &TextPool) -> Option<usize> {
-    let first = tokens.iter().position(|tok| tok.kind != Kind::Space)?;
+    let first = tokens.iter().position(|tok| tok.kind() != Kind::Space)?;
     match tokens.get(first..first + 3)? {
         [open, name, close]
-            if open.kind == Kind::Open
+            if open.kind() == Kind::Open
                 && name.text(input, pool) == "document"
-                && close.kind == Kind::Close =>
+                && close.kind() == Kind::Close =>
         {
             Some(first + 3)
         }

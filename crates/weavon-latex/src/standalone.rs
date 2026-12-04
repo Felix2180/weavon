@@ -22,13 +22,13 @@
 
 use std::cell::RefCell;
 
-use crate::frag::Doc;
 use weavon_ast::walk::query_inlines;
 use weavon_ast::{Attr, Block, Caption, Inline, Meta, MetaValue, Pandoc, Row};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify_meta;
 use weavon_core::{CiteMethod, Context, Error, LogMessage, Result, TopLevelDivision};
 use weavon_highlight::Style;
+use weavon_layout::Tape;
 use weavon_templates::{Context as TemplateContext, Val};
 
 use crate::LatexWriter;
@@ -216,16 +216,18 @@ impl LatexWriter<'_> {
             variables,
             max_depth,
             &mut |blocks| {
-                writer
-                    .borrow_mut()
-                    .blocks(blocks)
-                    .map(|doc| doc.to_layout())
+                let mut w = writer.borrow_mut();
+                let tape = w.record(|w| w.write_blocks(blocks))?;
+                let doc = tape.to_doc();
+                w.out.recycle(tape);
+                Ok(doc)
             },
             &mut |inlines| {
-                writer
-                    .borrow_mut()
-                    .inlines(inlines)
-                    .map(|doc| doc.to_layout())
+                let mut w = writer.borrow_mut();
+                let tape = w.record(|w| w.write_inlines(inlines))?;
+                let doc = tape.to_doc();
+                w.out.recycle(tape);
+                Ok(doc)
             },
         )
     }
@@ -235,7 +237,7 @@ impl LatexWriter<'_> {
         &mut self,
         fields: &mut TemplateContext,
         doc: &Pandoc,
-        body: Doc,
+        body: &Tape,
         context: &mut Context,
     ) -> Result<()> {
         let options = self.options;
@@ -263,7 +265,7 @@ impl LatexWriter<'_> {
                 .0
                 .values()
                 .any(|value| stringify_meta(value).contains('\u{200C}'));
-        new.push(("body", Val::Simple(body.to_layout())));
+        new.push(("body", Val::Simple(body.to_doc())));
         for (name, key) in [("title-meta", "title"), ("subtitle-meta", "subtitle")] {
             if let Some(value) = meta.get(key) {
                 let text = self.escape(StringContext::Text, &stringify_meta(value));
@@ -351,10 +353,10 @@ impl LatexWriter<'_> {
         ));
         if options.cite_method != CiteMethod::Citeproc {
             if let Some(title) = bibliography_title(&doc.blocks) {
-                new.push((
-                    "biblio-title",
-                    Val::Simple(self.inlines(title)?.to_layout()),
-                ));
+                let tape = self.record(|w| w.write_inlines(title))?;
+                let title_doc = tape.to_doc();
+                self.out.recycle(tape);
+                new.push(("biblio-title", Val::Simple(title_doc)));
             }
             if let Some(nocite) = meta.get("nocite") {
                 let mut ids = Vec::new();

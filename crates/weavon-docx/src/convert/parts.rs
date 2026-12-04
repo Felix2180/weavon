@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use weavon_archive::media::image_size_and_mime;
@@ -17,6 +18,30 @@ use crate::ns::DocxNs;
 use crate::xml::{CompactDoc, ElemId, ElemRef};
 
 pub(super) type RelsMap = HashMap<Text, Relationship>;
+
+#[derive(Clone, Copy)]
+pub(super) enum PartRels<'a> {
+    Loaded(&'a RelsMap),
+    Notes(&'a OnceCell<RelsMap>),
+}
+
+impl<'a> PartRels<'a> {
+    pub(super) fn get(
+        self,
+        rid: &str,
+        part_path: &str,
+        archive: &mut Archive<'_>,
+        context: &weavon_core::Context,
+    ) -> Option<&'a Relationship> {
+        let rels = match self {
+            Self::Loaded(rels) => rels,
+            Self::Notes(rels) => rels.get_or_init(|| {
+                load_part_rels(archive, part_path, &XmlLimits::from_limits(&context.limits))
+            }),
+        };
+        rels.get(rid)
+    }
+}
 
 pub(super) fn parse_relationships(doc: &CompactDoc) -> Vec<Relationship> {
     let mut out = Vec::new();
@@ -81,7 +106,7 @@ pub(super) fn load_optional_part(
 #[derive(Default)]
 pub(super) struct NotesPart {
     part_path: String,
-    rels: RelsMap,
+    rels: OnceCell<RelsMap>,
     ns: DocxNs,
     doc: Option<CompactDoc>,
     notes: HashMap<Text, ElemId>,
@@ -128,10 +153,9 @@ pub(super) fn load_notes_part(
     if notes.is_empty() {
         return NotesPart::default();
     }
-    let rels = load_part_rels(archive, &part_path, limits);
     NotesPart {
         part_path,
-        rels,
+        rels: OnceCell::new(),
         ns,
         doc: Some(doc),
         notes,
@@ -266,8 +290,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         };
 
         active.insert(Text::from(id));
-        let parsed =
-            self.parse_body_children(doc.elem(note_id), &part.ns, &part.part_path, &part.rels);
+        let parsed = self.parse_body_children(
+            doc.elem(note_id),
+            &part.ns,
+            &part.part_path,
+            PartRels::Notes(&part.rels),
+        );
         self.active_notes[kind as usize].remove(id);
         let mut blocks = self.build_blocks(parsed?, false, false)?;
         trim_all_block_edges(&mut blocks);
@@ -342,7 +370,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             doc.elem(comment.element),
             &comments.ns,
             &comments.part_path,
-            &comments.rels,
+            PartRels::Loaded(&comments.rels),
         );
         self.active_comments.remove(id);
         let items = res?;
@@ -368,7 +396,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         drawing: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         atoms: &mut Vec<RunAtom>,
         extra_blocks: &mut Vec<Block>,
         caption_blocks: &mut Vec<Block>,
@@ -408,7 +436,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     self.load_image(rid, part_path, rels, width, height, descr, title)?
             {
                 let wrapped = if let Some(lrid) = link_rid
-                    && let Some(rel) = rels.get(lrid)
+                    && let Some(rel) = rels.get(lrid, part_path, self.archive, self.context)
                 {
                     Inline::link(
                         Attr::default(),
@@ -444,7 +472,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         pict: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         atoms: &mut Vec<RunAtom>,
         extra_blocks: &mut Vec<Block>,
         caption_blocks: &mut Vec<Block>,
@@ -487,13 +515,13 @@ impl<'a, 'b> Converter<'a, 'b> {
         &mut self,
         rid: &str,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         width: Option<Text>,
         height: Option<Text>,
         descr: &str,
         title: &str,
     ) -> Result<Option<Inline>> {
-        let Some(rel) = rels.get(rid) else {
+        let Some(rel) = rels.get(rid, part_path, self.archive, self.context) else {
             return Ok(None);
         };
         let mut kvs = Vec::new();

@@ -292,6 +292,9 @@ impl Parser {
         while let Some(line) = lines.get(j) {
             crate::step(1);
             if line.t() == "|" || line.t().starts_with("| ") {
+                if self.no_final_newline && j + 1 == lines.len() {
+                    break;
+                }
                 let text = line.t().get(1..).unwrap_or("");
                 let text = text.strip_prefix(' ').unwrap_or(text);
                 entries.push(Text::new(text));

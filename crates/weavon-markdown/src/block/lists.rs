@@ -378,7 +378,9 @@ impl Parser {
                     continue;
                 }
                 if ind <= 3 && !is_hrule(line.t()) && self.marker(line.t(), None).is_some() {
-                    current = self.marker(line.t(), Some(kind));
+                    if !(self.no_final_newline && j + 1 == lines.len()) {
+                        current = self.marker(line.t(), Some(kind));
+                    }
                     break;
                 }
                 if prev_blank {

@@ -504,10 +504,14 @@ impl InputReader {
         from_spec: &FormatSpec,
         settings: &Settings,
         data_dir: &str,
-        script_options: crate::lua::Options<'_>,
         context: &mut Context,
     ) -> Result<(Self, weavon::Extensions)> {
         Ok(if crate::lua::is_script(&from_spec.name) {
+            let defaults = (ReaderOptions::default(), weavon::WriterOptions::default());
+            let script_options = crate::lua::Options {
+                reader: &defaults.0,
+                writer: &defaults.1,
+            };
             let script = crate::lua::load_custom(
                 &from_spec.name,
                 settings,

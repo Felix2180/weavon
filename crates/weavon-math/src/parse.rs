@@ -9,7 +9,6 @@ use weavon_ast::Text;
 use self::commands::sym;
 use self::groups::{Delimiter, word_at};
 use crate::macros;
-use crate::symbols::CHARS;
 use crate::tree::{Class, Exp};
 
 /// A parse failure: the character offset of the problem in the formula after
@@ -775,12 +774,7 @@ impl Parser {
 /// The class of a character that is not ASCII. `None`: the crate has no
 /// oracle result for the character.
 fn char_class(c: char) -> Option<Class> {
-    let known = CHARS
-        .binary_search_by(|(known, _)| known.cmp(&c))
-        .ok()
-        .and_then(|i| CHARS.get(i))
-        .map(|(_, class)| *class);
-    match known {
+    match crate::symbols::char_class(c) {
         Some(class) => Some(class),
         None if c.is_alphabetic() => Some(Class::Ident),
         None if c.is_numeric() => Some(Class::Ord),

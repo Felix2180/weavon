@@ -13,6 +13,7 @@ authors.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+weavon-ast.workspace = true
 
 [build-dependencies]
 flate2.workspace = true

@@ -118,7 +118,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let expecting = format!("expecting \\end{{{name}}}");
                 self.skip_spaces();
                 match self.peek_raw() {
-                    Some(tok) if tok.kind != Kind::Open => self.error_at(
+                    Some(tok) if tok.kind() != Kind::Open => self.error_at(
                         tok,
                         &format!("unexpected {}\n{expecting}", self.tok_text(tok)),
                     ),
@@ -145,9 +145,9 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     pub(super) fn diagnostic_spelling(&self, tok: &Tok, next: Option<&Tok>) -> Text {
         let text = self.tok_text(tok);
-        match tok.kind {
+        match tok.kind() {
             Kind::Par | Kind::Newline if text.starts_with('\n') => "\n".into(),
-            Kind::Word | Kind::Par => match next.filter(|next| next.kind == Kind::Space) {
+            Kind::Word | Kind::Par => match next.filter(|next| next.kind() == Kind::Space) {
                 Some(space) => {
                     let mut out = Text::new(text);
                     out.push_str(self.tok_text(space));
@@ -211,9 +211,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Some(tok) if self.is_word(tok, "end") => {
                             return Err(self.error_at(tok, "unexpected \\end"));
                         }
-                        Some(Tok {
-                            kind: Kind::Open, ..
-                        }) => {
+                        Some(tok) if tok.kind() == Kind::Open => {
                             self.bump();
                             if !self.tokens_until_close_or_end().1 {
                                 self.ends_inside("unexpected ()")?;
@@ -346,8 +344,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.skip_dimension(name, &source, &mut content)?;
                 if matches!(
                     self.scan()
-                        .find(|tok| tok.kind != Kind::Space)
-                        .map(|tok| tok.kind),
+                        .find(|tok| tok.kind() != Kind::Space)
+                        .map(|tok| tok.kind()),
                     None | Some(Kind::Newline | Kind::Par)
                 ) && let [Inline::RawInline(b)] = content.0.as_mut_slice()
                 {
@@ -513,8 +511,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             _ if self.is_active_definition(name) => {
                 if let Some(tok) = self.bump() {
-                    let pos = SourcePos::new(self.source_name.as_str(), tok.line, tok.column);
-                    self.definition(name, pos)?;
+                    let origin = self.tok_origin(&tok);
+                    self.definition(name, origin)?;
                 }
                 Ok(true)
             }
@@ -532,7 +530,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.unknown_command_tokens(&mut consumed);
                 let raw = self.stop_record();
                 let alone = matches!(
-                    self.peek_raw().map(|tok| tok.kind),
+                    self.peek_raw().map(|tok| tok.kind()),
                     None | Some(Kind::Par | Kind::Newline)
                 );
                 if alone {
@@ -636,7 +634,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn include_file(&mut self, depth: u32, subfile: bool) -> R<()> {
-        let argument = self.argument_text_with(false, |tok| tok.kind != Kind::Comment)?;
+        let argument = self.argument_text_with(false, |tok| tok.kind() != Kind::Comment)?;
         if self.field.is_some() {
             return Ok(());
         }

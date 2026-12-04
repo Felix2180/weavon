@@ -85,6 +85,7 @@ fn handle(method: String, deadline: Deadline) -> Response {
         target: String::new(),
         headers,
         body,
+        keep_alive: false,
     };
     // The CGI service is always in compat mode.
     let scope = Scope {

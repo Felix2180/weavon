@@ -10,13 +10,13 @@
 //! has different rules ([`commonmark_auto_identifier`],
 //! [`CommonmarkIdentifierSet`]).
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use weavon_ast::ucd::{self, GeneralCategory};
 use weavon_ast::{Attr, Inline, Text};
 
 use super::emoji::replace_emoji_with_aliases;
-use super::tables::{CLASSES, COMMONMARK_ASCII, PANDOC_ASCII};
+use super::tables::{COMMONMARK_ASCII, PANDOC_ASCII};
 use super::text::{Purpose, identifier_text};
 use crate::{Extension, Extensions};
 
@@ -46,19 +46,24 @@ fn class(c: char) -> Option<Class> {
             _ => None,
         };
     }
-    let code = u32::from(c);
-    let index = CLASSES
-        .binary_search_by(|&(low, high, _)| {
-            if high < code {
-                Ordering::Less
-            } else if low > code {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        })
-        .ok()?;
-    CLASSES.get(index).map(|&(_, _, class)| class)
+    class_of_category(ucd::general_category_15_1(c))
+}
+
+/// The class of a general category of Unicode 15.1, the version of Pandoc 3.13.
+fn class_of_category(category: GeneralCategory) -> Option<Class> {
+    if category.is_letter() {
+        Some(Class::Letter)
+    } else if category.is_number() {
+        Some(Class::Number)
+    } else if category.is_mark() {
+        Some(Class::Mark)
+    } else {
+        match category {
+            GeneralCategory::ConnectorPunctuation => Some(Class::Connector),
+            GeneralCategory::Space => Some(Class::Space),
+            _ => None,
+        }
+    }
 }
 
 /// The `isSpace` function of GHC: the ASCII controls from tab to carriage return, and Zs.
@@ -798,7 +803,37 @@ impl CommonmarkIdentifierSet {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
+
+    use super::super::classes_reference::CLASSES;
     use super::*;
+
+    /// The class of `code` in the generated table of Unicode 15.1.
+    fn reference_class(code: u32) -> Option<Class> {
+        let index = CLASSES
+            .binary_search_by(|&(low, high, _)| {
+                if high < code {
+                    Ordering::Less
+                } else if low > code {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .ok()?;
+        CLASSES.get(index).map(|&(_, _, class)| class)
+    }
+
+    // `weavon_ast::ucd` replaces the table of `tools/shared_tables.py`.
+    #[test]
+    fn classes_are_the_ones_of_the_generated_table_for_each_scalar_value() {
+        let mut checked = 0;
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            assert_eq!(class(c), reference_class(u32::from(c)), "{c:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 0x11_0000 - 0x800);
+    }
 
     #[test]
     fn class_table_is_sorted_for_binary_search() {
@@ -926,20 +961,7 @@ mod tests {
     fn ascii_class_fast_path_matches_table() {
         for byte in 0u8..=127u8 {
             let c = char::from(byte);
-            let code = u32::from(c);
-            let from_table = CLASSES
-                .binary_search_by(|&(low, high, _)| {
-                    if high < code {
-                        Ordering::Less
-                    } else if low > code {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Equal
-                    }
-                })
-                .ok()
-                .and_then(|idx| CLASSES.get(idx))
-                .map(|&(_, _, cl)| cl);
+            let from_table = reference_class(u32::from(c));
             assert_eq!(class(c), from_table, "byte {byte:#x}");
             assert_eq!(
                 is_space(c),

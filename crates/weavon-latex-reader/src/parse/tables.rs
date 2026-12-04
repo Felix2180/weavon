@@ -7,7 +7,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         if name == "tabular*" {
             self.skip_spaces();
-            if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+            if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
                 return Err(Stop::Unexpected(
                     "Expected table column specification".into(),
                 ));
@@ -124,7 +124,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.skip_blank();
             let plain_empty = self
                 .peek_raw()
-                .is_some_and(|tok| tok.kind == Kind::Symbol('\\'));
+                .is_some_and(|tok| tok.kind() == Kind::Symbol('\\'));
             let rule = self.skip_rules()?;
             if rule && !rows.is_empty() && head_rows.is_none() {
                 head_rows = Some(rows.len());
@@ -143,7 +143,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         .iter()
                         .find(|tok| {
                             !matches!(
-                                tok.kind,
+                                tok.kind(),
                                 Kind::Space | Kind::Newline | Kind::Par | Kind::Comment
                             )
                         })
@@ -217,7 +217,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut cells = vec![Vec::new()];
         let mut open: Vec<Text> = Vec::new();
         while let Some(&tok) = self.peek_raw() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Word => match self.tok_word(&tok) {
                     Some("begin") if self.begin_is_closed() => {
                         open.push(self.environment_name_ahead().unwrap_or_default());
@@ -254,7 +254,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     if !starred
                         && cells.len() == 1
                         && cells[0].is_empty()
-                        && self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open)
+                        && self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open)
                     {
                         continue;
                     }
@@ -415,7 +415,7 @@ fn column_specifications(
     let mut math_prefix = false;
     let mut math_suffix = false;
     while let Some(tok) = iter.next() {
-        match tok.kind {
+        match tok.kind() {
             Kind::Letters => {
                 for letter in tok.text(input, pool).chars() {
                     let align = match letter {
@@ -465,7 +465,7 @@ fn column_specifications(
                 let mut text = Text::default();
                 read_token_group(&mut iter, |tok| text.push_str(tok.text(input, pool)));
                 let math = text.trim() == "$";
-                if tok.kind == Kind::Other('>') {
+                if tok.kind() == Kind::Other('>') {
                     math_prefix = math;
                 } else if let Some((_, previous)) = columns.last_mut() {
                     math_suffix |= math;
@@ -485,7 +485,7 @@ pub(super) fn read_token_group<'a>(
 ) {
     let mut nesting = 0usize;
     for tok in iter {
-        match tok.kind {
+        match tok.kind() {
             Kind::Open => nesting += 1,
             Kind::Close => {
                 nesting = nesting.saturating_sub(1);
@@ -496,7 +496,7 @@ pub(super) fn read_token_group<'a>(
             _ if nesting == 0 => return,
             _ => {}
         }
-        if nesting != 1 || tok.kind != Kind::Open {
+        if nesting != 1 || tok.kind() != Kind::Open {
             read(tok);
         }
     }

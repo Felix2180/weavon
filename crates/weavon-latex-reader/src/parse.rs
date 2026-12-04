@@ -148,13 +148,25 @@ struct Float {
     label: Option<Text>,
 }
 
+/// Lazy source origin for expanded or re-tokenized pending tokens.
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Token(Tok),
+    Pos(u32, u32),
+}
+
 pub(crate) struct Parser<'a, 'c> {
     tokens: Vec<Tok>,
     position: usize,
     /// Tokens of macro expansions, in reverse order: the last one is next.
     pending: Vec<Tok>,
-    /// Source token for the first token of an active macro replacement.
-    expansion_call: Option<Tok>,
+    /// Call-site origins for slices of `pending`, stored as `(pending_floor, Origin)`
+    /// so `Tok` carries no per-token line/column and valid runs never scan line offsets.
+    pending_origins: Vec<(usize, Origin)>,
+    /// Origin of the most recently popped `pending` token, if any.
+    last_origin: Option<Origin>,
+    /// Source token and origin for the first token of an active macro replacement.
+    expansion_call: Option<(Tok, Origin)>,
     /// For the pending tokens from the bottom: the `\fi` count minus the
     /// count of words that start with `if` below each token, and the
     /// minimum of that count up to the token. With it, a conditional in
@@ -204,6 +216,8 @@ pub(crate) struct Parser<'a, 'c> {
     max_input_bytes: usize,
     included_bytes: usize,
     line_offsets: std::cell::OnceCell<Vec<usize>>,
+    skipped_line_starts: Vec<usize>,
+    logical_line_offsets: std::cell::OnceCell<Vec<usize>>,
     /// The number of tokens consumed, a measure of the work.
     bumps: usize,
     /// The number of consumed tokens that a rule put back into the input.
@@ -293,6 +307,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             tokens,
             position: 0,
             pending: Vec::new(),
+            pending_origins: Vec::new(),
+            last_origin: None,
             expansion_call: None,
             fi_profile: Vec::new(),
             profile_valid: 0,
@@ -329,6 +345,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             max_input_bytes,
             included_bytes: 0,
             line_offsets: std::cell::OnceCell::new(),
+            skipped_line_starts: tokenized.skipped_line_starts,
+            logical_line_offsets: std::cell::OnceCell::new(),
             bumps: 0,
             unread: 0,
             rounds: 0,

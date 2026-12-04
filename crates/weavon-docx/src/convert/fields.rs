@@ -133,7 +133,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     fn finish_field(
         &mut self,
         instr: String,
-        result: Vec<RawInline>,
+        mut result: Vec<RawInline>,
         seq: &mut SeqInfo,
     ) -> Vec<RawInline> {
         let trimmed = instr.trim();
@@ -191,7 +191,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             {
                 return Vec::new();
             }
-            if let Some(cite) = self.parse_csl_citation(trimmed, result.clone()) {
+            if let Some(cite) = self.parse_csl_citation(trimmed, &mut result) {
                 return vec![RawInline::Inline(cite)];
             }
         }
@@ -199,7 +199,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         result
     }
 
-    fn parse_csl_citation(&mut self, instr: &str, result: Vec<RawInline>) -> Option<Inline> {
+    fn parse_csl_citation(&mut self, instr: &str, result: &mut Vec<RawInline>) -> Option<Inline> {
         let json_start = instr.find('{')?;
         let val: serde_json::Value = serde_json::from_str(&instr[json_start..]).ok()?;
         let items = val.get("citationItems")?.as_array()?;

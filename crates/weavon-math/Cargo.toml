@@ -10,7 +10,11 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
 weavon-ast.workspace = true
+
+[build-dependencies]
+flate2 = { workspace = true }
 
 [lints]
 workspace = true

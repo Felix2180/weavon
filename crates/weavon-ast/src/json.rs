@@ -21,6 +21,7 @@ mod encode;
 mod fast;
 mod haskell;
 mod parse;
+mod swar;
 
 pub use haskell::{show_char, show_double, show_string};
 pub use parse::{
@@ -101,7 +102,28 @@ pub fn value_to_json<T: ToJson + ?Sized>(value: &T) -> String {
 
 /// Writes a document as JSON to `writer`.
 pub fn write_json<W: io::Write>(doc: &Pandoc, mut writer: W) -> io::Result<()> {
-    writer.write_all(to_json(doc).as_bytes())
+    to_json_writer(doc, &mut writer)
+}
+
+/// Writes a document as JSON to `writer`, with the bytes of [`to_json`].
+///
+/// The encoder writes pieces of about 64 KiB, so the JSON text of a large
+/// document is never in memory as a whole. Give a buffered writer only when
+/// `writer` is slow for small writes; the pieces are already large.
+///
+/// ```
+/// use weavon_ast::{Block, Inline, Pandoc, json};
+///
+/// let doc = Pandoc {
+///     blocks: vec![Block::Para(vec![Inline::Str("a\"b".into())])],
+///     ..Pandoc::default()
+/// };
+/// let mut bytes = Vec::new();
+/// json::to_json_writer(&doc, &mut bytes).unwrap();
+/// assert_eq!(bytes, json::to_json(&doc).into_bytes());
+/// ```
+pub fn to_json_writer<W: io::Write + ?Sized>(doc: &Pandoc, writer: &mut W) -> io::Result<()> {
+    encode::encode_pandoc_to(doc, writer)
 }
 
 /// Reads a document from JSON, with the depth limit [`DEFAULT_MAX_DEPTH`].
@@ -230,7 +252,58 @@ mod tests {
     }
 
     use super::*;
-    use crate::{Block, Inline};
+    use crate::{Block, Inline, MetaValue, Text};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_streaming_writer_gives_the_bytes_of_to_json_in_pieces() {
+        /// A sink that counts the calls of `write`.
+        struct Pieces(Vec<u8>, usize);
+        impl io::Write for Pieces {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                self.1 += 1;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let text = "a \"quoted\" \\ text\twith\u{1}controls, é and 中";
+        let mut meta = BTreeMap::new();
+        meta.insert(Text::from("title"), MetaValue::MetaString(text.into()));
+        let block = Block::Div(Box::new((
+            crate::Attr {
+                id: "id".into(),
+                classes: vec!["c".into()],
+                attributes: vec![("k".into(), text.into())],
+            },
+            vec![Block::Para(vec![
+                Inline::Str(text.into()),
+                Inline::Space,
+                Inline::Emph(vec![Inline::Str("x".into())]),
+            ])],
+        )));
+        let doc = Pandoc {
+            meta: crate::Meta(meta),
+            blocks: vec![block; 4000],
+        };
+        let expected = to_json(&doc);
+        assert!(expected.len() > 4 * (64 << 10));
+        let mut sink = Pieces(Vec::new(), 0);
+        to_json_writer(&doc, &mut sink).unwrap();
+        assert_eq!(sink.0, expected.as_bytes());
+        assert!(sink.1 >= 4, "{} writes", sink.1);
+        let mut bytes = Vec::new();
+        write_json(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, expected.as_bytes());
+        assert_eq!(from_json(&expected).unwrap(), doc);
+
+        let empty = Pandoc::default();
+        let mut bytes = Vec::new();
+        to_json_writer(&empty, &mut bytes).unwrap();
+        assert_eq!(bytes, to_json(&empty).as_bytes());
+    }
 
     #[test]
     fn string_escapes_match_pandoc_output() {

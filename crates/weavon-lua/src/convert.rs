@@ -176,15 +176,19 @@ const WRITER_NAMES: [&str; 76] = [
 /// restricted mode (ADR 11): a reader or writer that reads a file, fetches
 /// a URL or starts a process gets an error, and the host of the
 /// conversion is never called. The messages and the media go to the
-/// context of the conversion.
+/// context of the conversion. Full and sandboxed mode run `convert` with
+/// the context of the conversion.
 pub(crate) fn without_system_access<T>(
     mode: Mode,
     context: &mut Context,
     convert: impl FnOnce(&mut Context) -> T,
 ) -> T {
-    if mode == Mode::Full {
+    // Sandboxed mode uses the host of the conversion, which is its
+    // security boundary (ADR 30).
+    if mode != Mode::Restricted {
         return convert(context);
     }
+    context.load_pending_translations();
     let mut inner = Context::new(Box::new(PureHost {
         time: context.host().current_time(),
         ..PureHost::default()

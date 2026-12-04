@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use weavon_ast::Text;
@@ -10,7 +11,10 @@ use crate::error::{Error, Result};
 use crate::logging::LogMessage;
 
 use super::files::is_plain_file_name;
-use super::{Host, PathKind, PathTimes, ProcessOutput, ProcessRequest, Timestamp};
+use super::{
+    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
+    Timestamp,
+};
 
 /// The system access that a [`PolicyHost`] permits.
 ///
@@ -98,8 +102,9 @@ impl CapabilityPolicy {
 
     /// Permits fetches of `http` and `https` URLs on the host `host`.
     ///
-    /// The policy checks the first URL only. An inner host with network
-    /// access must not follow a redirect to a host outside this list.
+    /// The policy checks each URL of a fetch: the first one and the target
+    /// of each redirect, which [`PolicyHost`] follows itself. An IP address
+    /// matches in its canonical form, for example `::1` for `[0:0::1]`.
     #[must_use]
     pub fn allow_network_host(mut self, host: impl Into<String>) -> Self {
         self.allow_network_hosts
@@ -217,11 +222,57 @@ impl<H: Host> PolicyHost<H> {
         }
     }
 
+    /// Checks the scheme and the host of one URL of a fetch.
+    fn check_url(policy: &CapabilityPolicy, url: &str) -> Result<()> {
+        let permitted = url_host(url).is_some_and(|host| {
+            let host = canonical_host(&host);
+            policy
+                .allow_network_hosts
+                .iter()
+                .any(|allowed| canonical_host(allowed) == host)
+        });
+        if permitted {
+            Ok(())
+        } else {
+            Err(Error::Http {
+                url: Text::from(url),
+                message: Text::from("the capability policy does not permit this fetch"),
+            })
+        }
+    }
+
     fn check_process(&self, program: &str) -> io::Result<()> {
         if self.policy.allow_processes {
             Ok(())
         } else {
             Err(denied(program, "process"))
+        }
+    }
+
+    /// Rejects writes to directories, FIFOs, devices, and sockets even when the
+    /// policy grants write-only access (so metadata checks on the outer policy
+    /// host are denied). Missing paths and hosts that do not support metadata
+    /// probes proceed normally.
+    fn ensure_writable_regular(&mut self, path: &str) -> io::Result<()> {
+        match self.inner.path_kind(path, true) {
+            Ok(PathKind::Missing) => Ok(()),
+            Ok(PathKind::Directory) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+            Ok(PathKind::File) => match self.inner.is_regular_file(path) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+                Err(error) if matches!(error.kind(), io::ErrorKind::Unsupported) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Ok(PathKind::SymbolicLink) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
     }
 }
@@ -310,6 +361,20 @@ fn normalize(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Returns the canonical form of a host name: the standard text of an IP
+/// address, or the lowercase name without a final dot.
+fn canonical_host(host: &str) -> String {
+    let host = host.trim_end_matches('.');
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<IpAddr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    }
+}
+
 /// Returns the lowercase host name of an `http` or `https` URL, without
 /// the user information and the port. An authority with `\`, an ASCII
 /// control character or white space gives `None`, because a WHATWG URL
@@ -354,6 +419,7 @@ impl<H: Host> Host for PolicyHost<H> {
 
     fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
         self.check(path, Access::Write)?;
+        self.ensure_writable_regular(path)?;
         self.inner.write_file(path, contents)
     }
 
@@ -367,6 +433,7 @@ impl<H: Host> Host for PolicyHost<H> {
         let full = Path::new(root_dir).join(rel_path);
         let full = full.to_str().unwrap_or(root_dir);
         self.check(full, Access::Write)?;
+        self.ensure_writable_regular(full)?;
         self.inner.write_media_file(root_dir, rel_path, contents)
     }
 
@@ -375,15 +442,35 @@ impl<H: Host> Host for PolicyHost<H> {
         url: &str,
         headers: &[(Text, Text)],
     ) -> Result<(Vec<u8>, Option<Text>)> {
-        match url_host(url) {
-            Some(host) if self.policy.allow_network_hosts.contains(&host) => {
-                self.inner.fetch_url(url, headers)
-            }
-            _ => Err(Error::Http {
-                url: Text::from(url),
-                message: Text::from("the capability policy does not permit this fetch"),
-            }),
+        let response = self.fetch(&FetchRequest::new(url, headers))?;
+        super::native::success_body(url, response)
+    }
+
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    /// Follows each redirect itself and checks each URL, so that a
+    /// redirect cannot lead to a host outside the policy. The inner host
+    /// gets each request with [`FetchRequest::max_redirects`] 0. An inner
+    /// host that cannot give a redirect response without following it
+    /// ([`Host::supports_single_hop_fetch`]) gets no request.
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        if !self.inner.supports_single_hop_fetch() {
+            return Err(Error::Http {
+                url: Text::from(request.url),
+                message: Text::from(
+                    "the capability policy cannot check the redirects of this host",
+                ),
+            });
         }
+        let policy = &self.policy;
+        let inner = &mut self.inner;
+        super::net::follow_redirects(
+            request,
+            |hop| inner.fetch(hop),
+            |url| Self::check_url(policy, url),
+        )
     }
 
     fn current_time(&mut self) -> Timestamp {
@@ -757,5 +844,37 @@ mod tests {
         );
         let output = host.run_process("true", &[], b"").unwrap();
         assert_eq!(output.exit_code, 0);
+    }
+
+    #[test]
+    fn write_only_policy_root_still_rejects_non_regular_files() {
+        struct NonRegularHost {
+            wrote: bool,
+        }
+        impl Host for NonRegularHost {
+            fn path_kind(&mut self, _path: &str, _follow_links: bool) -> io::Result<PathKind> {
+                Ok(PathKind::File)
+            }
+            fn is_regular_file(&mut self, _path: &str) -> io::Result<bool> {
+                Ok(false)
+            }
+            fn write_file(&mut self, _path: &str, _contents: &[u8]) -> io::Result<()> {
+                self.wrote = true;
+                Ok(())
+            }
+        }
+        let policy = CapabilityPolicy::deny_all().allow_write_root("/out");
+        let mut host = PolicyHost::new(NonRegularHost { wrote: false }, policy);
+        // Metadata probe through the policy host is denied (write-only root).
+        assert_eq!(
+            host.path_kind("/out/pipe", true).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        // Writing must still reject the non-regular file before calling inner.write_file.
+        assert_eq!(
+            host.write_file("/out/pipe", b"hi").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(!host.inner.wrote);
     }
 }

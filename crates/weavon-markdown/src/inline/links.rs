@@ -19,13 +19,18 @@ impl Inl<'_, '_> {
         parens.clear();
         parens.resize(self.s.len(), u32::MAX);
         pair_stack.clear();
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
         let mut k = 0;
-        while let Some(&c) = self.s.get(k) {
+        while k < hi {
             crate::step(1);
-            match c {
-                '\\' => k += 1,
-                '(' => pair_stack.push(k),
-                ')' => {
+            match bytes[k] {
+                b'\\' => {
+                    k = self.s.next_pos(k + 1);
+                    continue;
+                }
+                b'(' => pair_stack.push(k),
+                b')' => {
                     if let Some(o) = pair_stack.pop()
                         && let Some(slot) = parens.get_mut(o)
                     {
@@ -42,7 +47,7 @@ impl Inl<'_, '_> {
     /// Returns `true` when an odd number of backslashes comes before `k`.
     pub(super) fn escaped(&self, k: usize) -> bool {
         let mut n = 0;
-        while k > n && self.s.get(k - n - 1) == Some(&'\\') {
+        while k > n && self.s.byte(k - n - 1) == Some(b'\\') {
             n += 1;
         }
         n % 2 == 1
@@ -138,97 +143,148 @@ impl Inl<'_, '_> {
         if self.in_link && !image {
             return false;
         }
-        if self.s.get(close + 2) != Some(&'<') && self.paren_close(close + 1).is_none() {
+        if self.s.byte(close + 2) != Some(b'<') && self.paren_close(close + 1).is_none() {
             return false;
         }
         let mut k = close + 2;
-        while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
-            k += 1;
+        while let Some(c) = self.s.char_at(k) {
+            if !c.is_whitespace() {
+                break;
+            }
+            k += c.len_utf8();
         }
         let url_start = k;
         let mut url_scratch = std::mem::take(&mut self.p.scratch);
         url_scratch.clear();
-        if self.s.get(k) == Some(&'<') {
+        if self.s.byte(k) == Some(b'<') {
             let mut j = k + 1;
-            while let Some(&c) = self.s.get(j) {
-                if c == '>' || c == '\n' {
-                    break;
-                }
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
+            while j < hi && !matches!(bytes[j], b'>' | b'\n') {
                 j += 1;
             }
-            if self.s.get(j) != Some(&'>') {
+            if self.s.byte(j) != Some(b'>') {
                 self.p.scratch = url_scratch;
                 return false;
             }
-            self.text_into(url_start + 1, j, &mut url_scratch);
+            url_scratch.push_str(self.slice(url_start + 1, j));
             k = j + 1;
         } else {
             let mut depth = 0usize;
             let mut part_start = k;
             loop {
-                match self.s.get(k) {
+                match self.s.byte(k) {
                     None => {
                         self.p.scratch = url_scratch;
                         return false;
                     }
-                    Some('\\') => k += 2,
-                    Some('(') => {
+                    Some(b'\\') => {
+                        if k + 1 >= self.s.hi {
+                            self.p.scratch = url_scratch;
+                            return false;
+                        }
+                        k = self.s.next_pos(k + 1);
+                    }
+                    Some(b'(') => {
                         depth += 1;
                         k += 1;
                     }
-                    Some(')') if depth == 0 => break,
-                    Some(')') => {
+                    Some(b')') if depth == 0 => break,
+                    Some(b')') => {
                         depth -= 1;
                         k += 1;
                     }
-                    Some(c) if c.is_whitespace() => {
-                        let mut m = k;
-                        while self.s.get(m).is_some_and(|c| c.is_whitespace()) {
-                            m += 1;
+                    Some(b) if b < 0x80 => {
+                        if b.is_ascii_whitespace() {
+                            let mut m = k + 1;
+                            while let Some(ch) = self.s.char_at(m) {
+                                if !ch.is_whitespace() {
+                                    break;
+                                }
+                                m += ch.len_utf8();
+                            }
+                            if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                                break;
+                            }
+                            let Some(slice) = self.s.slice(part_start..k) else {
+                                self.p.scratch = url_scratch;
+                                return false;
+                            };
+                            crate::step(slice.len());
+                            url_scratch.push_str(slice);
+                            url_scratch.push(' ');
+                            part_start = m;
+                            k = m;
+                        } else {
+                            k += 1;
                         }
-                        if matches!(self.s.get(m), Some('"' | '\'' | ')')) {
-                            break;
-                        }
-                        crate::step(k - part_start);
-                        let Some(slice) = self.s.get(part_start..k) else {
+                    }
+                    Some(_) => {
+                        let Some(ch) = self.s.char_at(k) else {
                             self.p.scratch = url_scratch;
                             return false;
                         };
-                        url_scratch.extend(slice.iter());
-                        url_scratch.push(' ');
-                        part_start = m;
-                        k = m;
+                        if ch.is_whitespace() {
+                            let mut m = k + ch.len_utf8();
+                            while let Some(c2) = self.s.char_at(m) {
+                                if !c2.is_whitespace() {
+                                    break;
+                                }
+                                m += c2.len_utf8();
+                            }
+                            if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                                break;
+                            }
+                            let Some(slice) = self.s.slice(part_start..k) else {
+                                self.p.scratch = url_scratch;
+                                return false;
+                            };
+                            crate::step(slice.len());
+                            url_scratch.push_str(slice);
+                            url_scratch.push(' ');
+                            part_start = m;
+                            k = m;
+                        } else {
+                            k += ch.len_utf8();
+                        }
                     }
-                    Some(_) => k += 1,
                 }
             }
-            crate::step(k - part_start);
-            let Some(slice) = self.s.get(part_start..k) else {
+            let Some(slice) = self.s.slice(part_start..k) else {
                 self.p.scratch = url_scratch;
                 return false;
             };
-            url_scratch.extend(slice.iter());
+            crate::step(slice.len());
+            url_scratch.push_str(slice);
         }
-        while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
-            k += 1;
+        while let Some(c) = self.s.char_at(k) {
+            if !c.is_whitespace() {
+                break;
+            }
+            k += c.len_utf8();
         }
         let mut title = Text::default();
-        if matches!(self.s.get(k), Some('"' | '\'')) {
-            let q = self.s.get(k).copied().unwrap_or('"');
-            let close_q = q;
+        if matches!(self.s.byte(k), Some(b'"' | b'\'')) {
+            let close_q = self.s.byte(k).unwrap_or(b'"');
             let mut j = k + 1;
             let mut found = None;
-            while let Some(&c) = self.s.get(j) {
-                if c == '\\' {
-                    j += 2;
+            let bytes = self.s.bytes();
+            let hi = self.s.hi;
+            while j < hi {
+                let b = bytes[j];
+                if b == b'\\' {
+                    if j + 1 >= hi {
+                        break;
+                    }
+                    j = self.s.next_pos(j + 1);
                     continue;
                 }
-                if c == close_q {
+                if b == close_q {
                     let mut m = j + 1;
-                    while matches!(self.s.get(m), Some(' ' | '\n')) {
+                    while m < hi && matches!(bytes[m], b' ' | b'\n') {
                         m += 1;
                     }
-                    if self.s.get(m) == Some(&')') {
+                    if self.s.byte(m) == Some(b')') {
                         found = Some((j, m));
                         break;
                     }
@@ -239,29 +295,24 @@ impl Inl<'_, '_> {
                 self.p.scratch = url_scratch;
                 return false;
             };
-            let slice = self.s.get(k + 1..end).unwrap_or(&[]);
-            crate::step(slice.len());
-            if slice.first().is_some_and(|c| c.is_whitespace())
+            let slice = self.slice(k + 1, end);
+            if slice.chars().next().is_some_and(char::is_whitespace)
                 || slice
-                    .last()
-                    .is_some_and(|&c| c != '\n' && c.is_whitespace())
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c != '\n' && c.is_whitespace())
             {
                 self.p.scratch = url_scratch;
                 return false;
             }
-            let needs_slow_title = slice
-                .iter()
-                .any(|&c| matches!(c, '\u{a0}' | '\n' | '\\' | '&'));
+            let needs_slow_title = slice.contains(['\u{a0}', '\n', '\\', '&']);
             if !needs_slow_title {
-                let mut t = Text::with_capacity(slice.iter().map(|c| c.len_utf8()).sum());
-                t.extend(slice);
-                title = t;
+                title = Text::new(slice);
             } else {
-                let raw = self.text(k + 1, end);
-                let replaced: Cow<'_, str> = if raw.contains('\u{a0}') {
-                    Cow::Owned(raw.replace('\u{a0}', " "))
+                let replaced: Cow<'_, str> = if slice.contains('\u{a0}') {
+                    Cow::Owned(slice.replace('\u{a0}', " "))
                 } else {
-                    Cow::Borrowed(&raw)
+                    Cow::Borrowed(slice)
                 };
                 let Some(lines_title) = title_lines(&replaced) else {
                     self.p.scratch = url_scratch;
@@ -272,7 +323,7 @@ impl Inl<'_, '_> {
             }
             k = paren;
         }
-        if self.s.get(k) != Some(&')') {
+        if self.s.byte(k) != Some(b')') {
             self.p.scratch = url_scratch;
             return false;
         }
@@ -333,9 +384,9 @@ impl Inl<'_, '_> {
         let mut key = std::mem::take(&mut self.p.scratch);
         key.clear();
         {
-            crate::step(key_range.end.saturating_sub(key_range.start));
+            let slice = self.slice(key_range.start, key_range.end);
             let mut need_space = false;
-            for &c in self.s.get(key_range).unwrap_or(&[]) {
+            for c in slice.chars() {
                 if c.is_whitespace() {
                     if !key.is_empty() {
                         need_space = true;
@@ -409,7 +460,7 @@ impl Inl<'_, '_> {
     fn may_be_key(&self, range: Range<usize>) -> bool {
         let longest = self.p.longest_key;
         let mut count = 0;
-        for c in self.s.get(range).unwrap_or(&[]) {
+        for c in self.s.slice(range).unwrap_or("").chars() {
             crate::step(1);
             if !c.is_whitespace() {
                 count += 1;
@@ -429,17 +480,17 @@ impl Inl<'_, '_> {
         if self.ext(Extension::SpacedReferenceLinks) {
             let mut j = k;
             let mut newlines = 0;
-            while matches!(self.s.get(j), Some(' ' | '\n')) {
-                if self.s.get(j) == Some(&'\n') {
+            while matches!(self.s.byte(j), Some(b' ' | b'\n')) {
+                if self.s.byte(j) == Some(b'\n') {
                     newlines += 1;
                 }
                 j += 1;
             }
-            if newlines <= 1 && self.s.get(j) == Some(&'[') && j > k {
+            if newlines <= 1 && self.s.byte(j) == Some(b'[') && j > k {
                 k = j;
             }
         }
-        if self.s.get(k) != Some(&'[') {
+        if self.s.byte(k) != Some(b'[') {
             return None;
         }
         Some((k, self.matching_bracket(k)?))
@@ -583,30 +634,24 @@ impl Inl<'_, '_> {
             return false;
         }
         // The key ends at the first character that cannot be in a key.
-        let end =
-            if self.peek(1) == Some('{') {
-                self.find(Find::Char('}'), self.i + 1)
-                    .map_or(self.s.len(), |k| k + 1)
-            } else {
-                let mut k = self.i + 1;
-                if self.s.get(k) == Some(&'*') {
-                    k += 1;
+        let end = if self.s.byte(self.i + 1) == Some(b'{') {
+            self.find(Find::Char('}'), self.i + 1)
+                .map_or(self.s.len(), |k| k + 1)
+        } else {
+            let mut k = self.i + 1;
+            if self.s.byte(k) == Some(b'*') {
+                k += 1;
+            }
+            while let Some(c) = self.s.char_at(k) {
+                if !(c.is_alphanumeric() || c == '_' || ":.#$%&-+?<>~/".contains(c)) {
+                    break;
                 }
-                while self.s.get(k).is_some_and(|c| {
-                    c.is_alphanumeric() || *c == '_' || ":.#$%&-+?<>~/".contains(*c)
-                }) {
-                    k += 1;
-                }
-                k
-            };
-        let mut scratch = std::mem::take(&mut self.p.scratch);
-        self.text_into(self.i, end, &mut scratch);
-        let parsed = cite_key(&scratch).and_then(|(key, len)| {
-            let char_len = scratch.get(..len)?.chars().count();
-            Some((key, char_len))
-        });
-        self.p.scratch = scratch;
-        let Some((key, len)) = parsed else {
+                k += c.len_utf8();
+            }
+            k
+        };
+        let raw_slice = self.slice(self.i, end);
+        let Some((key, len)) = cite_key(raw_slice) else {
             return false;
         };
         if self.ext(Extension::ExampleLists)
@@ -631,14 +676,14 @@ impl Inl<'_, '_> {
         let mut more: Vec<Citation> = Vec::new();
         let mut suffix = Vec::new();
         let mut k = self.i;
-        while self.s.get(k) == Some(&' ') {
+        while self.s.byte(k) == Some(b' ') {
             k += 1;
         }
-        if self.s.get(k) == Some(&'[')
+        if self.s.byte(k) == Some(b'[')
             && let Some(end) = self.matching_bracket(k)
         {
-            let inner = self.text(k + 1, end);
-            let parts = split_citations(&inner);
+            let inner = self.slice(k + 1, end);
+            let parts = split_citations(inner);
             let Some((first, rest)) = parts.split_first() else {
                 return false;
             };
@@ -647,8 +692,8 @@ impl Inl<'_, '_> {
             } else {
                 (Some(*first), rest)
             };
-            let after = self.s.get(end + 1).copied();
-            if !matches!(after, Some('(' | '{')) && !remaining.is_empty() {
+            let after = self.s.byte(end + 1);
+            if !matches!(after, Some(b'(' | b'{')) && !remaining.is_empty() {
                 let saved = self.p.note_number;
                 if !self.p.in_note {
                     self.p.note_number = note_num - 1;
@@ -664,14 +709,14 @@ impl Inl<'_, '_> {
             } else if parts.len() == 1
                 && suffix_text.is_some()
                 && !inner.starts_with('^')
-                && !matches!(after, Some('(' | '[' | '{'))
+                && !matches!(after, Some(b'(' | b'[' | b'{'))
             {
-                suffix = self.suffix(&inner);
+                suffix = self.suffix(inner);
                 self.i = end + 1;
             }
         }
         // Oracle: the text of `@{key}` leaves out the braces.
-        let raw = format!("@{key}{}", self.text(start + len, self.i));
+        let raw = format!("@{key}{}", self.slice(start + len, self.i));
         let cite = Citation {
             id: key,
             prefix: Vec::new(),
@@ -726,30 +771,29 @@ impl Inl<'_, '_> {
             && scheme_end - self.i < 12
             && self
                 .s
-                .get(scheme_end)
-                .is_some_and(char::is_ascii_alphabetic)
+                .byte(scheme_end)
+                .is_some_and(|b| b.is_ascii_alphabetic())
         {
             scheme_end += 1;
         }
-        let has_scheme = self.s.get(scheme_end) == Some(&':');
+        let has_scheme = self.s.byte(scheme_end) == Some(b':');
         if !has_at && !has_scheme {
             return false;
         }
         let mut end = self.i;
-        while self
-            .s
-            .get(end)
-            .is_some_and(|c| !c.is_whitespace() && *c != '<' && *c != '>')
-        {
-            end += 1;
+        while let Some(c) = self.s.char_at(end) {
+            if c.is_whitespace() || c == '<' || c == '>' {
+                break;
+            }
+            end += c.len_utf8();
         }
-        let rest = self.text(self.i, end);
-        if let Some(len) = bare_email_len(&rest) {
+        let rest = self.slice(self.i, end);
+        if let Some(len) = bare_email_len(rest) {
             let Some(email_slice) = rest.get(..len) else {
                 return false;
             };
             let email = Text::new(email_slice);
-            self.i += email.chars().count();
+            self.i += len;
             let attr = Attr::new("", vec!["email".into()], vec![]);
             let mut mailto = Text::with_capacity(7 + email.len());
             mailto.push_str("mailto:");
@@ -793,7 +837,7 @@ impl Inl<'_, '_> {
             return false;
         };
         let url = Text::new(url_slice);
-        self.i += url.chars().count();
+        self.i += end;
         let attr = Attr::new("", vec!["uri".into()], vec![]);
         let escaped = escape_uri(&url);
         out.push(Inline::link(

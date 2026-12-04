@@ -373,8 +373,8 @@ pub(super) fn convert_files(
     settings.output_file = Some(output.clone());
     change(&mut settings);
     let inputs: Vec<String> = inputs.iter().map(|s| (*s).to_owned()).collect();
-    let result = convert(&settings, &inputs, "/u", &mut context, None, false)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let result = convert(&settings, &inputs, "/u", &mut context, None, false, false)
+        .map(|converted| String::from_utf8_lossy(&converted.into_bytes()).into_owned());
     (result, context)
 }
 
@@ -823,4 +823,129 @@ fn guessed_formats_warn_for_unknown_extensions() {
     assert!(keeps_tabs("man") && !keeps_tabs("json"));
     assert!(is_html_format("html5") && !is_html_format("json"));
     assert!(is_binary_format("docx") && !is_binary_format("json"));
+}
+
+#[test]
+fn log_text_serializes_typed_fields_for_pandoc_variants() {
+    let pos = weavon::SourcePos::new("a.md", 3, 5);
+    let json: serde_json::Value = serde_json::from_str(&log_text(&[
+        LogMessage::NoLangSpecified,
+        LogMessage::NoTitleElement("fallback-name".into()),
+        LogMessage::RunningFilter("citeproc".into()),
+        LogMessage::FilterCompleted("citeproc".into(), 12),
+        LogMessage::Deprecated("markdown_github".into(), "Use gfm instead.".into()),
+        LogMessage::DuplicateIdentifier("sec".into(), pos.clone()),
+        LogMessage::NoteDefinedButNotUsed("n1".into(), pos),
+        LogMessage::CouldNotFetchResource("img.png".into(), "404".into()),
+    ]))
+    .unwrap();
+    let arr = json.as_array().unwrap();
+    assert_eq!(arr[0]["type"], "NoLangSpecified");
+    assert_eq!(arr[0]["verbosity"], "INFO");
+    assert_eq!(arr[1]["type"], "NoTitleElement");
+    assert_eq!(arr[1]["fallback"], "fallback-name");
+    assert_eq!(arr[2]["type"], "RunningFilter");
+    assert_eq!(arr[2]["path"], "citeproc");
+    assert_eq!(arr[3]["type"], "FilterCompleted");
+    assert_eq!(arr[3]["path"], "citeproc");
+    assert_eq!(arr[3]["milliseconds"], "12");
+    assert_eq!(arr[4]["type"], "Deprecated");
+    assert_eq!(arr[4]["thing"], "markdown_github");
+    assert_eq!(arr[4]["message"], "Use gfm instead.");
+    assert_eq!(arr[5]["contents"], "sec");
+    assert_eq!(arr[5]["source"], "a.md");
+    assert_eq!(arr[5]["line"], 3);
+    assert_eq!(arr[5]["column"], 5);
+    assert_eq!(arr[6]["key"], "n1");
+    assert_eq!(arr[7]["path"], "img.png");
+    assert_eq!(arr[7]["message"], "404");
+}
+
+#[test]
+fn streaming_json_matches_buffered_output_and_respects_warnings() {
+    use super::{RunHooks, run_with};
+    use std::path::Path;
+    let dir = out_path("stream-json");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = format!("{dir}/in.md");
+    std::fs::write(&input, "# Hello\n\nParagraph with *emphasis*.\n").unwrap();
+
+    for (name, standalone, eol) in [
+        ("frag-lf", false, Eol::Lf),
+        ("frag-crlf", false, Eol::Crlf),
+        ("standalone-lf", true, Eol::Lf),
+    ] {
+        let out_file = format!("{dir}/{name}.json");
+        let log_file = format!("{dir}/{name}.log.json");
+        let settings = Settings {
+            from: Some("markdown".to_owned()),
+            to: Some("json".to_owned()),
+            standalone,
+            eol,
+            output_file: Some(out_file.clone()),
+            log_file: Some(log_file.clone()),
+            ..Settings::default()
+        };
+        let mut buffered = None;
+        run_with(
+            settings.clone(),
+            vec![input.clone()],
+            RunHooks {
+                output: Some(&mut buffered),
+                ..RunHooks::default()
+            },
+        )
+        .unwrap();
+        run_with(settings, vec![input.clone()], RunHooks::default()).unwrap();
+        let streamed = std::fs::read(&out_file).unwrap();
+        assert_eq!(streamed, buffered.unwrap(), "{name}");
+        assert_eq!(std::fs::read_to_string(&log_file).unwrap(), "[]");
+    }
+
+    // --fail-if-warnings prevents creating the streamed output file.
+    let bad_input = format!("{dir}/dup.md");
+    std::fs::write(&bad_input, "# A {#x}\n\n# B {#x}\n").unwrap();
+    let warn_out = format!("{dir}/warn.json");
+    let warn_log = format!("{dir}/warn.log.json");
+    let settings = Settings {
+        from: Some("markdown".to_owned()),
+        to: Some("json".to_owned()),
+        output_file: Some(warn_out.clone()),
+        log_file: Some(warn_log.clone()),
+        fail_if_warnings: true,
+        ..Settings::default()
+    };
+    let error = run_with(settings, vec![bad_input], RunHooks::default()).unwrap_err();
+    assert_eq!(error.exit_code(), 3);
+    assert!(!Path::new(&warn_out).exists());
+    assert!(
+        std::fs::read_to_string(&warn_log)
+            .unwrap()
+            .contains("DuplicateIdentifier")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn create_parent_dirs_normalizes_dot_slash_prefix() {
+    use super::create_parent_dirs;
+    let dir = out_path("parent-norm");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = format!("{dir}/f");
+    std::fs::write(&blocker, b"file").unwrap();
+    let nested = format!("{dir}/./f/x");
+    let error = create_parent_dirs(&nested).unwrap_err().to_string();
+    assert!(
+        error.starts_with(&format!("{dir}/f: createDirectory: already exists")),
+        "{error}"
+    );
+    let deep = format!("{dir}/./f/a/b");
+    let deep_error = create_parent_dirs(&deep).unwrap_err().to_string();
+    assert!(
+        deep_error.starts_with(&format!("{dir}/f/a: createDirectory:")),
+        "{deep_error}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

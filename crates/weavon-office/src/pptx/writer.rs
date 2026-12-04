@@ -496,6 +496,7 @@ fn finish(
     stamp: i64,
     context: &Context,
 ) -> Result<Vec<u8>> {
+    reference.prepare_notes_master();
     let mut next = if reference.imported {
         reference
             .main_rels
@@ -512,9 +513,10 @@ fn finish(
     let mut used = HashSet::new();
     for (index, rel) in reference.main_rels.iter().enumerate() {
         if reference.imported
-            && ["presProps", "viewProps", "tableStyles"]
+            && (["presProps", "viewProps", "tableStyles"]
                 .iter()
                 .any(|kind| rel_kind(rel, kind))
+                || rel_kind(rel, "theme"))
             && let Some(number) = rel
                 .id
                 .strip_prefix("rId")

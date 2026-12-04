@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use weavon_ast::{Pandoc, Text};
@@ -45,6 +46,31 @@ impl Sources {
             }
         }
         out
+    }
+
+    /// Returns the text of [`Sources::concat`], without a copy when that
+    /// text is already in memory.
+    ///
+    /// No source, one empty source, or one source that ends with a newline
+    /// gives a borrowed string. Other input gives the joined copy.
+    ///
+    /// ```
+    /// use std::borrow::Cow;
+    /// use weavon_core::Sources;
+    ///
+    /// let one = Sources::from_text("a\n");
+    /// assert!(matches!(one.as_cow(), Cow::Borrowed("a\n")));
+    /// let open = Sources::from_text("a");
+    /// assert_eq!(open.as_cow(), "a\n");
+    /// ```
+    pub fn as_cow(&self) -> Cow<'_, str> {
+        match self.0.as_slice() {
+            [] => Cow::Borrowed(""),
+            [source] if source.text.is_empty() || source.text.ends_with('\n') => {
+                Cow::Borrowed(source.text.as_str())
+            }
+            _ => Cow::Owned(self.concat().into()),
+        }
     }
 }
 
@@ -185,10 +211,36 @@ where
     }
 }
 
+/// The function type of a text writer without captured state.
+pub type TextWriterFn = fn(&Pandoc, &WriterOptions, &mut Context) -> Result<Text>;
+
 /// A text writer function that renders `WriterOptions::template`: its
 /// `renders_template` returns true. A writer crate wraps its registration in
 /// it when the writer renders the template.
-pub struct TemplateWriter<F>(pub F);
+///
+/// Each closure type gives one more copy of the [`TextWriter`] code. A writer
+/// without captured state can use [`TemplateWriter::from_fn`]: all such
+/// writers then share the one type `TemplateWriter<TextWriterFn>`.
+pub struct TemplateWriter<F = TextWriterFn>(pub F);
+
+impl TemplateWriter {
+    /// Wraps a writer function as a function pointer.
+    ///
+    /// ```
+    /// use weavon_core::{Context, Result, TemplateWriter, TextWriter, WriterOptions};
+    /// use weavon_ast::{Pandoc, Text};
+    ///
+    /// fn write(_: &Pandoc, _: &WriterOptions, _: &mut Context) -> Result<Text> {
+    ///     Ok("text".into())
+    /// }
+    ///
+    /// let writer = TemplateWriter::from_fn(write);
+    /// assert!(writer.renders_template());
+    /// ```
+    pub const fn from_fn(write: TextWriterFn) -> Self {
+        TemplateWriter(write)
+    }
+}
 
 impl<F> TextWriter for TemplateWriter<F>
 where

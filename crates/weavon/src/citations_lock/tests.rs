@@ -721,7 +721,8 @@ fn limits_bound_the_lockfile_and_the_replies() {
         &mut context,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("more than 16 bytes"), "{error}");
+    // The default `Host::fetch` stops the reply first: "the response exceeds 16 bytes".
+    assert!(error.to_string().contains("16 bytes"), "{error}");
     assert_eq!(context.diagnostics()[0].code, "E_CITATION_FETCH");
 }
 
@@ -795,4 +796,261 @@ fn the_lockfile_write_replaces_a_file_and_refuses_a_link() {
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A network host that implements only [`Host::fetch`], as a real host
+/// does: it records the URL and the `Accept` header of each request, and
+/// gives a redirect, a reply or a status from its table.
+#[derive(Default)]
+struct FetchState {
+    replies: BTreeMap<String, (u16, String)>,
+    requests: Vec<(String, String, u32)>,
+}
+
+struct FetchHost(Arc<Mutex<FetchState>>);
+
+impl Host for FetchHost {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(
+        &mut self,
+        request: &weavon_core::FetchRequest<'_>,
+    ) -> weavon_core::Result<weavon_core::FetchResponse> {
+        let mut state = self.0.lock().unwrap();
+        let accept = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept"))
+            .map(|(_, value)| value.to_string())
+            .unwrap_or_default();
+        state
+            .requests
+            .push((request.url.to_owned(), accept, request.max_redirects));
+        let Some((status, text)) = state.replies.get(request.url).cloned() else {
+            return Err(Error::Http {
+                url: request.url.into(),
+                message: "could not resolve the host".into(),
+            });
+        };
+        let redirect = (300..400).contains(&status);
+        Ok(weavon_core::FetchResponse {
+            status,
+            body: if redirect {
+                Vec::new()
+            } else {
+                text.clone().into_bytes()
+            },
+            content_type: None,
+            final_url: request.url.into(),
+            location: redirect.then(|| text.into()),
+        })
+    }
+}
+
+/// A host with the files of a [`MockHost`] and the network of a
+/// [`weavon_core::PolicyHost`] over a [`FetchHost`]: the policy permits the
+/// four services and refuses each other host.
+struct CitationHost {
+    files: MockHost,
+    network: weavon_core::PolicyHost<FetchHost>,
+}
+
+impl Host for CitationHost {
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        self.files.read_file(path)
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.files.file_exists(path)
+    }
+
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.files.write_file(path, contents)
+    }
+
+    fn fetch(
+        &mut self,
+        request: &weavon_core::FetchRequest<'_>,
+    ) -> weavon_core::Result<weavon_core::FetchResponse> {
+        self.network.fetch(request)
+    }
+}
+
+fn fetch_mock() -> (Context, Arc<Mutex<FetchState>>) {
+    let state = Arc::new(Mutex::new(FetchState::default()));
+    let mut policy = weavon_core::CapabilityPolicy::deny_all();
+    for host in [
+        "api.crossref.org",
+        "export.arxiv.org",
+        "api.ncbi.nlm.nih.gov",
+        "openlibrary.org",
+    ] {
+        policy = policy.allow_network_host(host);
+    }
+    policy.sandboxed = false;
+    let host = CitationHost {
+        files: MockHost {
+            state: Arc::default(),
+            sandboxed: false,
+        },
+        network: weavon_core::PolicyHost::new(FetchHost(Arc::clone(&state)), policy),
+    };
+    (Context::new(Box::new(host)), state)
+}
+
+fn add_fetch_replies(state: &Arc<Mutex<FetchState>>) {
+    let mut state = state.lock().unwrap();
+    for (url, status, body) in [
+        // Crossref moves an old DOI; the redirect stays on a permitted host.
+        (
+            "https://api.crossref.org/works/10.1000/old",
+            301,
+            "/works/10.1000/xyz",
+        ),
+        ("https://api.crossref.org/works/10.1000/xyz", 200, CROSSREF),
+        (
+            "https://export.arxiv.org/api/query?id_list=2101.00001",
+            200,
+            ARXIV,
+        ),
+        (
+            "https://api.ncbi.nlm.nih.gov/lit/ctxp/v1/pubmed/?format=csl&id=12345",
+            200,
+            PUBMED,
+        ),
+        (
+            "https://openlibrary.org/isbn/9780134685991.json",
+            200,
+            OPEN_LIBRARY,
+        ),
+        (
+            "https://openlibrary.org/authors/OL1A.json",
+            200,
+            r#"{"name":"Joshua Bloch"}"#,
+        ),
+        // A redirect to a host outside the policy, and a missing record.
+        (
+            "https://api.crossref.org/works/10.1000/escape",
+            302,
+            "https://evil.test/works/10.1000/xyz",
+        ),
+        ("https://evil.test/works/10.1000/xyz", 200, CROSSREF),
+        ("https://api.crossref.org/works/10.1000/gone", 404, "{}"),
+    ] {
+        state
+            .replies
+            .insert(url.to_owned(), (status, body.to_owned()));
+    }
+}
+
+fn resolve_with_fetch(source: &str) -> (Result<CitationResolveStats>, Context, Pandoc) {
+    let (mut context, state) = fetch_mock();
+    add_fetch_replies(&state);
+    let mut doc = markdown(source, &mut context);
+    let result = resolve_document_citations(
+        &mut doc,
+        &options(ResolveCitationsMode::Update),
+        &mut context,
+    );
+    (result, context, doc)
+}
+
+#[test]
+fn update_mode_resolves_each_scheme_through_host_fetch() {
+    let (mut context, state) = fetch_mock();
+    add_fetch_replies(&state);
+    let mut doc = markdown(
+        "[@doi:10.1000/old; @arxiv:2101.00001; @pmid:12345; @isbn:978-0-13-468599-1]",
+        &mut context,
+    );
+    let stats = resolve_document_citations(
+        &mut doc,
+        &options(ResolveCitationsMode::Update),
+        &mut context,
+    );
+    let stats = match stats {
+        Ok(stats) => stats,
+        Err(error) => panic!("{error}: {:?}", context.diagnostics()),
+    };
+    assert_eq!((stats.keys, stats.fetched, stats.injected), (4, 4, 4));
+    let requests = state.lock().unwrap().requests.clone();
+    let csl = "application/vnd.citationstyles.csl+json, application/json;q=0.9";
+    // The resolver fetches the missing keys in the order of their lockfile keys.
+    let expected = [
+        (
+            "https://export.arxiv.org/api/query?id_list=2101.00001",
+            "application/atom+xml",
+        ),
+        ("https://api.crossref.org/works/10.1000/old", csl),
+        ("https://api.crossref.org/works/10.1000/xyz", csl),
+        (
+            "https://openlibrary.org/isbn/9780134685991.json",
+            "application/json",
+        ),
+        (
+            "https://openlibrary.org/authors/OL1A.json",
+            "application/json",
+        ),
+        (
+            "https://api.ncbi.nlm.nih.gov/lit/ctxp/v1/pubmed/?format=csl&id=12345",
+            "application/json",
+        ),
+    ];
+    let got: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|(url, accept, _)| (url.as_str(), accept.as_str()))
+        .collect();
+    assert_eq!(got, expected);
+    // The policy host follows each redirect itself: each hop is one request.
+    assert!(requests.iter().all(|&(_, _, redirects)| redirects == 0));
+    let Some(MetaValue::MetaList(references)) = doc.meta.get("references") else {
+        panic!("{:?}", doc.meta);
+    };
+    let titles: Vec<String> = references
+        .iter()
+        .filter_map(|item| match item {
+            MetaValue::MetaMap(map) => map
+                .get("title")
+                .map(|v| weavon_core::shared::stringify_meta(v).into_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Deep results",
+            "Attention & Things: A Survey",
+            "Cells",
+            "The Book: Second Part"
+        ]
+    );
+}
+
+#[test]
+fn a_redirect_outside_the_policy_stops_the_update() {
+    let (result, context, _) = resolve_with_fetch("[@doi:10.1000/escape]");
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("doi:10.1000/escape"), "{error}");
+    assert!(error.contains("evil.test"), "{error}");
+    assert_eq!(context.diagnostics()[0].code, "E_CITATION_FETCH");
+}
+
+#[test]
+fn an_error_status_and_an_offline_host_give_clean_errors() {
+    let (result, context, _) = resolve_with_fetch("[@doi:10.1000/gone]");
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("HTTP status 404"), "{error}");
+    assert_eq!(context.diagnostics()[0].code, "E_CITATION_FETCH");
+    for source in [
+        "[@arxiv:2101.99999]",
+        "[@pmid:999]",
+        "[@isbn:9780000000002]",
+    ] {
+        let (result, context, _) = resolve_with_fetch(source);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("could not resolve the host"), "{error}");
+        assert_eq!(context.diagnostics()[0].code, "E_CITATION_FETCH");
+    }
 }

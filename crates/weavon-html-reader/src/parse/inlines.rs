@@ -173,8 +173,8 @@ impl<'a> Parser<'a> {
     /// Uses the TeX annotation when present. Otherwise converts the MathML.
     fn math(&self, attributes: &[BorrowedAttr<'_>], end: usize) -> Option<Inline> {
         let tex = self.tex_annotation(end).or_else(|| {
-            let first = self.toks.get(self.pos)?.bytes.start;
-            let last = self.toks.get(end.checked_sub(1)?)?.bytes.end;
+            let first = self.toks.get(self.pos)?.start_byte();
+            let last = self.toks.get(end.checked_sub(1)?)?.end_byte();
             let source = self.input.get(first..last)?;
             mathml_str_to_tex(source, &self.xml_limits, true).map(|s| Text::new(&s))
         })?;

@@ -26,10 +26,11 @@ pub mod spans;
 
 pub use compat::CompatMode;
 pub use context::{
-    CapabilityPolicy, CommonState, Context, DependencyLog, Host, Limits, MediaBag, MediaItem,
-    NativeHost, PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost,
-    RecordingHost, ScopedNativeHost, Term, Timestamp, is_safe_media_segment,
-    read_real_file_limited, write_real_media_file,
+    AddressPolicy, CapabilityPolicy, CommonState, ConfiguredNativeHost, Context, DependencyLog,
+    FetchRequest, FetchResponse, Host, Limits, MediaBag, MediaItem, NativeHost, NetworkPolicy,
+    PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest, PureHost, RecordingHost,
+    ScopedNativeHost, Term, Timestamp, TranslationLoader, check_address, follow_redirects,
+    is_safe_media_segment, read_real_file_limited, resolve_redirect, write_real_media_file,
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
@@ -44,7 +45,7 @@ pub use extensions::{
 pub use extensions_data::{ALL_EXTENSIONS, FORMAT_EXTENSIONS, FormatExtensions};
 pub use format::{
     BinaryReader, BinaryWriter, Output, Reader, Source, Sources, TemplateWriter, TextReader,
-    TextWriter, Writer,
+    TextWriter, TextWriterFn, Writer,
 };
 pub use logging::{LogMessage, SourcePos, Verbosity};
 pub use options::{

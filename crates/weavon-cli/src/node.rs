@@ -25,6 +25,9 @@ pub trait NodeExt {
     fn type_name(&self) -> &'static str;
     /// The JSON value.
     fn to_json(&self) -> serde_json::Value;
+    /// The JSON value for template variables, preserving exact decimal number
+    /// precision without rounding through `f64`.
+    fn to_variable_json(&self) -> serde_json::Value;
 }
 
 impl NodeExt for Node {
@@ -100,6 +103,28 @@ impl NodeExt for Node {
             ),
         }
     }
+
+    fn to_variable_json(&self) -> serde_json::Value {
+        use serde_json::Value as Json;
+        match self.resolve() {
+            Value::Null => Json::Null,
+            Value::Bool(b) => Json::Bool(b),
+            Value::Integer(n) => Json::from(n),
+            Value::Float(text) => {
+                Json::String(crate::template::number_display(&text).unwrap_or(text))
+            }
+            Value::String(text) => Json::String(text.to_owned()),
+            Value::Sequence(items) => {
+                Json::Array(items.iter().map(NodeExt::to_variable_json).collect())
+            }
+            Value::Mapping(entries) => Json::Object(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.text_form().unwrap_or_default(), v.to_variable_json()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 const START: Mark = Mark { line: 1, column: 1 };
@@ -112,81 +137,45 @@ fn scalar(text: String, style: Style) -> Node {
     }
 }
 
-/// A JSON value read in source order, where the first of two equal keys
-/// wins, as in the JSON library of Pandoc.
-struct FirstWins(Node);
-
-impl<'de> serde::Deserialize<'de> for FirstWins {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(FirstWinsVisitor)
-    }
-}
-
-struct FirstWinsVisitor;
-
-impl<'de> serde::de::Visitor<'de> for FirstWinsVisitor {
-    type Value = FirstWins;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, v: bool) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar(v.to_string(), Style::Plain)))
-    }
-    fn visit_i64<E>(self, v: i64) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar(v.to_string(), Style::Plain)))
-    }
-    fn visit_u64<E>(self, v: u64) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar(v.to_string(), Style::Plain)))
-    }
-    fn visit_f64<E>(self, v: f64) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar(
-            serde_json::Value::from(v).to_string(),
-            Style::Plain,
-        )))
-    }
-    fn visit_str<E>(self, v: &str) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar(v.to_owned(), Style::DoubleQuoted)))
-    }
-    fn visit_unit<E>(self) -> Result<FirstWins, E> {
-        Ok(FirstWins(scalar("null".to_owned(), Style::Plain)))
-    }
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<FirstWins, A::Error> {
-        let mut items = Vec::new();
-        while let Some(FirstWins(item)) = seq.next_element()? {
-            items.push(item);
-        }
-        Ok(FirstWins(Node {
+fn json_value_to_node(value: weavon::ast::json::JsonValue<'_>) -> Node {
+    use weavon::ast::json::JsonKind;
+    match value.kind() {
+        JsonKind::Null => scalar("null".to_owned(), Style::Plain),
+        JsonKind::Bool(b) => scalar(b.to_string(), Style::Plain),
+        JsonKind::Number(text) => scalar(text.to_owned(), Style::Plain),
+        JsonKind::String(text) => scalar(text.to_owned(), Style::DoubleQuoted),
+        JsonKind::Array => Node {
             mark: START,
             tag: None,
-            kind: Kind::Sequence(items),
-        }))
-    }
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<FirstWins, A::Error> {
-        let mut entries: Vec<(Node, Node)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        while let Some((key, FirstWins(value))) = map.next_entry::<String, FirstWins>()? {
-            if seen.insert(key.clone()) {
-                entries.push((scalar(key, Style::DoubleQuoted), value));
+            kind: Kind::Sequence(value.items().map(json_value_to_node).collect()),
+        },
+        JsonKind::Object => {
+            let mut entries: Vec<(Node, Node)> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for (key, item) in value.entries() {
+                if seen.insert(key) {
+                    entries.push((
+                        scalar(key.to_owned(), Style::DoubleQuoted),
+                        json_value_to_node(item),
+                    ));
+                }
+            }
+            Node {
+                mark: START,
+                tag: None,
+                kind: Kind::Mapping(entries),
             }
         }
-        Ok(FirstWins(Node {
-            mark: START,
-            tag: None,
-            kind: Kind::Mapping(entries),
-        }))
     }
 }
 
-/// Parses a JSON text into a node: keys stay in source order and the first
-/// of two equal keys wins. Syntax errors use the Aeson text.
+/// Parses a JSON text into a node: keys stay in source order, the first of
+/// two equal keys wins, and number lexemes keep full precision. Syntax errors
+/// use the Aeson text.
 pub fn parse_json(text: &str) -> Result<Node, String> {
-    let message = |error| json_error(text, error);
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let FirstWins(node) = serde::Deserialize::deserialize(&mut deserializer).map_err(message)?;
-    deserializer.end().map_err(message)?;
-    Ok(node)
+    use weavon::ast::json::{DEFAULT_MAX_DEPTH, parse_value};
+    let tape = parse_value(text, DEFAULT_MAX_DEPTH).map_err(|error| error.to_string())?;
+    Ok(json_value_to_node(tape.root()))
 }
 
 /// Gets the Aeson syntax error when the JSON text is invalid.

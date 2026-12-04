@@ -103,6 +103,25 @@ fn no_stored_file_holds_a_script_of_pandoc() {
 }
 
 #[test]
+fn katex_indented_template_keeps_inner_script_lines_flush() {
+    let doc = weavon_ast::json::from_json(
+        r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Math","c":[{"t":"InlineMath"},"x"]}]}]}"#,
+    )
+    .unwrap();
+    let mut load = |_: &str| -> Result<String, &str> { Err("no partial") };
+    let mut opts = WriterOptions::default();
+    opts.html_math_method =
+        HtmlMathMethod::KaTex("https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/".into());
+    opts.template = Some(Template::compile("probe", "  $math$\n", 64, &mut load).unwrap());
+    let output = write(&doc, &opts, &mut Context::pure(), Version::Html5).unwrap();
+    assert_eq!(output.len(), 682);
+    assert_eq!(
+        sha256_hex(output.as_bytes()),
+        "7d12fd04809324636087bc82041c34fb4efb7452733814e3e38a5e6b7d975e03",
+    );
+}
+
+#[test]
 fn sha256_gives_the_standard_test_vectors() {
     assert_eq!(
         sha256_hex(b""),

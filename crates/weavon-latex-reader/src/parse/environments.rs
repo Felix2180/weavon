@@ -9,11 +9,13 @@ const MAX_SNAPSHOT_PENDING: usize = 4096;
 struct Snapshot {
     pub(super) position: usize,
     pub(super) pending: Vec<Tok>,
+    pub(super) pending_origins: Vec<(usize, Origin)>,
+    pub(super) last_origin: Option<Origin>,
     pub(super) recorders: Vec<usize>,
     pub(super) quote_kinds: usize,
     pub(super) sections: [u64; 6],
-    /// The source line and column of the `\begin`; `None` for a token of a
-    /// macro expansion. Copies of tokens keep the source positions.
+    /// The source span key of the `\begin`; `None` for a token of a
+    /// macro expansion. Copies of tokens keep the source spans.
     source_position: Option<(u32, u32)>,
 }
 
@@ -28,7 +30,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
         let mut nesting = 0usize;
         while let Some(tok) = tokens.next() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close => {
                     nesting = nesting.saturating_sub(1);
@@ -61,9 +63,12 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn color_holds_block(&self) -> bool {
         let mut tokens = self.scan().skip(1).peekable();
         skip_option_gap(&mut tokens, usize::MAX);
-        while tokens.next_if(|tok| tok.kind == Kind::Other('[')).is_some() {
+        while tokens
+            .next_if(|tok| tok.kind() == Kind::Other('['))
+            .is_some()
+        {
             let mut groups = 0usize;
-            if !tokens.by_ref().any(|tok| match tok.kind {
+            if !tokens.by_ref().any(|tok| match tok.kind() {
                 Kind::Open => {
                     groups += 1;
                     false
@@ -79,12 +84,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             skip_option_gap(&mut tokens, usize::MAX);
         }
-        if tokens.peek().is_none_or(|tok| tok.kind != Kind::Open) {
+        if tokens.peek().is_none_or(|tok| tok.kind() != Kind::Open) {
             return false;
         }
         read_token_group(&mut tokens, |_| {});
         skip_option_gap(&mut tokens, usize::MAX);
-        tokens.peek().is_some_and(|tok| tok.kind == Kind::Open) && self.tokens_hold_block(tokens)
+        tokens.peek().is_some_and(|tok| tok.kind() == Kind::Open) && self.tokens_hold_block(tokens)
     }
 
     /// The name of `\begin{NAME}` when the next token is `\begin`, borrowing
@@ -269,19 +274,23 @@ impl<'a, 'c> Parser<'a, 'c> {
         Some(Snapshot {
             position: self.position,
             pending: self.pending.clone(),
+            pending_origins: self.pending_origins.clone(),
+            last_origin: self.last_origin,
             recorders: self.recorders.iter().map(Text::len).collect(),
             quote_kinds: self.quote_kinds.len(),
             sections: self.sections,
             source_position: self
                 .peek_raw()
                 .filter(|tok| tok.depth == 0)
-                .map(|tok| (tok.line, tok.column)),
+                .map(|tok| (tok.span.raw_start(), tok.span.len() as u32)),
         })
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
         self.position = snapshot.position;
         self.pending = snapshot.pending;
+        self.pending_origins = snapshot.pending_origins;
+        self.last_origin = snapshot.last_origin;
         self.expansion_call = None;
         self.profile_valid = 0;
         self.recorders.truncate(snapshot.recorders.len());
@@ -451,8 +460,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         if name == "minipage" {
             let comments = self
                 .scan()
-                .take_while(|tok| matches!(tok.kind, Kind::Space | Kind::Comment | Kind::Newline))
-                .filter(|tok| tok.kind == Kind::Comment)
+                .take_while(|tok| matches!(tok.kind(), Kind::Space | Kind::Comment | Kind::Newline))
+                .filter(|tok| tok.kind() == Kind::Comment)
                 .count();
             if comments < 2 {
                 if self.bracket_gap().is_some() {
@@ -461,7 +470,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else {
                     self.skip_spaces();
                 }
-                if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+                if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
                     self.argument_tokens();
                 }
             }
@@ -513,11 +522,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .scan()
                 .find(|tok| {
                     !matches!(
-                        tok.kind,
+                        tok.kind(),
                         Kind::Par | Kind::Space | Kind::Newline | Kind::Comment
                     )
                 })
-                .is_some_and(|tok| tok.kind == Kind::Other('['))
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
         {
             self.skip_blank();
         }
@@ -581,7 +590,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if name == "description" && term.is_none() && in_item {
                 let mut gap = self.scan().peekable();
                 skip_option_gap(&mut gap, usize::MAX);
-                if gap.peek().is_some_and(|tok| tok.kind == Kind::Par) {
+                if gap.peek().is_some_and(|tok| tok.kind() == Kind::Par) {
                     return Err(Stop::Unexpected("Expected description term".into()));
                 }
             }
@@ -645,7 +654,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut texts = Vec::new();
         for _ in 0..2 {
             self.skip_spaces();
-            if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+            if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
                 return Ok(Counter::Other);
             }
             texts.push(self.argument_text()?);

@@ -129,17 +129,25 @@ impl<'a> Fetcher<'a> {
 
     fn load(&mut self, url: &str, hint: Option<&str>) -> Result<Fetched> {
         let key = path_key(path_part(url));
-        if let Some(item) = self.context.media.get(&key) {
-            if item.contents.len() > self.read_limit(&key) {
+        let found = self
+            .context
+            .media
+            .get(url)
+            .map(|item| (Text::from(url), item))
+            .or_else(|| self.context.media.get(&key).map(|item| (key.clone(), item)));
+        if let Some((media_key, item)) = found {
+            if item.contents.len() > self.read_limit(&media_key) {
                 return self.failed(url, SIZE_LIMIT);
             }
+            let mime = item.mime_type.clone();
+            let contents = item.contents.clone();
             return self.finish(
                 url,
-                &key,
-                item.mime_type.clone(),
-                item.contents.clone(),
-                Base::MediaBag(directory(&key).into()),
-                key.clone(),
+                &media_key,
+                mime,
+                contents,
+                Base::MediaBag(directory(&media_key).into()),
+                media_key.clone(),
             );
         }
 

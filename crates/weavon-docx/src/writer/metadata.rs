@@ -149,6 +149,7 @@ impl Renderer<'_> {
             ),
         ] {
             if enabled {
+                self.context.load_pending_translations();
                 let title = self
                     .context
                     .state

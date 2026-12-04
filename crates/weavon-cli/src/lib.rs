@@ -393,6 +393,20 @@ impl defaults::Loader for NativeEnvironment {
         defaults::collapse_separators(&path)
     }
 
+    fn file_dir(&mut self, path: &str) -> String {
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && let Some(parent) = canonical.parent()
+        {
+            return defaults::collapse_separators(&parent.to_string_lossy());
+        }
+        let dir = match path.rfind('/') {
+            Some(0) => "/",
+            Some(index) => &path[..index],
+            None => ".",
+        };
+        self.absolute(dir)
+    }
+
     fn env_var(&mut self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
@@ -527,6 +541,8 @@ pub(crate) fn native_settings(
     check_parsed(&parsed, CompatMode::Native)?;
     let mut base = Settings::default();
     base.native.mode = CompatMode::Native;
+    base.native.offline =
+        native::offline_env_enabled(std::env::var(native::OFFLINE_VARIABLE).ok().as_deref());
     for action in &parsed.native {
         native::apply(&mut base.native, action)?;
     }
@@ -583,6 +599,17 @@ pub(crate) fn native_settings(
         return Ok(NativeRun::Exit(0));
     }
     Ok(NativeRun::Convert(Box::new(settings), parsed.positional))
+}
+
+/// Returns the host of a conversion without `--sandbox`: the real system,
+/// with the network in native mode unless the run is offline. Each
+/// conversion has its own host, so the policy of one conversion does not
+/// change another.
+pub(crate) fn native_host(settings: &Settings) -> weavon::ConfiguredNativeHost {
+    weavon::ConfiguredNativeHost::new(weavon::NetworkPolicy::for_mode(
+        settings.native.mode,
+        settings.native.offline,
+    ))
 }
 
 /// Returns `true` when the command line turns on the sandbox: the last

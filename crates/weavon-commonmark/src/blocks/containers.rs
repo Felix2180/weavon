@@ -29,7 +29,7 @@ impl Parser<'_> {
                 let (blanks, closed) = self.nodes.get(container).map_or((false, 0), |n| {
                     let open_last = n.children.last().is_some_and(|&c| self.is_open(c));
                     (
-                        !n.blanks.is_empty(),
+                        !n.blanks_slice().is_empty(),
                         n.children.len() + n.removed_children - usize::from(open_last),
                     )
                 });
@@ -38,10 +38,11 @@ impl Parser<'_> {
                 if blanks && no_children && !self.blank {
                     return Continue::NotMatched;
                 }
+                let needed = data.marker_offset as usize + data.padding as usize;
                 if self.blank {
                     self.advance_next_nonspace();
-                } else if self.indent >= data.marker_offset + data.padding {
-                    self.advance_offset(data.marker_offset + data.padding, true);
+                } else if self.indent >= needed {
+                    self.advance_offset(needed, true);
                 } else {
                     return Continue::NotMatched;
                 }
@@ -85,19 +86,13 @@ impl Parser<'_> {
                 Continue::Matched
             }
             Kind::Heading { .. } | Kind::ThematicBreak => Continue::NotMatched,
-            Kind::CodeBlock {
-                fenced,
-                fence_char,
-                fence_len,
-                fence_offset,
-                ..
-            } => {
-                if fenced {
+            Kind::CodeBlock(code) => {
+                if code.fenced {
                     let rest = self.rest().as_bytes();
-                    let run = rest.iter().take_while(|&&b| b == fence_char).count();
+                    let run = rest.iter().take_while(|&&b| b == code.fence_char).count();
                     let after = rest.get(run..).unwrap_or(&[]);
                     if self.indent <= 3
-                        && run >= fence_len
+                        && run >= code.fence_len
                         && run >= 3
                         && after.iter().all(|&b| is_space_or_tab(b))
                     {
@@ -106,7 +101,7 @@ impl Parser<'_> {
                         self.add_empty_paragraph();
                         return Continue::LineDone;
                     }
-                    let mut i = fence_offset;
+                    let mut i = code.fence_offset;
                     while i > 0 && is_space_or_tab(self.byte(self.offset)) {
                         self.advance_offset(1, true);
                         i -= 1;
@@ -232,6 +227,14 @@ impl Parser<'_> {
             },
         };
         self.close_unmatched_blocks();
+        // An attribute line is a leaf block: close open containers that cannot
+        // hold leaf blocks (such as a list or definition list) so their blank
+        // lines finalize at this line instead of at EOF (I-CM-18).
+        while !self.can_contain(self.tip, &Kind::Paragraph) {
+            let tip = self.tip;
+            self.finalize(tip);
+        }
+        let container = self.tip;
         // Attribute lines that follow each other are one block. A new block replaces the
         // attributes that wait (`attributeSpec` and `addNodeToStack` in `Commonmark/Blocks.hs`).
         let follows = self
@@ -373,13 +376,10 @@ impl Parser<'_> {
             }
         };
         self.close_unmatched_blocks();
-        let index = self.add_child(Kind::Div {
-            fence_len,
-            attr: Attr::default(),
-        });
+        let index = self.add_child(Kind::Div { fence_len });
         self.push_open_div(index, fence_len);
         if let Some(node) = self.nodes.get_mut(index) {
-            node.attr = attr;
+            node.set_attr(attr);
         }
         self.offset = self.line.len();
         Start::Container
@@ -458,11 +458,12 @@ impl Parser<'_> {
         if self.config.sourcepos
             && matches!(kind, Kind::Div { .. } | Kind::DefList)
             && let Some(node) = self.nodes.get_mut(index)
+            && let Some(source) = node.source.as_deref_mut()
         {
             let closing_line = self
                 .div_close
                 .is_some_and(|(line, _, target)| line == self.line_number && target == Some(index));
-            node.source.finish_at(
+            source.finish_at(
                 self.line_number
                     + self.config.line_offset
                     + usize::from(closing_line || self.at_end),
@@ -496,16 +497,17 @@ impl Parser<'_> {
                     p.removed_children += 1;
                 }
             }
-            Kind::CodeBlock { fenced: false, .. } => {
+            Kind::CodeBlock(code) if !code.fenced => {
                 if let Some(node) = self.nodes.get_mut(index) {
                     let content = std::mem::take(&mut node.content);
                     let mut lines: Vec<&str> = content.split_terminator('\n').collect();
                     while lines.last().is_some_and(|l| l.bytes().all(|b| b == b' ')) {
                         lines.pop();
                     }
-                    if self.config.sourcepos {
-                        node.source
-                            .finish_at(node.start_line + self.config.line_offset + lines.len());
+                    if self.config.sourcepos
+                        && let Some(source) = node.source.as_deref_mut()
+                    {
+                        source.finish_at(node.start_line + self.config.line_offset + lines.len());
                     }
                     let mut text = lines.join("\n");
                     text.push('\n');

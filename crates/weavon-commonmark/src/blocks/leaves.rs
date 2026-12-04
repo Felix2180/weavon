@@ -1,13 +1,13 @@
 use weavon_ast::Attr;
 
-use super::{Align, Kind, Parser, Start, TableData};
+use super::{Align, CodeBlockData, Kind, Parser, Start, TableData};
 use crate::attrs;
 use crate::inlines::LinkDef;
 use crate::scan::{
     is_space_or_tab, normalize_label, scan_closing_tag, scan_link_destination, scan_link_label,
     scan_link_title, scan_open_tag, skip_spnl, unescape, unescape_destination,
 };
-use crate::sourcepos::{Anchor, CellPos, Point};
+use crate::sourcepos::{Anchor, BlockPos, CellPos, Point};
 
 impl Parser<'_> {
     pub(super) fn start_atx_heading(&mut self) -> Start {
@@ -39,7 +39,7 @@ impl Parser<'_> {
         self.anchor_content(index, self.offset);
         if let Some(node) = self.nodes.get_mut(index) {
             node.content = content;
-            node.attr = attr;
+            node.set_attr(attr);
         }
         self.close_unmatched_blocks();
         self.add_empty_paragraph();
@@ -90,13 +90,13 @@ impl Parser<'_> {
         let info = info.trim_matches([' ', '\t']).to_owned();
         self.close_unmatched_blocks();
         let fence_offset = self.indent;
-        self.add_child(Kind::CodeBlock {
+        self.add_child(Kind::CodeBlock(Box::new(CodeBlockData {
             fenced: true,
             fence_char,
             fence_len,
             fence_offset,
             info,
-        });
+        })));
         Start::Consumed
     }
 
@@ -167,13 +167,17 @@ impl Parser<'_> {
             .then(|| self.point(self.next_nonspace));
         self.record_line(container, self.next_nonspace);
         if let Some(node) = self.nodes.get_mut(container) {
-            node.source.marker = marker;
+            if let Some(marker) = marker {
+                node.source
+                    .get_or_insert_with(|| Box::new(BlockPos::default()))
+                    .marker = Some(marker);
+            }
             node.kind = Kind::Heading {
                 level,
                 setext: true,
             };
             node.content = content;
-            node.attr = attr;
+            node.set_attr(attr);
         }
         self.offset = self.line.len();
         Start::Leaf
@@ -216,8 +220,9 @@ impl Parser<'_> {
         let table = self.tables.len();
         let positions = if self.config.sourcepos {
             let origin = self.nodes[container]
-                .anchors
-                .first()
+                .source
+                .as_deref()
+                .and_then(|s| s.anchors.first())
                 .map_or(Point::default(), |a| a.point);
             vec![cell_positions(header_line, &mut header, origin)]
         } else {
@@ -237,7 +242,11 @@ impl Parser<'_> {
         });
         if let Some(node) = self.nodes.get_mut(container) {
             node.kind = Kind::Table(table);
-            node.source.marker = marker;
+            if let Some(marker) = marker {
+                node.source
+                    .get_or_insert_with(|| Box::new(BlockPos::default()))
+                    .marker = Some(marker);
+            }
             node.content.clear();
         }
         Start::Consumed
@@ -286,13 +295,13 @@ impl Parser<'_> {
         }
         self.advance_offset(4, true);
         self.close_unmatched_blocks();
-        self.add_child(Kind::CodeBlock {
+        self.add_child(Kind::CodeBlock(Box::new(CodeBlockData {
             fenced: false,
             fence_char: 0,
             fence_len: 0,
             fence_offset: 0,
             info: String::new(),
-        });
+        })));
         Start::Leaf
     }
 }

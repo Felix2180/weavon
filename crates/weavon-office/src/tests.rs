@@ -1363,3 +1363,57 @@ fn pptx_native_reads_deep_group_shapes_on_two_mib_stack() {
         assert_eq!(doc.blocks, [untitled_slide_heading(), para("deep")]);
     });
 }
+
+#[test]
+fn pptx_reference_keeps_the_notes_master_only_for_speaker_notes() {
+    let with_notes = Pandoc {
+        blocks: vec![
+            header(1, "Chapter"),
+            para("Body"),
+            Block::div(
+                Attr::new("", vec!["notes".into()], vec![]),
+                vec![para("Speaker notes")],
+            ),
+        ],
+        ..Pandoc::default()
+    };
+    let reference = write(&with_notes, &WriterOptions::default(), &mut Context::pure()).unwrap();
+    let mut context = Context::new(Box::new(PureHost {
+        files: [("reference.pptx".into(), reference)].into(),
+        ..PureHost::default()
+    }));
+    let mut options = WriterOptions::default();
+    options.reference_doc = Some("reference.pptx".into());
+    let mut no_notes = Pandoc {
+        blocks: vec![para("Body")],
+        ..Pandoc::default()
+    };
+    no_notes
+        .meta
+        .insert("date", MetaValue::MetaString("2023-11-14".into()));
+    for (doc, keep_notes) in [(&no_notes, false), (&with_notes, true)] {
+        let bytes = write(doc, &options, &mut context).unwrap();
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        assert_eq!(
+            archive.contains("ppt/notesMasters/notesMaster1.xml"),
+            keep_notes
+        );
+        assert_eq!(
+            archive.contains("ppt/notesMasters/_rels/notesMaster1.xml.rels"),
+            keep_notes
+        );
+        let main = part(&mut archive, "ppt/presentation.xml");
+        assert_eq!(main.root.child(P, "notesMasterIdLst").is_some(), keep_notes);
+        let rels = parse_relationships(&part(&mut archive, "ppt/_rels/presentation.xml.rels"));
+        assert_eq!(
+            rels.iter().any(|rel| rel.kind.ends_with("/notesMaster")),
+            keep_notes
+        );
+        if !keep_notes {
+            let slide =
+                String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+            assert!(slide.contains(r#"<a:pPr lvl="0" indent="0" marL="0"><a:buNone /></a:pPr>"#));
+            assert!(slide.contains("<a:t>2023-11-14</a:t>"));
+        }
+    }
+}

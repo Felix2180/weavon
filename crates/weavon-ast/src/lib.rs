@@ -49,6 +49,7 @@ pub mod json;
 #[cfg(test)]
 mod type_tests;
 mod types;
+pub mod ucd;
 pub mod walk;
 
 pub use drop::{DropDeep, drop_deep};

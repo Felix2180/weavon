@@ -1,6 +1,7 @@
 //! The conversion: read the inputs, call the reader, change the document,
 //! call the writer and write the output.
 
+mod clipper;
 mod input;
 mod metadata;
 pub(crate) mod native_steps;
@@ -11,16 +12,17 @@ mod resources;
 mod tests;
 
 pub use crate::template::{TemplateCandidate, clean_template, template_candidates};
+pub(crate) use clipper::is_http_url;
 pub(crate) use input::{check_utf8, native_format_spec, read_stdin};
 pub use input::{decode, expand_tabs, format_from_extension};
 #[cfg(feature = "lua")]
-pub(crate) use metadata::with_lua_citation_hooks;
+pub(crate) use metadata::{run_lua_citeproc, with_lua_citation_hooks};
 pub use resources::{
     SandboxHost, check_highlight_style, data_file, data_path, print_highlight_style,
     resource_candidates,
 };
 
-use std::io::IsTerminal;
+use std::io::{BufWriter, IsTerminal, Write as _};
 use std::path::Path;
 
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
@@ -204,23 +206,31 @@ fn write_log(path: &str, messages: &[LogMessage]) -> Result<()> {
 
 /// Returns the log in the form of Pandoc: a JSON array with an indentation
 /// of 4 spaces and no final newline. Each record has `type`, `verbosity`,
-/// the fields of the message kind, and `pretty`.
+/// the fields of the message kind, and `pretty` (I-CLI-10).
 pub fn log_text(messages: &[LogMessage]) -> String {
     use serde_json::Value;
     if messages.is_empty() {
         return "[]".to_owned();
     }
     let string = |text: &str| Value::String(text.to_owned());
+    let pos_fields = |contents: Option<&str>, pos: &weavon::SourcePos| {
+        let mut fields = Vec::with_capacity(4);
+        if let Some(contents) = contents {
+            fields.push(("contents", string(contents)));
+        }
+        fields.push(("source", string(&pos.source)));
+        fields.push(("line", Value::from(pos.line)));
+        fields.push(("column", Value::from(pos.column)));
+        fields
+    };
     let mut out = String::from("[");
     for (index, message) in messages.iter().enumerate() {
-        let debug = format!("{message:?}");
-        let variant = debug.split(['(', ' ']).next().unwrap_or_default();
         let (kind, fields): (&str, Vec<(&str, Value)>) = match message {
             LogMessage::NotUtf8Encoded(source) => {
                 ("NotUTF8Encoded", vec![("source", string(source))])
             }
             LogMessage::CouldNotDeduceFormat(extensions, format) => (
-                variant,
+                "CouldNotDeduceFormat",
                 vec![
                     (
                         "extensions",
@@ -230,10 +240,185 @@ pub fn log_text(messages: &[LogMessage]) -> String {
                 ],
             ),
             LogMessage::LoadedResource(original, found) => (
-                variant,
+                "LoadedResource",
                 vec![("for", string(original)), ("from", string(found))],
             ),
-            _ => (variant, Vec::new()),
+            LogMessage::NoTitleElement(fallback) => {
+                ("NoTitleElement", vec![("fallback", string(fallback))])
+            }
+            LogMessage::NoLangSpecified => ("NoLangSpecified", Vec::new()),
+            LogMessage::InvalidLang(lang) => ("InvalidLang", vec![("lang", string(lang))]),
+            LogMessage::RunningFilter(path) => ("RunningFilter", vec![("path", string(path))]),
+            LogMessage::FilterCompleted(path, ms) => (
+                "FilterCompleted",
+                vec![
+                    ("path", string(path)),
+                    ("milliseconds", string(&ms.to_string())),
+                ],
+            ),
+            LogMessage::Deprecated(thing, detail) => (
+                "Deprecated",
+                vec![("message", string(detail)), ("thing", string(thing))],
+            ),
+            LogMessage::NoTranslation(term) => ("NoTranslation", vec![("term", string(term))]),
+            LogMessage::CouldNotLoadTranslations(lang, detail) => (
+                "CouldNotLoadTranslations",
+                vec![("message", string(detail)), ("lang", string(lang))],
+            ),
+            LogMessage::CiteprocWarning(detail) => {
+                ("CiteprocWarning", vec![("message", string(detail))])
+            }
+            LogMessage::CouldNotFetchResource(path, detail) => (
+                "CouldNotFetchResource",
+                vec![("message", string(detail)), ("path", string(path))],
+            ),
+            LogMessage::CouldNotDetermineImageSize(path, detail) => (
+                "CouldNotDetermineImageSize",
+                vec![("message", string(detail)), ("path", string(path))],
+            ),
+            LogMessage::CouldNotConvertImage(path, detail) => (
+                "CouldNotConvertImage",
+                vec![("message", string(detail)), ("path", string(path))],
+            ),
+            LogMessage::Fetching(path) => ("Fetching", vec![("path", string(path))]),
+            LogMessage::Extracting(path) => ("Extracting", vec![("path", string(path))]),
+            LogMessage::CouldNotDetermineMimeType(path) => {
+                ("CouldNotDetermineMimeType", vec![("path", string(path))])
+            }
+            LogMessage::NoteDefinedButNotUsed(key, pos) => {
+                let mut fields = pos_fields(None, pos);
+                fields.push(("key", string(key)));
+                ("NoteDefinedButNotUsed", fields)
+            }
+            LogMessage::SkippedContent(contents, pos) => {
+                ("SkippedContent", pos_fields(Some(contents), pos))
+            }
+            LogMessage::DuplicateLinkReference(contents, pos) => {
+                ("DuplicateLinkReference", pos_fields(Some(contents), pos))
+            }
+            LogMessage::DuplicateNoteReference(contents, pos) => {
+                ("DuplicateNoteReference", pos_fields(Some(contents), pos))
+            }
+            LogMessage::DuplicateIdentifier(contents, pos) => {
+                ("DuplicateIdentifier", pos_fields(Some(contents), pos))
+            }
+            LogMessage::ReferenceNotFound(contents, pos) => {
+                ("ReferenceNotFound", pos_fields(Some(contents), pos))
+            }
+            LogMessage::CircularReference(contents, pos) => {
+                ("CircularReference", pos_fields(Some(contents), pos))
+            }
+            LogMessage::UndefinedToggle(contents, pos) => {
+                ("UndefinedToggle", pos_fields(Some(contents), pos))
+            }
+            LogMessage::ParsingUnescaped(contents, pos) => {
+                ("ParsingUnescaped", pos_fields(Some(contents), pos))
+            }
+            LogMessage::CouldNotLoadIncludeFile(contents, pos) => {
+                ("CouldNotLoadIncludeFile", pos_fields(Some(contents), pos))
+            }
+            LogMessage::CouldNotParseIncludeFile(contents, pos) => {
+                ("CouldNotParseIncludeFile", pos_fields(Some(contents), pos))
+            }
+            LogMessage::MacroAlreadyDefined(contents, pos) => {
+                ("MacroAlreadyDefined", pos_fields(Some(contents), pos))
+            }
+            LogMessage::ScriptingInfo(detail, pos) => {
+                let mut fields = vec![("message", string(detail))];
+                if let Some(pos) = pos {
+                    fields.extend(pos_fields(None, pos));
+                }
+                ("ScriptingInfo", fields)
+            }
+            LogMessage::ScriptingWarning(detail, pos) => {
+                let mut fields = vec![("message", string(detail))];
+                if let Some(pos) = pos {
+                    fields.extend(pos_fields(None, pos));
+                }
+                ("ScriptingWarning", fields)
+            }
+            LogMessage::YamlWarning(pos, detail) => {
+                let mut fields = vec![("message", string(detail))];
+                fields.extend(pos_fields(None, pos));
+                ("YamlWarning", fields)
+            }
+            LogMessage::CouldNotConvertTexMath(input, detail) => (
+                "CouldNotConvertTeXMath",
+                vec![("input", string(input)), ("message", string(detail))],
+            ),
+            LogMessage::IgnoredElement(element) => {
+                ("IgnoredElement", vec![("element", string(element))])
+            }
+            LogMessage::InlineNotRendered(shown) => {
+                ("InlineNotRendered", vec![("contents", string(shown))])
+            }
+            LogMessage::BlockNotRendered(shown) => {
+                ("BlockNotRendered", vec![("contents", string(shown))])
+            }
+            LogMessage::DocxParserWarning(detail) => {
+                ("DocxParserWarning", vec![("message", string(detail))])
+            }
+            LogMessage::PowerpointTemplateWarning(detail) => (
+                "PowerpointTemplateWarning",
+                vec![("message", string(detail))],
+            ),
+            LogMessage::IgnoredIoError(detail) => {
+                ("IgnoredIOError", vec![("message", string(detail))])
+            }
+            LogMessage::CouldNotParseCss(detail) => {
+                ("CouldNotParseCSS", vec![("message", string(detail))])
+            }
+            LogMessage::CouldNotHighlight(detail) => {
+                ("CouldNotHighlight", vec![("message", string(detail))])
+            }
+            LogMessage::MissingCharacter(character) => {
+                ("MissingCharacter", vec![("character", string(character))])
+            }
+            LogMessage::UnusualConversion(detail) => {
+                ("UnusualConversion", vec![("message", string(detail))])
+            }
+            LogMessage::UnexpectedXmlElement(element, parent) => (
+                "UnexpectedXmlElement",
+                vec![("element", string(element)), ("parent", string(parent))],
+            ),
+            LogMessage::UnknownOrgExportOption(option) => {
+                ("UnknownOrgExportOption", vec![("option", string(option))])
+            }
+            LogMessage::AtxHeadingInLhs(level, text) => (
+                "AtxHeadingInLhs",
+                vec![("level", Value::from(*level)), ("contents", string(text))],
+            ),
+            LogMessage::EnvironmentVariableUndefined(name) => {
+                ("EnvironmentVariableUndefined", vec![("name", string(name))])
+            }
+            LogMessage::DuplicateAttribute(attribute, element) => (
+                "DuplicateAttribute",
+                vec![
+                    ("attribute", string(attribute)),
+                    ("element", string(element)),
+                ],
+            ),
+            LogMessage::MakePdfInfo(command, detail) => (
+                "MakePDFInfo",
+                vec![("command", string(command)), ("message", string(detail))],
+            ),
+            LogMessage::MakePdfWarning(detail) => {
+                ("MakePDFWarning", vec![("message", string(detail))])
+            }
+            LogMessage::UnclosedDiv(open, close) => (
+                "UnclosedDiv",
+                vec![
+                    ("source", string(&open.source)),
+                    ("line", Value::from(open.line)),
+                    ("column", Value::from(open.column)),
+                    ("closeLine", Value::from(close.line)),
+                    ("closeColumn", Value::from(close.column)),
+                ],
+            ),
+            LogMessage::UnsupportedCodePage(codepage) => (
+                "UnsupportedCodePage",
+                vec![("codepage", Value::from(*codepage))],
+            ),
         };
         let mut record: Vec<(&str, Value)> = vec![
             ("type", string(kind)),
@@ -392,7 +577,7 @@ pub(crate) fn run_with(
     } else if let Some(host) = host {
         Context::new(host)
     } else {
-        Context::native()
+        Context::new(Box::new(crate::native_host(&settings)))
     };
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context.state.verbosity = settings.verbosity;
@@ -413,6 +598,7 @@ pub(crate) fn run_with(
     context.state.no_check_certificate = settings.no_check_certificate;
     context.set_compat_mode(settings.native.mode);
 
+    let can_stream_json = output.is_none();
     let result = convert(
         &settings,
         &inputs,
@@ -420,14 +606,54 @@ pub(crate) fn run_with(
         &mut context,
         capture,
         process_exits,
+        can_stream_json,
     );
-    if settings.native.mode.is_native() {
-        native_steps::print_diagnostics(&settings.native, &context, result.as_ref().err());
+    match result {
+        Ok(Converted::Streamed) => Ok(()),
+        Ok(Converted::Bytes(bytes)) => {
+            if settings.native.mode.is_native() {
+                native_steps::print_diagnostics(&settings.native, &context, None);
+            }
+            finalize_log_and_warnings(&settings, &context)?;
+            if let Some(slot) = output {
+                *slot = Some(bytes);
+                return Ok(());
+            }
+            write_output(
+                settings.output_file.as_deref().filter(|path| *path != "-"),
+                &bytes,
+            )
+        }
+        Err(error) => {
+            if settings.native.mode.is_native() {
+                native_steps::print_diagnostics(&settings.native, &context, Some(&error));
+            }
+            Err(error)
+        }
     }
-    // Pandoc writes the log after the conversion (so it reads its inputs
-    // first) and before the output; a failure for warnings writes no output.
-    // Pandoc writes no log when the conversion fails, so a file of that name stays.
-    let bytes = result?;
+}
+
+/// The output of [`convert`]: buffered bytes, or a streaming write that
+/// already wrote the log, checked warnings, printed diagnostics, and flushed
+/// the output sink.
+enum Converted {
+    Bytes(Vec<u8>),
+    Streamed,
+}
+
+#[cfg(test)]
+impl Converted {
+    fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Converted::Bytes(bytes) => bytes,
+            Converted::Streamed => Vec::new(),
+        }
+    }
+}
+
+/// Pandoc writes the log after the conversion (so it reads its inputs first)
+/// and before the output; a failure for warnings writes no output.
+fn finalize_log_and_warnings(settings: &Settings, context: &Context) -> Result<()> {
     if let Some(path) = &settings.log_file {
         write_log(path, context.log())?;
     }
@@ -439,14 +665,51 @@ pub(crate) fn run_with(
     {
         return Err(Error::FailOnWarning);
     }
-    if let Some(slot) = output {
-        *slot = Some(bytes);
+    Ok(())
+}
+
+/// Creates missing parent directories of `path` matching Haskell's
+/// `createDirectoryIfMissing True` on the normalized parent path (I-CLI-29).
+fn create_parent_dirs(path: &str) -> Result<()> {
+    let Some(parent) = Path::new(path).parent() else {
+        return Ok(());
+    };
+    let raw = parent.to_string_lossy();
+    if raw.is_empty() {
         return Ok(());
     }
-    write_output(
-        settings.output_file.as_deref().filter(|path| *path != "-"),
-        &bytes,
-    )
+    let normalized = crate::defaults::collapse_separators(&raw);
+    if normalized.is_empty() || normalized == "." || normalized == "/" {
+        return Ok(());
+    }
+    create_dir_if_missing(&normalized)
+}
+
+fn create_dir_if_missing(dir: &str) -> Result<()> {
+    if Path::new(dir).is_dir() {
+        return Ok(());
+    }
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = Path::new(dir).parent() {
+                let parent_str = parent.to_string_lossy();
+                if !parent_str.is_empty() && parent_str != dir {
+                    create_dir_if_missing(&parent_str)?;
+                    return std::fs::create_dir(dir).or_else(|retry_error| {
+                        if Path::new(dir).is_dir() {
+                            Ok(())
+                        } else {
+                            Err(io_error(dir, "createDirectory", &retry_error))
+                        }
+                    });
+                }
+            }
+            Err(io_error(dir, "createDirectory", &error))
+        }
+        Err(_) if Path::new(dir).is_dir() => Ok(()),
+        Err(error) => Err(io_error(dir, "createDirectory", &error)),
+    }
 }
 
 /// Writes the output to a file or to standard output.
@@ -454,24 +717,48 @@ fn write_output(output: Option<&str>, bytes: &[u8]) -> Result<()> {
     match output {
         // The output file is written also in sandbox mode, so it bypasses the host.
         Some(path) => {
-            if let Some(parent) = std::path::Path::new(path).parent()
-                && !parent.as_os_str().is_empty()
-                && !parent.is_dir()
-            {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    let name = parent.to_string_lossy();
-                    // Pandoc names the first folder that it cannot make.
-                    let failed = parent
-                        .ancestors()
-                        .filter(|a| !a.as_os_str().is_empty() && !a.is_dir())
-                        .last()
-                        .map_or(name.to_string(), |a| a.to_string_lossy().into_owned());
-                    io_error(&failed, "createDirectory", &error)
-                })?;
-            }
+            create_parent_dirs(path)?;
             std::fs::write(path, bytes).map_err(|error| write_error(path, "withFile", &error))
         }
         None => crate::write_stdout(bytes),
+    }
+}
+
+/// Streams Pandoc JSON directly into a 64 KiB buffered writer without
+/// materializing the full JSON string while the `Pandoc` AST is still live.
+fn stream_json_output(
+    doc: &Pandoc,
+    output: Option<&str>,
+    standalone: bool,
+    eol: Eol,
+) -> Result<()> {
+    const STREAM_BUF_BYTES: usize = 64 << 10;
+    let trailer: &[u8] = if standalone {
+        b""
+    } else if eol == Eol::Crlf {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    match output {
+        Some(path) => {
+            create_parent_dirs(path)?;
+            let file = std::fs::File::create(path)
+                .map_err(|error| write_error(path, "withFile", &error))?;
+            let mut writer = BufWriter::with_capacity(STREAM_BUF_BYTES, file);
+            weavon::ast::json::to_json_writer(doc, &mut writer)
+                .and_then(|()| writer.write_all(trailer))
+                .and_then(|()| writer.flush())
+                .map_err(|error| write_error(path, "withFile", &error))
+        }
+        None => {
+            let stdout = std::io::stdout();
+            let mut writer = BufWriter::with_capacity(STREAM_BUF_BYTES, stdout.lock());
+            weavon::ast::json::to_json_writer(doc, &mut writer)
+                .and_then(|()| writer.write_all(trailer))
+                .and_then(|()| writer.flush())
+                .map_err(|error| Error::Io(format!("<stdout>: {error}").into()))
+        }
     }
 }
 
@@ -514,17 +801,25 @@ fn convert(
     context: &mut Context,
     capture: Option<&mut Option<Pandoc>>,
     process_exits: bool,
-) -> Result<Vec<u8>> {
+    can_stream_json: bool,
+) -> Result<Converted> {
     let output = settings.output_file.as_deref().filter(|path| *path != "-");
     let pdf_output = settings.to.as_deref() == Some("pdf")
         || output.and_then(format_from_extension) == Some("pdf");
     let standalone = settings.is_standalone() || pdf_output;
     let mode = settings.native.mode;
-    // Native mode reads standard input with no `-f` first and takes the
-    // format from the content (ADR 34 item 6).
+    // Native mode clips a single http(s) URL with no `-f`, and reads standard
+    // input with no `-f` first to sniff the format from its bytes (ADR 34 item 6).
+    let mut clipped_page = None;
     let mut stdin_bytes = None;
     let from = match &settings.from {
         Some(from) => from.clone(),
+        None if mode.is_native() && inputs.len() == 1 && clipper::is_http_url(&inputs[0]) => {
+            let page = clipper::fetch_page(&inputs[0], context)?;
+            let format = page.format.clone();
+            clipped_page = Some(page);
+            format
+        }
         None if mode.is_native() && (inputs.is_empty() || inputs == ["-"]) => {
             let bytes = input::read_stdin()?;
             let format = weavon::sniff_format(&bytes).format.to_owned();
@@ -540,13 +835,8 @@ fn convert(
     let from_spec = input::format_spec_with_mode(&from, mode)?;
     // Pandoc loads a custom reader script before it checks the extensions.
     // The script gets the options of each read when it reads.
-    let script_options = (ReaderOptions::default(), WriterOptions::default());
-    let script_options = crate::lua::Options {
-        reader: &script_options.0,
-        writer: &script_options.1,
-    };
     let (mut reader, reader_extensions) =
-        InputReader::select(&from_spec, settings, data_dir, script_options, context)?;
+        InputReader::select(&from_spec, settings, data_dir, context)?;
     let mut reader_options = reader_options(settings, reader_extensions, standalone);
     // The program applies `east_asian_line_breaks` after the reader; the
     // readers of Pandoc do not look at it.
@@ -589,6 +879,11 @@ fn convert(
     let mut script_template = None;
     let citeproc_enabled = settings.filters.contains(&Filter::Citeproc);
     let (writer, writer_extensions) = if crate::lua::is_script(&to_spec.name) {
+        let defaults = (ReaderOptions::default(), WriterOptions::default());
+        let script_options = crate::lua::Options {
+            reader: &defaults.0,
+            writer: &defaults.1,
+        };
         let mut script =
             crate::lua::load_custom(&to_spec.name, settings, data_dir, script_options, context)?;
         let kind = script.writer_kind()?;
@@ -634,7 +929,7 @@ fn convert(
         .transpose()?;
     let files = TemplateFiles::new(settings, data_dir);
     let mut writer = writer;
-    let template = match (&settings.template, &writer) {
+    let compiled_template = match (&settings.template, &writer) {
         (Some(name), _) => Some(find_template(name, &to_spec.name, &files, context)?),
         // A custom writer gives its template in the global `Template`.
         (None, OutputWriter::Script(..)) if standalone => {
@@ -646,13 +941,17 @@ fn convert(
                 text,
                 is_file: true,
             };
-            Some(crate::template::compile(&text, &files, context)?)
+            Some(crate::template::compile_with_refs(&text, &files, context)?)
         }
         (None, _) if standalone => {
             let text = crate::template::default_template(&to_spec.name, &files, context)?;
-            Some(crate::template::compile(&text, &files, context)?)
+            Some(crate::template::compile_with_refs(&text, &files, context)?)
         }
         (None, _) => None,
+    };
+    let (template, template_refs) = match compiled_template {
+        Some((template, refs)) => (Some(template), refs),
+        None => (None, crate::template::TemplateRefs::default()),
     };
     let syntax_definitions = read_syntax_definitions(settings, context)?;
     // Pandoc reads the template, then the theme file, then the include files.
@@ -690,26 +989,46 @@ fn convert(
         .into_iter()
         .map(Into::into)
         .collect();
-    let file_metadata = read_metadata_files(
-        settings,
-        data_dir,
-        &metadata_options(&reader_options, &from_spec.name),
-        context,
-    )?;
+    let file_metadata = if settings.metadata_files.is_empty() {
+        weavon::ast::Meta::default()
+    } else {
+        read_metadata_files(
+            settings,
+            data_dir,
+            &metadata_options(&reader_options, &from_spec.name),
+            context,
+        )?
+    };
 
     if pdf_output && settings.output_file.is_none() && std::io::stdout().is_terminal() {
         return Err(terminal_output_error("pdf"));
     }
-    let raw = read_inputs(inputs, stdin_bytes, context)?;
-    read_sandbox_named_files(settings, context)?;
-    load_translations(
-        reader_language(settings).as_deref(),
-        Phase::Reader,
-        data_dir,
-        context,
-    );
-    // The reader takes the input bytes, so they are freed before the writer runs.
-    let mut doc = reader.read(&from_spec.name, settings, raw, &reader_options, context)?;
+    let mut doc = if let Some(page) = clipped_page {
+        read_sandbox_named_files(settings, context)?;
+        load_translations(
+            reader_language(settings).as_deref(),
+            Phase::Reader,
+            data_dir,
+            context,
+        );
+        if page.is_html {
+            clipper::clip_html_article(page, settings, &reader_options, context)?
+        } else {
+            let raw = vec![(page.final_url, page.bytes)];
+            reader.read(&from_spec.name, settings, raw, &reader_options, context)?
+        }
+    } else {
+        let raw = read_inputs(inputs, stdin_bytes, context)?;
+        read_sandbox_named_files(settings, context)?;
+        load_translations(
+            reader_language(settings).as_deref(),
+            Phase::Reader,
+            data_dir,
+            context,
+        );
+        // The reader takes the input bytes, so they are freed before the writer runs.
+        reader.read(&from_spec.name, settings, raw, &reader_options, context)?
+    };
 
     // Pandoc keeps the line breaks for a writer that has the extension
     // too and keeps the line breaks of the source (`--wrap=preserve`).
@@ -743,9 +1062,9 @@ fn convert(
             .enable(Extension::EastAsianLineBreaks);
     }
     // Pandoc gives a format without default extensions (`json`, `native`,
-    // `docbook`) the extension set of its option defaults, `auto_identifiers`
-    // (cli-R9-13). The filters see it; the reader has run.
-    if weavon::default_extensions(&from_spec.name).is_empty() {
+    // `docbook`) and `gfm` (I-CLI-54) the extension `auto_identifiers` in
+    // Lua-visible reader options. The filters see it; the reader has run.
+    if weavon::default_extensions(&from_spec.name).is_empty() || from_spec.name == "gfm" {
         reader_options.extensions.enable(Extension::AutoIdentifiers);
     }
     // A Lua filter sees the writer options, so they are ready before the filters.
@@ -761,39 +1080,55 @@ fn convert(
             Default::default()
         }
     });
-    let curdir = context.host().working_directory().unwrap_or_default();
-    writer_options.variables = crate::template::variables(
-        settings,
-        inputs,
-        &includes,
-        &curdir,
-        context.limits.max_nesting_depth,
-    )?;
-    let pdf_engine = pdf_plan.as_ref().map(|plan| plan.program()).or_else(|| {
-        settings
-            .pdf_engine
-            .as_deref()
-            .filter(|_| to_spec.name == "ms")
-    });
-    if let Some(engine) = pdf_engine
-        && writer_options.variables.get("pdf-engine").is_none()
-    {
-        writer_options
-            .variables
-            .insert("pdf-engine", weavon_templates::Val::text(engine));
+    let has_lua_filter = settings
+        .filters
+        .iter()
+        .any(|filter| matches!(filter, Filter::Lua(_)));
+    let needs_variables = writer_options.template.is_some()
+        || !settings.variables.is_empty()
+        || !settings.filters.is_empty()
+        || embedded_pdf
+        || pdf_plan.is_some()
+        || matches!(writer, OutputWriter::Script(..))
+        || is_binary_format(&to_spec.name)
+        || (to_spec.name == "ms" && settings.pdf_engine.is_some());
+    if needs_variables {
+        let curdir = context.host().working_directory().unwrap_or_default();
+        writer_options.variables = crate::template::variables(
+            settings,
+            inputs,
+            &includes,
+            &curdir,
+            context.limits.max_nesting_depth,
+        )?;
+        let pdf_engine = pdf_plan.as_ref().map(|plan| plan.program()).or_else(|| {
+            settings
+                .pdf_engine
+                .as_deref()
+                .filter(|_| to_spec.name == "ms")
+        });
+        if let Some(engine) = pdf_engine
+            && writer_options.variables.get("pdf-engine").is_none()
+        {
+            writer_options
+                .variables
+                .insert("pdf-engine", weavon_templates::Val::text(engine));
+        }
     }
     // The writer options as a Lua filter sees them: the option defaults of
-    // Pandoc for a format without default extensions, and no number offset
-    // when the command line gives none (oracle matrix `tests/data/lua-options.json`).
-    let mut lua_writer_options = writer_options.clone();
-    if weavon::default_extensions(&to_spec.name).is_empty() {
-        lua_writer_options
-            .extensions
-            .enable(Extension::AutoIdentifiers);
-    }
-    if settings.number_offset == Settings::default().number_offset {
-        lua_writer_options.number_offset.clear();
-    }
+    // Pandoc for a format without default extensions and `gfm` (I-CLI-54),
+    // and no number offset when the command line gives none (oracle matrix
+    // `tests/data/lua-options.json`). Allocated only when a Lua filter runs.
+    let lua_writer_options = has_lua_filter.then(|| {
+        let mut options = writer_options.clone();
+        if weavon::default_extensions(&to_spec.name).is_empty() || to_spec.name == "gfm" {
+            options.extensions.enable(Extension::AutoIdentifiers);
+        }
+        if settings.number_offset == [0, 0, 0, 0, 0, 0] {
+            options.number_offset.clear();
+        }
+        options
+    });
     for filter in &settings.filters {
         doc = match filter {
             Filter::Json(path) => crate::filter::run(
@@ -807,7 +1142,7 @@ fn convert(
             Filter::Lua(path) => {
                 let options = crate::lua::Options {
                     reader: &reader_options,
-                    writer: &lua_writer_options,
+                    writer: lua_writer_options.as_ref().unwrap_or(&writer_options),
                 };
                 crate::lua::run(
                     path,
@@ -850,10 +1185,16 @@ fn convert(
         extract_media(dir, &mut doc, settings, context)?;
     }
     if is_html_format(&to_spec.name) && writer_options.template.is_some() {
-        crate::template::page_title_fallback(&mut writer_options.variables, &doc, context);
+        if template_refs.lang {
+            crate::template::warn_missing_lang(&writer_options.variables, &doc, context);
+        }
+        if template_refs.pagetitle {
+            crate::template::page_title_fallback(&mut writer_options.variables, &doc, context);
+        }
     }
     if embedded_pdf {
-        return weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, context);
+        return weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, context)
+            .map(Converted::Bytes);
     }
     if let Some(plan) = pdf_plan {
         let variables = writer_options
@@ -884,7 +1225,21 @@ fn convert(
                 stderr: Some(&mut std::io::stderr()),
             },
             |doc, options, context| writer.write(doc, options, context),
-        );
+        )
+        .map(Converted::Bytes);
+    }
+    // Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS
+    // does not double while the Pandoc AST is still live.
+    if can_stream_json && matches!(writer, OutputWriter::Builtin(_)) && to_spec.name == "json" {
+        finalize_log_and_warnings(settings, context)?;
+        stream_json_output(&doc, output, standalone, settings.eol)?;
+        if mode.is_native() {
+            native_steps::print_diagnostics(&settings.native, context, None);
+        }
+        if process_exits {
+            std::mem::forget(doc);
+        }
+        return Ok(Converted::Streamed);
     }
     // The process ends after this write, so the layout trees of a built-in
     // writer need not be freed. A Lua writer can make many trees in a loop,
@@ -913,5 +1268,5 @@ fn convert(
     if process_exits {
         std::mem::forget(doc);
     }
-    Ok(bytes)
+    Ok(Converted::Bytes(bytes))
 }

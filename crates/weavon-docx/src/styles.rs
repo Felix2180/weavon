@@ -101,42 +101,107 @@ pub enum VertAlign {
 /// Run-level formatting properties (`w:rPr`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunProps {
-    /// Bold (`w:b`).
-    pub bold: Option<bool>,
-    /// Italic (`w:i`).
-    pub italic: Option<bool>,
-    /// Single strikeout (`w:strike`).
-    pub strike: Option<bool>,
-    /// Double strikeout (`w:dstrike`).
-    pub dstrike: Option<bool>,
-    /// Underline (`w:u`).
-    pub underline: Option<bool>,
-    /// Small caps (`w:smallCaps`).
-    pub small_caps: Option<bool>,
-    /// All caps (`w:caps`).
-    pub all_caps: Option<bool>,
-    /// Superscript / subscript (`w:vertAlign`).
-    pub vert_align: Option<VertAlign>,
-    /// Highlight (`w:highlight`).
-    pub highlight: Option<bool>,
-    /// Font name (`w:rFonts/@w:ascii` or `@w:hAnsi`).
-    pub font: Option<Arc<str>>,
-    /// Character style ID (`w:rStyle/@w:val`).
-    pub style_id: Option<Arc<str>>,
-    /// Resolved character style name (if `style_id` resolves).
-    pub style_name: Option<Arc<str>>,
-    /// Full style-name ancestry for the character style (most specific first).
-    pub style_names: StyleNames,
+    flags: u32,
+    style: Option<Box<RunStyle>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RunStyle {
+    font: Option<Arc<str>>,
+    style_id: Option<Arc<str>>,
+    style_name: Option<Arc<str>>,
+    style_names: StyleNames,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RunFlag {
+    Bold,
+    Italic,
+    Strike,
+    DoubleStrike,
+    Underline,
+    SmallCaps,
+    AllCaps,
+    Highlight,
+}
+
+impl RunFlag {
+    const fn mask(self) -> u32 {
+        1 << self as u32
+    }
 }
 
 impl RunProps {
+    // Bits 0 to 7 store values. Bits 8 to 15 distinguish false from unset.
+    const PRESENT_SHIFT: u32 = 8;
+    const ALIGN_SHIFT: u32 = 16;
+    const ALIGN_MASK: u32 = 0b11 << Self::ALIGN_SHIFT;
+    const WRAPPER_FLAGS: u32 = RunFlag::Bold.mask()
+        | RunFlag::Italic.mask()
+        | RunFlag::Strike.mask()
+        | RunFlag::DoubleStrike.mask()
+        | RunFlag::Underline.mask()
+        | RunFlag::SmallCaps.mask()
+        | RunFlag::Highlight.mask()
+        | Self::ALIGN_MASK;
+
+    #[inline]
+    pub(super) fn is_on(&self, flag: RunFlag) -> bool {
+        self.flags & flag.mask() != 0
+    }
+
+    #[inline]
+    pub(super) fn has_formatting(&self) -> bool {
+        self.flags & Self::WRAPPER_FLAGS != 0 || self.style.is_some()
+    }
+
+    pub(super) fn set(&mut self, flag: RunFlag, value: Option<bool>) {
+        let bit = flag.mask();
+        let present = bit << Self::PRESENT_SHIFT;
+        self.flags &= !(bit | present);
+        if let Some(on) = value {
+            self.flags |= present | (u32::from(on) * bit);
+        }
+    }
+
+    pub(super) fn vert_align(&self) -> Option<VertAlign> {
+        match (self.flags & Self::ALIGN_MASK) >> Self::ALIGN_SHIFT {
+            1 => Some(VertAlign::Baseline),
+            2 => Some(VertAlign::Superscript),
+            3 => Some(VertAlign::Subscript),
+            _ => None,
+        }
+    }
+
+    fn set_align(&mut self, align: Option<VertAlign>) {
+        let bits = match align {
+            None => 0,
+            Some(VertAlign::Baseline) => 1,
+            Some(VertAlign::Superscript) => 2,
+            Some(VertAlign::Subscript) => 3,
+        };
+        self.flags = (self.flags & !Self::ALIGN_MASK) | (bits << Self::ALIGN_SHIFT);
+    }
+
+    pub(super) fn font(&self) -> Option<&str> {
+        self.style.as_ref()?.font.as_deref()
+    }
+
+    pub(super) fn style_name(&self) -> Option<&str> {
+        self.style.as_ref()?.style_name.as_deref()
+    }
+
+    pub(super) fn style_names(&self) -> impl Iterator<Item = &str> {
+        self.style.iter().flat_map(|style| style.style_names.iter())
+    }
+
     /// Parses a `w:rPr` element.
     pub fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
         let mut p = Self::default();
         let mut style_id_str: Option<&str> = None;
         Self::parse_into(el, ns, &mut p, &mut style_id_str);
         if let Some(v) = style_id_str {
-            p.style_id = Some(Arc::from(v));
+            p.style.get_or_insert_default().style_id = Some(Arc::from(v));
         }
         p
     }
@@ -157,10 +222,10 @@ impl RunProps {
                 continue;
             }
             match child.local() {
-                "b" => p.bold = Some(ns.toggle_val(child)),
-                "i" => p.italic = Some(ns.toggle_val(child)),
-                "strike" => p.strike = Some(ns.toggle_val(child)),
-                "dstrike" => p.dstrike = Some(ns.toggle_val(child)),
+                "b" => p.set(RunFlag::Bold, Some(ns.toggle_val(child))),
+                "i" => p.set(RunFlag::Italic, Some(ns.toggle_val(child))),
+                "strike" => p.set(RunFlag::Strike, Some(ns.toggle_val(child))),
+                "dstrike" => p.set(RunFlag::DoubleStrike, Some(ns.toggle_val(child))),
                 "u" => {
                     let on = match ns.w_attr(child, "val") {
                         None => true,
@@ -171,23 +236,23 @@ impl RunProps {
                                 || v.eq_ignore_ascii_case("off"))
                         }
                     };
-                    p.underline = Some(on);
+                    p.set(RunFlag::Underline, Some(on));
                 }
-                "smallCaps" => p.small_caps = Some(ns.toggle_val(child)),
-                "caps" => p.all_caps = Some(ns.toggle_val(child)),
+                "smallCaps" => p.set(RunFlag::SmallCaps, Some(ns.toggle_val(child))),
+                "caps" => p.set(RunFlag::AllCaps, Some(ns.toggle_val(child))),
                 "vertAlign" => {
                     if let Some(v) = ns.w_attr(child, "val") {
-                        p.vert_align = match v {
+                        p.set_align(match v {
                             "superscript" => Some(VertAlign::Superscript),
                             "subscript" => Some(VertAlign::Subscript),
                             "baseline" => Some(VertAlign::Baseline),
                             _ => None,
-                        };
+                        });
                     }
                 }
                 "highlight" => {
                     if let Some(v) = ns.w_attr(child, "val") {
-                        p.highlight = Some(!v.eq_ignore_ascii_case("none"));
+                        p.set(RunFlag::Highlight, Some(!v.eq_ignore_ascii_case("none")));
                     }
                 }
                 "rStyle" => {
@@ -217,47 +282,26 @@ impl RunProps {
                 .or_else(|| ns.w_attr(fonts, "hAnsi"))
                 .or_else(|| ns.w_attr(fonts, "cs"))
         }) {
-            p.font = Some(Arc::from(font));
+            p.style.get_or_insert_default().font = Some(Arc::from(font));
         }
     }
 
     /// Returns `true` if either `strike` or `dstrike` is active.
     #[inline]
     pub fn is_strikeout(&self) -> bool {
-        self.strike == Some(true) || self.dstrike == Some(true)
+        self.is_on(RunFlag::Strike) || self.is_on(RunFlag::DoubleStrike)
     }
 
     /// Overlays `other` (more specific) onto `self` (base).
     pub fn overlay(&mut self, other: &RunProps) {
-        if other.bold.is_some() {
-            self.bold = other.bold;
+        let present = other.flags & (0xff << Self::PRESENT_SHIFT);
+        let mut mask = present | (present >> Self::PRESENT_SHIFT);
+        if other.flags & Self::ALIGN_MASK != 0 {
+            mask |= Self::ALIGN_MASK;
         }
-        if other.italic.is_some() {
-            self.italic = other.italic;
-        }
-        if other.strike.is_some() {
-            self.strike = other.strike;
-        }
-        if other.dstrike.is_some() {
-            self.dstrike = other.dstrike;
-        }
-        if other.underline.is_some() {
-            self.underline = other.underline;
-        }
-        if other.small_caps.is_some() {
-            self.small_caps = other.small_caps;
-        }
-        if other.all_caps.is_some() {
-            self.all_caps = other.all_caps;
-        }
-        if other.vert_align.is_some() {
-            self.vert_align = other.vert_align;
-        }
-        if other.highlight.is_some() {
-            self.highlight = other.highlight;
-        }
-        if other.font.is_some() {
-            self.font = other.font.clone();
+        self.flags = (self.flags & !mask) | other.flags;
+        if let Some(font) = other.style.as_ref().and_then(|style| style.font.as_ref()) {
+            self.style.get_or_insert_default().font = Some(font.clone());
         }
     }
 }
@@ -817,14 +861,18 @@ impl StyleSheet {
                 if (!keep_styles || cached.is_verbatim) && !(in_link && cached.is_hyperlink) {
                     out.overlay(&cached.run_props);
                 }
-                out.style_id = Some(Arc::clone(&cached.id_arc));
-                out.style_name = cached.primary_name.clone();
-                out.style_names = cached.names.clone();
+                let style = out.style.get_or_insert_default();
+                style.style_id = Some(Arc::clone(&cached.id_arc));
+                style.style_name = cached.primary_name.clone();
+                style.style_names = cached.names.clone();
             } else {
                 let sid: Arc<str> = Arc::from(style_id);
-                out.style_id = Some(Arc::clone(&sid));
-                out.style_name = Some(sid);
-                out.style_names = StyleNames::from_vec(vec![Text::from(style_id)]);
+                out.style = Some(Box::new(RunStyle {
+                    style_id: Some(Arc::clone(&sid)),
+                    style_name: Some(sid),
+                    style_names: StyleNames::from_vec(vec![Text::from(style_id)]),
+                    ..RunStyle::default()
+                }));
             }
         });
         out.overlay(&direct);
@@ -1076,4 +1124,34 @@ mod tests {
             on2.iter().collect::<Vec<_>>()
         );
     }
+}
+
+#[cfg(test)]
+impl RunProps {
+    pub(super) fn with_flag(mut self, flag: RunFlag, value: Option<bool>) -> Self {
+        self.set(flag, value);
+        self
+    }
+
+    pub(super) fn with_style(mut self, name: Option<&str>, names: StyleNames) -> Self {
+        if name.is_some() || names.first().is_some() {
+            let style = self.style.get_or_insert_default();
+            style.style_name = name.map(Arc::from);
+            style.style_names = names;
+        }
+        self
+    }
+
+    pub(super) fn with_align(mut self, align: Option<VertAlign>) -> Self {
+        self.set_align(align);
+        self
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn run_properties_fit_in_a_small_record() {
+    assert!(std::mem::size_of::<RunProps>() <= 24);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<RunProps>(), 16);
 }

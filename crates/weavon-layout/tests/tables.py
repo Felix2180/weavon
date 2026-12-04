@@ -1,6 +1,7 @@
 # Writes src/tables.rs from doclayout 0.6 and emojis 0.1.5. Run it as:
 #   python3 tests/tables.py doclayout/src/Text/unicodeWidth.inc emojis/src/Text/emojis.inc src/tables.rs
 import re, sys
+from pathlib import Path
 spec_path, emoji_path, out = sys.argv[1:4]
 spec = []
 for m in re.finditer(r"\(\s*'(\\NUL|\\DEL|\\\d+|.)'\s*,\s*(\w+)\s*\)", open(spec_path).read()):
@@ -40,19 +41,16 @@ for s in re.findall(r'"([^"]*)"', base):
     skin = bool(rest) and 0x1F3FB <= rest[0] <= 0x1F3FF
     v0, s0 = emoji.get(first, (False, False))
     emoji[first] = (v0 or var, s0 or skin)
+# Use the packing macros from the checked-in table.
+table = Path(__file__).resolve().parents[1] / 'src/tables.rs'
+prefix = table.read_text().split('ranges![', 1)[0]
 with open(out, 'w') as f:
-    f.write('// Data from `doclayout` 0.6 and `emojis` 0.1.5 (BSD-3-Clause), Copyright\n')
-    f.write('// John MacFarlane. See third_party/licences/doclayout.txt and emojis.txt.\n')
-    f.write('//! Character width data, generated from the `unicodeWidth.inc` file of\n')
-    f.write('//! `doclayout` 0.6 and the `baseEmojis` list of `emojis` 0.1.5. Do not edit.\n\n')
-    f.write('use crate::width::Class::{self, *};\n\n')
-    f.write('/// The first code point of each range and the width class of the range.\n')
-    f.write('pub(crate) static RANGES: &[(u32, Class)] = &[\n')
+    f.write(prefix)
+    f.write('ranges![\n')
     for k in sorted(m):
         f.write(f'    (0x{k:X}, {m[k]}),\n')
     f.write('];\n\n')
-    f.write('/// Each code point that starts an emoji: (code point, accepts a variation\n/// selector, accepts a skin tone modifier).\n')
-    f.write('pub(crate) static EMOJI: &[(u32, bool, bool)] = &[\n')
+    f.write('emojis![\n')
     for k in sorted(emoji):
         v, s = emoji[k]
         f.write(f'    (0x{k:X}, {str(v).lower()}, {str(s).lower()}),\n')

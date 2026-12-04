@@ -223,6 +223,7 @@ type ReadIframe<'a> = dyn FnMut(&str, usize) -> Outcome + 'a;
 /// The parser of one token list.
 pub(crate) struct Parser<'a> {
     input: &'a str,
+    line_index: std::cell::OnceCell<weavon_tagsoup::LineIndex>,
     toks: &'a [BorrowedToken<'a>],
     attrs: &'a [BorrowedAttr<'a>],
     xml_limits: XmlLimits,
@@ -284,6 +285,7 @@ impl<'a> Parser<'a> {
         let tokens = u64::try_from(toks.len()).unwrap_or(u64::MAX);
         Parser {
             input,
+            line_index: std::cell::OnceCell::new(),
             toks,
             attrs,
             xml_limits: XmlLimits::from_limits(limits),
@@ -375,10 +377,12 @@ impl<'a> Parser<'a> {
     }
 
     fn position(&self, index: usize) -> SourcePos {
-        let (line, column) = self
-            .toks
-            .get(index)
-            .map_or((1, 1), |token| (token.line, token.column));
+        let (line, column) = self.toks.get(index).map_or((1, 1), |token| {
+            let idx = self
+                .line_index
+                .get_or_init(|| weavon_tagsoup::LineIndex::new(self.input));
+            idx.position(self.input, token.start_byte())
+        });
         SourcePos::new(self.source.clone(), line, column)
     }
 

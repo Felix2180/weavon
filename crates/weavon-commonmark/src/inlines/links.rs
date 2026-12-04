@@ -468,6 +468,7 @@ impl<'a, 'e> Parser<'a, 'e> {
         self.env
             .refs
             .get(&key)
+            .or_else(|| self.env.implicit_refs.get(&key))
             .map(|def| (def.url.clone(), def.title.clone(), def.attr.clone()))
     }
 }

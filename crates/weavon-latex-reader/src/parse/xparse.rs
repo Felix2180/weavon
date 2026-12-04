@@ -24,7 +24,7 @@ enum TokenPattern {
 
 impl TokenPattern {
     fn from_tok(tok: &Tok, input: &str, pool: &TextPool) -> Self {
-        match tok.kind {
+        match tok.kind() {
             Kind::Word => Self::Word(weavon_ast::Text::new(
                 tok.word(input, pool).unwrap_or_default(),
             )),
@@ -35,10 +35,10 @@ impl TokenPattern {
 
     fn matches(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool {
         match self {
-            Self::Kind(k) => tok.kind == *k,
+            Self::Kind(k) => tok.kind() == *k,
             Self::Word(word) => tok.is_word(word, input, pool),
             Self::Letters(letters) => {
-                tok.kind == Kind::Letters && tok.text(input, pool) == letters.as_str()
+                tok.kind() == Kind::Letters && tok.text(input, pool) == letters.as_str()
             }
         }
     }
@@ -46,7 +46,7 @@ impl TokenPattern {
     fn matches_marker(&self, tok: &Tok, input: &str, pool: &TextPool) -> bool {
         match self {
             Self::Letters(letter) => {
-                tok.kind == Kind::Letters && tok.text(input, pool).starts_with(letter.as_str())
+                tok.kind() == Kind::Letters && tok.text(input, pool).starts_with(letter.as_str())
             }
             _ => self.matches(tok, input, pool),
         }
@@ -262,7 +262,7 @@ fn spec_tokens(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Vec<Tok> {
     let mut level = 0usize;
     let mut out = Vec::new();
     for token in tokens {
-        match token.kind {
+        match token.kind() {
             Kind::Open => level += 1,
             Kind::Close => level = level.saturating_sub(1),
             Kind::Letters if level == 0 => {
@@ -272,13 +272,13 @@ fn spec_tokens(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Vec<Tok> {
                 out.extend(
                     text.char_indices()
                         .take(3 * MAX_ARGUMENTS + 1)
-                        .map(|(offset, ch)| Tok {
-                            kind: Kind::Letters,
-                            span: token.span.slice(offset, ch.len_utf8()),
-                            line: token.line,
-                            column: token.column,
-                            depth: token.depth,
-                            frozen: token.frozen,
+                        .map(|(offset, ch)| {
+                            Tok::with_meta(
+                                Kind::Letters,
+                                token.span.slice(offset, ch.len_utf8()),
+                                token.depth,
+                                token.frozen,
+                            )
                         }),
                 );
                 continue;
@@ -292,13 +292,13 @@ fn spec_tokens(tokens: Vec<Tok>, input: &str, pool: &TextPool) -> Vec<Tok> {
 
 fn spec_argument(tokens: &mut impl Iterator<Item = Tok>) -> Option<Vec<Tok>> {
     let token = tokens.find(|tok| !blank(tok))?;
-    if token.kind != Kind::Open {
+    if token.kind() != Kind::Open {
         return Some(vec![token]);
     }
     let mut level = 0usize;
     let mut out = Vec::new();
     for token in tokens {
-        match token.kind {
+        match token.kind() {
             Kind::Open => level += 1,
             Kind::Close if level == 0 => return Some(out),
             Kind::Close => level -= 1,
@@ -345,7 +345,7 @@ impl Processor {
 
 fn blank(tok: &Tok) -> bool {
     matches!(
-        tok.kind,
+        tok.kind(),
         Kind::Space | Kind::Newline | Kind::Comment | Kind::Par
     )
 }
@@ -380,7 +380,7 @@ impl Argument {
 }
 
 impl Parser<'_, '_> {
-    pub(super) fn document_definition(&mut self, definition: Definition, pos: SourcePos) -> R<()> {
+    pub(super) fn document_definition(&mut self, definition: Definition, origin: Origin) -> R<()> {
         let level = self.group_level;
         match definition {
             Definition::Command(mode) => {
@@ -395,6 +395,8 @@ impl Parser<'_, '_> {
                         let mut msg = Text::with_capacity(1 + name.len());
                         msg.push('\\');
                         msg.push_str(&name);
+                        let (line, column) = self.resolve_origin(origin);
+                        let pos = SourcePos::new(self.source_name.as_str(), line, column);
                         self.context
                             .report(LogMessage::MacroAlreadyDefined(msg, pos));
                     }
@@ -496,8 +498,7 @@ impl Parser<'_, '_> {
         signature: &Signature,
     ) -> R<()> {
         let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
-        let origin = self.expansion_call.take();
-        let call = origin.or_else(|| self.peek_raw().copied());
+        let call = self.take_call_origin();
         self.bump();
         self.skip_word_spaces();
         let arguments = self.document_arguments(signature, None)?;
@@ -545,7 +546,7 @@ impl Parser<'_, '_> {
                     let Some(tokens) = self.argument_tokens() else {
                         return Ok(None);
                     };
-                    if !parameter.long && tokens.iter().any(|tok| tok.kind == Kind::Par) {
+                    if !parameter.long && tokens.iter().any(|tok| tok.kind() == Kind::Par) {
                         return Ok(None);
                     }
                     Argument::Value(tokens)
@@ -625,7 +626,7 @@ impl Parser<'_, '_> {
         self.scan()
             .take(max)
             .enumerate()
-            .find(|(_, tok)| !matches!(tok.kind, Kind::Space | Kind::Comment | Kind::Newline))
+            .find(|(_, tok)| !matches!(tok.kind(), Kind::Space | Kind::Comment | Kind::Newline))
             .filter(|(_, tok)| marker.matches_marker(tok, self.input, &self.pool))
             .map(|(gap, _)| gap)
     }
@@ -655,7 +656,7 @@ impl Parser<'_, '_> {
         let mut delimiters = 0usize;
         let mut out = Vec::new();
         while let Some(&token) = self.peek_raw() {
-            match token.kind {
+            match token.kind() {
                 Kind::Par if !long => return None,
                 Kind::Open => braces += 1,
                 Kind::Close if braces == 0 => return None,
@@ -682,7 +683,7 @@ impl Parser<'_, '_> {
         let Some(&start) = self.peek_raw() else {
             return Ok(Vec::new());
         };
-        let text = if start.kind == Kind::Open {
+        let text = if start.kind() == Kind::Open {
             self.argument_source_text()
         } else {
             let start_text = self.tok_text(&start);
@@ -708,7 +709,7 @@ impl Parser<'_, '_> {
                 text.push_str(&part);
                 if self
                     .peek_raw()
-                    .is_none_or(|tok| matches!(tok.kind, Kind::Newline | Kind::Par))
+                    .is_none_or(|tok| matches!(tok.kind(), Kind::Newline | Kind::Par))
                 {
                     break;
                 }
@@ -751,7 +752,7 @@ impl Parser<'_, '_> {
                 let mut remaining = count.unwrap_or(usize::MAX).saturating_sub(1);
                 let mut level = 0usize;
                 for tok in std::mem::take(argument) {
-                    match tok.kind {
+                    match tok.kind() {
                         Kind::Open => level += 1,
                         Kind::Close => level = level.saturating_sub(1),
                         _ => {}

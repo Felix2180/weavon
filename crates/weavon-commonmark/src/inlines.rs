@@ -33,6 +33,8 @@ pub(crate) struct LinkDef {
 pub(crate) struct Env<'a> {
     pub(crate) config: &'a Config,
     pub(crate) refs: &'a HashMap<String, LinkDef>,
+    /// Implicit heading references added after first-pass heading ID assignment.
+    pub(crate) implicit_refs: &'a HashMap<String, LinkDef>,
     /// The footnotes: label to converted blocks.
     pub(crate) notes: &'a HashMap<String, Vec<Block>>,
     /// The label of the footnote body that is parsed. In a body, a reference

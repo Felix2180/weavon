@@ -135,6 +135,10 @@ impl Node {
     /// Returns the value that Pandoc gives the node. A scalar resolves with
     /// its tag, or with the YAML 1.2 core schema when it is plain and has no
     /// tag. The error is the message for an invalid tagged value.
+    ///
+    /// Use the text in [`Value::Float`] to keep the precision of a resolved
+    /// number. For example, `9007199254740993.0` gives `9007199254740993`.
+    /// Use [`Self::scalar_text`] if you need the original decimal point.
     pub fn value(&self) -> Result<Value<'_>, String> {
         self.value_with(ResolveOptions::default())
     }
@@ -155,8 +159,10 @@ impl Node {
         }
     }
 
-    /// Returns the text of a scalar node: the text that Pandoc uses for a
-    /// mapping key. Returns `None` for a collection.
+    /// Returns the scalar text after YAML escape processing and line folding.
+    /// Numeric text keeps its sign, digits, decimal point, and exponent.
+    /// This is also the text that Pandoc uses for a mapping key.
+    /// Returns `None` for a collection.
     pub fn scalar_text(&self) -> Option<&str> {
         match &self.kind {
             Kind::Scalar { text, .. } => Some(text),
@@ -1289,6 +1295,31 @@ mod preserve_tests {
         assert_eq!(
             a.value_with(PRESERVE),
             Ok(Value::String(&big[3..big.len() - 1]))
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod numeric_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_scalars_keep_the_source_digits_and_exact_value() {
+        let node = parse(
+            "variables: {x: 9007199254740993.0, y: !!float 1.234567890123456789e-6}",
+            Limits::default(),
+        )
+        .unwrap();
+        let vars = node.get("variables").unwrap();
+        let x = vars.get("x").unwrap();
+        assert_eq!(x.scalar_text(), Some("9007199254740993.0"));
+        assert_eq!(x.value(), Ok(Value::Float("9007199254740993".into())));
+        let y = vars.get("y").unwrap();
+        assert_eq!(y.scalar_text(), Some("1.234567890123456789e-6"));
+        assert_eq!(
+            y.value(),
+            Ok(Value::Float("1.234567890123456789e-6".into()))
         );
     }
 }

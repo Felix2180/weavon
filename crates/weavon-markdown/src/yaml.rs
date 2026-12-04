@@ -413,13 +413,7 @@ impl Parser {
     /// so that it can use the references and notes of later lines. Pandoc
     /// names the string `SOURCE_chunk` and counts its lines from 1.
     pub(crate) fn sub_document(&mut self, text: &str) -> ReadResult<Vec<Block>> {
-        // Some blocks need the line break at the end of their line, so one
-        // line without it is a paragraph.
-        if !text.contains('\n') && self.needs_line_end(text) {
-            return Ok(vec![Block::Para(vec![
-                self.placeholder(text.trim_matches(SPACE)),
-            ])]);
-        }
+        let no_final_newline = !text.ends_with('\n');
         let lines: Vec<Ln> = text
             .split('\n')
             .enumerate()
@@ -437,7 +431,7 @@ impl Parser {
             &mut self.end_line,
             u32::try_from(content).unwrap_or(u32::MAX).saturating_add(3),
         );
-        let blocks = self.blocks(&lines);
+        let blocks = self.blocks_sub(&lines, no_final_newline);
         self.source = source;
         self.end_line = end_line;
         blocks

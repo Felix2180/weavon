@@ -64,6 +64,14 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
             re
         }
         Mode::Restricted => restricted_re(lua, lpeg)?,
+        Mode::Sandboxed => {
+            let re = restricted_re(lua, lpeg.clone())?;
+            let package: Table = globals.get("package")?;
+            let loaded: Table = package.get("loaded")?;
+            loaded.set("lpeg", &lpeg)?;
+            loaded.set("re", &re)?;
+            re
+        }
     };
     globals.set("re", re)
 }

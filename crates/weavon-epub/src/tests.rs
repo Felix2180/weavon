@@ -631,3 +631,52 @@ fn source_date_epoch_gives_byte_identical_epubs() {
         assert!(compat.contains("urn:uuid:02020202-0202-4202-8202-020202020202"));
     }
 }
+
+#[test]
+fn custom_epub_template_keeps_page_titles_and_endings() {
+    let doc = Pandoc {
+        meta: Meta(
+            [(
+                "title".into(),
+                MetaValue::MetaInlines(vec![Inline::Str("Book".into())]),
+            )]
+            .into(),
+        ),
+        blocks: vec![
+            Block::Para(vec![Inline::Str("Introduction".into())]),
+            Block::header(
+                1,
+                Attr::default(),
+                vec![Inline::Emph(vec![Inline::Str("Chapter".into())])],
+            ),
+            Block::Para(vec![Inline::Str("Text".into())]),
+        ],
+    };
+    for (ending, expected) in [("", ""), ("\n", "\n"), ("\n\n", "\n")] {
+        let mut options = WriterOptions::default();
+        options.template = Some(
+            weavon_templates::Template::compile(
+                "test.xhtml",
+                &format!("[$title$][$pagetitle$]{ending}"),
+                128,
+                &mut |_| Err::<String, _>("unexpected partial"),
+            )
+            .unwrap(),
+        );
+        let writer = super::writer("epub3").unwrap();
+        let bytes = writer
+            .write(&doc, &options, &mut Context::pure())
+            .unwrap()
+            .into_bytes();
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        for (path, title) in [
+            ("EPUB/nav.xhtml", "[Book][Book]"),
+            ("EPUB/text/title_page.xhtml", "[Book][Book]"),
+            ("EPUB/text/ch001.xhtml", "[Book][ch001.xhtml]"),
+            ("EPUB/text/ch002.xhtml", "[<em>Chapter</em>][ch002.xhtml]"),
+        ] {
+            let page = archive.read(path).unwrap().unwrap();
+            assert_eq!(page, format!("{title}{expected}").as_bytes(), "{path}");
+        }
+    }
+}

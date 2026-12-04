@@ -635,6 +635,10 @@ impl Parser {
                 self.parse_inlines(&text)
             } else {
                 let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                let (no_nl, position) = match position.strip_prefix('!') {
+                    Some(rest) => (true, rest),
+                    None => (false, position),
+                };
                 let (line, directory) = position.split_once(':').unwrap_or_default();
                 let previous_line = self.source_line;
                 self.source_line = line.parse().unwrap_or(previous_line);
@@ -646,7 +650,9 @@ impl Parser {
                         directory.into(),
                     ))
                 };
+                let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
                 let parsed = self.parse_inlines(&text);
+                self.no_trailing_newline = prev_no_nl;
                 if let Some(prev) = previous {
                     self.inline_directory = prev;
                 }
@@ -676,6 +682,10 @@ impl Parser {
                         self.parse_inlines(&text)
                     } else {
                         let (_, position) = format.as_str().split_at(PLACEHOLDER.len());
+                        let (no_nl, position) = match position.strip_prefix('!') {
+                            Some(rest) => (true, rest),
+                            None => (false, position),
+                        };
                         let (line, directory) = position.split_once(':').unwrap_or_default();
                         let previous_line = self.source_line;
                         self.source_line = line.parse().unwrap_or(previous_line);
@@ -687,7 +697,9 @@ impl Parser {
                                 directory.into(),
                             ))
                         };
+                        let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, no_nl);
                         let parsed = self.parse_inlines(&text);
+                        self.no_trailing_newline = prev_no_nl;
                         if let Some(prev) = previous {
                             self.inline_directory = prev;
                         }

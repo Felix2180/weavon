@@ -243,7 +243,12 @@ impl Html<'_> {
                 .record_doc(|w| {
                     w.script(&[("defer", ""), ("src", &format!("{url}katex.min.js"))], "");
                     w.out.newline();
-                    w.out.text(KATEX_SCRIPT);
+                    w.open("script", &[]);
+                    w.out.open_flush();
+                    w.out.text(KATEX_SCRIPT_BODY);
+                    w.out.close();
+                    w.out.newline();
+                    w.close("script");
                     w.out.newline();
                     let href = format!("{url}katex.min.css");
                     w.void(
@@ -401,11 +406,12 @@ const REVEAL_DEFAULTS: &[(&str, &str)] = &[
     ("viewDistance", "3"),
 ];
 
-/// The text that the reference (Pandoc 3.13) writes after the KaTeX script
-/// element for `--katex`, observed in its output (480 bytes). Whether a
-/// literal of this size can stay is decision D7 of `PROGRESS.md`
-/// (`docs/ISSUES.md`, I-HTML-36).
-const KATEX_SCRIPT: &str = r#"<script>document.addEventListener("DOMContentLoaded", function () {
+/// The body of the KaTeX loader script element for `--katex`, observed in
+/// Pandoc 3.13 output. Written inside a flush region so template indentation
+/// applies to the `<script>` and `</script>` tags without indenting inner
+/// script lines (I-CLI-51). Whether a literal of this size can stay is
+/// decision D7 of `PROGRESS.md` (`docs/ISSUES.md`, I-HTML-36).
+const KATEX_SCRIPT_BODY: &str = r#"document.addEventListener("DOMContentLoaded", function () {
  var mathElements = document.getElementsByClassName("math");
  var macros = [];
  for (var i = 0; i < mathElements.length; i++) {
@@ -417,8 +423,7 @@ const KATEX_SCRIPT: &str = r#"<script>document.addEventListener("DOMContentLoade
     macros: macros,
     fleqn: false
    });
-}}});
-</script>"#;
+}}});"#;
 
 /// The plain text of a value with inline content: a string, inlines, or
 /// blocks that are one paragraph or one plain block. Other values give `None`;

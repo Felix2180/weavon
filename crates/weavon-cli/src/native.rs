@@ -19,6 +19,20 @@ use crate::opts::{NativeAction, NativeDef};
 /// has no `--compat`.
 pub const COMPAT_VARIABLE: &str = "WEAVON_COMPAT";
 
+/// The environment variable that turns off outbound HTTP/HTTPS access in
+/// native mode (`1`, `true`, `yes` or `on`, case-insensitive).
+pub const OFFLINE_VARIABLE: &str = "WEAVON_OFFLINE";
+
+/// Returns `true` when an environment value requests offline mode.
+pub fn offline_env_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 /// The native settings of one run. The default is compat mode with no
 /// native option, so a caller that does not resolve the mode gets the
 /// behaviour of Pandoc.
@@ -70,6 +84,9 @@ pub struct NativeSettings {
     /// `--math-svg` converts TeX math to SVG during HTML conversion (ADR 31).
     /// It has priority over the other math options.
     pub math_svg: bool,
+    /// `--offline` (or `WEAVON_OFFLINE=1`) disables all outbound HTTP/HTTPS
+    /// requests in native mode. Compat mode always keeps network access off.
+    pub offline: bool,
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -174,6 +191,11 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         short: None,
         value: None,
     },
+    NativeDef {
+        long: "offline",
+        short: None,
+        value: None,
+    },
 ];
 
 /// Removes each `--compat` option before `--` and returns the mode with the
@@ -268,6 +290,7 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "citations-lockfile" => native.citations_lockfile = Some(value),
         "diagram-cache" => native.diagram_cache = Some(value),
         "math-svg" => native.math_svg = true,
+        "offline" => native.offline = true,
         _ => {}
     }
     Ok(())

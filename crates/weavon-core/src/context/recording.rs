@@ -10,7 +10,10 @@ use weavon_ast::Text;
 use crate::error::Result;
 use crate::logging::LogMessage;
 
-use super::{Host, PathKind, PathTimes, ProcessOutput, ProcessRequest, Timestamp};
+use super::{
+    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
+    Timestamp,
+};
 
 /// The paths that a [`RecordingHost`] recorded. Each clone shares the set.
 #[derive(Debug, Clone, Default)]
@@ -69,6 +72,11 @@ impl<H: Host> RecordingHost<H> {
         &self.inner
     }
 
+    /// Returns the inner host for a change.
+    pub fn inner_mut(&mut self) -> &mut H {
+        &mut self.inner
+    }
+
     /// Returns the inner host and stops the recording.
     pub fn into_inner(self) -> H {
         self.inner
@@ -114,6 +122,14 @@ impl<H: Host> Host for RecordingHost<H> {
         headers: &[(Text, Text)],
     ) -> Result<(Vec<u8>, Option<Text>)> {
         self.inner.fetch_url(url, headers)
+    }
+
+    fn supports_single_hop_fetch(&self) -> bool {
+        self.inner.supports_single_hop_fetch()
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        self.inner.fetch(request)
     }
 
     fn current_time(&mut self) -> Timestamp {

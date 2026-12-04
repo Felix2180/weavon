@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::categories::{LETTERS, NUMBERS};
+use super::categories::{is_letter, is_number};
 use super::haskell::show_digits;
 use super::parse::{Items, Kind, Value};
 use crate::{
@@ -90,26 +90,7 @@ impl DecodeError {
 /// the general categories (letters L, numbers N) of the Unicode tables of GHC.
 fn is_identifier(key: &str) -> bool {
     let mut chars = key.chars();
-    chars.next().is_some_and(is_letter) && chars.all(|c| is_letter(c) || in_table(&NUMBERS, c))
-}
-
-fn is_letter(c: char) -> bool {
-    in_table(&LETTERS, c)
-}
-
-fn in_table(table: &[(u32, u32)], c: char) -> bool {
-    let code = u32::from(c);
-    table
-        .binary_search_by(|&(low, high)| {
-            if high < code {
-                std::cmp::Ordering::Less
-            } else if low > code {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
+    chars.next().is_some_and(is_letter) && chars.all(|c| is_letter(c) || is_number(c))
 }
 
 /// The result of a decoder.
@@ -1037,9 +1018,9 @@ mod tests {
         for key in ["a", "z", "A", "Z", "z9", "a0", "\u{10fffd}"] {
             assert_eq!(is_identifier(key), key != "\u{10fffd}", "{key:?}");
         }
-        assert!(in_table(&LETTERS, 'z') && in_table(&LETTERS, 'a'));
-        assert!(in_table(&NUMBERS, '9') && in_table(&NUMBERS, '0'));
-        assert!(!in_table(&LETTERS, '{') && !in_table(&LETTERS, '`'));
+        assert!(is_letter('z') && is_letter('a') && is_letter('\u{4e2d}'));
+        assert!(is_number('9') && is_number('0') && is_number('\u{2163}'));
+        assert!(!is_letter('{') && !is_letter('`') && !is_letter('\u{1c89}'));
     }
 
     #[test]

@@ -17,7 +17,7 @@ impl Inl<'_, '_> {
         let Some(close) = self.find(Find::Char(']'), from) else {
             return false;
         };
-        if self.s.get(close + 1) != Some(&']') {
+        if self.s.byte(close + 1) != Some(b']') {
             return false;
         }
         let before_close = |k: Option<usize>| k.is_some_and(|k| k < close);
@@ -26,7 +26,7 @@ impl Inl<'_, '_> {
         {
             return false;
         }
-        let Some(embed) = Embed::parse(&self.text(from, close)) else {
+        let Some(embed) = Embed::parse(self.slice(from, close)) else {
             return false;
         };
         let label = embed.alias.clone().unwrap_or_else(|| embed.target.clone());
@@ -43,16 +43,20 @@ impl Inl<'_, '_> {
             return false;
         }
         let mut end = self.i + 1;
-        while self.s.get(end).copied().is_some_and(is_tag_char) {
-            end += 1;
+        while let Some(c) = self.s.char_at(end) {
+            if !is_tag_char(c) {
+                break;
+            }
+            end += c.len_utf8();
         }
-        while end > self.i + 1 && self.s.get(end - 1) == Some(&'/') {
+        while end > self.i + 1 && self.s.byte(end - 1) == Some(b'/') {
             end -= 1;
         }
-        let name = self.text(self.i + 1, end);
-        if !is_tag_name(&name) {
+        let name_str = self.slice(self.i + 1, end);
+        if !is_tag_name(name_str) {
             return false;
         }
+        let name = Text::new(name_str);
         self.i = end;
         out.push(tag_span(name));
         true
@@ -63,15 +67,15 @@ impl Inl<'_, '_> {
     /// `{~~old~>new~~}`, `{==highlight==}` or `{>>comment<<}`. An element
     /// with no closer is no element.
     pub(super) fn critic(&mut self, out: &mut Vec<Inline>) -> bool {
-        let (Some(c1), Some(c2)) = (self.peek(1), self.peek(2)) else {
+        let (Some(b1), Some(b2)) = (self.s.byte(self.i + 1), self.s.byte(self.i + 2)) else {
             return false;
         };
-        let (closer, class) = match (c1, c2) {
-            ('+', '+') => ("++}", "insertion"),
-            ('-', '-') => ("--}", "deletion"),
-            ('~', '~') => ("~~}", "deletion"),
-            ('=', '=') => ("==}", "mark"),
-            ('>', '>') => ("<<}", "comment"),
+        let (closer, class) = match (b1, b2) {
+            (b'+', b'+') => ("++}", "insertion"),
+            (b'-', b'-') => ("--}", "deletion"),
+            (b'~', b'~') => ("~~}", "deletion"),
+            (b'=', b'=') => ("==}", "mark"),
+            (b'>', b'>') => ("<<}", "comment"),
             _ => return false,
         };
         let from = self.i + 3;

@@ -1,5 +1,6 @@
 mod files;
 mod native;
+mod net;
 mod policy;
 mod recording;
 mod scoped;
@@ -22,7 +23,8 @@ use crate::logging::{LogMessage, Verbosity};
 use crate::spans::{SourceMap, SpanTable};
 
 pub use files::{PureHost, is_safe_media_segment, read_real_file_limited, write_real_media_file};
-pub use native::NativeHost;
+pub use native::{ConfiguredNativeHost, NativeHost, NetworkPolicy};
+pub use net::{AddressPolicy, check_address, follow_redirects, resolve_redirect};
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, RecordingHost};
 pub use scoped::ScopedNativeHost;
@@ -91,6 +93,100 @@ pub struct ProcessOutput {
     pub stdout: Vec<u8>,
     /// The bytes that the process wrote to standard error.
     pub stderr: Vec<u8>,
+}
+
+/// One HTTP or HTTPS request of [`Host::fetch`].
+///
+/// ```
+/// use weavon_core::FetchRequest;
+///
+/// let request = FetchRequest::new("https://example.org/a.png", &[]);
+/// assert_eq!(request.max_redirects, 10);
+/// assert_eq!(request.no_redirects().max_redirects, 0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchRequest<'a> {
+    /// The absolute `http` or `https` URL.
+    pub url: &'a str,
+    /// The request headers, as name and value.
+    pub headers: &'a [(Text, Text)],
+    /// The largest permitted body size in bytes.
+    pub max_bytes: u64,
+    /// The longest permitted time for the full request. `None` sets no limit.
+    pub timeout: Option<std::time::Duration>,
+    /// The largest number of redirects that the host follows. With 0, a
+    /// redirect response is the result, with its `Location` in
+    /// [`FetchResponse::location`].
+    pub max_redirects: u32,
+    /// The network addresses that the request can reach. A host that sends
+    /// requests to the network applies it to each hop.
+    pub addresses: AddressPolicy,
+}
+
+impl<'a> FetchRequest<'a> {
+    /// The default number of redirects that a fetch follows.
+    pub const DEFAULT_MAX_REDIRECTS: u32 = 10;
+
+    /// The default largest body size: 1 GiB, the default of
+    /// [`Limits::max_resource_size`].
+    pub const DEFAULT_MAX_BYTES: u64 = 1 << 30;
+
+    /// Makes a request with the default limits: 1 GiB, a time limit of
+    /// 300 seconds and 10 redirects.
+    pub fn new(url: &'a str, headers: &'a [(Text, Text)]) -> Self {
+        FetchRequest {
+            url,
+            headers,
+            max_bytes: Self::DEFAULT_MAX_BYTES,
+            timeout: Some(std::time::Duration::from_secs(300)),
+            max_redirects: Self::DEFAULT_MAX_REDIRECTS,
+            addresses: AddressPolicy::Any,
+        }
+    }
+
+    /// Returns the same request with the address policy `addresses`.
+    #[must_use]
+    pub fn with_addresses(self, addresses: AddressPolicy) -> Self {
+        FetchRequest { addresses, ..self }
+    }
+
+    /// Returns the same request for one hop: the host does not follow a
+    /// redirect.
+    #[must_use]
+    pub fn no_redirects(self) -> Self {
+        FetchRequest {
+            max_redirects: 0,
+            ..self
+        }
+    }
+}
+
+/// The response of [`Host::fetch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchResponse {
+    /// The HTTP status code of the last response.
+    pub status: u16,
+    /// The body of the last response.
+    pub body: Vec<u8>,
+    /// The value of the `Content-Type` header, if any.
+    pub content_type: Option<Text>,
+    /// The URL of the last response, after each followed redirect.
+    pub final_url: Text,
+    /// The absolute target of a redirect response that the host did not
+    /// follow. `None` for each other response.
+    pub location: Option<Text>,
+}
+
+impl FetchResponse {
+    /// Returns `true` for a status from 200 to 299.
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// Returns `true` for a status from 300 to 399 with a target.
+    pub fn is_redirect(&self) -> bool {
+        (300..400).contains(&self.status) && self.location.is_some()
+    }
 }
 
 /// The services that a conversion gets from its environment.
@@ -169,6 +265,42 @@ pub trait Host: Send {
         Err(Error::Http {
             url: Text::from(url),
             message: Text::from("network access is not available"),
+        })
+    }
+
+    /// Returns `true` when [`Host::fetch`] sends one request for a request
+    /// with [`FetchRequest::max_redirects`] 0 and gives a redirect response
+    /// as the result. [`PolicyHost`] needs that to check each redirect
+    /// target. The default is `false`, because the default [`Host::fetch`]
+    /// calls [`Host::fetch_url`], which can follow redirects that no check
+    /// sees.
+    fn supports_single_hop_fetch(&self) -> bool {
+        false
+    }
+
+    /// Fetches an `http` or `https` URL with limits, and gives the status
+    /// and the redirect target.
+    ///
+    /// A host that checks URLs, for example [`PolicyHost`], calls the inner
+    /// host with [`FetchRequest::max_redirects`] 0 and follows each
+    /// redirect itself, so that it checks each URL.
+    ///
+    /// The default calls [`Host::fetch_url`], so that a host that has only
+    /// `fetch_url` keeps its behaviour. Its response has the status 200.
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        let (body, content_type) = self.fetch_url(request.url, request.headers)?;
+        if body.len() as u64 > request.max_bytes {
+            return Err(Error::Http {
+                url: Text::from(request.url),
+                message: Text::from(format!("the response exceeds {} bytes", request.max_bytes)),
+            });
+        }
+        Ok(FetchResponse {
+            status: 200,
+            body,
+            content_type,
+            final_url: Text::from(request.url),
+            location: None,
         })
     }
 
@@ -564,6 +696,12 @@ impl Default for CommonState {
     }
 }
 
+/// A deferred load of the translation table: see [`Context::set_lazy_translations`].
+///
+/// The loader gets the context and sets the table with
+/// [`Context::set_translations`] or [`Context::set_translation_missing`].
+pub type TranslationLoader = Box<dyn FnOnce(&mut Context) + Send>;
+
 /// The environment of one conversion.
 ///
 /// A reader or a writer does all input, output and logging through this type.
@@ -579,6 +717,8 @@ pub struct Context {
     log: Vec<LogMessage>,
     held: Vec<MessageHold>,
     missing_translation: Option<(Text, Text)>,
+    /// The loader of [`Context::set_lazy_translations`], until the first term lookup.
+    pending_translations: Option<TranslationLoader>,
     compat: CompatMode,
     source_map: SourceMap,
     span_table: SpanTable,
@@ -655,6 +795,7 @@ impl Context {
     /// Reports a warning each time a configured table has no entry for the label.
     /// Returns empty text for a missing entry.
     pub fn term(&mut self, term: Term) -> Text {
+        self.load_pending_translations();
         self.report_missing_translation();
         let key = term.key();
         let Some(translations) = &self.state.translations else {
@@ -672,14 +813,76 @@ impl Context {
     }
 
     /// Sets the table for a new translation phase. Uses English if the table is absent.
+    ///
+    /// The call replaces a loader of [`Context::set_lazy_translations`].
     pub fn set_translations(&mut self, translations: Option<BTreeMap<Text, Text>>) {
+        self.pending_translations = None;
         self.state.translations = translations;
         self.missing_translation = None;
     }
 
+    /// Starts a new translation phase whose table `loader` sets on the first
+    /// term lookup. A conversion that looks up no term does not load the table.
+    ///
+    /// Until the load, the phase uses English, as after `set_translations(None)`.
+    /// [`Context::set_translations`] and [`Context::set_translation_missing`]
+    /// replace the loader.
+    ///
+    /// ```
+    /// use weavon_core::{Context, Term};
+    ///
+    /// let mut context = Context::pure();
+    /// context.set_lazy_translations(Box::new(|context: &mut Context| {
+    ///     context.set_translations(Some([("Figure".into(), "Abbildung".into())].into()));
+    /// }));
+    /// assert!(context.state.translations.is_none());
+    /// assert_eq!(context.term(Term::Figure), "Abbildung");
+    /// ```
+    pub fn set_lazy_translations(&mut self, loader: TranslationLoader) {
+        self.set_translations(None);
+        self.pending_translations = Some(loader);
+    }
+
+    /// Runs the loader of [`Context::set_lazy_translations`] now, if it did not
+    /// run yet. Call it before a direct read of `state.translations`.
+    pub fn load_pending_translations(&mut self) {
+        if let Some(loader) = self.pending_translations.take() {
+            loader(self);
+        }
+    }
+
+    /// Returns the translation table of the current phase, after the loader
+    /// of [`Context::set_lazy_translations`] ran. `None` means English. Use
+    /// it in place of a direct read of `state.translations`, which is still
+    /// `None` while the loader waits.
+    ///
+    /// ```
+    /// use weavon_core::Context;
+    ///
+    /// let mut context = Context::pure();
+    /// context.set_lazy_translations(Box::new(|context: &mut Context| {
+    ///     context.set_translations(Some([("Figure".into(), "Abbildung".into())].into()));
+    /// }));
+    /// let table = context.translations_loaded();
+    /// assert_eq!(table.and_then(|t| t.get("Figure")).map(|v| v.as_str()), Some("Abbildung"));
+    /// ```
+    pub fn translations_loaded(&mut self) -> Option<&BTreeMap<Text, Text>> {
+        self.load_pending_translations();
+        self.state.translations.as_ref()
+    }
+
+    /// Returns `true` while a loader of [`Context::set_lazy_translations`] waits
+    /// for the first term lookup.
+    pub fn has_pending_translations(&self) -> bool {
+        self.pending_translations.is_some()
+    }
+
     /// Records a missing table for a new translation phase.
     /// The first term lookup reports the locale and path.
+    ///
+    /// The call replaces a loader of [`Context::set_lazy_translations`].
     pub fn set_translation_missing(&mut self, locale: Text, path: Text) {
+        self.pending_translations = None;
         self.state.translations = Some(BTreeMap::new());
         self.missing_translation = Some((locale, path));
         for hold in &mut self.held {
@@ -713,6 +916,7 @@ impl Context {
             log: Vec::new(),
             held: Vec::new(),
             missing_translation: None,
+            pending_translations: None,
             compat: CompatMode::default(),
             source_map: SourceMap::new(),
             span_table: SpanTable::new(),

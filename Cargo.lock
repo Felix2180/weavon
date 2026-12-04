@@ -551,6 +551,7 @@ dependencies = [
 name = "weavon-archive"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "quick-xml",
  "weavon-ast",
  "weavon-core",
@@ -655,6 +656,7 @@ dependencies = [
 name = "weavon-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "nix",
  "serde_json",
  "weavon-ast",
@@ -742,6 +744,7 @@ dependencies = [
  "flate2",
  "serde",
  "serde_json",
+ "weavon-ast",
 ]
 
 [[package]]
@@ -879,6 +882,7 @@ dependencies = [
 name = "weavon-math"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "weavon-ast",
 ]
 
@@ -1060,6 +1064,7 @@ dependencies = [
 name = "weavon-typst"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde_json",
  "weavon-ast",
  "weavon-core",

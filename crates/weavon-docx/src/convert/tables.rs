@@ -4,7 +4,7 @@ use weavon_ast::{
 };
 use weavon_core::{Error, Result};
 
-use super::parts::RelsMap;
+use super::parts::PartRels;
 use super::{BodyItem, Converter};
 use crate::ns::DocxNs;
 use crate::xml::ElemRef;
@@ -15,7 +15,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         tbl: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
     ) -> Result<(Box<Table>, Option<i64>)> {
         // A list in a cell resets deeper lists in the enclosing document.
         // The cell keeps its own item counts.

@@ -17,7 +17,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             while self
                 .tokens
                 .get(at)
-                .is_some_and(|tok| matches!(tok.kind, Kind::Space | Kind::Newline))
+                .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline))
             {
                 at += 1;
             }
@@ -25,7 +25,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if !self
                 .tokens
                 .get(at)
-                .is_some_and(|tok| tok.kind == Kind::Open)
+                .is_some_and(|tok| tok.kind() == Kind::Open)
             {
                 return false;
             }
@@ -36,18 +36,18 @@ impl<'a, 'c> Parser<'a, 'c> {
             return self
                 .tokens
                 .get(end + 1)
-                .is_some_and(|tok| tok.kind == Kind::Close);
+                .is_some_and(|tok| tok.kind() == Kind::Close);
         }
         let mut tokens = self
             .scan()
             .skip(skip)
-            .skip_while(|tok| matches!(tok.kind, Kind::Space | Kind::Newline));
-        if tokens.next().is_none_or(|tok| tok.kind != Kind::Open) {
+            .skip_while(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline));
+        if tokens.next().is_none_or(|tok| tok.kind() != Kind::Open) {
             return false;
         }
         let mut nesting = 1usize;
         for tok in tokens.by_ref() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close => {
                     nesting -= 1;
@@ -58,19 +58,19 @@ impl<'a, 'c> Parser<'a, 'c> {
                 _ => {}
             }
         }
-        nesting == 0 && tokens.next().is_some_and(|tok| tok.kind == Kind::Close)
+        nesting == 0 && tokens.next().is_some_and(|tok| tok.kind() == Kind::Close)
     }
 
     #[inline]
     pub(super) fn peek_kind(&mut self) -> R<Option<Kind>> {
         self.expand()?;
-        Ok(self.peek_raw().map(|tok| tok.kind))
+        Ok(self.peek_raw().map(|tok| tok.kind()))
     }
 
     #[inline]
     pub(super) fn skip_spaces(&mut self) {
         while matches!(
-            self.peek_raw().map(|tok| tok.kind),
+            self.peek_raw().map(|tok| tok.kind()),
             Some(Kind::Space | Kind::Newline | Kind::Comment)
         ) {
             self.bump();
@@ -80,7 +80,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     #[inline]
     pub(super) fn skip_blank(&mut self) {
         while matches!(
-            self.peek_raw().map(|tok| tok.kind),
+            self.peek_raw().map(|tok| tok.kind()),
             Some(Kind::Space | Kind::Newline | Kind::Comment | Kind::Par)
         ) {
             self.bump();
@@ -90,14 +90,17 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// Skips the spaces after a control word, as TeX does.
     #[inline]
     pub(super) fn skip_word_spaces(&mut self) {
-        while matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Space)) {
+        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
             self.bump();
         }
     }
 
     #[inline]
     pub(super) fn star(&mut self) -> bool {
-        if matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Other('*'))) {
+        if matches!(
+            self.peek_raw().map(|tok| tok.kind()),
+            Some(Kind::Other('*'))
+        ) {
             self.bump();
             true
         } else {
@@ -110,7 +113,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn argument_tokens(&mut self) -> Option<Vec<Tok>> {
         self.skip_spaces();
         let next = *self.peek_raw()?;
-        match next.kind {
+        match next.kind() {
             Kind::Open => {
                 self.bump();
                 Some(self.tokens_until_close())
@@ -121,12 +124,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let text = self.tok_text(&tok);
                 let mut letters: Vec<Tok> = text
                     .char_indices()
-                    .zip(tok.column..)
-                    .map(|((offset, ch), column)| Tok {
-                        kind: Kind::Letters,
-                        span: tok.span.slice(offset, ch.len_utf8()),
-                        column,
-                        ..tok
+                    .map(|(offset, ch)| {
+                        Tok::with_meta(
+                            Kind::Letters,
+                            tok.span.slice(offset, ch.len_utf8()),
+                            tok.depth,
+                            tok.frozen,
+                        )
                     })
                     .collect();
                 let first = letters.remove(0);
@@ -147,7 +151,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut nesting = 0usize;
         let mut out = Vec::new();
         while let Some(tok) = self.bump() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close if nesting == 0 => return (out, true),
                 Kind::Close => nesting -= 1,
@@ -163,7 +167,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn skip_until_close_or_end(&mut self) -> bool {
         let mut nesting = 0usize;
         while let Some(tok) = self.bump() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close if nesting == 0 => return true,
                 Kind::Close => nesting -= 1,
@@ -188,7 +192,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// true when a line end is among them.
     pub(super) fn bracket_gap(&self) -> Option<(usize, bool)> {
         let first = self.peek_raw()?;
-        match first.kind {
+        match first.kind() {
             Kind::Other('[') => {
                 self.scanned.set(self.scanned.get() + 1);
                 return Some((0, false));
@@ -203,7 +207,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let gap = skip_option_gap(&mut tokens, usize::MAX);
         tokens
             .next()
-            .filter(|tok| tok.kind == Kind::Other('['))
+            .filter(|tok| tok.kind() == Kind::Other('['))
             .map(|_| gap)
     }
 
@@ -234,13 +238,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(start) = self.peek_raw() else {
             return false;
         };
-        if start.kind != Kind::Other('[') {
+        if start.kind() != Kind::Other('[') {
             return false;
         }
         self.bump();
         let mut nesting = 0usize;
         while let Some(tok) = self.bump() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close => nesting = nesting.saturating_sub(1),
                 Kind::Other(']') if nesting == 0 => break,
@@ -254,14 +258,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn bracket_tokens(&mut self) -> Option<Vec<Tok>> {
         self.skip_to_bracket();
         let start = self.peek_raw()?;
-        if start.kind != Kind::Other('[') {
+        if start.kind() != Kind::Other('[') {
             return None;
         }
         self.bump();
         let mut nesting = 0usize;
         let mut out = Vec::new();
         while let Some(tok) = self.bump() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close => nesting = nesting.saturating_sub(1),
                 Kind::Other(']') if nesting == 0 => break,
@@ -287,9 +291,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             && self.skips.is_empty()
             && self.recorders.is_empty()
             && let Some([open, inner, close]) = self.tokens.get(self.position..self.position + 3)
-            && open.kind == Kind::Open
-            && !matches!(inner.kind, Kind::Open | Kind::Close)
-            && close.kind == Kind::Close
+            && open.kind() == Kind::Open
+            && !matches!(inner.kind(), Kind::Open | Kind::Close)
+            && close.kind() == Kind::Close
         {
             self.position += 3;
             self.bumps += 3;
@@ -300,7 +304,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(&next) = self.peek_raw() else {
             return;
         };
-        match next.kind {
+        match next.kind() {
             Kind::Open => {
                 self.bump();
                 self.skip_until_close_or_end();
@@ -312,12 +316,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let mut chars = text.chars();
                 if let Some(first_ch) = chars.next() {
                     let first_len = first_ch.len_utf8();
-                    let rest = Tok {
-                        kind: Kind::Letters,
-                        span: tok.span.slice(first_len, text.len() - first_len),
-                        column: tok.column + 1,
-                        ..tok
-                    };
+                    let rest = Tok::with_meta(
+                        Kind::Letters,
+                        tok.span.slice(first_len, text.len() - first_len),
+                        tok.depth,
+                        tok.frozen,
+                    );
                     self.pending.push(rest);
                 }
             }
@@ -338,7 +342,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             && self
                 .tokens
                 .get(self.position)
-                .is_some_and(|tok| tok.kind == Kind::Open && tok.span.is_source())
+                .is_some_and(|tok| tok.kind() == Kind::Open && tok.span.is_source())
         {
             // Fast path: scan contiguous source tokens until matching `}` when
             // no macro-expandable token (`Word`, or `Symbol` with macros) appears.
@@ -354,7 +358,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if !tok.span.is_source() || tok.span.byte_start() != expected_byte {
                     break;
                 }
-                match tok.kind {
+                match tok.kind() {
                     Kind::Word => break,
                     Kind::Symbol(_) if check_symbols => break,
                     Kind::Open => nesting += 1,
@@ -385,7 +389,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         mut keep: impl FnMut(&Tok) -> bool,
     ) -> R<Text> {
         self.skip_spaces();
-        if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+        if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             return Ok(self.argument_source_text());
         }
         self.bump();
@@ -432,7 +436,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// that nested arguments are not copied.
     pub(super) fn argument_inlines_untrimmed(&mut self) -> R<Vec<Inline>> {
         self.skip_spaces();
-        if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+        if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             self.bump();
             self.skip_stream_noops();
             let inlines = if self.whole_group_after(0) {
@@ -444,7 +448,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(inlines);
         }
         let tokens = self.argument_tokens().unwrap_or_default();
-        if tokens.first().is_some_and(|tok| tok.kind == Kind::Word) {
+        if tokens.first().is_some_and(|tok| tok.kind() == Kind::Word) {
             self.skip_word_spaces();
         }
         self.inlines_of(tokens)
@@ -466,7 +470,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.skip_to_bracket();
         if !self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other('['))
+            .is_some_and(|tok| tok.kind() == Kind::Other('['))
         {
             return Ok(None);
         }
@@ -474,7 +478,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let inlines = self.nested(|parser| parser.inlines(Until::Bracket))?;
         if self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other(']'))
+            .is_some_and(|tok| tok.kind() == Kind::Other(']'))
         {
             self.bump();
         }
@@ -484,7 +488,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// The blocks of a required argument, read in place.
     pub(super) fn argument_blocks(&mut self) -> R<Vec<Block>> {
         self.skip_spaces();
-        if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+        if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             let whole = self.whole_group_ahead();
             self.bump();
             let blocks = if whole {
@@ -503,7 +507,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// `\noindent` and `\maketitle`.
     pub(super) fn skip_group(&mut self) {
         self.skip_spaces();
-        if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+        if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             self.bump();
             self.skip_until_close_or_end();
         }
@@ -513,7 +517,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// the group.
     pub(super) fn close_group(&mut self) -> R<()> {
         match self.peek_raw() {
-            Some(tok) if tok.kind == Kind::Close => {
+            Some(tok) if tok.kind() == Kind::Close => {
                 self.bump();
                 Ok(())
             }
@@ -553,7 +557,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn require_link_text(&mut self) -> R<()> {
         self.skip_spaces();
         let paragraph_gap = self.peek_raw().is_some_and(|tok| {
-            tok.kind == Kind::Par && self.tok_text(tok).bytes().filter(|&b| b == b'\n').count() > 1
+            tok.kind() == Kind::Par
+                && self.tok_text(tok).bytes().filter(|&b| b == b'\n').count() > 1
         });
         self.skip_blank();
         if self.peek_raw().is_none() {
@@ -587,7 +592,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else {
             format!("Symbol \"{}\"", self.tok_text(tok))
         };
-        let (line, column) = (tok.line, tok.column);
+        let (line, column) = self.tok_position(tok);
         let source = if self.source_name.is_empty() {
             String::new()
         } else {
@@ -609,7 +614,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// A parse error at `tok`, with the source line and a caret, as Pandoc
     /// prints it.
     pub(super) fn error_at(&self, tok: &Tok, message: &str) -> Stop {
-        self.error_at_position(tok.line, tok.column, message)
+        let (line, column) = self.tok_position(tok);
+        self.error_at_position(line, column, message)
     }
 
     pub(super) fn error_at_position(&self, line: u32, column: u32, message: &str) -> Stop {
@@ -633,13 +639,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         )
     }
 
-    pub(super) fn macro_not_found(&self, call: &Tok, paragraph: bool) -> Stop {
+    pub(super) fn macro_not_found(&self, call: &Tok, origin: Origin, paragraph: bool) -> Stop {
         let call_text = self.tok_text(call);
         let name = self.tok_word(call).unwrap_or(call_text);
         let prefix = if paragraph { "() or " } else { "" };
-        let (line, column) = (call.line, call.column);
+        let (line, column) = self.resolve_origin(origin);
         let spelling = weavon_ast::json::show_string(call_text);
-        self.error_at(call, &format!(
+        self.error_at_position(line, column, &format!(
             "unexpected {prefix}Tok (line {line}, column {column}) (CtrlSeq \"{name}\") {spelling}\nexpecting end of input\nMacro not found"
         ))
     }
@@ -661,13 +667,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         let mut tokens = self.scan().skip(skip).peekable();
         let blank = |tok: &&Tok| {
-            matches!(tok.kind, Kind::Space)
-                || (!grammar.spaces_only && matches!(tok.kind, Kind::Newline | Kind::Comment))
+            matches!(tok.kind(), Kind::Space)
+                || (!grammar.spaces_only && matches!(tok.kind(), Kind::Newline | Kind::Comment))
         };
         if grammar.star
             && tokens
                 .peek()
-                .is_some_and(|tok| tok.kind == Kind::Other('*'))
+                .is_some_and(|tok| tok.kind() == Kind::Other('*'))
         {
             tokens.next();
         }
@@ -680,13 +686,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         if grammar.options == ArgumentOptions::MultiCitation {
             for _ in 0..2 {
-                if tokens.next_if(|tok| tok.kind == Kind::Other('(')).is_none() {
+                if tokens
+                    .next_if(|tok| tok.kind() == Kind::Other('('))
+                    .is_none()
+                {
                     break;
                 }
                 if !tokens
                     .by_ref()
                     .take(MAX_OPTION_TOKENS)
-                    .any(|tok| tok.kind == Kind::Other(')'))
+                    .any(|tok| tok.kind() == Kind::Other(')'))
                 {
                     return Ok(());
                 }
@@ -698,11 +707,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             if grammar.options == ArgumentOptions::Hyperref
                 && tokens
                     .peek()
-                    .is_some_and(|tok| tok.kind == Kind::Other('['))
+                    .is_some_and(|tok| tok.kind() == Kind::Other('['))
             {
                 return Ok(());
             }
-            while let Some(open) = tokens.next_if(|tok| tok.kind == Kind::Other('[')) {
+            while let Some(open) = tokens.next_if(|tok| tok.kind() == Kind::Other('[')) {
                 options += 1;
                 if grammar.options == ArgumentOptions::Graphics && options > 1 {
                     return Err(self.error_at(open, "unexpected ["));
@@ -711,7 +720,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let closed = tokens
                     .by_ref()
                     .take(MAX_OPTION_TOKENS)
-                    .any(|tok| match tok.kind {
+                    .any(|tok| match tok.kind() {
                         Kind::Open => {
                             nesting += 1;
                             false
@@ -734,37 +743,38 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         let Some(mut tok) = tokens.next() else {
-            if let Some(call) = &self.expansion_call {
-                return Err(self.macro_not_found(call, false));
+            if let Some((call, origin)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, false));
             }
             return self.ends_inside("unexpected ()");
         };
-        if tok.kind == Kind::Par
+        if tok.kind() == Kind::Par
             && (!grammar.spaces_only
                 || (grammar.options == ArgumentOptions::Graphics && options > 0))
         {
             if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
                 return self.ends_inside("unexpected ()");
             }
-            if let Some(call) = &self.expansion_call {
-                return Err(self.macro_not_found(call, true));
+            if let Some((call, origin)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, true));
             }
             // Pandoc stops at the line after the first blank line.
-            return self.stop_at(tok.line + 2, 1, "unexpected ()");
+            let (line, _) = self.tok_position(tok);
+            return self.stop_at(line + 2, 1, "unexpected ()");
         }
-        let is_name = |tok: &Tok| matches!(tok.kind, Kind::Word | Kind::Symbol(_));
+        let is_name = |tok: &Tok| matches!(tok.kind(), Kind::Word | Kind::Symbol(_));
         match grammar.required {
-            ArgumentRule::Group if tok.kind == Kind::Open => return Ok(()),
+            ArgumentRule::Group if tok.kind() == Kind::Open => return Ok(()),
             ArgumentRule::Name if is_name(tok) => return Ok(()),
             ArgumentRule::NameOrGroup if is_name(tok) => return Ok(()),
-            ArgumentRule::NameOrGroup if tok.kind == Kind::Open => {
+            ArgumentRule::NameOrGroup if tok.kind() == Kind::Open => {
                 while tokens.next_if(blank).is_some() {}
                 let Some(inner) = tokens.next() else {
                     return Ok(());
                 };
                 tok = inner;
                 // A name with `@` is one name after `\makeatletter`.
-                if tok.kind == Kind::Symbol('@') {
+                if tok.kind() == Kind::Symbol('@') {
                     return Ok(());
                 }
                 if is_name(tok) {
@@ -772,7 +782,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     let Some(after) = tokens.next() else {
                         return Ok(());
                     };
-                    if matches!(after.kind, Kind::Close | Kind::Other('@')) {
+                    if matches!(after.kind(), Kind::Close | Kind::Other('@')) {
                         return Ok(());
                     }
                     tok = after;
@@ -780,20 +790,20 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             _ => {}
         }
-        if self.expands(tok) || (matches!(tok.kind, Kind::Par) && !grammar.spaces_only) {
+        if self.expands(tok) || (matches!(tok.kind(), Kind::Par) && !grammar.spaces_only) {
             return Ok(());
         }
-        if let Some(call) = &self.expansion_call {
-            return Err(self.macro_not_found(call, false));
+        if let Some((call, origin)) = &self.expansion_call {
+            return Err(self.macro_not_found(call, *origin, false));
         }
         let tok_text = self.tok_text(tok);
-        let mut shown = match tok.kind {
+        let mut shown = match tok.kind() {
             Kind::Newline | Kind::Par => Text::from("\n"),
             Kind::Comment => tok_text.trim_end_matches('\n').into(),
             _ => weavon_ast::Text::new(tok_text),
         };
-        if tok.kind == Kind::Word
-            && let Some(space) = tokens.next().filter(|next| next.kind == Kind::Space)
+        if tok.kind() == Kind::Word
+            && let Some(space) = tokens.next().filter(|next| next.kind() == Kind::Space)
         {
             shown.push_str(self.tok_text(space));
         }
@@ -812,7 +822,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn expands_raw_token(&self, tok: &Tok) -> bool {
-        match tok.kind {
+        match tok.kind() {
             Kind::Symbol(c) => {
                 if self.macros.is_empty() {
                     return false;
@@ -832,18 +842,18 @@ pub(super) fn name_in_cow<'a, 't>(
     pool: &TextPool,
 ) -> Option<std::borrow::Cow<'a, str>> {
     let mut first = tokens.next()?;
-    while first.kind == Kind::Space {
+    while first.kind() == Kind::Space {
         first = tokens.next()?;
     }
-    if first.kind != Kind::Open {
+    if first.kind() != Kind::Open {
         return None;
     }
     let second = tokens.next()?;
-    if second.kind == Kind::Close {
+    if second.kind() == Kind::Close {
         return Some(std::borrow::Cow::Borrowed(""));
     }
     let third = tokens.next()?;
-    if third.kind == Kind::Close {
+    if third.kind() == Kind::Close {
         if second.span.is_source() {
             let start = second.span.byte_start();
             return Some(std::borrow::Cow::Borrowed(
@@ -856,7 +866,7 @@ pub(super) fn name_in_cow<'a, 't>(
     name.push_str(second.text(input, pool));
     name.push_str(third.text(input, pool));
     for tok in tokens {
-        if tok.kind == Kind::Close {
+        if tok.kind() == Kind::Close {
             return Some(std::borrow::Cow::Owned(name));
         }
         name.push_str(tok.text(input, pool));
@@ -875,8 +885,8 @@ pub(super) fn name_in<'a>(
 pub(super) fn without_comments() -> impl FnMut(&Tok) -> bool {
     let mut comment = false;
     move |tok| {
-        let keep = tok.kind != Kind::Comment && !(comment && tok.kind == Kind::Newline);
-        comment = tok.kind == Kind::Comment;
+        let keep = tok.kind() != Kind::Comment && !(comment && tok.kind() == Kind::Newline);
+        comment = tok.kind() == Kind::Comment;
         keep
     }
 }
@@ -1010,12 +1020,12 @@ pub(super) fn skip_option_gap<'t>(
 ) -> (usize, bool) {
     let mut seen = 0;
     let mut skip = 0;
-    while let Some(tok) = tokens.next_if(|tok| match tok.kind {
+    while let Some(tok) = tokens.next_if(|tok| match tok.kind() {
         Kind::Space | Kind::Comment => true,
         Kind::Newline => seen < line_ends,
         _ => false,
     }) {
-        seen += usize::from(tok.kind == Kind::Newline);
+        seen += usize::from(tok.kind() == Kind::Newline);
         skip += 1;
     }
     (skip, seen > 0)

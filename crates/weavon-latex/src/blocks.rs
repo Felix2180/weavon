@@ -2,13 +2,13 @@
 
 use std::borrow::Cow;
 
-use crate::frag::{Doc, cr, empty, flush, literal, nest, vcat, vsep};
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
 use weavon_core::{Extension, LogMessage, Result, TopLevelDivision};
-use weavon_highlight::{FormatOptions, HighlightedCode, Registry};
+use weavon_layout::Tape;
 
 use crate::LatexWriter;
 use crate::escape::{StringContext, to_label};
+use crate::highlight::{Highlight, highlight_escape};
 use crate::inlines::is_invalid_in_bookmark;
 
 /// A string of `LANGUAGE_TEXT`: its start and end byte offsets.
@@ -369,24 +369,6 @@ pub(crate) fn listings_attributes(attr: &Attr) -> impl Iterator<Item = (&str, &s
 static LINE_BREAK: Inline = Inline::LineBreak;
 static SPACE: Inline = Inline::Space;
 
-/// Wraps a block in the environments of its `lang` and `dir` attributes.
-pub(crate) fn language_and_direction(attr: &Attr, mut contents: Doc) -> Doc {
-    if let Some(name) = attr.get("lang").and_then(crate::lang::babel_name) {
-        contents = literal(format!("\\begin{{otherlanguage}}{{{name}}}"))
-            .above_blank(contents)
-            .above_blank(literal("\\end{otherlanguage}"));
-    }
-    match attr.get("dir") {
-        Some("rtl") => literal("\\begin{RTL}")
-            .above(contents)
-            .above(literal("\\end{RTL}")),
-        Some("ltr") => literal("\\begin{LTR}")
-            .above(contents)
-            .above(literal("\\end{LTR}")),
-        _ => contents,
-    }
-}
-
 /// Splits code into lines. A final newline gives no empty line.
 fn code_lines(code: &str) -> impl Iterator<Item = &str> {
     code.strip_suffix('\n').unwrap_or(code).split('\n')
@@ -408,126 +390,198 @@ pub(crate) fn is_known_language(name: &str) -> bool {
         .is_ok()
 }
 
-/// Escapes code for the `Highlighting` environment.
-pub(crate) fn highlight_escape(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    for c in code.chars() {
-        match c {
-            '\\' => out.push_str("\\textbackslash{}"),
-            '{' | '}' | '&' | '%' | '#' | '_' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '^' => out.push_str("\\^{}"),
-            '~' => out.push_str("\\textasciitilde{}"),
-            '<' => out.push_str("\\textless{}"),
-            '>' => out.push_str("\\textgreater{}"),
-            '\'' => out.push_str("\\textquotesingle{}"),
-            '`' => out.push_str("\\textasciigrave{}"),
-            '-' => out.push_str("{-}"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// The options of the highlighter for a code element with `attr`.
-pub(crate) fn format_options(attr: &Attr, language: &str) -> FormatOptions {
-    let classes: Vec<String> = attr.classes.iter().map(|c| c.to_string()).collect();
-    let key_values: Vec<(String, String)> = attr
-        .attributes
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-    FormatOptions::from_attr("", &classes, &key_values, language)
-}
-
-/// The result of [`LatexWriter::highlight`] for code with a syntax.
-pub(crate) enum Highlight {
-    /// The highlighted code.
-    Code(HighlightedCode),
-    /// The highlighter failed.
-    Failed,
-}
-
 impl LatexWriter<'_> {
-    /// Highlights code with the classes of `attr` when the options ask for
-    /// highlighting. `None` means that the writer does not highlight the
-    /// code. A highlighter error gives a warning and [`Highlight::Failed`],
-    /// as Pandoc gives plain `verbatim` or `\texttt` code then.
-    pub(crate) fn highlight(&mut self, attr: &Attr, code: &str) -> Option<Highlight> {
-        if self.options.listings {
-            return None;
-        }
-        self.options.highlight_style.as_ref()?;
-        let registry = self
-            .registry
-            .as_ref()
-            .unwrap_or_else(|| Registry::embedded());
-        match registry.highlight_classes(&attr.classes, code, self.max_depth)? {
-            Ok(highlighted) => Some(Highlight::Code(highlighted)),
-            Err(error) => {
-                self.warnings
-                    .push(LogMessage::CouldNotHighlight(error.into()));
-                Some(Highlight::Failed)
-            }
-        }
-    }
-
-    /// Renders a list of blocks, separated by blank lines.
-    pub(crate) fn blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
-        self.blocks_after(Vec::new(), blocks)
-    }
-
-    /// Renders blocks after documents that are already rendered.
-    pub(crate) fn blocks_after<'b>(
+    /// Wraps the output of `body` in the environments of `attr`'s `lang` and `dir`.
+    pub(crate) fn write_language_and_direction(
         &mut self,
-        mut docs: Vec<Doc>,
-        blocks: impl IntoIterator<Item = &'b Block>,
-    ) -> Result<Doc> {
-        for block in blocks {
-            docs.push(self.block_with_notes(block)?);
+        attr: &Attr,
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let dir = match attr.get("dir") {
+            Some("rtl") => Some("RTL"),
+            Some("ltr") => Some("LTR"),
+            _ => None,
+        };
+        let lang = attr.get("lang").and_then(crate::lang::babel_name);
+        if let Some(dir) = dir {
+            self.out.text_parts(&["\\begin{", dir, "}"]);
+            self.out.cr();
         }
-        Ok(vsep(docs))
-    }
-
-    /// Renders one block of a list of blocks, with the texts of the notes
-    /// in notes after it.
-    pub(crate) fn block_with_notes(&mut self, block: &Block) -> Result<Doc> {
-        self.empty_line = true;
-        let after_hfill =
-            self.in_definition && matches!(block, Block::BulletList(_) | Block::OrderedList(..));
-        let mut doc = self.block(block)?;
-        if after_hfill {
-            doc = literal("\\hfill").above(doc);
+        if let Some(name) = lang {
+            self.out.text_parts(&["\\begin{otherlanguage}{", name, "}"]);
+            self.out.blankline();
         }
-        if !self.in_note && !self.block_notes.is_empty() {
-            doc = doc.above(crate::footnote_texts(std::mem::take(&mut self.block_notes)));
+        let result = body(self);
+        if lang.is_some() {
+            self.out.blankline();
+            self.out.text("\\end{otherlanguage}");
         }
-        Ok(doc)
-    }
-
-    pub(crate) fn block(&mut self, block: &Block) -> Result<Doc> {
-        self.enter()?;
-        let result = self.block_inner(block);
-        self.leave();
+        if let Some(dir) = dir {
+            self.out.cr();
+            self.out.text_parts(&["\\end{", dir, "}"]);
+        }
         result
     }
 
-    fn block_inner(&mut self, block: &Block) -> Result<Doc> {
-        Ok(match block {
-            Block::Plain(inlines) => self.inlines(inlines)?,
+    /// Writes one item of a `vsep` sequence into `self.out`.
+    ///
+    /// Streams directly for the first item and for items known to emit at least
+    /// one event. Records potentially empty later items into a pooled tape so
+    /// an empty item never leaves a trailing blank line.
+    pub(crate) fn write_vsep_item(
+        &mut self,
+        wrote: &mut bool,
+        definitely_non_empty: bool,
+        render: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        if !*wrote {
+            let mark = self.out.mark();
+            render(self)?;
+            if self.out.wrote_since(mark) {
+                *wrote = true;
+            }
+            return Ok(());
+        }
+        if definitely_non_empty {
+            self.out.blankline();
+            let mark = self.out.mark();
+            render(self)?;
+            debug_assert!(
+                self.out.wrote_since(mark),
+                "definitely_non_empty block wrote nothing"
+            );
+            return Ok(());
+        }
+        let tape = self.record(render)?;
+        if !tape.is_empty() {
+            self.out.blankline();
+            self.emit(tape);
+        } else {
+            self.out.recycle(tape);
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when `block` is guaranteed to emit at least one layout event.
+    pub(crate) fn block_definitely_non_empty(&self, block: &Block) -> bool {
+        match block {
+            Block::HorizontalRule | Block::CodeBlock(_) | Block::Table(_) => true,
+            Block::BulletList(items) => !items.is_empty(),
+            Block::OrderedList(b) => !b.1.is_empty(),
+            Block::DefinitionList(items) => !items.is_empty(),
+            Block::BlockQuote(blocks) => {
+                !self.beamer
+                    || !matches!(
+                        blocks.as_slice(),
+                        [
+                            Block::BulletList(_)
+                                | Block::OrderedList(..)
+                                | Block::DefinitionList(_)
+                        ]
+                    )
+            }
+            Block::Header(b) => self.adjusted_header_level(b.0) <= 5,
             Block::Para(inlines)
                 if inlines.is_empty()
                     && self.options.extensions.contains(Extension::EmptyParagraphs) =>
             {
-                literal("\\hfill\\par")
+                true
+            }
+            Block::Para(inlines) if self.beamer && is_pause(inlines) => true,
+            Block::Para(inlines) | Block::Plain(inlines) => {
+                !self.skip_invalid
+                    && !self.skip_notes
+                    && inlines.iter().any(|inline| {
+                        matches!(inline, Inline::Str(text) if !text.is_empty())
+                            || matches!(
+                                inline,
+                                Inline::Space
+                                    | Inline::SoftBreak
+                                    | Inline::Code(_)
+                                    | Inline::Math(..)
+                            )
+                    })
+            }
+            Block::LineBlock(_) | Block::RawBlock(_) | Block::Figure(_) | Block::Div(_) => false,
+        }
+    }
+
+    /// Renders a slice of blocks into `self.out`, separated by blank lines.
+    pub(crate) fn write_blocks(&mut self, blocks: &[Block]) -> Result<()> {
+        let mut wrote = false;
+        self.write_blocks_after(&mut wrote, blocks)
+    }
+
+    /// Renders an iterator of blocks into `self.out`, separated by blank lines.
+    pub(crate) fn write_blocks_iter<'b>(
+        &mut self,
+        blocks: impl IntoIterator<Item = &'b Block>,
+    ) -> Result<()> {
+        let mut wrote = false;
+        self.write_blocks_after(&mut wrote, blocks)
+    }
+
+    /// Appends blocks to a `vsep` sequence already tracked by `wrote`.
+    pub(crate) fn write_blocks_after<'b>(
+        &mut self,
+        wrote: &mut bool,
+        blocks: impl IntoIterator<Item = &'b Block>,
+    ) -> Result<()> {
+        for block in blocks {
+            let non_empty = self.block_definitely_non_empty(block);
+            self.write_vsep_item(wrote, non_empty, |w| w.write_block_with_notes(block))?;
+        }
+        Ok(())
+    }
+
+    /// Renders one block of a list of blocks, with the texts of notes in notes after it.
+    pub(crate) fn write_block_with_notes(&mut self, block: &Block) -> Result<()> {
+        self.empty_line = true;
+        let mark = self.out.mark();
+        let after_hfill =
+            self.in_definition && matches!(block, Block::BulletList(_) | Block::OrderedList(..));
+        if after_hfill {
+            self.out.text("\\hfill");
+            let deferred = self.out.defer_cr();
+            let result = self.write_block(block);
+            self.out.end_deferred_cr(deferred);
+            result?;
+        } else {
+            self.write_block(block)?;
+        }
+        if !self.in_note && !self.block_notes.is_empty() {
+            let notes = std::mem::take(&mut self.block_notes);
+            if self.out.wrote_since(mark) {
+                self.out.cr();
+            }
+            self.write_footnote_texts(notes);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_block(&mut self, block: &Block) -> Result<()> {
+        self.enter()?;
+        let result = self.write_block_inner(block);
+        self.leave();
+        result
+    }
+
+    fn write_block_inner(&mut self, block: &Block) -> Result<()> {
+        match block {
+            Block::Plain(inlines) => self.write_inlines(inlines),
+            Block::Para(inlines)
+                if inlines.is_empty()
+                    && self.options.extensions.contains(Extension::EmptyParagraphs) =>
+            {
+                self.out.text("\\hfill\\par");
+                Ok(())
             }
             Block::Para(inlines) => {
                 if self.beamer && is_pause(inlines) {
-                    literal("\\pause")
+                    self.out.text("\\pause");
+                    Ok(())
                 } else {
-                    self.inlines(inlines)?
+                    self.write_inlines(inlines)
                 }
             }
             Block::LineBlock(lines) => {
@@ -538,24 +592,25 @@ impl LatexWriter<'_> {
                     }
                     inlines.extend(line);
                 }
-                self.inline_seq(inlines.into_iter())?
+                self.write_inline_seq(inlines.into_iter())
             }
             Block::CodeBlock(b) => {
                 let (attr, code) = &**b;
-                self.code_block(attr, code)
+                self.write_code_block(attr, code);
+                Ok(())
             }
             Block::RawBlock(b) => {
                 let (format, text) = &**b;
                 if self.is_raw_tex(format) {
-                    literal(text.clone())
+                    self.out.text(text);
                 } else {
                     self.warnings
                         .push(LogMessage::BlockNotRendered(weavon_native::show_block(
                             block,
                             self.max_depth,
                         )));
-                    empty()
                 }
+                Ok(())
             }
             // In Beamer, a block quote that holds only a list switches the
             // incremental display of the list.
@@ -571,52 +626,54 @@ impl LatexWriter<'_> {
                     ) =>
             {
                 self.incremental = !self.incremental;
-                let result = self.blocks(blocks);
+                let result = self.write_blocks(blocks);
                 self.incremental = !self.incremental;
-                result?
+                result
             }
             Block::BlockQuote(blocks) => {
+                self.out.text("\\begin{quote}");
+                self.out.cr();
                 let was_in_quote = self.in_quote;
                 self.in_quote = true;
-                let contents = self.blocks(blocks);
+                let result = self.write_blocks(blocks);
                 self.in_quote = was_in_quote;
-                literal("\\begin{quote}")
-                    .above(contents?)
-                    .above(literal("\\end{quote}"))
+                result?;
+                self.out.cr();
+                self.out.text("\\end{quote}");
+                Ok(())
             }
-            Block::BulletList(items) => self.bullet_list(items)?,
+            Block::BulletList(items) => self.write_bullet_list(items),
             Block::OrderedList(b) => {
                 let (attributes, items) = &**b;
-                self.ordered_list(attributes, items)?
+                self.write_ordered_list(attributes, items)
             }
-            Block::DefinitionList(items) => self.definition_list(items)?,
+            Block::DefinitionList(items) => self.write_definition_list(items),
             Block::Header(b) => {
                 let (level, attr, inlines) = &**b;
-                self.header(*level, attr, inlines)?
+                self.write_header(*level, attr, inlines)
             }
             Block::HorizontalRule => {
-                literal("\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}")
+                self.out
+                    .text("\\begin{center}\\rule{0.5\\linewidth}{0.5pt}\\end{center}");
+                Ok(())
             }
-            Block::Table(table) => self.table(table)?,
+            Block::Table(table) => self.write_table(table),
             Block::Figure(b) => {
                 let (attr, caption, blocks) = &**b;
-                self.figure(attr, caption, blocks)?
+                self.write_figure(attr, caption, blocks)
             }
             Block::Div(b) => {
                 let (attr, blocks) = &**b;
-                self.div(attr, blocks)?
+                self.write_div(attr, blocks)
             }
-        })
+        }
     }
 
-    pub(crate) fn block_anchor(&self, identifier: &str) -> Doc {
-        if identifier.is_empty() {
-            empty()
-        } else {
-            literal(format!(
-                "\\protect\\phantomsection\\label{{{}}}",
-                to_label(identifier)
-            ))
+    pub(crate) fn write_block_anchor(&mut self, identifier: &str) {
+        if !identifier.is_empty() {
+            let label = to_label(identifier);
+            self.out
+                .text_parts(&["\\protect\\phantomsection\\label{", &label, "}"]);
         }
     }
 
@@ -628,13 +685,8 @@ impl LatexWriter<'_> {
         }
     }
 
-    fn code_block(&mut self, attr: &Attr, code: &str) -> Doc {
+    fn write_code_block(&mut self, attr: &Attr, code: &str) {
         self.saw_code = true;
-        let anchor = if attr.id.is_empty() || self.options.listings {
-            empty()
-        } else {
-            self.block_anchor(&attr.id) + literal("%")
-        };
         // A note needs the environment of `fancyvrb`. Code that holds the
         // end of the environment gets the highlighting environment.
         let verbatim = if self.in_note { "Verbatim" } else { "verbatim" };
@@ -648,11 +700,19 @@ impl LatexWriter<'_> {
         // a line end inside the flushed block. A template keeps it, because
         // it removes only a final line end outside the block.
         let mut inner_line_end = true;
-        let body = if literate {
+        self.out.open_flush();
+        if !attr.id.is_empty() && !self.options.listings {
+            self.write_block_anchor(&attr.id);
+            self.out.text("%");
+            self.out.cr();
+        }
+        if literate {
             self.usage.lhs = true;
-            literal("\\begin{code}")
-                .above(literal(code.to_owned()))
-                .above(literal("\\end{code}"))
+            self.out.text("\\begin{code}");
+            self.out.cr();
+            self.out.text(code);
+            self.out.cr();
+            self.out.text("\\end{code}");
         } else if self.options.listings {
             let mut options: Vec<String> = Vec::new();
             if let Some(language) = listings_language(attr) {
@@ -672,29 +732,29 @@ impl LatexWriter<'_> {
             if !attr.id.is_empty() {
                 options.push(format!("label={}", to_label(&attr.id)));
             }
-            let options = if options.is_empty() {
-                String::new()
+            if options.is_empty() {
+                self.out.text("\\begin{lstlisting}");
             } else {
-                format!("[{}]", options.join(", "))
-            };
-            literal(format!("\\begin{{lstlisting}}{options}"))
-                .above(literal(code.to_owned()))
-                .above(literal("\\end{lstlisting}"))
-        } else if let Some(highlight) = self.highlight(attr, code) {
+                let joined = options.join(", ");
+                self.out.text_parts(&["\\begin{lstlisting}[", &joined, "]"]);
+            }
+            self.out.cr();
+            self.out.text(code);
+            self.out.cr();
+            self.out.text("\\end{lstlisting}");
+        } else if let Some(highlight) = self.highlight(attr, code, false) {
             match highlight {
-                Highlight::Code(highlighted) => {
+                Highlight::Code(formatted) => {
                     self.usage.highlighting = true;
-                    let opts = format_options(attr, &highlighted.language);
-                    literal(weavon_highlight::format_latex_block(
-                        &opts,
-                        &highlighted.lines,
-                    ))
+                    self.out.text(&formatted);
                 }
                 Highlight::Failed => {
                     inner_line_end = false;
-                    literal(format!("\\begin{{{verbatim}}}"))
-                        .above(literal(code.to_owned()))
-                        .above(literal(format!("\\end{{{verbatim}}}")))
+                    self.out.text_parts(&["\\begin{", verbatim, "}"]);
+                    self.out.cr();
+                    self.out.text(code);
+                    self.out.cr();
+                    self.out.text_parts(&["\\end{", verbatim, "}"]);
                 }
             }
         } else if code.contains(&format!("\\end{{{verbatim}}}"))
@@ -705,263 +765,313 @@ impl LatexWriter<'_> {
             if has_number_lines(attr) {
                 options.push_str("numbers=left,,");
                 if let Some(start) = attr.get("startFrom") {
-                    options.push_str(&format!("firstnumber={start},"));
+                    options.push_str("firstnumber=");
+                    options.push_str(start);
+                    options.push(',');
                 }
             }
-            let mut lines = Vec::new();
-            for line in code_lines(code) {
-                if line.is_empty() {
-                    lines.push(String::new());
-                } else {
-                    lines.push(format!("\\NormalTok{{{}}}", highlight_escape(line)));
+            self.out.text("\\begin{Shaded}");
+            self.out.newline();
+            self.out
+                .text_parts(&["\\begin{Highlighting}[", &options, "]"]);
+            self.out.newline();
+            for (index, line) in code_lines(code).enumerate() {
+                if index > 0 {
+                    self.out.newline();
+                }
+                if !line.is_empty() {
+                    let escaped = highlight_escape(line);
+                    self.out.text_parts(&["\\NormalTok{", &escaped, "}"]);
                 }
             }
-            literal(format!(
-                "\\begin{{Shaded}}\n\\begin{{Highlighting}}[{options}]\n{}\n\\end{{Highlighting}}",
-                lines.join("\n")
-            ))
-            .above(literal("\\end{Shaded}"))
+            self.out.newline();
+            self.out.text("\\end{Highlighting}");
+            self.out.cr();
+            self.out.text("\\end{Shaded}");
         } else {
             inner_line_end = false;
-            literal(format!("\\begin{{{verbatim}}}"))
-                .above(literal(code.to_owned()))
-                .above(literal(format!("\\end{{{verbatim}}}")))
-        };
-        let mut doc = anchor.above(body);
-        if inner_line_end {
-            doc += cr();
+            self.out.text_parts(&["\\begin{", verbatim, "}"]);
+            self.out.cr();
+            self.out.text(code);
+            self.out.cr();
+            self.out.text_parts(&["\\end{", verbatim, "}"]);
         }
-        let doc = flush(doc);
-        if self.options.listings {
-            doc
-        } else {
-            doc + cr()
+        if inner_line_end {
+            self.out.cr();
+        }
+        self.out.close();
+        if !self.options.listings {
+            self.out.cr();
         }
     }
 
-    fn list_item(&mut self, blocks: &[Block], task_list: bool) -> Result<Doc> {
+    fn write_list_item(&mut self, blocks: &[Block], task_list: bool) -> Result<()> {
         let task = match blocks.split_first() {
             Some((Block::Plain(inlines) | Block::Para(inlines), tail)) if task_list => {
                 task_marker(inlines).map(|(marker, remaining)| (marker, remaining, tail))
             }
             _ => None,
         };
-        let contents = match task {
-            Some((marker, remaining, tail)) => {
-                let remaining = match remaining.split_first() {
-                    Some((Inline::Space, rest)) => rest,
-                    _ => remaining,
-                };
-                self.empty_line = true;
-                self.enter()?;
-                let first = self.inlines(remaining);
-                self.leave();
-                let contents = self.blocks_after(vec![first?], tail)?;
-                return Ok(literal(format!("\\item[{marker}]")).above(nest(2, contents)));
-            }
-            None => self.blocks(blocks)?,
-        };
+        if let Some((marker, remaining, tail)) = task {
+            let remaining = match remaining.split_first() {
+                Some((Inline::Space, rest)) => rest,
+                _ => remaining,
+            };
+            self.out.text_parts(&["\\item[", marker, "]"]);
+            let deferred = self.out.defer_cr();
+            self.out.open_nest(2);
+            let mut wrote = false;
+            let mark = self.out.mark();
+            self.empty_line = true;
+            let result = self
+                .enter()
+                .and_then(|()| {
+                    let res = self.write_inlines(remaining);
+                    self.leave();
+                    res
+                })
+                .and_then(|()| {
+                    if self.out.wrote_since(mark) {
+                        wrote = true;
+                    }
+                    self.write_blocks_after(&mut wrote, tail)
+                });
+            self.out.close();
+            self.out.end_deferred_cr(deferred);
+            return result;
+        }
         let label = if matches!(blocks.first(), Some(Block::Header(..))) {
             "\\item ~"
         } else {
             "\\item"
         };
-        Ok(literal(label).above(nest(2, contents)))
+        self.out.text(label);
+        let deferred = self.out.defer_cr();
+        self.out.open_nest(2);
+        let result = self.write_blocks(blocks);
+        self.out.close();
+        self.out.end_deferred_cr(deferred);
+        result
     }
 
-    fn bullet_list(&mut self, items: &[Vec<Block>]) -> Result<Doc> {
+    fn write_bullet_list(&mut self, items: &[Vec<Block>]) -> Result<()> {
         if items.is_empty() {
-            return Ok(empty());
-        }
-        let mut docs = Vec::with_capacity(items.len());
-        for item in items {
-            docs.push(self.list_item(item, true)?);
+            return Ok(());
         }
         let begin = if self.beamer && self.incremental {
             "\\begin{itemize}[<+->]"
         } else {
             "\\begin{itemize}"
         };
-        Ok(literal(begin)
-            .above(tight_marker(items, self.max_depth))
-            .above(vcat(docs))
-            .above(literal("\\end{itemize}")))
+        self.out.text(begin);
+        if is_tight(items, self.max_depth) {
+            self.out.cr();
+            self.out.text("\\tightlist");
+        }
+        for item in items {
+            self.out.cr();
+            self.write_list_item(item, true)?;
+        }
+        self.out.cr();
+        self.out.text("\\end{itemize}");
+        Ok(())
     }
 
-    fn ordered_list(&mut self, attributes: &ListAttributes, items: &[Vec<Block>]) -> Result<Doc> {
+    fn write_ordered_list(
+        &mut self,
+        attributes: &ListAttributes,
+        items: &[Vec<Block>],
+    ) -> Result<()> {
         if items.is_empty() {
-            return Ok(empty());
+            return Ok(());
         }
         self.enum_level += 1;
         let level = self.enum_level;
-        let mut docs = Vec::with_capacity(items.len());
+        let counter = format!("enum{}", roman(level));
+        let style = attributes.style;
+        let delim = attributes.delim;
+        let begin = if self.beamer && self.incremental {
+            "\\begin{enumerate}[<+->]"
+        } else {
+            "\\begin{enumerate}"
+        };
+        self.out.text(begin);
+        if !((style == ListNumberStyle::DefaultStyle && delim == ListNumberDelim::DefaultDelim)
+            || (self.beamer
+                && style == ListNumberStyle::Decimal
+                && delim == ListNumberDelim::Period))
+        {
+            self.out.cr();
+            if self.beamer {
+                let number = match style {
+                    ListNumberStyle::LowerRoman => "i",
+                    ListNumberStyle::UpperRoman => "I",
+                    ListNumberStyle::LowerAlpha => "a",
+                    ListNumberStyle::UpperAlpha => "A",
+                    ListNumberStyle::DefaultStyle
+                    | ListNumberStyle::Example
+                    | ListNumberStyle::Decimal => "1",
+                };
+                match delim {
+                    ListNumberDelim::OneParen => self.out.text_parts(&["[", number, ")]"]),
+                    ListNumberDelim::TwoParens => self.out.text_parts(&["[(", number, ")]"]),
+                    ListNumberDelim::Period | ListNumberDelim::DefaultDelim => {
+                        self.out.text_parts(&["[", number, ".]"]);
+                    }
+                }
+            } else {
+                let number = match style {
+                    ListNumberStyle::LowerRoman => "\\roman",
+                    ListNumberStyle::UpperRoman => "\\Roman",
+                    ListNumberStyle::LowerAlpha => "\\alph",
+                    ListNumberStyle::UpperAlpha => "\\Alph",
+                    ListNumberStyle::DefaultStyle
+                    | ListNumberStyle::Example
+                    | ListNumberStyle::Decimal => "\\arabic",
+                };
+                match delim {
+                    ListNumberDelim::OneParen => {
+                        self.out.text_parts(&[
+                            "\\def\\label",
+                            &counter,
+                            "{",
+                            number,
+                            "{",
+                            &counter,
+                            "})}",
+                        ]);
+                    }
+                    ListNumberDelim::TwoParens => {
+                        self.out.text_parts(&[
+                            "\\def\\label",
+                            &counter,
+                            "{(",
+                            number,
+                            "{",
+                            &counter,
+                            "})}",
+                        ]);
+                    }
+                    ListNumberDelim::Period | ListNumberDelim::DefaultDelim => {
+                        self.out.text_parts(&[
+                            "\\def\\label",
+                            &counter,
+                            "{",
+                            number,
+                            "{",
+                            &counter,
+                            "}.}",
+                        ]);
+                    }
+                }
+            }
+        }
+        if attributes.start != 1 && level <= 4 {
+            self.out.cr();
+            self.out.text(&format!(
+                "\\setcounter{{{counter}}}{{{}}}",
+                attributes.start.wrapping_sub(1)
+            ));
+        }
+        if is_tight(items, self.max_depth) {
+            self.out.cr();
+            self.out.text("\\tightlist");
+        }
         let mut failure = None;
         for item in items {
-            match self.list_item(item, false) {
-                Ok(doc) => docs.push(doc),
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
+            self.out.cr();
+            if let Err(error) = self.write_list_item(item, false) {
+                failure = Some(error);
+                break;
             }
         }
         self.enum_level -= 1;
         if let Some(error) = failure {
             return Err(error);
         }
-        let counter = format!("enum{}", roman(level));
-        let style = attributes.style;
-        let delim = attributes.delim;
-        let style_command = if (style == ListNumberStyle::DefaultStyle
-            && delim == ListNumberDelim::DefaultDelim)
-            || (self.beamer
-                && style == ListNumberStyle::Decimal
-                && delim == ListNumberDelim::Period)
-        {
-            empty()
-        } else if self.beamer {
-            let number = match style {
-                ListNumberStyle::LowerRoman => "i",
-                ListNumberStyle::UpperRoman => "I",
-                ListNumberStyle::LowerAlpha => "a",
-                ListNumberStyle::UpperAlpha => "A",
-                ListNumberStyle::DefaultStyle
-                | ListNumberStyle::Example
-                | ListNumberStyle::Decimal => "1",
-            };
-            literal(match delim {
-                ListNumberDelim::OneParen => format!("[{number})]"),
-                ListNumberDelim::TwoParens => format!("[({number})]"),
-                ListNumberDelim::Period | ListNumberDelim::DefaultDelim => format!("[{number}.]"),
-            })
-        } else {
-            let number = match style {
-                ListNumberStyle::LowerRoman => "\\roman",
-                ListNumberStyle::UpperRoman => "\\Roman",
-                ListNumberStyle::LowerAlpha => "\\alph",
-                ListNumberStyle::UpperAlpha => "\\Alph",
-                ListNumberStyle::DefaultStyle
-                | ListNumberStyle::Example
-                | ListNumberStyle::Decimal => "\\arabic",
-            };
-            let number = format!("{number}{{{counter}}}");
-            let label = match delim {
-                ListNumberDelim::OneParen => format!("{number})"),
-                ListNumberDelim::TwoParens => format!("({number})"),
-                ListNumberDelim::Period | ListNumberDelim::DefaultDelim => format!("{number}."),
-            };
-            literal(format!("\\def\\label{counter}{{{label}}}"))
-        };
-        let reset = if attributes.start == 1 || level > 4 {
-            empty()
-        } else {
-            literal(format!(
-                "\\setcounter{{{counter}}}{{{}}}",
-                attributes.start.wrapping_sub(1)
-            ))
-        };
-        let begin = if self.beamer && self.incremental {
-            "\\begin{enumerate}[<+->]"
-        } else {
-            "\\begin{enumerate}"
-        };
-        Ok(literal(begin)
-            .above(style_command)
-            .above(reset)
-            .above(tight_marker(items, self.max_depth))
-            .above(vcat(docs))
-            .above(literal("\\end{enumerate}")))
+        self.out.cr();
+        self.out.text("\\end{enumerate}");
+        Ok(())
     }
 
-    fn definition_list(&mut self, items: &[(Vec<Inline>, Vec<Vec<Block>>)]) -> Result<Doc> {
+    fn write_definition_list(&mut self, items: &[(Vec<Inline>, Vec<Vec<Block>>)]) -> Result<()> {
         if items.is_empty() {
-            return Ok(empty());
+            return Ok(());
         }
-        let mut docs = Vec::with_capacity(items.len());
-        let mut notes = Vec::new();
-        let mut tight = true;
-        for (term, definitions) in items {
-            let has_equals = term
+        let tight = items.iter().all(|(_, definitions)| {
+            definitions
                 .iter()
-                .any(|inline| matches!(inline, Inline::Str(text) if text.contains('=')));
-            let was_in_term = std::mem::replace(&mut self.in_term, true);
-            let term = self.with_note_marks(|writer| writer.inlines(term));
-            self.in_term = was_in_term;
-            let (term_doc, term_notes) = term?;
-            notes.push(term_notes);
-            let mut definition_docs = Vec::new();
-            for (index, definition) in definitions.iter().enumerate() {
-                if !is_tight(std::slice::from_ref(definition), self.max_depth) {
-                    tight = false;
-                }
-                // Each list in the first block of the first definition follows `\\hfill`.
-                let split = usize::from(!definition.is_empty());
-                let was_in_definition = std::mem::replace(&mut self.in_definition, index == 0);
-                let first = self.blocks(&definition[..split]);
-                self.in_definition = false;
-                let definition_doc =
-                    first.and_then(|first| self.blocks_after(vec![first], &definition[split..]));
-                self.in_definition = was_in_definition;
-                definition_docs.push(definition_doc?);
-            }
-            // A closing bracket or an equals sign can change how LaTeX reads the label.
-            let text = term_doc.render(None);
-            let item = if has_equals || text.replace("{]}", "").replace("\\]", "").contains(']') {
-                literal("\\item[{") + term_doc + literal("}]")
-            } else {
-                literal("\\item[") + term_doc + literal("]")
-            };
-            let first = definitions.first().and_then(|blocks| blocks.first());
-            let doc = match first {
-                Some(Block::Header(..) | Block::CodeBlock(..)) => {
-                    (item + literal(" ~ ")).above(vsep(definition_docs))
-                }
-                _ => item.above(vsep(definition_docs)),
-            };
-            docs.push(doc);
-        }
+                .all(|definition| is_tight(std::slice::from_ref(definition), self.max_depth))
+        });
         let begin = if self.beamer && self.incremental {
             "\\begin{description}[<+->]"
         } else {
             "\\begin{description}"
         };
-        let spacing = if tight {
-            literal("\\tightlist")
-        } else {
-            empty()
-        };
-        Ok(literal(begin)
-            .above(spacing)
-            .above(vcat(docs))
-            .above(literal("\\end{description}"))
-            .above(vcat(notes)))
+        self.out.text(begin);
+        if tight {
+            self.out.cr();
+            self.out.text("\\tightlist");
+        }
+        let mut notes: Vec<Vec<Tape>> = Vec::new();
+        for (term, definitions) in items {
+            let has_equals = term
+                .iter()
+                .any(|inline| matches!(inline, Inline::Str(text) if text.contains('=')));
+            let was_in_term = std::mem::replace(&mut self.in_term, true);
+            let term = self.with_note_marks(|writer| writer.record(|w| w.write_inlines(term)));
+            self.in_term = was_in_term;
+            let (term_tape, term_notes) = term?;
+            if !term_notes.is_empty() {
+                notes.push(term_notes);
+            }
+            // A closing bracket or an equals sign can change how LaTeX reads the label.
+            let text = term_tape.render(None);
+            let braced = has_equals || text.replace("{]}", "").replace("\\]", "").contains(']');
+            self.out.cr();
+            if braced {
+                self.out.text("\\item[{");
+                self.emit(term_tape);
+                self.out.text("}]");
+            } else {
+                self.out.text("\\item[");
+                self.emit(term_tape);
+                self.out.text("]");
+            }
+            let first = definitions.first().and_then(|blocks| blocks.first());
+            if matches!(first, Some(Block::Header(..) | Block::CodeBlock(..))) {
+                self.out.text(" ~ ");
+            }
+            let deferred = self.out.defer_cr();
+            let mut wrote = false;
+            let was_in_definition = self.in_definition;
+            for (index, definition) in definitions.iter().enumerate() {
+                // Each list in the first block of the first definition follows `\\hfill`.
+                let split = usize::from(!definition.is_empty());
+                self.in_definition = index == 0;
+                let first_res = self.write_blocks_after(&mut wrote, &definition[..split]);
+                self.in_definition = false;
+                let rest_res = first_res
+                    .and_then(|()| self.write_blocks_after(&mut wrote, &definition[split..]));
+                if let Err(err) = rest_res {
+                    self.in_definition = was_in_definition;
+                    self.out.end_deferred_cr(deferred);
+                    return Err(err);
+                }
+            }
+            self.in_definition = was_in_definition;
+            self.out.end_deferred_cr(deferred);
+        }
+        self.out.cr();
+        self.out.text("\\end{description}");
+        for term_notes in notes {
+            self.out.cr();
+            self.write_footnote_texts(term_notes);
+        }
+        Ok(())
     }
 
-    pub(crate) fn header(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
-        self.header_command(level, attr, inlines)
-            .map(|doc| language_and_direction(attr, doc))
-    }
-
-    /// Renders a heading with no language or direction environment.
-    pub(crate) fn header_command(
-        &mut self,
-        level: i64,
-        attr: &Attr,
-        inlines: &[Inline],
-    ) -> Result<Doc> {
-        let was_in_heading = self.in_heading;
-        self.in_heading = true;
-        let result = self.header_inner(level, attr, inlines);
-        self.in_heading = was_in_heading;
-        result
-    }
-
-    fn header_inner(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
-        let outer_saw_invalid = std::mem::replace(&mut self.saw_invalid, false);
-        let text = self.inlines(inlines);
-        let invalid = self.saw_invalid;
-        self.saw_invalid |= outer_saw_invalid;
-        let text = text?;
+    fn adjusted_header_level(&self, level: i64) -> i64 {
         let mut level = level
             .saturating_sub(1)
             .saturating_add(self.top_level_offset());
@@ -975,6 +1085,39 @@ impl LatexWriter<'_> {
         {
             level = level.saturating_add(1);
         }
+        level
+    }
+
+    pub(crate) fn write_header(
+        &mut self,
+        level: i64,
+        attr: &Attr,
+        inlines: &[Inline],
+    ) -> Result<()> {
+        self.write_language_and_direction(attr, |w| w.write_header_command(level, attr, inlines))
+    }
+
+    /// Renders a heading with no language or direction environment.
+    pub(crate) fn write_header_command(
+        &mut self,
+        level: i64,
+        attr: &Attr,
+        inlines: &[Inline],
+    ) -> Result<()> {
+        let was_in_heading = self.in_heading;
+        self.in_heading = true;
+        let result = self.write_header_inner(level, attr, inlines);
+        self.in_heading = was_in_heading;
+        result
+    }
+
+    fn write_header_inner(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<()> {
+        let outer_saw_invalid = std::mem::replace(&mut self.saw_invalid, false);
+        let text = self.record(|w| w.write_inlines(inlines));
+        let invalid = self.saw_invalid;
+        self.saw_invalid |= outer_saw_invalid;
+        let text = text?;
+        let level = self.adjusted_header_level(level);
         let section = match level {
             ..-1 => "",
             -1 => "part",
@@ -984,182 +1127,254 @@ impl LatexWriter<'_> {
             3 => "subsubsection",
             4 => "paragraph",
             5 => "subparagraph",
-            _ => return Ok(text),
+            _ => {
+                self.emit(text);
+                return Ok(());
+            }
         };
         let unnumbered = attr.has_class("unnumbered");
         let unlisted = attr.has_class("unlisted");
-        let text_without_notes = if invalid {
-            self.without_invalid(|writer| writer.inlines(inlines))?
+        let only_invalid = inlines.iter().all(is_invalid_in_bookmark);
+        let optional = if !unnumbered && invalid && !only_invalid {
+            let cleaned = self.without_invalid(|w| w.record(|w| w.write_inlines(inlines)))?;
+            if cleaned.is_empty() {
+                self.out.recycle(cleaned);
+                None
+            } else {
+                Some(cleaned)
+            }
         } else {
-            text.clone()
+            None
         };
         let plain = self.escape(
             StringContext::Text,
             &weavon_core::shared::stringify(inlines),
         );
-        let only_invalid = inlines.iter().all(is_invalid_in_bookmark);
-        let optional = if unnumbered || !invalid || only_invalid || text_without_notes.is_empty() {
-            empty()
-        } else {
-            literal("[") + text_without_notes.clone() + literal("]")
-        };
-        let contents = if text.render(None) == plain {
-            literal("{") + text + literal("}")
-        } else {
-            literal("{\\texorpdfstring{") + text + literal("}{") + literal(plain) + literal("}}")
-        };
+        let is_plain = text.render(None) == plain;
         let star = if unnumbered { "*" } else { "" };
-        let label = if attr.id.is_empty() {
-            empty()
+        if self.in_quote {
+            self.out.text("\\mbox{}%");
+            self.out.cr();
+        }
+        self.out.text_parts(&["\\", section, star]);
+        if let Some(opt) = optional {
+            self.out.text("[");
+            self.emit(opt);
+            self.out.text("]");
+        }
+        if is_plain {
+            self.out.text("{");
+            self.emit(text);
+            self.out.text("}");
         } else {
-            literal(format!("\\label{{{}}}", to_label(&attr.id)))
-        };
-        let prefix = if self.in_quote {
-            literal("\\mbox{}%")
-        } else {
-            empty()
-        };
-        let heading = Doc::literal_parts(&["\\", section, star]) + optional + contents + label;
-        let toc = if unnumbered && !unlisted {
+            self.out.text("{\\texorpdfstring{");
+            self.emit(text);
+            self.out.text("}{");
+            self.out.text(&plain);
+            self.out.text("}}");
+        }
+        if !attr.id.is_empty() {
+            let label = to_label(&attr.id);
+            self.out.text_parts(&["\\label{", &label, "}"]);
+        }
+        if unnumbered && !unlisted {
+            self.out.cr();
+            self.out
+                .text_parts(&["\\addcontentsline{toc}{", section, "}{"]);
             // The entry of the table of contents has no links.
             let was_plain = std::mem::replace(&mut self.links_as_groups, true);
-            let entry = self.without_invalid(|writer| writer.inlines(inlines));
+            let result = self.without_invalid(|w| w.write_inlines(inlines));
             self.links_as_groups = was_plain;
-            literal(format!("\\addcontentsline{{toc}}{{{section}}}{{")) + entry? + literal("}")
-        } else {
-            empty()
-        };
-        Ok(prefix.above(heading).above(toc))
+            result?;
+            self.out.text("}");
+        }
+        Ok(())
     }
 
-    fn figure(&mut self, attr: &Attr, caption: &Caption, blocks: &[Block]) -> Result<Doc> {
+    fn write_figure(&mut self, attr: &Attr, caption: &Caption, blocks: &[Block]) -> Result<()> {
         if let [table @ Block::Table(_)] = blocks {
             // A figure that holds only a table is the table.
-            return self.block(table);
+            return self.write_block(table);
         }
         if blocks.iter().any(|block| matches!(block, Block::Table(_))) {
             // A table is a float itself: the figure gives no float around it.
             return if blocks.len() > 1 {
-                self.subfigures(blocks)
+                self.write_subfigures(blocks)
             } else {
-                self.blocks(blocks)
+                self.write_blocks(blocks)
             };
         }
         if self.in_minipage_env {
             // A float cannot be in a minipage: the figure is centered text.
-            let contents = self.blocks(blocks)?;
-            let caption = self.caption_text(&caption.long)?;
-            return Ok(literal("\\begin{center}")
-                .above(vsep([contents, caption]))
-                .above(literal("\\end{center}")));
+            self.out.text("\\begin{center}");
+            self.out.cr();
+            let mut wrote = false;
+            self.write_vsep_item(&mut wrote, false, |w| w.write_blocks(blocks))?;
+            self.write_vsep_item(&mut wrote, false, |w| w.write_caption_text(&caption.long))?;
+            self.out.cr();
+            self.out.text("\\end{center}");
+            return Ok(());
         }
         let nested = self.in_figure_body;
-        let contents = if blocks.len() > 1 {
-            self.subfigures(blocks)?
-        } else {
-            let was_in_body = self.in_figure_body;
-            self.in_figure_body = true;
-            let contents = self.blocks(blocks);
-            self.in_figure_body = was_in_body;
-            contents?
+        let caption_above =
+            self.options.figure_caption_position == weavon_core::CaptionPosition::CaptionAbove;
+        let render_contents = |w: &mut Self| -> Result<()> {
+            if blocks.len() > 1 {
+                w.write_subfigures(blocks)
+            } else {
+                let was_in_body = w.in_figure_body;
+                w.in_figure_body = true;
+                let res = w.write_blocks(blocks);
+                w.in_figure_body = was_in_body;
+                res
+            }
         };
-        let (caption_doc, notes) =
-            self.with_note_marks(|writer| writer.caption(caption, &attr.id))?;
+        if caption_above {
+            // Render body before caption so warnings and usage match Pandoc order.
+            let contents = self.record(render_contents)?;
+            if nested {
+                self.out.text("\\centering");
+            } else {
+                self.out.cr();
+                self.out.text("\\begin{figure}");
+                self.out.cr();
+                self.out.text("\\centering");
+            }
+            let ((), notes) = self.with_note_marks(|w| {
+                w.out.cr();
+                w.write_caption(caption, &attr.id)
+            })?;
+            if !contents.is_empty() {
+                self.out.cr();
+                self.emit(contents);
+            } else {
+                self.out.recycle(contents);
+            }
+            if !nested {
+                self.out.cr();
+                self.out.text("\\end{figure}");
+            }
+            if !notes.is_empty() {
+                self.out.cr();
+                self.write_footnote_texts(notes);
+            }
+            return Ok(());
+        }
         // A float starts on a new line, also after the text of a note.
-        let mut doc = if nested {
-            literal("\\centering")
-        } else {
-            cr() + literal("\\begin{figure}").above(literal("\\centering"))
-        };
-        match self.options.figure_caption_position {
-            weavon_core::CaptionPosition::CaptionAbove => {
-                doc = doc.above(caption_doc).above(contents);
-            }
-            weavon_core::CaptionPosition::CaptionBelow => {
-                doc = doc.above(contents).above(caption_doc);
-            }
-        }
         if nested {
-            return Ok(doc.above(notes));
+            self.out.text("\\centering");
+        } else {
+            self.out.cr();
+            self.out.text("\\begin{figure}");
+            self.out.cr();
+            self.out.text("\\centering");
         }
-        Ok(doc.above(literal("\\end{figure}")).above(notes))
+        self.out.cr();
+        render_contents(self)?;
+        let ((), notes) = self.with_note_marks(|w| {
+            w.out.cr();
+            w.write_caption(caption, &attr.id)
+        })?;
+        if !nested {
+            self.out.cr();
+            self.out.text("\\end{figure}");
+        }
+        if !notes.is_empty() {
+            self.out.cr();
+            self.write_footnote_texts(notes);
+        }
+        Ok(())
     }
 
     /// Renders the blocks of a figure that holds figures side by side.
-    fn subfigures(&mut self, blocks: &[Block]) -> Result<Doc> {
+    fn write_subfigures(&mut self, blocks: &[Block]) -> Result<()> {
         let width = crate::shared::show_fl(0.9 / blocks.len() as f64);
-        let mut parts = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            let (environment, contents) = match block {
-                Block::Figure(..) => {
-                    let was_in_body = self.in_figure_body;
-                    self.in_figure_body = true;
-                    let contents = self.block(block);
-                    self.in_figure_body = was_in_body;
-                    self.usage.subfigure = true;
-                    ("subfigure", contents?)
-                }
-                other => ("minipage", self.block(other)?),
-            };
-            parts.push(
-                literal(format!("\\begin{{{environment}}}[t]{{{width}\\linewidth}}"))
-                    .above(contents)
-                    .above(literal(format!("\\end{{{environment}}}"))),
-            );
-        }
-        let mut doc = Doc::default();
-        for (index, part) in parts.into_iter().enumerate() {
-            doc = if index == 0 {
-                part
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                self.out.cr();
+                self.out.text("\\hfill");
+                self.out.cr();
+            }
+            let is_figure = matches!(block, Block::Figure(..));
+            let environment = if is_figure { "subfigure" } else { "minipage" };
+            self.out
+                .text_parts(&["\\begin{", environment, "}[t]{", &width, "\\linewidth}"]);
+            self.out.cr();
+            if is_figure {
+                let was_in_body = self.in_figure_body;
+                self.in_figure_body = true;
+                let res = self.write_block(block);
+                self.in_figure_body = was_in_body;
+                self.usage.subfigure = true;
+                res?;
             } else {
-                doc.above(literal("\\hfill")).above(part)
-            };
+                self.write_block(block)?;
+            }
+            self.out.cr();
+            self.out.text_parts(&["\\end{", environment, "}"]);
         }
-        Ok(doc)
+        Ok(())
     }
 
     /// Renders `\caption[short]{long}\label{id}`.
-    pub(crate) fn caption(&mut self, caption: &Caption, identifier: &str) -> Result<Doc> {
+    pub(crate) fn write_caption(&mut self, caption: &Caption, identifier: &str) -> Result<()> {
         let was_in_caption = std::mem::replace(&mut self.in_caption, true);
         let outer_saw_note = std::mem::replace(&mut self.saw_note, false);
         // A caption starts a line, so a line break after code gets a strut.
         self.empty_line = true;
-        let long = self.caption_text(&caption.long);
+        let long = self.record(|w| w.write_caption_text(&caption.long));
         let has_note = self.saw_note;
         self.saw_note |= outer_saw_note;
-        let short = match (&long, &caption.short) {
-            (Err(_), _) => Ok(empty()),
-            (Ok(_), Some(short)) => self
-                .inlines(short)
-                .map(|doc| literal("[") + doc + literal("]")),
-            (Ok(_), None) if has_note => self
-                .without_notes(|writer| writer.caption_text(&caption.long))
-                .map(|doc| literal("[") + doc + literal("]")),
-            (Ok(_), None) => Ok(empty()),
+        let long = match long {
+            Ok(tape) => tape,
+            Err(err) => {
+                self.in_caption = was_in_caption;
+                return Err(err);
+            }
+        };
+        self.out.text("\\caption");
+        let short_result = match &caption.short {
+            Some(short) => {
+                self.out.text("[");
+                let res = self.write_inlines(short);
+                self.out.text("]");
+                res
+            }
+            None if has_note => {
+                self.out.text("[");
+                let res = self.without_notes(|w| w.write_caption_text(&caption.long));
+                self.out.text("]");
+                res
+            }
+            None => Ok(()),
         };
         self.in_caption = was_in_caption;
-        let long = long?;
-        let short = short?;
-        let label = if identifier.is_empty() {
-            empty()
-        } else {
-            literal(format!("\\label{{{}}}", to_label(identifier)))
-        };
-        Ok(literal("\\caption") + short + literal("{") + long + literal("}") + label)
+        if let Err(err) = short_result {
+            self.out.recycle(long);
+            return Err(err);
+        }
+        self.out.text("{");
+        self.emit(long);
+        self.out.text("}");
+        if !identifier.is_empty() {
+            let label = to_label(identifier);
+            self.out.text_parts(&["\\label{", &label, "}"]);
+        }
+        Ok(())
     }
 
-    pub(crate) fn caption_text(&mut self, blocks: &[Block]) -> Result<Doc> {
+    pub(crate) fn write_caption_text(&mut self, blocks: &[Block]) -> Result<()> {
         let mut inlines: Vec<Cow<'_, Inline>> = Vec::new();
         let budget = self.max_depth.saturating_sub(self.depth);
         caption_blocks(blocks, &mut inlines, budget)?;
-        self.inline_seq(inlines.iter().map(AsRef::as_ref))
+        self.write_inline_seq(inlines.iter().map(AsRef::as_ref))
     }
 
     /// Renders with notes left out, for a short caption.
-    pub(crate) fn without_notes(
+    pub(crate) fn without_notes<T>(
         &mut self,
-        render: impl FnOnce(&mut Self) -> Result<Doc>,
-    ) -> Result<Doc> {
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let was_skipping = std::mem::replace(&mut self.skip_notes, true);
         let result = render(self);
         self.skip_notes = was_skipping;
@@ -1167,17 +1382,17 @@ impl LatexWriter<'_> {
     }
 
     /// Renders with notes, images and spans with an identifier left out.
-    pub(crate) fn without_invalid(
+    pub(crate) fn without_invalid<T>(
         &mut self,
-        render: impl FnOnce(&mut Self) -> Result<Doc>,
-    ) -> Result<Doc> {
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let was_skipping = std::mem::replace(&mut self.skip_invalid, true);
         let result = render(self);
         self.skip_invalid = was_skipping;
         result
     }
 
-    fn div(&mut self, attr: &Attr, blocks: &[Block]) -> Result<Doc> {
+    fn write_div(&mut self, attr: &Attr, blocks: &[Block]) -> Result<()> {
         let was_incremental = self.incremental;
         if self.beamer {
             if attr.has_class("incremental") {
@@ -1189,61 +1404,82 @@ impl LatexWriter<'_> {
         let references = attr.id == "refs";
         let was_in_references = self.in_references;
         self.in_references = references;
-        let mut moved_id = false;
-        let contents = if was_in_references && attr.has_class("csl-entry") {
-            self.blocks(blocks).map(|contents| {
-                literal(format!("\\bibitem[\\citeproctext]{{{}}}", attr.id)).above(contents)
-            })
-        } else if let (false, Some((Block::Header(b), rest))) =
-            (attr.id.is_empty(), blocks.split_first())
-            && b.1.id.is_empty()
-        {
-            let (level, heading, title) = &**b;
-            // A heading with no identifier takes the identifier of its div.
-            let mut heading = heading.clone();
-            heading.id.clone_from(&attr.id);
-            moved_id = true;
-            self.enter()
-                .and_then(|()| {
-                    let first = self.header(*level, &heading, title);
-                    self.leave();
-                    first
-                })
-                .and_then(|first| self.blocks_after(vec![first], rest))
+        if was_in_references && attr.has_class("csl-entry") {
+            self.out
+                .text_parts(&["\\bibitem[\\citeproctext]{", &attr.id, "}"]);
+            let deferred = self.out.defer_cr();
+            let result = self.write_blocks(blocks);
+            self.out.end_deferred_cr(deferred);
+            self.in_references = was_in_references;
+            self.incremental = was_incremental;
+            return result;
+        }
+        let moved_id = matches!(
+            (attr.id.is_empty(), blocks.split_first()),
+            (false, Some((Block::Header(b), _))) if b.1.id.is_empty()
+        );
+        let write_anchor =
+            !moved_id && !(self.beamer && attr.has_class("notes")) && !attr.id.is_empty();
+        let anchor_deferred = if write_anchor {
+            self.write_block_anchor(&attr.id);
+            Some(self.out.defer_cr())
         } else {
-            self.blocks(blocks)
+            None
+        };
+        let wrap_csl = references && !blocks.is_empty();
+        if wrap_csl {
+            self.usage.csl_refs = true;
+        }
+        let render_body = |w: &mut Self| -> Result<()> {
+            let render_blocks = |w: &mut Self| -> Result<()> {
+                if moved_id && let Some((Block::Header(b), rest)) = blocks.split_first() {
+                    let (level, heading, title) = &**b;
+                    // A heading with no identifier takes the identifier of its div.
+                    let mut heading = heading.clone();
+                    heading.id.clone_from(&attr.id);
+                    let mut wrote = false;
+                    let mark = w.out.mark();
+                    w.enter()?;
+                    let first = w.write_header(*level, &heading, title);
+                    w.leave();
+                    first?;
+                    if w.out.wrote_since(mark) {
+                        wrote = true;
+                    }
+                    w.write_blocks_after(&mut wrote, rest)
+                } else {
+                    w.write_blocks(blocks)
+                }
+            };
+            if wrap_csl {
+                let hanging = if attr.has_class("hanging-indent") {
+                    "1"
+                } else {
+                    "0"
+                };
+                let spacing = attr.get("entry-spacing").unwrap_or("1");
+                w.out
+                    .text_parts(&["\\begin{CSLReferences}{", hanging, "}{", spacing, "}"]);
+                w.out.cr();
+                let res = render_blocks(w);
+                w.out.blankline();
+                w.out.text("\\end{CSLReferences}");
+                res
+            } else {
+                render_blocks(w)
+            }
+        };
+        let result = if self.beamer {
+            self.write_beamer_div(attr, |w| w.write_language_and_direction(attr, render_body))
+        } else {
+            self.write_language_and_direction(attr, render_body)
         };
         self.in_references = was_in_references;
         self.incremental = was_incremental;
-        let mut contents = contents?;
-        if was_in_references && attr.has_class("csl-entry") {
-            return Ok(contents);
+        if let Some(deferred) = anchor_deferred {
+            self.out.end_deferred_cr(deferred);
         }
-        if references && !blocks.is_empty() {
-            self.usage.csl_refs = true;
-            let hanging = if attr.has_class("hanging-indent") {
-                1
-            } else {
-                0
-            };
-            let spacing = attr.get("entry-spacing").unwrap_or("1");
-            contents = literal(format!(
-                "\\begin{{CSLReferences}}{{{hanging}}}{{{spacing}}}"
-            ))
-            .above(contents)
-            .above_blank(literal("\\end{CSLReferences}"));
-        }
-        contents = language_and_direction(attr, contents);
-        if self.beamer
-            && let Some(doc) = self.beamer_div(attr, contents.clone())
-        {
-            contents = doc;
-        }
-        if moved_id || (self.beamer && attr.has_class("notes")) {
-            // Speaker notes have no anchor, and a heading holds the identifier.
-            return Ok(contents);
-        }
-        Ok(self.block_anchor(&attr.id).above(contents))
+        result
     }
 }
 
@@ -1355,14 +1591,6 @@ fn caption_block<'b>(
 fn is_pause(inlines: &[Inline]) -> bool {
     let dot = |inline: &Inline| matches!(inline, Inline::Str(text) if text == ".");
     matches!(inlines, [a, Inline::Space, b, Inline::Space, c] if dot(a) && dot(b) && dot(c))
-}
-
-fn tight_marker(items: &[Vec<Block>], max_depth: usize) -> Doc {
-    if !items.is_empty() && is_tight(items, max_depth) {
-        literal("\\tightlist")
-    } else {
-        empty()
-    }
 }
 
 /// A list is tight when each item starts with a `Plain` block or holds only

@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use weavon_highlight::{
-    FormatOptions, HtmlVersion, Registry, format_latex_block, highlight, html_block,
+    FormatOptions, HtmlVersion, Registry, SourceLine, Syntax, format_latex_block, highlight,
+    html_block, tokenize_slices,
 };
 
 const SAMPLES: &str = include_str!("../data/samples.txt");
@@ -82,10 +83,15 @@ fn escape_html(s: &str) -> String {
 
 /// The HTML and LaTeX output of Pandoc for one code block with the class
 /// `lang`, the identifier `c` in HTML and no identifier in LaTeX.
-fn render(registry: &Registry, lang: &str, code: &str) -> (String, String) {
+fn render(
+    registry: &Registry,
+    lang: &str,
+    code: &str,
+    tokenize: OwnedTokenizer,
+) -> (String, String) {
     let classes = [lang.to_string()];
     let highlighted = registry.lookup_classes(&classes).and_then(|syntax| {
-        let lines = highlight(registry, syntax, code, 1000).ok()?;
+        let lines = tokenize(registry, syntax, code, 1000).ok()?;
         Some((syntax.short_name().to_lowercase(), lines))
     });
     match highlighted {
@@ -122,7 +128,7 @@ struct Count {
 /// Compares each sample and each `stride`-th mutation with the oracle and
 /// returns the number of differences.
 fn replay(stride: usize) -> String {
-    replay_with(Registry::embedded(), stride)
+    replay_with(Registry::embedded(), stride, highlight)
 }
 
 /// True when `WEAVON_REPLAY_DIFFS=all`: the replay then prints each
@@ -152,7 +158,9 @@ fn diff_lines<'a>(
         })
 }
 
-fn replay_with(registry: &Registry, stride: usize) -> String {
+type OwnedTokenizer = fn(&Registry, &Syntax, &str, usize) -> Result<Vec<SourceLine>, String>;
+
+fn replay_with(registry: &Registry, stride: usize, tokenize: OwnedTokenizer) -> String {
     let all_diffs = print_all_diffs();
     let mut diagnostics = Vec::new();
     let samples = samples();
@@ -170,7 +178,7 @@ fn replay_with(registry: &Registry, stride: usize) -> String {
                 };
                 let (html, latex) = body.split_once("\n\u{b}\n").unwrap_or((body, ""));
                 let latex = latex.strip_suffix('\n').unwrap_or(latex);
-                let (got_html, got_latex) = render(registry, lang, code);
+                let (got_html, got_latex) = render(registry, lang, code, tokenize);
                 let count = table.entry((*lang).to_string()).or_default();
                 count.samples += 1;
                 if got_html != html || got_latex != latex {
@@ -213,7 +221,7 @@ fn replay_with(registry: &Registry, stride: usize) -> String {
                     unreachable!("bad sample index {base}");
                 };
                 let code = apply_ops(code, ops);
-                let (got_html, got_latex) = render(registry, lang, &code);
+                let (got_html, got_latex) = render(registry, lang, &code, tokenize);
                 let count = table.entry((*lang).to_string()).or_default();
                 count.mutations += 1;
                 let html_differs = fnv64(&got_html) != *html_hash;
@@ -317,6 +325,54 @@ fn replay_everything() {
     assert_eq!(replay(1), KNOWN_DIFFERENCES);
 }
 
+fn streaming_lines(
+    registry: &Registry,
+    syntax: &Syntax,
+    code: &str,
+    max_depth: usize,
+) -> Result<Vec<SourceLine>, String> {
+    let count = if code.is_empty() {
+        0
+    } else {
+        code.strip_suffix('\n').unwrap_or(code).split('\n').count()
+    };
+    let mut lines = vec![Vec::new(); count];
+    tokenize_slices(registry, syntax, code, max_depth, |line, kind, slice| {
+        lines[line].push((kind, slice.to_owned()));
+    })?;
+    Ok(lines)
+}
+
+/// Runs the full oracle replay with the streaming tokenizer.
+#[test]
+#[ignore]
+fn replay_everything_streaming() {
+    assert_eq!(
+        replay_with(Registry::embedded(), 1, streaming_lines),
+        KNOWN_DIFFERENCES
+    );
+}
+
+#[test]
+fn streaming_slices_borrow_the_input() {
+    let registry = Registry::embedded();
+    let syntax = registry.lookup("rust").unwrap();
+    let code = "let text = \"café\";\n\n// Fin\n";
+    let mut count = 0;
+    tokenize_slices(registry, syntax, code, 64, |line, _, text| {
+        assert!(matches!(line, 0 | 2));
+        assert!(text.as_ptr() >= code.as_ptr());
+        assert!(text.as_bytes().as_ptr_range().end <= code.as_bytes().as_ptr_range().end);
+        count += 1;
+    })
+    .unwrap();
+    assert!(count > 2);
+    assert_eq!(
+        streaming_lines(registry, syntax, code, 64),
+        highlight(registry, syntax, code, 64)
+    );
+}
+
 /// Replays everything with all definitions of a skylighting `xml/` folder
 /// loaded at run time, from the variable `WEAVON_HIGHLIGHT_XML`. The
 /// definitions that the crate does not embed then close the gaps I-HL-01
@@ -334,7 +390,7 @@ fn replay_with_all_definitions() {
     }
     let loaded = registry.load_dir(&dir, names, |p| std::fs::read(p).map_err(|e| e.to_string()));
     assert_eq!(loaded, Ok(()));
-    assert_eq!(replay_with(&registry, 1), "total 0\n");
+    assert_eq!(replay_with(&registry, 1, highlight), "total 0\n");
 }
 
 const LONG: &str = include_str!("../data/long.txt");
@@ -393,7 +449,7 @@ fn replay_long(max_bytes: usize) -> (usize, Vec<String>) {
         .iter()
         .filter(|i| i.status == "ok" && i.code.len() <= max_bytes)
     {
-        let (html, latex) = render(Registry::embedded(), &input.lang, &input.code);
+        let (html, latex) = render(Registry::embedded(), &input.lang, &input.code, highlight);
         compared += 1;
         if fnv64(&html) != input.html_hash || fnv64(&latex) != input.latex_hash {
             differ.push(input.name.clone());
@@ -469,6 +525,53 @@ fn time_highlight(lang: &str, code: &str) -> f64 {
             start.elapsed().as_secs_f64()
         })
         .fold(f64::INFINITY, f64::min)
+}
+
+/// Measures the allocation cost of the owned API on the same input and syntax.
+#[test]
+#[ignore]
+fn streaming_throughput() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let registry = Registry::embedded();
+    for lang in ["rust", "typescript", "raku", "zsh"] {
+        let input = bench_input(lang, 1024 * 1024);
+        assert!(input.len() >= 1024 * 1024);
+        let syntax = registry.lookup(lang).unwrap();
+        let owned = || {
+            let lines = highlight(registry, syntax, black_box(&input), 1000).unwrap();
+            black_box(lines);
+        };
+        let borrowed = || {
+            tokenize_slices(
+                registry,
+                syntax,
+                black_box(&input),
+                1000,
+                |line, kind, slice| {
+                    black_box((line, kind, slice));
+                },
+            )
+            .unwrap();
+        };
+        owned();
+        borrowed();
+        let mut owned_best = f64::INFINITY;
+        let mut borrowed_best = f64::INFINITY;
+        for _ in 0..5 {
+            let start = Instant::now();
+            owned();
+            owned_best = owned_best.min(start.elapsed().as_secs_f64());
+            let start = Instant::now();
+            borrowed();
+            borrowed_best = borrowed_best.min(start.elapsed().as_secs_f64());
+        }
+        println!(
+            "{lang}: {owned_best:.4}s owned, {borrowed_best:.4}s streaming, {:.2}x",
+            owned_best / borrowed_best
+        );
+    }
 }
 
 /// A benchmark: run it with `cargo test --release -p weavon-highlight

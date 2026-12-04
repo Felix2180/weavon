@@ -12,7 +12,9 @@ The files come from the Unicode Character Database 18.0.0. The measurement
   (SHA-256 c759b100e9ae8960ae6b50fc5765950a7581fd9f30d4ef95f68f25a6d97e818e)
 
 Outputs:
-  - crates/weavon-core/src/shared/nfc_tables.rs;
+  - crates/weavon-core/src/shared/nfc_tables.rs: the quick-check table;
+  - crates/weavon-core/data/nfc_tables.rs: the cold tables, which `build.rs`
+    compresses;
   - crates/weavon-core/tests/nfc_oracle.json: inputs and the `Str` text that
     `pandoc -f commonmark -t json` gives for them. WEAVON_ORACLE_PANDOC is
     the path of Pandoc 3.13. The inputs come from a random generator with a
@@ -27,7 +29,8 @@ import sys
 from rust_pack import pack, span, write_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TABLES = os.path.join(HERE, "..", "src", "shared", "nfc_tables.rs")
+TABLES = os.path.join(HERE, "..", "data", "nfc_tables.rs")
+QUICK_TABLE = os.path.join(HERE, "..", "src", "shared", "nfc_tables.rs")
 DATA = os.path.join(HERE, "..", "tests", "nfc_oracle.json")
 PANDOC = os.environ.get("WEAVON_ORACLE_PANDOC")
 HANGUL = range(0xAC00, 0xAC00 + 11172)
@@ -119,8 +122,8 @@ def write_tables(classes, decompositions, pairs):
     unsafe = set(classes) | set(full) | {second for _, second, _ in pairs}
     unsafe |= set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
     with open(TABLES, "w", encoding="utf-8") as out:
-        out.write("//! Tables for NFC from the Unicode Character Database 18.0.0.\n")
-        out.write("//! `tools/shared_nfc.py` writes this file. Do not edit it.\n\n")
+        out.write("//! Cold tables for NFC from the Unicode Character Database 18.0.0: the input\n")
+        out.write("//! of `build.rs`, which compresses them. `tools/shared_nfc.py` writes this file. Do not edit it.\n\n")
         out.write("use super::packed::Span;\n\n")
         rows = class_ranges(classes)
         out.write("/// Ranges of code points with a canonical combining class that is not zero.\n")
@@ -133,7 +136,10 @@ def write_tables(classes, decompositions, pairs):
         out.write("pub(super) static COMPOSITIONS: [(char, char, char); %d] = [\n" % len(pairs))
         for first, second, code in pairs:
             out.write("    (%s, %s, %s),\n" % (rust_char(first), rust_char(second), rust_char(code)))
-        out.write("];\n\n")
+        out.write("];\n")
+    with open(QUICK_TABLE, "w", encoding="utf-8") as out:
+        out.write("//! The quick-check table for NFC from the Unicode Character Database 18.0.0.\n")
+        out.write("//! `tools/shared_nfc.py` writes this file. Do not edit it.\n\n")
         rows = code_ranges(unsafe)
         out.write("/// Ranges of the characters that can change in NFC: with a decomposition, a\n")
         out.write("/// combining class, or a place as the second character of a composition.\n")

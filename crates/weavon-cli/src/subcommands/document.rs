@@ -46,7 +46,13 @@ pub(super) struct Loaded {
 
 /// Returns a context in native mode with the nesting limit of the program.
 pub(super) fn native_context() -> Context {
-    let mut context = Context::native();
+    let offline = crate::native::offline_env_enabled(
+        std::env::var(crate::native::OFFLINE_VARIABLE)
+            .ok()
+            .as_deref(),
+    );
+    let network = weavon::NetworkPolicy::for_mode(CompatMode::Native, offline);
+    let mut context = Context::new(Box::new(weavon::ConfiguredNativeHost::new(network)));
     context.set_compat_mode(CompatMode::Native);
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context

@@ -19,11 +19,6 @@ const DOC: &str = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
 /// is a string, where Pandoc gives a table of the style (4).
 const KNOWN: [&str; 2] = ["R abbreviations = ", "W highlight_method = \"kate\""];
 
-/// The output formats whose `W extensions` line differs (row I-CLI-54): for
-/// `gfm` Pandoc adds `auto_identifiers`, which `--list-extensions=gfm` does
-/// not show.
-const KNOWN_WRITER_EXTENSIONS: [&str; 1] = ["gfm"];
-
 #[test]
 fn lua_filters_see_the_options_of_pandoc() {
     let records: Vec<Value> =
@@ -76,16 +71,9 @@ fn lua_filters_see_the_options_of_pandoc() {
             .iter()
             .map(|l| l.as_str().expect("text"))
             .collect();
-        let to = args
-            .iter()
-            .position(|a| *a == "-t")
-            .and_then(|i| args.get(i + 1))
-            .copied()
-            .unwrap_or_default();
         let known = |line: &&str| {
             !KNOWN.iter().any(|start| line.starts_with(start))
                 && *line != "W highlight_method = \"a style\""
-                && !(KNOWN_WRITER_EXTENSIONS.contains(&to) && line.starts_with("W extensions = "))
         };
         let got_lines: Vec<&str> = got.iter().copied().filter(known).collect();
         let expected_lines: Vec<&str> = expected.iter().copied().filter(known).collect();

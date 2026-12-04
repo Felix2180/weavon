@@ -18,17 +18,27 @@ pub trait Encode {
 /// Appends a JSON string literal. Only `"`, `\` and control characters get escapes.
 pub fn write_string(out: &mut String, text: &str) {
     out.push('"');
+    write_escaped(out, text);
+    out.push('"');
+}
+
+/// Appends the escaped characters of a JSON string literal, without the
+/// quotes. Each escape belongs to one ASCII byte, so the text of two parts
+/// is the text of the whole.
+fn write_escaped(out: &mut String, text: &str) {
     let bytes = text.as_bytes();
     let mut start = 0;
-    for (index, &byte) in bytes.iter().enumerate() {
+    let mut from = 0;
+    while let Some(index) = super::swar::find_special(bytes, from) {
+        from = index + 1;
+        let byte = bytes[index];
         let escape = match byte {
             b'"' => "\\\"",
             b'\\' => "\\\\",
             b'\n' => "\\n",
             b'\r' => "\\r",
             b'\t' => "\\t",
-            0x00..=0x1f => "",
-            _ => continue,
+            _ => "",
         };
         out.push_str(&text[start..index]);
         if escape.is_empty() {
@@ -42,7 +52,6 @@ pub fn write_string(out: &mut String, text: &str) {
         start = index + 1;
     }
     out.push_str(&text[start..]);
-    out.push('"');
 }
 
 impl Encode for Text {
@@ -267,6 +276,19 @@ impl Encode for ColSpec {
 #[derive(Clone, Copy)]
 enum Task<'a> {
     Lit(&'static str),
+    /// A single JSON string literal, chunked in [`STRING_PART`] steps when long.
+    Str(&'a str),
+    /// The escaped characters of a long string from a byte index, in parts
+    /// of at most [`STRING_PART`] bytes, so that the streaming encoder can
+    /// write each part before the next one.
+    StrPart(&'a str, usize),
+    Attr(&'a Attr),
+    Target(&'a Target),
+    StrList(&'a [Text]),
+    StrListFrom(&'a [Text], usize),
+    KeyValues(&'a [(Text, Text)]),
+    KeyValuesFrom(&'a [(Text, Text)], usize),
+    KeyValue(&'a (Text, Text)),
     Leaf(&'a dyn Encode),
     Block(&'a Block),
     Inline(&'a Inline),
@@ -341,6 +363,67 @@ fn with_content<'a>(stack: &mut Vec<Task<'a>>, out: &mut String, tag: &str, cont
     stack.push(content);
 }
 
+/// The largest part of a long string in one step: 8 KiB of text gives at
+/// most 48 KiB of JSON text, also when each byte needs `\u00XX`.
+const STRING_PART: usize = 8 << 10;
+
+/// Writes the string literal `text`, then `close`. A string longer than
+/// [`STRING_PART`] goes in parts on the stack. Returns `true` when the
+/// steps of the string are on the stack.
+fn text_then<'a>(
+    stack: &mut Vec<Task<'a>>,
+    out: &mut String,
+    text: &'a str,
+    close: &'static str,
+) -> bool {
+    if text.len() <= STRING_PART {
+        write_string(out, text);
+        out.push_str(close);
+        return false;
+    }
+    out.push('"');
+    stack.push(Task::Lit(close));
+    stack.push(Task::Lit("\""));
+    stack.push(Task::StrPart(text, 0));
+    true
+}
+
+/// Returns `true` when `attr` holds long text or many entries so the streaming
+/// encoder writes it incrementally instead of buffering the whole `Attr` in one
+/// step.
+fn attr_has_long_text(attr: &Attr) -> bool {
+    if attr.classes.len().saturating_add(attr.attributes.len()) > 64 {
+        return true;
+    }
+    let mut total = attr.id.len();
+    if total > STRING_PART {
+        return true;
+    }
+    for class in &attr.classes {
+        total = total.saturating_add(class.len());
+        if total > STRING_PART {
+            return true;
+        }
+    }
+    for (key, value) in &attr.attributes {
+        total = total.saturating_add(key.len()).saturating_add(value.len());
+        if total > STRING_PART {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` for an inline whose string goes in parts.
+fn has_long_text(inline: &Inline) -> bool {
+    match inline {
+        Inline::Str(text) | Inline::Math(_, text) => text.len() > STRING_PART,
+        Inline::Code(b) => b.1.len() > STRING_PART || attr_has_long_text(&b.0),
+        Inline::RawInline(b) => b.0.0.len() > STRING_PART || b.1.len() > STRING_PART,
+        _ => false,
+    }
+}
+
 /// Runs the encoder from one step until no step is left.
 fn run(first: Task<'_>, out: &mut String) {
     let mut stack = vec![first];
@@ -353,6 +436,105 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
     use Task as T;
     match task {
         T::Lit(text) => out.push_str(text),
+        T::Str(text) => {
+            text_then(stack, out, text, "");
+        }
+        T::StrPart(text, from) => {
+            let mut end = from.saturating_add(STRING_PART).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            write_escaped(out, text.get(from..end).unwrap_or_default());
+            if end < text.len() {
+                stack.push(T::StrPart(text, end));
+            }
+        }
+        T::Attr(attr) => {
+            if !attr_has_long_text(attr) {
+                attr.encode(out);
+            } else {
+                out.push('[');
+                push_seq(
+                    stack,
+                    "]",
+                    &[
+                        T::Str(&attr.id),
+                        T::StrList(&attr.classes),
+                        T::KeyValues(&attr.attributes),
+                    ],
+                );
+            }
+        }
+        T::Target(target) => {
+            if target.url.len() <= STRING_PART && target.title.len() <= STRING_PART {
+                target.encode(out);
+            } else {
+                out.push('[');
+                push_seq(stack, "]", &[T::Str(&target.url), T::Str(&target.title)]);
+            }
+        }
+        T::StrList(items) => {
+            out.push('[');
+            stack.push(T::Lit("]"));
+            if !items.is_empty() {
+                stack.push(T::StrListFrom(items, 0));
+            }
+        }
+        T::StrListFrom(items, index) => {
+            for (offset, item) in items.iter().enumerate().skip(index) {
+                if offset > 0 {
+                    out.push(',');
+                }
+                if text_then(stack, out, item.as_str(), "") {
+                    if offset + 1 < items.len() {
+                        // Emit remaining items after the chunked string completes.
+                        // Insert below the string tasks that `text_then` pushed.
+                        let split = stack.len().saturating_sub(3);
+                        stack.insert(split, T::StrListFrom(items, offset + 1));
+                    }
+                    return;
+                }
+                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                    stack.push(T::StrListFrom(items, offset + 1));
+                    return;
+                }
+            }
+        }
+        T::KeyValues(items) => {
+            out.push('[');
+            stack.push(T::Lit("]"));
+            if !items.is_empty() {
+                stack.push(T::KeyValuesFrom(items, 0));
+            }
+        }
+        T::KeyValuesFrom(items, index) => {
+            for (offset, kv) in items.iter().enumerate().skip(index) {
+                if offset > 0 {
+                    out.push(',');
+                }
+                if kv.0.len() <= STRING_PART && kv.1.len() <= STRING_PART {
+                    out.push('[');
+                    write_string(out, kv.0.as_str());
+                    out.push(',');
+                    write_string(out, kv.1.as_str());
+                    out.push(']');
+                } else {
+                    if offset + 1 < items.len() {
+                        stack.push(T::KeyValuesFrom(items, offset + 1));
+                    }
+                    stack.push(T::KeyValue(kv));
+                    return;
+                }
+                if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+                    stack.push(T::KeyValuesFrom(items, offset + 1));
+                    return;
+                }
+            }
+        }
+        T::KeyValue(kv) => {
+            out.push('[');
+            push_seq(stack, "]", &[T::Str(&kv.0), T::Str(&kv.1)]);
+        }
         T::Leaf(value) => value.encode(out),
         T::Block(block) => block_step(block, stack, out),
         T::Inline(inline) => inline_step(inline, stack, out),
@@ -360,7 +542,11 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
             MetaValue::MetaMap(map) => with_content(stack, out, "MetaMap", T::MetaMap(map)),
             MetaValue::MetaList(items) => with_content(stack, out, "MetaList", T::Metas(items)),
             MetaValue::MetaBool(flag) => tag_with(out, "MetaBool", flag),
-            MetaValue::MetaString(text) => tag_with(out, "MetaString", text),
+            MetaValue::MetaString(text) => {
+                open_tag(out, "MetaString");
+                out.push_str(",\"c\":");
+                text_then(stack, out, text, "}");
+            }
             MetaValue::MetaInlines(inlines) => {
                 with_content(stack, out, "MetaInlines", T::Inlines(inlines))
             }
@@ -387,7 +573,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
         T::Rows(rows) => push_list(stack, out, rows, T::Row),
         T::Row(row) => {
             out.push('[');
-            push_seq(stack, "]", &[T::Leaf(&row.attr), T::Cells(&row.cells)]);
+            push_seq(stack, "]", &[T::Attr(&row.attr), T::Cells(&row.cells)]);
         }
         T::Cells(cells) => push_list(stack, out, cells, T::Cell),
         T::Cell(cell) => {
@@ -396,7 +582,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
                 stack,
                 "]",
                 &[
-                    T::Leaf(&cell.attr),
+                    T::Attr(&cell.attr),
                     T::Leaf(&cell.align),
                     T::Leaf(&cell.row_span),
                     T::Leaf(&cell.col_span),
@@ -411,7 +597,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
             for (index, (key, value)) in map.iter().rev().enumerate() {
                 stack.push(T::Meta(value));
                 stack.push(T::Lit(":"));
-                stack.push(T::Leaf(key));
+                stack.push(T::Str(key));
                 if index + 1 < len {
                     stack.push(T::Lit(","));
                 }
@@ -419,8 +605,6 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
         }
         T::Citation(citation) => {
             out.push_str("{\"citationId\":");
-            write_string(out, &citation.id);
-            out.push_str(",\"citationPrefix\":");
             stack.push(T::Lit("}"));
             stack.push(T::Leaf(&citation.hash));
             stack.push(T::Lit(",\"citationHash\":"));
@@ -431,6 +615,8 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
             stack.push(T::Inlines(&citation.suffix));
             stack.push(T::Lit(",\"citationSuffix\":"));
             stack.push(T::Inlines(&citation.prefix));
+            stack.push(T::Lit(",\"citationPrefix\":"));
+            stack.push(T::Str(&citation.id));
         }
         T::Definitions(items) => push_list(stack, out, items, T::Definition),
         T::Definition((term, definitions)) => {
@@ -443,7 +629,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
                 stack,
                 "]",
                 &[
-                    T::Leaf(&table.attr),
+                    T::Attr(&table.attr),
                     T::Caption(&table.caption),
                     T::Leaf(&table.col_specs),
                     T::Head(&table.head),
@@ -462,11 +648,11 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
         }
         T::Head(head) => {
             out.push('[');
-            push_seq(stack, "]", &[T::Leaf(&head.attr), T::Rows(&head.rows)]);
+            push_seq(stack, "]", &[T::Attr(&head.attr), T::Rows(&head.rows)]);
         }
         T::Foot(foot) => {
             out.push('[');
-            push_seq(stack, "]", &[T::Leaf(&foot.attr), T::Rows(&foot.rows)]);
+            push_seq(stack, "]", &[T::Attr(&foot.attr), T::Rows(&foot.rows)]);
         }
         T::Bodies(bodies) => push_list(stack, out, bodies, T::Body),
         T::Body(body) => {
@@ -475,7 +661,7 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
                 stack,
                 "]",
                 &[
-                    T::Leaf(&body.attr),
+                    T::Attr(&body.attr),
                     T::Leaf(&body.row_head_columns),
                     T::Rows(&body.head),
                     T::Rows(&body.body),
@@ -485,18 +671,26 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut String) {
     }
 }
 
-/// Writes a constructor with two fields that cannot nest, with no step on the stack.
-fn leaf_pair(out: &mut String, tag: &str, first: &dyn Encode, text: &str) {
+/// Writes a constructor with two fields that cannot nest. Only a long
+/// string ([`text_then`]) puts steps on the stack.
+fn leaf_pair<'a>(
+    stack: &mut Vec<Task<'a>>,
+    out: &mut String,
+    tag: &str,
+    first: &dyn Encode,
+    text: &'a str,
+) {
     open_tag(out, tag);
     out.push_str(",\"c\":[");
     first.encode(out);
     out.push(',');
-    write_string(out, text);
-    out.push_str("]}");
+    text_then(stack, out, text, "]}");
 }
 
 /// Writes the items of a list from `index`. A leaf item is written at once.
-/// For an item with content, the rest of the list waits on the stack.
+/// For an item with content or a long string, and after the buffer reaches
+/// [`FLUSH_SIZE`], the rest of the list waits on the stack, so that the
+/// streaming encoder can write the buffer.
 fn inlines_from<'a>(
     items: &'a [Inline],
     index: usize,
@@ -516,12 +710,16 @@ fn inlines_from<'a>(
                 | Inline::Code(..)
                 | Inline::Math(..)
                 | Inline::RawInline(..)
-        );
+        ) && !has_long_text(item);
         if !leaf {
             stack.push(Task::InlinesFrom(items, offset + 1));
         }
         inline_step(item, stack, out);
         if !leaf {
+            return;
+        }
+        if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+            stack.push(Task::InlinesFrom(items, offset + 1));
             return;
         }
     }
@@ -532,15 +730,21 @@ fn blocks_from<'a>(items: &'a [Block], index: usize, stack: &mut Vec<Task<'a>>, 
         if offset > 0 {
             out.push(',');
         }
-        let leaf = matches!(
-            item,
-            Block::HorizontalRule | Block::CodeBlock(..) | Block::RawBlock(..)
-        );
+        let leaf = match item {
+            Block::HorizontalRule => true,
+            Block::CodeBlock(b) => b.1.len() <= STRING_PART && !attr_has_long_text(&b.0),
+            Block::RawBlock(b) => b.0.0.len() <= STRING_PART && b.1.len() <= STRING_PART,
+            _ => false,
+        };
         if !leaf {
             stack.push(Task::BlocksFrom(items, offset + 1));
         }
         block_step(item, stack, out);
         if !leaf {
+            return;
+        }
+        if out.len() >= FLUSH_SIZE && offset + 1 < items.len() {
+            stack.push(Task::BlocksFrom(items, offset + 1));
             return;
         }
     }
@@ -552,8 +756,20 @@ fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut String)
         Block::Plain(inlines) => with_content(stack, out, "Plain", T::Inlines(inlines)),
         Block::Para(inlines) => with_content(stack, out, "Para", T::Inlines(inlines)),
         Block::LineBlock(lines) => with_content(stack, out, "LineBlock", T::InlineLists(lines)),
-        Block::CodeBlock(b) => leaf_pair(out, "CodeBlock", &b.0, &b.1),
-        Block::RawBlock(b) => leaf_pair(out, "RawBlock", &b.0, &b.1),
+        Block::CodeBlock(b) => {
+            if !attr_has_long_text(&b.0) {
+                leaf_pair(stack, out, "CodeBlock", &b.0, &b.1);
+            } else {
+                constructor(stack, out, "CodeBlock", &[T::Attr(&b.0), T::Str(&b.1)]);
+            }
+        }
+        Block::RawBlock(b) => {
+            if b.0.0.len() <= STRING_PART {
+                leaf_pair(stack, out, "RawBlock", &b.0, &b.1);
+            } else {
+                constructor(stack, out, "RawBlock", &[T::Str(&b.0.0), T::Str(&b.1)]);
+            }
+        }
         Block::BlockQuote(blocks) => with_content(stack, out, "BlockQuote", T::Blocks(blocks)),
         Block::OrderedList(b) => constructor(
             stack,
@@ -569,7 +785,7 @@ fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut String)
             stack,
             out,
             "Header",
-            &[T::Leaf(&b.0), T::Leaf(&b.1), T::Inlines(&b.2)],
+            &[T::Leaf(&b.0), T::Attr(&b.1), T::Inlines(&b.2)],
         ),
         Block::HorizontalRule => tag_only(out, "HorizontalRule"),
         Block::Table(table) => with_content(stack, out, "Table", T::Table(table)),
@@ -577,9 +793,9 @@ fn block_step<'a>(block: &'a Block, stack: &mut Vec<Task<'a>>, out: &mut String)
             stack,
             out,
             "Figure",
-            &[T::Leaf(&b.0), T::Caption(&b.1), T::Blocks(&b.2)],
+            &[T::Attr(&b.0), T::Caption(&b.1), T::Blocks(&b.2)],
         ),
-        Block::Div(b) => constructor(stack, out, "Div", &[T::Leaf(&b.0), T::Blocks(&b.1)]),
+        Block::Div(b) => constructor(stack, out, "Div", &[T::Attr(&b.0), T::Blocks(&b.1)]),
     }
 }
 
@@ -588,8 +804,7 @@ fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Stri
     match inline {
         Inline::Str(text) => {
             out.push_str("{\"t\":\"Str\",\"c\":");
-            write_string(out, text);
-            out.push('}');
+            text_then(stack, out, text, "}");
         }
         Inline::Emph(inlines) => with_content(stack, out, "Emph", T::Inlines(inlines)),
         Inline::Underline(inlines) => with_content(stack, out, "Underline", T::Inlines(inlines)),
@@ -604,26 +819,38 @@ fn inline_step<'a>(inline: &'a Inline, stack: &mut Vec<Task<'a>>, out: &mut Stri
             constructor(stack, out, "Quoted", &[T::Leaf(kind), T::Inlines(inlines)])
         }
         Inline::Cite(b) => constructor(stack, out, "Cite", &[T::Citations(&b.0), T::Inlines(&b.1)]),
-        Inline::Code(b) => leaf_pair(out, "Code", &b.0, &b.1),
+        Inline::Code(b) => {
+            if !attr_has_long_text(&b.0) {
+                leaf_pair(stack, out, "Code", &b.0, &b.1);
+            } else {
+                constructor(stack, out, "Code", &[T::Attr(&b.0), T::Str(&b.1)]);
+            }
+        }
         Inline::Space => out.push_str("{\"t\":\"Space\"}"),
         Inline::SoftBreak => out.push_str("{\"t\":\"SoftBreak\"}"),
         Inline::LineBreak => out.push_str("{\"t\":\"LineBreak\"}"),
-        Inline::Math(kind, text) => leaf_pair(out, "Math", kind, text),
-        Inline::RawInline(b) => leaf_pair(out, "RawInline", &b.0, &b.1),
+        Inline::Math(kind, text) => leaf_pair(stack, out, "Math", kind, text),
+        Inline::RawInline(b) => {
+            if b.0.0.len() <= STRING_PART {
+                leaf_pair(stack, out, "RawInline", &b.0, &b.1);
+            } else {
+                constructor(stack, out, "RawInline", &[T::Str(&b.0.0), T::Str(&b.1)]);
+            }
+        }
         Inline::Link(b) => constructor(
             stack,
             out,
             "Link",
-            &[T::Leaf(&b.0), T::Inlines(&b.1), T::Leaf(&b.2)],
+            &[T::Attr(&b.0), T::Inlines(&b.1), T::Target(&b.2)],
         ),
         Inline::Image(b) => constructor(
             stack,
             out,
             "Image",
-            &[T::Leaf(&b.0), T::Inlines(&b.1), T::Leaf(&b.2)],
+            &[T::Attr(&b.0), T::Inlines(&b.1), T::Target(&b.2)],
         ),
         Inline::Note(blocks) => with_content(stack, out, "Note", T::Blocks(blocks)),
-        Inline::Span(b) => constructor(stack, out, "Span", &[T::Leaf(&b.0), T::Inlines(&b.1)]),
+        Inline::Span(b) => constructor(stack, out, "Span", &[T::Attr(&b.0), T::Inlines(&b.1)]),
     }
 }
 
@@ -663,19 +890,53 @@ impl Encode for Meta {
 
 impl Encode for Pandoc {
     fn encode(&self, out: &mut String) {
-        out.push_str("{\"pandoc-api-version\":");
-        API_VERSION.as_slice().encode(out);
-        out.push_str(",\"meta\":");
-        let mut stack = vec![
-            Task::Lit("}"),
-            Task::Blocks(&self.blocks),
-            Task::Lit(",\"blocks\":"),
-            Task::MetaMap(&self.meta.0),
-        ];
-        while let Some(task) = stack.pop() {
-            step(task, &mut stack, out);
-        }
+        // The callback never fails, so the result is always `Ok`.
+        let _ = encode_pandoc(self, out, |_| Ok(()));
     }
+}
+
+/// The buffer size from which [`encode_pandoc_to`] writes to its sink.
+const FLUSH_SIZE: usize = 64 << 10;
+
+/// Writes the JSON text of `doc` to `writer` in pieces of about 64 KiB, so
+/// that the whole text is never in memory. The bytes are those of
+/// [`Encode::encode`].
+pub(super) fn encode_pandoc_to<W: std::io::Write + ?Sized>(
+    doc: &Pandoc,
+    writer: &mut W,
+) -> std::io::Result<()> {
+    let mut out = String::with_capacity(FLUSH_SIZE + 4096);
+    encode_pandoc(doc, &mut out, |out| {
+        if out.len() >= FLUSH_SIZE {
+            writer.write_all(out.as_bytes())?;
+            out.clear();
+        }
+        Ok(())
+    })?;
+    writer.write_all(out.as_bytes())
+}
+
+/// Appends the JSON text of `doc` to `out`, and calls `flush` after each
+/// step of the encoder.
+fn encode_pandoc(
+    doc: &Pandoc,
+    out: &mut String,
+    mut flush: impl FnMut(&mut String) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    out.push_str("{\"pandoc-api-version\":");
+    API_VERSION.as_slice().encode(out);
+    out.push_str(",\"meta\":");
+    let mut stack = vec![
+        Task::Lit("}"),
+        Task::Blocks(&doc.blocks),
+        Task::Lit(",\"blocks\":"),
+        Task::MetaMap(&doc.meta.0),
+    ];
+    while let Some(task) = stack.pop() {
+        step(task, &mut stack, out);
+        flush(out)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -697,6 +958,75 @@ mod tests {
         assert_eq!(json(&f64::NEG_INFINITY), "\"-inf\"");
         assert_eq!(json(&-0.0f64), "-0.0");
         assert_eq!(json(&1e23f64), "9.999999999999999e22");
+    }
+
+    /// A writer that keeps the size of the largest write.
+    #[derive(Default)]
+    struct Sizes {
+        bytes: Vec<u8>,
+        largest: usize,
+    }
+
+    impl std::io::Write for Sizes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_streaming_encoder_writes_long_strings_in_parts() {
+        // 256 KiB strings with escapes, a control character on each part
+        // boundary and characters of 2, 3 and 4 bytes.
+        let unit = "ab\"c\\\n\u{1}\u{e9}\u{20ac}\u{1f600}xyz";
+        let long: String = unit.repeat((256 << 10) / unit.len() + 1);
+        let controls: String = "\u{1}".repeat(256 << 10);
+        let text = |value: &str| Text::from(value);
+        let mut meta = BTreeMap::new();
+        meta.insert(text("big"), MetaValue::MetaString(text(&long)));
+        let many_words: Vec<Inline> = (0..40_000)
+            .flat_map(|index| [Inline::Str(text(&format!("w{index}"))), Inline::Space])
+            .collect();
+        let many_classes: Vec<Text> = (0..100_000).map(|i| text(&format!("c{i}"))).collect();
+        let many_attrs: Vec<(Text, Text)> = (0..5_000)
+            .map(|i| (text(&format!("k{i}")), text(&format!("v{i}"))))
+            .collect();
+        let doc = Pandoc {
+            meta: Meta(meta),
+            blocks: vec![
+                Block::CodeBlock(Box::new((Attr::default(), text(&long)))),
+                Block::RawBlock(Box::new((Format(text("html")), text(&controls)))),
+                Block::Div(Box::new((
+                    Attr {
+                        id: text("many"),
+                        classes: many_classes,
+                        attributes: many_attrs,
+                    },
+                    vec![],
+                ))),
+                Block::Para(vec![
+                    Inline::Str(text(&long)),
+                    Inline::Code(Box::new((Attr::default(), text(&controls)))),
+                    Inline::Math(MathType::InlineMath, text(&long)),
+                    Inline::RawInline(Box::new((Format(text("tex")), text(&long)))),
+                ]),
+                Block::Para(many_words),
+                Block::CodeBlock(Box::new((Attr::default(), text("short")))),
+            ],
+        };
+        let mut sizes = Sizes::default();
+        encode_pandoc_to(&doc, &mut sizes).unwrap();
+        assert_eq!(sizes.bytes, json(&doc).into_bytes());
+        // The buffer holds less than one flush and one part of `\u00XX`.
+        assert!(
+            sizes.largest < FLUSH_SIZE + 6 * STRING_PART + 64,
+            "{}",
+            sizes.largest
+        );
     }
 
     #[test]

@@ -5,8 +5,14 @@
 //! by `tools/collation_tables.py`. The build compresses it; the first sort
 //! decompresses and parses it.
 //!
-//! Spanish treats ñ as a separate letter after n. Other languages use root
-//! order with the options for their language tag.
+//! Spanish, Swedish, Danish, and Norwegian use language-specific rules.
+
+#[cfg(test)]
+mod legacy;
+mod nordic;
+mod packed;
+
+pub use nordic::Nordic;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
@@ -22,6 +28,21 @@ struct Element {
     l2: u16,
     l3: u16,
     l4: u16,
+}
+
+impl Element {
+    fn from_weights(l1: u16, l2: u16, encoded_l3: u8) -> Self {
+        let variable = encoded_l3 & 0x80 != 0;
+        let l3 = u16::from(encoded_l3 & 0x7F);
+        let ignorable = l1 == 0 && l2 == 0 && l3 == 0;
+        Self {
+            variable,
+            l1,
+            l2,
+            l3,
+            l4: if variable || ignorable { 0 } else { 0xFFFF },
+        }
+    }
 }
 
 /// A node of the trie of code point sequences. `value` is a range of
@@ -41,11 +62,10 @@ struct Table {
     classes: HashMap<u32, u8>,
 }
 
-/// `ducet.bin` as one zlib stream, made by `build.rs`.
+/// The packed collation columns compressed by the build script.
 static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ducet.zlib"));
 
-/// The bytes of `ducet.bin`, or no bytes for a stream that does not
-/// decompress (a unit test rules it out).
+/// The packed collation columns, or an empty vector if decompression fails.
 fn inflate() -> Vec<u8> {
     use std::io::Read;
     let mut data = Vec::new();
@@ -55,79 +75,7 @@ fn inflate() -> Vec<u8> {
     }
 }
 
-/// Reads the table data. The data is part of the program; a short read
-/// gives an empty table, which a unit test rules out.
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn u8(&mut self) -> Option<u8> {
-        let byte = *self.data.get(self.at)?;
-        self.at += 1;
-        Some(byte)
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from(self.u8()?) | (u16::from(self.u8()?) << 8))
-    }
-    fn u24(&mut self) -> Option<u32> {
-        Some(u32::from(self.u8()?) | (u32::from(self.u8()?) << 8) | (u32::from(self.u8()?) << 16))
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from(self.u16()?) | (u32::from(self.u16()?) << 16))
-    }
-    fn code_points(&mut self) -> Option<Vec<u32>> {
-        let count = self.u8()?;
-        (0..count).map(|_| self.u24()).collect()
-    }
-}
-
 impl Table {
-    fn parse(data: &[u8]) -> Option<Table> {
-        let mut reader = Reader {
-            data: data.strip_prefix(b"RDUCET1\0")?,
-            at: 0,
-        };
-        let mut table = Table {
-            nodes: vec![Node::default()],
-            ..Table::default()
-        };
-        for _ in 0..reader.u32()? {
-            let cps = reader.code_points()?;
-            let count = reader.u8()?;
-            let start = u32::try_from(table.elements.len()).ok()?;
-            for _ in 0..count {
-                let l1 = reader.u16()?;
-                let l2 = reader.u16()?;
-                let l3 = reader.u8()?;
-                let variable = l3 & 0x80 != 0;
-                let l3 = u16::from(l3 & 0x7F);
-                let ignorable = l1 == 0 && l2 == 0 && l3 == 0;
-                table.elements.push(Element {
-                    variable,
-                    l1,
-                    l2,
-                    l3,
-                    l4: if variable || ignorable { 0 } else { 0xFFFF },
-                });
-            }
-            let node = table.insert(&cps);
-            table.nodes[node].value = Some((start, u32::from(count)));
-        }
-        for _ in 0..reader.u32()? {
-            let cp = reader.u24()?;
-            let cps = reader.code_points()?;
-            table.decompositions.insert(cp, cps);
-        }
-        for _ in 0..reader.u32()? {
-            let cp = reader.u24()?;
-            let class = reader.u8()?;
-            table.classes.insert(cp, class);
-        }
-        Some(table)
-    }
-
     /// The node of a code point sequence, made when missing.
     fn insert(&mut self, cps: &[u32]) -> usize {
         let mut node = 0u32;
@@ -180,12 +128,17 @@ impl Table {
 
     /// `getCollationElements`, with the discontiguous matches of
     /// unblocked non-starters.
-    fn collation_elements(&self, cps: Vec<u32>, spanish: bool) -> Vec<Element> {
+    fn collation_elements(&self, cps: Vec<u32>, collator: &Collator) -> Vec<Element> {
         let mut out = Vec::with_capacity(cps.len());
         let mut queue: VecDeque<u32> = cps.into();
         while let Some(&c) = queue.front() {
+            if let Some(nordic) = collator.nordic
+                && nordic.take(self, &mut queue, &mut out).is_some()
+            {
+                continue;
+            }
             let decomposed_enye = matches!(c, 0x4E | 0x6E) && queue.get(1) == Some(&0x303);
-            if spanish && (decomposed_enye || matches!(c, 0xD1 | 0xF1)) {
+            if collator.spanish && (decomposed_enye || matches!(c, 0xD1 | 0xF1)) {
                 let base = if matches!(c, 0x4E | 0xD1) { 0x4E } else { 0x6E };
                 if let Some(([element], _, _)) = self.longest_prefix([&base].into_iter()) {
                     // The root table leaves a slot after the primary weight of n.
@@ -283,7 +236,7 @@ impl Table {
 
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| Table::parse(&inflate()).unwrap_or_default())
+    TABLE.get_or_init(|| packed::parse(&inflate()).unwrap_or_default())
 }
 
 /// `calculateImplicitWeight`.
@@ -343,6 +296,8 @@ pub struct Collator {
     pub normalize: bool,
     /// The Spanish alphabet puts ñ between n and o.
     pub spanish: bool,
+    /// The Nordic alphabet for this language, if any.
+    pub nordic: Option<Nordic>,
 }
 
 impl Collator {
@@ -377,6 +332,12 @@ impl Collator {
             },
             normalize: keyword("kk") != Some("false"),
             spanish: language == "es",
+            nordic: match language {
+                "sv" => Some(Nordic::Swedish),
+                "da" => Some(Nordic::Danish),
+                "nb" | "nn" => Some(Nordic::Norwegian),
+                _ => None,
+            },
         }
     }
 
@@ -388,7 +349,7 @@ impl Collator {
         } else {
             text.chars().map(u32::from).collect()
         };
-        let mut elements = table.collation_elements(cps, self.spanish);
+        let mut elements = table.collation_elements(cps, self);
         let shifted = self.variable == VariableWeighting::Shifted;
         if shifted {
             shift_variables(&mut elements);
@@ -479,8 +440,32 @@ mod tests {
     }
 
     #[test]
-    fn the_stream_decompresses_to_the_table_file() {
-        assert_eq!(inflate(), include_bytes!("ducet.bin"));
+    fn packed_table_preserves_all_source_entries() {
+        let source = legacy::read(include_bytes!("ducet.bin")).unwrap();
+        let table = table();
+        assert_eq!(
+            table
+                .nodes
+                .iter()
+                .filter(|node| node.value.is_some())
+                .count(),
+            source.entries.len()
+        );
+        for entry in &source.entries {
+            let (elements, consumed, _) = table.longest_prefix(entry.code_points.iter()).unwrap();
+            assert_eq!(consumed, entry.code_points.len());
+            let weights: Vec<_> = entry
+                .weights
+                .iter()
+                .map(|&(l1, l2, l3)| Element::from_weights(l1, l2, l3))
+                .collect();
+            assert_eq!(elements, weights, "{:?}", entry.code_points);
+        }
+        assert_eq!(
+            table.decompositions,
+            source.decompositions.into_iter().collect()
+        );
+        assert_eq!(table.classes, source.classes.into_iter().collect());
     }
 
     #[test]
@@ -527,6 +512,61 @@ mod tests {
             order(&collator, &["o", "Ñ", "ñ", "n"]),
             ["n", "ñ", "Ñ", "o"]
         );
+    }
+
+    #[test]
+    fn nordic_sorts_match_pandoc_bibliographies() {
+        let names = [
+            "Öhl", "Øhl", "Zed", "Ähl", "Æhl", "Ohl", "Åhl", "Aahl", "Abe", "Wag", "Vaz", "Yell",
+            "Übel",
+        ];
+        for (tag, expected) in [
+            (
+                "sv-SE",
+                [
+                    "Aahl", "Abe", "Ohl", "Wag", "Vaz", "Übel", "Yell", "Zed", "Åhl", "Ähl", "Æhl",
+                    "Öhl", "Øhl",
+                ],
+            ),
+            (
+                "da",
+                [
+                    "Abe", "Ohl", "Vaz", "Wag", "Übel", "Yell", "Zed", "Æhl", "Ähl", "Øhl", "Öhl",
+                    "Åhl", "Aahl",
+                ],
+            ),
+            (
+                "nb",
+                [
+                    "Abe", "Ohl", "Vaz", "Wag", "Übel", "Yell", "Zed", "Æhl", "Ähl", "Øhl", "Öhl",
+                    "Åhl", "Aahl",
+                ],
+            ),
+            (
+                "nn",
+                [
+                    "Abe", "Ohl", "Vaz", "Wag", "Übel", "Yell", "Zed", "Æhl", "Ähl", "Øhl", "Öhl",
+                    "Åhl", "Aahl",
+                ],
+            ),
+        ] {
+            let lang = crate::lang::parse_lang(tag).unwrap();
+            let collator = Collator::for_lang(Some(&lang));
+            assert_eq!(order(&collator, &names), expected, "{tag}");
+            assert_eq!(collator.compare("Öhl", "O\u{308}hl"), Ordering::Equal);
+            assert_eq!(collator.compare("ǻ", "a\u{30A}\u{301}"), Ordering::Equal);
+            assert_eq!(collator.compare("o\u{338}", "ø"), Ordering::Equal);
+        }
+        for tag in ["da", "nb", "nn"] {
+            let lang = crate::lang::parse_lang(tag).unwrap();
+            let collator = Collator::for_lang(Some(&lang));
+            let expected = if tag == "da" {
+                ["å", "aa", "ǻ"]
+            } else {
+                ["å", "ǻ", "aa"]
+            };
+            assert_eq!(order(&collator, &["ǻ", "aa", "å"]), expected, "{tag}");
+        }
     }
 
     #[test]

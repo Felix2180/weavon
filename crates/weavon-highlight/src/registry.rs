@@ -11,43 +11,50 @@ use crate::token::{SourceLine, TokenType};
 use crate::tokenizer::HighlightError;
 use crate::xml;
 
-/// The embedded syntax definitions: one zlib stream for each definition,
-/// made by `build.rs` from `data/syntax-definitions.txt`.
-static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntax-definitions.zlib"));
+/// The grouped streams of compact XML definitions.
+static XML_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntax-definitions.zlib"));
+/// The grouped streams of clean-room definitions.
+static CLEAN_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clean-syntaxes.zlib"));
+
+type Span = (u16, u16);
 
 #[derive(Debug)]
-struct XmlMetadata {
-    path: &'static str,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used by registry metadata consistency tests.")
-    )]
-    name: &'static str,
-    /// The place of the stream in [`EMBEDDED`].
-    range: std::ops::Range<usize>,
-    /// The length of the definition text.
-    len: usize,
-}
-
-const XML_INDEX: &[XmlMetadata] = &include!(concat!(env!("OUT_DIR"), "/syntax-index.rs"));
-
-#[derive(Debug, Clone, Copy)]
-enum BuiltinSource {
-    Xml(usize),
-    Clean(usize),
-}
-
-#[derive(Debug, Clone, Copy)]
 struct BuiltinMeta {
-    name: &'static str,
-    short_name: &'static str,
-    extensions: &'static [&'static str],
-    source: BuiltinSource,
+    name: Span,
+    short_name: Span,
+    extensions: Span,
+    /// An empty path identifies a clean-room definition.
+    path: Span,
+    group: u16,
+    start: u32,
+    len: u32,
 }
 
-/// All built-in syntax definitions (XML + clean-room), sorted strictly by full
-/// name in `build.rs`.
-const BUILTIN_INDEX: &[BuiltinMeta] = &include!(concat!(env!("OUT_DIR"), "/builtin-index.rs"));
+include!(concat!(env!("OUT_DIR"), "/syntax-index.rs"));
+
+fn index_text((start, end): Span) -> &'static str {
+    INDEX_TEXT
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
+impl BuiltinMeta {
+    fn name(&self) -> &'static str {
+        index_text(self.name)
+    }
+
+    fn short_name(&self) -> &'static str {
+        index_text(self.short_name)
+    }
+
+    fn extensions(&self) -> impl Iterator<Item = &'static str> {
+        index_text(self.extensions).split_terminator('\0')
+    }
+
+    fn path(&self) -> &'static str {
+        index_text(self.path)
+    }
+}
 
 /// Global lazy cache for unmodified built-in syntaxes in [`Registry::embedded`].
 /// Each slot is a single `OnceLock<Option<Box<Syntax>>>` (16 bytes in `.bss`),
@@ -171,19 +178,43 @@ impl<'a> Inflight<'a> {
     }
 }
 
-fn parse_builtin(source: BuiltinSource) -> Option<Syntax> {
-    match source {
-        BuiltinSource::Xml(idx) => {
-            let metadata = XML_INDEX.get(idx)?;
-            let stream = EMBEDDED.get(metadata.range.clone())?;
-            let text = crate::inflate(stream, metadata.len)?;
-            parse_definition(metadata.path, &text).ok()
-        }
-        BuiltinSource::Clean(idx) => {
-            let metadata = clean::DEFINITIONS.get(idx)?;
-            clean::load(metadata)
-        }
+fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
+    use std::io::Read;
+
+    let path = meta.path();
+    let (blob, ends) = if path.is_empty() {
+        (CLEAN_BLOB, CLEAN_ENDS)
+    } else {
+        (XML_BLOB, XML_ENDS)
+    };
+    let group = usize::from(meta.group);
+    let end = *ends.get(group)? as usize;
+    let start = group.checked_sub(1).map_or(0, |prev| ends[prev] as usize);
+    let stream = blob.get(start..end)?;
+    let mut decoder = flate2::read::ZlibDecoder::new(stream);
+    // Read only the prefix needed for this definition.
+    std::io::copy(
+        &mut decoder.by_ref().take(u64::from(meta.start)),
+        &mut std::io::sink(),
+    )
+    .ok()?;
+    let mut bytes = vec![0; meta.len as usize];
+    decoder.read_exact(&mut bytes).ok()?;
+    if path.is_empty() {
+        clean::decode(meta.name(), meta.short_name(), meta.extensions(), &bytes)
+    } else {
+        parse_definition(path, std::str::from_utf8(&bytes).ok()?).ok()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn clean_definitions() -> impl Iterator<Item = Syntax> {
+    BUILTIN_INDEX
+        .iter()
+        .filter(|meta| meta.path().is_empty())
+        .map(|meta| {
+            parse_builtin(meta).unwrap_or_else(|| unreachable!("cannot decode {}", meta.name()))
+        })
 }
 
 enum MergedRef<'a> {
@@ -194,21 +225,21 @@ enum MergedRef<'a> {
 impl<'a> MergedRef<'a> {
     fn name(&self) -> &'a str {
         match self {
-            Self::Builtin(_, meta) => meta.name,
+            Self::Builtin(_, meta) => meta.name(),
             Self::Overlay(name, _) => name,
         }
     }
 
     fn short_name(&self) -> &'a str {
         match self {
-            Self::Builtin(_, meta) => meta.short_name,
+            Self::Builtin(_, meta) => meta.short_name(),
             Self::Overlay(_, entry) => &entry.definition.short_name,
         }
     }
 
     fn matches_extension(&self, file: &str) -> bool {
         match self {
-            Self::Builtin(_, meta) => meta.extensions.iter().any(|glob| match_glob(glob, file)),
+            Self::Builtin(_, meta) => meta.extensions().any(|glob| match_glob(glob, file)),
             Self::Overlay(_, entry) => entry
                 .definition
                 .extensions
@@ -239,7 +270,7 @@ impl<'a> Iterator for MergedEntries<'a> {
             .then(|| BUILTIN_INDEX.get(self.builtin_idx))
             .flatten();
         match (builtin, self.overlays.peek()) {
-            (Some(b), Some(&(o_name, _))) => match b.name.cmp(o_name.as_str()) {
+            (Some(b), Some(&(o_name, _))) => match b.name().cmp(o_name.as_str()) {
                 std::cmp::Ordering::Less => {
                     let idx = self.builtin_idx;
                     self.builtin_idx += 1;
@@ -367,7 +398,7 @@ impl Registry {
             return cached.as_deref();
         }
         let meta = BUILTIN_INDEX.get(idx)?;
-        let resolved = parse_builtin(meta.source).map(|mut syntax| {
+        let resolved = parse_builtin(meta).map(|mut syntax| {
             let mut budget = syntax::MAX_RESOLVED_BYTES;
             let next_inflight = Inflight::Cons {
                 name: &syntax.name,
@@ -400,7 +431,7 @@ impl Registry {
             return lists.get(list).map(Vec::as_slice);
         }
         if self.builtin.is_some()
-            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name)
+            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name())
         {
             return self
                 .resolve_builtin_with_inflight(idx, inflight)?
@@ -735,7 +766,7 @@ impl Registry {
             return entry.resolved(self);
         }
         if self.builtin.is_some()
-            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name)
+            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name())
         {
             return self.resolve_builtin(idx);
         }
@@ -883,8 +914,7 @@ mod tests {
             .iter()
             .zip(slots)
             .filter_map(|(meta, slot)| {
-                (matches!(meta.source, BuiltinSource::Xml(_)) && slot.get().is_some())
-                    .then_some(meta.name)
+                (!meta.path().is_empty() && slot.get().is_some()).then_some(meta.name())
             })
             .collect()
     }
@@ -985,28 +1015,36 @@ mod tests {
     }
 
     #[test]
-    fn clean_and_xml_definitions_have_different_names() {
-        let xml: std::collections::BTreeSet<&str> = XML_INDEX.iter().map(|m| m.name).collect();
-        let both: Vec<&str> = clean::DEFINITIONS
-            .iter()
-            .map(|metadata| metadata.name)
-            .filter(|name| xml.contains(name))
-            .collect();
-        assert_eq!(both, Vec::<&str>::new());
+    fn packed_xml_preserves_every_embedded_definition() {
+        let source = include_str!("../data/syntax-definitions.txt");
+        let mut count = 0;
+        for (path, text) in source
+            .split('\u{c}')
+            .filter_map(|part| part.split_once('\n'))
+        {
+            let original = parse_definition(path, text).unwrap();
+            let meta = BUILTIN_INDEX
+                .iter()
+                .find(|meta| meta.path() == path)
+                .unwrap();
+            let compact = parse_builtin(meta).unwrap();
+            assert!(original == compact, "{path}");
+            count += 1;
+        }
+        assert_eq!(
+            count,
+            BUILTIN_INDEX
+                .iter()
+                .filter(|meta| !meta.path().is_empty())
+                .count()
+        );
     }
 
     #[test]
     fn embedded_definitions_match_eager_resolution() {
         let registry = Registry::embedded();
-        assert_eq!(
-            BUILTIN_INDEX.len(),
-            XML_INDEX.len() + clean::DEFINITIONS.len()
-        );
-        assert!(BUILTIN_INDEX.windows(2).all(|w| w[0].name < w[1].name));
-        let mut parsed: Vec<_> = BUILTIN_INDEX
-            .iter()
-            .filter_map(|meta| parse_builtin(meta.source))
-            .collect();
+        assert!(BUILTIN_INDEX.windows(2).all(|w| w[0].name() < w[1].name()));
+        let mut parsed: Vec<_> = BUILTIN_INDEX.iter().filter_map(parse_builtin).collect();
         assert_eq!(parsed.len(), BUILTIN_INDEX.len());
         syntax::resolve_keywords(&mut parsed);
         for (lazy, eager) in registry.syntaxes().zip(&parsed) {
@@ -1017,10 +1055,10 @@ mod tests {
             );
         }
         for (meta, syntax) in BUILTIN_INDEX.iter().zip(&parsed) {
-            assert_eq!(meta.name, syntax.name());
-            assert_eq!(meta.short_name, syntax.short_name());
+            assert_eq!(meta.name(), syntax.name());
+            assert_eq!(meta.short_name(), syntax.short_name());
             let expected_exts: Vec<&str> = syntax.extensions().iter().map(String::as_str).collect();
-            assert_eq!(meta.extensions, expected_exts.as_slice());
+            assert!(meta.extensions().eq(expected_exts));
         }
     }
 
@@ -1046,7 +1084,7 @@ mod tests {
             }
         });
         let haskell_idx = BUILTIN_INDEX
-            .binary_search_by_key(&"Haskell", |m| m.name)
+            .binary_search_by_key(&"Haskell", |m| m.name())
             .unwrap();
         assert!(
             registry.builtin.as_ref().unwrap().as_slice()[haskell_idx]

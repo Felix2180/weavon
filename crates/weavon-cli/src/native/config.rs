@@ -55,7 +55,9 @@ pub fn load(
     }
     let start = inputs
         .iter()
-        .find(|input| *input != "-" && !input.contains(['*', '?']))
+        .find(|input| {
+            *input != "-" && !input.contains(['*', '?']) && !crate::convert::is_http_url(input)
+        })
         .map_or(".", |input| {
             if host
                 .path_kind(input, true)

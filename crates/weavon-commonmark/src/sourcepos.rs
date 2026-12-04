@@ -25,6 +25,8 @@ pub(crate) struct BlockPos {
     end: Point,
     /// A setext underline or table divider has its own range before the block range.
     pub(crate) marker: Option<Point>,
+    /// Line origins inside the block's raw text, for inline source positions.
+    pub(crate) anchors: Vec<Anchor>,
 }
 
 impl BlockPos {

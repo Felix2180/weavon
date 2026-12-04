@@ -2,7 +2,7 @@ use super::*;
 
 impl<'a, 'c> Parser<'a, 'c> {
     /// `\newcommand` and the other macro definitions.
-    pub(super) fn definition(&mut self, command: &str, pos: SourcePos) -> R<()> {
+    pub(super) fn definition(&mut self, command: &str, origin: Origin) -> R<()> {
         self.skip_word_spaces();
         if command == "global" {
             // Pandoc accepts only a `\def` or a `\let` form after `\global`.
@@ -13,32 +13,33 @@ impl<'a, 'c> Parser<'a, 'c> {
             return match next_word {
                 Some(word) if is_def_word(&word) || word == "let" => {
                     let tok = self.bump();
-                    let pos = tok.map_or(pos, |tok| {
-                        SourcePos::new(self.source_name.as_str(), tok.line, tok.column)
-                    });
+                    let origin = tok.map_or(origin, |tok| self.tok_origin(&tok));
                     self.global = true;
-                    self.definition(&word, pos)
+                    self.definition(&word, origin)
                 }
                 Some(word) if self.is_flag_setter(&word) => {
                     self.global = true;
                     Ok(())
                 }
                 _ => match self.peek_raw() {
-                    Some(tok) if tok.depth > 0 => Err(self.error_at_position(
-                        pos.line,
-                        pos.column,
-                        &format!(
-                            "unexpected {}",
-                            self.diagnostic_spelling(tok, self.scan().nth(1))
-                        ),
-                    )),
+                    Some(tok) if tok.depth > 0 => {
+                        let (line, column) = self.resolve_origin(origin);
+                        Err(self.error_at_position(
+                            line,
+                            column,
+                            &format!(
+                                "unexpected {}",
+                                self.diagnostic_spelling(tok, self.scan().nth(1))
+                            ),
+                        ))
+                    }
                     _ => Err(self.unexpected_word()),
                 },
             };
         }
         let global = std::mem::take(&mut self.global) || matches!(command, "gdef" | "xdef");
         if let Some(definition) = xparse::definition_kind(command) {
-            return self.document_definition(definition, pos);
+            return self.document_definition(definition, origin);
         }
         let level = self.group_level;
         self.star();
@@ -46,7 +47,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             "let" => {
                 let name = self.defined_name();
                 self.skip_spaces();
-                if matches!(self.peek_raw().map(|t| t.kind), Some(Kind::Other('='))) {
+                if matches!(self.peek_raw().map(|t| t.kind()), Some(Kind::Other('='))) {
                     self.bump();
                     self.skip_spaces();
                 }
@@ -56,7 +57,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if self.field.is_some() {
                     return Ok(());
                 }
-                let existing = match target.kind {
+                let existing = match target.kind() {
                     Kind::Word => self
                         .tok_word(&target)
                         .and_then(|word| self.macros.get(word))
@@ -84,7 +85,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let mut parameters = 0;
                 let mut delimiters: Option<Vec<Vec<Tok>>> = None;
                 while let Some(&tok) = self.peek_raw() {
-                    match tok.kind {
+                    match tok.kind() {
                         Kind::Open => break,
                         Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
                         Kind::Param(n) => {
@@ -120,7 +121,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         && delimiters
                             .iter()
                             .flatten()
-                            .all(|tok| matches!(tok.kind, Kind::Other(_)));
+                            .all(|tok| matches!(tok.kind(), Kind::Other(_)));
                     delimited.then(|| {
                         self.next_delimiter_id += 1;
                         Arc::new(Delimiters {
@@ -186,6 +187,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                     let mut msg = Text::with_capacity(1 + name.len());
                     msg.push('\\');
                     msg.push_str(&name);
+                    let (line, column) = self.resolve_origin(origin);
+                    let pos = SourcePos::new(self.source_name.as_str(), line, column);
                     self.context
                         .report(LogMessage::MacroAlreadyDefined(msg, pos));
                     return Ok(());
@@ -222,8 +225,8 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     pub(super) fn consume_field_definition(&mut self, name: &str) -> R<()> {
         if let Some(tok) = self.bump() {
-            let pos = SourcePos::new(self.source_name.as_str(), tok.line, tok.column);
-            self.definition(name, pos)?;
+            let origin = self.tok_origin(&tok);
+            self.definition(name, origin)?;
         }
         Ok(())
     }
@@ -232,7 +235,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn defined_name(&mut self) -> Text {
         self.skip_spaces();
         if let Some(&tok) = self.peek_raw() {
-            match tok.kind {
+            match tok.kind() {
                 Kind::Word => {
                     self.bump();
                     return weavon_ast::Text::new(self.tok_word(&tok).unwrap_or_default());
@@ -249,7 +252,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let tokens = self.argument_tokens().unwrap_or_default();
         tokens
             .iter()
-            .find_map(|tok| match tok.kind {
+            .find_map(|tok| match tok.kind() {
                 Kind::Word => self.tok_word(tok).map(Text::new),
                 Kind::Symbol(c) => {
                     let mut text = Text::default();
@@ -277,7 +280,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(tok) = self.bump() else {
             return;
         };
-        if tok.kind != Kind::Verbatim {
+        if tok.kind() != Kind::Verbatim {
             return;
         }
         let body = self.tok_text(&tok);
@@ -299,7 +302,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(tok) = self.peek_raw() else {
             return;
         };
-        if tok.kind == Kind::Letters && self.tok_text(tok).bytes().all(|b| b.is_ascii_digit()) {
+        if tok.kind() == Kind::Letters && self.tok_text(tok).bytes().all(|b| b.is_ascii_digit()) {
             self.bump();
         }
     }

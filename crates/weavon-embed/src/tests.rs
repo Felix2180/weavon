@@ -660,3 +660,20 @@ fn missing_absolute_path_returns_io_error_after_relative_warning() {
         if url == " img/pixel.png " && detail.is_empty())
     );
 }
+
+#[test]
+fn exact_url_in_media_bag_skips_network_fetch() -> Result<()> {
+    let mut ctx = Context::pure();
+    let url = "https://cdn.example/pic.png?w=100";
+    ctx.media.insert(
+        url,
+        MediaItem {
+            mime_type: "image/png".into(),
+            contents: b"PNG!".to_vec(),
+        },
+    );
+    let out = embed_resources(&format!(r#"<img src="{url}">"#), &mut ctx)?;
+    assert_eq!(out, r#"<img src="data:image/png;base64,UE5HIQ==">"#);
+    assert!(ctx.log().is_empty());
+    Ok(())
+}

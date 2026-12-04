@@ -290,3 +290,115 @@ fn parse_warnings_go_to_each_context() {
         assert_eq!(context.diagnostics()[0].code, "W_TEST");
     }
 }
+
+/// A network host that answers each URL from a table of redirects and
+/// records each request that it gets.
+#[derive(Default)]
+struct RedirectHost {
+    requests: Arc<std::sync::Mutex<Vec<(String, u32)>>>,
+}
+
+impl Host for RedirectHost {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((request.url.to_owned(), request.max_redirects));
+        let redirect = |target: &str| FetchResponse {
+            status: 302,
+            body: Vec::new(),
+            content_type: None,
+            final_url: request.url.into(),
+            location: Some(target.into()),
+        };
+        Ok(match request.url {
+            "https://allowed.test/start" => redirect("https://allowed.test/next"),
+            "https://allowed.test/next" => redirect("https://evil.test/secret"),
+            "https://allowed.test/good" => redirect("/done"),
+            "https://allowed.test/done" => FetchResponse {
+                status: 200,
+                body: b"ok".to_vec(),
+                content_type: Some("text/plain".into()),
+                final_url: request.url.into(),
+                location: None,
+            },
+            _ => FetchResponse {
+                status: 200,
+                body: b"secret".to_vec(),
+                content_type: None,
+                final_url: request.url.into(),
+                location: None,
+            },
+        })
+    }
+}
+
+fn policy_over_cache(
+    requests: &Arc<std::sync::Mutex<Vec<(String, u32)>>>,
+) -> weavon_core::PolicyHost<CachedHost<RedirectHost>> {
+    let inner = RedirectHost {
+        requests: Arc::clone(requests),
+    };
+    weavon_core::PolicyHost::new(
+        CachedHost::new(inner, BatchCache::new()),
+        weavon_core::CapabilityPolicy::deny_all().allow_network_host("allowed.test"),
+    )
+}
+
+// Without `CachedHost::fetch`, the default `fetch` calls `fetch_url`, and the
+// inner host follows each redirect without a check of the policy.
+#[test]
+fn a_policy_host_over_the_cache_checks_each_redirect() {
+    let requests = Arc::default();
+    let mut host = policy_over_cache(&requests);
+    let error = host
+        .fetch(&FetchRequest::new("https://allowed.test/start", &[]))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Http { url, .. } if url == "https://evil.test/secret"),
+        "{error:?}"
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            ("https://allowed.test/start".to_owned(), 0),
+            ("https://allowed.test/next".to_owned(), 0),
+        ]
+    );
+}
+
+#[test]
+fn a_policy_host_over_the_cache_follows_permitted_redirects() {
+    let requests = Arc::default();
+    let mut host = policy_over_cache(&requests);
+    let response = host
+        .fetch(&FetchRequest::new("https://allowed.test/good", &[]))
+        .unwrap();
+    assert_eq!(response.body, b"ok");
+    assert_eq!(response.final_url, "https://allowed.test/done");
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn the_cache_gives_each_fetch_to_the_inner_host() {
+    let requests = Arc::default();
+    let inner = RedirectHost {
+        requests: Arc::clone(&requests),
+    };
+    let mut host = CachedHost::new(inner, BatchCache::new());
+    let request = FetchRequest::new("https://allowed.test/start", &[]).no_redirects();
+    let response = host.fetch(&request).unwrap();
+    assert!(response.is_redirect());
+    assert_eq!(
+        response.location.as_deref(),
+        Some("https://allowed.test/next")
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [("https://allowed.test/start".to_owned(), 0)]
+    );
+}

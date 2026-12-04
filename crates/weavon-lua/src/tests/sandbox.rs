@@ -1,0 +1,569 @@
+//! Tests of sandboxed mode (ADR 30): the `io`, `os` and `package` libraries
+//! use only the host of the conversion, and no function escapes it.
+
+use std::io;
+
+use weavon_ast::{MetaValue, Pandoc, Text};
+use weavon_core::{
+    CapabilityPolicy, Context, Error, Host, LogMessage, PathKind, PolicyHost, PureHost, Timestamp,
+};
+
+use super::environment;
+use crate::{LuaFilter, Mode, RuntimeLimits, apply_filter};
+
+/// A host with files in memory and a fetch that gives the URL as the body.
+struct MemoryHost(PureHost);
+
+impl Host for MemoryHost {
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        self.0.read_file(path)
+    }
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        self.0.read_file_limited(path, max_bytes)
+    }
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.0.file_exists(path)
+    }
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.0.write_file(path, contents)
+    }
+    fn remove_file(&mut self, path: &str) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind> {
+        self.0.path_kind(path, follow_links)
+    }
+    fn environment_variable(&mut self, name: &str) -> Option<Text> {
+        self.0.environment_variable(name)
+    }
+    fn current_time(&mut self) -> Timestamp {
+        self.0.current_time()
+    }
+    fn random_bytes(&mut self, count: usize) -> Vec<u8> {
+        self.0.random_bytes(count)
+    }
+    fn show_log_message(&mut self, _message: &LogMessage) {}
+    // The fetch gives no redirect.
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        _headers: &[(Text, Text)],
+    ) -> weavon_core::Result<(Vec<u8>, Option<Text>)> {
+        Ok((url.as_bytes().to_vec(), Some("image/png".into())))
+    }
+}
+
+/// A context with a policy host over memory files: reads in `/srv/in` and
+/// `/lib`, writes in `/srv/out`, the variable `VISIBLE`, fetches from
+/// `allowed.example`. `/secret.txt` and the variable `HIDDEN` exist outside
+/// the policy.
+fn sandbox_context() -> Context {
+    let mut pure = PureHost::default();
+    for (path, text) in [
+        ("/secret.txt", "top secret"),
+        ("/srv/in/a.txt", "line one\nline two\n42 3.5\n"),
+        ("/srv/out/old.txt", "old"),
+        (
+            "/lib/greet.lua",
+            "#!/usr/bin/env lua\nlocal M = {}\nfunction M.hello(n) return 'hello ' .. n end\nreturn M",
+        ),
+        ("/lib/broken.lua", "return {"),
+    ] {
+        pure.files.insert(path.into(), text.as_bytes().to_vec());
+    }
+    pure.environment.insert("VISIBLE".into(), "yes".into());
+    pure.environment.insert("HIDDEN".into(), "no".into());
+    pure.environment.insert("TMPDIR".into(), "/srv/out".into());
+    pure.time = Timestamp {
+        unix_seconds: 1_796_341_387,
+        nanoseconds: 0,
+        utc_offset_minutes: 0,
+    };
+    let policy = CapabilityPolicy::deny_all()
+        .allow_read_root("/srv/in")
+        .allow_read_root("/srv/out")
+        .allow_read_root("/lib")
+        .allow_write_root("/srv/out")
+        .allow_env("VISIBLE")
+        .allow_env("TMPDIR")
+        .allow_network_host("allowed.example");
+    Context::new(Box::new(PolicyHost::new(MemoryHost(pure), policy)))
+}
+
+/// Runs `body` as the body of a function in a sandboxed filter, and returns
+/// the text of its result or the error of the filter.
+fn sandboxed(body: &str, context: &mut Context) -> Result<String, Error> {
+    sandboxed_with(body, context, RuntimeLimits::for_mode(Mode::Sandboxed))
+}
+
+fn sandboxed_with(
+    body: &str,
+    context: &mut Context,
+    limits: RuntimeLimits,
+) -> Result<String, Error> {
+    let source = format!(
+        "local function probe()\n{body}\nend\n\
+         function Pandoc(d) d.meta.r = pandoc.MetaString(tostring(probe())) return d end"
+    );
+    let filter = LuaFilter {
+        path: "sandbox.lua",
+        source: source.as_bytes(),
+    };
+    let mut environment = environment();
+    environment.mode = Mode::Sandboxed;
+    environment.limits = limits;
+    let mut doc = Pandoc::default();
+    apply_filter(&mut doc, &filter, &environment, context)?;
+    match doc.meta.0.get("r") {
+        Some(MetaValue::MetaString(text)) => Ok(text.to_string()),
+        other => Ok(format!("no result: {other:?}")),
+    }
+}
+
+fn run(body: &str) -> String {
+    sandboxed(body, &mut sandbox_context()).unwrap_or_else(|error| format!("error: {error}"))
+}
+
+#[test]
+fn a_read_outside_the_policy_fails_with_the_c_message() {
+    assert_eq!(
+        run(
+            "return select('#', io.open('/secret.txt')) .. ' ' .. select(2, io.open('/secret.txt'))"
+        ),
+        "3 /secret.txt: Permission denied"
+    );
+    assert_eq!(
+        run("return select(3, io.open('/srv/in/../../secret.txt'))"),
+        "13"
+    );
+    assert_eq!(
+        run("return select(2, io.open('/srv/in/none.txt'))"),
+        "/srv/in/none.txt: No such file or directory"
+    );
+    let error = run("return io.lines('/secret.txt')");
+    assert!(error.contains("/secret.txt: Permission denied"), "{error}");
+    let error = run("return dofile('/secret.txt')");
+    assert!(
+        error.contains("cannot open /secret.txt: Permission denied"),
+        "{error}"
+    );
+    assert_eq!(run("return loadfile('/secret.txt') == nil"), "true");
+    // Also a context without a policy has no host files: the pure host.
+    let mut pure = Context::pure();
+    assert_eq!(
+        sandboxed("return select(2, io.open('/etc/passwd'))", &mut pure).unwrap(),
+        "/etc/passwd: No such file or directory"
+    );
+}
+
+#[test]
+fn reads_use_the_host_and_give_the_lua_formats() {
+    assert_eq!(
+        run("local f = assert(io.open('/srv/in/a.txt'))\n\
+             local a, b = f:read('l', 'L')\n\
+             local n, x = f:read('n', 'n')\n\
+             local rest = f:read('a')\n\
+             local eof = f:read('l')\n\
+             f:close()\n\
+             return table.concat({a, b, n, x, rest == '\\n' and 'nl' or rest, tostring(eof), io.type(f)}, '|')"),
+        "line one|line two\n|42|3.5|nl|nil|closed file"
+    );
+    assert_eq!(
+        run(
+            "local t = {} for line in io.lines('/srv/in/a.txt') do t[#t + 1] = line end return table.concat(t, ',')"
+        ),
+        "line one,line two,42 3.5"
+    );
+    assert_eq!(
+        run(
+            "local f = io.open('/srv/in/a.txt') f:seek('set', 5) local w = f:read(3) \
+             local size = f:seek('end') f:close() return w .. size"
+        ),
+        "one25"
+    );
+}
+
+#[test]
+fn writes_reach_the_host_on_close_and_at_the_end_of_the_conversion() {
+    let mut context = sandbox_context();
+    let result = sandboxed(
+        "local f = assert(io.open('/srv/out/new.txt', 'w'))\n\
+         assert(f:write('hello', ' ', 1, ' ', 2.5) == f)\n\
+         assert(f:close())\n\
+         local g = assert(io.open('/srv/out/old.txt', 'a'))\n\
+         g:write('+more')\n\
+         g:close()\n\
+         local h = assert(io.open('/srv/out/open.txt', 'w'))\n\
+         h:write('not closed')\n\
+         local back = io.open('/srv/out/new.txt'):read('a')\n\
+         return back .. '|' .. io.open('/srv/out/old.txt'):read('a')",
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(result, "hello 1 2.5|old+more");
+    let host = context.host();
+    assert_eq!(host.read_file("/srv/out/new.txt").unwrap(), b"hello 1 2.5");
+    assert_eq!(host.read_file("/srv/out/open.txt").unwrap(), b"not closed");
+    // A write outside the write roots fails at `io.open`.
+    assert_eq!(
+        run("return select(2, io.open('/srv/in/x.txt', 'w'))"),
+        "/srv/in/x.txt: Permission denied"
+    );
+    assert_eq!(
+        run("return select(2, io.open('/srv/in/a.txt', 'r'):write('x'))"),
+        "Bad file descriptor"
+    );
+    assert!(run("return io.open('/srv/in/a.txt', 'rw')").contains("invalid mode"));
+}
+
+#[test]
+fn os_functions_use_the_host() {
+    assert_eq!(
+        run("return tostring(os.getenv('VISIBLE')) .. tostring(os.getenv('HIDDEN'))"),
+        "yesnil"
+    );
+    assert_eq!(run("return os.time()"), "1796341387");
+    assert_eq!(
+        run("return os.time{year = 2026, month = 12, day = 3, hour = 23, min = 43, sec = 7}"),
+        "1796341387"
+    );
+    assert_eq!(
+        run("return os.date('!%Y-%m-%d %H:%M:%S', 0)"),
+        "1970-01-01 00:00:00"
+    );
+    assert_eq!(run("return os.date('%c')"), "Thu Dec  3 23:43:07 2026");
+    assert_eq!(run("return os.date('*t', 0).year"), "1970");
+    assert!(run("return os.date('%Q')").contains("invalid conversion specifier '%Q'"));
+    assert!(run("return os.time{year = 2026}").contains("field 'month' missing in date table"));
+    assert!(run("return os.time{year = 2026, month = 1}").contains("field 'day' missing"));
+    assert_eq!(run("return math.type(os.clock())"), "float");
+    let mut context = sandbox_context();
+    let name = sandboxed("return os.tmpname()", &mut context).unwrap();
+    assert!(name.starts_with("/srv/out/lua_"), "{name}");
+    assert!(context.host().file_exists(&name));
+    assert_eq!(
+        run(
+            "assert(os.rename('/srv/out/old.txt', '/srv/out/moved.txt'))\n\
+             assert(os.remove('/srv/out/moved.txt'))\n\
+             return select(2, os.remove('/srv/out/moved.txt'))"
+        ),
+        "/srv/out/moved.txt: No such file or directory"
+    );
+    assert_eq!(
+        run("return select(2, os.remove('/secret.txt'))"),
+        "/secret.txt: Permission denied"
+    );
+}
+
+#[test]
+fn no_function_escapes_the_host() {
+    for (code, expected) in [
+        ("return type(debug)", "nil"),
+        ("return type(package.loadlib)", "nil"),
+        ("return type(string.dump)", "nil"),
+        ("return package.cpath", ""),
+        ("return #package.searchers", "2"),
+        ("return os.execute()", "false"),
+        ("return os.setlocale()", "C"),
+        ("return io.type(io.stdout)", "file"),
+        (
+            "return select(2, io.stdout:close())",
+            "cannot close standard file",
+        ),
+        ("return io.read()", "nil"),
+        ("return type(require('lpeg').match)", "function"),
+        ("return type(require('re').compile)", "function"),
+        ("return require('string') == string", "true"),
+    ] {
+        assert_eq!(run(code), expected, "{code}");
+    }
+    for (code, message) in [
+        (
+            "return io.popen('id')",
+            "io.popen is not available in sandboxed mode",
+        ),
+        (
+            "return os.execute('id')",
+            "os.execute is not available in sandboxed mode",
+        ),
+        (
+            "return os.exit(1)",
+            "os.exit is not available in sandboxed mode",
+        ),
+        ("return debug.getinfo(1)", "attempt to index a nil value"),
+    ] {
+        let result = run(code);
+        assert!(result.contains(message), "{code}: {result}");
+    }
+    for code in [
+        "return select(2, load(string.char(27) .. 'Lua'))",
+        "return select(2, load(string.char(27) .. 'Lua', 'x', 'b'))",
+    ] {
+        assert_eq!(
+            run(code),
+            "attempt to load a binary chunk (mode is 't')",
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn require_loads_modules_through_the_host() {
+    assert_eq!(
+        run("package.path = '/lib/?.lua'\n\
+             local greet = require('greet')\n\
+             assert(require('greet') == greet)\n\
+             return greet.hello('world') .. ' ' .. tostring(package.loaded.greet == greet)"),
+        "hello world true"
+    );
+    let missing = run("package.path = '/lib/?.lua;/secret?.lua' return require('nothing')");
+    assert!(missing.contains("module 'nothing' not found:"), "{missing}");
+    assert!(
+        missing.contains("no field package.preload['nothing']"),
+        "{missing}"
+    );
+    assert!(missing.contains("no file '/lib/nothing.lua'"), "{missing}");
+    // `/secret.txt` exists, but the policy hides it from the search.
+    let hidden = run("package.path = '/?.txt' return require('secret')");
+    assert!(hidden.contains("no file '/secret.txt'"), "{hidden}");
+    let broken = run("package.path = '/lib/?.lua' return require('broken')");
+    assert!(broken.contains("error loading module 'broken'"), "{broken}");
+    assert_eq!(
+        run("package.preload.x = function(name) return {name = name} end return require('x').name"),
+        "x"
+    );
+    assert_eq!(
+        run("return package.searchpath('a.b', '/lib/?.lua;/srv/in/?.txt')"),
+        "nil"
+    );
+    assert_eq!(
+        run("return package.searchpath('a', '/srv/in/?.txt')"),
+        "/srv/in/a.txt"
+    );
+}
+
+#[test]
+fn the_limits_stop_an_endless_loop_and_a_memory_bomb() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(16 << 20),
+    };
+    let error = sandboxed_with("while true do end", &mut sandbox_context(), limits)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{error}");
+    let error = sandboxed_with(
+        "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(4096) .. i end",
+        &mut sandbox_context(),
+        RuntimeLimits {
+            max_instructions: None,
+            max_memory: Some(16 << 20),
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("not enough memory"), "{error}");
+    // A file that grows in the state also counts.
+    let error = sandboxed_with(
+        "local f = io.open('/srv/out/big.txt', 'w') for i = 1, 1e9 do f:write(('y'):rep(65536)) end",
+        &mut sandbox_context(),
+        RuntimeLimits {
+            max_instructions: None,
+            max_memory: Some(16 << 20),
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("not enough memory"), "{error}");
+}
+
+#[test]
+fn mediabag_fetch_goes_through_the_policy_of_the_host() {
+    assert_eq!(
+        run(
+            "local mime, body = pandoc.mediabag.fetch('https://allowed.example/a.png') \
+             return mime .. ' ' .. body"
+        ),
+        "image/png https://allowed.example/a.png"
+    );
+    let denied = run("return pandoc.mediabag.fetch('http://169.254.169.254/latest/meta-data')");
+    assert!(
+        denied.contains("the capability policy does not permit this fetch"),
+        "{denied}"
+    );
+}
+
+#[test]
+fn the_libraries_need_a_conversion() {
+    let runtime = crate::LuaRuntime::new(Mode::Sandboxed).unwrap();
+    let error = runtime
+        .run("@x.lua", b"io.open('/etc/passwd')")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no file system outside a conversion"),
+        "{error}"
+    );
+    assert_eq!(
+        RuntimeLimits::for_mode(Mode::Sandboxed),
+        RuntimeLimits::for_mode(Mode::Restricted)
+    );
+}
+
+#[test]
+fn a_script_cannot_register_a_finalizer() {
+    // Lua runs no hook in a `__gc` function, so an endless finalizer would
+    // hang the conversion at the next collection or at the end.
+    for body in [
+        "setmetatable({}, { __gc = function() while true do end end }) collectgarbage()",
+        "setmetatable({}, { __gc = false }) collectgarbage()",
+        // A script can add `__gc` to a metatable of the prelude, and the
+        // prelude or Rust then sets that metatable on a new list.
+        "pandoc.List.__gc = function() while true do end end \
+         local list = pandoc.List({1}) collectgarbage()",
+        "local doc = pandoc.Pandoc({pandoc.Para('a')}) \
+         getmetatable(doc.blocks).__gc = function() while true do end end \
+         local blocks = pandoc.Pandoc({pandoc.Para('b')}).blocks collectgarbage()",
+    ] {
+        let error = sandboxed(body, &mut sandbox_context())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(crate::FINALIZER_MESSAGE), "{body}: {error}");
+    }
+    // A metatable without `__gc` still works.
+    assert_eq!(
+        run("local t = setmetatable({}, { __index = { a = 7 } }) return t.a"),
+        "7"
+    );
+}
+
+#[test]
+fn a_script_cannot_change_the_metatable_of_a_file() {
+    assert_eq!(
+        run("local f = io.open('/srv/in/a.txt') \
+             local mt = getmetatable(f) \
+             return tostring(mt) .. ' ' .. io.type(f) .. ' ' .. f:read('l')"),
+        "weavon.vfs.file file line one"
+    );
+    let error = run("local f = io.open('/srv/in/a.txt') return setmetatable(f, nil)");
+    assert!(
+        error.contains("cannot change a protected metatable"),
+        "{error}"
+    );
+    // A script can change the fields of a file table, but the finalizer
+    // reads only raw fields and calls no metamethod: it leaves the file to
+    // the end of the conversion, where the limits apply.
+    let error = sandboxed_with(
+        "local f = io.open('/srv/out/n.txt', 'w') f:write('x') \
+         f.tail = setmetatable({}, { __index = function() while true do end end }) \
+         f = nil collectgarbage() collectgarbage() return 'done'",
+        &mut sandbox_context(),
+        RuntimeLimits {
+            max_instructions: Some(5_000_000),
+            max_memory: Some(16 << 20),
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{error}");
+    // A file that the collector finds is written.
+    let mut context = sandbox_context();
+    sandboxed(
+        "local f = io.open('/srv/out/gc.txt', 'w') f:write('a', 'b') f = nil \
+         collectgarbage() collectgarbage() return 1",
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(
+        context.host().read_file("/srv/out/gc.txt").unwrap(),
+        b"ab".to_vec()
+    );
+}
+
+#[test]
+fn a_read_stops_at_the_read_limit_of_the_sandbox() {
+    let body = "local f, message, code = io.open('/srv/out/big.bin') \
+                if f then return #f:read('a') end return message .. ' ' .. code";
+    // Half the memory limit of the state: 8 MiB.
+    let mut context = sandbox_context();
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(16 << 20),
+    };
+    let big = vec![b'z'; (8 << 20) + 1];
+    context.host().write_file("/srv/out/big.bin", &big).unwrap();
+    assert_eq!(
+        sandboxed_with(body, &mut context, limits).unwrap(),
+        "/srv/out/big.bin: File too large 27"
+    );
+    // The input limit of the conversion.
+    context.limits.max_input_size = 1000;
+    context
+        .host()
+        .write_file("/srv/out/big.bin", &[b'z'; 1001])
+        .unwrap();
+    assert_eq!(
+        sandboxed(body, &mut context).unwrap(),
+        "/srv/out/big.bin: File too large 27"
+    );
+    context
+        .host()
+        .write_file("/srv/out/big.bin", &[b'z'; 1000])
+        .unwrap();
+    assert_eq!(sandboxed(body, &mut context).unwrap(), "1000");
+    assert_eq!(crate::vfs::MAX_READ_BYTES, 32 << 20);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_of_a_fifo_fails_before_the_open() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // Some file systems, for example exFAT, have no FIFO.
+    let name = format!("weavon-lua-fifo-{}", std::process::id());
+    let Some((directory, fifo)) = [std::env::temp_dir(), std::path::PathBuf::from("/tmp")]
+        .into_iter()
+        .find_map(|parent| {
+            let directory = parent.join(&name);
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).ok()?;
+            let fifo = directory.join("pipe");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if made {
+                Some((directory, fifo))
+            } else {
+                let _ = std::fs::remove_dir_all(&directory);
+                None
+            }
+        })
+    else {
+        return;
+    };
+    let path = fifo.to_string_lossy().into_owned();
+    let (sender, receiver) = mpsc::channel();
+    let body = format!(
+        "local f, message, code = io.open('{path}') return tostring(f) .. ' ' .. tostring(code)"
+    );
+    std::thread::spawn(move || {
+        let mut context = Context::new(Box::new(weavon_core::NativeHost));
+        let _ = sender.send(sandboxed(&body, &mut context));
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(20));
+    if result.is_err() {
+        // Free the blocked open before the test fails.
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(result.unwrap().unwrap(), "nil 22");
+}

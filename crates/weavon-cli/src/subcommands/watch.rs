@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use weavon::{Error, NativeHost, RecordingHost, Result};
+use weavon::{ConfiguredNativeHost, Error, RecordingHost, Result};
 
 use super::document::note;
 use crate::NativeRun;
@@ -351,7 +351,7 @@ fn wait_for_change(before: &Snapshot, interval: Duration) {
 /// stop before it reads each file of the last pass, so it keeps watching
 /// the `previous` files too.
 fn build(rest: &[String], previous: &Snapshot) -> Step {
-    let (mut host, log) = RecordingHost::new(NativeHost);
+    let (mut host, log) = RecordingHost::new(ConfiguredNativeHost::default());
     let tracked = |inputs: &[String], output: Option<&str>, failed: bool| -> Snapshot {
         // The conversion does not read the temporary file of the output,
         // so only the output itself can be in the log.
@@ -388,6 +388,8 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
         inputs,
     } = prepared;
     let mut bytes = None;
+    // The options give the network policy of the conversion.
+    *host.inner_mut() = crate::native_host(&settings);
     let hooks = RunHooks {
         capture: None,
         output: Some(&mut bytes),
@@ -412,7 +414,7 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
 /// exit code as the inner error.
 fn prepare(
     rest: &[String],
-    host: &mut RecordingHost<NativeHost>,
+    host: &mut RecordingHost<ConfiguredNativeHost>,
 ) -> Result<std::result::Result<Prepared, i32>> {
     let (settings, positional) = match crate::native_settings("weavon", rest, host)? {
         NativeRun::Exit(code) => return Ok(Err(code)),

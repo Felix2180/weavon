@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -5,7 +6,7 @@ use weavon_archive::{media::image_size_and_mime, xml::escape_xml_attr};
 use weavon_ast::{
     Alignment, Attr, Block, Inline, ListAttributes, ListNumberStyle, Pandoc, QuoteType, Table,
 };
-use weavon_core::shared::sections::make_sections;
+use weavon_core::shared::{meta_context::meta_to_context, sections::make_sections};
 use weavon_core::{Context, LogMessage, Result, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
@@ -63,9 +64,9 @@ pub(super) fn write(
         objects: BTreeSet::new(),
     };
     let body = state.blocks(&sections, "")?;
-    if options.template.is_none() {
+    let Some(template) = options.template.as_ref() else {
         return Ok(body);
-    }
+    };
     let limit = limits.max_input_size;
     let paragraph_styles = join_output(
         state
@@ -90,20 +91,28 @@ pub(super) fn write(
         let name = xml(style);
         Ok(format!("<ObjectStyle Self=\"ObjectStyle/{name}\" Name=\"{name}\">\n  <Properties>\n    <BasedOn type=\"string\">$ID/None</BasedOn>\n  </Properties>\n</ObjectStyle>"))
     }), "\n", limit, false)?;
-    super::render_template(
-        doc,
-        options,
-        context,
-        literal(body),
-        &mut |blocks| Ok(literal(weavon_core::shared::stringify_blocks(blocks))),
-        &mut |inlines| Ok(literal(weavon_core::shared::stringify(inlines))),
+    let state = RefCell::new(state);
+    let mut scope = meta_to_context(
+        &doc.meta,
+        &options.variables,
+        depth,
+        &mut |blocks| state.borrow_mut().blocks(blocks, "").map(literal),
+        &mut |inlines| state.borrow_mut().inline_fragment(inlines).map(literal),
+    )?;
+    super::set_template_defaults(
+        &mut scope,
         [
             ("parStyles", Val::text(paragraph_styles)),
             ("charStyles", Val::text(character_styles)),
             ("hyperlinks", Val::text(hyperlinks)),
             ("objectStyles", Val::text(objects)),
         ],
-    )
+    );
+    scope.insert("body", Val::Simple(literal(body)));
+    let state = state.into_inner();
+    state
+        .context
+        .render_template(template, &scope, super::columns(options))
 }
 
 fn heading_style(level: i64, attr: &Attr) -> String {
@@ -556,6 +565,17 @@ impl Renderer<'_> {
         let note = self.blocks(blocks, "Footnote")?;
         runs.push(Run::Markup(format!("  <CharacterStyleRange AppliedCharacterStyle=\"{NORMAL}\" Position=\"Superscript\">\n    <Footnote>\n      <ParagraphStyleRange>\n        <CharacterStyleRange>\n          <Content><?ACE 4?></Content>\n        </CharacterStyleRange>\n      </ParagraphStyleRange>\n{}\n    </Footnote>\n  </CharacterStyleRange>", indent(&note, 3, runs.remaining)?)))?;
         Ok(())
+    }
+
+    fn inline_fragment(&mut self, items: &[Inline]) -> Result<String> {
+        let mut runs = Runs::new(self.limit());
+        self.collect(items, Style::default(), &mut runs, "")?;
+        let fragment = self.runs(runs, "")?;
+        Ok(fragment
+            .lines()
+            .map(|line| line.strip_prefix("  ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     fn runs(&mut self, runs: Runs, anchor: &str) -> Result<String> {

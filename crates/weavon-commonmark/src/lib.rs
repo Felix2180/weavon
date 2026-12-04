@@ -213,13 +213,13 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         }
     }
     // The `commonmark` tokenizer normalizes the input to Unicode NFC.
-    let mut joined = sources.concat();
+    let mut joined = sources.as_cow();
     if config.sourcepos && joined.contains('\r') {
         joined = joined.replace("\r\n", "\n").replace('\r', "\n").into();
     }
     // ASCII text is in NFC already; the check of the bytes is faster than the check of `nfc`.
     let normal = if joined.is_ascii() {
-        Cow::Borrowed(joined.as_str())
+        Cow::Borrowed(joined.as_ref())
     } else {
         weavon_core::shared::nfc(&joined)
     };
@@ -239,10 +239,8 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         // The `commonmark` tokenizer normalizes each decoded metadata string to NFC too.
         let read_value = |value: &str, open_last_line: bool| {
             let value = weavon_core::shared::nfc(value);
-            convert::convert(
-                &blocks::parse_with(&value, &value_config, open_last_line),
-                &value_config,
-            )
+            let mut tree = blocks::parse_with(&value, &value_config, open_last_line);
+            convert::convert(&mut tree, &value_config)
         };
         let rest = block.rest;
         let name = sources.0.first().map_or("", |source| source.name.as_str());
@@ -313,8 +311,8 @@ fn expand_tabs(text: &str, tab_stop: i64) -> Cow<'_, str> {
 }
 
 fn parse(text: &str, config: &Config) -> Pandoc {
-    let tree = blocks::parse(text, config);
-    let blocks = convert::convert(&tree, config);
+    let mut tree = blocks::parse(text, config);
+    let blocks = convert::convert(&mut tree, config);
     Pandoc {
         meta: Meta::default(),
         blocks,
@@ -496,6 +494,68 @@ mod tests {
                 Inline::Space,
                 Inline::Str("b".into())
             ])]
+        );
+    }
+
+    #[test]
+    fn implicit_heading_ref_uses_first_pass_heading_id() {
+        // I-SHARED-05: Pandoc 3.13 assigns heading IDs before implicit heading
+        // references exist, while explicit link definitions still resolve.
+        let blocks = read_with("commonmark_x", "# X1\n\n# A [note x1][x1] b\n");
+        let Block::Header(h) = &blocks[1] else {
+            panic!("expected second heading, got {blocks:?}");
+        };
+        assert_eq!(h.1.id.as_str(), "a-note-x1x1-b");
+        assert!(matches!(
+            &h.2[2],
+            Inline::Link(link) if link.2.url.as_str() == "#x1"
+        ));
+
+        let explicit = read_with(
+            "commonmark_x",
+            "# A [text][ref] b\n\n[ref]: https://example.com\n",
+        );
+        let Block::Header(h) = &explicit[0] else {
+            panic!("expected heading, got {explicit:?}");
+        };
+        assert_eq!(h.1.id.as_str(), "a-text-b");
+    }
+
+    #[test]
+    fn trailing_attribute_line_after_nested_list_makes_outer_list_loose() {
+        // I-CM-18: attribute line after blank line following nested list ends
+        // the nested list at that line, leaving a blank line inside the outer item.
+        let blocks = read_with("commonmark_x", "- a\n  1. n\n\n  {.c}\n");
+        let Block::BulletList(items) = &blocks[0] else {
+            panic!("expected bullet list, got {blocks:?}");
+        };
+        assert!(
+            matches!(items[0].first(), Some(Block::Para(_))),
+            "expected loose outer Para, got {:?}",
+            items[0]
+        );
+        assert!(matches!(
+            items[0].get(1),
+            Some(Block::OrderedList(ol)) if matches!(ol.1[0].first(), Some(Block::Plain(_)))
+        ));
+
+        let with_tail = read_with("commonmark_x", "- a\n  - n\n\n  {.c}\n\nz\n");
+        let Block::BulletList(items) = &with_tail[0] else {
+            panic!("expected bullet list, got {with_tail:?}");
+        };
+        assert!(matches!(items[0].first(), Some(Block::Para(_))));
+        assert!(matches!(
+            with_tail.get(1),
+            Some(Block::Div(div)) if div.0.has_class("c")
+        ));
+    }
+
+    #[test]
+    fn blocks_node_size_is_compact() {
+        assert!(
+            std::mem::size_of::<blocks::Node>() <= 168,
+            "blocks::Node grew to {} bytes",
+            std::mem::size_of::<blocks::Node>()
         );
     }
 }

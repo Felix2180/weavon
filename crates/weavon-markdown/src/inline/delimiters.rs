@@ -2,35 +2,54 @@ use super::*;
 
 impl Inl<'_, '_> {
     pub(super) fn code_closer(&mut self, after: usize, n: usize) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
         if !self.ix.tables.borrow().code_runs_ready {
             self.widened(Self::fill_backtick_runs);
         }
         let tables = self.ix.tables.borrow();
-        let starts = tables.code_runs.get(&n)?;
+        let starts: &[usize] = if n <= 4 {
+            &tables.code_runs_small[n - 1]
+        } else {
+            tables.code_runs_large.get(&n)?.as_slice()
+        };
         let index = starts.partition_point(|s| *s <= after);
         starts.get(index).copied().filter(|k| *k < self.s.hi)
     }
 
     fn fill_backtick_runs(&mut self) {
         let mut tables = self.ix.tables.borrow_mut();
-        if tables.code_runs.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
-            tables.code_runs = HashMap::new();
+        for runs in &mut tables.code_runs_small {
+            runs.clear();
+        }
+        if tables.code_runs_large.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
+            tables.code_runs_large = FastHashMap::default();
         } else {
-            for runs in tables.code_runs.values_mut() {
+            for runs in tables.code_runs_large.values_mut() {
                 crate::step(1);
                 runs.clear();
             }
         }
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
         let mut k = 0;
-        while k < self.s.len() {
-            if self.s.get(k) == Some(&'`') {
-                let start = k;
-                while self.s.get(k) == Some(&'`') {
-                    k += 1;
+        while k < hi {
+            if let Some(rel) = bytes[k..hi].iter().position(|&b| b == b'`') {
+                let start = k + rel;
+                let mut end = start + 1;
+                while end < hi && bytes[end] == b'`' {
+                    end += 1;
                 }
-                tables.code_runs.entry(k - start).or_default().push(start);
+                let len = end - start;
+                if len <= 4 {
+                    tables.code_runs_small[len - 1].push(start);
+                } else {
+                    tables.code_runs_large.entry(len).or_default().push(start);
+                }
+                k = end;
             } else {
-                k += 1;
+                break;
             }
         }
         tables.code_runs_ready = true;
@@ -48,19 +67,20 @@ impl Inl<'_, '_> {
     ) {
         if c == '_' && self.ext(Extension::IntrawordUnderscores) && is_alnum(self.prev()) {
             let start = self.i;
-            while self.cur() == Some('_') {
+            while self.cur_byte() == Some(b'_') {
                 self.i += 1;
             }
             out.push(Inline::Str(self.text(start, self.i)));
             return;
         }
         let start = self.i;
+        let target = c as u8;
         let mut n = 0;
-        while self.cur() == Some(c) {
+        while self.cur_byte() == Some(target) {
             n += 1;
             self.i += 1;
         }
-        if matches!(self.cur(), None | Some(' ' | '\t')) || n > 3 {
+        if matches!(self.cur_byte(), None | Some(b' ' | b'\t')) || n > 3 {
             out.push(Inline::Str(self.text(start, self.i)));
             return;
         }
@@ -199,7 +219,7 @@ impl Inl<'_, '_> {
     pub(super) fn code(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         let mut run = 0;
-        while self.s.get(start + run) == Some(&'`') {
+        while self.s.byte(start + run) == Some(b'`') {
             run += 1;
         }
         // An unmatched run gives one literal backtick, and the rest of the
@@ -210,31 +230,18 @@ impl Inl<'_, '_> {
             let Some(k) = self.code_closer(open + n - 1, n) else {
                 continue;
             };
-            let raw = self.s.get(open + n..k).unwrap_or(&[]);
-            crate::step(raw.len());
+            let raw = self.slice(open + n, k);
             // Trim leading/trailing ASCII space or newline (newlines become spaces).
-            let mut lo = 0;
-            while lo < raw.len() && matches!(raw[lo], ' ' | '\n') {
-                lo += 1;
-            }
-            let mut hi = raw.len();
-            while hi > lo && matches!(raw[hi - 1], ' ' | '\n') {
-                hi -= 1;
-            }
-            let slice = &raw[lo..hi];
-            let byte_len: usize = slice.iter().map(|c| c.len_utf8()).sum();
-            let mut body = Text::with_capacity(byte_len);
-            for &ch in slice {
-                body.push(if ch == '\n' { ' ' } else { ch });
-            }
+            let trimmed = raw.trim_matches([' ', '\n']);
+            let body = if trimmed.contains('\n') {
+                Text::new(trimmed.replace('\n', " "))
+            } else {
+                Text::new(trimmed)
+            };
             self.i = k + n;
             let attr = self.trailing_attr(Extension::InlineCodeAttributes);
             if skip > 0 {
-                let mut ticks = Text::with_capacity(skip);
-                for _ in 0..skip {
-                    ticks.push('`');
-                }
-                out.push(Inline::Str(ticks));
+                out.push(Inline::Str(self.text(start, start + skip)));
             }
             if let Some(format) = self.trailing_raw_attr() {
                 out.push(Inline::raw_inline(self.p.raw_format(&format, &body), body));
@@ -244,52 +251,54 @@ impl Inl<'_, '_> {
             return;
         }
         self.i = start + run;
-        let mut ticks = Text::with_capacity(run);
-        for _ in 0..run {
-            ticks.push('`');
-        }
-        out.push(Inline::Str(ticks));
+        out.push(Inline::Str(self.text(start, start + run)));
     }
 
     fn trailing_raw_attr(&mut self) -> Option<Text> {
-        if !self.ext(Extension::RawAttribute) || self.cur() != Some('{') {
+        if !self.ext(Extension::RawAttribute) || self.cur_byte() != Some(b'{') {
             return None;
         }
         let mut k = self.i + 1;
-        while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
-            k += 1;
+        while let Some(c) = self.s.char_at(k) {
+            if !c.is_whitespace() {
+                break;
+            }
+            k += c.len_utf8();
         }
-        if self.s.get(k) != Some(&'=') {
+        if self.s.byte(k) != Some(b'=') {
             return None;
         }
         let start = k + 1;
         k = start;
-        while self
-            .s
-            .get(k)
-            .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-        {
-            k += 1;
+        while let Some(c) = self.s.char_at(k) {
+            if !(c.is_alphanumeric() || c == '_' || c == '-') {
+                break;
+            }
+            k += c.len_utf8();
         }
-        let name = self.text(start, k);
-        while self.s.get(k).is_some_and(|c| c.is_whitespace()) {
-            k += 1;
+        let name_end = k;
+        while let Some(c) = self.s.char_at(k) {
+            if !c.is_whitespace() {
+                break;
+            }
+            k += c.len_utf8();
         }
-        if name.is_empty() || self.s.get(k) != Some(&'}') {
+        if name_end == start || self.s.byte(k) != Some(b'}') {
             return None;
         }
+        let name = self.text(start, name_end);
         self.i = k + 1;
         Some(name)
     }
 
     pub(super) fn caret(&mut self, out: &mut Vec<Inline>) -> bool {
-        if self.peek(1) == Some('[') && self.ext(Extension::InlineNotes) {
+        if self.s.byte(self.i + 1) == Some(b'[') && self.ext(Extension::InlineNotes) {
             let Some(close) = self.matching_bracket(self.i + 1) else {
                 return false;
             };
-            let after = self.s.get(close + 1).copied();
-            if matches!(after, Some('(')) && self.paren_close(close + 1).is_some()
-                || matches!(after, Some('{'))
+            let after = self.s.byte(close + 1);
+            if after == Some(b'(') && self.paren_close(close + 1).is_some()
+                || after == Some(b'{')
                     && self.ext(Extension::BracketedSpans)
                     && self.attrs_at(close + 1).is_some()
             {
@@ -375,7 +384,7 @@ impl Inl<'_, '_> {
                     .filter(|&at| at < boundary)
                 {
                     next = open + 1;
-                    if open > 0 && self.s.get(open - 1) == Some(&'!') && !self.escaped(open - 1) {
+                    if open > 0 && self.s.byte(open - 1) == Some(b'!') && !self.escaped(open - 1) {
                         continue;
                     }
                     if let Some(close) = self.matching_bracket(open)
@@ -404,6 +413,7 @@ impl Inl<'_, '_> {
         if delimiter == '^' && !self.ext(Extension::Superscript) {
             return false;
         }
+        let delim_byte = delimiter as u8;
         let mut start = self.i + 1;
         let Some(mut end) = self.script_end(start, delimiter) else {
             return false;
@@ -411,8 +421,8 @@ impl Inl<'_, '_> {
         // Pandoc permits an extra pair of tildes on either side of a subscript.
         if delimiter == '~'
             && end == start
-            && self.s.get(start + 1) == Some(&delimiter)
-            && self.s.get(start + 2).is_some_and(|&c| c != delimiter)
+            && self.s.byte(start + 1) == Some(delim_byte)
+            && self.s.byte(start + 2).is_some_and(|b| b != delim_byte)
             && let Some(close) = self.script_end(start + 2, delimiter)
         {
             start += 2;
@@ -426,16 +436,14 @@ impl Inl<'_, '_> {
         let contents = merge(inner.seq());
         inner.recycle_buffers();
         self.i = end + 1;
+        let pair = if delimiter == '~' { "~~" } else { "^^" };
         if (delimiter == '~' || start == end)
-            && self
-                .s
-                .get(self.i..self.i + 2)
-                .is_some_and(|pair| pair == [delimiter, delimiter])
+            && self.s.starts_with_at(self.i, pair)
             && !(start == end
                 && self
                     .s
-                    .get(self.i + 2)
-                    .is_some_and(|&c| c != delimiter && !c.is_whitespace()))
+                    .char_at(self.i + 2)
+                    .is_some_and(|c| c != delimiter && !c.is_whitespace()))
         {
             self.i += 2;
         }
@@ -449,8 +457,11 @@ impl Inl<'_, '_> {
         }
         let start = self.i + 1;
         let mut k = start;
-        while self.s.get(k).is_some_and(|c| c.is_alphanumeric()) {
-            k += 1;
+        while let Some(c) = self.s.char_at(k) {
+            if !c.is_alphanumeric() {
+                break;
+            }
+            k += c.len_utf8();
         }
         if k == start {
             return false;

@@ -52,6 +52,7 @@ fn write(
     tree::inspect(&doc.blocks, doc.meta.0.values(), depth)?;
     let modern = version == EpubVersion::Epub3;
     let mut metadata = Metadata::new(&doc.meta, options, context, modern)?;
+    let custom_template = options.template.is_some();
     let template = match &options.template {
         Some(template) => template.clone(),
         None => default_template(version, depth)?,
@@ -98,12 +99,25 @@ fn write(
         fields: base,
         styles: &styles,
         page_limit,
+        custom_template,
     };
     let mut rendered = Vec::new();
     let mut chapter_fields = pages.context("", None, "../");
     for (index, chapter) in chapters.iter().enumerate() {
         let html = write_epub_chapter(&chapter.blocks, options, context, version)?;
         let (body, remote) = embed_markup(&html.body, &mut resources, context)?;
+        if custom_template
+            && options.variables.get("title").is_none()
+            && let Some(Block::Header(heading)) = chapter.blocks.first()
+        {
+            let title = write_epub_chapter(
+                &[Block::Plain(heading.2.clone())],
+                options,
+                context,
+                version,
+            )?;
+            chapter_fields.insert("title", Val::text(title.body));
+        }
         chapter_fields.insert("pagetitle", Val::text(chapters::name(index)));
         chapter_fields.insert("body-type", Val::text(chapter.matter));
         chapter_fields.insert("body", Val::text(body));
@@ -182,6 +196,12 @@ fn write(
     let mut nav_fields = pages.context(nav_title, Some("frontmatter"), "");
     for key in ["include-before", "include-after"] {
         nav_fields.0.remove(key);
+    }
+    if custom_template
+        && options.variables.get("title").is_none()
+        && let Some(value) = doc.meta.get("title")
+    {
+        nav_fields.insert("title", metadata_value(value, options, context, version)?);
     }
     nav_fields.insert("body", Val::text(nav_body));
     let nav = pages.render(&nav_fields)?;
@@ -304,6 +324,7 @@ struct Pages<'a> {
     fields: TemplateContext,
     styles: &'a [Resource],
     page_limit: usize,
+    custom_template: bool,
 }
 
 impl Pages<'_> {
@@ -329,7 +350,7 @@ impl Pages<'_> {
         self.template
             .render_limited(fields, self.page_limit, self.page_limit)
             .map(|mut page| {
-                if !page.ends_with('\n') {
+                if !self.custom_template && !page.ends_with('\n') {
                     page.push('\n');
                 }
                 page

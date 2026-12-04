@@ -1,8 +1,7 @@
 //! Clean-room syntax definitions (`MIT OR Apache-2.0`), encoded by `build.rs`
-//! into per-language zlib streams and decoded lazily on first use.
+//! in grouped zlib streams. The crate decodes each definition on first use.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use crate::syntax::{
     CharSet, Context, ContextName, ContextSwitch, KeywordAttr, KeywordList, ListItem, Matcher,
@@ -16,31 +15,13 @@ const LICENSE: &str = "MIT OR Apache-2.0";
 /// The author of each clean-room syntax.
 const AUTHOR: &str = "Weavon contributors (clean-room)";
 
-/// Per-language compressed binary streams built from `clean_defs/`.
-static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clean-syntaxes.zlib"));
-
-/// Metadata for one clean-room syntax definition.
-#[derive(Debug)]
-pub(crate) struct CleanMetadata {
-    pub(crate) name: &'static str,
-    pub(crate) short_name: &'static str,
-    pub(crate) extensions: &'static [&'static str],
-    range: Range<usize>,
-    len: usize,
-}
-
-/// The index of all bundled clean-room syntax definitions.
-pub(crate) const DEFINITIONS: &[CleanMetadata] =
-    &include!(concat!(env!("OUT_DIR"), "/clean-index.rs"));
-
-/// Inflates and decodes one clean-room syntax definition.
-pub(crate) fn load(metadata: &CleanMetadata) -> Option<Syntax> {
-    let stream = EMBEDDED.get(metadata.range.clone())?;
-    let bytes = crate::inflate_bytes(stream, metadata.len)?;
-    decode(metadata, &bytes)
-}
-
-fn decode(metadata: &CleanMetadata, bytes: &[u8]) -> Option<Syntax> {
+/// Decodes one clean-room definition.
+pub(crate) fn decode<'a>(
+    name: &str,
+    short_name: &str,
+    extensions: impl Iterator<Item = &'a str>,
+    bytes: &[u8],
+) -> Option<Syntax> {
     let mut r = Reader(bytes);
     let mut delims = standard_delims();
     delims.extend(r.str()?.chars());
@@ -76,7 +57,7 @@ fn decode(metadata: &CleanMetadata, bytes: &[u8]) -> Option<Syntax> {
     let mut contexts = NameMap::default();
     let mut starting_context = String::new();
     for _ in 0..ctx_count {
-        let context = decode_context(&mut r, metadata.name, &delims)?;
+        let context = decode_context(&mut r, name, &delims)?;
         if starting_context.is_empty() {
             starting_context.clone_from(&context.name);
         }
@@ -88,19 +69,15 @@ fn decode(metadata: &CleanMetadata, bytes: &[u8]) -> Option<Syntax> {
     }
 
     Some(Syntax {
-        name: metadata.name.to_string(),
-        filename: format!("{}.rs", metadata.short_name.to_lowercase()),
-        short_name: metadata.short_name.to_string(),
+        name: name.to_string(),
+        filename: format!("{}.rs", short_name.to_lowercase()),
+        short_name: short_name.to_string(),
         lists,
         contexts,
         author: AUTHOR.to_string(),
         version: "1".to_string(),
         license: LICENSE.to_string(),
-        extensions: metadata
-            .extensions
-            .iter()
-            .map(|e| (*e).to_string())
-            .collect(),
+        extensions: extensions.map(str::to_owned).collect(),
         starting_context,
     })
 }
@@ -397,10 +374,7 @@ mod tests {
     }
 
     fn all_clean_syntaxes() -> Vec<Syntax> {
-        DEFINITIONS
-            .iter()
-            .map(|meta| load(meta).unwrap_or_else(|| unreachable!("decode failed: {}", meta.name)))
-            .collect()
+        crate::registry::clean_definitions().collect()
     }
 
     fn words_of<'a>(syntax: &'a Syntax, list: &str) -> Vec<&'a str> {
@@ -887,9 +861,8 @@ mod tests {
             .map(|unit| (format!("{unit:?}"), unit.repeat((1 << 14) / unit.len())))
             .collect();
         lines.push(("all units".to_string(), mixed));
-        let names: Vec<String> = DEFINITIONS
-            .iter()
-            .map(|meta| meta.name.to_string())
+        let names: Vec<String> = crate::registry::clean_definitions()
+            .map(|syntax| syntax.name)
             .collect();
         // Each syntax runs in its own thread.
         let bad: Vec<String> = std::thread::scope(|scope| {
@@ -926,13 +899,7 @@ mod tests {
 
     #[test]
     fn corrupt_header_with_huge_rule_count_returns_none_without_panicking() {
-        let meta = CleanMetadata {
-            name: "Corrupt",
-            short_name: "corrupt",
-            extensions: &[],
-            range: 0..0,
-            len: 0,
-        };
+        let decode = |bytes| super::decode("Corrupt", "corrupt", std::iter::empty(), bytes);
         // delims_add="", delims_rem="", list_count=0, ctx_count=1,
         // ctx_name="a", attr=0 (Normal), ctx_flags=0, line_end_switch=0 (Stay),
         // rule_count = 0x00ff_ffff_ffff (encoded as 7-byte varint, far larger than remaining bytes).
@@ -948,12 +915,12 @@ mod tests {
             0,    // line_end_context = Stay
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f, // huge rule_count
         ];
-        assert!(decode(&meta, &corrupt).is_none());
+        assert!(decode(&corrupt).is_none());
 
         // Also reject out-of-range list_count and ctx_count cleanly.
         let huge_lists = [0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
-        assert!(decode(&meta, &huge_lists).is_none());
+        assert!(decode(&huge_lists).is_none());
         let huge_ctxs = [0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
-        assert!(decode(&meta, &huge_ctxs).is_none());
+        assert!(decode(&huge_ctxs).is_none());
     }
 }

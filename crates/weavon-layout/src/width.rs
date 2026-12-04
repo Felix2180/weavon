@@ -7,13 +7,13 @@ use crate::tables::{EMOJI, RANGES};
 /// The width class of a code point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    Narrow,
-    Wide,
-    Combining,
-    Control,
-    Zwj,
-    EmojiPresentationMod,
-    EmojiSkinToneMod,
+    Narrow = 0,
+    Wide = 1,
+    Combining = 2,
+    Control = 3,
+    Zwj = 4,
+    EmojiPresentationMod = 5,
+    EmojiSkinToneMod = 6,
 }
 
 /// The class of the code points in the ranges that `doclayout` checks
@@ -115,22 +115,58 @@ fn class_of(c: char) -> Class {
 
 fn table_class(c: char) -> Class {
     let cp = u32::from(c);
-    let index = RANGES.partition_point(|&(start, _)| start <= cp);
-    match index.checked_sub(1).and_then(|i| RANGES.get(i)) {
-        Some(&(_, class)) => class,
-        None => Class::Control,
+    let index = RANGES.partition_point(|&entry| entry >> 3 <= cp);
+    match index
+        .checked_sub(1)
+        .and_then(|i| RANGES.get(i))
+        .map(|entry| entry & 7)
+    {
+        Some(0) => Class::Narrow,
+        Some(1) => Class::Wide,
+        Some(2) => Class::Combining,
+        Some(4) => Class::Zwj,
+        Some(5) => Class::EmojiPresentationMod,
+        Some(6) => Class::EmojiSkinToneMod,
+        _ => Class::Control,
     }
 }
 
-/// Returns `(accepts a variation selector, accepts a skin tone modifier)`
-/// when `c` starts an emoji.
+/// Returns the variation selector and skin tone flags for an emoji base.
 fn emoji_info(c: char) -> Option<(bool, bool)> {
     let cp = u32::from(c);
     EMOJI
-        .binary_search_by_key(&cp, |&(start, _, _)| start)
+        .binary_search_by_key(&cp, |&entry| entry >> 2)
         .ok()
         .and_then(|i| EMOJI.get(i))
-        .map(|&(_, variation, skin)| (variation, skin))
+        .map(|&entry| (entry & 2 != 0, entry & 1 != 0))
+}
+
+#[cfg(test)]
+#[test]
+fn packed_tables_match_every_scalar() {
+    use crate::tables::{EMOJI_ROWS, RANGE_ROWS};
+    for cp in 0..=0x10FFFF {
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        let index = RANGE_ROWS.partition_point(|&(start, _)| start <= cp);
+        let class = index
+            .checked_sub(1)
+            .map_or(Class::Control, |i| RANGE_ROWS[i].1);
+        let emoji = EMOJI_ROWS
+            .binary_search_by_key(&cp, |&(start, _, _)| start)
+            .ok()
+            .map(|i| (EMOJI_ROWS[i].1, EMOJI_ROWS[i].2));
+        assert_eq!(table_class(c), class, "U+{cp:04X}");
+        assert_eq!(emoji_info(c), emoji, "U+{cp:04X}");
+
+        let expected_width = match shortcut_class(c).unwrap_or(class) {
+            Class::Narrow => 1,
+            Class::Wide | Class::EmojiSkinToneMod => 2,
+            _ => 0,
+        };
+        assert_eq!(char_width(c), expected_width, "U+{cp:04X}");
+    }
 }
 
 /// Returns `true` for an emoji skin tone modifier (U+1F3FB to U+1F3FF).

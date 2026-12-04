@@ -90,6 +90,34 @@ const LPEG_SOURCES: [&str; 6] = [
     "lpvm.c",
 ];
 
+/// Compiles the C code of an optimized build for size and without unwind
+/// tables.
+///
+/// Lua and LPeg report errors with `setjmp` and `longjmp`, not with C++
+/// exceptions, and `mlua` stops each Rust panic before it reaches a C
+/// frame. So no unwinder walks the C frames, and the tables (about 51 KB of
+/// `__compact_unwind` on macOS) are not necessary. A debug build keeps the
+/// flags of `cc`.
+fn optimize_for_size(build: &mut cc::Build) {
+    let optimized = std::env::var("OPT_LEVEL").is_ok_and(|level| level != "0");
+    if !optimized {
+        return;
+    }
+    let compiler = build.get_compiler();
+    if compiler.is_like_msvc() {
+        build.flag_if_supported("/O1");
+        return;
+    }
+    // A later `-O` flag replaces the `-O` flag of `cc`.
+    if compiler.is_like_clang() {
+        build.flag_if_supported("-Oz");
+    } else {
+        build.flag_if_supported("-Os");
+    }
+    build.flag_if_supported("-fno-asynchronous-unwind-tables");
+    build.flag_if_supported("-fno-unwind-tables");
+}
+
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     compress_lua_sources()?;
@@ -122,6 +150,7 @@ fn main() -> std::io::Result<()> {
     for name in LPEG_SOURCES {
         build.file(lpeg.join(name));
     }
+    optimize_for_size(&mut build);
     build.compile("weavonlua54");
     Ok(())
 }

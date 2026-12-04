@@ -28,7 +28,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let flag = self
                 .ahead()
                 .skip(1)
-                .find(|tok| tok.kind != Kind::Space)
+                .find(|tok| tok.kind() != Kind::Space)
                 .and_then(|tok| self.tok_word(tok))
                 .and_then(|word| word.strip_prefix("if"))
                 .map(Text::from);
@@ -132,6 +132,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if depth + 1 > MAX_EXPANSION_DEPTH {
             return Err(Stop::TooDeep);
         }
+        let origin = self.pending_origins.last().map(|&(_, pos)| pos);
         self.bump();
         let mut chosen = Vec::new();
         let mut after_word = true;
@@ -141,17 +142,21 @@ impl<'a, 'c> Parser<'a, 'c> {
             };
             let in_true = else_at.is_none_or(|at| offset < at);
             let in_false = else_at.is_some_and(|at| offset > at);
-            let skipped = after_word && tok.kind == Kind::Space;
+            let skipped = after_word && tok.kind() == Kind::Space;
             after_word = Some(offset) == else_at || skipped;
             if !skipped && ((value && in_true) || (!value && in_false)) {
-                chosen.push(Tok {
-                    depth: (depth + 1) as u16,
-                    ..tok
-                });
+                let mut next = tok;
+                next.depth = (depth + 1) as u16;
+                chosen.push(next);
             }
         }
         self.bump();
         self.skip_word_spaces();
+        if !chosen.is_empty()
+            && let Some(pos) = origin
+        {
+            self.pending_origins.push((self.pending.len(), pos));
+        }
         self.unread(chosen);
         Ok(true)
     }
@@ -171,7 +176,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         while self
             .tokens
             .get(after_fi)
-            .is_some_and(|tok| tok.kind == Kind::Space)
+            .is_some_and(|tok| tok.kind() == Kind::Space)
         {
             after_fi += 1;
         }
@@ -196,23 +201,29 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn mark_conditional_break(&mut self, at: usize) {
-        let Some(word) = self.tokens.get(at) else {
+        if self.tokens.get(at).is_none() {
             return;
-        };
-        let line = word.line;
+        }
         let previous = self.tokens[..at]
             .iter()
             .rev()
-            .find(|token| token.kind != Kind::Space);
-        if previous.is_some_and(|token| token.line == line) {
-            return;
+            .find(|token| token.kind() != Kind::Space);
+        if let Some(prev) = previous {
+            let ends_line = match prev.kind() {
+                Kind::Newline => true,
+                Kind::Par | Kind::Verbatim => self.tok_text(prev).contains('\n'),
+                _ => false,
+            };
+            if !ends_line {
+                return;
+            }
         }
         if let Some(next) = self.tokens[at + 1..]
             .iter_mut()
-            .find(|token| token.kind != Kind::Space)
-            && next.kind == Kind::Newline
+            .find(|token| token.kind() != Kind::Space)
+            && next.kind() == Kind::Newline
         {
-            next.kind = Kind::Par;
+            next.set_kind(Kind::Par);
         }
     }
 

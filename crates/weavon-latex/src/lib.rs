@@ -1,9 +1,9 @@
 //! The LaTeX and Beamer writers of Weavon.
 //!
-//! The writer records the layout of the document tree in flat parts
-//! (`frag.rs`) and renders it at the line width of the options with the
-//! streaming layout engine of `weavon_layout`, as Pandoc does. With a
-//! template in the options, the writer renders the template with the
+//! The writer streams layout events directly into [`weavon_layout::Sink`],
+//! rendering at the line width of the options without building an intermediate
+//! document rope, as Pandoc does. With a template in the options, the writer
+//! records into a [`weavon_layout::Tape`] and renders the template with the
 //! context of `standalone.rs`.
 
 #![forbid(unsafe_code)]
@@ -11,7 +11,7 @@
 mod beamer;
 mod blocks;
 mod escape;
-mod frag;
+mod highlight;
 mod inlines;
 mod lang;
 mod md5;
@@ -26,12 +26,12 @@ mod wave9_tests;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use frag::Doc;
 use weavon_ast::{Block, Inline, Pandoc, Text};
 use weavon_core::{
     CiteMethod, Context, Error, Extension, LogMessage, Result, TemplateWriter, TopLevelDivision,
     WrapOption, Writer, WriterOptions,
 };
+use weavon_layout::{Sink, Tape};
 
 pub use escape::{StringContext, escape_uri, string_to_latex, to_label};
 
@@ -59,9 +59,11 @@ pub fn inlines_to_doc(
     context: &mut Context,
 ) -> Result<weavon_layout::Doc> {
     let mut writer = LatexWriter::new(options, context.limits.max_nesting_depth, false)?;
-    let doc = writer.inlines(inlines);
-    let doc = doc.map(|doc| doc.to_layout());
-    frag::release_pool();
+    let result = writer.write_inlines(inlines);
+    let doc = result.map(|()| {
+        let out = std::mem::replace(&mut writer.out, Sink::recorder());
+        out.into_tape().to_doc()
+    });
     for warning in writer.warnings {
         context.report(warning);
     }
@@ -74,17 +76,6 @@ pub fn write_beamer(doc: &Pandoc, options: &WriterOptions, context: &mut Context
 }
 
 fn write(
-    doc: &Pandoc,
-    options: &WriterOptions,
-    context: &mut Context,
-    beamer: bool,
-) -> Result<Text> {
-    let result = write_parts(doc, options, context, beamer);
-    frag::release_pool();
-    result
-}
-
-fn write_parts(
     doc: &Pandoc,
     options: &WriterOptions,
     context: &mut Context,
@@ -122,31 +113,25 @@ fn write_parts(
         WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
         WrapOption::WrapNone | WrapOption::WrapPreserve => None,
     };
+    writer.out = if options.template.is_some() || cfg!(test) {
+        Sink::recorder()
+    } else {
+        Sink::new(width, usize::MAX)
+    };
+    writer.out.reserve(blocks.len().saturating_mul(64));
+    if beamer {
+        writer.write_slides(&blocks)?;
+    } else {
+        writer.write_blocks_iter(blocks)?;
+    }
+    let out = std::mem::replace(&mut writer.out, Sink::recorder());
     let text = match (&options.template, fields.as_mut()) {
         (Some(template), Some(fields)) => {
-            let body = if beamer {
-                frag::vsep(writer.slides(&blocks)?)
-            } else {
-                writer.blocks_after(Vec::new(), blocks)?
-            };
-            writer.add_writer_fields(fields, doc, body, context)?;
+            let body = out.into_tape();
+            writer.add_writer_fields(fields, doc, &body, context)?;
             context.render_template(template, fields, width)?
         }
-        _ => {
-            // Each top-level part goes to the layout as soon as it is
-            // complete, so the body is never one part.
-            let mut body = Body::new(width);
-            if beamer {
-                for part in writer.slides(&blocks)? {
-                    body.add(part);
-                }
-            } else {
-                for block in blocks {
-                    body.add(writer.block_with_notes(block)?);
-                }
-            }
-            body.finish()
-        }
+        _ => finish_fragment(out, width),
     };
     for warning in writer.warnings {
         context.report(warning);
@@ -154,72 +139,34 @@ fn write_parts(
     Ok(text.into())
 }
 
-/// The body of a fragment: the top-level parts with a blank line between
-/// them, as `vsep` joins them, laid out as they arrive.
-struct Body {
-    sink: weavon_layout::Sink,
-    wrote: bool,
-    /// The parts, for the differential check of the test builds.
-    #[cfg(test)]
-    parts: Vec<Doc>,
-    #[cfg(test)]
-    width: Option<usize>,
-}
-
-impl Body {
-    fn new(width: Option<usize>) -> Body {
-        Body {
-            sink: weavon_layout::Sink::new(width, usize::MAX),
-            wrote: false,
-            #[cfg(test)]
-            parts: Vec::new(),
-            #[cfg(test)]
-            width,
-        }
-    }
-
-    fn add(&mut self, part: Doc) {
-        if part.is_empty() {
-            return;
-        }
-        if self.wrote {
-            self.sink.blankline();
-        }
-        self.wrote = true;
-        part.write_to(&mut self.sink);
+fn finish_fragment(out: Sink, width: Option<usize>) -> String {
+    if out.is_recorder() {
+        let tape = out.into_tape();
+        let text = tape.render(width);
         #[cfg(test)]
-        self.parts.push(part);
-    }
-
-    fn finish(self) -> String {
-        let text = self.sink.finish().unwrap_or_default();
-        #[cfg(test)]
-        {
-            let body = frag::vsep(self.parts);
-            assert_eq!(body.render(self.width), text, "the streamed body differs");
-            body.check_layout(self.width, &text);
-        }
+        check_layout(&tape, &text, width);
         text
+    } else {
+        out.finish().unwrap_or_default()
     }
 }
 
-/// Adds the syntax definition files of the options to the embedded
-/// definitions. The result is `None` when the embedded definitions are
-/// enough.
-fn load_registry(options: &WriterOptions) -> Result<Option<weavon_highlight::Registry>> {
-    if options.highlight_style.is_none() || options.syntax_definitions.is_empty() {
-        return Ok(None);
-    }
-    let mut registry = weavon_highlight::Registry::embedded().clone();
-    registry
-        .add_definitions(
-            options
-                .syntax_definitions
-                .iter()
-                .map(|file| (file.path.as_str(), &*file.bytes)),
-        )
-        .map_err(|e| Error::SyntaxMap(e.into()))?;
-    Ok(Some(registry))
+/// The differential check of the test builds: the live sink, the replay of
+/// the tape and the document of `weavon_layout` give the same text.
+#[cfg(test)]
+fn check_layout(tape: &Tape, text: &str, width: Option<usize>) {
+    let mut live = Sink::new(width, usize::MAX);
+    live.append(tape);
+    assert_eq!(
+        live.finish().as_deref(),
+        Some(text),
+        "the live layout differs"
+    );
+    assert_eq!(
+        tape.to_doc().render(width),
+        text,
+        "the streaming layout differs from the layout of the document"
+    );
 }
 
 /// The top-level blocks that the writer renders. With `natbib` or
@@ -238,26 +185,6 @@ fn body_blocks(blocks: &[Block], cite_method: CiteMethod) -> Vec<&Block> {
     kept
 }
 
-/// The `\footnotetext` commands for notes that have marks. Several texts go
-/// back to the number of the first mark and count up again.
-pub(crate) fn footnote_texts(notes: Vec<Doc>) -> Doc {
-    use frag::literal;
-    let count = notes.len();
-    let mut out = Doc::default();
-    for (index, note) in notes.into_iter().enumerate() {
-        if index == 0 && count > 1 {
-            out = out.above(literal(format!(
-                "\\addtocounter{{footnote}}{{-{}}}",
-                count - 1
-            )));
-        } else if index > 0 {
-            out = out.above(literal("\\addtocounter{footnote}{1}"));
-        }
-        out = out.above(literal("\\footnotetext{") + note + literal("}"));
-    }
-    out
-}
-
 /// The error for a document that is nested deeper than the limit.
 pub(crate) fn too_deep() -> Error {
     Error::Parse(Text::from(
@@ -271,6 +198,8 @@ pub(crate) struct LatexWriter<'a> {
     pub(crate) beamer: bool,
     pub(crate) smart: bool,
     pub(crate) csquotes: bool,
+    /// The output sink: a streaming layout engine, or a recorder for templates.
+    pub(crate) out: Sink,
     /// The language of the BibLaTeX page labels.
     citation_lang: Option<String>,
     pub(crate) max_depth: usize,
@@ -287,7 +216,7 @@ pub(crate) struct LatexWriter<'a> {
     /// Set when the writer meets code, which makes a Beamer frame fragile.
     pub(crate) saw_code: bool,
     /// The texts of notes in notes, which follow the enclosing block.
-    pub(crate) block_notes: Vec<Doc>,
+    pub(crate) block_notes: Vec<Tape>,
     /// `true` inside a footnote.
     pub(crate) in_note: bool,
     /// `true` inside a table or a minipage, where footnotes become marks.
@@ -335,7 +264,7 @@ pub(crate) struct LatexWriter<'a> {
     /// `true` when lists show one item at a time (Beamer).
     pub(crate) incremental: bool,
     /// The footnote texts that wait for the end of a table.
-    pub(crate) table_notes: Vec<Doc>,
+    pub(crate) table_notes: Vec<Tape>,
     /// The addresses of the emphasis commands that the writer searched for
     /// notes that split them.
     pub(crate) emphasis_seen: HashSet<usize>,
@@ -360,6 +289,7 @@ impl<'a> LatexWriter<'a> {
                 .variables
                 .get("csquotes")
                 .is_some_and(standalone::csquotes_enabled),
+            out: Sink::recorder(),
             citation_lang: None,
             max_depth,
             depth: 0,
@@ -393,10 +323,50 @@ impl<'a> LatexWriter<'a> {
             table_notes: Vec::new(),
             emphasis_seen: HashSet::new(),
             emphasis_split: HashSet::new(),
-            registry: load_registry(options)?,
+            registry: highlight::load_registry(options)?,
             usage: standalone::Usage::default(),
             warnings: Vec::new(),
         })
+    }
+
+    /// Records the output of `render` into a [`Tape`].
+    pub(crate) fn record(&mut self, render: impl FnOnce(&mut Self) -> Result<()>) -> Result<Tape> {
+        self.out.begin();
+        let result = render(self);
+        let tape = self.out.end();
+        match result {
+            Ok(()) => Ok(tape),
+            Err(err) => {
+                self.out.recycle(tape);
+                Err(err)
+            }
+        }
+    }
+
+    /// Replays `tape` into `self.out` and returns it to the sink pool.
+    pub(crate) fn emit(&mut self, tape: Tape) {
+        self.out.append(&tape);
+        self.out.recycle(tape);
+    }
+
+    /// Writes `\footnotetext` commands for notes that have marks. Several texts
+    /// go back to the number of the first mark and count up again.
+    pub(crate) fn write_footnote_texts(&mut self, notes: Vec<Tape>) {
+        let count = notes.len();
+        for (index, note) in notes.into_iter().enumerate() {
+            if index == 0 && count > 1 {
+                self.out
+                    .text(&format!("\\addtocounter{{footnote}}{{-{}}}", count - 1));
+                self.out.cr();
+            } else if index > 0 {
+                self.out.cr();
+                self.out.text("\\addtocounter{footnote}{1}");
+                self.out.cr();
+            }
+            self.out.text("\\footnotetext{");
+            self.emit(note);
+            self.out.text("}");
+        }
     }
 
     /// Enters one nesting level. Fails when the document is too deep.
@@ -439,17 +409,65 @@ impl<'a> LatexWriter<'a> {
         }
     }
 
-    /// Renders with footnotes as marks and returns the footnote texts after the result.
+    /// Renders with footnotes as marks and returns the recorded footnote tapes.
     pub(crate) fn with_note_marks<T>(
         &mut self,
         render: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<(T, Doc)> {
+    ) -> Result<(T, Vec<Tape>)> {
         let was_in_minipage = self.in_minipage;
         let outer_notes = std::mem::take(&mut self.table_notes);
         self.in_minipage = true;
         let result = render(self);
         self.in_minipage = was_in_minipage;
         let notes = std::mem::replace(&mut self.table_notes, outer_notes);
-        Ok((result?, footnote_texts(notes)))
+        Ok((result?, notes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weavon_ast::{Block, Inline, Meta, Pandoc};
+    use weavon_core::{Context, WriterOptions};
+
+    #[test]
+    fn deeply_nested_inline_commands_stream_linearly() {
+        const DEPTH: usize = 64;
+        const WORDS: usize = 256;
+
+        let mut payload = Vec::with_capacity(WORDS * 2);
+        for i in 0..WORDS {
+            if i > 0 {
+                payload.push(Inline::Space);
+            }
+            payload.push(Inline::Str(format!("w{i}").into()));
+        }
+
+        let mut nested = payload;
+        let mut expected_open = String::new();
+        for level in 0..DEPTH {
+            if level % 2 == 0 {
+                nested = vec![Inline::Emph(nested)];
+                expected_open.insert_str(0, "\\emph{");
+            } else {
+                nested = vec![Inline::Strong(nested)];
+                expected_open.insert_str(0, "\\textbf{");
+            }
+        }
+        let expected_words: String = (0..WORDS)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = format!("{expected_open}{expected_words}{}", "}".repeat(DEPTH));
+
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(nested)],
+        };
+        let mut options = WriterOptions::default();
+        options.wrap_text = weavon_core::WrapOption::WrapNone;
+        let mut ctx = Context::pure();
+
+        let rendered = crate::write_latex(&doc, &options, &mut ctx).expect("write_latex");
+        assert_eq!(rendered, expected);
     }
 }

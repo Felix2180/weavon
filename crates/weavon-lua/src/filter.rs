@@ -357,6 +357,19 @@ pub(crate) fn in_scope<T>(
             .get::<Function>("host_functions")?
             .call::<()>(host_call)?;
 
+        // ADR 30: the `io`, `os` and `package` libraries of sandboxed mode
+        // call the host of the conversion through this function.
+        let sandboxed = environment.mode == Mode::Sandboxed;
+        if sandboxed {
+            let vfs = scope.create_function(|lua, arguments: Variadic<Value>| {
+                let mut context = context
+                    .try_borrow_mut()
+                    .map_err(|_| mlua::Error::runtime(SANDBOX_BUSY))?;
+                crate::vfs::call(lua, &mut context, arguments)
+            })?;
+            crate::sandbox::activate(lua, Some(vfs))?;
+        }
+
         // ADR 11: restricted mode has no function with file access. In
         // full mode the system functions use a native host of their own,
         // also when the conversion has a restricted host, because Pandoc
@@ -375,7 +388,17 @@ pub(crate) fn in_scope<T>(
             let add: Function = native.get("system_functions")?;
             add.call::<()>(system)?;
         }
-        Ok(body(&cx))
+        let result = body(&cx);
+        if sandboxed {
+            // Write each open file while the host is still available. After
+            // a failed script, the error of the script is the result.
+            let closed = crate::sandbox::close_all(lua);
+            let _ = crate::sandbox::activate(lua, None);
+            if result.is_ok() {
+                closed?;
+            }
+        }
+        Ok(result)
     });
     if let Some(limit) = previous_limit {
         lua.set_app_data(limit);
@@ -394,6 +417,10 @@ pub(crate) fn in_scope<T>(
 /// that the same state runs.
 pub(crate) const BUSY: &str =
     "pandoc.read and pandoc.write cannot run inside a reader or writer of the same script";
+
+/// The error of a file operation of sandboxed mode while Rust code uses the
+/// context.
+const SANDBOX_BUSY: &str = "the host is busy: a file operation cannot run here";
 
 /// The message of an error of the runtime, without the prefix of its kind.
 fn lua_error_text(error: &Error) -> String {

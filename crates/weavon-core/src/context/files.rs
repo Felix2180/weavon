@@ -411,6 +411,11 @@ impl Host for PureHost {
         self.sandboxed
     }
 
+    /// The host has no network, so it follows no redirect.
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
         self.files.get(path).cloned().ok_or_else(|| not_found(path))
     }

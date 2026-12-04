@@ -1,11 +1,6 @@
-//! Compresses the embedded data files. Each file is one zlib stream in
-//! `$OUT_DIR/data.zlib`; `$OUT_DIR/data-index.rs` gives the place of each
-//! stream. The crate decompresses a file when a caller first asks for it.
-//!
-//! The label table `terms.tsv` has one stream for each language tag, so a
-//! conversion decompresses only the labels of its language. All tags have
-//! the same terms in the same order, so a stream holds only the values,
-//! one on each line, and the index holds the terms once.
+//! Compresses the embedded data files in groups of up to 16 texts.
+//! The index gives the compressed range of each group and the range of each
+//! text in that group. The label texts store their shared term names separately.
 
 use std::env;
 use std::fmt::Write as _;
@@ -78,13 +73,37 @@ fn labels(table: &str) -> io::Result<Labels> {
     Ok((values, first))
 }
 
-/// Appends one zlib stream of `text` to the blob and writes its slot.
-fn push_stream(blob: &mut Vec<u8>, slots: &mut String, text: &str) -> io::Result<()> {
-    let start = blob.len();
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(text.as_bytes())?;
-    blob.extend(encoder.finish()?);
-    writeln!(slots, "    ({start}, {}, {}),", blob.len(), text.len()).map_err(io::Error::other)
+/// Writes the compressed groups and the ranges of their texts.
+fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
+    const MAX_ITEMS: usize = 16;
+    const MAX_BYTES: usize = 16 * 1024;
+    let mut texts = texts.iter().peekable();
+    let mut blob = Vec::new();
+    let mut groups = String::new();
+    let mut slots = String::new();
+    let mut group = 0;
+    while let Some((text, standalone)) = texts.next() {
+        let start = blob.len();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        let mut end = text.len();
+        encoder.write_all(text.as_bytes())?;
+        writeln!(slots, "    ({group}, 0, {end}),").map_err(io::Error::other)?;
+        for _ in 1..MAX_ITEMS {
+            let Some((next, _)) = texts.next_if(|(next, separate)| {
+                !standalone && !separate && end + next.len() <= MAX_BYTES
+            }) else {
+                break;
+            };
+            let offset = end;
+            end += next.len();
+            encoder.write_all(next.as_bytes())?;
+            writeln!(slots, "    ({group}, {offset}, {end}),").map_err(io::Error::other)?;
+        }
+        blob.extend(encoder.finish()?);
+        writeln!(groups, "    ({start}, {}, {end}),", blob.len()).map_err(io::Error::other)?;
+        group += 1;
+    }
+    Ok((blob, groups, slots))
 }
 
 fn main() -> io::Result<()> {
@@ -105,20 +124,23 @@ fn main() -> io::Result<()> {
     }
     public.sort();
     let private = PRIVATE.iter().map(|(path, _)| (*path).to_string());
-    let mut blob = Vec::new();
-    let mut slots = String::new();
     let paths: Vec<String> = public.iter().cloned().chain(private).collect();
+    let mut texts = Vec::new();
     for path in &paths {
         println!("cargo:rerun-if-changed=data/{path}");
-        push_stream(&mut blob, &mut slots, &fs::read_to_string(data.join(path))?)?;
+        // Default templates and citation data are read before their dependencies.
+        let standalone =
+            path.starts_with("templates/default.") || PRIVATE.iter().any(|(name, _)| name == path);
+        texts.push((fs::read_to_string(data.join(path))?, standalone));
     }
     println!("cargo:rerun-if-changed=data/{TERMS}");
     let (values, terms) = labels(&fs::read_to_string(data.join(TERMS))?)?;
-    let mut tags: Vec<(String, usize)> = Vec::new();
-    for (offset, (tag, text)) in values.iter().enumerate() {
-        push_stream(&mut blob, &mut slots, text)?;
-        tags.push((tag.to_ascii_lowercase(), paths.len() + offset));
+    let mut tags = Vec::new();
+    for (tag, text) in values {
+        tags.push((tag.to_ascii_lowercase(), texts.len()));
+        texts.push((text, false));
     }
+    let (blob, groups, slots) = compress(&texts)?;
     tags.sort();
     let mut index = String::new();
     let fmt = io::Error::other;
@@ -144,13 +166,8 @@ fn main() -> io::Result<()> {
         .enumerate()
         .map(|(slot, path)| Ok((intern(path)?, slot)))
         .collect::<io::Result<_>>()?;
-    writeln!(index, "/// The number of streams.").map_err(fmt)?;
-    writeln!(
-        index,
-        "const COUNT: usize = {};",
-        paths.len() + values.len()
-    )
-    .map_err(fmt)?;
+    writeln!(index, "/// The number of texts.").map_err(fmt)?;
+    writeln!(index, "const COUNT: usize = {};", texts.len()).map_err(fmt)?;
     writeln!(
         index,
         "/// The packed text of `TERM_NAMES`, `TERM_TAGS` and `FILES`."
@@ -223,14 +240,20 @@ fn main() -> io::Result<()> {
         )
         .map_err(fmt)?;
     }
+    writeln!(index, "/// The group and the start and end of each text.").map_err(fmt)?;
     writeln!(
         index,
-        "/// The start and end of each stream in the blob, and the length of the text."
+        "static SLOTS: [(usize, usize, usize); COUNT] = [\n{slots}];"
     )
     .map_err(fmt)?;
     writeln!(
         index,
-        "static SLOTS: [(usize, usize, usize); COUNT] = [\n{slots}];"
+        "/// The compressed start and end of each group and its uncompressed length."
+    )
+    .map_err(fmt)?;
+    writeln!(
+        index,
+        "static GROUPS: &[(usize, usize, usize)] = &[\n{groups}];"
     )
     .map_err(fmt)?;
     let out = PathBuf::from(

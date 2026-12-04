@@ -293,7 +293,7 @@ fn regex_budget_has_a_margin() {
         let mut ok = true;
         for (i, l) in lines(text).enumerate() {
             let before = tk.regex_steps;
-            if tk.tokenize_line(l, i + 1).is_err() {
+            if tk.scan_line(l, i + 1, |_| {}).is_err() {
                 ok = false;
                 break;
             }

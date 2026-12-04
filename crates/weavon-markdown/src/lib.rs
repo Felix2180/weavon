@@ -122,7 +122,7 @@ fn read_sources(
     {
         parser.set_sources(sources);
     }
-    parse(&sources.concat(), parser, context)
+    parse(&sources.as_cow(), parser, context)
 }
 
 /// Reads Markdown text into a document.
@@ -469,6 +469,104 @@ mod tests {
             title_doc.meta.get("οσ").is_some(),
             "expected per-char lowercased MMD title key 'οσ', got: {:?}",
             title_doc.meta
+        );
+    }
+
+    #[test]
+    fn yaml_metadata_strings_without_final_newline_match_pandoc() {
+        use weavon_ast::{Block, Inline, MetaValue};
+        let s = |t: &str| Inline::Str(t.into());
+
+        // I-CLI-55: trailing backslash without final line break stays literal.
+        for (yaml_line, expected) in [
+            (r#"x: "a\\""#, vec![s("a\\")]),
+            (r#"x: "a\\\\""#, vec![s("a\\")]),
+            (r#"x: "a\\\\\\""#, vec![s("a\\\\")]),
+            (
+                r#"x: "a\\\nb\\""#,
+                vec![s("a"), Inline::LineBreak, s("b\\")],
+            ),
+            (
+                r#"x: "a\n\nb\\""#,
+                vec![s("a"), Inline::LineBreak, s("b\\")],
+            ),
+            (r#"x: "\\""#, vec![s("\\")]),
+            (r#"x: "> a\\""#, vec![s("a"), Inline::LineBreak]),
+            // I-CLI-55: last line without final newline does not form a heading,
+            // list item, horizontal rule, line block, or setext heading.
+            (
+                r#"x: "x\n\n# h""#,
+                vec![s("x"), Inline::LineBreak, s("#"), Inline::Space, s("h")],
+            ),
+            (
+                r#"x: "x\n# h""#,
+                vec![s("x"), Inline::SoftBreak, s("#"), Inline::Space, s("h")],
+            ),
+            (
+                r#"x: "x\n\n- a""#,
+                vec![s("x"), Inline::LineBreak, s("-"), Inline::Space, s("a")],
+            ),
+            (
+                r#"x: "- a\n- b""#,
+                vec![s("a"), Inline::LineBreak, s("-"), Inline::Space, s("b")],
+            ),
+            (
+                r#"x: "x\n\n---""#,
+                vec![s("x"), Inline::LineBreak, s("\u{2014}")],
+            ),
+            (
+                r#"x: "x\n\n| a""#,
+                vec![s("x"), Inline::LineBreak, s("|"), Inline::Space, s("a")],
+            ),
+            (
+                r#"x: "| a\n| b""#,
+                vec![s("a"), Inline::LineBreak, s("|"), Inline::Space, s("b")],
+            ),
+            (r#"x: "h\n===""#, vec![s("h"), Inline::SoftBreak, s("===")]),
+            (
+                r#"x: "x\n\n> # h""#,
+                vec![s("x"), Inline::LineBreak, s("h")],
+            ),
+        ] {
+            let input = format!("---\n{yaml_line}\n---\n");
+            let doc = read_with(&input, "markdown");
+            assert_eq!(
+                doc.meta.get("x"),
+                Some(&MetaValue::MetaInlines(expected)),
+                "input: {yaml_line}"
+            );
+        }
+
+        // With a final newline, MetaBlocks keeps escaped line breaks and headings.
+        let doc_nl = read_with("---\nx: \"a\\\\\\n\"\n---\n", "markdown");
+        assert_eq!(
+            doc_nl.meta.get("x"),
+            Some(&MetaValue::MetaBlocks(vec![Block::Para(vec![
+                s("a"),
+                Inline::LineBreak
+            ])]))
+        );
+        let doc_h_nl = read_with("---\nx: \"x\\n\\n# h\\n\"\n---\n", "markdown");
+        assert!(matches!(
+            doc_h_nl.meta.get("x"),
+            Some(MetaValue::MetaBlocks(blocks))
+                if matches!(blocks.as_slice(), [Block::Para(_), Block::Header(_)])
+        ));
+
+        // --strip-comments strips HTML comments in YAML metadata strings too.
+        let mut options = ReaderOptions::default();
+        options.extensions = default_extensions("markdown");
+        options.strip_comments = true;
+        let doc_strip = read_markdown(
+            "---\nx: \"a<!--b-->c\"\n---\n",
+            "",
+            &options,
+            &mut Context::pure(),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            doc_strip.meta.get("x"),
+            Some(&MetaValue::MetaInlines(vec![s("ac")]))
         );
     }
 }

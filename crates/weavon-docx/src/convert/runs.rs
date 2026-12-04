@@ -1,21 +1,23 @@
 use std::borrow::Cow;
+use std::ops::Range;
 
 use weavon_ast::{Attr, Block, Inline, MathType, Text};
 use weavon_core::{Error, Result, TrackChanges};
 
-use super::parts::{NoteKind, RelsMap, choose_alternate_content};
+use super::parts::{NoteKind, PartRels, choose_alternate_content};
 use super::{ChangeInfo, Converter};
 use crate::ns::DocxNs;
 use crate::omml::omml_to_tex;
-use crate::styles::RunProps;
+use crate::styles::{RunFlag, RunProps};
 use crate::symbol::decode_symbol;
 use crate::xml::ElemRef;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) enum RawInline {
     Run {
         props: RunProps,
-        items: Vec<RunAtom>,
+        atoms: Range<usize>,
     },
     Inline(Inline),
     Tracked {
@@ -35,7 +37,8 @@ pub(super) enum RawInline {
     FormatBarrier,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) enum RunAtom {
     Text(Text),
     Tab,
@@ -51,7 +54,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         in_deleted: bool,
         in_link: bool,
         out: &mut Vec<RawInline>,
@@ -86,7 +89,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         } else if ns.is_w(el, "hyperlink") {
             let base_url = ns
                 .r_attr(el, "id")
-                .and_then(|rid| rels.get(rid))
+                .and_then(|rid| rels.get(rid, part_path, self.archive, self.context))
                 .map(|r| r.target.as_str());
             let anchor = ns.w_attr(el, "anchor");
             let target = match (base_url, anchor) {
@@ -286,9 +289,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .and_then(|ch| ch.attr_local("val"));
             if let Some(val) = checkbox {
                 let sym = if val == "1" { "\u{2612}" } else { "\u{2610}" };
+                let start = self.run_atoms.len();
+                self.run_atoms.push(RunAtom::Text(sym.into()));
                 out.push(RawInline::Run {
                     props: RunProps::default(),
-                    items: vec![RunAtom::Text(sym.into())],
+                    atoms: start..self.run_atoms.len(),
                 });
                 return Ok(());
             }
@@ -363,13 +368,28 @@ impl<'a, 'b> Converter<'a, 'b> {
         el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         in_deleted: bool,
         in_link: bool,
         out: &mut Vec<RawInline>,
         extra_blocks: &mut Vec<Block>,
         caption_blocks: &mut Vec<Block>,
     ) -> Result<()> {
+        let mut children = el.elements();
+        if let Some(child) = children.next()
+            && ns.is_w(child, "t")
+            && children.next().is_none()
+        {
+            if self.in_expanded_note_or_comment() {
+                self.charge_expanded_node()?;
+            }
+            let text = self.run_text(child)?;
+            if !text.is_empty() {
+                push_run_text(&mut self.run_atoms, out, &RunProps::default(), &text, None);
+            }
+            return Ok(());
+        }
+
         // Pandoc reads a run that holds `mc:AlternateContent` as the
         // `mc:Fallback` of the first such element, one time: the other
         // children of the run and its properties do not count. Without that
@@ -397,22 +417,22 @@ impl<'a, 'b> Converter<'a, 'b> {
             if ns.is_w(child, "t") || (in_deleted && ns.is_w(child, "delText")) {
                 let raw_text = self.run_text(child)?;
                 if !raw_text.is_empty() {
-                    push_run_text(out, &props, &raw_text, props.font.as_deref());
+                    push_run_text(&mut self.run_atoms, out, &props, &raw_text, props.font());
                 }
             } else if ns.is_w(child, "tab") {
-                push_run_atom(out, &props, RunAtom::Tab);
+                push_run_atom(&mut self.run_atoms, out, &props, RunAtom::Tab);
             } else if ns.is_w(child, "br") || ns.is_w(child, "cr") {
-                push_run_atom(out, &props, RunAtom::LineBreak);
+                push_run_atom(&mut self.run_atoms, out, &props, RunAtom::LineBreak);
             } else if ns.is_w(child, "softHyphen") {
-                push_run_plain_str(out, &props, "\u{00AD}");
+                push_run_plain_str(&mut self.run_atoms, out, &props, "\u{00AD}");
             } else if ns.is_w(child, "noBreakHyphen") {
-                push_run_plain_str(out, &props, "\u{2011}");
+                push_run_plain_str(&mut self.run_atoms, out, &props, "\u{2011}");
             } else if ns.is_w(child, "sym") {
                 let font = ns.w_attr(child, "font");
                 if let Some(hex) = ns.w_attr(child, "char")
                     && let Some(decoded) = decode_symbol(font, hex)
                 {
-                    push_run_plain_str(out, &props, &decoded);
+                    push_run_plain_str(&mut self.run_atoms, out, &props, &decoded);
                 }
             } else if ns.is_w(child, "fldChar") {
                 match ns.w_attr(child, "fldCharType") {
@@ -450,7 +470,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     caption_blocks,
                 )?;
                 for atom in drawing_atoms {
-                    push_run_atom(out, &props, atom);
+                    push_run_atom(&mut self.run_atoms, out, &props, atom);
                 }
             } else if ns.is_w(child, "pict") || ns.is_w(child, "object") {
                 let mut pict_atoms = Vec::new();
@@ -464,7 +484,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     caption_blocks,
                 )?;
                 for atom in pict_atoms {
-                    push_run_atom(out, &props, atom);
+                    push_run_atom(&mut self.run_atoms, out, &props, atom);
                 }
             }
         }
@@ -472,71 +492,81 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 }
 
-fn push_run_atom(out: &mut Vec<RawInline>, props: &RunProps, atom: RunAtom) {
+fn push_run_atom(
+    atoms: &mut Vec<RunAtom>,
+    out: &mut Vec<RawInline>,
+    props: &RunProps,
+    atom: RunAtom,
+) {
+    let start = atoms.len();
+    atoms.push(atom);
     if let Some(RawInline::Run {
-        props: prev_props,
-        items,
+        props: previous,
+        atoms: range,
     }) = out.last_mut()
-        && *prev_props == *props
+        && *previous == *props
+        && range.end == start
     {
-        items.push(atom);
-        return;
+        range.end += 1;
+    } else {
+        out.push(RawInline::Run {
+            props: props.clone(),
+            atoms: start..atoms.len(),
+        });
     }
-    out.push(RawInline::Run {
-        props: props.clone(),
-        items: vec![atom],
-    });
 }
 
-fn push_run_plain_str(out: &mut Vec<RawInline>, props: &RunProps, text: &str) {
+fn push_run_plain_str(
+    atoms: &mut Vec<RunAtom>,
+    out: &mut Vec<RawInline>,
+    props: &RunProps,
+    text: &str,
+) {
     if let Some(RawInline::Run {
-        props: prev_props,
-        items,
-    }) = out.last_mut()
-        && *prev_props == *props
+        props: previous,
+        atoms: range,
+    }) = out.last()
+        && *previous == *props
+        && range.end == atoms.len()
+        && let Some(RunAtom::Text(previous)) = atoms.last_mut()
     {
-        if let Some(RunAtom::Text(prev)) = items.last_mut() {
-            prev.push_str(text);
-        } else {
-            items.push(RunAtom::Text(weavon_ast::Text::new(text)));
-        }
-        return;
+        previous.push_str(text);
+    } else {
+        push_run_atom(atoms, out, props, RunAtom::Text(Text::new(text)));
     }
-    out.push(RawInline::Run {
-        props: props.clone(),
-        items: vec![RunAtom::Text(weavon_ast::Text::new(text))],
-    });
 }
 
-fn push_run_text(out: &mut Vec<RawInline>, props: &RunProps, text: &str, font: Option<&str>) {
+fn push_run_text(
+    atoms: &mut Vec<RunAtom>,
+    out: &mut Vec<RawInline>,
+    props: &RunProps,
+    text: &str,
+    font: Option<&str>,
+) {
     if text.is_ascii()
         || !text
             .chars()
             .any(|c| (0xF000..=0xF0FF).contains(&u32::from(c)))
     {
-        push_run_plain_str(out, props, text);
+        push_run_plain_str(atoms, out, props, text);
         return;
     }
     let decoded = decode_pua_text(Cow::Borrowed(text), font);
-    push_run_plain_str(out, props, &decoded);
+    push_run_plain_str(atoms, out, props, &decoded);
 }
 
-pub(super) fn strip_hyperlink_underline(items: Vec<RawInline>) -> Vec<RawInline> {
+pub(super) fn strip_hyperlink_underline(mut items: Vec<RawInline>) -> Vec<RawInline> {
+    for item in &mut items {
+        if let RawInline::Run { props, .. } = item
+            && props.style_names().any(|name| {
+                name.eq_ignore_ascii_case("Hyperlink")
+                    || name.eq_ignore_ascii_case("FollowedHyperlink")
+            })
+        {
+            props.set(RunFlag::Underline, None);
+        }
+    }
     items
-        .into_iter()
-        .map(|item| match item {
-            RawInline::Run { mut props, items } => {
-                if props.style_names.iter().any(|n| {
-                    n.eq_ignore_ascii_case("Hyperlink")
-                        || n.eq_ignore_ascii_case("FollowedHyperlink")
-                }) {
-                    props.underline = None;
-                }
-                RawInline::Run { props, items }
-            }
-            other => other,
-        })
-        .collect()
 }
 
 fn decode_pua_text(text: Cow<'_, str>, font: Option<&str>) -> Text {

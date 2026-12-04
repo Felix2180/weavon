@@ -27,8 +27,8 @@ use std::time::SystemTime;
 use weavon_ast::Text;
 use weavon_core::templates::{CompileError, Template};
 use weavon_core::{
-    Context, Diagnostic, Error, Host, LogMessage, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Result, Timestamp,
+    Context, Diagnostic, Error, FetchRequest, FetchResponse, Host, LogMessage, PathKind, PathTimes,
+    ProcessOutput, ProcessRequest, Result, Timestamp,
 };
 
 /// The largest file that the cache keeps. A larger file is read each time.
@@ -537,6 +537,17 @@ impl<H: Host> Host for CachedHost<H> {
         headers: &[(Text, Text)],
     ) -> Result<(Vec<u8>, Option<Text>)> {
         self.inner.fetch_url(url, headers)
+    }
+
+    fn supports_single_hop_fetch(&self) -> bool {
+        self.inner.supports_single_hop_fetch()
+    }
+
+    // The default of `Host::fetch` calls `fetch_url`, which follows each
+    // redirect in the inner host. A `PolicyHost` around this host must see
+    // each hop, so the call goes to the `fetch` of the inner host.
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        self.inner.fetch(request)
     }
 
     fn current_time(&mut self) -> Timestamp {

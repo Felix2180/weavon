@@ -24,10 +24,10 @@ use self::document::{
 use self::fields::is_caption_label;
 use self::formatting::flatten_code_inlines;
 use self::parts::{
-    CommentsPart, NotesPart, RelsMap, choose_alternate_content, is_vml_rule, load_comments_part,
+    CommentsPart, NotesPart, PartRels, choose_alternate_content, is_vml_rule, load_comments_part,
     load_notes_part, load_optional_part, load_part_rels, parse_relationships,
 };
-use self::runs::{RawInline, make_change_span, parse_change_info};
+use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::omml_to_tex;
@@ -68,11 +68,6 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     drop(root_rels_doc);
 
-    let main_bytes = archive
-        .read(&main_part)
-        .map_err(map_read_error)?
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-
     let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits);
     let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)
         .map(|doc| StyleSheet::parse_with_limits(&doc, xml_limits.max_nodes))
@@ -105,6 +100,11 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     );
     let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits);
 
+    let main_bytes = archive
+        .read(&main_part)
+        .map_err(map_read_error)?
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+
     let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
     let max_expanded_text_bytes = context.limits.max_archive_size;
     let native_features = options.native_features;
@@ -124,6 +124,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         expanded_text_bytes_used: 0,
         max_expanded_text_bytes,
         media_cache: HashMap::new(),
+        raw_scratch: Vec::new(),
+        run_atoms: Vec::new(),
         table_cells_used: 0,
         depth: 0,
         page_width: DEFAULT_PAGE_WIDTH,
@@ -153,8 +155,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         |child, &(main_ns, page_width)| {
             conv.page_width = page_width;
             conv.depth = 1;
-            let res =
-                conv.parse_body_element(child, &main_ns, &main_part, &doc_rels, &mut raw_items);
+            let res = conv.parse_body_element(
+                child,
+                &main_ns,
+                &main_part,
+                PartRels::Loaded(&doc_rels),
+                &mut raw_items,
+            );
             conv.depth = 0;
             res
         },
@@ -392,6 +399,9 @@ struct Converter<'a, 'b> {
     expanded_text_bytes_used: u64,
     max_expanded_text_bytes: u64,
     media_cache: HashMap<String, Option<Text>>,
+    raw_scratch: Vec<RawInline>,
+    // Runs hold indices into this buffer. A nested paragraph uses only its tail.
+    run_atoms: Vec<RunAtom>,
     table_cells_used: usize,
     depth: usize,
     page_width: f64,
@@ -425,7 +435,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         parent: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
     ) -> Result<Vec<BodyItem>> {
         if self.depth > self.context.limits.max_nesting_depth {
             return Err(Error::Parse(
@@ -454,7 +464,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
         out: &mut Vec<BodyItem>,
     ) -> Result<()> {
         if self.in_expanded_note_or_comment() {
@@ -518,7 +528,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         el: ElemRef<'_>,
         ns: &DocxNs,
         part_path: &str,
-        rels: &RelsMap,
+        rels: PartRels<'_>,
     ) -> Result<ParsedPara> {
         self.context.check_deadline()?;
         let p_pr_el = ns.w_child(el, "pPr");
@@ -548,7 +558,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             .unwrap_or(ParaMarkChange::None);
 
         let is_code_para = is_source_code_style(&style_names);
-        let mut raw_inlines = Vec::new();
+        let atom_start = self.run_atoms.len();
+        let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
         let mut extra_blocks = Vec::new();
         let mut caption_blocks = Vec::new();
 
@@ -591,12 +602,15 @@ impl<'a, 'b> Converter<'a, 'b> {
             )?;
         }
 
-        let (resolved, seq_info) = self.resolve_fields(raw_inlines)?;
+        let (mut resolved, seq_info) = self.resolve_fields(raw_inlines)?;
         let mut inlines = if is_code_para {
-            flatten_code_inlines(&resolved)
+            flatten_code_inlines(&resolved, &self.run_atoms)
         } else {
-            self.render_raw_inlines(resolved)
+            self.render_raw_inlines(&mut resolved)
         };
+        resolved.clear();
+        self.raw_scratch = resolved;
+        self.run_atoms.truncate(atom_start);
 
         if self.options.track_changes == TrackChanges::AllChanges {
             match &mark_change {

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Writes crates/weavon-core/src/shared/tables.rs.
+"""Writes the shared tables of weavon_core.
+
+Outputs:
+  - crates/weavon-core/src/shared/tables.rs: the tables that the crate compiles;
+  - crates/weavon-core/data/emoji_tables.rs: the emoji tables, which `build.rs`
+    compresses;
+  - crates/weavon-core/src/shared/classes_reference.rs: the identifier classes,
+    which only the tests use.
 
 Usage: shared_tables.py RESEARCH_DIR UNICODE_DATA_TXT
 
@@ -18,6 +25,8 @@ from rust_pack import pack, span, write_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(HERE, "..", "src", "shared", "tables.rs")
+EMOJI_OUTPUT = os.path.join(HERE, "..", "data", "emoji_tables.rs")
+CLASSES_OUTPUT = os.path.join(HERE, "..", "src", "shared", "classes_reference.rs")
 
 
 def haskell_string(body):
@@ -186,17 +195,25 @@ def main():
         out.write("//! `tools/shared_tables.py` writes this file. Do not edit it.\n\n")
         out.write("use super::packed::Span;\n\n")
         write_pairs(out, "ENTITIES", "ENTITIES_TEXT", "HTML named character references of `commonmark` 0.3.1, sorted by name.", entities(research))
+        write_chars(out, "PANDOC_ASCII", "The ASCII form of a character: the first character of its canonical decomposition.", pandoc_ascii(cats))
+        write_chars(out, "COMMONMARK_ASCII", "The `asciiMap` of `commonmark-extensions` 0.2.7.3.", commonmark_ascii(research))
+    with open(EMOJI_OUTPUT, "w", encoding="utf-8") as out:
+        out.write("//! Emoji tables for `weavon_core::shared`: the input of `build.rs`, which\n")
+        out.write("//! compresses them. `tools/shared_tables.py` writes this file. Do not edit it.\n\n")
+        out.write("use super::packed::Span;\n\n")
         write_emoji(out, by_alias, by_emoji)
         starts = sorted({emoji[0] for emoji, _ in by_emoji})
         out.write("/// The first character of each emoji in `ALIAS_BY_EMOJI`, sorted.\n")
         out.write("pub(super) static EMOJI_STARTS: [char; %d] = [\n" % len(starts))
         for c in starts:
             out.write("    '\\u{%X}',\n" % ord(c))
-        out.write("];\n\n")
+        out.write("];\n")
+    with open(CLASSES_OUTPUT, "w", encoding="utf-8") as out:
+        out.write("//! The identifier classes of Unicode 15.1.0, from `UnicodeData.txt`. Only the\n")
+        out.write("//! tests use this table: they check that `weavon_ast::ucd` gives the same classes.\n")
+        out.write("//! `tools/shared_tables.py` writes this file. Do not edit it.\n\n")
         out.write("use super::identifiers::Class;\n\n")
         write_classes(out, cats)
-        write_chars(out, "PANDOC_ASCII", "The ASCII form of a character: the first character of its canonical decomposition.", pandoc_ascii(cats))
-        write_chars(out, "COMMONMARK_ASCII", "The `asciiMap` of `commonmark-extensions` 0.2.7.3.", commonmark_ascii(research))
 
 
 if __name__ == "__main__":

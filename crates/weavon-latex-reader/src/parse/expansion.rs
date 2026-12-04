@@ -51,11 +51,11 @@ impl Delimiter {
         let mut prefix = vec![0; tokens.len()];
         let mut length = 0;
         for index in 1..tokens.len() {
-            let kind = tokens[index].kind;
-            while length > 0 && tokens[length].kind != kind {
+            let kind = tokens[index].kind();
+            while length > 0 && tokens[length].kind() != kind {
                 length = prefix[length - 1];
             }
-            if tokens[length].kind == kind {
+            if tokens[length].kind() == kind {
                 length += 1;
             }
             prefix[index] = length;
@@ -64,10 +64,10 @@ impl Delimiter {
     }
 
     fn advance(&self, mut length: usize, kind: Kind) -> usize {
-        while length > 0 && self.tokens[length].kind != kind {
+        while length > 0 && self.tokens[length].kind() != kind {
             length = self.prefix[length - 1];
         }
-        length + usize::from(self.tokens[length].kind == kind)
+        length + usize::from(self.tokens[length].kind() == kind)
     }
 }
 
@@ -121,7 +121,7 @@ fn intern_arc_slice(
 ) -> Result<(), SpanLimit> {
     if tokens
         .iter()
-        .any(|tok| tok.span.is_source() || matches!(tok.kind, Kind::InlineCode(_)))
+        .any(|tok| tok.span.is_source() || matches!(tok.kind(), Kind::InlineCode(_)))
     {
         let mut owned = tokens.to_vec();
         intern_slice(&mut owned, input, pool)?;
@@ -290,7 +290,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if word && tok_text.starts_with(char::is_alphabetic) {
                 text.push(' ');
             }
-            word = tok.kind == Kind::Word && tok_text.ends_with(char::is_alphabetic);
+            word = tok.kind() == Kind::Word && tok_text.ends_with(char::is_alphabetic);
             text.push_str(tok_text);
         }
         Ok(text)
@@ -309,10 +309,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .filter(|word| is_definition(word))
                 .map(str::to_owned)
             {
-                let position = self.position_of_next();
+                let origin = self
+                    .peek_raw()
+                    .map_or(Origin::Pos(1, 1), |tok| self.tok_origin(tok));
                 self.start_record();
                 self.bump();
-                let result = self.definition(&name, position);
+                let result = self.definition(&name, origin);
                 text.push_str(&self.stop_record());
                 result?;
             } else if let Some(tok) = self.bump() {
@@ -352,7 +354,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if tok.frozen {
             return Ok(());
         }
-        match tok.kind {
+        match tok.kind() {
             Kind::Word => self.expand_slow(),
             Kind::Symbol(_)
                 if !self.macros.is_empty() && self.extensions.contains(Extension::LatexMacros) =>
@@ -380,7 +382,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let depth = u32::from(tok.depth);
             let mut symbol_buf = [0u8; 4];
             let name_cow: std::borrow::Cow<'a, str>;
-            let name_str: &str = match tok.kind {
+            let name_str: &str = match tok.kind() {
                 Kind::Word => {
                     name_cow = self.tok_word_cow(&tok).unwrap_or_default();
                     &name_cow
@@ -402,7 +404,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         return Ok(());
                     };
                     self.skip_word_spaces();
-                    token.kind = if is_bgroup { Kind::Open } else { Kind::Close };
+                    token.set_kind(if is_bgroup { Kind::Open } else { Kind::Close });
                     self.unread(vec![token]);
                     return Ok(());
                 }
@@ -423,7 +425,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     if is_xspace
                         && self
                             .peek_raw()
-                            .is_some_and(|tok| tok.kind == Kind::Letters || self.expands(tok))
+                            .is_some_and(|tok| tok.kind() == Kind::Letters || self.expands(tok))
                     {
                         let space = self.synthetic(Kind::Space, " ")?;
                         self.push_tokens("xspace", depth, vec![space])?;
@@ -501,9 +503,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                     return Ok(());
                 };
                 let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
-                let origin = self.expansion_call.take();
-                let token = self.bump();
-                let call = origin.or(token);
+                let call = self.take_call_origin();
+                let _token = self.bump();
                 for _ in 0..consumed {
                     self.bump();
                 }
@@ -523,12 +524,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Ok(());
             }
             let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
-            let origin = self.expansion_call.take();
+            let call = self.take_call_origin();
             let token = self.bump();
-            if token.is_some_and(|tok| tok.kind == Kind::Word) {
+            if token.is_some_and(|tok| tok.kind() == Kind::Word) {
                 self.skip_word_spaces();
             }
-            let call = origin.or(token);
             let arguments =
                 self.macro_arguments(definition.parameters, definition.default, true)?;
             for (record, len) in self.recorders.iter_mut().zip(recorded) {
@@ -561,9 +561,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         self.skip_word_spaces();
         let mut expanded = self.expand_tokens(vec![second])?;
-        if next.kind == Kind::Word
+        if next.kind() == Kind::Word
             && let Some(first) = expanded.first().copied()
-            && first.kind == Kind::Letters
+            && first.kind() == Kind::Letters
             && self.tok_text(&first).chars().all(char::is_alphabetic)
         {
             let combined = format!("{}{}", self.tok_text(&next), self.tok_text(&first));
@@ -611,13 +611,13 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn match_delimited(&self, delimiters: &[Delimiter]) -> Result<DelimitedMatch, DelimiterMiss> {
         let mut tokens = self.scan().skip(1).peekable();
         let mut used = 0usize;
-        while tokens.next_if(|tok| tok.kind == Kind::Space).is_some() {
+        while tokens.next_if(|tok| tok.kind() == Kind::Space).is_some() {
             used += 1;
         }
         let (prefix, rest) = delimiters.split_first().ok_or(DelimiterMiss::Mismatch)?;
         for want in &prefix.tokens {
             used += 1;
-            if tokens.next().is_none_or(|tok| tok.kind != want.kind) {
+            if tokens.next().is_none_or(|tok| tok.kind() != want.kind()) {
                 return Err(DelimiterMiss::Mismatch);
             }
         }
@@ -627,7 +627,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let mut argument = Vec::new();
             if delimiter.tokens.is_empty() {
                 if carry.is_none() {
-                    while tokens.next_if(|tok| tok.kind == Kind::Space).is_some() {
+                    while tokens.next_if(|tok| tok.kind() == Kind::Space).is_some() {
                         used += 1;
                     }
                 }
@@ -638,13 +638,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                         *tokens.next().ok_or(DelimiterMiss::Mismatch)?
                     }
                 };
-                match tok.kind {
+                match tok.kind() {
                     Kind::Open => {
                         let mut nesting = 0usize;
                         loop {
                             used += 1;
                             let inner = *tokens.next().ok_or(DelimiterMiss::Mismatch)?;
-                            match inner.kind {
+                            match inner.kind() {
                                 Kind::Open => nesting += 1,
                                 Kind::Close if nesting == 0 => break,
                                 Kind::Close => nesting -= 1,
@@ -661,17 +661,18 @@ impl<'a, 'c> Parser<'a, 'c> {
                             && !chars.as_str().is_empty()
                         {
                             let first_len = first_ch.len_utf8();
-                            argument.push(Tok {
-                                kind: Kind::Letters,
-                                span: tok.span.slice(0, first_len),
-                                ..tok
-                            });
-                            carry = Some(Tok {
-                                kind: Kind::Letters,
-                                span: tok.span.slice(first_len, text.len() - first_len),
-                                column: tok.column + 1,
-                                ..tok
-                            });
+                            argument.push(Tok::with_meta(
+                                Kind::Letters,
+                                tok.span.slice(0, first_len),
+                                tok.depth,
+                                tok.frozen,
+                            ));
+                            carry = Some(Tok::with_meta(
+                                Kind::Letters,
+                                tok.span.slice(first_len, text.len() - first_len),
+                                tok.depth,
+                                tok.frozen,
+                            ));
                         } else {
                             argument.push(tok);
                         }
@@ -689,13 +690,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                     let Some(&tok) = tokens.next() else {
                         return Err(DelimiterMiss::End(used));
                     };
-                    if self.restricted_inlines && tok.kind == Kind::Par {
+                    if self.restricted_inlines && tok.kind() == Kind::Par {
                         return Err(DelimiterMiss::Paragraph);
                     }
                     if nesting == 0 {
-                        matched = delimiter.advance(matched, tok.kind);
+                        matched = delimiter.advance(matched, tok.kind());
                     }
-                    match tok.kind {
+                    match tok.kind() {
                         Kind::Open => nesting += 1,
                         Kind::Close if nesting == 0 => return Err(DelimiterMiss::Mismatch),
                         Kind::Close => nesting -= 1,
@@ -710,7 +711,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 // Pandoc drops the braces of the groups at the top of a
                 // delimited argument.
                 let mut depth = 0usize;
-                argument.retain(|tok| match tok.kind {
+                argument.retain(|tok| match tok.kind() {
                     Kind::Open => {
                         depth += 1;
                         depth > 1
@@ -744,7 +745,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let grouped = self
             .tokens
             .get(start..start + used)
-            .is_none_or(|range| range.iter().any(|tok| tok.kind == Kind::Open));
+            .is_none_or(|range| range.iter().any(|tok| tok.kind() == Kind::Open));
         if in_input && !grouped {
             self.failed_delimiters.insert(key, (start, start + used));
         }
@@ -774,7 +775,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let grouped = self
             .tokens
             .get(start..start + examined)
-            .is_none_or(|range| range.iter().any(|tok| tok.kind == Kind::Open));
+            .is_none_or(|range| range.iter().any(|tok| tok.kind() == Kind::Open));
         if !ahead && in_input && !grouped {
             self.failed_arguments = Some((start, start + examined, found));
         }
@@ -794,13 +795,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             let Some(tok) = tokens.next() else {
                 return (false, found, examined.get());
             };
-            match tok.kind {
+            match tok.kind() {
                 Kind::Space | Kind::Newline | Kind::Comment | Kind::Par => {}
                 Kind::Close => return (false, found, examined.get()),
                 Kind::Open => {
                     let mut nesting = 1usize;
                     while nesting > 0 {
-                        match tokens.next().map(|tok| tok.kind) {
+                        match tokens.next().map(|tok| tok.kind()) {
                             None => return (false, found, examined.get()),
                             Some(Kind::Open) => nesting += 1,
                             Some(Kind::Close) => nesting -= 1,
@@ -850,46 +851,46 @@ impl<'a, 'c> Parser<'a, 'c> {
         depth: u32,
         body: &[Tok],
         arguments: &[Vec<Tok>],
-        call: Option<Tok>,
+        call: Option<(Tok, Origin)>,
     ) -> R<()> {
         let limit = self.expansion_limit();
-        let (mut replacement, missing) =
+        let (replacement, missing) =
             substitute(body, arguments, limit).ok_or_else(|| self.budget_spent(name))?;
-        if let Some(call) = call.as_ref().filter(|_| missing) {
+        if let Some((call_tok, call_origin)) = call.as_ref().filter(|_| missing) {
             if replacement.is_empty() {
-                return Err(self.macro_not_found(call, false));
+                return Err(self.macro_not_found(call_tok, *call_origin, false));
             }
             let mut nesting = 0usize;
             for token in &replacement {
-                match token.kind {
+                match token.kind() {
                     Kind::Open => nesting += 1,
                     Kind::Close => nesting = nesting.saturating_sub(1),
                     _ => {}
                 }
             }
             if nesting != 0 {
-                let width = u32::try_from(self.tok_text(call).chars().count()).unwrap_or(1);
+                let width = u32::try_from(self.tok_text(call_tok).chars().count()).unwrap_or(1);
+                let (line, column) = self.resolve_origin(*call_origin);
                 return Err(self.error_at_position(
-                    call.line,
-                    call.column + width.saturating_sub(1),
+                    line,
+                    column + width.saturating_sub(1),
                     "unexpected end of input",
                 ));
             }
         }
         if missing {
             self.pending.clear();
+            self.pending_origins.clear();
             self.position = self.tokens.len();
             self.profile_valid = 0;
         }
         let has_tokens = !replacement.is_empty();
-        if let Some(call) = &call {
-            for token in &mut replacement {
-                token.line = call.line;
-                token.column = call.column;
-            }
-        }
+        let floor = self.pending.len();
         self.push_tokens(name, depth, replacement)?;
         if has_tokens {
+            if let Some((_, origin)) = call {
+                self.pending_origins.push((floor, origin));
+            }
             self.expansion_call = call;
         }
         Ok(())
@@ -938,11 +939,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         let pool = &self.pool;
         for tok in &mut out {
             tok.depth = next_depth;
-            if tok.kind == Kind::Word {
+            if tok.kind() == Kind::Word {
                 if tok.is_word("bgroup", input, pool) {
-                    tok.kind = Kind::Open;
+                    tok.set_kind(Kind::Open);
                 } else if tok.is_word("egroup", input, pool) {
-                    tok.kind = Kind::Close;
+                    tok.set_kind(Kind::Close);
                 }
             }
         }
@@ -988,7 +989,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut groups = 0usize;
         let declaration = definition.signature.is_some()
             && all.iter().any(|token| {
-                match token.kind {
+                match token.kind() {
                     Kind::Open => groups += 1,
                     Kind::Close => groups = groups.saturating_sub(1),
                     Kind::Word if groups == 0 => {
@@ -1027,7 +1028,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.macros.is_empty() {
             return Ok(tokens);
         }
-        let defined = |tok: &Tok| match tok.kind {
+        let defined = |tok: &Tok| match tok.kind() {
             Kind::Word => self
                 .tok_word(tok)
                 .is_some_and(|name| self.macros.contains_key(name)),
@@ -1122,12 +1123,12 @@ pub(super) fn substitute(
     let mut tokens = body.iter().peekable();
     let mut out = Vec::new();
     while let Some(tok) = tokens.next() {
-        let replacement = if tok.kind == Kind::Param(0)
+        let replacement = if tok.kind() == Kind::Param(0)
             && tok.span.len() == 1
-            && let Some(next) = tokens.next_if(|tok| matches!(tok.kind, Kind::Param(_)))
+            && let Some(next) = tokens.next_if(|tok| matches!(tok.kind(), Kind::Param(_)))
         {
             std::slice::from_ref(next)
-        } else if let Kind::Param(n @ 1..) = tok.kind {
+        } else if let Kind::Param(n @ 1..) = tok.kind() {
             let Some(argument) = arguments.get(usize::from(n) - 1) else {
                 return Some((out, true));
             };

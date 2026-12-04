@@ -1,8 +1,5 @@
-use weavon_ast::Attr;
-
 use super::{Kind, ListData, ListKind, Node, NumStyle, Parser, Start};
 use crate::scan::{is_space_or_tab, normalize_label};
-use crate::sourcepos::BlockPos;
 
 impl Parser<'_> {
     pub(super) fn start_footnote(&mut self, _container: usize) -> Start {
@@ -135,8 +132,8 @@ impl Parser<'_> {
             kind,
             start,
             tight: true,
-            marker_offset,
-            padding,
+            marker_offset: u32::try_from(marker_offset).unwrap_or(u32::MAX),
+            padding: u32::try_from(padding).unwrap_or(u32::MAX),
             task,
         };
         self.close_unmatched_blocks();
@@ -238,27 +235,8 @@ impl Parser<'_> {
             None => {
                 let list = self.nodes.len();
                 let depth = self.nodes.get(para).map_or(1, |n| n.depth);
-                self.nodes.push(Node {
-                    kind: Kind::DefList,
-                    parent,
-                    children: Vec::new(),
-                    open: true,
-                    last_line_blank: false,
-                    start_line: self.line_number,
-                    source: BlockPos::default(),
-                    anchors: Vec::new(),
-                    content_origin: 0,
-                    depth,
-                    content: String::new(),
-                    attr: Attr::default(),
-                    block_attrs: None,
-                    keep: false,
-                    blank_line: 0,
-                    blanks: Vec::new(),
-                    blank_end: false,
-                    blank_inside: false,
-                    removed_children: 0,
-                });
+                self.nodes
+                    .push(Node::new(Kind::DefList, parent, self.line_number, depth));
                 if let Some(node) = self.nodes.get_mut(parent)
                     && let Some(p) = position
                     && let Some(slot) = node.children.get_mut(p)
@@ -271,12 +249,13 @@ impl Parser<'_> {
         let term_source = self
             .config
             .sourcepos
-            .then(|| self.nodes[para].source.clone());
+            .then(|| self.nodes[para].source.clone())
+            .flatten();
         if let Some(node) = self.nodes.get_mut(list) {
             if node.children.is_empty()
                 && let Some(source) = term_source
             {
-                node.source = source;
+                node.source = Some(source);
             }
             node.open = true;
             node.children.push(para);
@@ -299,13 +278,13 @@ impl Parser<'_> {
             return;
         };
         let task_item = matches!(node.kind, Kind::Item(ListData { task: Some(_), .. }));
-        let mut all = node.blanks.clone();
+        let mut all = node.blanks_slice().to_vec();
         for &child in &node.children {
             if let Some(list) = self.nodes.get(child)
                 && let Kind::List(data) = list.kind
                 && (task_item || data.task.is_none())
             {
-                all.extend_from_slice(&list.blanks);
+                all.extend_from_slice(list.blanks_slice());
             }
         }
         all.sort_unstable_by(|a, b| b.cmp(a));
@@ -345,9 +324,9 @@ impl Parser<'_> {
         let line = self.current_line().saturating_sub(1);
         if last_end
             && let Some(node) = self.nodes.get_mut(list)
-            && node.blanks.last() != Some(&line)
+            && node.blanks_slice().last() != Some(&line)
         {
-            node.blanks.push(line);
+            node.push_blank(line);
         }
         !loose
     }

@@ -22,6 +22,17 @@ pub trait Loader {
     fn absolute(&mut self, path: &str) -> String {
         path.to_owned()
     }
+    /// Returns the canonical folder of a defaults file, as `${.}` gives it.
+    /// The real loader canonicalizes `path` (resolving symbolic links and
+    /// `..`) before taking its parent folder, matching Pandoc.
+    fn file_dir(&mut self, path: &str) -> String {
+        let dir = match path.rfind('/') {
+            Some(0) => "/",
+            Some(index) => &path[..index],
+            None => ".",
+        };
+        self.absolute(dir)
+    }
     /// Returns an environment variable.
     fn env_var(&mut self, name: &str) -> Option<String>;
     /// Prints a warning to standard error.
@@ -112,13 +123,16 @@ fn apply_file(
             format!("Error: Circular defaults file reference in '{referrer}'").into(),
         ));
     }
+    // Pandoc picks JSON vs YAML on the raw bytes before stripping any UTF-8
+    // BOM, so a BOM followed by `{` parses as YAML (I-CLI-39).
+    let json = bytes
+        .iter()
+        .copied()
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        == Some(b'{');
     let text = crate::node::utf8_text(&bytes)
         .map_err(|error| Error::Parse(error.report(Entrance::DefaultsFile { name: &path }).into()))?
         .to_owned();
-    // Pandoc reads a file that starts with `{` as JSON, whatever its name.
-    let json = text
-        .trim_start_matches([' ', '\t', '\n', '\r'])
-        .starts_with('{');
     let root = if json {
         match parse_json(&text) {
             Ok(node) => node,
@@ -151,11 +165,7 @@ fn apply_file(
             value.mark = mark;
         }
     }
-    let dir = match path.rfind('/') {
-        Some(index) => path[..index].to_owned(),
-        None => ".".to_owned(),
-    };
-    let dir = loader.absolute(&dir);
+    let dir = loader.file_dir(&path);
     let mut context = FileContext { dir, loader };
     // Nested defaults files apply first, so that the keys of this file win.
     stack.push(path);
@@ -1027,8 +1037,9 @@ fn set(
             };
             for (k, value) in entries {
                 // A value of the key replaces the earlier values, as
-                // `--variable-json` does; a scalar keeps its YAML type.
-                let value = VarValue::Json(value.to_json());
+                // `--variable-json` does; a scalar keeps its YAML type and
+                // exact numeric precision (I-CLI-53).
+                let value = VarValue::Json(value.to_variable_json());
                 s.variables.push((key_text(k), value));
             }
         }
@@ -1805,6 +1816,67 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
         assert_eq!(
             result.unwrap_err().to_string(),
             "Error parsing x.json:\nUnexpected end-of-input, expecting record key literal or }"
+        );
+    }
+
+    #[test]
+    fn utf8_bom_before_brace_parses_defaults_as_yaml() {
+        let bom_json = "\u{feff}{\"columns\":2,\"columns\":3}\n";
+        let (result, _) = load(&[("d.yaml", bom_json)], "d.yaml");
+        let error = result.unwrap_err();
+        assert_eq!(error.exit_code(), 64);
+        assert!(error.to_string().contains("duplicate key"), "{error}");
+
+        // Without a BOM, `{...}` parses as JSON where the first key wins.
+        let plain_json = "{\"columns\":2,\"columns\":3}\n";
+        let (settings, _) = load(&[("d.yaml", plain_json)], "d.yaml");
+        assert_eq!(settings.unwrap().columns, 2);
+    }
+
+    #[test]
+    fn variables_preserve_exact_numeric_precision_in_yaml_and_json() {
+        let yaml_defaults = "variables:\n  big: 9007199254740993.0\n  huge: 123456789012345678901234567890\n  half: 1.50\n  inf: .inf\n  ninf: -.inf\n";
+        let (settings, _) = load(&[("d.yaml", yaml_defaults)], "d.yaml");
+        let settings = settings.unwrap();
+        let vars = crate::template::variables(
+            &settings,
+            &[],
+            &crate::template::Includes::default(),
+            "/",
+            128,
+        )
+        .unwrap();
+        let render = |name: &str| match vars.get(name) {
+            Some(weavon_templates::Val::Simple(doc)) => doc.render(None),
+            other => panic!("unexpected {name}: {other:?}"),
+        };
+        assert_eq!(render("big"), "9007199254740993");
+        assert_eq!(render("huge"), "123456789012345678901234567890");
+        assert_eq!(render("half"), "1.5");
+        assert_eq!(render("inf"), "+inf");
+        assert_eq!(render("ninf"), "-inf");
+
+        let json_defaults =
+            r#"{"variables":{"big":9007199254740993.0,"huge":123456789012345678901234567890}}"#;
+        let (settings, _) = load(&[("d.json", json_defaults)], "d.json");
+        let settings = settings.unwrap();
+        let vars = crate::template::variables(
+            &settings,
+            &[],
+            &crate::template::Includes::default(),
+            "/",
+            128,
+        )
+        .unwrap();
+        assert_eq!(
+            vars.get("big"),
+            Some(&weavon_templates::Val::text("9007199254740993"))
+        );
+        assert_eq!(
+            vars.get("huge"),
+            Some(&weavon_templates::Val::text(
+                "123456789012345678901234567890"
+            ))
         );
     }
 }

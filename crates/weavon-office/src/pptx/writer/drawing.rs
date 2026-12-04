@@ -56,21 +56,34 @@ pub(super) fn draw_slide<'d>(
     };
     if matches!(layout, Layout::Title) {
         if !metadata[0].is_empty() {
-            let para = builder.plain_paragraph(&metadata[0], "ctr", 3200, false)?;
+            let para = if builder.reference.imported {
+                metadata_paragraph(&metadata[0], "")
+            } else {
+                builder.plain_paragraph(&metadata[0], "ctr", 3200, false)?
+            };
             shapes.push_str(&builder.placeholder_shape(Some("ctrTitle"), 0, None, &para, &[]));
         }
-        let mut subtitles = String::new();
-        for line in std::iter::once(metadata[1].as_str())
-            .chain(metadata[2].split('\n'))
-            .filter(|line| !line.is_empty())
-        {
-            subtitles.push_str(&builder.plain_paragraph(line, "ctr", 2000, false)?);
-        }
+        let subtitles = if builder.reference.imported {
+            metadata_paragraph(&metadata[1], &metadata[2])
+        } else {
+            let mut subtitles = String::new();
+            for line in std::iter::once(metadata[1].as_str())
+                .chain(metadata[2].split('\n'))
+                .filter(|line| !line.is_empty())
+            {
+                subtitles.push_str(&builder.plain_paragraph(line, "ctr", 2000, false)?);
+            }
+            subtitles
+        };
         if !subtitles.is_empty() {
             shapes.push_str(&builder.placeholder_shape(Some("subTitle"), 1, None, &subtitles, &[]));
         }
         if !metadata[3].is_empty() {
-            let para = builder.plain_paragraph(&metadata[3], "ctr", 1600, false)?;
+            let para = if builder.reference.imported {
+                metadata_paragraph(&metadata[3], "")
+            } else {
+                builder.plain_paragraph(&metadata[3], "ctr", 1600, false)?
+            };
             shapes.push_str(&builder.placeholder_shape(Some("dt"), 10, None, &para, &[]));
         }
     } else if !slide.title.is_empty() || slide.toc {
@@ -158,6 +171,32 @@ pub(super) fn draw_slide<'d>(
     }
     let notes = builder.speaker_notes(&notes)?;
     builder.finish(&shapes, &background, notes)
+}
+
+fn metadata_paragraph(text: &str, authors: &str) -> String {
+    let style = Style {
+        compact: true,
+        ..Style::default()
+    };
+    let mut runs = String::new();
+    if !text.is_empty() {
+        runs.push_str(&make_run(text, style));
+    }
+    if !authors.is_empty() {
+        if !text.is_empty() {
+            runs.push_str("<a:br /><a:br />");
+        }
+        for (index, author) in authors.split('\n').enumerate() {
+            if index > 0 {
+                runs.push_str("<a:br />");
+            }
+            runs.push_str(&make_run(author, style));
+        }
+    }
+    if runs.is_empty() {
+        return runs;
+    }
+    format!(r#"<a:p><a:pPr lvl="0" indent="0" marL="0"><a:buNone /></a:pPr>{runs}</a:p>"#)
 }
 
 pub(super) fn draw_endnotes(

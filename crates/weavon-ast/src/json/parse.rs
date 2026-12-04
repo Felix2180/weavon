@@ -471,12 +471,8 @@ impl<'a> Parser<'a> {
         let mut escaped = false;
         loop {
             // Skip the bytes that need no attention in one scan.
-            let rest = self.bytes.get(self.pos..).unwrap_or_default();
-            let skip = rest
-                .iter()
-                .position(|&byte| byte == b'"' || byte == b'\\' || byte < 0x20)
-                .unwrap_or(rest.len());
-            self.pos += skip;
+            self.pos = super::swar::find_special(self.bytes, self.pos)
+                .unwrap_or(self.bytes.len().max(self.pos));
             match self.peek() {
                 None => {
                     return Err(ParseError::Syntax(

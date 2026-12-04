@@ -3,7 +3,7 @@ use super::*;
 impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn verbatim(&mut self, name: &str) -> Option<Block> {
         let body = match self.peek_raw().copied() {
-            Some(tok) if tok.kind == Kind::Verbatim => {
+            Some(tok) if tok.kind() == Kind::Verbatim => {
                 self.bump();
                 self.tok_text_cow(&tok)
             }
@@ -48,21 +48,24 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         };
         take(self);
-        while matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Space)) {
+        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
             take(self);
         }
-        if matches!(self.peek_raw().map(|tok| tok.kind), Some(Kind::Other('*'))) {
+        if matches!(
+            self.peek_raw().map(|tok| tok.kind()),
+            Some(Kind::Other('*'))
+        ) {
             take(self);
         }
         loop {
-            let close = match self.peek_raw().map(|tok| tok.kind) {
+            let close = match self.peek_raw().map(|tok| tok.kind()) {
                 Some(Kind::Other('[')) => Kind::Other(']'),
                 Some(Kind::Open) => Kind::Close,
                 _ => break,
             };
             let mut nesting = 0usize;
             while let Some(tok) = self.peek_raw() {
-                let kind = tok.kind;
+                let kind = tok.kind();
                 take(self);
                 match kind {
                     Kind::Open => nesting += 1,
@@ -86,7 +89,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if is_def {
             self.bump();
             while let Some(tok) = self.peek_raw() {
-                if tok.kind == Kind::Open {
+                if tok.kind() == Kind::Open {
                     break;
                 }
                 self.bump();
@@ -105,7 +108,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     pub(super) fn expanded_verb(&mut self, out: &mut Inlines) -> R<bool> {
         let mut tokens = self.scan();
-        let Some(Kind::Other(delimiter)) = tokens.next().map(|tok| tok.kind) else {
+        let Some(Kind::Other(delimiter)) = tokens.next().map(|tok| tok.kind()) else {
             return Ok(false);
         };
         let mut body = Text::default();
@@ -116,10 +119,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && !before.contains('\n')
             {
                 body.push_str(before);
-                let column = token
-                    .column
+                let (tok_line, tok_col) = self.tok_position(token);
+                let column = tok_col
                     .saturating_add(u32::try_from(before.chars().count() + 1).unwrap_or(u32::MAX));
-                closing = Some((index + 2, token.line, column, after.to_owned()));
+                closing = Some((index + 2, tok_line, column, after.to_owned()));
                 break;
             }
             if token_text.contains('\n') {
@@ -133,18 +136,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         for _ in 0..count {
             self.bump();
         }
-        let mut rest = tokenize_into_arena(
+        let rest = tokenize_into_arena(
             &after,
             &mut self.pool,
             self.extensions.contains(Extension::LiterateHaskell),
         )?;
-        for token in &mut rest {
-            if token.line == 1 {
-                token.column = token.column.saturating_add(column.saturating_sub(1));
-            }
-            token.line = token.line.saturating_add(line.saturating_sub(1));
+        if !rest.is_empty() {
+            self.pending_origins
+                .push((self.pending.len(), Origin::Pos(line, column)));
+            self.unread(rest);
         }
-        self.unread(rest);
         out.push(Inline::code(Attr::default(), body));
         Ok(true)
     }
@@ -236,7 +237,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         loop {
             self.round(&mut rounds)?;
-            match self.peek_raw().map(|tok| tok.kind) {
+            match self.peek_raw().map(|tok| tok.kind()) {
                 Some(Kind::Other('[')) => {
                     if raw_tex && !self.closed_raw_option(0) {
                         break;
@@ -279,8 +280,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.scan()
             .skip(offset + 1)
             .take(MAX_OPTION_TOKENS)
-            .take_while(|tok| !matches!(tok.kind, Kind::Newline | Kind::Par))
-            .any(|tok| match tok.kind {
+            .take_while(|tok| !matches!(tok.kind(), Kind::Newline | Kind::Par))
+            .any(|tok| match tok.kind() {
                 Kind::Open => {
                     depth += 1;
                     false

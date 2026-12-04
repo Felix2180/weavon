@@ -190,14 +190,22 @@ pub(crate) struct Parser {
     /// A parse fills one, and the result is a copy of the exact length, so
     /// the growth of a list happens once, not at each paragraph.
     pub(crate) inline_buffers: Vec<Vec<Inline>>,
-    /// Empty character lists with capacity, reused across inline parses.
-    pub(crate) char_buffers: Vec<Vec<char>>,
+    /// Reusable inline failure memo maps, avoiding per-paragraph SipHash and
+    /// heap allocations.
+    pub(crate) memo_buffers: Vec<crate::inline::MemoMap>,
     /// Reusable emphasis scratch buffers for `Inl::buf`.
     pub(crate) emphasis_buffers: Vec<Vec<Inline>>,
     /// Reusable temporary string buffer for key normalization and lookups.
     pub(crate) scratch: Text,
     /// The lookup tables of the last inline parse, for the next one.
     pub(crate) spare_tables: Option<Rc<RefCell<crate::inline::Tables>>>,
+    /// `true` when the top-level block loop reads a YAML metadata string that
+    /// has no trailing newline, so the last line cannot end a block that
+    /// requires a line ending and a trailing backslash stays literal text.
+    pub(crate) no_final_newline: bool,
+    /// `true` while creating or resolving a paragraph placeholder whose last
+    /// line has no trailing newline.
+    pub(crate) no_trailing_newline: bool,
     /// Deferred heading metadata indexed by negative `Block::Header` levels.
     pub(crate) pending_headers: Vec<PendingHeader>,
     /// Reusable `Vec<Ln>` buffers for lists, quotes, definitions, and notes.
@@ -295,10 +303,12 @@ impl Parser {
             end_line: 1,
             meta: Meta::default(),
             inline_buffers: Vec::new(),
-            char_buffers: Vec::new(),
+            memo_buffers: Vec::new(),
             emphasis_buffers: Vec::new(),
             scratch: Text::default(),
             spare_tables: None,
+            no_final_newline: false,
+            no_trailing_newline: false,
             pending_headers: Vec::new(),
             ln_buffers: Vec::new(),
         }
@@ -343,15 +353,22 @@ impl Parser {
         let rebase = self.ext(Extension::RebaseRelativePaths);
         // `source_line` is only read for example-list references (`@key`), and
         // `inline_directory` only when `RebaseRelativePaths` is enabled. When
-        // neither can apply, an empty `Format` avoids allocating a `String`.
-        if !rebase && !text.contains('@') {
+        // neither can apply (and the paragraph ends with a normal line break),
+        // an empty `Format` avoids allocating a `String`.
+        if !rebase && !self.no_trailing_newline && !text.contains('@') {
             return Inline::raw_inline(Format::new(""), text);
         }
         let directory = if rebase { self.source_directory() } else { "" };
-        // The name is `PLACEHOLDER`, the line and the directory. The digits
-        // are written by hand, because this runs for each paragraph.
-        let mut name = Text::with_capacity(PLACEHOLDER.len() + 11 + directory.len());
+        // The name is `PLACEHOLDER`, an optional `!` when the last line has no
+        // trailing newline, the line and the directory. The digits are written
+        // by hand, because this runs for each paragraph.
+        let mut name = Text::with_capacity(
+            PLACEHOLDER.len() + usize::from(self.no_trailing_newline) + 11 + directory.len(),
+        );
         name.push_str(PLACEHOLDER);
+        if self.no_trailing_newline {
+            name.push('!');
+        }
         let mut digits = [0u8; 10];
         let mut start = digits.len();
         let mut line = self.source_line;
@@ -566,7 +583,31 @@ impl Parser {
         result
     }
 
+    /// Parses lines into blocks for a YAML metadata string. When
+    /// `no_final_newline` is `true`, the last line has no trailing line break.
+    pub(crate) fn blocks_sub(
+        &mut self,
+        lines: &[Ln],
+        no_final_newline: bool,
+    ) -> Result<Vec<Block>> {
+        let saved_end = std::mem::replace(&mut self.end_blank, false);
+        let saved_no_nl = std::mem::replace(&mut self.no_final_newline, no_final_newline);
+        let result = self.blocks_limited_inner(lines);
+        self.no_final_newline = saved_no_nl;
+        self.end_blank = saved_end;
+        result
+    }
+
     fn blocks_limited(&mut self, lines: &[Ln]) -> Result<Vec<Block>> {
+        // A nested container (block quote, list item, fenced div) parses its
+        // own lines with a normal trailing line break.
+        let saved_no_nl = std::mem::replace(&mut self.no_final_newline, false);
+        let result = self.blocks_limited_inner(lines);
+        self.no_final_newline = saved_no_nl;
+        result
+    }
+
+    fn blocks_limited_inner(&mut self, lines: &[Ln]) -> Result<Vec<Block>> {
         // Only this loop gobbles: a container inside it starts at zero again.
         let gobble = std::mem::take(&mut self.gobble);
         if self.depth >= self.max_depth {
@@ -646,6 +687,9 @@ impl Parser {
         let s = line.t();
         let ind = line.indent();
         let first_byte = s.as_bytes().get(ind).copied().unwrap_or(0);
+        if self.no_final_newline && i + 1 == lines.len() && self.needs_line_end(s) {
+            return self.paragraph(lines, i, fences, out);
+        }
         if matches!(first_byte, b'`' | b'~')
             && let Some(n) = self.fenced_code(rest, i, fences, out)
         {
@@ -891,7 +935,11 @@ impl Parser {
                 boundary = ParagraphBoundary::Paragraph;
                 break;
             }
-            if !inside {
+            if !inside
+                && !(self.no_final_newline
+                    && at + j + 1 == all.len()
+                    && self.needs_line_end(line.t()))
+            {
                 boundary = self.interrupts(line.t());
                 if boundary != ParagraphBoundary::Continue {
                     break;
@@ -904,6 +952,7 @@ impl Parser {
             j += 1;
         }
         let para_lines = lines.get(..j).unwrap_or(&[]);
+        let is_last_no_nl = self.no_final_newline && at + j == all.len();
         let inlines = match para_lines {
             [only] => {
                 let text = only.t();
@@ -912,7 +961,10 @@ impl Parser {
                 {
                     return Ok(n);
                 }
-                self.inline_or_placeholder(text.trim_start_matches(SPACE))
+                let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+                let res = self.inline_or_placeholder(text.trim_start_matches(SPACE));
+                self.no_trailing_newline = prev_no_nl;
+                res
             }
             _ => {
                 // Join into a reusable scratch buffer first so eager multi-line
@@ -931,8 +983,14 @@ impl Parser {
                     if let Some(n) = self.paragraph_before_tag(lines, &owned, k, out)? {
                         return Ok(n);
                     }
-                    self.inline_or_placeholder(owned.trim_start_matches(SPACE))
+                    let prev_no_nl =
+                        std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+                    let res = self.inline_or_placeholder(owned.trim_start_matches(SPACE));
+                    self.no_trailing_newline = prev_no_nl;
+                    res
                 } else {
+                    let prev_no_nl =
+                        std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
                     let trimmed = scratch.trim_start_matches(SPACE);
                     let inlines =
                         if self.depth + 8 < self.max_depth
@@ -950,6 +1008,7 @@ impl Parser {
                         } else {
                             vec![self.placeholder(trimmed)]
                         };
+                    self.no_trailing_newline = prev_no_nl;
                     self.scratch = scratch;
                     inlines
                 }

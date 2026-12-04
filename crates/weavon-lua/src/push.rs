@@ -17,8 +17,12 @@ use crate::object::{Node, new_object};
 pub(crate) const METATABLE_PREFIX: &str = "weavon.metatable.";
 
 /// Returns the metatable with the given `__name` that the prelude made.
+/// A script can add a `__gc` field to that table, so restricted and
+/// sandboxed mode refuse it then (see `runtime::check_finalizer`).
 pub(crate) fn metatable(lua: &Lua, name: &str) -> mlua::Result<Table> {
-    lua.named_registry_value(&format!("{METATABLE_PREFIX}{name}"))
+    let metatable: Table = lua.named_registry_value(&format!("{METATABLE_PREFIX}{name}"))?;
+    crate::runtime::check_finalizer(lua, &metatable)?;
+    Ok(metatable)
 }
 
 /// Makes a list table with the metatable `name` from Lua values.

@@ -3,10 +3,33 @@
 //! Character width data, generated from the `unicodeWidth.inc` file of
 //! `doclayout` 0.6 and the `baseEmojis` list of `emojis` 0.1.5. Do not edit.
 
-use crate::width::Class::{self, *};
+#[cfg(test)]
+use crate::width::Class;
+use crate::width::Class::*;
 
-/// The first code point of each range and the width class of the range.
-pub(crate) static RANGES: &[(u32, Class)] = &[
+/// Packs a code point in the upper bits and its class in the lower three bits.
+macro_rules! ranges {
+    ($(($start:literal, $class:ident)),* $(,)?) => {
+        pub(crate) static RANGES: &[u32] = &[$(($start << 3) | $class as u32),*];
+
+        #[cfg(test)]
+        pub(crate) static RANGE_ROWS: &[(u32, Class)] = &[$(($start, $class)),*];
+    };
+}
+
+/// Packs a code point in the upper bits and the emoji flags in the lower two bits.
+macro_rules! emojis {
+    ($(($start:literal, $variation:literal, $skin:literal)),* $(,)?) => {
+        pub(crate) static EMOJI: &[u32] =
+            &[$(($start << 2) | (($variation as u32) << 1) | ($skin as u32)),*];
+
+        #[cfg(test)]
+        pub(crate) static EMOJI_ROWS: &[(u32, bool, bool)] =
+            &[$(($start, $variation, $skin)),*];
+    };
+}
+
+ranges![
     (0x0, Control),
     (0x20, Narrow),
     (0x7F, Control),
@@ -870,9 +893,7 @@ pub(crate) static RANGES: &[(u32, Class)] = &[
     (0xF0000, Narrow),
 ];
 
-/// Each code point that starts an emoji: (code point, accepts a variation
-/// selector, accepts a skin tone modifier).
-pub(crate) static EMOJI: &[(u32, bool, bool)] = &[
+emojis![
     (0x23, true, false),
     (0x2A, true, false),
     (0x30, true, false),

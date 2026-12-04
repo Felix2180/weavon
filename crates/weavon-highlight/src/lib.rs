@@ -15,23 +15,6 @@ mod token;
 mod tokenizer;
 mod xml;
 
-/// The bytes of a zlib stream that the build made from `len` raw bytes.
-/// `None` for a stream that does not decompress.
-fn inflate_bytes(stream: &[u8], len: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::with_capacity(len);
-    flate2::read::ZlibDecoder::new(stream)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(bytes)
-}
-
-/// The text of a zlib stream that the build made from UTF-8 text of `len`
-/// bytes. `None` for a stream that does not decompress.
-fn inflate(stream: &[u8], len: usize) -> Option<String> {
-    String::from_utf8(inflate_bytes(stream, len)?).ok()
-}
-
 pub use html::{
     FormatOptions, HtmlAttributes, HtmlBlock, HtmlInline, HtmlVersion, format_html_block,
     format_html_inline, html_block, html_inline, style_css,
@@ -44,4 +27,4 @@ pub use registry::{
 pub use style::{Color, MAX_THEME_BYTES, Style, TokenStyle};
 pub use syntax::Syntax;
 pub use token::{SourceLine, Token, TokenType};
-pub use tokenizer::{HighlightError, highlight, highlight_with_deadline};
+pub use tokenizer::{HighlightError, highlight, highlight_with_deadline, tokenize_slices};

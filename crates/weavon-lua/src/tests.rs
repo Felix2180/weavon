@@ -3,6 +3,7 @@
 mod classic;
 mod document_limits;
 mod host;
+mod sandbox;
 
 use mlua::{Function, Value};
 use weavon_ast::{Attr, Block, Inline, Pandoc};

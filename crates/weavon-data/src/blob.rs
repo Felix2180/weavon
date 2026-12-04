@@ -1,32 +1,47 @@
-//! The compressed data files. Each file is one zlib stream, which the
-//! crate decompresses once, when a caller first asks for the file. The
-//! label table has one stream for each language tag (see `build.rs`).
+//! The embedded texts and their cache.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::OnceLock;
 
-/// The zlib streams of all files, made by `build.rs`.
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/data.zlib"));
 
 include!(concat!(env!("OUT_DIR"), "/data-index.rs"));
 
-/// The text of the stream in `slot`. The build checks that each file is
-/// UTF-8, so the result is empty only for a slot that does not exist.
+/// Decompresses the first zlib stream in `bytes`.
+///
+/// # Errors
+///
+/// Returns an input or output error if the decoder cannot read the stream.
+pub fn inflate_zlib(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    flate2::read::ZlibDecoder::new(bytes).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Returns the text at `slot`, or an empty string if the slot is invalid.
 pub(crate) fn text(slot: usize) -> &'static str {
-    static CACHE: [OnceLock<String>; COUNT] = [const { OnceLock::new() }; COUNT];
-    let Some(cell) = CACHE.get(slot) else {
+    static CACHE: OnceLock<Box<[OnceLock<String>]>> = OnceLock::new();
+    let Some(&(group, start, end)) = SLOTS.get(slot) else {
         return "";
     };
-    cell.get_or_init(|| {
-        let inflate = |&(start, end, len): &(usize, usize, usize)| {
+    let cache = CACHE.get_or_init(|| (0..GROUPS.len()).map(|_| OnceLock::new()).collect());
+    let load = || {
+        let &(first, last, len) = GROUPS.get(group)?;
+        let cell = cache.get(group)?;
+        let text = cell.get_or_init(|| {
             let mut text = String::with_capacity(len);
-            flate2::read::ZlibDecoder::new(BLOB.get(start..end)?)
-                .read_to_string(&mut text)
-                .ok()?;
-            Some(text)
-        };
-        SLOTS.get(slot).and_then(inflate).unwrap_or_default()
-    })
+            if let Some(stream) = BLOB.get(first..last)
+                && flate2::read::ZlibDecoder::new(stream)
+                    .read_to_string(&mut text)
+                    .is_ok()
+            {
+                return text;
+            }
+            String::new()
+        });
+        text.get(start..end)
+    };
+    load().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -53,7 +68,7 @@ mod tests {
             assert_eq!(text(slot), source, "{path}");
             count += 1;
         }
-        // The other streams are the label table (see `terms.rs`).
+        // The other texts are the label table (see `terms.rs`).
         assert_eq!(count + TERM_TAGS.len(), COUNT);
         assert!(
             TERM_TAGS

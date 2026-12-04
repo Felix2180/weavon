@@ -32,8 +32,8 @@ const RESERVED: [&str; 8] = [
 ];
 
 /// An error that stops the parse at once.
-pub(crate) enum Fatal<E> {
-    Load(E),
+enum Fatal {
+    Load,
     TooDeep,
 }
 
@@ -182,13 +182,13 @@ fn merge_option(first: Option<PErr>, second: PErr) -> PErr {
     }
 }
 
-pub(crate) struct Parser<'a, E> {
+struct Parser<'a> {
     input: Rc<[char]>,
     idx: usize,
     pos: Pos,
     st: UserState,
-    load: &'a mut dyn FnMut(&str) -> Result<String, E>,
-    fatal: Option<Fatal<E>>,
+    load: &'a mut dyn FnMut(&str) -> Option<String>,
+    fatal: Option<Fatal>,
     depth: usize,
     max_depth: usize,
     /// Parsed partials that did not load another partial.
@@ -207,14 +207,18 @@ struct PartialKey {
     inside_directive: bool,
 }
 
-/// Compiles a template. `Err(Ok(text))` is a syntax error with the Parsec
-/// text, `Err(Err(fatal))` is a loader error or a nesting error.
-pub(crate) fn compile<E>(
+pub(crate) enum Error {
+    Syntax(String),
+    Load,
+    TooDeep,
+}
+
+pub(crate) fn compile(
     path: &str,
     source: &str,
     max_depth: usize,
-    load: &mut dyn FnMut(&str) -> Result<String, E>,
-) -> Result<Node, Result<String, Fatal<E>>> {
+    load: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<Node, Error> {
     let name: Rc<str> = Rc::from(path);
     let pos = Pos::initial(name.clone());
     let mut parser = Parser {
@@ -238,13 +242,14 @@ pub(crate) fn compile<E>(
     };
     let reply = parser.template_then_eof();
     match (reply, parser.fatal.take()) {
-        (_, Some(fatal)) => Err(Err(fatal)),
+        (_, Some(Fatal::Load)) => Err(Error::Load),
+        (_, Some(Fatal::TooDeep)) => Err(Error::TooDeep),
         (Ok((node, _, _)), None) => Ok(node),
-        (Err((_, err)), None) => Err(Ok(err.to_string())),
+        (Err((_, err)), None) => Err(Error::Syntax(err.to_string())),
     }
 }
 
-impl<E> Parser<'_, E> {
+impl Parser<'_> {
     fn save(&self) -> Snapshot {
         #[cfg(test)]
         crate::steps::step();
@@ -283,7 +288,7 @@ impl<E> Parser<'_, E> {
         Err((false, PErr::new(self.pos.clone(), Msg::Message(msg))))
     }
 
-    fn fatal_error<T>(&mut self, fatal: Fatal<E>) -> R<T> {
+    fn fatal_error<T>(&mut self, fatal: Fatal) -> R<T> {
         self.fatal = Some(fatal);
         Err((true, PErr::unknown(self.pos.clone())))
     }
@@ -362,67 +367,56 @@ impl<E> Parser<'_, E> {
         }
     }
 
-    fn or<T>(
-        &mut self,
-        p: impl FnOnce(&mut Self) -> R<T>,
-        q: impl FnOnce(&mut Self) -> R<T>,
-    ) -> R<T> {
-        let snap = self.save();
-        match p(self) {
+    fn option<T>(&mut self, default: T, parse: fn(&mut Self) -> R<T>) -> R<T> {
+        let start = self.save();
+        match parse(self) {
             Err(fail) if self.catchable(&fail) => {
-                self.restore(snap);
-                match q(self) {
-                    Ok((v, false, e2)) => Ok((v, false, fail.1.merge(e2))),
-                    Err((false, e2)) => Err((false, fail.1.merge(e2))),
-                    other => other,
-                }
+                self.restore(start);
+                Ok((
+                    default,
+                    false,
+                    fail.1.merge(PErr::unknown(self.pos.clone())),
+                ))
             }
             other => other,
         }
     }
 
-    fn option<T>(&mut self, default: T, p: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        self.or(p, |s| s.ret(default))
-    }
-
-    /// Parsec `many`: the final error is the error of the failed step.
-    fn many<T>(&mut self, p: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
-        self.repeat(p, false)
-    }
-
-    /// The `many` of `Control.Applicative`, built from `<|>` and `<*>`:
-    /// the error of the last successful step is merged into the final
-    /// error. `doctemplates` uses it for the template body and for the
-    /// pipes after a partial.
-    fn many_alt<T>(&mut self, p: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
-        self.repeat(p, true)
-    }
-
-    fn repeat<T>(&mut self, mut p: impl FnMut(&mut Self) -> R<T>, merge_last: bool) -> R<Vec<T>> {
-        let mut items = Vec::new();
+    fn skip_chars(&mut self, parse: fn(&mut Self) -> R<char>) -> R<()> {
         let mut consumed = false;
-        let mut last: Option<PErr> = None;
         loop {
-            let snap = self.save();
-            match p(self) {
-                Ok((v, true, e)) => {
-                    items.push(v);
-                    consumed = true;
-                    last = Some(e);
-                }
-                Ok((_, false, e)) => return Ok((items, consumed, e)),
+            let start = self.save();
+            match parse(self) {
+                Ok((_, true, _)) => consumed = true,
+                Ok((_, false, err)) => return Ok(((), consumed, err)),
                 Err(fail) if self.catchable(&fail) => {
-                    let start = snap.pos.clone();
-                    self.restore(snap);
-                    let err = match last {
-                        Some(last) if merge_last => {
-                            last.merge_bind(fail.1.merge(PErr::unknown(start)))
-                        }
-                        _ => fail.1,
-                    };
-                    return Ok((items, consumed, err));
+                    self.restore(start);
+                    return Ok(((), consumed, fail.1));
                 }
-                Err((c, e)) => return Err((c || consumed, e)),
+                Err((c, err)) => return Err((c || consumed, err)),
+            }
+        }
+    }
+
+    fn read_chars(&mut self, parse: fn(&mut Self) -> R<char>, required: bool) -> R<Vec<char>> {
+        let mut chars = Vec::new();
+        loop {
+            let start = self.save();
+            match parse(self) {
+                Ok((c, true, _)) => chars.push(c),
+                Ok((_, false, err)) => {
+                    let consumed = !chars.is_empty();
+                    return Ok((chars, consumed, err));
+                }
+                Err(fail) if self.catchable(&fail) => {
+                    self.restore(start);
+                    if required && chars.is_empty() {
+                        return Err(fail);
+                    }
+                    let consumed = !chars.is_empty();
+                    return Ok((chars, consumed, fail.1));
+                }
+                Err((c, err)) => return Err((c || !chars.is_empty(), err)),
             }
         }
     }
@@ -449,18 +443,6 @@ impl<E> Parser<'_, E> {
             false,
             err.unwrap_or_else(|| PErr::unknown(self.pos.clone())),
         ))
-    }
-
-    fn many1<T>(&mut self, mut p: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
-        let mut a = Acc::new(&self.pos);
-        let first = a.step(p(self))?;
-        let mut items = a.step(self.many(p))?;
-        items.insert(0, first);
-        a.ok(items)
-    }
-
-    fn skip_many<T>(&mut self, p: impl FnMut(&mut Self) -> R<T>) -> R<()> {
-        self.many(p).map(|(_, c, e)| ((), c, e))
     }
 
     fn look_ahead<T>(&mut self, p: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -512,7 +494,7 @@ impl<E> Parser<'_, E> {
     }
 
     fn space_or_tab_char(&mut self) -> R<char> {
-        self.or(|s| s.char_(' '), |s| s.char_('\t'))
+        self.choice(&[|s| s.char_(' '), |s| s.char_('\t')])
     }
 
     fn template_then_eof(&mut self) -> R<Node> {
@@ -537,8 +519,36 @@ impl<E> Parser<'_, E> {
 
     fn p_template_body(&mut self) -> R<Node> {
         let mut a = Acc::new(&self.pos);
-        a.step(self.skip_many(Self::p_comment))?;
-        let items = a.step(self.many_alt(Self::p_piece))?;
+        a.step(self.p_comments())?;
+        let mut items = Vec::new();
+        let mut last: Option<PErr> = None;
+        loop {
+            let start = self.save();
+            match self.p_piece() {
+                Ok((node, true, err)) => {
+                    items.push(node);
+                    last = Some(err);
+                }
+                Ok((_, false, err)) => {
+                    a.absorb(!items.is_empty(), err);
+                    break;
+                }
+                Err(fail) if self.catchable(&fail) => {
+                    let pos = start.pos.clone();
+                    self.restore(start);
+                    let err = match last {
+                        Some(last) => last.merge_bind(fail.1.merge(PErr::unknown(pos))),
+                        None => fail.1,
+                    };
+                    a.absorb(!items.is_empty(), err);
+                    break;
+                }
+                Err((consumed, err)) => {
+                    a.absorb(consumed || !items.is_empty(), err);
+                    return Err((a.consumed, a.err));
+                }
+            }
+        }
         a.ok(Node::concat(items))
     }
 
@@ -556,15 +566,31 @@ impl<E> Parser<'_, E> {
             Self::p_bare_partial,
             Self::p_escape,
         ]))?;
-        a.step(self.skip_many(Self::p_comment))?;
+        a.step(self.p_comments())?;
         a.ok(node)
+    }
+
+    fn p_comments(&mut self) -> R<()> {
+        let mut consumed = false;
+        loop {
+            let start = self.save();
+            match self.p_comment() {
+                Ok(((), true, _)) => consumed = true,
+                Ok(((), false, err)) => return Ok(((), consumed, err)),
+                Err(fail) if self.catchable(&fail) => {
+                    self.restore(start);
+                    return Ok(((), consumed, fail.1));
+                }
+                Err((c, err)) => return Err((c || consumed, err)),
+            }
+        }
     }
 
     fn p_comment(&mut self) -> R<()> {
         let column = self.pos.column;
         let mut a = Acc::new(&self.pos);
         a.step(self.attempt(|s| s.string("$--")))?;
-        a.step(self.skip_many(|s| s.satisfy(|c| c != '\n')))?;
+        a.step(self.skip_chars(|s| s.satisfy(|c| c != '\n')))?;
         if column == 1 {
             a.step(self.p_newline_or_eof())?;
         }
@@ -572,14 +598,14 @@ impl<E> Parser<'_, E> {
     }
 
     fn p_line_ending(&mut self) -> R<String> {
-        self.or(
+        self.choice(&[
             |s| s.string("\n"),
-            |s| s.or(|s| s.attempt(|s| s.string("\r\n")), |s| s.string("\r")),
-        )
+            |s| s.choice(&[|s| s.attempt(|s| s.string("\r\n")), |s| s.string("\r")]),
+        ])
     }
 
     fn p_newline_or_eof(&mut self) -> R<()> {
-        self.or(|s| s.p_line_ending().map(|(_, c, e)| ((), c, e)), Self::eof)
+        self.choice(&[|s| s.p_line_ending().map(|(_, c, e)| ((), c, e)), Self::eof])
     }
 
     fn p_endline(&mut self) -> R<String> {
@@ -587,17 +613,19 @@ impl<E> Parser<'_, E> {
             let mut a = Acc::new(&s.pos);
             let nls = a.step(s.p_line_ending())?;
             if let Some(col) = s.st.nested_col {
-                a.step(s.skip_many(|s| {
-                    let mut b = Acc::new(&s.pos);
-                    b.step(s.guard(s.pos.column < col))?;
-                    b.step(s.space_or_tab_char())?;
-                    b.ok(())
-                }))?;
+                a.step(s.skip_chars(Self::p_indent_char))?;
                 let ok = s.st.inside_directive || s.pos.column >= col;
                 a.step(s.guard(ok))?;
             }
             a.ok(nls)
         })
+    }
+
+    fn p_indent_char(&mut self) -> R<char> {
+        let mut a = Acc::new(&self.pos);
+        a.step(self.guard(self.st.nested_col.is_some_and(|col| self.pos.column < col)))?;
+        let ch = a.step(self.space_or_tab_char())?;
+        a.ok(ch)
     }
 
     fn p_blank_line(&mut self) -> R<Node> {
@@ -613,7 +641,7 @@ impl<E> Parser<'_, E> {
         self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
             let nls = a.step(s.p_endline())?;
-            let sps = a.step(s.many(Self::space_or_tab_char))?;
+            let sps = a.step(s.read_chars(Self::space_or_tab_char, false))?;
             s.st.first_nonspace = s.pos.clone();
             let doc = if s.st.breaking_spaces {
                 space()
@@ -626,7 +654,8 @@ impl<E> Parser<'_, E> {
 
     fn p_lit(&mut self) -> R<Node> {
         let mut a = Acc::new(&self.pos);
-        let cs = a.step(self.many1(|s| s.satisfy(|c| c != '$' && c != '\n' && c != '\r')))?;
+        let cs =
+            a.step(self.read_chars(|s| s.satisfy(|c| c != '$' && c != '\n' && c != '\r'), true))?;
         if cs.iter().all(|&c| c == ' ' || c == '\t') && self.pos.line == 1 {
             self.st.first_nonspace = self.pos.clone();
         }
@@ -648,13 +677,13 @@ impl<E> Parser<'_, E> {
     }
 
     fn p_open(&mut self) -> R<Closer> {
-        self.or(
+        self.choice(&[
             |s| {
                 s.attempt(|s| {
                     let mut a = Acc::new(&s.pos);
                     a.step(s.char_('$'))?;
                     a.step(s.not_followed_by(
-                        |s| s.or(|s| s.char_('$'), |s| s.char_('{')),
+                        |s| s.choice(&[|s| s.char_('$'), |s| s.char_('{')]),
                         |c| show_char(*c),
                     ))?;
                     a.ok(Closer::Dollar)
@@ -668,7 +697,7 @@ impl<E> Parser<'_, E> {
                     a.ok(Closer::Brace)
                 })
             },
-        )
+        ])
     }
 
     fn p_close(&mut self, closer: Closer) -> R<()> {
@@ -683,9 +712,9 @@ impl<E> Parser<'_, E> {
         self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
             let closer = a.step(s.p_open())?;
-            a.step(s.skip_many(Self::space_or_tab))?;
+            a.step(s.skip_chars(Self::space_or_tab))?;
             let result = a.step(p(s))?;
-            a.step(s.skip_many(Self::space_or_tab))?;
+            a.step(s.skip_chars(Self::space_or_tab))?;
             a.step(s.p_close(closer))?;
             a.ok(result)
         })
@@ -827,7 +856,7 @@ impl<E> Parser<'_, E> {
         a.step(self.p_endline())?;
         let pos = a.step(self.look_ahead(|s| {
             let mut b = Acc::new(&s.pos);
-            b.step(s.skip_many(Self::space_or_tab_char))?;
+            b.step(s.skip_chars(Self::space_or_tab_char))?;
             b.ok(s.pos.clone())
         }))?;
         self.st.first_nonspace = pos;
@@ -848,16 +877,50 @@ impl<E> Parser<'_, E> {
         let old = self.st.nested_col;
         self.st.nested_col = Some(col);
         let first = a.step(self.p_template())?;
-        let rest = a.step(self.many(|s| {
-            s.attempt(|s| {
-                let mut b = Acc::new(&s.pos);
-                let blanks = b.step(s.many1(Self::p_blank_line))?;
-                let next = b.step(s.p_template())?;
-                b.ok(Node::concat(blanks).append(next))
-            })
-        }))?;
+        let mut rest = Vec::new();
+        loop {
+            let start = self.save();
+            match self.attempt(Self::p_nested_tail) {
+                Ok((node, _, err)) => {
+                    rest.push(node);
+                    a.absorb(true, err);
+                }
+                Err(fail) if self.catchable(&fail) => {
+                    self.restore(start);
+                    a.absorb(!rest.is_empty(), fail.1);
+                    break;
+                }
+                Err((consumed, err)) => {
+                    a.absorb(consumed || !rest.is_empty(), err);
+                    return Err((a.consumed, a.err));
+                }
+            }
+        }
         self.st.nested_col = old;
         a.ok(Node::Nested(Box::new(first.append(Node::concat(rest)))))
+    }
+
+    fn p_nested_tail(&mut self) -> R<Node> {
+        let mut a = Acc::new(&self.pos);
+        let first = a.step(self.p_blank_line())?;
+        let mut blanks = vec![first];
+        loop {
+            let start = self.save();
+            match self.p_blank_line() {
+                Ok((node, consumed, err)) => {
+                    blanks.push(node);
+                    a.absorb(consumed, err);
+                }
+                Err(fail) if self.catchable(&fail) => {
+                    self.restore(start);
+                    a.absorb(blanks.len() > 1, fail.1);
+                    break;
+                }
+                Err(fail) => return Err(fail),
+            }
+        }
+        let next = a.step(self.p_template())?;
+        a.ok(Node::concat(blanks).append(next))
     }
 
     fn p_for_loop(&mut self) -> R<Node> {
@@ -886,50 +949,54 @@ impl<E> Parser<'_, E> {
         let (closer, var) = a.step(self.attempt(|s| {
             let mut b = Acc::new(&s.pos);
             let closer = b.step(s.p_open())?;
-            b.step(s.skip_many(Self::space_or_tab))?;
+            b.step(s.skip_chars(Self::space_or_tab))?;
             let var = b.step(s.p_var())?;
             b.step(s.not_followed_by(|s| s.char_('('), |c| show_char(*c)))?;
             b.ok((closer, var))
         }))?;
-        let node = a.step(self.or(
-            |s| {
-                let mut b = Acc::new(&s.pos);
-                b.step(s.char_(':'))?;
-                let name = b.step(s.p_partial_name())?;
-                let node = b.step(s.p_partial(Some(var.clone()), &name))?;
-                b.ok(node)
-            },
-            |s| {
-                s.or(
-                    |s| {
-                        let mut b = Acc::new(&s.pos);
-                        let sep = b.step(s.p_sep())?;
+        let start = self.save();
+        let partial = self.p_interpolated_partial(&var);
+        let node = match partial {
+            Err(fail) if self.catchable(&fail) => {
+                self.restore(start);
+                let sep = self.option(None, |s| s.p_sep().map(|(node, c, e)| (Some(node), c, e)));
+                match sep {
+                    Ok((Some(sep), c, err)) => {
                         let it = Node::interpolate(Variable {
                             parts: vec!["it".to_owned()],
                             pipes: Vec::new(),
                         });
-                        b.ok(Node::iterate(var.clone(), it, sep))
-                    },
-                    |s| s.ret(Node::interpolate(var.clone())),
-                )
-            },
-        ))?;
-        a.step(self.skip_many(Self::space_or_tab))?;
+                        a.step(Ok((Node::iterate(var, it, sep), c, err)))?
+                    }
+                    Ok((None, c, err)) => {
+                        a.step(Ok((Node::interpolate(var), c, fail.1.merge(err))))?
+                    }
+                    Err(err) => a.step(Err(err))?,
+                }
+            }
+            other => a.step(other)?,
+        };
+        a.step(self.skip_chars(Self::space_or_tab))?;
         a.step(self.p_close(closer))?;
         let node = a.step(self.handle_nesting(false, &pos, node))?;
+        a.ok(node)
+    }
+
+    fn p_interpolated_partial(&mut self, var: &Variable) -> R<Node> {
+        let mut a = Acc::new(&self.pos);
+        a.step(self.char_(':'))?;
+        let name = a.step(self.p_partial_name())?;
+        let node = a.step(self.p_partial(Some(var.clone()), &name))?;
         a.ok(node)
     }
 
     fn handle_nesting(&mut self, eat_endline: bool, pos: &Pos, node: Node) -> R<Node> {
         let mut a = Acc::new(&self.pos);
         let begin_line = self.st.first_nonspace == *pos;
-        let end_of_line = a.step(self.or(
-            |s| {
-                s.look_ahead(Self::p_newline_or_eof)
-                    .map(|(_, c, e)| (true, c, e))
-            },
-            |s| s.ret(false),
-        ))?;
+        let end_of_line = a.step(self.option(false, |s| {
+            s.look_ahead(Self::p_newline_or_eof)
+                .map(|(_, c, e)| (true, c, e))
+        }))?;
         if eat_endline && begin_line {
             a.step(self.option((), Self::skip_endline))?;
         }
@@ -952,12 +1019,12 @@ impl<E> Parser<'_, E> {
         let (closer, name) = a.step(self.attempt(|s| {
             let mut b = Acc::new(&s.pos);
             let closer = b.step(s.p_open())?;
-            b.step(s.skip_many(Self::space_or_tab))?;
+            b.step(s.skip_chars(Self::space_or_tab))?;
             let name = b.step(s.p_partial_name())?;
             b.ok((closer, name))
         }))?;
         let node = a.step(self.p_partial(None, &name))?;
-        a.step(self.skip_many(Self::space_or_tab))?;
+        a.step(self.skip_chars(Self::space_or_tab))?;
         a.step(self.p_close(closer))?;
         let node = a.step(self.handle_nesting(true, &pos, node))?;
         a.ok(node)
@@ -966,15 +1033,18 @@ impl<E> Parser<'_, E> {
     fn p_partial_name(&mut self) -> R<String> {
         self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
-            let name = a.step(s.many1(|s| {
-                s.or(
-                    |s| {
-                        let reply = s.satisfy(is_alphanumeric);
-                        Self::label(reply, "letter or digit")
-                    },
-                    |s| s.satisfy(|c| matches!(c, '_' | '-' | '.' | '/' | '\\')),
-                )
-            }))?;
+            let name = a.step(s.read_chars(
+                |s| {
+                    s.choice(&[
+                        |s| {
+                            let reply = s.satisfy(is_alphanumeric);
+                            Self::label(reply, "letter or digit")
+                        },
+                        |s| s.satisfy(|c| matches!(c, '_' | '-' | '.' | '/' | '\\')),
+                    ])
+                },
+                true,
+            ))?;
             a.step(s.string("()"))?;
             a.ok(name.into_iter().collect())
         })
@@ -989,9 +1059,8 @@ impl<E> Parser<'_, E> {
         if self.st.partial_nesting > 0 && self.partial_loads > MAX_PARTIAL_LOADS {
             return self.fatal_error(Fatal::TooDeep);
         }
-        let text = match (self.load)(&path) {
-            Ok(text) => text,
-            Err(e) => return self.fatal_error(Fatal::Load(e)),
+        let Some(text) = (self.load)(&path) else {
+            return self.fatal_error(Fatal::Load);
         };
         let key = PartialKey {
             path,
@@ -1007,7 +1076,7 @@ impl<E> Parser<'_, E> {
             a.step(self.p_partial_body(key))?
         };
         self.st = old_state;
-        let pipes = a.step(self.many_alt(Self::p_pipe))?;
+        let pipes = a.step(self.p_pipes(true))?;
         let partial = Node::Partial(pipes, body);
         a.ok(match var {
             Some(var) => Node::iterate(var, partial, sep),
@@ -1050,32 +1119,77 @@ impl<E> Parser<'_, E> {
     fn p_sep(&mut self) -> R<Node> {
         let mut a = Acc::new(&self.pos);
         a.step(self.char_('['))?;
-        let text = a.step(self.many(|s| s.satisfy(|c| c != ']')))?;
+        let text = a.step(self.read_chars(|s| s.satisfy(|c| c != ']'), false))?;
         a.step(self.char_(']'))?;
         a.ok(Node::Literal(literal(text.into_iter().collect::<String>())))
     }
 
     fn p_var(&mut self) -> R<Variable> {
         let mut a = Acc::new(&self.pos);
-        let first = a.step(self.or(Self::p_ident_part, |s| s.attempt(|s| s.string("it"))))?;
-        let rest = a.step(self.many(|s| {
-            let mut b = Acc::new(&s.pos);
-            b.step(s.char_('.'))?;
-            let part = b.step(s.p_ident_part())?;
-            b.ok(part)
-        }))?;
-        let pipes = a.step(self.many(Self::p_pipe))?;
+        let first =
+            a.step(self.choice(&[Self::p_ident_part, |s| s.attempt(|s| s.string("it"))]))?;
         let mut parts = vec![first];
-        parts.extend(rest);
+        loop {
+            let start = self.save();
+            let mut part = Acc::new(&self.pos);
+            match part.step(self.char_('.')) {
+                Ok(_) => {
+                    let reply = self.p_ident_part();
+                    match part.step(reply) {
+                        Ok(name) => parts.push(name),
+                        Err((_, err)) => return Err((true, err)),
+                    }
+                }
+                Err((_, err)) => {
+                    self.restore(start);
+                    a.absorb(parts.len() > 1, err);
+                    break;
+                }
+            }
+        }
+        let pipes = a.step(self.p_pipes(false))?;
         a.ok(Variable { parts, pipes })
+    }
+
+    fn p_pipes(&mut self, merge_last: bool) -> R<Vec<Pipe>> {
+        let mut pipes = Vec::new();
+        let mut last: Option<PErr> = None;
+        loop {
+            let start = self.save();
+            match self.p_pipe() {
+                Ok((pipe, true, err)) => {
+                    pipes.push(pipe);
+                    last = Some(err);
+                }
+                Ok((_, false, err)) => {
+                    let consumed = !pipes.is_empty();
+                    return Ok((pipes, consumed, err));
+                }
+                Err(fail) if self.catchable(&fail) => {
+                    let pos = start.pos.clone();
+                    self.restore(start);
+                    let err = match last {
+                        Some(last) if merge_last => {
+                            last.merge_bind(fail.1.merge(PErr::unknown(pos)))
+                        }
+                        _ => fail.1,
+                    };
+                    let consumed = !pipes.is_empty();
+                    return Ok((pipes, consumed, err));
+                }
+                Err((consumed, err)) => return Err((consumed || !pipes.is_empty(), err)),
+            }
+        }
     }
 
     fn p_ident_part(&mut self) -> R<String> {
         self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
             let first = a.step(s.letter())?;
-            let rest =
-                a.step(s.many(|s| s.satisfy(|c| is_alphanumeric(c) || c == '_' || c == '-')))?;
+            let rest = a.step(s.read_chars(
+                |s| s.satisfy(|c| is_alphanumeric(c) || c == '_' || c == '-'),
+                false,
+            ))?;
             let part: String = std::iter::once(first).chain(rest).collect();
             a.step(s.guard(!RESERVED.contains(&part.as_str())))?;
             a.ok(part)
@@ -1085,7 +1199,10 @@ impl<E> Parser<'_, E> {
     fn p_pipe(&mut self) -> R<Pipe> {
         let mut a = Acc::new(&self.pos);
         a.step(self.char_('/'))?;
-        let name: String = a.step(self.many1(Self::letter))?.into_iter().collect();
+        let name: String = a
+            .step(self.read_chars(Self::letter, true))?
+            .into_iter()
+            .collect();
         a.step(self.not_followed_by(Self::letter, |c| show_char(*c)))?;
         let pipe = match name.as_str() {
             "uppercase" => Pipe::Uppercase,
@@ -1108,7 +1225,7 @@ impl<E> Parser<'_, E> {
                     _ => Align::Center,
                 };
                 let width = a.step(self.p_block_width())?;
-                a.step(self.skip_many(Self::p_space))?;
+                a.step(self.skip_chars(Self::p_space))?;
                 let left = a.step(self.p_border())?;
                 let right = a.step(self.p_border())?;
                 Pipe::Block(align, width, left, right)
@@ -1129,11 +1246,14 @@ impl<E> Parser<'_, E> {
     fn p_block_width(&mut self) -> R<usize> {
         let reply = self.attempt(|s| {
             let mut a = Acc::new(&s.pos);
-            a.step(s.many1(Self::p_space))?;
-            let digits = a.step(s.many1(|s| {
-                let reply = s.satisfy(|c| c.is_ascii_digit());
-                Self::label(reply, "digit")
-            }))?;
+            a.step(s.read_chars(Self::p_space, true))?;
+            let digits = a.step(s.read_chars(
+                |s| {
+                    let reply = s.satisfy(|c| c.is_ascii_digit());
+                    Self::label(reply, "digit")
+                },
+                true,
+            ))?;
             let value = digits.iter().fold(0i64, |acc, d| {
                 acc.wrapping_mul(10)
                     .wrapping_add(i64::from(d.to_digit(10).unwrap_or(0)))
@@ -1149,19 +1269,22 @@ impl<E> Parser<'_, E> {
         self.option(String::new(), |s| {
             let mut b = Acc::new(&s.pos);
             b.step(s.char_('"'))?;
-            let chars = b.step(s.many(|s| {
-                s.or(
-                    |s| s.satisfy(|c| c != '"' && c != '\\'),
-                    |s| {
-                        let mut c = Acc::new(&s.pos);
-                        c.step(s.char_('\\'))?;
-                        let ch = c.step(s.satisfy(|_| true))?;
-                        c.ok(ch)
-                    },
-                )
-            }))?;
+            let chars = b.step(s.read_chars(
+                |s| {
+                    s.choice(&[
+                        |s| s.satisfy(|c| c != '"' && c != '\\'),
+                        |s| {
+                            let mut c = Acc::new(&s.pos);
+                            c.step(s.char_('\\'))?;
+                            let ch = c.step(s.satisfy(|_| true))?;
+                            c.ok(ch)
+                        },
+                    ])
+                },
+                false,
+            ))?;
             b.step(s.char_('"'))?;
-            b.step(s.skip_many(Self::p_space))?;
+            b.step(s.skip_chars(Self::p_space))?;
             b.ok(chars.into_iter().collect::<String>())
         })
     }
@@ -1174,9 +1297,9 @@ mod tests {
     #[test]
     fn partial_loads_each_time_and_shares_the_parse_for_identical_text() {
         let mut loads = Vec::new();
-        let mut load = |path: &str| -> Result<String, ()> {
+        let mut load = |path: &str| {
             loads.push(path.to_owned());
-            Ok("partial".into())
+            Some("partial".into())
         };
         let Ok(node) = compile("main.txt", "$p()$$p()$", 128, &mut load) else {
             panic!("expected the template to compile");

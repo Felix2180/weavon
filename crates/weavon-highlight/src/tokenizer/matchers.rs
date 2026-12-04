@@ -189,17 +189,16 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             return Ok(None);
         };
         if !found.captures.is_empty() {
-            let line = self
-                .shared_line
-                .get_or_insert_with(|| Rc::from(self.line))
-                .clone();
             let base = self.cursor.byte_pos;
             let groups = found
                 .captures
                 .iter()
                 .map(|(k, (off, len))| (*k, base + off..base + off + len))
                 .collect();
-            self.captures = Captures(Some(Rc::new(CaptureSet { line, groups })));
+            self.captures = Captures(Some(Rc::new(CaptureSet {
+                line: self.line,
+                groups,
+            })));
         }
         let n = rest.get(..found.len).map_or(0, |m| m.chars().count());
         Ok(self.take_chars(n))

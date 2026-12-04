@@ -136,6 +136,48 @@ pub fn highlight_with_deadline(
         .run_until(text, deadline)
 }
 
+/// Calls `emit` with the zero-based line index, token type, and a slice of `text`.
+///
+/// Empty lines produce no calls. Line feeds are excluded from the slices.
+/// A token whose text spans a gap in the input is emitted as separate slices.
+/// The tokenizer keeps its context across lines.
+///
+/// # Errors
+///
+/// Returns the same error as [`highlight`]. The callback can receive slices
+/// before an error occurs.
+pub fn tokenize_slices<'text>(
+    registry: &Registry,
+    syntax: &Syntax,
+    text: &'text str,
+    max_depth: usize,
+    mut emit: impl FnMut(usize, TokenType, &'text str),
+) -> Result<(), String> {
+    let mut tokenizer = Tokenizer::new(registry, syntax, text, max_depth)?;
+    for (i, line) in lines(text).enumerate() {
+        let mut pending: Option<Piece> = None;
+        let mut flush = |(kind, start, end)| {
+            if let Some(slice) = line.get(start..end) {
+                emit(i, kind, slice);
+            }
+        };
+        tokenizer.scan_line(line, i + 1, |(kind, start, end)| {
+            if let Some((previous_kind, _, previous_end)) = &mut pending
+                && *previous_kind == kind
+                && *previous_end == start
+            {
+                *previous_end = end;
+            } else if let Some(previous) = pending.replace((kind, start, end)) {
+                flush(previous);
+            }
+        })?;
+        if let Some(previous) = pending {
+            flush(previous);
+        }
+    }
+    Ok(())
+}
+
 /// The crate-internal entry point; see [`highlight`].
 pub(crate) fn tokenize(
     registry: &Registry,
@@ -159,7 +201,7 @@ pub(crate) fn worst_regex_steps_per_byte(
     let mut worst = 0;
     for (i, l) in lines(text).enumerate() {
         let before = tk.regex_steps;
-        tk.tokenize_line(l, i + 1)?;
+        tk.scan_line(l, i + 1, |_| {})?;
         worst = worst.max((tk.regex_steps - before) / (l.len() + 1));
     }
     Ok(worst)
@@ -320,19 +362,17 @@ fn join_pieces(pieces: &[Piece], mut emit: impl FnMut(TokenType, &[Piece])) {
     }
 }
 
-/// The captures of a regular expression match: ranges of one line, by
-/// group number. The captures and the line are shared, so a copy of the
-/// captures (each rule attempt makes one) does not allocate.
+/// The ranges of one match in the input. Rule attempts share the captures.
 #[derive(Clone, Default)]
-struct Captures(Option<Rc<CaptureSet>>);
+struct Captures<'l>(Option<Rc<CaptureSet<'l>>>);
 
-struct CaptureSet {
-    line: Rc<str>,
+struct CaptureSet<'l> {
+    line: &'l str,
     /// The groups in ascending order.
     groups: Vec<(usize, Range<usize>)>,
 }
 
-impl Captures {
+impl Captures<'_> {
     fn get(&self, n: usize) -> Option<&str> {
         let set = self.0.as_deref()?;
         let (_, range) = set.groups.iter().find(|(group, _)| *group == n)?;
@@ -385,17 +425,17 @@ type Attempt<T> = Result<Option<T>, String>;
 /// A byte range of the current line.
 type Span = (usize, usize);
 
-struct Frame<'s> {
+struct Frame<'s, 'l> {
     context: &'s Context,
-    captures: Captures,
+    captures: Captures<'l>,
     /// The dynamic patterns of the context with these captures, by the
     /// address of the rule pattern. A here document substitutes its
     /// delimiter once, not once per line.
     dynamic: AddressMap<*const Re, Option<Rc<Dynamic>>>,
 }
 
-impl<'s> Frame<'s> {
-    fn new(context: &'s Context) -> Frame<'s> {
+impl<'s, 'l> Frame<'s, 'l> {
+    fn new(context: &'s Context) -> Self {
         Frame {
             context,
             captures: Captures::default(),
@@ -430,10 +470,10 @@ impl Cursor {
     }
 }
 
-struct Snapshot {
+struct Snapshot<'l> {
     cursor: Cursor,
     line_continuation: bool,
-    captures: Captures,
+    captures: Captures<'l>,
 }
 
 struct Tokenizer<'s, 'l> {
@@ -441,7 +481,7 @@ struct Tokenizer<'s, 'l> {
     /// The syntax of the call when the registry holds it under its name:
     /// most targets are in it, and it needs no registry lookup.
     own: Option<&'s Syntax>,
-    stack: Vec<Frame<'s>>,
+    stack: Vec<Frame<'s, 'l>>,
     max_depth: usize,
     line: &'l str,
     cursor: Cursor,
@@ -449,7 +489,7 @@ struct Tokenizer<'s, 'l> {
     /// A byte index, as skylighting computes it, compared with the
     /// character column.
     first_nonspace: Option<usize>,
-    captures: Captures,
+    captures: Captures<'l>,
     rule_depth: usize,
     /// The contexts whose rules an `IncludeRules` is trying now, to stop a
     /// cycle of includes.
@@ -475,14 +515,10 @@ struct Tokenizer<'s, 'l> {
     /// counts the calls where the two results differ.
     #[cfg(test)]
     compare_engines: Option<(usize, usize)>,
-    /// The current line, shared by its captures; made at the first capture.
-    shared_line: Option<Rc<str>>,
     attempts: usize,
     /// For `RangeDetect`: for each end character, the position of a search
     /// and its result in the current line.
     range_memo: AddressMap<char, (usize, Option<usize>)>,
-    /// The tokens of the current line before [`normalize`].
-    pieces: Vec<Piece>,
     /// For keyword rules: the byte position in the current line, the
     /// delimiters (ASCII only) and the byte length of the word there.
     word_end: Option<(usize, u128, usize)>,
@@ -516,7 +552,6 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             including: Vec::new(),
             targets: Vec::new(),
             more_targets: AddressMap::default(),
-            shared_line: None,
             regex_budget: 0,
             regex_steps_per_byte: REGEX_STEPS_PER_BYTE,
             dead_ends: regex::DeadEnds::default(),
@@ -528,7 +563,6 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             compare_engines: None,
             attempts: 0,
             range_memo: AddressMap::default(),
-            pieces: Vec::new(),
             word_end: None,
             #[cfg(test)]
             steps: 0,
@@ -553,19 +587,22 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         text: &'l str,
         deadline: Option<Instant>,
     ) -> Result<Vec<SourceLine>, HighlightError> {
+        let mut pieces = Vec::new();
         lines(text)
             .enumerate()
             .map(|(i, line)| {
                 if i % DEADLINE_LINES == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
                     return Err(HighlightError::DeadlinePassed);
                 }
-                self.tokenize_line(line, i + 1)
-                    .map_err(HighlightError::Failed)
+                pieces.clear();
+                self.scan_line(line, i + 1, |piece| pieces.push(piece))
+                    .map_err(HighlightError::Failed)?;
+                Ok(normalize(line, &pieces))
             })
             .collect()
     }
 
-    fn top(&self) -> Option<&Frame<'s>> {
+    fn top(&self) -> Option<&Frame<'s, 'l>> {
         self.stack.last()
     }
 
@@ -589,7 +626,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self) -> Snapshot<'l> {
         Snapshot {
             cursor: self.cursor,
             line_continuation: self.line_continuation,
@@ -597,13 +634,18 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         }
     }
 
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, s: Snapshot<'l>) {
         self.cursor = s.cursor;
         self.line_continuation = s.line_continuation;
         self.captures = s.captures;
     }
 
-    fn tokenize_line(&mut self, line: &'l str, linenum: usize) -> Result<SourceLine, String> {
+    fn scan_line(
+        &mut self,
+        line: &'l str,
+        linenum: usize,
+        mut emit: impl FnMut(Piece),
+    ) -> Result<(), String> {
         self.line = line;
         self.cursor = Cursor::new(line.is_empty());
         self.line_continuation = false;
@@ -611,30 +653,21 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.range_memo.clear();
         self.word_end = None;
         self.dead_ends.clear();
-        self.shared_line = None;
         self.regex_budget = self.regex_steps_per_byte.saturating_mul(line.len() + 1);
         if line.is_empty() {
             self.switch_until_stable(|c| &c.line_empty_context)?;
-            return Ok(Vec::new());
+            return Ok(());
         }
-        self.pieces.clear();
-        loop {
-            let before = self.snapshot();
-            match self.get_token()? {
-                Some(Some(t)) => self.pieces.push(t),
-                Some(None) => {}
-                None => {
-                    self.restore(before);
-                    break;
-                }
+        while let Some(piece) = self.get_token()? {
+            if let Some(piece) = piece {
+                emit(piece);
             }
         }
-        let tokens = normalize(line, &self.pieces);
         if self.cursor.endline {
             if !self.line_continuation {
                 self.switch_until_stable(|c| &c.line_end_context)?;
             }
-            Ok(tokens)
+            Ok(())
         } else {
             Err(format!(
                 "Could not match anything at line {linenum} column {}",

@@ -2,60 +2,74 @@
 
 use std::collections::HashSet;
 
-use crate::frag::{Doc, cr, empty, literal, nest, space};
 use weavon_ast::{
     Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target,
 };
 use weavon_core::{CiteMethod, LogMessage, Result, WrapOption};
+use weavon_layout::Tape;
 
 use crate::LatexWriter;
-use crate::blocks::Highlight;
 use crate::escape::{StringContext, escape_uri, to_label};
+use crate::highlight::{Highlight, highlight_escape};
 use crate::shared::{Dimension, Direction, dimension, inlines_any, show_fl, unescape_uri};
 
 const NBSP: char = '\u{a0}';
 
 impl LatexWriter<'_> {
-    /// Renders a list of inlines.
-    pub(crate) fn inlines(&mut self, inlines: &[Inline]) -> Result<Doc> {
-        self.inline_seq(inlines.iter())
+    /// Renders a list of inlines directly into `self.out`.
+    pub(crate) fn write_inlines(&mut self, inlines: &[Inline]) -> Result<()> {
+        if !self.box_lines {
+            return self.write_inline_seq_unboxed(inlines.iter());
+        }
+        self.write_inline_seq_boxed(inlines.iter())
     }
 
     /// Renders a sequence of inlines, for example the lines of a line block
     /// with line breaks between them.
-    pub(crate) fn inline_seq<'i>(
+    pub(crate) fn write_inline_seq<'i>(
         &mut self,
         inlines: impl Iterator<Item = &'i Inline>,
-    ) -> Result<Doc> {
-        let mut items: Vec<&Inline> = inlines.collect();
-        if self.box_lines {
-            // A line break at the end of a boxed cell gives no line.
-            while matches!(items.last(), Some(Inline::LineBreak)) {
-                items.pop();
-            }
+    ) -> Result<()> {
+        if !self.box_lines {
+            return self.write_inline_seq_unboxed(inlines);
         }
-        if self.box_lines && items.iter().any(|i| matches!(i, Inline::LineBreak)) {
-            // A cell of a column with no width cannot break lines: each line is a box.
-            let mut doc = literal("\\vtop{");
-            for line in items.split(|i| matches!(i, Inline::LineBreak)) {
-                doc += literal("\\hbox{\\strut ")
-                    + self.inline_seq_unboxed(line.iter().copied())?
-                    + literal("}");
-            }
-            return Ok(doc + literal("}"));
-        }
-        self.inline_seq_unboxed(items.into_iter())
+        self.write_inline_seq_boxed(inlines)
     }
 
-    fn inline_seq_unboxed<'i>(&mut self, inlines: impl Iterator<Item = &'i Inline>) -> Result<Doc> {
-        let mut out = Doc::default();
+    fn write_inline_seq_boxed<'i>(
+        &mut self,
+        inlines: impl Iterator<Item = &'i Inline>,
+    ) -> Result<()> {
+        let mut items: Vec<&Inline> = inlines.collect();
+        // A line break at the end of a boxed cell gives no line.
+        while matches!(items.last(), Some(Inline::LineBreak)) {
+            items.pop();
+        }
+        if items.iter().any(|i| matches!(i, Inline::LineBreak)) {
+            // A cell of a column with no width cannot break lines: each line is a box.
+            self.out.text("\\vtop{");
+            for line in items.split(|i| matches!(i, Inline::LineBreak)) {
+                self.out.text("\\hbox{\\strut ");
+                self.write_inline_seq_unboxed(line.iter().copied())?;
+                self.out.text("}");
+            }
+            self.out.text("}");
+            return Ok(());
+        }
+        self.write_inline_seq_unboxed(items.into_iter())
+    }
+
+    fn write_inline_seq_unboxed<'i>(
+        &mut self,
+        inlines: impl Iterator<Item = &'i Inline>,
+    ) -> Result<()> {
         let mut rest = inlines.peekable();
         // `\\` at the start of a paragraph is an error in LaTeX.
         while rest
             .next_if(|inline| matches!(inline, Inline::LineBreak))
             .is_some()
         {
-            out += literal("\\hfill\\break\n");
+            self.out.text("\\hfill\\break\n");
             // A line break after it needs no strut.
             self.empty_line = false;
         }
@@ -63,7 +77,7 @@ impl LatexWriter<'_> {
         let mut previous: Option<&Inline> = None;
         for inline in rest {
             if quote_meets_quote(previous, inline) {
-                out += literal("\\,");
+                self.out.text("\\,");
             }
             previous = Some(inline);
             if after_break
@@ -71,21 +85,20 @@ impl LatexWriter<'_> {
                 && text.starts_with(NBSP)
             {
                 // A tilde after a line break needs a strut to show its space.
-                out += literal("\\strut ");
+                self.out.text("\\strut ");
             }
             after_break = matches!(inline, Inline::LineBreak);
-            if !self.push_word(&mut out, inline) {
-                out += self.inline(inline)?;
+            if !self.push_word(inline) {
+                self.write_inline(inline)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    /// Appends a word or a space to `out` at once, and returns `false` for
-    /// other inlines. `inline` gives the same result with one more part.
-    /// A separate frame keeps the recursive frame of the sequence small.
+    /// Appends a word or a space to `self.out` at once, and returns `false` for
+    /// other inlines. A separate frame keeps the recursive frame of the sequence small.
     #[inline(never)]
-    fn push_word(&mut self, out: &mut Doc, inline: &Inline) -> bool {
+    fn push_word(&mut self, inline: &Inline) -> bool {
         if self.depth >= self.max_depth {
             return false;
         }
@@ -93,31 +106,34 @@ impl LatexWriter<'_> {
             Inline::Str(text) => {
                 self.empty_line = false;
                 if !self.options.prefer_ascii && is_plain_text(text) {
-                    out.push_text(text);
+                    self.out.text(text);
                 } else {
-                    out.push_text(&self.escape(StringContext::Text, text));
+                    let escaped = self.escape(StringContext::Text, text);
+                    self.out.text(&escaped);
                 }
                 true
             }
             Inline::Space => {
-                out.push_space();
+                self.out.space();
                 true
             }
             _ => false,
         }
     }
 
-    fn command(&mut self, name: &str, inlines: &[Inline]) -> Result<Doc> {
-        let contents = self.inlines(inlines)?;
-        Ok(Doc::literal_parts(&["\\", name, "{"]) + contents + Doc::literal_static("}"))
+    fn write_command(&mut self, name: &str, inlines: &[Inline]) -> Result<()> {
+        self.out.text_parts(&["\\", name, "{"]);
+        self.write_inlines(inlines)?;
+        self.out.text("}");
+        Ok(())
     }
 
     /// Renders a command of the `soul` package, which needs code and math in
     /// an `\mbox`.
-    fn soul(&mut self, name: &str, inlines: &[Inline]) -> Result<Doc> {
+    fn write_soul(&mut self, name: &str, inlines: &[Inline]) -> Result<()> {
         let was_in_soul = self.in_soul;
         self.in_soul = true;
-        let result = self.command(name, inlines);
+        let result = self.write_command(name, inlines);
         self.in_soul = was_in_soul;
         result
     }
@@ -125,7 +141,7 @@ impl LatexWriter<'_> {
     /// Renders `\emph`, `\textbf`, `\ul` or `\st`. A note that is not one
     /// paragraph goes after the command, and the command starts again after
     /// the note, as in Pandoc.
-    fn emphasis(&mut self, name: &str, inline: &Inline, inlines: &[Inline]) -> Result<Doc> {
+    fn write_emphasis(&mut self, name: &str, inline: &Inline, inlines: &[Inline]) -> Result<()> {
         let key = std::ptr::from_ref(inline) as usize;
         if !self.emphasis_seen.contains(&key) {
             let budget = self.max_depth.saturating_sub(self.depth);
@@ -137,44 +153,54 @@ impl LatexWriter<'_> {
             );
         }
         if !self.emphasis_split.contains(&key) {
-            return self.emphasis_command(name, inlines);
+            return self.write_emphasis_command(name, inlines);
         }
-        let mut out = Doc::default();
-        for part in self.emphasis_parts(name, inlines)? {
-            out += part;
+        let parts = self.emphasis_parts(name, inlines)?;
+        for part in parts {
+            self.emit(part);
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn emphasis_command(&mut self, name: &str, inlines: &[Inline]) -> Result<Doc> {
+    fn write_emphasis_command(&mut self, name: &str, inlines: &[Inline]) -> Result<()> {
         if name == "ul" || name == "st" {
-            self.soul(name, inlines)
+            self.write_soul(name, inlines)
         } else {
-            self.command(name, inlines)
+            self.write_command(name, inlines)
         }
     }
 
     /// The parts of an emphasis command that a note splits: each segment in
     /// the command, with each note between two segments.
-    fn emphasis_parts(&mut self, name: &str, inlines: &[Inline]) -> Result<Vec<Doc>> {
+    fn emphasis_parts(&mut self, name: &str, inlines: &[Inline]) -> Result<Vec<Tape>> {
         let soul = name == "ul" || name == "st";
-        let wrap = |contents: Doc| {
-            Doc::literal_parts(&["\\", name, "{"]) + contents + Doc::literal_static("}")
-        };
         let mut parts = Vec::new();
-        let mut segment = Doc::default();
+        let mut segment = Tape::default();
         let mut start = 0;
+        let wrap = |writer: &mut Self, seg: Tape| -> Tape {
+            writer
+                .record(|w| {
+                    w.out.text_parts(&["\\", name, "{"]);
+                    w.emit(seg);
+                    w.out.text("}");
+                    Ok(())
+                })
+                .unwrap_or_default()
+        };
         for (index, child) in inlines.iter().enumerate() {
             let key = std::ptr::from_ref(child) as usize;
             let is_note = matches!(child, Inline::Note(blocks) if is_complex_note(blocks));
             if !is_note && !self.emphasis_split.contains(&key) {
                 continue;
             }
-            segment += self.soul_seq(soul, &inlines[start..index])?;
+            let chunk = self.record(|w| w.write_soul_seq(soul, &inlines[start..index]))?;
+            segment.append(&chunk);
+            self.out.recycle(chunk);
             start = index + 1;
             if is_note {
-                parts.push(wrap(std::mem::take(&mut segment)));
-                parts.push(self.inline(child)?);
+                let seg = std::mem::take(&mut segment);
+                parts.push(wrap(self, seg));
+                parts.push(self.record(|w| w.write_inline(child))?);
                 continue;
             }
             let (Inline::Emph(inner)
@@ -195,34 +221,38 @@ impl LatexWriter<'_> {
             self.leave();
             for (position, part) in inner_parts?.into_iter().enumerate() {
                 if position % 2 == 0 {
-                    segment += part;
+                    segment.append(&part);
+                    self.out.recycle(part);
                 } else {
-                    parts.push(wrap(std::mem::take(&mut segment)));
+                    let seg = std::mem::take(&mut segment);
+                    parts.push(wrap(self, seg));
                     parts.push(part);
                 }
             }
         }
-        segment += self.soul_seq(soul, &inlines[start..])?;
-        parts.push(wrap(segment));
+        let tail = self.record(|w| w.write_soul_seq(soul, &inlines[start..]))?;
+        segment.append(&tail);
+        self.out.recycle(tail);
+        parts.push(wrap(self, segment));
         Ok(parts)
     }
 
-    fn soul_seq(&mut self, soul: bool, inlines: &[Inline]) -> Result<Doc> {
+    fn write_soul_seq(&mut self, soul: bool, inlines: &[Inline]) -> Result<()> {
         let was_in_soul = self.in_soul;
         self.in_soul |= soul;
-        let result = self.inlines(inlines);
+        let result = self.write_inlines(inlines);
         self.in_soul = was_in_soul;
         result
     }
 
-    fn inline(&mut self, inline: &Inline) -> Result<Doc> {
+    fn write_inline(&mut self, inline: &Inline) -> Result<()> {
         if self.skip_notes && matches!(inline, Inline::Note(_)) {
-            return Ok(empty());
+            return Ok(());
         }
         if is_invalid_in_bookmark(inline) {
             self.saw_invalid = true;
             if self.skip_invalid {
-                return Ok(empty());
+                return Ok(());
             }
         }
         if matches!(inline, Inline::Note(_)) {
@@ -230,17 +260,25 @@ impl LatexWriter<'_> {
         }
         self.enter()?;
         let outer_saw_invalid = std::mem::replace(&mut self.saw_invalid, false);
-        let mut result = self.inline_inner(inline);
-        if self.skip_invalid && self.saw_invalid {
-            // An element that holds a note is left out as a whole.
-            result = result.map(|_| empty());
-        }
+        let result = if self.skip_invalid {
+            self.out.begin();
+            let res = self.write_inline_inner(inline);
+            let tape = self.out.end();
+            if res.is_ok() && !self.saw_invalid {
+                self.emit(tape);
+            } else {
+                self.out.recycle(tape);
+            }
+            res
+        } else {
+            self.write_inline_inner(inline)
+        };
         self.saw_invalid |= outer_saw_invalid;
         self.leave();
         result
     }
 
-    fn inline_inner(&mut self, inline: &Inline) -> Result<Doc> {
+    fn write_inline_inner(&mut self, inline: &Inline) -> Result<()> {
         // Code and raw text for other formats keep the start of a line, as in Pandoc.
         let keeps_line_start = match inline {
             Inline::LineBreak
@@ -267,156 +305,172 @@ impl LatexWriter<'_> {
         if !keeps_line_start {
             self.empty_line = false;
         }
-        Ok(match inline {
+        match inline {
             // Most words have no character that needs an escape.
             Inline::Str(text) if !self.options.prefer_ascii && is_plain_text(text) => {
-                literal(text.as_str())
+                self.out.text(text);
             }
-            Inline::Str(text) => literal(self.escape(StringContext::Text, text)),
-            Inline::Emph(inlines) => self.emphasis("emph", inline, inlines)?,
-            Inline::Strong(inlines) => self.emphasis("textbf", inline, inlines)?,
+            Inline::Str(text) => {
+                let escaped = self.escape(StringContext::Text, text);
+                self.out.text(&escaped);
+            }
+            Inline::Emph(inlines) => self.write_emphasis("emph", inline, inlines)?,
+            Inline::Strong(inlines) => self.write_emphasis("textbf", inline, inlines)?,
             Inline::Underline(inlines) => {
                 self.usage.strikeout = true;
-                self.emphasis("ul", inline, inlines)?
+                self.write_emphasis("ul", inline, inlines)?;
             }
             Inline::Strikeout(inlines) => {
                 self.usage.strikeout = true;
-                self.emphasis("st", inline, inlines)?
+                self.write_emphasis("st", inline, inlines)?;
             }
-            Inline::Superscript(inlines) => self.command("textsuperscript", inlines)?,
-            Inline::Subscript(inlines) => self.command("textsubscript", inlines)?,
-            Inline::SmallCaps(inlines) => self.command("textsc", inlines)?,
-            Inline::Quoted(kind, inlines) => self.quoted(*kind, inlines)?,
+            Inline::Superscript(inlines) => self.write_command("textsuperscript", inlines)?,
+            Inline::Subscript(inlines) => self.write_command("textsubscript", inlines)?,
+            Inline::SmallCaps(inlines) => self.write_command("textsc", inlines)?,
+            Inline::Quoted(kind, inlines) => self.write_quoted(*kind, inlines)?,
             Inline::Cite(b) => {
                 let (citations, inlines) = &**b;
-                self.cite(citations, inlines)?
+                self.write_cite(citations, inlines)?;
             }
             Inline::Code(b) => {
                 let (attr, code) = &**b;
                 self.saw_code = true;
-                let code = self.code(attr, code);
                 if self.in_soul {
-                    literal("\\mbox{") + code + literal("}")
+                    self.out.text("\\mbox{");
+                    self.write_code(attr, code);
+                    self.out.text("}");
                 } else {
-                    code
+                    self.write_code(attr, code);
                 }
             }
-            Inline::Space => space(),
+            Inline::Space => self.out.space(),
             Inline::SoftBreak => match self.options.wrap_text {
-                WrapOption::WrapPreserve => cr(),
-                WrapOption::WrapAuto | WrapOption::WrapNone => space(),
+                WrapOption::WrapPreserve => self.out.cr(),
+                WrapOption::WrapAuto | WrapOption::WrapNone => self.out.space(),
             },
             Inline::LineBreak => {
-                let strut = if self.empty_line { "\\strut " } else { "" };
+                if self.empty_line {
+                    self.out.text("\\strut \\\\");
+                } else {
+                    self.out.text("\\\\");
+                }
                 self.empty_line = true;
-                literal(format!("{strut}\\\\")) + cr()
+                self.out.cr();
             }
             Inline::Math(kind, math) => {
                 self.usage.cancel |= uses_cancel(math);
                 if *kind == MathType::DisplayMath && has_display_environment(math) {
-                    return Ok(literal(math.clone()));
+                    self.out.text(math);
+                    return Ok(());
                 }
                 let math = handle_math_comment(math);
                 match kind {
-                    MathType::InlineMath if self.in_soul => literal(format!("${math}$")),
-                    MathType::DisplayMath if self.in_soul => literal(format!("$${math}$$")),
-                    MathType::InlineMath => literal(format!("\\({math}\\)")),
-                    MathType::DisplayMath if self.in_cell => literal(format!("\\({math}\\)")),
-                    MathType::DisplayMath => literal(format!("\\[{math}\\]")),
+                    MathType::InlineMath if self.in_soul => {
+                        self.out.text_parts(&["$", &math, "$"]);
+                    }
+                    MathType::DisplayMath if self.in_soul => {
+                        self.out.text_parts(&["$$", &math, "$$"]);
+                    }
+                    MathType::InlineMath => self.out.text_parts(&["\\(", &math, "\\)"]),
+                    MathType::DisplayMath if self.in_cell => {
+                        self.out.text_parts(&["\\(", &math, "\\)"]);
+                    }
+                    MathType::DisplayMath => self.out.text_parts(&["\\[", &math, "\\]"]),
                 }
             }
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
                 if self.is_raw_tex(format) {
-                    literal(text.clone())
+                    self.out.text(text);
                 } else {
                     self.warnings
                         .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
                             inline,
                             self.max_depth,
                         )));
-                    empty()
                 }
             }
             Inline::Link(b) if self.links_as_groups => {
                 let (_, inlines, _) = &**b;
-                literal("{") + self.inlines(inlines)? + literal("}")
+                self.out.text("{");
+                self.write_inlines(inlines)?;
+                self.out.text("}");
             }
             Inline::Link(b) => {
                 let (attr, inlines, target) = &**b;
-                let link = self.link(attr, inlines, target)?;
                 if self.in_soul && !target.url.starts_with('#') {
-                    literal("\\mbox{") + link + literal("}")
+                    self.out.text("\\mbox{");
+                    self.write_link(attr, inlines, target)?;
+                    self.out.text("}");
                 } else {
-                    link
+                    self.write_link(attr, inlines, target)?;
                 }
             }
             Inline::Image(b) => {
                 let (attr, inlines, target) = &**b;
-                self.image(attr, inlines, target)?
+                self.write_image(attr, inlines, target);
             }
-            Inline::Note(blocks) => self.note(blocks)?,
+            Inline::Note(blocks) => self.write_note(blocks)?,
             Inline::Span(b) => {
                 let (attr, inlines) = &**b;
-                self.span(attr, inlines)?
+                self.write_span(attr, inlines)?;
             }
-        })
+        }
+        Ok(())
     }
 
     pub(crate) fn is_raw_tex(&self, format: &Format) -> bool {
         *format == "latex" || *format == "tex" || (self.beamer && *format == "beamer")
     }
 
-    fn quoted(&mut self, kind: QuoteType, inlines: &[Inline]) -> Result<Doc> {
-        let contents = self.inlines(inlines)?;
+    fn write_quoted(&mut self, kind: QuoteType, inlines: &[Inline]) -> Result<()> {
         if self.csquotes {
             let open = match kind {
                 QuoteType::DoubleQuote => "\\enquote{",
                 QuoteType::SingleQuote => "\\enquote*{",
             };
-            return Ok(literal(open) + contents + literal("}"));
+            self.out.text(open);
+            self.write_inlines(inlines)?;
+            self.out.text("}");
+            return Ok(());
         }
-        let before = if quoted_at_edge(inlines, <[_]>::first) {
-            literal("\\,")
-        } else {
-            empty()
-        };
-        let after = if quoted_at_edge(inlines, <[_]>::last) {
-            literal("\\,")
-        } else {
-            empty()
-        };
-        let inner = before + contents + after;
         let (open, close) = match (kind, self.smart) {
             (QuoteType::DoubleQuote, true) => ("``", "''"),
             (QuoteType::DoubleQuote, false) => ("\u{201C}", "\u{201D}"),
             (QuoteType::SingleQuote, true) => ("`", "'"),
             (QuoteType::SingleQuote, false) => ("\u{2018}", "\u{2019}"),
         };
-        Ok(literal(open) + inner + literal(close))
+        self.out.text(open);
+        if quoted_at_edge(inlines, <[_]>::first) {
+            self.out.text("\\,");
+        }
+        self.write_inlines(inlines)?;
+        if quoted_at_edge(inlines, <[_]>::last) {
+            self.out.text("\\,");
+        }
+        self.out.text(close);
+        Ok(())
     }
 
-    fn code(&mut self, attr: &Attr, code: &str) -> Doc {
+    fn write_code(&mut self, attr: &Attr, code: &str) {
         let protect = if self.in_caption { "\\protect" } else { "" };
         // `\lstinline` cannot be in a moving argument, so a heading and a
         // term get `\texttt`.
         if self.options.listings && !self.in_heading && !self.in_term {
             self.usage.verbatim_in_note |= self.in_note;
-            return literal(format!("{protect}{}", listings_inline(attr, code)));
+            let inline = listings_inline(attr, code);
+            self.out.text_parts(&[protect, &inline]);
+            return;
         }
         let highlight = if self.in_heading {
             None
         } else {
-            self.highlight(attr, code)
+            self.highlight(attr, code, true)
         };
-        if let Some(Highlight::Code(highlighted)) = &highlight {
+        if let Some(Highlight::Code(formatted)) = &highlight {
             self.usage.highlighting = true;
-            let opts = crate::blocks::format_options(attr, &highlighted.language);
-            return literal(protect)
-                + literal(weavon_highlight::format_latex_inline(
-                    &opts,
-                    &highlighted.lines,
-                ));
+            self.out.text_parts(&[protect, formatted]);
+            return;
         }
         if highlight.is_none()
             && self.options.highlight_style.is_some()
@@ -428,28 +482,29 @@ impl LatexWriter<'_> {
                 || crate::blocks::has_number_lines(attr))
         {
             self.usage.highlighting = true;
-            let escaped = crate::blocks::highlight_escape(code);
-            return literal(format!("{protect}\\VERB|\\NormalTok{{{escaped}}}|"));
+            let escaped = highlight_escape(code);
+            self.out
+                .text_parts(&[protect, "\\VERB|\\NormalTok{", &escaped, "}|"]);
+            return;
         }
         let escaped = self.escape(StringContext::Code, code).replace(' ', "\\ ");
-        Doc::literal_parts(&[protect, "\\texttt{", &escaped, "}"])
+        self.out.text_parts(&[protect, "\\texttt{", &escaped, "}"]);
     }
 
-    fn link(&mut self, attr: &Attr, inlines: &[Inline], target: &Target) -> Result<Doc> {
+    fn write_link(&mut self, attr: &Attr, inlines: &[Inline], target: &Target) -> Result<()> {
+        self.write_inline_anchor(&attr.id);
         let url = &target.url;
-        let doc = if let Some(identifier) = url.strip_prefix('#') {
-            let contents = self.inlines(inlines)?;
+        if let Some(identifier) = url.strip_prefix('#') {
+            let label = to_label(identifier);
             if self.in_cite && identifier.starts_with("ref-") {
-                literal(format!("\\citeproc{{{}}}{{", to_label(identifier)))
-                    + contents
-                    + literal("}")
+                self.out.text_parts(&["\\citeproc{", &label, "}{"]);
             } else if self.beamer {
-                literal(format!("\\hyperlink{{{}}}{{", to_label(identifier)))
-                    + contents
-                    + literal("}")
+                self.out.text_parts(&["\\hyperlink{", &label, "}{"]);
             } else {
-                literal(format!("\\hyperref[{}]{{", to_label(identifier))) + contents + literal("}")
+                self.out.text_parts(&["\\hyperref[", &label, "]{"]);
             }
+            self.write_inlines(inlines)?;
+            self.out.text("}");
         } else {
             let source = self.escape(StringContext::Url, &escape_uri(url));
             match inlines {
@@ -457,7 +512,7 @@ impl LatexWriter<'_> {
                     if url.is_ascii() && unescape_uri(text) == unescape_uri(url) =>
                 {
                     self.usage.url = true;
-                    literal(format!("\\url{{{source}}}"))
+                    self.out.text_parts(&["\\url{", &source, "}"]);
                 }
                 [Inline::Str(text)]
                     if url
@@ -465,35 +520,35 @@ impl LatexWriter<'_> {
                         .is_some_and(|rest| unescape_uri(text) == unescape_uri(rest)) =>
                 {
                     self.usage.url = true;
-                    let contents = self.inlines(inlines)?;
-                    literal(format!("\\href{{{source}}}{{\\nolinkurl{{")) + contents + literal("}}")
+                    self.out.text_parts(&["\\href{", &source, "}{\\nolinkurl{"]);
+                    self.write_inlines(inlines)?;
+                    self.out.text("}}");
                 }
                 _ => {
-                    let contents = self.inlines(inlines)?;
-                    literal(format!("\\href{{{source}}}{{")) + contents + literal("}")
+                    self.out.text_parts(&["\\href{", &source, "}{"]);
+                    self.write_inlines(inlines)?;
+                    self.out.text("}");
                 }
             }
-        };
-        Ok(self.inline_anchor(&attr.id) + doc)
+        }
+        Ok(())
     }
 
-    pub(crate) fn inline_anchor(&self, identifier: &str) -> Doc {
+    pub(crate) fn write_inline_anchor(&mut self, identifier: &str) {
         if identifier.is_empty() {
-            empty()
-        } else if self.in_heading {
-            literal(format!(
-                "\\protect\\hypertarget{{{}}}{{}}",
-                to_label(identifier)
-            ))
+            return;
+        }
+        let label = to_label(identifier);
+        if self.in_heading {
+            self.out
+                .text_parts(&["\\protect\\hypertarget{", &label, "}{}"]);
         } else {
-            literal(format!(
-                "\\protect\\phantomsection\\label{{{}}}",
-                to_label(identifier)
-            ))
+            self.out
+                .text_parts(&["\\protect\\phantomsection\\label{", &label, "}"]);
         }
     }
 
-    fn image(&mut self, attr: &Attr, description: &[Inline], target: &Target) -> Result<Doc> {
+    fn write_image(&mut self, attr: &Attr, description: &[Inline], target: &Target) {
         let width = dimension(Direction::Width, attr);
         let height = dimension(Direction::Height, attr);
         let mut options: Vec<String> = Vec::new();
@@ -532,32 +587,36 @@ impl LatexWriter<'_> {
         };
         let source = self.escape(StringContext::Url, &encode_image_path(&source));
         let protect = if self.in_heading { "\\protect" } else { "" };
-        let mut option_doc = literal(options.join(","));
         let svg = url.to_ascii_lowercase().ends_with(".svg");
         let command = if svg { "includesvg" } else { "includegraphics" };
         self.usage.graphics = true;
         self.usage.svg |= svg;
+        let joined = options.join(",");
+        if bounded {
+            self.out
+                .text_parts(&[protect, "\\pandocbounded{\\", command, "[", &joined]);
+        } else {
+            self.out.text_parts(&[protect, "\\", command, "[", &joined]);
+        }
         if !description.is_empty() && !svg {
             let escaped = self.escape(StringContext::Text, &alt);
-            let mut words = Doc::default();
+            self.out.text(",alt={");
             for (index, word) in escaped.split_whitespace().enumerate() {
                 if index > 0 {
-                    words += space();
+                    self.out.space();
                 }
-                words += literal(word.to_owned());
+                self.out.text(word);
             }
-            option_doc += literal(",alt={") + words + literal("}");
+            self.out.text("}");
         }
         if clip {
-            option_doc += literal(",clip");
+            self.out.text(",clip");
         }
-        let graphic =
-            literal(format!("\\{command}[")) + option_doc + literal(format!("]{{{source}}}"));
-        Ok(if bounded {
-            literal(format!("{protect}\\pandocbounded{{")) + graphic + literal("}")
+        if bounded {
+            self.out.text_parts(&["]{", &source, "}}"]);
         } else {
-            literal(protect) + graphic
-        })
+            self.out.text_parts(&["]{", &source, "}"]);
+        }
     }
 
     fn show_dim(&self, dim: &Dimension, direction: Direction) -> String {
@@ -581,9 +640,10 @@ impl LatexWriter<'_> {
         }
     }
 
-    fn note(&mut self, blocks: &[Block]) -> Result<Doc> {
+    fn write_note(&mut self, blocks: &[Block]) -> Result<()> {
         if self.repeated_head {
-            return Ok(literal("{}"));
+            self.out.text("{}");
+            return Ok(());
         }
         let nested = self.in_note;
         self.in_note = true;
@@ -592,14 +652,21 @@ impl LatexWriter<'_> {
         } else {
             Some(std::mem::take(&mut self.table_notes))
         };
-        let contents = self.blocks(blocks);
-        self.in_note = nested;
-        let inner_notes = match outer_notes {
-            Some(outer) => std::mem::replace(&mut self.table_notes, outer),
-            None => Vec::new(),
-        };
-        let contents = contents?;
-
+        if self.in_minipage || nested {
+            let tape = self.record(|w| {
+                w.out.open_nest(2);
+                let res = w.write_blocks(blocks);
+                w.out.close();
+                res
+            });
+            self.in_note = nested;
+            if let Some(outer) = outer_notes {
+                self.table_notes = outer;
+            }
+            self.table_notes.push(tape?);
+            self.out.text("\\footnotemark{}");
+            return Ok(());
+        }
         let open = if self.beamer && self.incremental {
             "\\footnote<.->[frame]{"
         } else if self.beamer {
@@ -607,25 +674,33 @@ impl LatexWriter<'_> {
         } else {
             "\\footnote{"
         };
-        let contents = nest(2, contents);
-        if self.in_minipage || nested {
-            self.table_notes.push(contents);
-            return Ok(literal("\\footnotemark{}"));
-        }
+        self.out.text(open);
+        self.out.open_nest(2);
+        let result = self.write_blocks(blocks);
+        self.out.close();
+        self.in_note = nested;
+        let inner_notes = match outer_notes {
+            Some(outer) => std::mem::replace(&mut self.table_notes, outer),
+            None => Vec::new(),
+        };
+        result?;
         self.block_notes.extend(inner_notes);
-        Ok(literal(open) + contents + literal("}"))
+        self.out.text("}");
+        Ok(())
     }
 
-    fn span(&mut self, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
+    fn write_span(&mut self, attr: &Attr, inlines: &[Inline]) -> Result<()> {
         for (class, command) in CSL_SPANS {
             if attr.has_class(class) {
-                let contents = self.inlines(inlines)?;
-                let doc = literal(format!("\\{command}{{")) + contents + literal("}");
-                return Ok(match *class {
+                if *class == "csl-right-inline" {
                     // No space may come between the margin and the text.
-                    "csl-right-inline" => literal("%") + cr() + doc,
-                    _ => cr() + doc,
-                });
+                    self.out.text("%");
+                }
+                self.out.cr();
+                self.out.text_parts(&["\\", command, "{"]);
+                self.write_inlines(inlines)?;
+                self.out.text("}");
+                return Ok(());
             }
         }
         let mut commands: Vec<String> = Vec::new();
@@ -648,82 +723,112 @@ impl LatexWriter<'_> {
         if let Some(name) = attr.get("lang").and_then(crate::lang::babel_name) {
             commands.push(format!("foreignlanguage{{{name}}}"));
         }
-        let was_in_soul = self.in_soul;
-        self.in_soul |= soul;
-        let contents = self.inlines(inlines);
-        self.in_soul = was_in_soul;
-        let mut contents = contents?;
+        self.write_inline_anchor(&attr.id);
         if commands.is_empty() {
-            contents = literal("{") + contents + literal("}");
+            self.out.text("{");
         } else {
-            for command in commands.iter().rev() {
-                contents = literal(format!("\\{command}{{")) + contents + literal("}");
+            for command in &commands {
+                self.out.text_parts(&["\\", command, "{"]);
             }
         }
-        Ok(self.inline_anchor(&attr.id) + contents)
+        let was_in_soul = self.in_soul;
+        self.in_soul |= soul;
+        let result = self.write_inlines(inlines);
+        self.in_soul = was_in_soul;
+        result?;
+        let closes = commands.len().max(1);
+        for _ in 0..closes {
+            self.out.text("}");
+        }
+        Ok(())
     }
 
-    fn cite(&mut self, citations: &[Citation], inlines: &[Inline]) -> Result<Doc> {
+    fn write_cite(&mut self, citations: &[Citation], inlines: &[Inline]) -> Result<()> {
         match self.options.cite_method {
             CiteMethod::Citeproc => {
                 let was_in_cite = std::mem::replace(&mut self.in_cite, true);
-                let doc = self.inlines(inlines);
+                let res = self.write_inlines(inlines);
                 self.in_cite = was_in_cite;
-                doc
+                res
             }
-            CiteMethod::Natbib => self.natbib(citations),
-            CiteMethod::Biblatex => self.biblatex(citations),
+            CiteMethod::Natbib => self.write_natbib(citations),
+            CiteMethod::Biblatex => self.write_biblatex(citations),
         }
     }
 
     /// Renders the optional arguments and the key of one citation.
-    fn cite_arguments(
+    fn write_cite_arguments(
         &mut self,
         prefix: &[Inline],
         suffix: &[Inline],
         key: &str,
         biblatex: bool,
-    ) -> Result<Doc> {
-        let prefix_doc = self.inlines(prefix)?;
-        let mut suffix_doc = Doc::default();
-        for piece in clean_suffix(suffix, biblatex, self.citation_lang.as_deref()) {
-            suffix_doc += match piece {
-                SuffixPiece::Text(text) => literal(self.escape(StringContext::Text, &text)),
-                SuffixPiece::Inline(inline) => self.inline(inline)?,
-                SuffixPiece::Unwrapped(inlines) => {
-                    let mut flat = Vec::new();
-                    let budget = self.max_depth.saturating_sub(self.depth);
-                    without_emphasis(inlines, &mut flat, budget)?;
-                    self.inline_seq(flat.into_iter())?
+    ) -> Result<()> {
+        let prefix_tape = self.record(|w| w.write_inlines(prefix))?;
+        let suffix_tape = self.record(|w| {
+            for piece in clean_suffix(suffix, biblatex, w.citation_lang.as_deref()) {
+                match piece {
+                    SuffixPiece::Text(text) => {
+                        let escaped = w.escape(StringContext::Text, &text);
+                        w.out.text(&escaped);
+                    }
+                    SuffixPiece::Inline(inline) => w.write_inline(inline)?,
+                    SuffixPiece::Unwrapped(inlines) => {
+                        let mut flat = Vec::new();
+                        let budget = w.max_depth.saturating_sub(w.depth);
+                        without_emphasis(inlines, &mut flat, budget)?;
+                        w.write_inline_seq(flat.into_iter())?;
+                    }
                 }
-            };
+            }
+            Ok(())
+        })?;
+        match (prefix_tape.is_empty(), suffix_tape.is_empty()) {
+            (true, true) => {
+                self.out.recycle(prefix_tape);
+                self.out.recycle(suffix_tape);
+            }
+            (true, false) => {
+                self.out.recycle(prefix_tape);
+                self.out.text("[");
+                self.emit(suffix_tape);
+                self.out.text("]");
+            }
+            (false, _) => {
+                self.out.text("[");
+                self.emit(prefix_tape);
+                self.out.text("][");
+                self.emit(suffix_tape);
+                self.out.text("]");
+            }
         }
-        let arguments = match (prefix_doc.is_empty(), suffix_doc.is_empty()) {
-            (true, true) => empty(),
-            (true, false) => literal("[") + suffix_doc + literal("]"),
-            (false, _) => literal("[") + prefix_doc + literal("][") + suffix_doc + literal("]"),
-        };
-        Ok(arguments + literal(format!("{{{key}}}")))
+        self.out.text_parts(&["{", key, "}"]);
+        Ok(())
     }
 
-    fn cite_command(&mut self, command: &str, citation: &Citation, biblatex: bool) -> Result<Doc> {
-        let arguments =
-            self.cite_arguments(&citation.prefix, &citation.suffix, &citation.id, biblatex)?;
-        Ok(literal(command) + arguments)
+    fn write_cite_command(
+        &mut self,
+        command: &str,
+        citation: &Citation,
+        biblatex: bool,
+    ) -> Result<()> {
+        self.out.text(command);
+        self.write_cite_arguments(&citation.prefix, &citation.suffix, &citation.id, biblatex)
     }
 
-    fn natbib(&mut self, citations: &[Citation]) -> Result<Doc> {
-        self.natbib_with(citations, None)
+    fn write_natbib(&mut self, citations: &[Citation]) -> Result<()> {
+        self.write_natbib_with(citations, None)
     }
 
     /// Renders natbib citations. `first_mode` replaces the mode of the first citation.
-    fn natbib_with(
+    fn write_natbib_with(
         &mut self,
         citations: &[Citation],
         first_mode: Option<CitationMode>,
-    ) -> Result<Doc> {
+    ) -> Result<()> {
         let (Some(first), Some(last)) = (citations.first(), citations.last()) else {
-            return Ok(literal("\\citep{}"));
+            self.out.text("\\citep{}");
+            return Ok(());
         };
         let mode_of = |index: usize, citation: &Citation| match first_mode {
             Some(mode) if index == 0 => mode,
@@ -735,7 +840,7 @@ impl LatexWriter<'_> {
                 CitationMode::SuppressAuthor => "\\citeyearpar",
                 CitationMode::NormalCitation => "\\citep",
             };
-            return self.cite_command(command, first, false);
+            return self.write_cite_command(command, first, false);
         }
         let all_normal = citations
             .iter()
@@ -745,33 +850,33 @@ impl LatexWriter<'_> {
             || citations.iter().rev().skip(1).any(|c| !c.suffix.is_empty());
         if all_normal && !inner_affixes {
             let keys: Vec<&str> = citations.iter().map(|c| c.id.as_str()).collect();
-            let arguments =
-                self.cite_arguments(&first.prefix, &last.suffix, &keys.join(", "), false)?;
-            return Ok(literal("\\citep") + arguments);
+            self.out.text("\\citep");
+            return self.write_cite_arguments(&first.prefix, &last.suffix, &keys.join(", "), false);
         }
         if mode_of(0, first) == CitationMode::AuthorInText {
-            let author = literal(format!("\\citeauthor{{{}}}", first.id));
-            let rest = self.natbib_with(citations, Some(CitationMode::SuppressAuthor))?;
-            return Ok(author.spaced(rest));
+            self.out.text_parts(&["\\citeauthor{", &first.id, "}"]);
+            self.out.space();
+            return self.write_natbib_with(citations, Some(CitationMode::SuppressAuthor));
         }
-        let mut joined = Doc::default();
+        self.out.text("\\citetext{");
         for (index, citation) in citations.iter().enumerate() {
             if index > 0 {
-                joined += literal("; ");
+                self.out.text("; ");
             }
             let command = match mode_of(index, citation) {
                 CitationMode::AuthorInText => "\\citealt",
                 CitationMode::SuppressAuthor => "\\citeyear",
                 CitationMode::NormalCitation => "\\citealp",
             };
-            joined += self.cite_command(command, citation, false)?;
+            self.write_cite_command(command, citation, false)?;
         }
-        Ok(literal("\\citetext{") + joined + literal("}"))
+        self.out.text("}");
+        Ok(())
     }
 
-    fn biblatex(&mut self, citations: &[Citation]) -> Result<Doc> {
+    fn write_biblatex(&mut self, citations: &[Citation]) -> Result<()> {
         let Some(first) = citations.first() else {
-            return Ok(empty());
+            return Ok(());
         };
         let single = match first.mode {
             CitationMode::AuthorInText => "\\textcite",
@@ -779,21 +884,23 @@ impl LatexWriter<'_> {
             CitationMode::NormalCitation => "\\autocite",
         };
         if citations.len() == 1 {
-            return self.cite_command(single, first, true);
+            return self.write_cite_command(single, first, true);
         }
         if citations
             .iter()
             .all(|c| c.prefix.is_empty() && c.suffix.is_empty())
         {
             let keys: Vec<&str> = citations.iter().map(|c| c.id.as_str()).collect();
-            return Ok(literal(format!("{single}{{{}}}", keys.join(","))));
+            let joined = keys.join(",");
+            self.out.text_parts(&[single, "{", &joined, "}"]);
+            return Ok(());
         }
         let plural = match first.mode {
             CitationMode::AuthorInText => "\\textcites",
             CitationMode::SuppressAuthor => "\\autocites*",
             CitationMode::NormalCitation => "\\autocites",
         };
-        let mut doc = literal(plural);
+        self.out.text(plural);
         let mut rest = citations.iter().peekable();
         while let Some(citation) = rest.next() {
             let mut keys = citation.id.clone();
@@ -804,9 +911,9 @@ impl LatexWriter<'_> {
                     keys.push_str(&next.id);
                 }
             }
-            doc += self.cite_arguments(&citation.prefix, &citation.suffix, &keys, true)?;
+            self.write_cite_arguments(&citation.prefix, &citation.suffix, &keys, true)?;
         }
-        Ok(doc)
+        Ok(())
     }
 }
 

@@ -24,6 +24,7 @@ use crate::block::SPACE;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use weavon_ast::{
@@ -33,6 +34,65 @@ use weavon_core::Extension;
 use weavon_latex_reader::{CommandClass, RawKind};
 
 use crate::block::{Parser, escape_uri, escape_uri_cow, html_attr, html_tag_len};
+
+/// Fast deterministic hasher for short-lived inline parser memo and lookup
+/// tables, avoiding per-paragraph `RandomState` initialization and SipHash.
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl FxHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
+            self.add(u64::from_ne_bytes(*chunk));
+            bytes = rest;
+        }
+        if let Some((chunk, rest)) = bytes.split_first_chunk::<4>() {
+            self.add(u64::from(u32::from_ne_bytes(*chunk)));
+            bytes = rest;
+        }
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(crate) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(crate) type MemoMap = FastHashMap<MemoKey, usize>;
 
 /// The format of a marker inline that the parser removes after merging.
 const NOTHING: &str = "\u{0}nothing";
@@ -53,7 +113,7 @@ pub(crate) const KEPT_HTML: &str = "\u{0}kept-html";
 
 /// What ends a sequence of inlines.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Stop {
+pub(crate) enum Stop {
     DoubleQuote,
     SingleQuote,
     Strikeout,
@@ -75,55 +135,116 @@ enum Window {
     Element,
 }
 
-/// A window `lo..hi` of one text buffer. A sub-parse of a label or of span
-/// contents reads the buffer of its parent by absolute position, with no copy.
+/// A UTF-8 byte window `lo..hi` of one source string. A sub-parse of a label
+/// or of span contents reads the buffer of its parent by absolute byte offset,
+/// with no copy and no UTF-32 conversion.
 #[derive(Clone, Copy)]
-struct Chars<'s> {
-    all: &'s [char],
+struct Slice<'s> {
+    all: &'s str,
     lo: usize,
     hi: usize,
 }
 
-/// A position or a range in a `Chars` window.
-trait At {
-    type Out: ?Sized;
-    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s Self::Out>;
-}
-
-impl At for usize {
-    type Out = char;
-    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s char> {
-        if self < chars.lo || self >= chars.hi {
-            return None;
+impl<'s> Slice<'s> {
+    #[inline]
+    fn full(all: &'s str) -> Self {
+        Slice {
+            all,
+            lo: 0,
+            hi: all.len(),
         }
-        chars.all.get(self)
-    }
-}
-
-impl At for Range<usize> {
-    type Out = [char];
-    fn at<'s>(self, chars: &Chars<'s>) -> Option<&'s [char]> {
-        if self.start < chars.lo || self.end > chars.hi {
-            return None;
-        }
-        chars.all.get(self)
-    }
-}
-
-impl<'s> Chars<'s> {
-    fn get<I: At>(&self, index: I) -> Option<&'s I::Out> {
-        index.at(self)
     }
 
-    /// The end of the window: positions are absolute.
+    /// The end byte offset of the window: positions are absolute.
+    #[inline]
     fn len(&self) -> usize {
         self.hi
+    }
+
+    #[inline]
+    fn bytes(&self) -> &'s [u8] {
+        self.all.as_bytes()
+    }
+
+    /// Returns the byte at absolute offset `at` if inside `lo..hi`.
+    #[inline]
+    fn byte(&self, at: usize) -> Option<u8> {
+        if at < self.lo || at >= self.hi {
+            return None;
+        }
+        self.all.as_bytes().get(at).copied()
+    }
+
+    /// Returns the UTF-8 character starting at absolute byte offset `at`.
+    #[inline]
+    fn char_at(&self, at: usize) -> Option<char> {
+        let b = self.byte(at)?;
+        if b < 0x80 {
+            Some(char::from(b))
+        } else {
+            self.all.get(at..self.hi)?.chars().next()
+        }
+    }
+
+    /// Returns the UTF-8 character immediately before absolute byte offset `at`.
+    #[inline]
+    fn char_before(&self, at: usize) -> Option<char> {
+        if at <= self.lo || at > self.hi {
+            return None;
+        }
+        let b = *self.all.as_bytes().get(at - 1)?;
+        if b < 0x80 {
+            Some(char::from(b))
+        } else {
+            self.all.get(self.lo..at)?.chars().next_back()
+        }
+    }
+
+    /// Advances `at` by one Unicode scalar value within the window.
+    #[inline]
+    fn next_pos(&self, at: usize) -> usize {
+        match self.byte(at) {
+            Some(b) if b < 0x80 => at + 1,
+            Some(_) => self
+                .all
+                .get(at..self.hi)
+                .and_then(|s| s.chars().next())
+                .map_or(self.hi, |c| at + c.len_utf8()),
+            None => at.saturating_add(1).min(self.hi),
+        }
+    }
+
+    /// Returns the UTF-8 substring for `range` if within `lo..hi` and on
+    /// character boundaries.
+    #[inline]
+    fn slice(&self, range: Range<usize>) -> Option<&'s str> {
+        if range.start < self.lo || range.end > self.hi || range.start > range.end {
+            return None;
+        }
+        self.all.get(range)
+    }
+
+    /// Returns `true` when `pat` starts at absolute byte offset `at` inside the window.
+    #[inline]
+    fn starts_with_at(&self, at: usize, pat: &str) -> bool {
+        let end = at.saturating_add(pat.len());
+        at >= self.lo && end <= self.hi && self.all.as_bytes().get(at..end) == Some(pat.as_bytes())
+    }
+
+    /// Rounds `idx` up to the nearest UTF-8 character boundary within `self.hi`.
+    #[inline]
+    fn ceil_char_boundary(&self, mut idx: usize) -> usize {
+        idx = idx.min(self.hi);
+        while idx < self.hi && !self.all.is_char_boundary(idx) {
+            idx += 1;
+        }
+        idx
     }
 }
 
 struct Inl<'p, 's> {
     p: &'p mut Parser,
-    s: Chars<'s>,
+    s: Slice<'s>,
     i: usize,
     in_link: bool,
     /// The kind of text. Each kind but `Window::Text` ends at the first
@@ -153,7 +274,7 @@ enum InlineDestination {
 
 /// A construct whose failure the memo keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Construct {
+pub(crate) enum Construct {
     /// An emphasis opener: the delimiter and the length of its run.
     Emphasis(char, usize),
     /// A quote, script, strikeout or mark opener, by its stop.
@@ -165,7 +286,7 @@ enum Construct {
 /// The memo key: the construct, its start, and the context flags
 /// (`Inl::memo_flags`). The text and the extensions are fixed for one `Inl`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct MemoKey {
+pub(crate) struct MemoKey {
     at: usize,
     construct: Construct,
     flags: u8,
@@ -209,7 +330,7 @@ struct Index {
     /// did not stop a parse inside the attempt, a smaller depth gives the
     /// same parse. If it did, the input is deeper than the limit, and the
     /// result stays limited in this way so that the time stays linear.
-    memo: HashMap<MemoKey, usize>,
+    memo: MemoMap,
 }
 
 /// Lazily built lookup tables over the whole buffer, so that a failed opener
@@ -219,30 +340,32 @@ struct Index {
 /// match past the end of the window is no match.
 #[derive(Default)]
 pub(crate) struct Tables {
-    /// For each `[`, the index of its `]`, or `u32::MAX`.
+    /// For each `[`, the byte index of its `]`, or `u32::MAX`.
     brackets: Vec<u32>,
     brackets_ready: bool,
-    /// The start of each maximal backtick run, by run length.
-    code_runs: HashMap<usize, Vec<usize>>,
+    /// Start byte offsets of maximal backtick runs of lengths 1..=4.
+    code_runs_small: [Vec<usize>; 4],
+    /// Start byte offsets of maximal backtick runs of length > 4.
+    code_runs_large: FastHashMap<usize, Vec<usize>>,
     code_runs_ready: bool,
     /// The last query and its result for each class. The first match at or
     /// after a later start is the same while the start does not pass it.
-    finds: HashMap<Find, (usize, Option<usize>)>,
+    finds: FastHashMap<Find, (usize, Option<usize>)>,
     /// The same for literal patterns.
-    patterns: HashMap<Text, (usize, Option<usize>)>,
+    patterns: FastHashMap<Text, (usize, Option<usize>)>,
     /// The next closing dollar after the end of each TeX comment.
-    math_comments: HashMap<usize, Option<MathEnd>>,
+    math_comments: FastHashMap<usize, Option<MathEnd>>,
     /// The closing brace of each TeX group, if present.
-    math_braces: HashMap<usize, Option<usize>>,
+    math_braces: FastHashMap<usize, Option<usize>>,
     /// The positions of each `\end{name}`, by name.
-    env_ends: Option<HashMap<Text, Vec<usize>>>,
-    /// For each `(`, the index of its `)`, or `u32::MAX`.
+    env_ends: Option<FastHashMap<Text, Vec<usize>>>,
+    /// For each `(`, the byte index of its `)`, or `u32::MAX`.
     parens: Vec<u32>,
     parens_ready: bool,
     /// Reusable stack for bracket and parenthesis matching.
     pair_stack: Vec<usize>,
-    /// For each `<span>` tag, the start of its closing tag.
-    spans: Option<HashMap<usize, usize>>,
+    /// For each `<span>` tag, the byte start of its closing tag.
+    spans: Option<FastHashMap<usize, usize>>,
 }
 
 /// Maximum number of distinct backtick run-length buckets retained across
@@ -252,14 +375,17 @@ const MAX_RETAINED_CODE_RUN_LENGTHS: usize = 64;
 
 impl Tables {
     /// Empties the tables for a new buffer. All collections keep their capacity,
-    /// except `code_runs` which is reset if it grew past the retained-key cap.
+    /// except `code_runs_large` which is reset if it grew past the retained-key cap.
     fn reset(&mut self) {
         self.brackets_ready = false;
         self.code_runs_ready = false;
-        if self.code_runs.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
-            self.code_runs = HashMap::new();
+        for runs in &mut self.code_runs_small {
+            runs.clear();
+        }
+        if self.code_runs_large.len() > MAX_RETAINED_CODE_RUN_LENGTHS {
+            self.code_runs_large = FastHashMap::default();
         } else {
-            for runs in self.code_runs.values_mut() {
+            for runs in self.code_runs_large.values_mut() {
                 crate::step(1);
                 runs.clear();
             }
@@ -333,11 +459,7 @@ impl Parser {
         }
         let depth = self.depth;
         self.count_only(|p| {
-            let empty = Chars {
-                all: &[],
-                lo: 0,
-                hi: 0,
-            };
+            let empty = Slice::full("");
             let mut inl = Inl::new(p, empty, Index::default(), false, depth);
             let single = [label];
             let owned;
@@ -525,15 +647,7 @@ impl Parser {
             return fast;
         }
         crate::step(text.len());
-        // Reuse a `Vec<char>` from the pool so no `Rc<[char]>` is allocated.
-        let mut list = self.char_buffers.pop().unwrap_or_default();
-        list.clear();
-        list.extend(text.chars());
-        let chars = Chars {
-            all: &list,
-            lo: 0,
-            hi: list.len(),
-        };
+        let slice = Slice::full(text);
         // The tables of the last parse serve again when no window kept them.
         let tables = match self.spare_tables.take() {
             Some(tables) if Rc::strong_count(&tables) == 1 && Rc::weak_count(&tables) == 0 => {
@@ -542,26 +656,26 @@ impl Parser {
             }
             _ => Rc::default(),
         };
+        let memo = self.memo_buffers.pop().unwrap_or_default();
         let ix = Index {
             tables: Rc::clone(&tables),
-            memo: HashMap::new(),
+            memo,
         };
-        let out = self.parse_window(chars, ix, in_link, Window::Text, depth);
+        let out = self.parse_window(slice, ix, in_link, Window::Text, depth);
         self.spare_tables = Some(tables);
-        self.char_buffers.push(list);
         out
     }
 
     fn parse_window(
         &mut self,
-        chars: Chars<'_>,
+        slice: Slice<'_>,
         ix: Index,
         in_link: bool,
         kind: Window,
         depth: usize,
     ) -> Vec<Inline> {
         let buffer = self.inline_buffers.pop().unwrap_or_default();
-        let mut inl = Inl::new(self, chars, ix, in_link, depth);
+        let mut inl = Inl::new(self, slice, ix, in_link, depth);
         inl.window = kind;
         let mut seq = inl.seq_into(buffer);
         inl.recycle_buffers();
@@ -585,7 +699,7 @@ impl Parser {
 }
 
 impl<'p, 's> Inl<'p, 's> {
-    fn new(p: &'p mut Parser, s: Chars<'s>, ix: Index, in_link: bool, depth: usize) -> Self {
+    fn new(p: &'p mut Parser, s: Slice<'s>, ix: Index, in_link: bool, depth: usize) -> Self {
         let buf = p.emphasis_buffers.pop().unwrap_or_default();
         let spare = p.inline_buffers.pop().unwrap_or_default();
         Inl {
@@ -609,6 +723,8 @@ impl<'p, 's> Inl<'p, 's> {
         self.p.emphasis_buffers.push(self.buf);
         self.spare.clear();
         self.p.inline_buffers.push(self.spare);
+        self.ix.memo.clear();
+        self.p.memo_buffers.push(self.ix.memo);
     }
 
     fn memo_key(&self, at: usize, construct: Construct) -> MemoKey {
@@ -622,6 +738,9 @@ impl<'p, 's> Inl<'p, 's> {
     /// Returns true when an earlier attempt of `construct` at `at` failed in
     /// the current context, at the current depth or deeper.
     fn failed_before(&self, at: usize, construct: Construct) -> bool {
+        if self.ix.memo.is_empty() {
+            return false;
+        }
         self.ix
             .memo
             .get(&self.memo_key(at, construct))
@@ -640,61 +759,48 @@ impl<'p, 's> Inl<'p, 's> {
 }
 
 impl<'s> Inl<'_, 's> {
-    fn peek(&self, k: usize) -> Option<char> {
-        self.s.get(self.i + k).copied()
+    /// Returns the character at byte offset `self.i + byte_offset`.
+    /// Callers must pass an offset known to land on a UTF-8 character boundary
+    /// (for example after ASCII delimiter bytes).
+    #[inline]
+    fn peek(&self, byte_offset: usize) -> Option<char> {
+        self.s.char_at(self.i + byte_offset)
     }
 
+    #[inline]
     fn cur(&self) -> Option<char> {
-        self.s.get(self.i).copied()
+        self.s.char_at(self.i)
     }
 
+    #[inline]
+    fn cur_byte(&self) -> Option<u8> {
+        self.s.byte(self.i)
+    }
+
+    #[inline]
     fn prev(&self) -> Option<char> {
-        self.i.checked_sub(1).and_then(|k| self.s.get(k)).copied()
+        self.s.char_before(self.i)
     }
 
+    #[inline]
     fn ext(&self, e: Extension) -> bool {
         self.p.ext(e)
     }
 
+    #[inline]
     fn starts_with(&self, pat: &str) -> bool {
-        pat.chars()
-            .enumerate()
-            .all(|(k, c)| self.s.get(self.i + k) == Some(&c))
+        self.s.starts_with_at(self.i, pat)
     }
 
+    #[inline]
+    fn slice(&self, from: usize, to: usize) -> &'s str {
+        crate::step(to.saturating_sub(from));
+        self.s.slice(from..to).unwrap_or("")
+    }
+
+    #[inline]
     fn text(&self, from: usize, to: usize) -> Text {
-        crate::step(to.saturating_sub(from));
-        let chars = self.s.get(from..to).unwrap_or(&[]);
-        let mut text = Text::with_capacity(chars.iter().map(|c| c.len_utf8()).sum());
-        text.extend(chars);
-        text
-    }
-
-    fn text_into(&self, from: usize, to: usize, out: &mut Text) {
-        crate::step(to.saturating_sub(from));
-        out.clear();
-        if let Some(chars) = self.s.get(from..to) {
-            out.extend(chars);
-        }
-    }
-
-    fn matches_at(&self, kind: Find, k: usize) -> bool {
-        crate::step(1);
-        let at = |j: usize| self.s.get(j).copied();
-        match kind {
-            Find::Char(c) => at(k) == Some(c),
-            Find::QuoteCloser => at(k) == Some('\'') && !is_alnum(at(k + 1)),
-            Find::MathBoundary => matches!(at(k), Some('$' | '%' | '{')) && !self.escaped(k),
-            Find::MathBrace => matches!(at(k), Some('{' | '}' | '%')) && !self.escaped(k),
-            Find::ScriptSpace => matches!(at(k), Some(' ' | '\n' | '\t')) && !self.escaped(k),
-            Find::DoubleDollar => at(k) == Some('$') && at(k + 1) == Some('$') && !self.escaped(k),
-            Find::Unescaped(c) => at(k) == Some(c) && !self.escaped(k),
-            Find::Space => at(k).is_some_and(char::is_whitespace),
-            Find::BlankLine => at(k) == Some('\n') && at(k + 1) == Some('\n'),
-            Find::DoubleTilde => at(k) == Some('~') && at(k + 1) == Some('~'),
-            Find::DoubleEquals => at(k) == Some('=') && at(k + 1) == Some('='),
-            Find::Ender(c, n) => self.ender_at(k, c, n),
-        }
+        Text::new(self.slice(from, to))
     }
 
     /// Runs `f` on the whole buffer, so that a table holds for each window.
@@ -714,7 +820,7 @@ impl<'s> Inl<'_, 's> {
         (k < self.s.hi && k != u32::MAX as usize).then_some(k)
     }
 
-    /// Returns the first index at or after `from` where `kind` matches.
+    /// Returns the first byte index at or after `from` where `kind` matches.
     fn find(&mut self, kind: Find, from: usize) -> Option<usize> {
         let hi = self.s.hi;
         self.widened(|inl| inl.find_in_buffer(kind, from))
@@ -734,14 +840,253 @@ impl<'s> Inl<'_, 's> {
             Some(&(start, None)) if from < start => start,
             _ => self.s.len(),
         };
-        let result = (from..known_empty).find(|k| self.matches_at(kind, *k));
+        let result = self.scan_find(kind, from, known_empty);
         tables.borrow_mut().finds.insert(kind, (from, result));
         result
     }
 
-    /// Returns the first index at or after `from` where the literal `pat` starts.
+    fn scan_find(&self, kind: Find, from: usize, limit: usize) -> Option<usize> {
+        let bytes = self.s.bytes();
+        let limit = limit.min(self.s.hi);
+        if from >= limit {
+            return None;
+        }
+        let region = &bytes[from..limit];
+        let found = match kind {
+            Find::Char(c) if c.is_ascii() => {
+                let target = c as u8;
+                region
+                    .iter()
+                    .position(|&b| b == target)
+                    .map(|rel| from + rel)
+            }
+            Find::Char(c) => self.s.all.get(from..limit)?.find(c).map(|rel| from + rel),
+            Find::QuoteCloser => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'\'') {
+                        let at = k + rel;
+                        if !is_alnum(self.s.char_at(at + 1)) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::MathBoundary => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit]
+                        .iter()
+                        .position(|&b| matches!(b, b'$' | b'%' | b'{'))
+                    {
+                        let at = k + rel;
+                        if !self.escaped(at) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::MathBrace => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit]
+                        .iter()
+                        .position(|&b| matches!(b, b'{' | b'}' | b'%'))
+                    {
+                        let at = k + rel;
+                        if !self.escaped(at) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::ScriptSpace => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit]
+                        .iter()
+                        .position(|&b| matches!(b, b' ' | b'\n' | b'\t'))
+                    {
+                        let at = k + rel;
+                        if !self.escaped(at) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::DoubleDollar => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'$') {
+                        let at = k + rel;
+                        if self.s.byte(at + 1) == Some(b'$') && !self.escaped(at) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::BlankLine => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'\n') {
+                        let at = k + rel;
+                        if self.s.byte(at + 1) == Some(b'\n') {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::DoubleTilde => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'~') {
+                        let at = k + rel;
+                        if self.s.byte(at + 1) == Some(b'~') {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::DoubleEquals => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'=') {
+                        let at = k + rel;
+                        if self.s.byte(at + 1) == Some(b'=') {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::Unescaped(c) if c.is_ascii() => {
+                let target = c as u8;
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == target) {
+                        let at = k + rel;
+                        if !self.escaped(at) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::Unescaped(c) => {
+                let mut k = from;
+                let mut hit = None;
+                while let Some(rel) = self.s.all.get(k..limit).and_then(|s| s.find(c)) {
+                    let at = k + rel;
+                    if !self.escaped(at) {
+                        hit = Some(at);
+                        break;
+                    }
+                    k = at + c.len_utf8();
+                }
+                hit
+            }
+            Find::Space => {
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    let b = bytes[k];
+                    if b < 0x80 {
+                        if b.is_ascii_whitespace() {
+                            hit = Some(k);
+                            break;
+                        }
+                        k += 1;
+                    } else if let Some(ch) = self.s.char_at(k) {
+                        if ch.is_whitespace() {
+                            hit = Some(k);
+                            break;
+                        }
+                        k += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+            Find::Ender(c, n) => {
+                let target = c as u8;
+                let mut k = from;
+                let mut hit = None;
+                while k < limit {
+                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == target) {
+                        let at = k + rel;
+                        if self.ender_at(at, c, n) {
+                            hit = Some(at);
+                            break;
+                        }
+                        k = at + 1;
+                    } else {
+                        break;
+                    }
+                }
+                hit
+            }
+        };
+        let scanned = found.map_or(limit - from, |at| at - from + 1);
+        crate::step(scanned);
+        found
+    }
+
+    /// Returns the first byte index at or after `from` where the literal `pat` starts.
     fn find_pattern(&mut self, pat: &str, from: usize) -> Option<usize> {
-        let end = self.s.hi.checked_sub(pat.chars().count())?;
+        let end = self.s.hi.checked_sub(pat.len())?;
         self.widened(|inl| inl.find_pattern_in_buffer(pat, from))
             .filter(|k| *k <= end)
     }
@@ -754,14 +1099,20 @@ impl<'s> Inl<'_, 's> {
         {
             return result;
         }
-        let chars: Vec<char> = pat.chars().collect();
-        let result = (from..self.s.len()).find(|k| {
-            crate::step(1);
-            chars
-                .iter()
-                .enumerate()
-                .all(|(j, c)| self.s.get(k + j) == Some(c))
-        });
+        let limit = match tables.borrow().patterns.get(pat) {
+            Some(&(start, None)) if from < start => self
+                .s
+                .ceil_char_boundary(start.saturating_add(pat.len().saturating_sub(1))),
+            _ => self.s.hi,
+        };
+        let result = self
+            .s
+            .all
+            .get(from..limit)
+            .and_then(|haystack| haystack.find(pat))
+            .map(|rel| from + rel);
+        let scanned = result.map_or(limit.saturating_sub(from), |at| at - from + 1);
+        crate::step(scanned);
         tables
             .borrow_mut()
             .patterns
@@ -770,20 +1121,19 @@ impl<'s> Inl<'_, 's> {
     }
 
     fn ender_at(&self, at: usize, c: char, n: usize) -> bool {
+        let target = c as u8;
         for k in 0..n {
-            if self.s.get(at + k) != Some(&c) {
+            if self.s.byte(at + k) != Some(target) {
                 return false;
             }
         }
-        c == '*'
-            || !self.ext(Extension::IntrawordUnderscores)
-            || !is_alnum(self.s.get(at + n).copied())
+        c == '*' || !self.ext(Extension::IntrawordUnderscores) || !is_alnum(self.s.char_at(at + n))
     }
 
     fn at_stop(&self, stop: Stop) -> bool {
         match stop {
-            Stop::DoubleQuote => self.cur() == Some('"'),
-            Stop::SingleQuote => self.cur() == Some('\'') && !is_alnum(self.peek(1)),
+            Stop::DoubleQuote => self.cur_byte() == Some(b'"'),
+            Stop::SingleQuote => self.cur_byte() == Some(b'\'') && !is_alnum(self.peek(1)),
             Stop::Strikeout => self.starts_with("~~"),
             Stop::Mark => self.starts_with("=="),
         }
@@ -799,7 +1149,7 @@ impl<'s> Inl<'_, 's> {
             let start = self.i;
             self.inline(InlineDestination::Result, &mut out);
             if self.i == start {
-                self.i += 1;
+                self.i = self.s.next_pos(self.i);
             }
         }
         out
@@ -885,7 +1235,7 @@ impl<'s> Inl<'_, 's> {
     /// Returns the position of `stop` when the text from here is literal.
     /// The caller checked that the current position is no stop.
     fn literal_stop(&mut self, stop: Stop) -> Option<usize> {
-        let from = self.i + 1;
+        let from = self.s.next_pos(self.i);
         match stop {
             Stop::DoubleQuote => self.find(Find::Char('"'), from),
             Stop::SingleQuote => self.find(Find::QuoteCloser, from),
@@ -899,7 +1249,8 @@ impl<'s> Inl<'_, 's> {
     /// is no ender. An active sequence fails at the end of the text and
     /// discards the result, so no text is made for it.
     fn literal_to_ender(&mut self, c: char, n: usize) {
-        match self.find(Find::Ender(c, n), self.i + 1) {
+        let from = self.s.next_pos(self.i);
+        match self.find(Find::Ender(c, n), from) {
             Some(end) => self.literal_to(end),
             None if self.closing > 0 => self.i = self.s.len(),
             None => self.literal_to(self.s.len()),
@@ -917,7 +1268,7 @@ impl<'s> Inl<'_, 's> {
         };
         crate::step(1);
         if self.at_limit() {
-            self.i += 1;
+            self.i += c.len_utf8();
             let mut t = Text::default();
             t.push(c);
             out.push(Inline::Str(t));
@@ -941,7 +1292,7 @@ impl<'s> Inl<'_, 's> {
         self.buf.append(&mut out);
         self.spare = out;
         if self.i == start {
-            self.i += 1;
+            self.i = self.s.next_pos(self.i);
         }
     }
 
@@ -1019,14 +1370,8 @@ mod tests {
         let mut options = weavon_core::ReaderOptions::default();
         options.extensions = weavon_core::default_extensions("markdown");
         let mut parser = Parser::new(&options, "", 128);
-        let all: Vec<char> = text.chars().collect();
-        let hi = all.len();
-        let chars = Chars {
-            all: &all,
-            lo: 0,
-            hi,
-        };
-        let mut inl = Inl::new(&mut parser, chars, Index::default(), false, 0);
+        let slice = Slice::full(text);
+        let mut inl = Inl::new(&mut parser, slice, Index::default(), false, 0);
         let res = run(&mut inl);
         inl.recycle_buffers();
         res

@@ -29,7 +29,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let code_text = self.code_text > 0;
                 let mut pos = self.position;
                 while let Some(&tok) = tokens.get(pos) {
-                    match tok.kind {
+                    match tok.kind() {
                         Kind::Space => {
                             pos += 1;
                             if !matches!(
@@ -129,7 +129,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                             return Err(self.unexpected_word());
                         }
                         if text.bytes().filter(|&byte| byte == b'\n').count() > 1 {
-                            self.stop_at(tok.line + 2, 1, "unexpected ()")?;
+                            let (line, _) = self.tok_position(&tok);
+                            self.stop_at(line + 2, 1, "unexpected ()")?;
                         }
                     }
                     continue;
@@ -155,7 +156,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub(super) fn next_is_other_after(&self, c: char) -> bool {
         self.ahead()
             .nth(1)
-            .is_some_and(|tok| tok.kind == Kind::Other(c))
+            .is_some_and(|tok| tok.kind() == Kind::Other(c))
     }
 
     fn starts_block(&self, name: &str) -> bool {
@@ -177,7 +178,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             && self
                 .ahead()
                 .nth(2)
-                .is_some_and(|tok| tok.kind == Kind::Open)
+                .is_some_and(|tok| tok.kind() == Kind::Open)
     }
 
     pub(super) fn inline(&mut self, out: &mut Inlines, until: Until) -> R<()> {
@@ -192,7 +193,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(());
         }
         if let Some(&tok) = self.peek_raw()
-            && tok.kind == Kind::Word
+            && tok.kind() == Kind::Word
         {
             let source = self.tok_text_cow(&tok);
             let name = source.strip_prefix('\\').unwrap_or(&source);
@@ -213,10 +214,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.error_at(&tok, "unexpected \\begin"));
             }
             if self.is_active_definition(name) {
-                self.definition(
-                    name,
-                    SourcePos::new(self.source_name.as_str(), tok.line, tok.column),
-                )?;
+                let origin = self.tok_origin(&tok);
+                self.definition(name, origin)?;
             } else {
                 let depth = u32::from(tok.depth);
                 self.nested(|parser| parser.command(name, &source, depth, out, until))?;
@@ -226,7 +225,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(tok) = self.bump() else {
             return Ok(());
         };
-        match tok.kind {
+        match tok.kind() {
             Kind::Letters => out.push_str(self.tok_text(&tok)),
             Kind::Space => out.push(Inline::Space),
             Kind::Newline | Kind::Par => out.push(Inline::SoftBreak),
@@ -276,9 +275,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             Kind::Param(_) => {
                 if self.field.is_none() {
+                    let (line, column) = self.tok_position(&tok);
                     self.context.report(LogMessage::ParsingUnescaped(
                         "#".into(),
-                        SourcePos::new(self.source_name.as_str(), tok.line, tok.column),
+                        SourcePos::new(self.source_name.as_str(), line, column),
                     ));
                 }
                 out.push_char('#');
@@ -314,10 +314,10 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn block_in_argument(&mut self) -> Stop {
         self.bump();
         self.skip_word_spaces();
-        if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+        if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             let mut depth = self.depth;
             for tok in self.scan() {
-                match tok.kind {
+                match tok.kind() {
                     Kind::Open => {
                         depth += 1;
                         if depth > self.max_depth {
@@ -346,7 +346,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let next_is = |parser: &Self, wanted: char| {
             parser
                 .peek_raw()
-                .is_some_and(|tok| tok.kind == Kind::Other(wanted))
+                .is_some_and(|tok| tok.kind() == Kind::Other(wanted))
         };
         match c {
             '-' if next_is(self, '-') => {
@@ -400,7 +400,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 out.push_str(NBSP);
                 while self
                     .peek_raw()
-                    .is_some_and(|tok| matches!(tok.kind, Kind::Space | Kind::Newline))
+                    .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline))
                 {
                     self.bump();
                 }
@@ -408,7 +408,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             '\\' => {
                 self.skip_spaces();
                 if self.peek_raw().is_some_and(|tok| {
-                    tok.kind == Kind::Par
+                    tok.kind() == Kind::Par
                         && self.tok_text(tok).bytes().filter(|&b| b == b'\n').count() > 1
                 }) {
                     self.bump();
@@ -428,7 +428,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             '^' | '~'
                 if self.code_text > 0
-                    && self.peek_raw().is_some_and(|tok| tok.kind == Kind::Close) =>
+                    && self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Close) =>
             {
                 out.push_char(c);
             }
@@ -439,10 +439,13 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn dollar_math(&mut self, out: &mut Inlines) -> R<()> {
-        if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Dollar) {
+        if self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind() == Kind::Dollar)
+        {
             if self.field.is_none()
                 && self.macros.is_empty()
-                && !self.scan().skip(1).any(|tok| tok.kind == Kind::Dollar)
+                && !self.scan().skip(1).any(|tok| tok.kind() == Kind::Dollar)
             {
                 self.bump();
                 out.push(Inline::Math(MathType::InlineMath, Text::default()));
@@ -450,7 +453,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             self.bump();
             let text = self.math_until(|kind| kind == Kind::Dollar)?;
-            if !self.peek_raw().is_some_and(|tok| tok.kind == Kind::Dollar) {
+            if !self
+                .peek_raw()
+                .is_some_and(|tok| tok.kind() == Kind::Dollar)
+            {
                 return Err(self.unexpected());
             }
             self.bump();
@@ -486,20 +492,20 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.ends_inside("unexpected end of input")?;
                 break;
             };
-            if groups == 0 && closes(tok.kind) {
+            if groups == 0 && closes(tok.kind()) {
                 break;
             }
-            match tok.kind {
+            match tok.kind() {
                 Kind::Open => groups += 1,
                 Kind::Close => groups = groups.saturating_sub(1),
                 _ => {}
             }
-            if previous_word && tok.kind == Kind::Letters {
+            if previous_word && tok.kind() == Kind::Letters {
                 text.push(' ');
             }
-            previous_word = tok.depth > 0 && tok.kind == Kind::Word;
+            previous_word = tok.depth > 0 && tok.kind() == Kind::Word;
             text.push_str(self.tok_text(&tok));
-            if matches!(tok.kind, Kind::Symbol(' ' | '\n' | '\t')) {
+            if matches!(tok.kind(), Kind::Symbol(' ' | '\n' | '\t')) {
                 escaped_space_end = text.len();
             }
         }
@@ -528,7 +534,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         self.skip_spaces();
         self.expand()?;
-        let grouped = self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open);
+        let grouped = self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open);
         let tokens = self.argument_tokens().unwrap_or_default();
         let tokens = self.expand_tokens(tokens)?;
         let ends = match_groups(&tokens);
@@ -541,7 +547,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let tokens: Vec<_> = tokens.into_iter().skip(from).take(to - from).collect();
         let markup = |tok: &Tok| {
             matches!(
-                tok.kind,
+                tok.kind(),
                 Kind::Word | Kind::Symbol(_) | Kind::Open | Kind::Tilde
             )
         };
@@ -564,7 +570,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(());
         }
         let text = match tokens.as_slice() {
-            [tok] if tok.kind == Kind::Word => {
+            [tok] if tok.kind() == Kind::Word => {
                 let word = self.tok_word_cow(tok).unwrap_or_default();
                 if !grouped {
                     self.skip_word_spaces();
@@ -613,7 +619,7 @@ fn is_plain_other(
         if c == '-'
             && tokens
                 .get(pos + 1)
-                .is_some_and(|t| t.kind == Kind::Other('-'))
+                .is_some_and(|t| t.kind() == Kind::Other('-'))
         {
             return false;
         }
@@ -634,7 +640,7 @@ fn coalesce_plain_text(
         if !next.span.is_source() || next.span.byte_start() != end_byte {
             break;
         }
-        match next.kind {
+        match next.kind() {
             Kind::Letters => {
                 end_byte += next.span.len();
                 pos += 1;

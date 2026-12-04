@@ -1,53 +1,81 @@
 use super::*;
 
-impl Inl<'_, '_> {
-    fn is_special(&self, c: char) -> bool {
-        matches!(
-            c,
-            ' ' | '\t'
-                | '\n'
-                | '\\'
-                | '*'
-                | '_'
-                | '`'
-                | '['
-                | ']'
-                | '!'
-                | '^'
-                | '~'
-                | '<'
-                | '$'
-                | '&'
-                | '@'
-                | '"'
-                | '\''
-                | '-'
-                | '.'
-                | '='
-                | ':'
-        ) || (c == '{' && self.ext(Extension::XCriticmarkup))
+/// Lookup table of ASCII bytes that end a plain `str_run`.
+/// Non-ASCII bytes (`>= 0x80`) are always `false`, so scanning raw bytes never
+/// stops inside a multi-byte UTF-8 sequence.
+const SPECIAL_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    let special = b" \t\n\\*_`[]!^~<$&@\"'-.=:";
+    let mut i = 0;
+    while i < special.len() {
+        table[special[i] as usize] = true;
+        i += 1;
     }
+    table
+};
 
+impl Inl<'_, '_> {
     pub(super) fn str_run(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         // A bare URI can start at each letter or digit after another character.
         let uris = self.ext(Extension::AutolinkBareUris);
-        self.i += 1;
-        while let Some(c) = self.cur() {
-            if self.is_special(c) || (uris && c.is_alphanumeric() && !is_alnum(self.prev())) {
-                break;
+        let critic = self.ext(Extension::XCriticmarkup);
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        let mut i = self.s.next_pos(start);
+        if !uris {
+            if critic {
+                while i < hi {
+                    let b = bytes[i];
+                    if SPECIAL_BYTE[usize::from(b)] || b == b'{' {
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                while i < hi && !SPECIAL_BYTE[usize::from(bytes[i])] {
+                    i += 1;
+                }
             }
-            self.i += 1;
+        } else {
+            let mut prev_alnum = is_alnum(self.s.char_before(i));
+            while i < hi {
+                let b = bytes[i];
+                if b < 0x80 {
+                    if SPECIAL_BYTE[usize::from(b)] || (critic && b == b'{') {
+                        break;
+                    }
+                    let cur_alnum = b.is_ascii_alphanumeric();
+                    if cur_alnum && !prev_alnum {
+                        break;
+                    }
+                    prev_alnum = cur_alnum;
+                    i += 1;
+                } else {
+                    let Some(c) = self.s.char_at(i) else {
+                        break;
+                    };
+                    let cur_alnum = c.is_alphanumeric();
+                    if cur_alnum && !prev_alnum {
+                        break;
+                    }
+                    prev_alnum = cur_alnum;
+                    i += c.len_utf8();
+                }
+            }
         }
-        out.push(Inline::Str(self.text(start, self.i)));
+        self.i = i;
+        out.push(Inline::Str(self.text(start, i)));
     }
 
     pub(super) fn whitespace(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
-        while matches!(self.cur(), Some(' ' | '\t')) {
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        while self.i < hi && matches!(bytes[self.i], b' ' | b'\t') {
             self.i += 1;
         }
-        if self.cur() == Some('\n') {
+        if self.cur_byte() == Some(b'\n') {
             if self.i - start >= 2 && self.text_at(self.i + 1) {
                 self.i += 1;
                 self.skip_spaces();
@@ -66,7 +94,9 @@ impl Inl<'_, '_> {
     }
 
     fn skip_spaces(&mut self) {
-        while matches!(self.cur(), Some(' ' | '\t')) {
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        while self.i < hi && matches!(bytes[self.i], b' ' | b'\t') {
             self.i += 1;
         }
     }
@@ -108,7 +138,7 @@ impl Inl<'_, '_> {
         let next = self.peek(1);
         if self.ext(Extension::TexMathDoubleBackslash)
             && next == Some('\\')
-            && matches!(self.peek(2), Some('(' | '['))
+            && matches!(self.s.byte(self.i + 2), Some(b'(' | b'['))
             && self.backslash_math(2, out)
         {
             return;
@@ -120,7 +150,9 @@ impl Inl<'_, '_> {
             return;
         }
         match next {
-            None if self.ext(Extension::EscapedLineBreaks) => {
+            None if self.ext(Extension::EscapedLineBreaks)
+                && !(self.p.no_trailing_newline && self.window == Window::Text) =>
+            {
                 self.i += 1;
                 out.push(Inline::LineBreak);
             }
@@ -142,7 +174,7 @@ impl Inl<'_, '_> {
                 out.push(Inline::Str(t));
             }
             Some(c) if self.escapable(c) => {
-                self.i += 2;
+                self.i += 1 + c.len_utf8();
                 let mut t = Text::default();
                 t.push(c);
                 out.push(Inline::Str(t));
@@ -169,33 +201,34 @@ impl Inl<'_, '_> {
             let Some(close) = self.find(Find::Char('}'), start + 7) else {
                 return false;
             };
-            let env = self.text(start + 7, close);
-            let Some(pos) = self.env_end(&env, close) else {
+            let env = self.slice(start + 7, close);
+            let Some(pos) = self.env_end(env, close) else {
                 return false;
             };
-            let text = self.text(start, pos + env.chars().count() + 6);
-            let Some(raw) = weavon_latex_reader::raw_tex_inline(&text) else {
+            let text = self.slice(start, pos + env.len() + 6);
+            let Some(raw) = weavon_latex_reader::raw_tex_inline(text) else {
                 return false;
             };
             (text, raw)
         } else {
             if self.starts_with("\\end")
-                && !self.s.get(start + 4).is_some_and(|c| c.is_alphabetic())
+                && !self.s.char_at(start + 4).is_some_and(char::is_alphabetic)
             {
                 return false;
             }
             // A short text first: most commands end in it. A command that
             // fails there or reaches its end reads the long text, when a
             // closing brace can follow.
-            let short_end = (start + 64).min(self.s.hi);
-            let short = self.text(start, short_end);
+            let short_end = self.s.ceil_char_boundary(start + 64);
+            let short = self.slice(start, short_end);
             let long_helps = short_end < self.s.hi && self.find(Find::Char('}'), start).is_some();
-            match weavon_latex_reader::raw_tex_inline(&short) {
+            match weavon_latex_reader::raw_tex_inline(short) {
                 Some(raw) if raw.len < short.len() || !long_helps => (short, raw),
                 None if !long_helps => return false,
                 _ => {
-                    let text = self.text(start, (start + RAW_TEX_WINDOW).min(self.s.hi));
-                    let Some(raw) = weavon_latex_reader::raw_tex_inline(&text) else {
+                    let long_end = self.s.ceil_char_boundary(start + RAW_TEX_WINDOW);
+                    let text = self.slice(start, long_end);
+                    let Some(raw) = weavon_latex_reader::raw_tex_inline(text) else {
                         return false;
                     };
                     (text, raw)
@@ -226,19 +259,19 @@ impl Inl<'_, '_> {
             }
             expanded
         };
-        let Some(prefix) = text.get(..raw.len) else {
+        if raw.len > text.len() || !text.is_char_boundary(raw.len) {
             return false;
-        };
-        self.i = start + prefix.chars().count();
+        }
+        self.i = start + raw.len;
         out.push(Inline::raw_inline(Format::new("tex"), content));
         true
     }
 
     fn backslash_math(&mut self, slashes: usize, out: &mut Vec<Inline>) -> bool {
-        let Some(open) = self.peek(slashes) else {
+        let Some(open) = self.s.byte(self.i + slashes) else {
             return false;
         };
-        let (close, kind) = if open == '(' {
+        let (close, kind) = if open == b'(' {
             (')', MathType::InlineMath)
         } else {
             (']', MathType::DisplayMath)
@@ -252,8 +285,8 @@ impl Inl<'_, '_> {
         let Some(pos) = self.find_pattern(&closer, start) else {
             return false;
         };
-        let body = self.text(start, pos);
-        self.i = pos + closer.chars().count();
+        let body = self.slice(start, pos);
+        self.i = pos + closer.len();
         let body = self.p.expand_math(body.trim_matches(SPACE));
         out.push(Inline::Math(kind, body));
         true
@@ -266,34 +299,32 @@ impl Inl<'_, '_> {
             let ends = self.widened(Self::env_ends);
             self.ix.tables.borrow_mut().env_ends = Some(ends);
         }
-        let end = format!("\\end{{{env}}}").chars().count();
+        let end = env.len() + 6;
         let tables = self.ix.tables.borrow();
         let list = tables.env_ends.as_ref()?.get(env)?;
         let index = list.partition_point(|p| *p < from);
         list.get(index).copied().filter(|p| p + end <= self.s.hi)
     }
 
-    fn env_ends(&mut self) -> HashMap<Text, Vec<usize>> {
-        {
-            let mut ends: HashMap<Text, Vec<usize>> = HashMap::new();
-            let mut k = 0;
-            while let Some(pos) = self.find_pattern("\\end{", k) {
-                let name_start = pos + 5;
-                let close = self.find(Find::Char('}'), name_start);
-                // A name that holds the next `\end{` names no environment,
-                // so names do not overlap.
-                let next = self.find_pattern("\\end{", name_start);
-                if let Some(close) = close
-                    && next.is_none_or(|next| next > close)
-                {
-                    ends.entry(self.text(name_start, close))
-                        .or_default()
-                        .push(pos);
-                }
-                k = pos + 1;
+    fn env_ends(&mut self) -> FastHashMap<Text, Vec<usize>> {
+        let mut ends: FastHashMap<Text, Vec<usize>> = FastHashMap::default();
+        let mut k = 0;
+        while let Some(pos) = self.find_pattern("\\end{", k) {
+            let name_start = pos + 5;
+            let close = self.find(Find::Char('}'), name_start);
+            // A name that holds the next `\end{` names no environment,
+            // so names do not overlap.
+            let next = self.find_pattern("\\end{", name_start);
+            if let Some(close) = close
+                && next.is_none_or(|next| next > close)
+            {
+                ends.entry(self.text(name_start, close))
+                    .or_default()
+                    .push(pos);
             }
-            ends
+            k = pos + 1;
         }
+        ends
     }
 
     pub(super) fn dollar_math(&mut self, out: &mut Vec<Inline>) -> bool {
@@ -301,21 +332,19 @@ impl Inl<'_, '_> {
             return false;
         };
         self.i = span.end;
-        let mut scratch = std::mem::take(&mut self.p.scratch);
-        self.text_into(span.body.start, span.body.end, &mut scratch);
+        let body_str = self.slice(span.body.start, span.body.end);
         let inline = if span.display {
-            let body = self.p.expand_math(scratch.trim_matches(SPACE));
+            let body = self.p.expand_math(body_str.trim_matches(SPACE));
             Inline::Math(MathType::DisplayMath, body)
         } else {
             let slice = if span.after_comment {
-                scratch.trim_end_matches(SPACE)
+                body_str.trim_end_matches(SPACE)
             } else {
-                scratch.as_str()
+                body_str
             };
             let body = self.p.expand_math(slice);
             Inline::Math(MathType::InlineMath, body)
         };
-        self.p.scratch = scratch;
         out.push(inline);
         true
     }
@@ -327,7 +356,7 @@ impl Inl<'_, '_> {
     /// bracket index use this check, so that they agree. The finds and the
     /// comment ends are cached, so the scans of one text take linear time.
     pub(super) fn math_span(&mut self, at: usize) -> Option<MathSpan> {
-        if self.s.get(at + 1) == Some(&'$') {
+        if self.s.byte(at + 1) == Some(b'$') {
             let start = at + 2;
             let k = self.find(Find::DoubleDollar, start)?;
             if start == k {
@@ -340,7 +369,7 @@ impl Inl<'_, '_> {
                 end: k + 2,
             });
         }
-        if self.s.get(at + 1).is_none_or(|c| c.is_whitespace()) {
+        if self.s.char_at(at + 1).is_none_or(char::is_whitespace) {
             return None;
         }
         let start = at + 1;
@@ -354,12 +383,15 @@ impl Inl<'_, '_> {
         if self.find(Find::BlankLine, start).is_some_and(|b| b < k) {
             return None;
         }
-        let before = k.checked_sub(1).and_then(|j| self.s.get(j)).copied();
+        let before = self.s.char_before(k);
+        let prev_is_backslash = before.is_some_and(|ch| {
+            k.checked_sub(ch.len_utf8() + 1)
+                .and_then(|j| self.s.byte(j))
+                == Some(b'\\')
+        });
         if k == start
-            || (!after_comment
-                && before.is_some_and(char::is_whitespace)
-                && k.checked_sub(2).and_then(|j| self.s.get(j)) != Some(&'\\'))
-            || self.s.get(k + 1).is_some_and(char::is_ascii_digit)
+            || (!after_comment && before.is_some_and(char::is_whitespace) && !prev_is_backslash)
+            || self.s.byte(k + 1).is_some_and(|b| b.is_ascii_digit())
         {
             return None;
         }
@@ -378,13 +410,13 @@ impl Inl<'_, '_> {
             let Some(at) = self.find_in_buffer(Find::MathBoundary, from) else {
                 break None;
             };
-            if self.s.get(at) == Some(&'$') {
+            if self.s.byte(at) == Some(b'$') {
                 break Some(MathEnd {
                     dollar: at,
                     after_comment: at == from && !comments.is_empty(),
                 });
             }
-            if self.s.get(at) == Some(&'{') {
+            if self.s.byte(at) == Some(b'{') {
                 let Some(end) = self.math_group_end(at) else {
                     break None;
                 };
@@ -417,9 +449,9 @@ impl Inl<'_, '_> {
         let mut from = start + 1;
         while let Some(at) = self.find_in_buffer(Find::MathBrace, from) {
             from = at + 1;
-            match self.s.get(at) {
-                Some('{') => opens.push(at),
-                Some('}') => {
+            match self.s.byte(at) {
+                Some(b'{') => opens.push(at),
+                Some(b'}') => {
                     if let Some(open) = opens.pop() {
                         tables.borrow_mut().math_braces.insert(open, Some(at));
                     }
@@ -427,7 +459,7 @@ impl Inl<'_, '_> {
                         return Some(at);
                     }
                 }
-                Some('%') => {
+                Some(b'%') => {
                     let Some(newline) = self.find_in_buffer(Find::Char('\n'), from) else {
                         break;
                     };
@@ -444,14 +476,12 @@ impl Inl<'_, '_> {
     }
 
     pub(super) fn entity(&mut self, out: &mut Vec<Inline>) -> bool {
-        let mut scratch = std::mem::take(&mut self.p.scratch);
-        self.text_into(self.i, (self.i + 40).min(self.s.len()), &mut scratch);
-        let parsed = entity_at(&scratch);
-        self.p.scratch = scratch;
-        let Some((text, len)) = parsed else {
+        let limit = self.s.ceil_char_boundary(self.i + 40);
+        let window = self.slice(self.i, limit);
+        let Some((text, byte_len)) = entity_at(window) else {
             return false;
         };
-        self.i += len;
+        self.i += byte_len;
         out.push(Inline::Str(text));
         true
     }
@@ -460,18 +490,19 @@ impl Inl<'_, '_> {
         let mut k = self.i + 1;
         while self
             .s
-            .get(k)
-            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '+' || *c == '-')
+            .byte(k)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
         {
             k += 1;
         }
-        if self.s.get(k) != Some(&':') || k == self.i + 1 {
+        if self.s.byte(k) != Some(b':') || k == self.i + 1 {
             return false;
         }
-        let name = self.text(self.i + 1, k);
-        let Some(symbol) = weavon_core::shared::emoji_from_alias(&name) else {
+        let name_str = self.slice(self.i + 1, k);
+        let Some(symbol) = weavon_core::shared::emoji_from_alias(name_str) else {
             return false;
         };
+        let name = Text::new(name_str);
         self.i = k + 1;
         let attr = Attr::new("", vec!["emoji".into()], vec![("data-emoji".into(), name)]);
         out.push(Inline::span(attr, vec![Inline::Str(symbol.into())]));
@@ -543,7 +574,7 @@ fn is_east_asian(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFF)
 }
 
-/// Decodes the HTML character reference at the start of `s` and returns its text and char length.
+/// Decodes the HTML character reference at the start of `s` and returns its text and byte length.
 pub(super) fn entity_at(s: &str) -> Option<(Text, usize)> {
     let rest = s.strip_prefix('&')?;
     let semi = rest.find(';')?;
@@ -557,7 +588,7 @@ pub(super) fn entity_at(s: &str) -> Option<(Text, usize)> {
         t.push(weavon_core::shared::numeric_entity(digits, hex)?);
         t
     } else {
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
         let mut key = Text::with_capacity(name.len() + 1);
@@ -565,7 +596,7 @@ pub(super) fn entity_at(s: &str) -> Option<(Text, usize)> {
         key.push(';');
         Text::new(weavon_core::shared::named_entity(&key)?)
     };
-    Some((text, name.chars().count() + 2))
+    Some((text, semi + 2))
 }
 
 /// Decodes HTML character references in `s`, borrowing when no `&` appears.
@@ -586,10 +617,9 @@ pub(crate) fn decode_entities(s: &str) -> Text {
     while let Some(pos) = rest.find('&') {
         out.push_str(rest.get(..pos).unwrap_or(""));
         let tail = rest.get(pos..).unwrap_or("");
-        if let Some((text, len)) = entity_at(tail) {
+        if let Some((text, byte_len)) = entity_at(tail) {
             out.push_str(&text);
-            let bytes: usize = tail.chars().take(len).map(char::len_utf8).sum();
-            rest = tail.get(bytes..).unwrap_or("");
+            rest = tail.get(byte_len..).unwrap_or("");
         } else {
             out.push('&');
             rest = tail.get(1..).unwrap_or("");

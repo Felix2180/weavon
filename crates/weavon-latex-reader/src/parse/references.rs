@@ -58,8 +58,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                     && (self.floats.is_empty()
                         || !self
                             .scan()
-                            .find(|tok| tok.kind != Kind::Space)
-                            .is_some_and(|tok| tok.kind == Kind::Open)) =>
+                            .find(|tok| tok.kind() != Kind::Space)
+                            .is_some_and(|tok| tok.kind() == Kind::Open)) =>
             {
                 self.unknown_inline(source, out)?
             }
@@ -222,7 +222,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let recorders = std::mem::take(&mut self.recorders);
         let starred = self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other('*'));
+            .is_some_and(|tok| tok.kind() == Kind::Other('*'));
         if starred && !star_not_in_raw {
             self.recorders = recorders;
             self.star();
@@ -239,7 +239,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             Ok(Some(_)) => self.bracket_inlines(),
             _ => Ok(None),
         };
-        let keys = self.argument_text_with(true, |tok| tok.kind != Kind::Comment)?;
+        let keys = self.argument_text_with(true, |tok| tok.kind() != Kind::Comment)?;
         let rest = self.stop_record();
         let mut raw = Text::with_capacity(source.len() + rest.len());
         raw.push_str(source);
@@ -335,14 +335,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn paren_inlines(&mut self) -> R<Option<Vec<Inline>>> {
         if !self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other('('))
+            .is_some_and(|tok| tok.kind() == Kind::Other('('))
         {
             return Ok(None);
         }
         self.bump();
         let mut tokens = Vec::new();
         while let Some(tok) = self.bump() {
-            if tok.kind == Kind::Other(')') {
+            if tok.kind() == Kind::Other(')') {
                 break;
             }
             tokens.push(tok);
@@ -359,9 +359,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn key_group_ahead(&self) -> bool {
         let mut tokens = self
             .scan()
-            .skip_while(|tok| matches!(tok.kind, Kind::Space | Kind::Newline | Kind::Comment));
+            .skip_while(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment));
         for _ in 0..3 {
-            match tokens.next().map(|tok| &tok.kind) {
+            match tokens.next().map(|tok| tok.kind()) {
                 Some(Kind::Open) => return true,
                 Some(Kind::Other('[')) => {
                     let mut nesting = 0usize;
@@ -369,7 +369,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         tokens
                             .by_ref()
                             .take(MAX_OPTION_TOKENS)
-                            .any(|tok| match tok.kind {
+                            .any(|tok| match tok.kind() {
                                 Kind::Open => {
                                     nesting += 1;
                                     false
@@ -387,7 +387,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     let mut rest = tokens.clone().peekable();
                     while rest
                         .peek()
-                        .is_some_and(|tok| matches!(tok.kind, Kind::Space | Kind::Newline))
+                        .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline))
                     {
                         rest.next();
                         tokens.next();

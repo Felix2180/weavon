@@ -40,9 +40,19 @@ pub(crate) struct ListData {
     pub(crate) kind: ListKind,
     pub(crate) start: i64,
     pub(crate) tight: bool,
-    pub(crate) marker_offset: usize,
-    pub(crate) padding: usize,
+    pub(crate) marker_offset: u32,
+    pub(crate) padding: u32,
     pub(crate) task: Option<bool>,
+}
+
+/// Boxed payload for `Kind::CodeBlock` so `Kind` stays compact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeBlockData {
+    pub(crate) fenced: bool,
+    pub(crate) fence_char: u8,
+    pub(crate) fence_len: usize,
+    pub(crate) fence_offset: usize,
+    pub(crate) info: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,20 +67,13 @@ pub(crate) enum Kind {
         setext: bool,
     },
     ThematicBreak,
-    CodeBlock {
-        fenced: bool,
-        fence_char: u8,
-        fence_len: usize,
-        fence_offset: usize,
-        info: String,
-    },
+    CodeBlock(Box<CodeBlockData>),
     HtmlBlock(u8),
     /// A pipe table. The index points into `Tree::tables`.
     Table(usize),
     FootnoteDef(String),
     Div {
         fence_len: usize,
-        attr: Attr,
     },
     DefList,
     /// A term and its definitions. The term is the content.
@@ -98,21 +101,22 @@ pub(crate) struct Node {
     pub(crate) open: bool,
     pub(crate) last_line_blank: bool,
     pub(crate) start_line: usize,
-    pub(crate) source: BlockPos,
-    pub(crate) anchors: Vec<Anchor>,
+    pub(crate) source: Option<Box<BlockPos>>,
     /// Bytes of link definitions removed from the start of the inline text.
     pub(crate) content_origin: usize,
     pub(crate) depth: usize,
     pub(crate) content: String,
-    pub(crate) attr: Attr,
+    pub(crate) attr: Option<Box<Attr>>,
     /// Attributes from attribute lines before the block.
-    pub(crate) block_attrs: Option<attrs::Pairs>,
+    pub(crate) block_attrs: Option<Box<attrs::Pairs>>,
     /// An empty paragraph that stays.
     pub(crate) keep: bool,
     /// The line that set `last_line_blank`. A newer value of a child wins at finalization.
     pub(crate) blank_line: usize,
     /// The blank lines that this container got directly (`blockBlanks` in `Commonmark/Blocks.hs`).
-    pub(crate) blanks: Vec<usize>,
+    // Boxed to keep `Node` 16 bytes smaller for paragraphs and other leaves without blanks.
+    #[allow(clippy::box_collection)]
+    pub(crate) blanks: Option<Box<Vec<usize>>>,
     /// For a list item: a blank line ends the item (`listItemBlanksAtEnd`).
     pub(crate) blank_end: bool,
     /// For a list item: a blank line is inside the item (`listItemBlanksInside`).
@@ -120,6 +124,55 @@ pub(crate) struct Node {
     /// Paragraphs of only reference definitions that left the children. Upstream they stay
     /// children, so that an item with one continues after a blank line.
     pub(crate) removed_children: usize,
+}
+
+const _: () = assert!(std::mem::size_of::<Node>() <= 168);
+
+impl Node {
+    pub(crate) fn new(kind: Kind, parent: usize, start_line: usize, depth: usize) -> Self {
+        Self {
+            kind,
+            parent,
+            children: Vec::new(),
+            open: true,
+            last_line_blank: false,
+            start_line,
+            source: None,
+            content_origin: 0,
+            depth,
+            content: String::new(),
+            attr: None,
+            block_attrs: None,
+            keep: false,
+            blank_line: 0,
+            blanks: None,
+            blank_end: false,
+            blank_inside: false,
+            removed_children: 0,
+        }
+    }
+
+    pub(crate) fn push_blank(&mut self, line: usize) {
+        self.blanks
+            .get_or_insert_with(|| Box::new(Vec::new()))
+            .push(line);
+    }
+
+    pub(crate) fn blanks_slice(&self) -> &[usize] {
+        self.blanks.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn set_attr(&mut self, attr: Attr) {
+        self.attr = if attr.is_empty() {
+            None
+        } else {
+            Some(Box::new(attr))
+        };
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        self.attr.as_deref().map_or("", |a| a.id.as_str())
+    }
 }
 
 /// The cells of a pipe table.
@@ -238,27 +291,7 @@ pub(crate) fn parse_with(text: &str, config: &Config, open_last_line: bool) -> T
         skip_lines: 0,
         skip_blank_line: false,
         is_last_line: false,
-        nodes: vec![Node {
-            kind: Kind::Document,
-            parent: 0,
-            children: Vec::new(),
-            open: true,
-            last_line_blank: false,
-            start_line: 1,
-            source: BlockPos::default(),
-            anchors: Vec::new(),
-            content_origin: 0,
-            depth: 0,
-            content: String::new(),
-            attr: Attr::default(),
-            block_attrs: None,
-            keep: false,
-            blank_line: 0,
-            blanks: Vec::new(),
-            blank_end: false,
-            blank_inside: false,
-            removed_children: 0,
-        }],
+        nodes: vec![Node::new(Kind::Document, 0, 1, 0)],
         refs: HashMap::new(),
         notes: Vec::new(),
         tip: 0,
@@ -436,7 +469,9 @@ impl Parser<'_> {
         if self.config.sourcepos {
             let point = self.point(byte);
             if let Some(node) = self.nodes.get_mut(index) {
-                node.source.add_line(point);
+                node.source
+                    .get_or_insert_with(|| Box::new(BlockPos::default()))
+                    .add_line(point);
             }
         }
     }
@@ -445,10 +480,11 @@ impl Parser<'_> {
         if self.config.sourcepos {
             let point = self.point(byte);
             if let Some(node) = self.nodes.get_mut(index) {
-                node.anchors.push(Anchor {
-                    offset: node.content.len(),
-                    point,
-                });
+                let offset = node.content.len();
+                node.source
+                    .get_or_insert_with(|| Box::new(BlockPos::default()))
+                    .anchors
+                    .push(Anchor { offset, point });
             }
         }
     }
@@ -501,38 +537,20 @@ impl Parser<'_> {
         let parent = self.tip;
         let depth = self.nodes.get(parent).map_or(0, |n| n.depth) + 1;
         let index = self.nodes.len();
-        self.nodes.push(Node {
-            kind,
-            parent,
-            children: Vec::new(),
-            open: true,
-            last_line_blank: false,
-            start_line: self.line_number,
-            source: BlockPos::default(),
-            anchors: Vec::new(),
-            content_origin: 0,
-            depth,
-            content: String::new(),
-            attr: Attr::default(),
-            block_attrs: None,
-            keep: false,
-            blank_line: 0,
-            blanks: Vec::new(),
-            blank_end: false,
-            blank_inside: false,
-            removed_children: 0,
-        });
+        self.nodes
+            .push(Node::new(kind, parent, self.line_number, depth));
         if let Some(node) = self.nodes.get_mut(parent) {
             node.children.push(index);
         }
         if let Some(pairs) = self.pending_attrs.take()
             && let Some(node) = self.nodes.get_mut(index)
         {
-            node.block_attrs = Some(pairs);
+            node.block_attrs = Some(Box::new(pairs));
         }
         self.tip = index;
         let start = match self.kind(index) {
-            Kind::CodeBlock { fenced: false, .. } | Kind::HtmlBlock(_) => self.offset,
+            Kind::CodeBlock(code) if !code.fenced => self.offset,
+            Kind::HtmlBlock(_) => self.offset,
             _ => self.next_nonspace,
         };
         self.record_line(index, start);
@@ -687,7 +705,7 @@ impl Parser<'_> {
                 && !accepts_lines(&kind)
                 && let Some(node) = self.nodes.get_mut(container)
             {
-                node.blanks.push(line);
+                node.push_blank(line);
             }
             let last_line_blank = self.blank
                 && !(matches!(kind, Kind::BlockQuote)

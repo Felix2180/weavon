@@ -1,12 +1,15 @@
 //! Syntax highlighting of `CodeBlock` and `Code` elements with
 //! `weavon-highlight`, as Pandoc 3.13 does with skylighting.
 
+use std::fmt::Write as _;
+
 use crate::Version;
 use crate::html::{Attrs, Html};
 use weavon_ast::{Attr, Text};
 use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
 use weavon_highlight::{
-    FormatOptions, HighlightError, HighlightedCode, HtmlVersion, MAX_THEME_BYTES, Registry, Style,
+    FormatOptions, HighlightError, HtmlVersion, MAX_THEME_BYTES, Registry, SourceLine, Style,
+    Syntax, TokenType, html_block, html_inline, tokenize_slices,
 };
 
 /// Adds the syntax definition files of the options to the embedded
@@ -62,7 +65,18 @@ impl Html<'_> {
     ///
     /// Returns the deadline error of the context when the conversion
     /// deadline passes during highlighting.
-    fn highlight(&mut self, attr: &Attr, code: &str) -> Result<Option<HighlightedCode>> {
+    fn highlight<T>(
+        &mut self,
+        attr: &Attr,
+        code: &str,
+        id: &str,
+        streamed: impl FnOnce(
+            &FormatOptions,
+            &Registry,
+            Option<&Syntax>,
+        ) -> std::result::Result<T, String>,
+        owned: impl FnOnce(&FormatOptions, &[SourceLine]) -> T,
+    ) -> Result<Option<T>> {
         if self.options.highlight_style.is_none() {
             return Ok(None);
         }
@@ -70,12 +84,31 @@ impl Html<'_> {
             .registry
             .as_ref()
             .unwrap_or_else(|| Registry::embedded());
-        let result = registry.highlight_classes_with_deadline(
-            &attr.classes,
-            code,
-            self.max_depth,
-            self.deadline,
-        );
+        // The slice tokenizer has no deadline parameter.
+        let result = if self.deadline.is_some() {
+            registry
+                .highlight_classes_with_deadline(&attr.classes, code, self.max_depth, self.deadline)
+                .map(|result| {
+                    result.map(|highlighted| {
+                        let opts = self.format_options(attr, id, &highlighted.language);
+                        owned(&opts, &highlighted.lines)
+                    })
+                })
+        } else {
+            let syntax = registry.lookup_classes(&attr.classes);
+            if syntax.is_none()
+                && !attr
+                    .classes
+                    .iter()
+                    .any(|c| c == "numberLines" || c == "number-lines")
+            {
+                return Ok(None);
+            }
+            let language =
+                syntax.map_or_else(String::new, |syntax| syntax.short_name().to_lowercase());
+            let opts = self.format_options(attr, id, &language);
+            Some(streamed(&opts, registry, syntax).map_err(HighlightError::Failed))
+        };
         match result {
             None => Ok(None),
             Some(Ok(highlighted)) => {
@@ -97,13 +130,21 @@ impl Html<'_> {
     }
 
     fn format_options(&self, attr: &Attr, id: &str, language: &str) -> FormatOptions {
-        let classes: Vec<String> = attr.classes.iter().map(|c| c.to_string()).collect();
-        let key_values: Vec<(String, String)> = attr
+        let start_from = attr
             .attributes
             .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect();
-        FormatOptions::from_attr(id, &classes, &key_values, language)
+            .find(|(key, _)| key == "startFrom")
+            .map(|(_, value)| [("startFrom".to_owned(), value.to_string())]);
+        let key_values = start_from.as_ref().map_or(&[][..], |pair| pair.as_slice());
+        let mut opts = FormatOptions::from_attr(id, &[], key_values, language);
+        if !attr.classes.is_empty() {
+            opts.number_lines = attr
+                .classes
+                .iter()
+                .any(|c| c == "numberLines" || c == "number-lines");
+            opts.container_classes = attr.classes.iter().map(|c| c.to_string()).collect();
+        }
+        opts
     }
 
     /// Writes a highlighted code block. Returns `false` for plain code,
@@ -117,31 +158,62 @@ impl Html<'_> {
         id: &str,
         extra: &Attrs,
     ) -> Result<bool> {
-        let Some(highlighted) = self.highlight(attr, code)? else {
-            return Ok(false);
-        };
         let id = self.prefixed(id);
-        let opts = self.format_options(attr, &id, &highlighted.language);
         let version = match self.version {
             Version::Html4 | Version::Epub2 => HtmlVersion::Html4,
             Version::Html5 | Version::Epub3 => HtmlVersion::Html5,
         };
-        let block = weavon_highlight::html_block(&opts, &highlighted.lines, version);
+        let depth = self.max_depth;
+        let Some(block) = self.highlight(
+            attr,
+            code,
+            &id,
+            |opts, registry, syntax| {
+                let mut block = html_block(opts, &[], version);
+                block.code.truncate(block.code.len() - "</code>".len());
+                stream_html(
+                    &mut block.code,
+                    Some(version),
+                    opts,
+                    registry,
+                    syntax,
+                    code,
+                    depth,
+                )?;
+                block.code.push_str("</code>");
+                Ok(block)
+            },
+            |opts, lines| html_block(opts, lines, version),
+        )?
+        else {
+            return Ok(false);
+        };
         let mut div = block.div;
         div.push(("id".to_owned(), id));
-        div.extend(self.key_values(&attr.attributes));
-        div.extend(extra.iter().cloned());
+        if !attr.attributes.is_empty() {
+            div.extend(self.key_values(&attr.attributes));
+        }
+        if !extra.is_empty() {
+            div.extend(extra.iter().cloned());
+        }
         self.open("div", &div);
         self.open("pre", &block.pre);
         // Wrapping counts the closing tags. The highlighted code does not
         // contribute to the width of the opening tag.
         const CLOSE: &str = "</pre></div>";
-        let code = format!("{}{CLOSE}", block.code);
-        let (first, rest) = code.split_once('\n').unwrap_or((&code, ""));
-        self.out.text_sized(first, CLOSE.len());
-        if !rest.is_empty() {
-            self.out.newline();
-            self.out.text(rest);
+        match block.code.split_once('\n') {
+            Some((first, rest)) => {
+                self.out.text_sized(first, CLOSE.len());
+                self.out.newline();
+                self.out.text(rest);
+                self.out.text_sized(CLOSE, CLOSE.len());
+            }
+            None => {
+                if !block.code.is_empty() {
+                    self.out.text_sized(&block.code, 0);
+                }
+                self.out.text_sized(CLOSE, CLOSE.len());
+            }
         }
         Ok(true)
     }
@@ -154,11 +226,29 @@ impl Html<'_> {
         code: &str,
         variable: bool,
     ) -> Result<bool> {
-        let Some(highlighted) = self.highlight(attr, code)? else {
+        let depth = self.max_depth;
+        let Some(inline) = self.highlight(
+            attr,
+            code,
+            "",
+            |opts, registry, syntax| {
+                let mut inline = html_inline(opts, &[]);
+                stream_html(
+                    &mut inline.content,
+                    None,
+                    opts,
+                    registry,
+                    syntax,
+                    code,
+                    depth,
+                )?;
+                Ok(inline)
+            },
+            html_inline,
+        )?
+        else {
             return Ok(false);
         };
-        let opts = self.format_options(attr, "", &highlighted.language);
-        let inline = weavon_highlight::html_inline(&opts, &highlighted.lines);
         let mut attrs = Attrs::new();
         if !attr.id.is_empty() {
             attrs.push(("id".to_owned(), self.prefixed(&attr.id)));
@@ -175,6 +265,143 @@ impl Html<'_> {
         }
         Ok(true)
     }
+}
+
+fn stream_html(
+    out: &mut String,
+    version: Option<HtmlVersion>,
+    opts: &FormatOptions,
+    registry: &Registry,
+    syntax: Option<&Syntax>,
+    code: &str,
+    depth: usize,
+) -> std::result::Result<(), String> {
+    let mut renderer = CodeHtml {
+        out,
+        opts,
+        version,
+        line: None,
+        token: None,
+    };
+    let lines = code.split_terminator('\n');
+    let line_count = if let Some(syntax) = syntax {
+        tokenize_slices(registry, syntax, code, depth, |line, kind, text| {
+            renderer.token(line, kind, text);
+        })?;
+        lines.count()
+    } else {
+        let mut count = 0;
+        for (line, text) in lines.enumerate() {
+            renderer.token(line, TokenType::Normal, text);
+            count = line + 1;
+        }
+        count
+    };
+    if let Some(last) = line_count.checked_sub(1) {
+        renderer.advance_to(last);
+        renderer.close_line();
+    }
+    Ok(())
+}
+
+struct CodeHtml<'a> {
+    out: &'a mut String,
+    opts: &'a FormatOptions,
+    version: Option<HtmlVersion>,
+    line: Option<usize>,
+    token: Option<TokenType>,
+}
+
+impl CodeHtml<'_> {
+    fn advance_to(&mut self, target: usize) -> bool {
+        // The oracle stops at the last number representable by its integer type.
+        let last = self
+            .version
+            .map_or(u64::MAX, |_| i64::MAX.abs_diff(self.opts.start_number));
+        let next = self.line.map_or(0, |line| line + 1);
+        for line in next..=target.min(usize::try_from(last).unwrap_or(usize::MAX)) {
+            if self.line.is_some() {
+                self.close_line();
+                self.out.push('\n');
+            }
+            self.line = Some(line);
+            if let Some(version) = self.version {
+                let number = self.opts.start_number.wrapping_add(line as i64);
+                let prefix = &self.opts.line_id_prefix;
+                self.out.push_str("<span id=\"");
+                escape_html(self.out, prefix);
+                let _ = write!(self.out, "{number}\"><a href=\"#");
+                escape_html(self.out, prefix);
+                let _ = write!(self.out, "{number}\"");
+                if version == HtmlVersion::Html5 {
+                    if self.opts.number_lines {
+                        let _ = write!(self.out, " aria-label=\"{number}\"");
+                    } else {
+                        self.out.push_str(" aria-hidden=\"true\"");
+                    }
+                }
+                if !self.opts.number_lines {
+                    self.out.push_str(" tabindex=\"-1\"");
+                }
+                self.out.push_str("></a>");
+            }
+        }
+        self.line == Some(target)
+    }
+
+    fn token(&mut self, line: usize, kind: TokenType, text: &str) {
+        if self.line != Some(line) && !self.advance_to(line) {
+            return;
+        }
+        if self.token != Some(kind) {
+            self.close_token();
+            // An empty token can end the previous span.
+            if text.is_empty() {
+                return;
+            }
+            let class = kind.html_class();
+            if !class.is_empty() {
+                let _ = write!(self.out, "<span class=\"{class}\">");
+            }
+            self.token = Some(kind);
+        }
+        escape_html(self.out, text);
+    }
+
+    fn close_token(&mut self) {
+        if self
+            .token
+            .take()
+            .is_some_and(|kind| kind != TokenType::Normal)
+        {
+            self.out.push_str("</span>");
+        }
+    }
+
+    fn close_line(&mut self) {
+        self.close_token();
+        if self.version.is_some() {
+            self.out.push_str("</span>");
+        }
+    }
+}
+
+fn escape_html(out: &mut String, text: &str) {
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let escaped = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        out.push_str(text.get(start..index).unwrap_or_default());
+        out.push_str(escaped);
+        start = index + 1;
+    }
+    out.push_str(text.get(start..).unwrap_or_default());
 }
 
 #[cfg(test)]
@@ -307,12 +534,43 @@ mod tests {
         let attr = weavon_ast::Attr::new("", vec!["rust".into()], vec![]);
         let mut context = Context::pure();
         let mut html = Html::new(&options, Version::Html5, &context, 1);
-        assert!(html.highlight(&attr, "fn x() {}").unwrap().is_some());
+        assert!(html.highlighted_code(&attr, "fn x() {}", false).unwrap());
         context.set_deadline(Some(std::time::Instant::now()));
         let mut html = Html::new(&options, Version::Html5, &context, 1);
-        let error = html.highlight(&attr, "fn x() {}").unwrap_err();
+        let error = html
+            .highlighted_code(&attr, "fn x() {}", false)
+            .unwrap_err();
         assert_eq!(error.to_string(), "The conversion deadline passed.");
         assert!(!html.wrote_highlighting);
+    }
+
+    #[test]
+    fn streaming_matches_the_deadline_path() {
+        let options = WriterOptions::default();
+        for version in [Version::Html4, Version::Html5] {
+            for classes in [&["rust"][..], &["rust", "number-lines"], &["numberLines"]] {
+                for start in ["-2", "9223372036854775807"] {
+                    let attr = weavon_ast::Attr::new(
+                        "quote'\"&",
+                        classes.iter().map(|class| (*class).into()).collect(),
+                        vec![("startFrom".into(), start.into())],
+                    );
+                    for code in ["", "\n\n", "\nlet x = \"<&é'\";\r\n\n// End\n\n"] {
+                        let input = doc(vec![
+                            Block::code_block(attr.clone(), code.into()),
+                            Block::Para(vec![Inline::code(attr.clone(), code.into())]),
+                        ]);
+                        let mut context = Context::pure();
+                        let streamed = write(&input, &options, &mut context, version).unwrap();
+                        context.set_deadline(Some(
+                            std::time::Instant::now() + std::time::Duration::from_secs(30),
+                        ));
+                        let owned = write(&input, &options, &mut context, version).unwrap();
+                        assert_eq!(streamed, owned, "{classes:?} {start} {code:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

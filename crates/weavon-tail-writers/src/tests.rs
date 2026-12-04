@@ -960,3 +960,71 @@ fn text_writers_render_depth_256_on_two_mib_stacks() {
             .expect("writer stack");
     }
 }
+
+#[test]
+fn icml_template_title_preserves_character_styles() {
+    let mut doc = Pandoc::default();
+    doc.meta.insert(
+        "title",
+        MetaValue::MetaInlines(vec![
+            Inline::Str("Book".into()),
+            Inline::Space,
+            Inline::Emph(vec![Inline::Str("title".into())]),
+        ]),
+    );
+    let mut options = WriterOptions::default();
+    options.template = Some(
+        weavon_templates::Template::compile("test.icml", "$title$", 128, &mut |_| {
+            Err::<String, _>("unexpected partial")
+        })
+        .expect("compile template"),
+    );
+    let actual = write("icml", &doc, &options, &mut Context::pure()).expect("render template");
+    assert_eq!(
+        actual,
+        concat!(
+            "<CharacterStyleRange AppliedCharacterStyle=\"$ID/NormalCharacterStyle\">\n",
+            "  <Content>Book </Content>\n",
+            "</CharacterStyleRange>\n",
+            "<CharacterStyleRange AppliedCharacterStyle=\"CharacterStyle/Italic\">\n",
+            "  <Content>title</Content>\n",
+            "</CharacterStyleRange>",
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn chunked_template_keeps_the_page_endings() {
+    let doc = Pandoc {
+        blocks: vec![Block::header(
+            1,
+            Attr::new("chapter", vec![], vec![]),
+            vec![Inline::Str("Chapter".into())],
+        )],
+        ..Pandoc::default()
+    };
+    for (ending, expected) in [("", ""), ("\n", "\n"), ("\n\n", "\n")] {
+        let mut options = WriterOptions::default();
+        options.template = Some(
+            weavon_templates::Template::compile(
+                "test.html",
+                &format!("<p>$pagetitle$</p>{ending}"),
+                128,
+                &mut |_| Err::<String, _>("unexpected partial"),
+            )
+            .expect("compile template"),
+        );
+        let bytes =
+            write("chunkedhtml", &doc, &options, &mut Context::pure()).expect("render pages");
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).expect("open ZIP");
+        for (path, title) in [("index.html", "-"), ("1-chapter.html", "Chapter")] {
+            let page = archive.read(path).expect("read page").expect("page exists");
+            assert_eq!(
+                page,
+                format!("<p>{title}</p>{expected}").as_bytes(),
+                "{path}"
+            );
+        }
+    }
+}

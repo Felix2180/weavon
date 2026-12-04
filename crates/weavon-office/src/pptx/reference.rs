@@ -458,6 +458,7 @@ pub(super) struct Reference {
     pub root_rels: Vec<Relationship>,
     pub notes_master: String,
     pub imported: bool,
+    pub notes_master_used: bool,
     pub table_style: String,
     entry_order: HashMap<String, usize>,
     next_part_number: HashMap<(String, String), usize>,
@@ -595,6 +596,7 @@ impl Reference {
     }
 
     pub fn add_notes_master(&mut self) {
+        self.notes_master_used = true;
         if !self.notes_master.is_empty() {
             return;
         }
@@ -616,6 +618,21 @@ impl Reference {
             )],
         );
         self.notes_master = path;
+    }
+
+    pub fn prepare_notes_master(&mut self) {
+        if !self.imported {
+            return;
+        }
+        self.main_rels.retain(|rel| !rel_kind(rel, "notesMaster"));
+        if !self.notes_master_used && !self.notes_master.is_empty() {
+            self.overrides.remove(&self.notes_master);
+            self.parts.remove(&self.notes_master);
+            let rels = opc::rels_part_for(&self.notes_master);
+            self.overrides.remove(&rels);
+            self.parts.remove(&rels);
+            self.notes_master.clear();
+        }
     }
 
     pub fn unused_path(&mut self, prefix: &str, ext: &str) -> String {
@@ -737,8 +754,14 @@ impl Reference {
             let bytes = if overrides.get(&path).is_some_and(|mime| {
                 mime.ends_with(".slideMaster+xml") || mime.ends_with(".viewProps+xml")
             }) {
-                let document = PartXml::from_bytes(&bytes, &package.xml_limits)
+                let mut document = PartXml::from_bytes(&bytes, &package.xml_limits)
                     .map_err(|error| package.error(error.format_pandoc()))?;
+                if document.root.name.local == "viewPr" {
+                    document
+                        .root
+                        .attrs
+                        .retain(|(name, _)| name.ns.is_some() || name.local != "lastView");
+                }
                 canonical_xml(&document)
             } else {
                 bytes
@@ -790,6 +813,7 @@ impl Reference {
             root_rels: roots,
             notes_master,
             imported: true,
+            notes_master_used: false,
             table_style,
             entry_order,
             next_part_number: HashMap::new(),
@@ -901,6 +925,7 @@ impl Reference {
             )],
             notes_master: String::new(),
             imported: false,
+            notes_master_used: false,
             table_style: DEFAULT_TABLE_STYLE.to_owned(),
             entry_order: HashMap::new(),
             next_part_number: HashMap::new(),

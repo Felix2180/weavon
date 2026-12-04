@@ -247,7 +247,7 @@ impl BinaryWriter for ChunkedHtml {
             let rendered = writer.write(&page_doc, &current, context);
             context.limits = limits;
             let mut html = rendered?.into_bytes();
-            if !html.ends_with(b"\n") {
+            if options.template.is_none() && !html.ends_with(b"\n") {
                 html.push(b'\n');
             }
             super::charge_output(&mut remaining, html.len())?;

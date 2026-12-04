@@ -19,6 +19,19 @@ pub enum Mode {
     /// `debug` or `package`, no `dofile`, `loadfile` or `string.dump`, and
     /// `load` accepts only text.
     Restricted,
+    /// For scripts that are not trusted but need files (ADR 30): the
+    /// libraries of restricted mode, and `io`, `os`, `package`, `require`,
+    /// `loadfile` and `dofile` as Lua code that uses the [`Host`] of the
+    /// conversion for each file, the environment and the clock. The host
+    /// is the security boundary, for example a
+    /// [`PolicyHost`](weavon_core::PolicyHost). There is no `debug`,
+    /// `package.loadlib`, `io.popen`, `os.execute`, `os.exit` or binary
+    /// chunk. The system functions of `pandoc.system` are those of
+    /// restricted mode; the readers, the writers and `pandoc.mediabag` use
+    /// the host of the conversion.
+    ///
+    /// [`Host`]: weavon_core::Host
+    Sandboxed,
 }
 
 /// The resource limits of a Lua state.
@@ -43,15 +56,15 @@ impl RuntimeLimits {
     ///
     /// Pandoc has no limit. The limits of full mode are values that an
     /// ordinary filter does not reach: 100,000 million instructions and
-    /// 1 GiB of memory. Restricted mode permits 500 million instructions
-    /// and 256 MiB of memory.
+    /// 1 GiB of memory. Restricted and sandboxed mode permit 500 million
+    /// instructions and 256 MiB of memory.
     pub fn for_mode(mode: Mode) -> Self {
         match mode {
             Mode::Full => RuntimeLimits {
                 max_instructions: Some(100_000_000_000),
                 max_memory: Some(1 << 30),
             },
-            Mode::Restricted => RuntimeLimits {
+            Mode::Restricted | Mode::Sandboxed => RuntimeLimits {
                 max_instructions: Some(500_000_000),
                 max_memory: Some(256 << 20),
             },
@@ -118,6 +131,42 @@ load = function(chunk, chunkname, mode, ...)
 end
 "#;
 
+/// The message of the error when a script of restricted or sandboxed mode
+/// gives a table a metatable with a `__gc` field.
+pub const FINALIZER_MESSAGE: &str =
+    "a __gc metamethod is not permitted in restricted and sandboxed mode";
+
+/// Refuses each metatable with a `__gc` field in restricted and sandboxed
+/// mode. Lua 5.4 runs no hook during a finalizer (`lgc.c`, `GCTM`), so the
+/// instruction limit and the deadline cannot stop an endless `__gc`
+/// function. Lua marks a table for finalization only when `setmetatable`
+/// sees a `__gc` field, so a field that a script adds later has no effect.
+/// The metatables of the prelude get the same check in `push::metatable`.
+const NO_FINALIZERS: &str = r#"
+local setmetatable, rawget, type, error, message = setmetatable, rawget, type, error, ...
+_G.setmetatable = function(value, metatable)
+  if type(metatable) == 'table' and rawget(metatable, '__gc') ~= nil then
+    error(message, 2)
+  end
+  return setmetatable(value, metatable)
+end
+"#;
+
+/// The marker of a state that refuses `__gc` metamethods.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoFinalizers;
+
+/// Returns an error when `metatable` has a `__gc` field and the state
+/// refuses `__gc` metamethods.
+pub(crate) fn check_finalizer(lua: &Lua, metatable: &mlua::Table) -> mlua::Result<()> {
+    if lua.app_data_ref::<NoFinalizers>().is_some()
+        && !matches!(metatable.raw_get::<mlua::Value>("__gc")?, mlua::Value::Nil)
+    {
+        return Err(mlua::Error::runtime(FINALIZER_MESSAGE));
+    }
+    Ok(())
+}
+
 /// Sets the character locale of the process (`LC_CTYPE`) from the
 /// environment, one time, before the first state of full mode exists.
 /// Pandoc runs Lua in that locale, so the character classes,
@@ -163,7 +212,7 @@ impl LuaRuntime {
         }
         let lua = match mode {
             Mode::Full => full_state(),
-            Mode::Restricted => {
+            Mode::Restricted | Mode::Sandboxed => {
                 let libs = StdLib::COROUTINE
                     | StdLib::TABLE
                     | StdLib::STRING
@@ -172,12 +221,23 @@ impl LuaRuntime {
                 Lua::new_with(libs, LuaOptions::default()).map_err(|e| to_error(&e))?
             }
         };
-        if mode == Mode::Restricted {
+        if mode != Mode::Full {
             lua.load(RESTRICT)
                 .set_name("=weavon setup")
                 .exec()
                 .map_err(|e| to_error(&e))?;
         }
+        if mode == Mode::Sandboxed {
+            crate::sandbox::install(&lua).map_err(|e| to_error(&e))?;
+        }
+        if mode != Mode::Full {
+            lua.load(NO_FINALIZERS)
+                .set_name("=weavon finalizers")
+                .call::<()>(FINALIZER_MESSAGE)
+                .map_err(|e| to_error(&e))?;
+            lua.set_app_data(NoFinalizers);
+        }
+        lua.set_app_data(limits);
         crate::lpeg::install(&lua, mode).map_err(|e| to_error(&e))?;
         if let Some(bytes) = limits.max_memory {
             lua.set_memory_limit(bytes).map_err(|e| to_error(&e))?;
@@ -232,7 +292,7 @@ impl LuaRuntime {
 
     /// Runs a chunk of Lua text. `name` is the chunk name that Lua shows in
     /// its messages, for example `@filter.lua`.
-    /// In restricted mode the chunk must be text: Lua does not check
+    /// In restricted and sandboxed mode the chunk must be text: Lua does not check
     /// binary chunks, and a crafted one can read and write memory.
     pub fn run(&self, name: &str, source: &[u8]) -> Result<(), Error> {
         load_code(&self.lua, self.mode, source)
@@ -242,13 +302,14 @@ impl LuaRuntime {
     }
 }
 
-/// Prepares a chunk of code from outside the crate. Restricted mode
-/// accepts only text, full mode also a binary chunk, as Pandoc does.
+/// Prepares a chunk of code from outside the crate. Restricted and
+/// sandboxed mode accept only text, full mode also a binary chunk, as
+/// Pandoc does.
 pub(crate) fn load_code<'a>(lua: &'a Lua, mode: Mode, source: &'a [u8]) -> mlua::chunk::Chunk<'a> {
     let chunk = lua.load(source);
     match mode {
         Mode::Full => chunk,
-        Mode::Restricted => chunk.set_mode(mlua::chunk::ChunkMode::Text),
+        Mode::Restricted | Mode::Sandboxed => chunk.set_mode(mlua::chunk::ChunkMode::Text),
     }
 }
 

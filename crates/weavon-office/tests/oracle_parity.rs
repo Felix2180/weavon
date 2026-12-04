@@ -622,3 +622,35 @@ fn compare_pptx_entries(id: &str, actual: &[u8], expected: &[u8]) {
     assert!(changed.is_empty(), "{id}:\n{}", changed.join("\n"));
     eprintln!("PASS {id} ({} archive entries)", entries.len());
 }
+
+#[test]
+#[ignore = "requires the Pandoc 3.13 oracle and the writer-baseline reference"]
+fn pptx_shared_reference_matches_for_metadata_title_slide() {
+    version();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference = repo.join("conformance/fixtures/writer-baseline/reference.pptx");
+    let reference_arg = format!("--reference-doc={}", reference.display());
+    let source = b"---\ntitle: Workshop\nsubtitle: Session\nauthor: [A, B]\ndate: 2023-11-14\n---\n\nBody.\n";
+    let ast = oracle(&["-f", "markdown", "-t", "json"], source);
+    let expected = oracle(&["-f", "json", "-t", "pptx", &reference_arg], &ast);
+    let doc = json::from_json(std::str::from_utf8(&ast).unwrap()).unwrap();
+    let Writer::Binary(writer) = weavon_office::writer("pptx").unwrap() else {
+        panic!("binary writer");
+    };
+    let mut options = WriterOptions::default();
+    options.reference_doc = Some("reference.pptx".into());
+    let mut context = Context::new(Box::new(weavon_core::PureHost {
+        files: [("reference.pptx".into(), fs::read(reference).unwrap())].into(),
+        environment: [("SOURCE_DATE_EPOCH".into(), "1700000000".into())].into(),
+        ..weavon_core::PureHost::default()
+    }));
+    for mode in [
+        weavon_core::CompatMode::Pandoc3_13,
+        weavon_core::CompatMode::Native,
+    ] {
+        context.set_compat_mode(mode);
+        options.native_features = mode.is_native();
+        let actual = writer.write(&doc, &options, &mut context).unwrap();
+        compare_pptx_entries("shared reference metadata title slide", &actual, &expected);
+    }
+}

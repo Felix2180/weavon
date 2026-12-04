@@ -34,7 +34,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 }
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-    let input = sources.concat();
+    let input = sources.as_cow();
     let mut parser = Parser::new(&input, options.extensions, context).map_err(parse_error)?;
     if let [source] = sources.0.as_slice() {
         parser.source_name.clone_from(&source.name);
@@ -915,6 +915,28 @@ mod tests {
             let error = convert(input, "latex").expect_err(input);
             assert_eq!(error.exit_code(), 91, "{input}");
         }
+    }
+
+    #[test]
+    fn macro_redefinition_positions_include_escaped_newlines_outside_title() {
+        use weavon_core::{LogMessage, Source, SourcePos};
+
+        let input = "\\NewDocumentCommand{\\foo}{}{x}\na\\\nb\n\n\
+                     \\title{\\NewDocumentCommand{\\foo}{}{y}}\n\n\
+                     c\\\nd\n\n\\NewDocumentCommand{\\foo}{}{z}\n";
+        let sources = Sources(vec![Source {
+            name: "t3.tex".into(),
+            text: input.into(),
+        }]);
+        let mut context = Context::pure();
+        read(&sources, &options("latex"), &mut context).expect("document");
+        assert_eq!(
+            context.log(),
+            &[
+                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 4, 8)),
+                LogMessage::MacroAlreadyDefined("\\foo".into(), SourcePos::new("t3.tex", 8, 1)),
+            ]
+        );
     }
 
     #[test]

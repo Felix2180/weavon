@@ -447,6 +447,7 @@ Native options:
   --diagram-cache=DIR
   --pdf-engine=embedded
   --math-svg
+  --offline
 
 Pandoc options:
 ";

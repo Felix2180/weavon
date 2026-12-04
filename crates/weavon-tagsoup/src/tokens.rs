@@ -86,17 +86,134 @@ pub enum BorrowedTokenKind<'a> {
     Comment(Cow<'a, str>),
 }
 
-/// A borrowed token with the position of its first character.
+/// A borrowed token with its byte span in the source input.
+///
+/// Line and column positions are computed lazily on demand with
+/// [`line_column_at`] or [`BorrowedToken::position`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BorrowedToken<'a> {
     /// The token type and its content.
     pub kind: BorrowedTokenKind<'a>,
-    /// The 1-based line.
-    pub line: u32,
-    /// The 1-based column. A tab moves to the next multiple of 8, plus 1.
-    pub column: u32,
-    /// Byte range of a markup token in the input.
-    pub bytes: std::ops::Range<usize>,
+    /// Start and end byte offsets `(start, end)` of the token in the input.
+    /// Offsets saturate at `u32::MAX` for inputs exceeding 4 GiB.
+    pub bytes: (u32, u32),
+}
+
+impl BorrowedToken<'_> {
+    /// Returns the start byte offset of this token in the input.
+    #[inline]
+    pub fn start_byte(&self) -> usize {
+        self.bytes.0 as usize
+    }
+
+    /// Returns the end byte offset of this token in the input.
+    #[inline]
+    pub fn end_byte(&self) -> usize {
+        self.bytes.1 as usize
+    }
+
+    /// Returns the byte range of this token in the input as `Range<usize>`.
+    #[inline]
+    pub fn byte_range(&self) -> std::ops::Range<usize> {
+        self.bytes.0 as usize..self.bytes.1 as usize
+    }
+
+    /// Computes the 1-based `(line, column)` of this token in `input`.
+    ///
+    /// A tab advances to the next multiple of 8, plus 1.
+    #[inline]
+    pub fn position(&self, input: &str) -> (u32, u32) {
+        line_column_at(input, self.start_byte())
+    }
+}
+
+/// A byte-checkpoint index for constant-time 1-based `(line, column)` lookups.
+///
+/// Stores `(line, column)` at every 256-byte boundary so any lookup scans at
+/// most 255 bytes, even on a single-line multi-megabyte input.
+#[derive(Debug, Clone)]
+pub struct LineIndex {
+    checkpoints: Vec<(u32, u32)>,
+}
+
+impl LineIndex {
+    const STRIDE: usize = 256;
+
+    /// Builds a checkpoint index over `input` in one linear pass.
+    pub fn new(input: &str) -> Self {
+        let bytes = input.as_bytes();
+        let count = bytes.len() / Self::STRIDE + 1;
+        let mut checkpoints = Vec::with_capacity(count);
+        let mut line = 1u32;
+        let mut column = 1u32;
+        checkpoints.push((line, column));
+        let mut offset = 0usize;
+        while offset + Self::STRIDE <= bytes.len() {
+            advance_line_column(bytes, offset, offset + Self::STRIDE, &mut line, &mut column);
+            offset += Self::STRIDE;
+            checkpoints.push((line, column));
+        }
+        Self { checkpoints }
+    }
+
+    /// Returns the 1-based `(line, column)` at `byte_offset` in `input` in O(1) time.
+    pub fn position(&self, input: &str, byte_offset: usize) -> (u32, u32) {
+        let target = byte_offset.min(input.len());
+        let chunk = (target / Self::STRIDE).min(self.checkpoints.len().saturating_sub(1));
+        let (mut line, mut column) = self.checkpoints.get(chunk).copied().unwrap_or((1, 1));
+        advance_line_column(
+            input.as_bytes(),
+            chunk * Self::STRIDE,
+            target,
+            &mut line,
+            &mut column,
+        );
+        (line, column)
+    }
+}
+
+/// Computes the 1-based `(line, column)` at `byte_offset` in `input`.
+///
+/// A tab moves to the next multiple of 8, plus 1, matching `tagsoup`.
+/// `byte_offset` is clamped to `input.len()`.
+pub fn line_column_at(input: &str, byte_offset: usize) -> (u32, u32) {
+    let mut line = 1u32;
+    let mut column = 1u32;
+    advance_line_column(
+        input.as_bytes(),
+        0,
+        byte_offset.min(input.len()),
+        &mut line,
+        &mut column,
+    );
+    (line, column)
+}
+
+#[inline]
+fn advance_line_column(bytes: &[u8], start: usize, end: usize, line: &mut u32, column: &mut u32) {
+    for &b in bytes.get(start..end).unwrap_or(&[]) {
+        match b {
+            b'\n' => {
+                *line = line.saturating_add(1);
+                *column = 1;
+            }
+            b'\t' => {
+                let rest = column.saturating_sub(1) % 8;
+                *column = column.saturating_add(8 - rest);
+            }
+            // A UTF-8 continuation byte is part of the character before it.
+            _ if b & 0xC0 == 0x80 => {}
+            _ => *column = column.saturating_add(1),
+        }
+    }
+}
+
+#[inline]
+fn to_byte_span(start: usize, end: usize) -> (u32, u32) {
+    (
+        u32::try_from(start).unwrap_or(u32::MAX),
+        u32::try_from(end).unwrap_or(u32::MAX),
+    )
 }
 
 /// The borrowed token stream and flat attribute table returned by [`tokenize_borrowed`].
@@ -260,18 +377,62 @@ enum TagEnd {
     Eof,
 }
 
-type Position = (u32, u32, usize);
+/// ASCII byte classification flags for fast table-driven scanning.
+const FLAG_WHITE: u8 = 1 << 0;
+const FLAG_TEXT_STOP: u8 = 1 << 1;
+const FLAG_NAME_END: u8 = 1 << 2;
+const FLAG_ATT_NAME_END: u8 = 1 << 3;
+const FLAG_UNQUOTED_END: u8 = 1 << 4;
+const FLAG_XML_Q: u8 = 1 << 5;
+const FLAG_ENTITY_CHAR: u8 = 1 << 6;
+
+/// 256-byte ASCII classification table. Non-ASCII bytes (`>= 0x80`) have all
+/// stop flags clear so byte loops always stop on UTF-8 character boundaries.
+const BYTE_FLAGS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    // Whitespace: ' ', '\t', '\n', '\x0c', '\r'.
+    let white = [b' ', b'\t', b'\n', 0x0c, b'\r'];
+    let mut i = 0;
+    while i < white.len() {
+        table[white[i] as usize] |=
+            FLAG_WHITE | FLAG_NAME_END | FLAG_ATT_NAME_END | FLAG_UNQUOTED_END;
+        i += 1;
+    }
+    table[b'&' as usize] |= FLAG_TEXT_STOP | FLAG_UNQUOTED_END;
+    table[b'<' as usize] |= FLAG_TEXT_STOP;
+    table[b'/' as usize] |= FLAG_NAME_END | FLAG_ATT_NAME_END;
+    table[b'>' as usize] |= FLAG_NAME_END | FLAG_ATT_NAME_END | FLAG_UNQUOTED_END;
+    table[b'=' as usize] |= FLAG_ATT_NAME_END;
+    table[b'?' as usize] |= FLAG_XML_Q;
+    let mut b = b'0';
+    while b <= b'9' {
+        table[b as usize] |= FLAG_ENTITY_CHAR;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        table[b as usize] |= FLAG_ENTITY_CHAR;
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'z' {
+        table[b as usize] |= FLAG_ENTITY_CHAR;
+        b += 1;
+    }
+    table[b':' as usize] |= FLAG_ENTITY_CHAR;
+    table[b'-' as usize] |= FLAG_ENTITY_CHAR;
+    table[b'_' as usize] |= FLAG_ENTITY_CHAR;
+    table
+};
 
 struct BorrowedLexer<'a> {
     input: &'a str,
     /// The byte offset of the current character.
     byte: usize,
-    line: u32,
-    column: u32,
     tokens: Vec<BorrowedToken<'a>>,
     attrs: Vec<BorrowedAttr<'a>>,
     text: TextBuf,
-    text_start: Position,
+    text_start: usize,
     /// The attribute pieces of the current tag. The vector stays for the next tag.
     pieces: Vec<BorrowedPiece<'a>>,
 }
@@ -296,12 +457,10 @@ pub fn tokenize_borrowed(input: &str) -> BorrowedTokens<'_> {
     let mut lexer = BorrowedLexer {
         input,
         byte: 0,
-        line: 1,
-        column: 1,
         tokens: Vec::with_capacity(2 * tags + 1),
         attrs: Vec::with_capacity(eqs),
         text: TextBuf::Empty,
-        text_start: (1, 1, 0),
+        text_start: 0,
         pieces: Vec::new(),
     };
     lexer.data();
@@ -320,11 +479,24 @@ pub fn tokenize(input: &str) -> Vec<Token> {
         Cow::Borrowed(s) => Text::new(s),
         Cow::Owned(s) => Text::new(&s),
     };
+    let bytes = input.as_bytes();
+    let mut cursor = 0usize;
+    let mut line = 1u32;
+    let mut column = 1u32;
     for token in borrowed.tokens {
+        let range = token.byte_range();
+        let start = range.start.min(bytes.len());
+        if start > cursor {
+            advance_line_column(bytes, cursor, start, &mut line, &mut column);
+            cursor = start;
+        } else if start < cursor {
+            (line, column) = line_column_at(input, start);
+            cursor = start;
+        }
         let kind = match token.kind {
-            BorrowedTokenKind::Open(name, range) => {
-                let mut tag_attrs = Vec::with_capacity(range.len());
-                for _ in 0..range.len() {
+            BorrowedTokenKind::Open(name, attr_range) => {
+                let mut tag_attrs = Vec::with_capacity(attr_range.len());
+                for _ in 0..attr_range.len() {
                     if let Some((key, value)) = attrs.next() {
                         tag_attrs.push((cow_to_text(key), cow_to_text(value)));
                     }
@@ -337,31 +509,27 @@ pub fn tokenize(input: &str) -> Vec<Token> {
         };
         out.push(Token {
             kind,
-            line: token.line,
-            column: token.column,
-            bytes: token.bytes,
+            line,
+            column,
+            bytes: range,
         });
     }
     out
 }
 
+#[inline]
 fn is_white(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
+    c.is_ascii() && (BYTE_FLAGS[c as usize] & FLAG_WHITE) != 0
 }
 
-/// The characters that end a run of a tag name. Each one is ASCII.
-fn is_name_end(c: char, xml: bool) -> bool {
-    is_white(c) || matches!(c, '/' | '>') || (xml && c == '?')
-}
-
-/// The characters that end a run of an attribute name. Each one is ASCII.
-fn is_att_name_end(c: char, xml: bool) -> bool {
-    is_name_end(c, xml) || c == '='
-}
-
-/// The characters that end a run of an unquoted attribute value. Each one is ASCII.
-fn is_unquoted_end(c: char, xml: bool) -> bool {
-    is_white(c) || matches!(c, '>' | '&') || (xml && c == '?')
+#[inline]
+fn is_unquoted_end_byte(b: u8, xml: bool) -> bool {
+    let mask = if xml {
+        FLAG_UNQUOTED_END | FLAG_XML_Q
+    } else {
+        FLAG_UNQUOTED_END
+    };
+    (BYTE_FLAGS[usize::from(b)] & mask) != 0
 }
 
 impl<'a> BorrowedLexer<'a> {
@@ -370,11 +538,16 @@ impl<'a> BorrowedLexer<'a> {
         self.byte >= self.input.len()
     }
 
+    #[inline]
+    fn head_byte(&self) -> u8 {
+        self.input.as_bytes().get(self.byte).copied().unwrap_or(0)
+    }
+
     /// The current character, or NUL at the end of the input as upstream does.
     #[inline]
     fn head(&self) -> char {
         match self.input.as_bytes().get(self.byte) {
-            Some(&b) if b.is_ascii() => char::from(b),
+            Some(&b) if b < 0x80 => char::from(b),
             Some(_) => self
                 .input
                 .get(self.byte..)
@@ -385,47 +558,82 @@ impl<'a> BorrowedLexer<'a> {
     }
 
     #[inline]
-    fn position(&self) -> Position {
-        (self.line, self.column, self.byte)
-    }
-
-    #[inline]
     fn advance(&mut self) {
-        if self.eof() {
-            return;
-        }
-        let c = self.head();
-        self.byte += c.len_utf8();
-        match c {
-            '\n' => {
-                self.line = self.line.saturating_add(1);
-                self.column = 1;
+        if let Some(&b) = self.input.as_bytes().get(self.byte) {
+            if b < 0x80 {
+                self.byte += 1;
+            } else {
+                let c = self
+                    .input
+                    .get(self.byte..)
+                    .and_then(|rest| rest.chars().next())
+                    .unwrap_or('\0');
+                self.byte += c.len_utf8();
             }
-            '\t' => {
-                let rest = self.column.saturating_sub(1) % 8;
-                self.column = self.column.saturating_add(8 - rest);
-            }
-            _ => self.column = self.column.saturating_add(1),
         }
     }
 
-    /// Returns true and moves over `word` when the input continues with it.
+    /// Returns true and moves over ASCII `word` when the input continues with it.
+    #[inline]
     fn eat(&mut self, word: &str) -> bool {
-        if !self
-            .input
-            .get(self.byte..)
-            .is_some_and(|rest| rest.starts_with(word))
-        {
+        let end = self.byte.saturating_add(word.len());
+        if self.input.as_bytes().get(self.byte..end) != Some(word.as_bytes()) {
             return false;
         }
-        for _ in word.chars() {
-            self.advance();
-        }
+        self.byte = end;
         true
     }
 
+    /// Advances over consecutive ASCII whitespace bytes.
     #[inline]
-    fn push_text_range(&mut self, range: std::ops::Range<usize>, start: Position) {
+    fn skip_white(&mut self) {
+        let bytes = self.input.as_bytes();
+        let mut i = self.byte;
+        while i < bytes.len() && (BYTE_FLAGS[usize::from(bytes[i])] & FLAG_WHITE) != 0 {
+            i += 1;
+        }
+        self.byte = i;
+    }
+
+    /// Advances until a byte has any flag in `mask` set, or EOF.
+    #[inline]
+    fn scan_until_mask(&mut self, mask: u8) {
+        let bytes = self.input.as_bytes();
+        let mut i = self.byte;
+        while i < bytes.len() && (BYTE_FLAGS[usize::from(bytes[i])] & mask) == 0 {
+            i += 1;
+        }
+        self.byte = i;
+    }
+
+    /// Advances until `stop` or EOF. `stop` must be ASCII.
+    #[inline]
+    fn scan_until_byte(&mut self, stop: u8) {
+        let bytes = self.input.as_bytes();
+        let mut i = self.byte;
+        while i < bytes.len() && bytes[i] != stop {
+            i += 1;
+        }
+        self.byte = i;
+    }
+
+    /// Advances until `stop1`, `stop2`, or EOF. Both bytes must be ASCII.
+    #[inline]
+    fn scan_until_two(&mut self, stop1: u8, stop2: u8) {
+        let bytes = self.input.as_bytes();
+        let mut i = self.byte;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == stop1 || b == stop2 {
+                break;
+            }
+            i += 1;
+        }
+        self.byte = i;
+    }
+
+    #[inline]
+    fn push_text_range(&mut self, range: std::ops::Range<usize>, start: usize) {
         if range.is_empty() {
             return;
         }
@@ -436,7 +644,7 @@ impl<'a> BorrowedLexer<'a> {
     }
 
     #[inline]
-    fn push_text_char_ref(&mut self, char_ref: CharRef, start: Position) {
+    fn push_text_char_ref(&mut self, char_ref: CharRef, start: usize) {
         if self.text.is_empty() {
             self.text_start = start;
         }
@@ -448,40 +656,37 @@ impl<'a> BorrowedLexer<'a> {
         if self.text.is_empty() {
             return;
         }
-        let (line, column, start) = self.text_start;
+        let start = self.text_start;
         let text = self.text.take(self.input);
         self.tokens.push(BorrowedToken {
             kind: BorrowedTokenKind::Text(text),
-            line,
-            column,
-            bytes: start..self.byte,
+            bytes: to_byte_span(start, self.byte),
         });
     }
 
     #[inline]
-    fn push_token(&mut self, kind: BorrowedTokenKind<'a>, (line, column, start): Position) {
+    fn push_token(&mut self, kind: BorrowedTokenKind<'a>, start: usize) {
         self.flush_text();
         self.tokens.push(BorrowedToken {
             kind,
-            line,
-            column,
-            bytes: start..self.byte,
+            bytes: to_byte_span(start, self.byte),
         });
     }
 
     /// The data state: text, character references and the start of markup.
     fn data(&mut self) {
-        while !self.eof() {
-            let mark = self.position();
-            match self.head() {
-                '&' => {
-                    let amp_start = self.byte;
-                    self.advance();
-                    let decoded = self.char_ref(None, amp_start);
+        let bytes = self.input.as_bytes();
+        let len = bytes.len();
+        while self.byte < len {
+            let mark = self.byte;
+            match bytes[mark] {
+                b'&' => {
+                    self.byte = mark + 1;
+                    let decoded = self.char_ref(None, mark);
                     self.push_text_char_ref(decoded, mark);
                 }
-                '<' => {
-                    self.advance();
+                b'<' => {
+                    self.byte = mark + 1;
                     self.tag_open(mark);
                 }
                 _ => self.text_run(mark),
@@ -491,52 +696,23 @@ impl<'a> BorrowedLexer<'a> {
     }
 
     /// Moves over text up to the next `&` or `<` and appends it.
-    fn text_run(&mut self, mark: Position) {
-        let start = self.byte;
-        let _ = self.run_until(|b| matches!(b, b'&' | b'<'));
-        self.push_text_range(start..self.byte, mark);
-    }
-
-    /// Moves over the characters before the first byte for which `stop` is
-    /// true, or to the end, and returns them. `stop` must be false for each
-    /// byte that is not ASCII, so that the scan ends at a character boundary.
-    fn run_until(&mut self, stop: impl Fn(u8) -> bool) -> &'a str {
-        let start = self.byte;
-        let input = self.input;
-        let bytes = input.as_bytes();
-        let mut end = start;
-        while let Some(&b) = bytes.get(end) {
-            match b {
-                _ if stop(b) => break,
-                b'\n' => {
-                    self.line = self.line.saturating_add(1);
-                    self.column = 1;
-                }
-                b'\t' => {
-                    let rest = self.column.saturating_sub(1) % 8;
-                    self.column = self.column.saturating_add(8 - rest);
-                }
-                // A continuation byte is a part of the character before it.
-                _ if b & 0xC0 == 0x80 => {}
-                _ => self.column = self.column.saturating_add(1),
-            }
-            end += 1;
-        }
-        self.byte = end;
-        input.get(start..end).unwrap_or("")
+    #[inline]
+    fn text_run(&mut self, mark: usize) {
+        self.scan_until_mask(FLAG_TEXT_STOP);
+        self.push_text_range(mark..self.byte, mark);
     }
 
     /// The input after `<`.
-    fn tag_open(&mut self, mark: Position) {
+    fn tag_open(&mut self, mark: usize) {
         let head = self.head();
         match head {
             '!' => {
                 let bang_byte = self.byte;
-                self.advance();
+                self.byte += 1;
                 self.markup_declaration(mark, bang_byte);
             }
             '/' => {
-                self.advance();
+                self.byte += 1;
                 self.close_tag_open(mark);
             }
             _ if head.is_alphabetic() => {
@@ -550,21 +726,21 @@ impl<'a> BorrowedLexer<'a> {
                 self.tag(mark, name_start, tag_type, false);
             }
             '>' => {
-                self.advance();
-                self.push_text_range(mark.2..self.byte, mark);
+                self.byte += 1;
+                self.push_text_range(mark..self.byte, mark);
             }
             '?' => {
                 let q_byte = self.byte;
-                self.advance();
+                self.byte += 1;
                 let next = self.head();
                 if next.is_alphabetic() {
                     self.advance();
                     self.tag(mark, q_byte, TagType::Xml, false);
                 } else {
-                    self.push_text_range(mark.2..self.byte, mark);
+                    self.push_text_range(mark..self.byte, mark);
                 }
             }
-            _ => self.push_text_range(mark.2..self.byte, mark),
+            _ => self.push_text_range(mark..self.byte, mark),
         }
     }
 
@@ -580,29 +756,29 @@ impl<'a> BorrowedLexer<'a> {
         }
         match bytes.get(self.byte + 6) {
             None => true,
-            Some(&b) => is_white(char::from(b)) || matches!(b, b'/' | b'>' | b'?'),
+            Some(&b) => (BYTE_FLAGS[usize::from(b)] & (FLAG_NAME_END | FLAG_XML_Q)) != 0,
         }
     }
 
     /// The input after `</`.
-    fn close_tag_open(&mut self, mark: Position) {
+    fn close_tag_open(&mut self, mark: usize) {
         let head = self.head();
         if head.is_alphabetic() || head == '?' || head == '!' {
             let name_start = self.byte;
             self.advance();
             self.tag(mark, name_start, TagType::Normal, true);
         } else if head == '>' {
-            self.advance();
-            self.push_text_range(mark.2..self.byte, mark);
+            self.byte += 1;
+            self.push_text_range(mark..self.byte, mark);
         } else if self.eof() {
-            self.push_text_range(mark.2..self.byte, mark);
+            self.push_text_range(mark..self.byte, mark);
         } else {
             self.bogus_comment(mark);
         }
     }
 
     /// The input after `<!`.
-    fn markup_declaration(&mut self, mark: Position, bang_byte: usize) {
+    fn markup_declaration(&mut self, mark: usize, bang_byte: usize) {
         if self.eat("--") {
             self.comment(mark);
             return;
@@ -618,12 +794,12 @@ impl<'a> BorrowedLexer<'a> {
         }
     }
 
-    fn bogus_comment(&mut self, mark: Position) {
+    fn bogus_comment(&mut self, mark: usize) {
         let start = self.byte;
-        let _ = self.run_until(|b| b == b'>');
+        self.scan_until_byte(b'>');
         let end = self.byte;
-        if !self.eof() && self.head() == '>' {
-            self.advance();
+        if !self.eof() && self.head_byte() == b'>' {
+            self.byte += 1;
         }
         let text = self.input.get(start..end).unwrap_or("");
         self.push_token(BorrowedTokenKind::Comment(Cow::Borrowed(text)), mark);
@@ -634,19 +810,18 @@ impl<'a> BorrowedLexer<'a> {
             if self.eat("]]>") {
                 return;
             }
-            let mark = self.position();
-            let start = self.byte;
-            if self.head() == ']' {
-                self.advance();
+            let mark = self.byte;
+            if self.head_byte() == b']' {
+                self.byte += 1;
             } else {
-                let _ = self.run_until(|b| b == b']');
+                self.scan_until_byte(b']');
             }
-            self.push_text_range(start..self.byte, mark);
+            self.push_text_range(mark..self.byte, mark);
         }
     }
 
     /// The comment states of upstream, after `<!--`.
-    fn comment(&mut self, mark: Position) {
+    fn comment(&mut self, mark: usize) {
         #[derive(Clone, Copy)]
         enum State {
             Start,
@@ -663,9 +838,9 @@ impl<'a> BorrowedLexer<'a> {
             if self.eof() {
                 break;
             }
-            if matches!(state, State::Comment) && self.head() != '-' {
+            if matches!(state, State::Comment) && self.head_byte() != b'-' {
                 let start = self.byte;
-                let _ = self.run_until(|b| b == b'-');
+                self.scan_until_byte(b'-');
                 text.push_range(self.input, start..self.byte);
                 continue;
             }
@@ -729,55 +904,72 @@ impl<'a> BorrowedLexer<'a> {
     }
 
     /// Reads the rest of a tag after the first character of its name.
-    fn tag(&mut self, mark: Position, name_start: usize, tag_type: TagType, is_close: bool) {
+    fn tag(&mut self, mark: usize, name_start: usize, tag_type: TagType, is_close: bool) {
         let mut pieces = std::mem::take(&mut self.pieces);
         let xml = tag_type == TagType::Xml;
         let normal = tag_type == TagType::Normal;
-        let _ = self.run_until(|b| is_name_end(char::from(b), xml));
+        let name_mask = if xml {
+            FLAG_NAME_END | FLAG_XML_Q
+        } else {
+            FLAG_NAME_END
+        };
+        let att_name_mask = if xml {
+            FLAG_ATT_NAME_END | FLAG_XML_Q
+        } else {
+            FLAG_ATT_NAME_END
+        };
+        let unquoted_mask = if xml {
+            FLAG_UNQUOTED_END | FLAG_XML_Q
+        } else {
+            FLAG_UNQUOTED_END
+        };
+        self.scan_until_mask(name_mask);
         let name = self.input.get(name_start..self.byte).unwrap_or("");
         let mut state = TagState::Name;
         let end = loop {
             if self.eof() {
                 break TagEnd::Eof;
             }
-            let c = self.head();
+            let b = self.head_byte();
             match state {
                 TagState::Name => {
                     self.advance();
-                    match c {
-                        _ if is_white(c) => state = TagState::BeforeAttName,
-                        '/' => state = TagState::SelfClosing,
-                        '>' => break TagEnd::Plain,
-                        '?' if xml => state = TagState::XmlClose,
+                    match b {
+                        _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => {
+                            state = TagState::BeforeAttName;
+                        }
+                        b'/' => state = TagState::SelfClosing,
+                        b'>' => break TagEnd::Plain,
+                        b'?' if xml => state = TagState::XmlClose,
                         _ => state = TagState::BeforeAttName,
                     }
                 }
                 TagState::XmlClose => {
-                    if c == '>' {
-                        self.advance();
+                    if b == b'>' {
+                        self.byte += 1;
                         break TagEnd::Plain;
                     }
                     state = TagState::BeforeAttName;
                 }
-                TagState::BeforeAttName => match c {
-                    _ if is_white(c) => self.advance(),
-                    '/' => {
-                        self.advance();
+                TagState::BeforeAttName => match b {
+                    _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => self.skip_white(),
+                    b'/' => {
+                        self.byte += 1;
                         state = TagState::SelfClosing;
                     }
-                    '>' => {
-                        self.advance();
+                    b'>' => {
+                        self.byte += 1;
                         break TagEnd::Plain;
                     }
-                    '?' if xml => {
-                        self.advance();
+                    b'?' if xml => {
+                        self.byte += 1;
                         state = TagState::XmlClose;
                     }
-                    '\'' | '"' if !normal => state = TagState::BeforeAttValue,
+                    b'\'' | b'"' if !normal => state = TagState::BeforeAttValue,
                     _ => {
                         let start = self.byte;
                         self.advance();
-                        let _ = self.run_until(|b| is_att_name_end(char::from(b), xml));
+                        self.scan_until_mask(att_name_mask);
                         let att_name = self.input.get(start..self.byte).unwrap_or("");
                         pieces.push(BorrowedPiece::Name(att_name));
                         state = TagState::AttName;
@@ -785,63 +977,65 @@ impl<'a> BorrowedLexer<'a> {
                 },
                 TagState::AttName => {
                     self.advance();
-                    match c {
-                        _ if is_white(c) => state = TagState::AfterAttName,
-                        '/' => state = TagState::SelfClosing,
-                        '=' => state = TagState::BeforeAttValue,
-                        '>' => break TagEnd::Plain,
-                        '?' if xml => state = TagState::XmlClose,
+                    match b {
+                        _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => {
+                            state = TagState::AfterAttName;
+                        }
+                        b'/' => state = TagState::SelfClosing,
+                        b'=' => state = TagState::BeforeAttValue,
+                        b'>' => break TagEnd::Plain,
+                        b'?' if xml => state = TagState::XmlClose,
                         _ => state = TagState::AfterAttName,
                     }
                 }
-                TagState::AfterAttName => match c {
-                    _ if is_white(c) => self.advance(),
-                    '/' => {
-                        self.advance();
+                TagState::AfterAttName => match b {
+                    _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => self.skip_white(),
+                    b'/' => {
+                        self.byte += 1;
                         state = TagState::SelfClosing;
                     }
-                    '=' => {
-                        self.advance();
+                    b'=' => {
+                        self.byte += 1;
                         state = TagState::BeforeAttValue;
                     }
-                    '>' => {
-                        self.advance();
+                    b'>' => {
+                        self.byte += 1;
                         break TagEnd::Plain;
                     }
-                    '?' if xml => {
-                        self.advance();
+                    b'?' if xml => {
+                        self.byte += 1;
                         state = TagState::XmlClose;
                     }
-                    '\'' | '"' if !normal => {
+                    b'\'' | b'"' if !normal => {
                         pieces.push(BorrowedPiece::Value(TextBuf::Empty));
                         state = TagState::BeforeAttValue;
                     }
                     _ => {
                         let start = self.byte;
                         self.advance();
-                        let _ = self.run_until(|b| is_att_name_end(char::from(b), xml));
+                        self.scan_until_mask(att_name_mask);
                         let att_name = self.input.get(start..self.byte).unwrap_or("");
                         pieces.push(BorrowedPiece::Name(att_name));
                         state = TagState::AttName;
                     }
                 },
-                TagState::BeforeAttValue => match c {
-                    _ if is_white(c) => self.advance(),
-                    '"' | '\'' => {
-                        self.advance();
+                TagState::BeforeAttValue => match b {
+                    _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => self.skip_white(),
+                    b'"' | b'\'' => {
+                        self.byte += 1;
                         pieces.push(BorrowedPiece::Value(TextBuf::Empty));
-                        state = TagState::AttValueQuoted(c);
+                        state = TagState::AttValueQuoted(char::from(b));
                     }
-                    '&' => {
+                    b'&' => {
                         pieces.push(BorrowedPiece::Value(TextBuf::Empty));
                         state = TagState::AttValueUnquoted;
                     }
-                    '>' => {
-                        self.advance();
+                    b'>' => {
+                        self.byte += 1;
                         break TagEnd::Plain;
                     }
-                    '?' if xml => {
-                        self.advance();
+                    b'?' if xml => {
+                        self.byte += 1;
                         state = TagState::XmlClose;
                     }
                     _ => {
@@ -851,9 +1045,9 @@ impl<'a> BorrowedLexer<'a> {
                         state = TagState::AttValueUnquoted;
                     }
                 },
-                TagState::AttValueQuoted(quote) if c != quote && c != '&' => {
+                TagState::AttValueQuoted(quote) if b != quote as u8 && b != b'&' => {
                     let start = self.byte;
-                    let _ = self.run_until(|b| char::from(b) == quote || b == b'&');
+                    self.scan_until_two(quote as u8, b'&');
                     if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
                         value.push_range(self.input, start..self.byte);
                     }
@@ -861,9 +1055,9 @@ impl<'a> BorrowedLexer<'a> {
                 TagState::AttValueQuoted(quote) => {
                     let amp_start = self.byte;
                     self.advance();
-                    if c == quote {
+                    if b == quote as u8 {
                         state = TagState::AfterAttValueQuoted;
-                    } else if c == '&' {
+                    } else if b == b'&' {
                         let decoded = self.char_ref(Some(quote), amp_start);
                         if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
                             value.push_char_ref(self.input, decoded);
@@ -872,9 +1066,9 @@ impl<'a> BorrowedLexer<'a> {
                         value.push_range(self.input, amp_start..self.byte);
                     }
                 }
-                TagState::AttValueUnquoted if !is_unquoted_end(c, xml) => {
+                TagState::AttValueUnquoted if !is_unquoted_end_byte(b, xml) => {
                     let start = self.byte;
-                    let _ = self.run_until(|b| is_unquoted_end(char::from(b), xml));
+                    self.scan_until_mask(unquoted_mask);
                     if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
                         value.push_range(self.input, start..self.byte);
                     }
@@ -882,11 +1076,13 @@ impl<'a> BorrowedLexer<'a> {
                 TagState::AttValueUnquoted => {
                     let amp_start = self.byte;
                     self.advance();
-                    match c {
-                        _ if is_white(c) => state = TagState::BeforeAttName,
-                        '>' => break TagEnd::Plain,
-                        '?' if xml => state = TagState::XmlClose,
-                        '&' => {
+                    match b {
+                        _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => {
+                            state = TagState::BeforeAttName;
+                        }
+                        b'>' => break TagEnd::Plain,
+                        b'?' if xml => state = TagState::XmlClose,
+                        b'&' => {
                             let decoded = self.char_ref(None, amp_start);
                             if let Some(BorrowedPiece::Value(value)) = pieces.last_mut() {
                                 value.push_char_ref(self.input, decoded);
@@ -899,28 +1095,28 @@ impl<'a> BorrowedLexer<'a> {
                         }
                     }
                 }
-                TagState::AfterAttValueQuoted => match c {
-                    _ if is_white(c) => {
-                        self.advance();
+                TagState::AfterAttValueQuoted => match b {
+                    _ if (BYTE_FLAGS[usize::from(b)] & FLAG_WHITE) != 0 => {
+                        self.skip_white();
                         state = TagState::BeforeAttName;
                     }
-                    '/' => {
-                        self.advance();
+                    b'/' => {
+                        self.byte += 1;
                         state = TagState::SelfClosing;
                     }
-                    '>' => {
-                        self.advance();
+                    b'>' => {
+                        self.byte += 1;
                         break TagEnd::Plain;
                     }
-                    '?' if xml => {
-                        self.advance();
+                    b'?' if xml => {
+                        self.byte += 1;
                         state = TagState::XmlClose;
                     }
                     _ => state = TagState::BeforeAttName,
                 },
                 TagState::SelfClosing => {
-                    if c == '>' && !xml {
-                        self.advance();
+                    if b == b'>' && !xml {
+                        self.byte += 1;
                         break TagEnd::SelfClose;
                     }
                     state = TagState::BeforeAttName;
@@ -961,8 +1157,9 @@ impl<'a> BorrowedLexer<'a> {
 
     /// The content of a `script` element: text up to `</script`.
     fn script_body(&mut self) {
-        while !self.eof() {
-            if self.head() == '<' && self.input.as_bytes().get(self.byte + 1) == Some(&b'/') {
+        let bytes = self.input.as_bytes();
+        while self.byte < bytes.len() {
+            if bytes[self.byte] == b'<' && bytes.get(self.byte + 1) == Some(&b'/') {
                 let start = self.byte;
                 self.byte += 2;
                 let closes = self.at_script();
@@ -971,14 +1168,13 @@ impl<'a> BorrowedLexer<'a> {
                     return;
                 }
             }
-            let mark = self.position();
-            let start = self.byte;
-            if self.head() == '<' {
-                self.advance();
+            let mark = self.byte;
+            if bytes[mark] == b'<' {
+                self.byte = mark + 1;
             } else {
-                let _ = self.run_until(|b| b == b'<');
+                self.scan_until_byte(b'<');
             }
-            self.push_text_range(start..self.byte, mark);
+            self.push_text_range(mark..self.byte, mark);
         }
     }
 
@@ -986,34 +1182,39 @@ impl<'a> BorrowedLexer<'a> {
     ///
     /// `quote` is the quote character of an attribute value, which ends a reference.
     fn char_ref(&mut self, quote: Option<char>, amp_start: usize) -> CharRef {
-        let head = self.head();
-        if self.eof()
-            || matches!(head, '\t' | '\n' | '\x0c' | ' ' | '<' | '&')
-            || quote == Some(head)
+        if self.eof() {
+            return CharRef::Verbatim(amp_start, self.byte);
+        }
+        let b = self.head_byte();
+        if matches!(b, b'\t' | b'\n' | 0x0c | b' ' | b'<' | b'&')
+            || quote.is_some_and(|q| q as u8 == b)
         {
             return CharRef::Verbatim(amp_start, self.byte);
         }
-        if head == '#' {
-            let restart = (self.line, self.column, self.byte);
-            self.advance();
-            let hex = matches!(self.head(), 'x' | 'X');
+        if b == b'#' {
+            let restart = self.byte;
+            self.byte += 1;
+            let hex = matches!(self.head_byte(), b'x' | b'X');
             if hex {
-                self.advance();
+                self.byte += 1;
             }
             let radix = if hex { 16 } else { 10 };
             let mut value: u32 = 0;
             let mut digits = 0usize;
-            while let Some(digit) = self.head().to_digit(radix).filter(|_| !self.eof()) {
+            while !self.eof() {
+                let Some(digit) = char::from(self.head_byte()).to_digit(radix) else {
+                    break;
+                };
                 value = value.saturating_mul(radix).saturating_add(digit);
                 digits += 1;
-                self.advance();
+                self.byte += 1;
             }
             if digits == 0 {
-                (self.line, self.column, self.byte) = restart;
+                self.byte = restart;
                 return CharRef::Verbatim(amp_start, self.byte);
             }
-            if self.head() == ';' && !self.eof() {
-                self.advance();
+            if !self.eof() && self.head_byte() == b';' {
+                self.byte += 1;
             }
             // A Haskell `Text` cannot hold a surrogate: it stores U+FFFD.
             let c = match value {
@@ -1022,19 +1223,29 @@ impl<'a> BorrowedLexer<'a> {
             };
             return CharRef::Char(c);
         }
+        let head = self.head();
         if !head.is_alphabetic() {
             return CharRef::Verbatim(amp_start, self.byte);
         }
         let name_start = self.byte;
-        while !self.eof() {
-            let c = self.head();
-            if !(c.is_alphanumeric() || matches!(c, ':' | '-' | '_')) {
-                break;
+        let bytes = self.input.as_bytes();
+        while self.byte < bytes.len() {
+            let cur_b = bytes[self.byte];
+            if cur_b < 0x80 {
+                if (BYTE_FLAGS[usize::from(cur_b)] & FLAG_ENTITY_CHAR) == 0 {
+                    break;
+                }
+                self.byte += 1;
+            } else {
+                let c = self.head();
+                if !c.is_alphanumeric() {
+                    break;
+                }
+                self.byte += c.len_utf8();
             }
-            self.advance();
         }
-        if self.head() == ';' && !self.eof() {
-            self.advance();
+        if !self.eof() && self.head_byte() == b';' {
+            self.byte += 1;
         }
         let name = self.input.get(name_start..self.byte).unwrap_or("");
         match named_entity(name) {
@@ -1513,5 +1724,48 @@ mod tests {
             show_borrowed_token(&borrowed.tokens[0].kind, &borrowed.attrs),
             r#"TagOpen "p" [("class","lead")]"#
         );
+    }
+
+    #[test]
+    fn line_index_matches_direct_positions_across_checkpoints() {
+        let mut input = String::new();
+        for (checkpoint, character) in [(256, 'é'), (512, '界'), (768, '🦀'), (1024, '🦀')] {
+            input.push_str("\nleft\tright");
+            input.push_str(&"x".repeat(checkpoint - 1 - input.len()));
+            input.push(character);
+        }
+        input.push_str("\n\tend");
+
+        let index = LineIndex::new(&input);
+        for offset in 0..=input.len() + 1 {
+            assert_eq!(
+                index.position(&input, offset),
+                line_column_at(&input, offset),
+                "Byte offset {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn borrowed_token_is_compact_and_computes_lazy_positions() {
+        assert!(
+            std::mem::size_of::<BorrowedToken<'_>>() <= 48,
+            "BorrowedToken grew to {} bytes",
+            std::mem::size_of::<BorrowedToken<'_>>()
+        );
+        let input = "<p>é\n\t<b x=1>c</b>";
+        let borrowed = tokenize_borrowed(input);
+        let owned = tokenize(input);
+        assert_eq!(borrowed.tokens.len(), owned.len());
+        for (b, o) in borrowed.tokens.iter().zip(&owned) {
+            assert_eq!(b.position(input), (o.line, o.column));
+            assert_eq!(b.byte_range(), o.bytes);
+            assert_eq!(b.start_byte(), o.bytes.start);
+            assert_eq!(b.end_byte(), o.bytes.end);
+        }
+        assert_eq!(line_column_at("a\tb\nc", 0), (1, 1));
+        assert_eq!(line_column_at("a\tb\nc", 2), (1, 9));
+        assert_eq!(line_column_at("a\tb\nc", 4), (2, 1));
+        assert_eq!(line_column_at("a\tb\nc", 999), (2, 2));
     }
 }

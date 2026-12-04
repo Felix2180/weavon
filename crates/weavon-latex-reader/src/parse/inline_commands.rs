@@ -11,7 +11,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     ) -> R<()> {
         if self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other('*'))
+            .is_some_and(|tok| tok.kind() == Kind::Other('*'))
         {
             let star_is_a_mode = citation_mode(name).is_some()
                 || multi_citation_mode(name).is_some()
@@ -170,18 +170,18 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut tokens = self.scan();
         if !tokens
             .next()
-            .is_some_and(|token| token.kind == Kind::Other('<'))
+            .is_some_and(|token| token.kind() == Kind::Other('<'))
         {
             return;
         }
         let close = tokens
             .take_while(|token| {
                 !matches!(
-                    token.kind,
+                    token.kind(),
                     Kind::Par | Kind::Newline | Kind::Open | Kind::Close
                 )
             })
-            .position(|token| token.kind == Kind::Other('>'));
+            .position(|token| token.kind() == Kind::Other('>'));
         if let Some(close) = close {
             for _ in 0..close + 2 {
                 self.bump();
@@ -230,7 +230,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             "vbox" if self.raw_tex() => self.unknown_inline(source, out)?,
             "vbox" => {
                 self.skip_word_spaces();
-                if self.peek_raw().is_some_and(|tok| tok.kind == Kind::Open) {
+                if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
                     out.append(Inlines(self.argument_inlines_untrimmed()?));
                 }
             }
@@ -431,18 +431,15 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             "verb" if depth > 0 && self.expanded_verb(out)? => {}
             "verb" => match self.peek_raw() {
-                Some(Tok {
-                    kind: Kind::Verb { .. },
-                    ..
-                }) => {}
+                Some(tok) if matches!(tok.kind(), Kind::Verb { .. }) => {}
                 Some(tok)
-                    if matches!(tok.kind, Kind::Newline | Kind::Par)
+                    if matches!(tok.kind(), Kind::Newline | Kind::Par)
                         && self.tok_text(tok).starts_with('\n') =>
                 {
                     return Err(self.error_at(tok, "unexpected \n"));
                 }
                 Some(tok) => {
-                    let line = tok.line;
+                    let (line, _) = self.tok_position(tok);
                     self.stop_at(line + 1, 1, "unexpected ()")?;
                 }
                 None => self.ends_inside("unexpected ()")?,
@@ -539,7 +536,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else if let Some(mode) = citation_mode(name) {
                     let starred = self
                         .peek_raw()
-                        .is_some_and(|tok| tok.kind == Kind::Other('*'));
+                        .is_some_and(|tok| tok.kind() == Kind::Other('*'));
                     let star = citation_star(name);
                     let mode = if starred && star == Star::SuppressAuthor {
                         CitationMode::SuppressAuthor
@@ -568,7 +565,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.tex_length()?;
             if name != "kern" {
                 for keyword in ["plus", "minus"] {
-                    let next = self.scan().find(|tok| tok.kind != Kind::Space);
+                    let next = self.scan().find(|tok| tok.kind() != Kind::Space);
                     if next.is_some_and(|tok| self.tok_text(tok) == keyword) {
                         self.skip_word_spaces();
                         self.bump();

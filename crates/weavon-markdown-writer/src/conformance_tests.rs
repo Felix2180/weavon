@@ -697,11 +697,13 @@ fn image_label_note_repeats_have_depth_and_document_limits() {
     let image_note = |body| image(vec![Inline::Note(vec![body])]);
     // Pandoc 3.13 doubles the notes at each level of labels inside labels
     // (16 for 4 levels). The writer repeats a label up to 3 levels deep.
-    let labels_in_labels = (0..4).fold(vec![Inline::Note(vec![para("deep note")])], |inner, _| {
-        vec![image(inner)]
-    });
-    let actual = write("markdown", vec![Block::Para(labels_in_labels)]);
-    assert_eq!(actual.matches(": deep note").count(), 8);
+    for levels in [4, 40] {
+        let labels = (0..levels).fold(vec![Inline::Note(vec![para("deep note")])], |inner, _| {
+            vec![image(inner)]
+        });
+        let actual = write("markdown", vec![Block::Para(labels)]);
+        assert_eq!(actual.matches(": deep note").count(), 8, "{levels} levels");
+    }
 
     // A note is written after its label, so a label in a note is not inside
     // the outer label: 5 levels give the 32 copies of Pandoc 3.13.

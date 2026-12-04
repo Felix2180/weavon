@@ -25,7 +25,7 @@ use std::io::ErrorKind;
 use weavon_ast::json::{JsonKind, JsonValue, parse_value};
 use weavon_ast::walk::{Visitor, query};
 use weavon_ast::{Inline, MetaValue, Pandoc};
-use weavon_core::{ByteSpan, Context, Diagnostic, Error, FileId, Result};
+use weavon_core::{ByteSpan, Context, Diagnostic, Error, FetchRequest, FileId, Result};
 
 /// The default path of the lockfile.
 pub const DEFAULT_LOCKFILE: &str = "weavon-citations.lock.json";
@@ -662,18 +662,35 @@ fn fetch_limit(context: &Context) -> usize {
     MAX_FETCH_BYTES.min(usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX))
 }
 
+/// The longest time for one request of the resolver.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Fetches a URL and returns its body, or a message for a reply over
-/// [`fetch_limit`].
+/// [`fetch_limit`] or a status that is not 2xx.
+///
+/// The request goes through [`weavon_core::Host::fetch`], so a host that
+/// checks URLs, for example [`weavon_core::PolicyHost`], checks each redirect.
 fn fetch_body(url: &str, accept: &str, context: &mut Context) -> Result<Vec<u8>> {
     let headers = [("Accept".into(), accept.into())];
     let limit = fetch_limit(context);
-    let (body, _) = context.host().fetch_url(url, &headers)?;
-    if body.len() > limit {
+    let request = FetchRequest {
+        max_bytes: u64::try_from(limit).unwrap_or(u64::MAX),
+        timeout: Some(FETCH_TIMEOUT),
+        ..FetchRequest::new(url, &headers)
+    };
+    let response = context.host().fetch(&request)?;
+    if !response.is_success() {
+        return Err(Error::Http {
+            url: url.into(),
+            message: format!("the server gives the HTTP status {}", response.status).into(),
+        });
+    }
+    if response.body.len() > limit {
         return Err(Error::Parse(
             format!("{url}: the reply has more than {limit} bytes").into(),
         ));
     }
-    Ok(body)
+    Ok(response.body)
 }
 
 /// Fetches the record of one key and returns its entry.
@@ -731,8 +748,11 @@ fn fetch_entry(key: &str, scheme: &str, id: &str, context: &mut Context) -> Resu
     Ok(entry)
 }
 
+/// Returns the `Accept` header of a request. For a DOI, the resolver asks
+/// for CSL JSON first; the Crossref reply with a `message` object also works.
 fn accept(scheme: &str) -> &'static str {
     match scheme {
+        "doi" => "application/vnd.citationstyles.csl+json, application/json;q=0.9",
         "arxiv" => "application/atom+xml",
         _ => "application/json",
     }

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::format::{Source, Sources};
 use crate::logging::SourcePos;
 
 #[test]
@@ -57,6 +58,57 @@ fn term_uses_english_only_when_the_table_is_unset() {
             LogMessage::NoTranslation("ListOfFigures".into()),
         ]
     );
+}
+
+#[test]
+fn a_lazy_translation_table_loads_once_on_the_first_term() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let loader = |loads: &Arc<AtomicUsize>| -> crate::TranslationLoader {
+        let loads = Arc::clone(loads);
+        Box::new(move |context: &mut Context| {
+            loads.fetch_add(1, Ordering::SeqCst);
+            context.set_translations(Some([("Figure".into(), "Abbildung".into())].into()));
+        })
+    };
+    let mut context = Context::pure();
+    context.set_translations(Some([("Figure".into(), "Figur".into())].into()));
+    context.set_lazy_translations(loader(&loads));
+    assert!(context.has_pending_translations());
+    assert!(context.state.translations.is_none());
+    assert_eq!(loads.load(Ordering::SeqCst), 0);
+    assert_eq!(context.term(Term::Figure), "Abbildung");
+    assert_eq!(context.term(Term::Figure), "Abbildung");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    assert!(!context.has_pending_translations());
+
+    // An explicit table replaces a loader that did not run.
+    context.set_lazy_translations(loader(&loads));
+    context.set_translations(None);
+    assert_eq!(context.term(Term::Figure), "Figure");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    // A loader can report a missing table; the first term reports it once.
+    context.set_lazy_translations(Box::new(|context: &mut Context| {
+        context.set_translation_missing("xx".into(), "translations/xx.yaml".into());
+    }));
+    assert!(context.log().is_empty());
+    assert!(context.term(Term::Figure).is_empty());
+    assert_eq!(
+        context.log(),
+        [
+            LogMessage::CouldNotLoadTranslations("xx".into(), "translations/xx.yaml".into()),
+            LogMessage::NoTranslation("Figure".into()),
+        ]
+    );
+
+    // A conversion without a term never runs the loader.
+    let mut context = Context::pure();
+    context.set_lazy_translations(loader(&loads));
+    drop(context);
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -731,12 +783,304 @@ fn native_host_runs_a_process_with_input_and_the_changed_environment() {
     }
 }
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+))]
 #[test]
-fn native_host_has_no_processor_time_yet() {
+fn native_host_gives_a_processor_time_that_does_not_decrease() {
+    let first = NativeHost.processor_time().unwrap();
+    let mut spin = 0u64;
+    for index in 0..2_000_000u64 {
+        spin = spin.wrapping_mul(31).wrapping_add(index);
+    }
+    std::hint::black_box(spin);
+    let second = NativeHost.processor_time().unwrap();
+    assert!(second >= first);
+    assert!(second > std::time::Duration::ZERO);
+    let scoped_first = ScopedNativeHost::new().processor_time().unwrap();
+    let scoped_second = ScopedNativeHost::new().processor_time().unwrap();
+    assert!(scoped_first >= second);
+    assert!(scoped_second >= scoped_first);
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+)))]
+#[test]
+fn native_host_has_no_safe_processor_clock_on_this_system() {
     assert_eq!(
         NativeHost.processor_time().unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn the_network_of_the_native_host_is_disabled_by_default() {
+    assert_eq!(
+        ConfiguredNativeHost::default().network(),
+        NetworkPolicy::Disabled
+    );
+    for error in [
+        NativeHost
+            .fetch_url("http://127.0.0.1:9/", &[])
+            .unwrap_err(),
+        ConfiguredNativeHost::default()
+            .fetch_url("http://127.0.0.1:9/", &[])
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.exit_code(), 61);
+        assert!(
+            error
+                .to_string()
+                .contains("network access is not available")
+        );
+    }
+    // Each host has its own policy: an enabled host does not enable
+    // another host.
+    let enabled = ConfiguredNativeHost::new(NetworkPolicy::Enabled);
+    assert_eq!(enabled.network(), NetworkPolicy::Enabled);
+    assert!(enabled.supports_single_hop_fetch());
+    assert_eq!(
+        ConfiguredNativeHost::default().network(),
+        NetworkPolicy::Disabled
+    );
+}
+
+#[test]
+fn sources_borrow_one_text_that_ends_with_a_newline() {
+    use std::borrow::Cow;
+    let cases: [(Sources, &str, bool); 5] = [
+        (Sources(Vec::new()), "", true),
+        (Sources::from_text(""), "", true),
+        (Sources::from_text("a\n"), "a\n", true),
+        (Sources::from_text("a"), "a\n", false),
+        (
+            Sources(vec![
+                Source {
+                    name: "x".into(),
+                    text: "a\n".into(),
+                },
+                Source {
+                    name: "y".into(),
+                    text: "b".into(),
+                },
+            ]),
+            "a\n\nb\n",
+            false,
+        ),
+    ];
+    for (sources, expected, borrowed) in cases {
+        let text = sources.as_cow();
+        assert_eq!(text, expected);
+        assert_eq!(text, sources.concat().as_str());
+        assert_eq!(matches!(text, Cow::Borrowed(_)), borrowed, "{expected:?}");
+    }
+}
+
+/// A small HTTP server on 127.0.0.1 for the tests of the `curl` transport.
+/// It answers each connection by path, until the test process ends.
+fn start_http_server() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return 0;
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            let mut token = String::new();
+            let mut agent = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("x-token") {
+                        token = value.trim().to_owned();
+                    } else if name.eq_ignore_ascii_case("user-agent") {
+                        agent = value.trim().to_owned();
+                    }
+                }
+            }
+            let path = request_line.split(' ').nth(1).unwrap_or("/").to_owned();
+            let (status, location, body) = match path.as_str() {
+                "/escape" => (
+                    302,
+                    format!("http://localhost:{port}/secret"),
+                    String::new(),
+                ),
+                "/relative" => (301, "/ok".to_owned(), String::new()),
+                "/loop" => (302, "/loop".to_owned(), String::new()),
+                "/file" => (302, "file:///etc/passwd".to_owned(), String::new()),
+                "/ok" => (200, String::new(), format!("token={token};agent={agent}")),
+                "/big" => (200, String::new(), "x".repeat(4096)),
+                "/secret" => (200, String::new(), "secret".to_owned()),
+                _ => (404, String::new(), "missing".to_owned()),
+            };
+            let mut response = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            if !location.is_empty() {
+                response.push_str(&format!("Location: {location}\r\n"));
+            }
+            response.push_str("\r\n");
+            response.push_str(&body);
+            let mut stream = &stream;
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    port
+}
+
+fn curl_is_available() -> bool {
+    std::process::Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// A host whose fetch sends one request through `curl`, as the native host
+/// does with the network enabled, but without the policy of the process.
+struct CurlHost;
+
+impl Host for CurlHost {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        assert_eq!(
+            request.max_redirects, 0,
+            "the policy host follows redirects"
+        );
+        super::net::curl_fetch_once(&mut NativeHost, request)
+    }
+}
+
+#[test]
+fn curl_transport_sends_headers_on_standard_input_and_follows_redirects_in_rust() {
+    if !curl_is_available() {
+        return;
+    }
+    let port = start_http_server();
+    assert_ne!(port, 0);
+    let base = format!("http://127.0.0.1:{port}");
+    let headers = [(Text::from("X-Token"), Text::from("s3cret"))];
+
+    let ok = format!("{base}/ok");
+    let response =
+        super::net::curl_fetch_once(&mut NativeHost, &FetchRequest::new(&ok, &headers)).unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type.as_deref(), Some("text/plain"));
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        format!("token=s3cret;agent={}", super::net::USER_AGENT)
+    );
+
+    let relative = format!("{base}/relative");
+    let followed = follow_redirects(
+        &FetchRequest::new(&relative, &headers),
+        |hop| super::net::curl_fetch_once(&mut NativeHost, hop),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(followed.status, 200);
+    assert_eq!(followed.final_url, ok);
+
+    let missing = format!("{base}/nothing");
+    let not_found =
+        super::net::curl_fetch_once(&mut NativeHost, &FetchRequest::new(&missing, &[])).unwrap();
+    assert_eq!(not_found.status, 404);
+
+    let big = format!("{base}/big");
+    let limited = FetchRequest {
+        max_bytes: 100,
+        ..FetchRequest::new(&big, &[])
+    };
+    let error = super::net::curl_fetch_once(&mut NativeHost, &limited).unwrap_err();
+    assert!(error.to_string().contains("exceeds 100 bytes"), "{error}");
+}
+
+#[test]
+fn policy_host_checks_each_redirect_hop_against_the_allow_list() {
+    if !curl_is_available() {
+        return;
+    }
+    let port = start_http_server();
+    assert_ne!(port, 0);
+    let base = format!("http://127.0.0.1:{port}");
+    let policy = CapabilityPolicy::deny_all().allow_network_host("127.0.0.1");
+    let mut host = PolicyHost::new(CurlHost, policy);
+
+    let (body, mime) = host.fetch_url(&format!("{base}/relative"), &[]).unwrap();
+    assert!(String::from_utf8_lossy(&body).starts_with("token=;agent=weavon/"));
+    assert_eq!(mime.as_deref(), Some("text/plain"));
+
+    // The server sends the client to `localhost`, a name outside the list.
+    let escape = host.fetch_url(&format!("{base}/escape"), &[]).unwrap_err();
+    let Error::Http { url, message } = &escape else {
+        panic!("{escape}");
+    };
+    assert_eq!(url.as_str(), format!("http://localhost:{port}/secret"));
+    assert_eq!(message, "the capability policy does not permit this fetch");
+
+    let file = host.fetch_url(&format!("{base}/file"), &[]).unwrap_err();
+    assert!(file.to_string().contains("is not valid"), "{file}");
+    let endless = host.fetch_url(&format!("{base}/loop"), &[]).unwrap_err();
+    assert!(
+        endless.to_string().contains("too many redirects"),
+        "{endless}"
+    );
+    let missing = host.fetch_url(&format!("{base}/none"), &[]).unwrap_err();
+    assert!(missing.to_string().contains("HTTP status 404"), "{missing}");
+
+    let one_hop = host
+        .fetch(&FetchRequest::new(&format!("{base}/escape"), &[]).no_redirects())
+        .unwrap();
+    assert_eq!(one_hop.status, 302);
+    assert_eq!(
+        one_hop.location.as_deref(),
+        Some(format!("http://localhost:{port}/secret").as_str())
+    );
+}
+
+#[test]
+fn policy_host_compares_ip_addresses_in_canonical_form() {
+    struct Echo;
+    impl Host for Echo {
+        fn supports_single_hop_fetch(&self) -> bool {
+            true
+        }
+        fn fetch_url(&mut self, url: &str, _: &[(Text, Text)]) -> Result<(Vec<u8>, Option<Text>)> {
+            Ok((url.as_bytes().to_vec(), None))
+        }
+    }
+    let policy = CapabilityPolicy::deny_all()
+        .allow_network_host("::1")
+        .allow_network_host("Example.ORG");
+    let mut host = PolicyHost::new(Echo, policy);
+    assert!(host.fetch_url("http://[0:0::1]:8080/a", &[]).is_ok());
+    assert!(host.fetch_url("https://example.org./a", &[]).is_ok());
+    assert!(host.fetch_url("http://[::2]/a", &[]).is_err());
+    assert!(host.fetch_url("http://2130706433/", &[]).is_err());
 }
 
 const UNSAFE_MEDIA_PATHS: [&str; 16] = [
@@ -1056,4 +1400,297 @@ fn source_date_epoch_reads_the_host_only_in_native_mode() {
         .insert("SOURCE_DATE_EPOCH".into(), "soon".into());
     let mut native = Context::new(Box::new(bad)).with_compat(crate::CompatMode::Native);
     assert_eq!(native.source_date_epoch(), None);
+}
+
+fn redirect_to(status: u16, location: Option<&str>) -> FetchResponse {
+    FetchResponse {
+        status,
+        body: Vec::new(),
+        content_type: None,
+        final_url: Text::default(),
+        location: location.map(Text::from),
+    }
+}
+
+#[test]
+fn policy_host_refuses_a_host_that_can_follow_redirects_itself() {
+    // A host with only `fetch_url` can follow redirects that the policy
+    // never sees, so the policy host sends it no request.
+    struct Legacy(Arc<Mutex<u32>>);
+    impl Host for Legacy {
+        fn fetch_url(&mut self, url: &str, _: &[(Text, Text)]) -> Result<(Vec<u8>, Option<Text>)> {
+            *self.0.lock().unwrap() += 1;
+            Ok((url.as_bytes().to_vec(), None))
+        }
+    }
+    let calls = Arc::new(Mutex::new(0));
+    let policy = CapabilityPolicy::deny_all().allow_network_host("example.org");
+    let mut host = PolicyHost::new(Legacy(Arc::clone(&calls)), policy);
+    assert!(!Legacy(Arc::clone(&calls)).supports_single_hop_fetch());
+    let error = host.fetch_url("https://example.org/a", &[]).unwrap_err();
+    assert!(
+        error.to_string().contains("cannot check the redirects"),
+        "{error}"
+    );
+    assert_eq!(*calls.lock().unwrap(), 0);
+    // Each wrapper gives the answer of its inner host.
+    assert!(host.supports_single_hop_fetch());
+    assert!(
+        !super::RecordingHost::new(Legacy(Arc::clone(&calls)))
+            .0
+            .supports_single_hop_fetch()
+    );
+    assert!(
+        super::RecordingHost::new(PureHost::default())
+            .0
+            .supports_single_hop_fetch()
+    );
+    assert!(NativeHost.supports_single_hop_fetch());
+}
+
+#[test]
+fn a_redirect_to_another_origin_removes_the_credentials() {
+    let headers = [
+        (Text::from("Authorization"), Text::from("Bearer t")),
+        (Text::from("cookie"), Text::from("s=1")),
+        (Text::from("PROXY-AUTHORIZATION"), Text::from("Basic x")),
+        (Text::from("Accept"), Text::from("image/png")),
+    ];
+    let request = FetchRequest::new("https://a.example/1", &headers);
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    follow_redirects(
+        &request,
+        |hop| {
+            seen.push((
+                hop.url.to_owned(),
+                hop.headers
+                    .iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect(),
+            ));
+            Ok(match hop.url {
+                // The same origin keeps each header.
+                "https://a.example/1" => redirect_to(302, Some("/2")),
+                // Another port is another origin.
+                "https://a.example/2" => redirect_to(302, Some("https://a.example:8443/3")),
+                // Back to the first origin: the credentials stay removed.
+                "https://a.example:8443/3" => redirect_to(302, Some("https://a.example/4")),
+                _ => redirect_to(200, None),
+            })
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let all = ["Authorization", "cookie", "PROXY-AUTHORIZATION", "Accept"];
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "https://a.example/1".to_owned(),
+                all.iter().map(|s| (*s).to_owned()).collect()
+            ),
+            (
+                "https://a.example/2".to_owned(),
+                all.iter().map(|s| (*s).to_owned()).collect()
+            ),
+            (
+                "https://a.example:8443/3".to_owned(),
+                vec!["Accept".to_owned()]
+            ),
+            ("https://a.example/4".to_owned(), vec!["Accept".to_owned()]),
+        ]
+    );
+    // Another scheme and another host are other origins too.
+    for target in ["http://a.example/x", "https://b.example/x"] {
+        let mut last = Vec::new();
+        follow_redirects(
+            &request,
+            |hop| {
+                last = hop.headers.to_vec();
+                Ok(if hop.url == request.url {
+                    redirect_to(301, Some(target))
+                } else {
+                    redirect_to(200, None)
+                })
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(last.len(), 1, "{target}");
+    }
+}
+
+#[test]
+fn the_time_limit_covers_the_full_redirect_chain() {
+    let timeout = std::time::Duration::from_millis(400);
+    let request = FetchRequest {
+        timeout: Some(timeout),
+        ..FetchRequest::new("https://a.example/0", &[])
+    };
+    let mut limits = Vec::new();
+    let error = follow_redirects(
+        &request,
+        |hop| {
+            limits.push(hop.timeout);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            Ok(redirect_to(302, Some("/again")))
+        },
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("exceeded its time limit"),
+        "{error}"
+    );
+    // Three hops of 150 ms use the 400 ms, not ten hops of 400 ms each.
+    assert!((2..=3).contains(&limits.len()), "{limits:?}");
+    assert_eq!(
+        limits.first().copied().flatten().map(|t| t <= timeout),
+        Some(true)
+    );
+    let times: Vec<_> = limits.iter().flatten().collect();
+    assert!(times.windows(2).all(|pair| pair[1] < pair[0]), "{times:?}");
+}
+
+#[test]
+fn ssrf_protection_checks_each_address_and_pins_it() {
+    use std::net::IpAddr;
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let no_dns = |_: &str, _: u16| -> io::Result<Vec<IpAddr>> {
+        panic!("a literal address needs no resolver")
+    };
+    let pin = |url: &str, policy| super::net::pin_address(url, policy, no_dns);
+    // The default policy checks nothing.
+    assert_eq!(pin("http://10.0.0.1/", AddressPolicy::Any).unwrap(), None);
+    for url in [
+        "http://[fe80::1%25en0]/a",
+        "http://[fe80::1%en0]:80/a",
+        "http://[::ffff:127.0.0.1]/a",
+        "http://[::ffff:169.254.169.254]/a",
+        "http://[::127.0.0.1]/a",
+        "http://[64:ff9b::a00:1]/a",
+        "http://[2002:a00:1::]/a",
+        "http://[fc00::1]/a",
+        "http://[fe80::1]/a",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://100.64.0.1/",
+        "http://0.0.0.0/",
+        "http://127.0.0.1/",
+        "http://[::1]/",
+        "http://0x7f000001/",
+        "http://2130706433/",
+        "http://127.1/",
+        "http://0177.0.0.1/",
+        "http://a%2eb.example/",
+        "ftp://example.org/",
+    ] {
+        assert!(pin(url, AddressPolicy::Public).is_err(), "{url}");
+    }
+    assert!(
+        pin("http://127.0.0.1:8080/", AddressPolicy::PublicOrLoopback)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        pin("http://[::1]/", AddressPolicy::PublicOrLoopback)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        pin(
+            "http://[::ffff:127.0.0.1]/",
+            AddressPolicy::PublicOrLoopback
+        )
+        .is_ok()
+    );
+    assert!(pin("http://10.0.0.1/", AddressPolicy::PublicOrLoopback).is_err());
+    assert!(
+        pin("https://93.184.216.34/", AddressPolicy::Public)
+            .unwrap()
+            .is_some()
+    );
+
+    // A host name: each address of the answer must pass.
+    let answer = |addresses: Vec<IpAddr>| {
+        move |host: &str, port: u16| -> io::Result<Vec<IpAddr>> {
+            assert_eq!((host, port), ("cdn.example", 443));
+            Ok(addresses)
+        }
+    };
+    let pinned = super::net::pin_address(
+        "https://CDN.example/a.png",
+        AddressPolicy::Public,
+        answer(vec![ip("93.184.216.34"), ip("2606:2800:220:1::1")]),
+    )
+    .unwrap()
+    .unwrap();
+    let request =
+        FetchRequest::new("https://cdn.example/a.png", &[]).with_addresses(AddressPolicy::Public);
+    let arguments = super::net::curl_arguments_for_test(&request, Some(&pinned));
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--resolve" && pair[1] == "cdn.example:443:93.184.216.34"),
+        "{arguments:?}"
+    );
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--noproxy" && pair[1] == "*")
+    );
+    assert!(
+        super::net::pin_address(
+            "https://cdn.example/a.png",
+            AddressPolicy::Public,
+            answer(vec![ip("93.184.216.34"), ip("169.254.169.254")]),
+        )
+        .is_err()
+    );
+    assert!(
+        super::net::pin_address(
+            "https://cdn.example/a.png",
+            AddressPolicy::Public,
+            answer(vec![]),
+        )
+        .is_err()
+    );
+    // Without a policy, `curl` gets no `--resolve` and keeps the proxy.
+    let plain =
+        super::net::curl_arguments_for_test(&FetchRequest::new("https://cdn.example/", &[]), None);
+    assert!(!plain.iter().any(|a| a == "--resolve" || a == "--noproxy"));
+}
+
+#[test]
+fn curl_connects_only_to_the_checked_address() {
+    if !curl_is_available() {
+        return;
+    }
+    let port = start_http_server();
+    assert_ne!(port, 0);
+    let ok = format!("http://127.0.0.1:{port}/ok");
+    let public = FetchRequest::new(&ok, &[]).with_addresses(AddressPolicy::Public);
+    let error = super::net::curl_fetch_once(&mut NativeHost, &public).unwrap_err();
+    assert!(
+        error.to_string().contains("not a public address"),
+        "{error}"
+    );
+    // The test toggle permits the loopback server.
+    let local = public.with_addresses(AddressPolicy::PublicOrLoopback);
+    assert_eq!(
+        super::net::curl_fetch_once(&mut NativeHost, &local)
+            .unwrap()
+            .status,
+        200
+    );
+    // A name connects to the address that the check resolved, not to a
+    // second answer of the DNS.
+    let named = format!("http://pinned.invalid:{port}/ok");
+    let request = FetchRequest::new(&named, &[]).with_addresses(AddressPolicy::PublicOrLoopback);
+    let response = super::net::curl_fetch_once_with(&mut NativeHost, &request, |host, _| {
+        assert_eq!(host, "pinned.invalid");
+        Ok(vec!["127.0.0.1".parse().unwrap()])
+    })
+    .unwrap();
+    assert_eq!(response.status, 200);
 }

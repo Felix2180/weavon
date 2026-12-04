@@ -24,11 +24,9 @@ const HEADER: &str = "@@@ ";
 /// The runs that differ from the oracle for a reason that a row of
 /// `docs/ISSUES.md` records. The test fails when one of them becomes equal,
 /// so that the list stays exact.
-const KNOWN: [(&str, &str, &str); 4] = [
+const KNOWN: [(&str, &str, &str); 2] = [
     ("walk-error-error-in-walk", "walk-allkinds", "I-LUA-01"),
     ("walk-error-error-in-walk", "walk-deep", "I-LUA-01"),
-    ("system-cputime", "empty", "I-CONTRACTS-01"),
-    ("system-cputime", "small", "I-CONTRACTS-01"),
 ];
 
 /// Splits a file into its sections: the words of each header line and the

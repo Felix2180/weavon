@@ -34,7 +34,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let prefix = if has_unit
                 && self
                     .peek_raw()
-                    .is_some_and(|tok| tok.kind == Kind::Other('['))
+                    .is_some_and(|tok| tok.kind() == Kind::Other('['))
             {
                 self.bracket_inlines()?.unwrap_or_default()
             } else {
@@ -90,13 +90,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.skip_spaces();
         if self
             .peek_raw()
-            .is_some_and(|tok| matches!(tok.kind, Kind::Other('+' | '-')))
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Other('+' | '-')))
         {
             self.bump();
         }
         let is_digits = |parser: &Self| {
             parser.peek_raw().is_some_and(|tok| {
-                tok.kind == Kind::Letters
+                tok.kind() == Kind::Letters
                     && parser.tok_text(tok).bytes().all(|b| b.is_ascii_digit())
             })
         };
@@ -106,7 +106,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         let decimal = self
             .peek_raw()
-            .is_some_and(|tok| tok.kind == Kind::Other('.'));
+            .is_some_and(|tok| tok.kind() == Kind::Other('.'));
         if decimal {
             self.bump();
         }
@@ -227,10 +227,10 @@ fn append_measurement_unit(
     input: &str,
     pool: &TextPool,
 ) {
-    if !tokens.iter().any(|token| token.kind == Kind::Word) {
+    if !tokens.iter().any(|token| token.kind() == Kind::Word) {
         let mut tokens = tokens.iter().peekable();
         while let Some(token) = tokens.next() {
-            match token.kind {
+            match token.kind() {
                 Kind::Other('.') | Kind::Space | Kind::Tilde => out.push_str(NBSP),
                 Kind::Sup | Kind::Sub => {
                     let raw = unit_power(&mut tokens, input, pool);
@@ -239,7 +239,7 @@ fn append_measurement_unit(
                         value.push(if ch == '-' { '−' } else { ch });
                     }
                     let text = vec![Inline::Str(value)];
-                    out.push(if token.kind == Kind::Sup {
+                    out.push(if token.kind() == Kind::Sup {
                         Inline::Superscript(text)
                     } else {
                         Inline::Subscript(text)
@@ -253,7 +253,7 @@ fn append_measurement_unit(
     }
     let mut tokens = tokens
         .iter()
-        .filter(|tok| tok.kind != Kind::Comment)
+        .filter(|tok| tok.kind() != Kind::Comment)
         .peekable();
     let mut first = true;
     while tokens.peek().is_some() {
@@ -263,7 +263,7 @@ fn append_measurement_unit(
                 .is_some()
         };
         while tokens
-            .next_if(|tok| matches!(tok.kind, Kind::Space | Kind::Newline | Kind::Par))
+            .next_if(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Par))
             .is_some()
         {}
         if tokens.peek().is_none() {
@@ -289,7 +289,7 @@ fn append_measurement_unit(
         let Some(base) = tokens.next() else {
             break;
         };
-        match base.kind {
+        match base.kind() {
             Kind::Word => {
                 if let Some(name) = base.word(input, pool) {
                     unit.push_str(unit_symbol(name));
@@ -299,7 +299,7 @@ fn append_measurement_unit(
             _ => {
                 unit.push_str(base.text(input, pool));
                 while let Some(tok) =
-                    tokens.next_if(|tok| matches!(tok.kind, Kind::Letters | Kind::Other(_)))
+                    tokens.next_if(|tok| matches!(tok.kind(), Kind::Letters | Kind::Other(_)))
                 {
                     unit.push_str(tok.text(input, pool));
                 }
@@ -343,7 +343,7 @@ fn unit_power<'a>(
     input: &str,
     pool: &TextPool,
 ) -> Text {
-    if tokens.next_if(|tok| tok.kind == Kind::Open).is_none() {
+    if tokens.next_if(|tok| tok.kind() == Kind::Open).is_none() {
         return tokens
             .next()
             .map_or_else(Text::default, |tok| Text::new(tok.text(input, pool)));
@@ -351,7 +351,7 @@ fn unit_power<'a>(
     let mut depth = 1usize;
     let mut power = Text::default();
     for tok in tokens {
-        match tok.kind {
+        match tok.kind() {
             Kind::Open => depth += 1,
             Kind::Close => {
                 depth -= 1;

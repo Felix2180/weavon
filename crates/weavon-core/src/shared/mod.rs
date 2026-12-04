@@ -15,8 +15,13 @@
 //! the oracle results that the test `tests/shared_replay.rs` replays.
 //! `tools/abbreviations.py` writes the abbreviation table and its sample.
 //! `tools/shared_nfc.py` writes the NFC tables and their oracle results.
+//! `build.rs` compresses the cold tables in `data/`: the crate inflates each
+//! one on its first use.
 
 mod abbreviations;
+#[cfg(test)]
+#[rustfmt::skip]
+mod classes_reference;
 #[rustfmt::skip]
 mod abbreviation_table;
 pub mod chunks;
@@ -42,7 +47,7 @@ pub use abbreviations::default_abbreviations;
 pub use date::civil_date;
 pub use digest::{sha256, sha256_hex, sha256_parts};
 pub use emoji::{alias_from_emoji, emoji_from_alias, replace_emoji_with_aliases};
-pub use entities::{named_entity, numeric_entity};
+pub use entities::{entity_name, named_entity, numeric_entity};
 pub use identifiers::{
     CommonmarkIdentifierSet, IdentifierSet, auto_identifier, commonmark_auto_identifier,
     is_haskell_alphanum, is_haskell_space,

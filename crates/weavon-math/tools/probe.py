@@ -4,7 +4,7 @@
 Usage: probe.py generate OUT.tsv      generate the formula set and record it
        probe.py record IN.txt OUT.tsv record the formulas of IN.txt (KIND<TAB>TEX,
                                       with TEX escaped as in the output)
-       probe.py table IN.tsv OUT.rs   write the tables of src/symbols.rs from the results
+       probe.py table IN.tsv OUT.rs   write the tables of data/symbols.rs from the results
        probe.py check IN.tsv N        compare N batch results with single runs
 
 The formula set holds the oracle matrices (one rule in each formula), each
@@ -709,78 +709,6 @@ def symbol_chars(entries):
     return sorted({text for cls, text, _ in entries.values() if len(text) == 1 and ord(text) > 127})
 
 
-SYMBOL_ACCESS = """/// The commands that stand for one symbol, sorted by name: the name, the
-/// class, the MathML text and the text of the inline list.
-pub(crate) fn symbols() -> impl Iterator<Item = (&'static str, Class, &'static str, &'static str)> {
-    SYMBOLS
-        .iter()
-        .map(|&(name, class, mathml, inline)| (text(name), class, text(mathml), text(inline)))
-}
-
-/// Returns the class and the MathML text of a command that stands for one symbol.
-pub(crate) fn symbol(name: &str) -> Option<(Class, &'static str)> {
-    let index = SYMBOLS
-        .binary_search_by(|&(key, ..)| text(key).cmp(name))
-        .ok()?;
-    SYMBOLS
-        .get(index)
-        .map(|&(_, class, mathml, _)| (class, text(mathml)))
-}
-
-/// The character pairs of a `mathvariant` value.
-pub(crate) fn variant_chars(variant: &str) -> &'static [(char, char)] {
-    let Ok(index) = VARIANTS.binary_search_by(|&(name, _)| text(name).cmp(variant)) else {
-        return &[];
-    };
-    let Some(&(_, (start, end))) = VARIANTS.get(index) else {
-        return &[];
-    };
-    VARIANT_CHARS
-        .get(usize::from(start)..usize::from(end))
-        .unwrap_or(&[])
-}
-
-/// The symbol that `\\not` makes from a symbol.
-pub(crate) fn negation(base: &str) -> Option<&'static str> {
-    let index = NEGATIONS
-        .binary_search_by(|&(key, _)| text(key).cmp(base))
-        .ok()?;
-    NEGATIONS.get(index).map(|&(_, negated)| text(negated))
-}
-
-/// Returns `true` when `symbol` is an accent above or below a base.
-pub(crate) fn is_accent_symbol(symbol: &str) -> bool {
-    ACCENT_SYMBOLS
-        .binary_search_by(|&span| text(span).cmp(symbol))
-        .is_ok()
-}
-
-/// Returns `true` when `name` is accepted by `\\left`, `\\right` or `\\middle`.
-pub(crate) fn is_delimiter(name: &str) -> bool {
-    DELIMITERS
-        .binary_search_by(|&span| text(span).cmp(name))
-        .is_ok()
-}
-
-/// Returns `true` when `name` is accepted by a sizing command (`\\big`, etc.).
-pub(crate) fn is_sized_delimiter(name: &str) -> bool {
-    SIZED
-        .binary_search_by(|&span| text(span).cmp(name))
-        .is_ok()
-}
-
-/// A string of `SYMBOL_TEXT` (or a slice of `VARIANT_CHARS`): start and end offsets.
-type Span = (u16, u16);
-
-fn text((start, end): Span) -> &'static str {
-    SYMBOL_TEXT
-        .get(usize::from(start)..usize::from(end))
-        .unwrap_or_default()
-}
-
-"""
-
-
 def write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters, sized):
     names = sorted(entries)
     variant_names = sorted(pairs)
@@ -802,10 +730,9 @@ def write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters
     siz_start = len(strings)
     strings += sized
     text, spans = pack(strings)
-    f.write(SYMBOL_ACCESS)
-    write_text(f, "SYMBOL_TEXT", "The text of the packed symbol tables.", text, visibility="")
-    f.write("/// The rows of [`symbols`], with spans of `SYMBOL_TEXT`.\n"
-            "static SYMBOLS: [(Span, Class, Span, Span); %d] = [\n" % len(names))
+    write_text(f, "SYMBOL_TEXT", "The text of the packed symbol tables.", text, visibility="pub(crate)")
+    f.write("/// The rows of the symbol table, with spans of `SYMBOL_TEXT`.\n"
+            "pub(crate) static SYMBOLS: [(Span, Class, Span, Span); %d] = [\n" % len(names))
     for i, name in enumerate(names):
         f.write("    (%s, Class::%s, %s, %s),\n" % (span(spans[3 * i]), entries[name][0],
                                                  span(spans[3 * i + 1]), span(spans[3 * i + 2])))
@@ -818,13 +745,13 @@ def write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters
             flat_chars.append((src, pairs[variant][src]))
         variant_ranges.append((start, len(flat_chars)))
     f.write("/// The flat `(plain, styled)` pairs of all `mathvariant` alphabets.\n"
-            "static VARIANT_CHARS: [(char, char); %d] = [\n" % len(flat_chars))
+            "pub(crate) static VARIANT_CHARS: [(char, char); %d] = [\n" % len(flat_chars))
     for src, dst in flat_chars:
         f.write("    ('\\u{%x}', '\\u{%x}'),\n" % (ord(src), ord(dst)))
     f.write("];\n\n"
             "/// Each `mathvariant` name (span of `SYMBOL_TEXT`) and its slice of `VARIANT_CHARS`,\n"
             "/// sorted by variant name.\n"
-            "static VARIANTS: [(Span, Span); %d] = [\n" % len(variant_names))
+            "pub(crate) static VARIANTS: [(Span, Span); %d] = [\n" % len(variant_names))
     for i, rng in enumerate(variant_ranges):
         f.write("    (%s, %s),\n" % (span(spans[var_start + i]), span(rng)))
     f.write("];\n\n"
@@ -836,27 +763,27 @@ def write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters
         f.write("    ('\\u{%x}', Class::%s),\n" % (ord(c), chars[c]))
     f.write("];\n\n"
             "/// The symbol that `\\not` makes from a symbol, sorted by the first text.\n"
-            "static NEGATIONS: [(Span, Span); %d] = [\n" % len(neg_keys))
+            "pub(crate) static NEGATIONS: [(Span, Span); %d] = [\n" % len(neg_keys))
     for i in range(len(neg_keys)):
         f.write("    (%s, %s),\n" % (span(spans[neg_start + 2 * i]), span(spans[neg_start + 2 * i + 1])))
     f.write("];\n\n"
             "/// The symbols that are an accent above or below a base (the result of\n"
             "/// `\\\\sum_{\\\\X}` in display math), sorted.\n"
-            "static ACCENT_SYMBOLS: [Span; %d] = [\n" % len(accent_list))
+            "pub(crate) static ACCENT_SYMBOLS: [Span; %d] = [\n" % len(accent_list))
     for sp in spans[acc_start:acc_start + len(accent_list)]:
         f.write("    %s,\n" % span(sp))
     f.write("];\n")
     for doc, name, start_idx, count in (
             ("The commands that `\\\\left`, `\\\\right` and `\\\\middle` take", "DELIMITERS", del_start, len(delimiters)),
             ("The commands that a size command takes", "SIZED", siz_start, len(sized))):
-        f.write("\n/// %s as a delimiter,\n/// sorted by name.\nstatic %s: [Span; %d] = [\n" % (doc, name, count))
+        f.write("\n/// %s as a delimiter,\n/// sorted by name.\npub(crate) static %s: [Span; %d] = [\n" % (doc, name, count))
         for sp in spans[start_idx:start_idx + count]:
             f.write("    %s,\n" % span(sp))
         f.write("];\n")
 
 
 def table(tsv, out):
-    """Write the tables of `src/symbols.rs` from the recorded results."""
+    """Write the tables of `data/symbols.rs` from the recorded results."""
     rows = read_rows(tsv)
     entries = symbol_entries(rows)
     pairs = variants(rows)
@@ -886,9 +813,9 @@ def table(tsv, out):
         if base:
             negations[base] = html_unescape(mo.group(1))
     with open(out, "w", encoding="utf-8") as f:
-        f.write("//! The tables of observed oracle results. `tools/probe.py table` writes this\n"
-                "//! file from `tests/oracle.tsv`.\n\n"
-                "use crate::tree::Class;\n\n")
+        f.write("//! Symbol data from the oracle results in `tests/oracle.tsv`.\n\n"
+                "use crate::class::Class;\n\n"
+                "type Span = (u16, u16);\n\n")
         write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters, sized)
     print("probe.py: %d commands, %d characters, %d variants, %d negations, %d delimiters" %
           (len(entries), len(chars), len(pairs), len(negations), len(delimiters)), file=sys.stderr)
