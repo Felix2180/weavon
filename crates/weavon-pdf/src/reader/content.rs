@@ -496,18 +496,16 @@ impl Interpreter<'_, '_> {
         let mut advance = 0.0;
         let mut full_budget = false;
         font.glyphs(bytes, |glyph| {
-            if full_budget {
-                return;
-            }
             for c in glyph.text.chars().filter(|c| !c.is_control() || *c == '\t') {
                 if text.len() + c.len_utf8() > left {
                     full_budget = true;
-                    return;
+                    return false;
                 }
                 text.push(c);
             }
             let spacing = if glyph.is_space { word_spacing } else { 0.0 };
             advance += (glyph.width * size + char_spacing + spacing) * scale;
+            true
         });
         self.advance(advance);
         let (end_x, _) = self.point();

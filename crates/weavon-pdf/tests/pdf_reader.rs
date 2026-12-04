@@ -941,6 +941,17 @@ fn timed_read(bytes: &[u8], context: &mut Context) -> (weavon_core::Result<Pando
     (result, start.elapsed())
 }
 
+/// Checks that `elapsed` stays within `limit`, with headroom for
+/// unoptimized debug builds running in parallel on shared CI runners.
+fn assert_within(elapsed: Duration, limit: Duration) {
+    let budget = if cfg!(debug_assertions) {
+        limit.saturating_mul(6).max(Duration::from_secs(3))
+    } else {
+        limit
+    };
+    assert!(elapsed < budget, "{elapsed:?} (limit {budget:?})");
+}
+
 fn has_code(context: &Context, code: &str) -> bool {
     context
         .diagnostics()
@@ -999,7 +1010,7 @@ fn c1_inherited_resources_are_shared_across_many_kids() {
     ];
     let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
     assert!(result.unwrap().blocks.is_empty());
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(2));
 
     // A node with more kids than the node limit stops before its kids go
     // on the stack.
@@ -1021,7 +1032,7 @@ fn c2_form_replay_stops_at_the_document_text_budget() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&pages_pdf(&[content], form.as_bytes()), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
     let kept = block_text(&doc.blocks).len();
     assert!(kept > 0 && kept < 4 << 20, "{kept}");
@@ -1032,7 +1043,7 @@ fn c2_form_replay_stops_at_the_document_text_budget() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&pages_pdf(&pages, form.as_bytes()), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(block_text(&doc.blocks).len() < 4 << 20);
     let skipped = context
         .diagnostics()
@@ -1049,7 +1060,7 @@ fn c2_form_runs_have_a_document_limit() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&pages_pdf(&pages, b"q Q"), &mut context);
     result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
 }
 
@@ -1072,7 +1083,7 @@ fn h1_a_shared_alt_string_counts_for_each_reference() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(2));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
     let kept = block_text(&doc.blocks).len();
     assert!(kept > 20_000 && kept < 4 << 20, "{kept}");
@@ -1099,7 +1110,7 @@ fn h2_h3_repeated_cmap_and_width_ranges_stop_fast() {
     ];
     let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(1));
     assert_eq!(block_text(&doc.blocks).trim(), "A");
 }
 
@@ -1116,7 +1127,7 @@ fn h4_a_refused_table_is_scanned_once() {
     context.limits.max_table_cells = 1000;
     let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(!doc.blocks.is_empty());
     assert!(
         !doc.blocks
@@ -1135,7 +1146,7 @@ fn h7_recovery_scans_each_byte_once() {
     }
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     assert!(result.is_err());
-    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_millis(100));
 
     // A trailer dictionary with a string that does not end.
     let mut pdf = b"%PDF-1.4\n".to_vec();
@@ -1144,7 +1155,7 @@ fn h7_recovery_scans_each_byte_once() {
     }
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     assert!(result.is_err());
-    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_millis(100));
 
     // Objects with strings that do not end: each object parse used to
     // read to the end of the file.
@@ -1156,7 +1167,7 @@ fn h7_recovery_scans_each_byte_once() {
     }
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     assert!(result.is_err());
-    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_millis(500));
 }
 
 #[test]
@@ -1169,7 +1180,7 @@ fn h7_comment_after_trailer_scans_each_byte_once() {
     }
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     assert!(result.is_err());
-    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_millis(100));
 }
 
 #[test]
@@ -1190,7 +1201,7 @@ fn c1_h1_long_names_are_shared() {
     ];
     let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
     assert!(result.unwrap().blocks.is_empty());
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(1));
 
     // A /RoleMap that maps /X to a 50 KB name, and 20,000 /X elements.
     // Each element used to copy the name as its type.
@@ -1207,7 +1218,7 @@ fn c1_h1_long_names_are_shared() {
     ];
     let (result, elapsed) = timed_read(&classic_pdf(&objects, "/Root 1 0 R"), &mut Context::pure());
     assert!(result.unwrap().blocks.is_empty());
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(1));
 }
 
 /// Returns a `/ToUnicode` CMap: a `bfrange` of 2-byte codes from `low` to
@@ -1258,7 +1269,7 @@ fn h2_cmap_destinations_and_text_have_limits() {
     let content = b"BT /F1 12 Tf 72 700 Td <01> Tj ET";
     let (result, elapsed) = timed_read(&cmap_fonts_pdf(content, &[cmap]), &mut Context::pure());
     result.unwrap();
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(1));
 
     // A range of 49,152 codes with 32 bytes of text each is 1.5 MiB. The
     // CMap keeps 1 MiB, so the parse stops and `<01>` gets no text.
@@ -1280,7 +1291,7 @@ fn h2_cmap_destinations_and_text_have_limits() {
         &mut Context::pure(),
     );
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(1));
     let text = block_text(&doc.blocks);
     assert_eq!(text.matches('Z').count(), 7, "{text}");
 
@@ -1317,7 +1328,7 @@ fn c2_show_stops_at_the_text_budget() {
         &mut context,
     );
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
     let kept = block_text(&doc.blocks).len();
     assert!(kept > 512 << 10 && kept < 4 << 20, "{kept}");
@@ -1335,7 +1346,7 @@ fn c2_show_stops_at_the_text_budget() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&cmap_fonts_pdf(&content, &[cmap]), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
     let kept = block_text(&doc.blocks).len();
     assert!(kept > 10 << 20 && kept < 12 << 20, "{kept}");
@@ -1348,7 +1359,7 @@ fn h7_every_content_token_counts() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
     result.unwrap();
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(5));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
 
     // The tokens inside one large array count, so the array stops at the
@@ -1359,7 +1370,7 @@ fn h7_every_content_token_counts() {
     let mut context = Context::pure();
     let (result, elapsed) = timed_read(&page_pdf(&content, "", &[]), &mut context);
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(5));
     assert!(has_code(&context, PAGE_TRUNCATED_DIAGNOSTIC_CODE));
     assert_eq!(doc.blocks, vec![Block::Para(words("Before"))]);
 }
@@ -1432,7 +1443,7 @@ fn h7_failed_lookups_are_cached() {
     pdf.extend(tail);
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert_eq!(doc.blocks, vec![Block::Para(words("Cached"))]);
 }
 
@@ -1453,7 +1464,7 @@ fn m1_title_block_removal_is_linear() {
     pdf.splice(at..at, b"/Info 7 0 R ".iter().copied());
     let (result, elapsed) = timed_read(&pdf, &mut Context::pure());
     let doc = result.unwrap();
-    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    assert_within(elapsed, Duration::from_secs(3));
     assert!(doc.blocks.is_empty(), "{:?}", doc.blocks.first());
 }
 

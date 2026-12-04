@@ -239,8 +239,8 @@ impl Font {
         Ok(font)
     }
 
-    /// Calls `each` for each glyph of a string.
-    pub(crate) fn glyphs(&self, bytes: &[u8], mut each: impl FnMut(Glyph<'_>)) {
+    /// Calls `each` for each glyph of a string, stopping when it returns `false`.
+    pub(crate) fn glyphs(&self, bytes: &[u8], mut each: impl FnMut(Glyph<'_>) -> bool) {
         let mut position = 0usize;
         while position < bytes.len() {
             let (code, len) = if self.composite {
@@ -268,11 +268,13 @@ impl Font {
                     .unwrap_or("\u{FFFD}"),
                 None => "\u{FFFD}",
             };
-            each(Glyph {
+            if !each(Glyph {
                 text,
                 width,
                 is_space: len == 1 && code == 32,
-            });
+            }) {
+                break;
+            }
         }
     }
 
