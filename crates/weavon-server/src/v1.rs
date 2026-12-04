@@ -27,8 +27,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use serde::Deserialize;
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
+use weavon::ast::json::{JsonKind, JsonWriter, parse_value};
 use weavon::formats;
 use weavon::lint::{LintOptions, lint_document};
 use weavon::pipeline::{PipelineOptions, ReadDocument, convert_bytes, read_bytes};
@@ -162,8 +162,11 @@ impl Failure {
     }
 
     fn response(self) -> Response {
-        let body = serde_json::json!({ "error": self.message }).to_string();
-        Response::with_body(self.status, JSON, body)
+        let mut writer = JsonWriter::new();
+        writer.object(|w| {
+            w.field_str("error", &self.message);
+        });
+        Response::with_body(self.status, JSON, writer.into_string())
     }
 }
 
@@ -447,29 +450,109 @@ fn write_pdf(
 }
 
 /// The body of `POST /v1/diff`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct DiffRequest {
     old: String,
     new: String,
-    #[serde(default)]
     old_from: Option<String>,
-    #[serde(default)]
     new_from: Option<String>,
-    #[serde(default)]
     to: Option<String>,
-    #[serde(default)]
     author: Option<String>,
-    #[serde(default)]
     date: Option<String>,
+}
+
+impl DiffRequest {
+    fn parse(bytes: &[u8]) -> Result<Self, Failure> {
+        let invalid = |detail: &str| Failure::bad(format!("The JSON body is not valid: {detail}"));
+        let text = std::str::from_utf8(bytes).map_err(|error| invalid(&error.to_string()))?;
+        let tape = parse_value(text, 128).map_err(|error| invalid(&error.to_string()))?;
+        let root = tape.root();
+        let entries = root
+            .as_object()
+            .ok_or_else(|| invalid(&format!("expected Object, got {}", root.type_name())))?;
+        let mut old: Option<String> = None;
+        let mut new: Option<String> = None;
+        let mut old_from: Option<Option<String>> = None;
+        let mut new_from: Option<Option<String>> = None;
+        let mut to: Option<Option<String>> = None;
+        let mut author: Option<Option<String>> = None;
+        let mut date: Option<Option<String>> = None;
+        let opt_str = |key: &str, value: weavon::ast::json::JsonValue<'_>| match value.kind() {
+            JsonKind::Null => Ok(None),
+            JsonKind::String(s) => Ok(Some(s.to_owned())),
+            _ => Err(invalid(&format!(
+                "field `{key}` must be a string, got {}",
+                value.type_name()
+            ))),
+        };
+        let set_opt = |slot: &mut Option<Option<String>>,
+                       key: &str,
+                       value: weavon::ast::json::JsonValue<'_>|
+         -> Result<(), Failure> {
+            if slot.is_some() {
+                return Err(invalid(&format!("duplicate field `{key}`")));
+            }
+            *slot = Some(opt_str(key, value)?);
+            Ok(())
+        };
+        for (key, value) in entries {
+            match key {
+                "old" => {
+                    if old.is_some() {
+                        return Err(invalid("duplicate field `old`"));
+                    }
+                    old = Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| {
+                                invalid(&format!(
+                                    "field `old` must be a string, got {}",
+                                    value.type_name()
+                                ))
+                            })?
+                            .to_owned(),
+                    );
+                }
+                "new" => {
+                    if new.is_some() {
+                        return Err(invalid("duplicate field `new`"));
+                    }
+                    new = Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| {
+                                invalid(&format!(
+                                    "field `new` must be a string, got {}",
+                                    value.type_name()
+                                ))
+                            })?
+                            .to_owned(),
+                    );
+                }
+                "old_from" => set_opt(&mut old_from, key, value)?,
+                "new_from" => set_opt(&mut new_from, key, value)?,
+                "to" => set_opt(&mut to, key, value)?,
+                "author" => set_opt(&mut author, key, value)?,
+                "date" => set_opt(&mut date, key, value)?,
+                other => return Err(invalid(&format!("unknown field `{other}`"))),
+            }
+        }
+        Ok(Self {
+            old: old.ok_or_else(|| invalid("missing field `old`"))?,
+            new: new.ok_or_else(|| invalid("missing field `new`"))?,
+            old_from: old_from.flatten(),
+            new_from: new_from.flatten(),
+            to: to.flatten(),
+            author: author.flatten(),
+            date: date.flatten(),
+        })
+    }
 }
 
 /// `POST /v1/diff`: compares two documents and writes the new document
 /// with change marks.
 fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
     Query::parse(query, &[])?;
-    let body: DiffRequest = serde_json::from_slice(&request.body)
-        .map_err(|error| Failure::bad(format!("The JSON body is not valid: {error}")))?;
+    let body = DiffRequest::parse(&request.body)?;
     let format = body.to.as_deref().unwrap_or("criticmarkup");
     let (writer, content_type) = match format {
         "criticmarkup" => (None, MARKDOWN),

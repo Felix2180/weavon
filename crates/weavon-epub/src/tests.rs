@@ -680,3 +680,57 @@ fn custom_epub_template_keeps_page_titles_and_endings() {
         }
     }
 }
+
+#[test]
+fn bundles_media_bag_svg_with_manifest_type_and_spine_svg_property() {
+    use weavon_core::CompatMode;
+
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" width="120" height="40"><rect x="2" y="2" width="116" height="36" fill="#eef2ff" stroke="#333"/></svg>"##;
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::header(
+                1,
+                Attr::new("ch1", Vec::new(), Vec::new()),
+                vec![Inline::Str("Diagrams".into())],
+            ),
+            Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("Flowchart".into())],
+                Target::new("media/diagram-abcdef012345.svg", ""),
+            )]),
+        ],
+    };
+
+    let mut native_ctx = Context::pure();
+    native_ctx.set_compat_mode(CompatMode::Native);
+    native_ctx.media.insert(
+        "media/diagram-abcdef012345.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let epub = super::writer("epub3")
+        .unwrap()
+        .write(&doc, &WriterOptions::default(), &mut native_ctx)
+        .unwrap()
+        .into_bytes();
+    let mut zip = Archive::open(&epub, ArchiveLimits::default()).unwrap();
+    assert_eq!(zip.read("EPUB/media/file0.svg").unwrap().unwrap(), svg);
+    let chapter = String::from_utf8(zip.read("EPUB/text/ch001.xhtml").unwrap().unwrap()).unwrap();
+    assert!(chapter.contains("src=\"../media/file0.svg\""), "{chapter}");
+    let opf = String::from_utf8(zip.read("EPUB/content.opf").unwrap().unwrap()).unwrap();
+    assert!(
+        opf.contains(
+            "<item id=\"file0_svg\" href=\"media/file0.svg\" media-type=\"image/svg+xml\" />"
+        ),
+        "{opf}"
+    );
+    assert!(
+        opf.contains(
+            "<item id=\"ch001_xhtml\" href=\"text/ch001.xhtml\" media-type=\"application/xhtml+xml\" properties=\"svg\" />"
+        ),
+        "{opf}"
+    );
+}

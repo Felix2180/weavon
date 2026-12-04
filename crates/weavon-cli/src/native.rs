@@ -87,6 +87,18 @@ pub struct NativeSettings {
     /// `--offline` (or `WEAVON_OFFLINE=1`) disables all outbound HTTP/HTTPS
     /// requests in native mode. Compat mode always keeps network access off.
     pub offline: bool,
+    /// `--docx-live-fields` emits live Word `REF`/`SEQ` and Zotero citation
+    /// fields in DOCX output.
+    pub docx_live_fields: bool,
+    /// `--pdf-preset=PRESET` selects a PDF layout preset
+    /// (`article|report|book|letter|resume|slides`).
+    pub pdf_preset: Option<String>,
+    /// `--pdf-standard=STANDARD` selects PDF archival/accessibility standards
+    /// (for example `a-2u`, `a-2b`, `ua-1`, `a-2u,ua-1`, or `none`).
+    pub pdf_standard: Option<String>,
+    /// `--pdf-fallback=MODE` selects external PDF fallback behavior
+    /// (`off|fragment|document`).
+    pub pdf_fallback: Option<String>,
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -196,6 +208,26 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         short: None,
         value: None,
     },
+    NativeDef {
+        long: "docx-live-fields",
+        short: None,
+        value: None,
+    },
+    NativeDef {
+        long: "pdf-preset",
+        short: None,
+        value: Some("PRESET"),
+    },
+    NativeDef {
+        long: "pdf-standard",
+        short: None,
+        value: Some("STANDARD"),
+    },
+    NativeDef {
+        long: "pdf-fallback",
+        short: None,
+        value: Some("MODE"),
+    },
 ];
 
 /// Removes each `--compat` option before `--` and returns the mode with the
@@ -291,9 +323,95 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "diagram-cache" => native.diagram_cache = Some(value),
         "math-svg" => native.math_svg = true,
         "offline" => native.offline = true,
+        "docx-live-fields" => native.docx_live_fields = true,
+        "pdf-preset" => native.pdf_preset = Some(parse_pdf_preset(&value)?),
+        "pdf-standard" => native.pdf_standard = Some(parse_pdf_standard(&value)?),
+        "pdf-fallback" => native.pdf_fallback = Some(parse_pdf_fallback(&value)?),
         _ => {}
     }
     Ok(())
+}
+
+/// Valid preset names accepted by `--pdf-preset`.
+pub const PDF_PRESETS: &[&str] = &["article", "report", "book", "letter", "resume", "slides"];
+
+/// Valid fallback modes accepted by `--pdf-fallback`.
+pub const PDF_FALLBACK_MODES: &[&str] = &["off", "fragment", "document"];
+
+/// Valid PDF standard tokens accepted by `--pdf-standard` (in addition to `none`).
+const PDF_STANDARD_TOKENS: &[&str] = &["a-2b", "a-2u", "ua-1"];
+
+/// Validates `--pdf-preset` and returns its canonical lowercase name.
+pub(crate) fn parse_pdf_preset(value: &str) -> Result<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if PDF_PRESETS.contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        Err(Error::Option(
+            format!(
+                "Unknown --pdf-preset value '{value}'. The values are article, report, book, letter, resume and slides."
+            )
+            .into(),
+        ))
+    }
+}
+
+/// Validates `--pdf-standard` (`none` or comma-separated supported PDF standard
+/// tokens: `a-2b`, `a-2u`, `ua-1`).
+pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Option(
+            "Unknown --pdf-standard value ''. Expected one of: none, a-2b, a-2u, ua-1.".into(),
+        ));
+    }
+    let mut tokens = Vec::new();
+    for raw in trimmed.split(',') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return Err(Error::Option(
+                format!("Invalid --pdf-standard value '{value}': empty standard token.").into(),
+            ));
+        }
+        tokens.push(token);
+    }
+    if tokens.len() == 1 && tokens[0] == "none" {
+        return Ok("none".to_owned());
+    }
+    for token in &tokens {
+        if token == "none" {
+            return Err(Error::Option(
+                format!(
+                    "Invalid --pdf-standard value '{value}': 'none' cannot be combined with other standards."
+                )
+                .into(),
+            ));
+        }
+        if !PDF_STANDARD_TOKENS.contains(&token.as_str()) {
+            return Err(Error::Option(
+                format!(
+                    "Unknown --pdf-standard value '{token}'. Expected one of: none, a-2b, a-2u, ua-1."
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(tokens.join(","))
+}
+
+/// Validates `--pdf-fallback` and returns its canonical lowercase mode.
+pub(crate) fn parse_pdf_fallback(value: &str) -> Result<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if PDF_FALLBACK_MODES.contains(&normalized.as_str()) {
+        Ok(normalized)
+    } else {
+        Err(Error::Option(
+            format!(
+                "Unknown --pdf-fallback value '{value}'. The values are off, fragment and document."
+            )
+            .into(),
+        ))
+    }
 }
 
 /// Reads the value of `--jobs`: a whole number from 1.
@@ -364,6 +482,10 @@ mod tests {
                 "--citations-lockfile",
                 "refs.lock.json",
                 "--diagram-cache=.cache/diagrams",
+                "--docx-live-fields",
+                "--pdf-preset=report",
+                "--pdf-standard=a-2u,ua-1",
+                "--pdf-fallback=fragment",
             ]),
             NATIVE_OPTIONS,
         );
@@ -378,17 +500,36 @@ mod tests {
         assert_eq!(native.resolve_citations, ResolveCitationsMode::Lockfile);
         assert_eq!(native.citations_lockfile.as_deref(), Some("refs.lock.json"));
         assert_eq!(native.diagram_cache.as_deref(), Some(".cache/diagrams"));
+        assert!(native.docx_live_fields);
+        assert_eq!(native.pdf_preset.as_deref(), Some("report"));
+        assert_eq!(native.pdf_standard.as_deref(), Some("a-2u,ua-1"));
+        assert_eq!(native.pdf_fallback.as_deref(), Some("fragment"));
         assert!(parsed.unknown.is_empty() && parsed.errors.is_empty());
-        let bad = NativeAction {
-            name: "resolve-citations",
-            value: Some("always".to_owned()),
-        };
-        assert!(apply(&mut native, &bad).is_err());
-        let bad = NativeAction {
-            name: "jobs",
-            value: Some("0".to_owned()),
-        };
-        assert!(apply(&mut native, &bad).is_err());
+        for (name, val) in [
+            ("resolve-citations", "always"),
+            ("jobs", "0"),
+            ("pdf-preset", "magazine"),
+            ("pdf-standard", "invalid-std"),
+            ("pdf-standard", "x-4"),
+            ("pdf-standard", "a-1b"),
+            ("pdf-standard", "a-4"),
+            ("pdf-standard", "ua-2"),
+            ("pdf-standard", "none,a-2u"),
+            ("pdf-standard", "a-2u,"),
+            ("pdf-fallback", "always"),
+        ] {
+            let bad = NativeAction {
+                name,
+                value: Some(val.to_owned()),
+            };
+            assert!(apply(&mut native, &bad).is_err(), "{name}={val}");
+        }
+        let err = parse_pdf_standard("x-4").unwrap_err().to_string();
+        assert!(err.contains("none, a-2b, a-2u, ua-1"), "{err}");
+        assert_eq!(parse_pdf_standard("none").unwrap(), "none");
+        assert_eq!(parse_pdf_standard("a-2b").unwrap(), "a-2b");
+        assert_eq!(parse_pdf_standard("a-2u").unwrap(), "a-2u");
+        assert_eq!(parse_pdf_standard("ua-1").unwrap(), "ua-1");
     }
 
     #[test]
@@ -400,6 +541,10 @@ mod tests {
             "--resolve-citations=update",
             "--diagram-cache=x",
             "--citations-lockfile=y",
+            "--docx-live-fields",
+            "--pdf-preset=article",
+            "--pdf-standard=a-2u",
+            "--pdf-fallback=fragment",
         ]));
         assert_eq!(
             parsed.unknown,
@@ -408,7 +553,11 @@ mod tests {
                 "-j",
                 "--resolve-citations",
                 "--diagram-cache",
-                "--citations-lockfile"
+                "--citations-lockfile",
+                "--docx-live-fields",
+                "--pdf-preset",
+                "--pdf-standard",
+                "--pdf-fallback",
             ]
         );
         assert!(parsed.native.is_empty());

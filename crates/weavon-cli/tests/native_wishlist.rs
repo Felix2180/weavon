@@ -613,39 +613,11 @@ fn assert_pdf(bytes: &[u8]) {
 
 /// Returns the PDF as text, with each compressed stream that is not an image
 /// in decompressed form, so a test can find the words of the page content.
-fn pdf_text(pdf: &[u8]) -> String {
-    use std::io::Read;
-    let find = |from: usize, needle: &[u8]| {
-        pdf[from..]
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .map(|index| index + from)
-    };
-    let mut out = Vec::with_capacity(pdf.len() * 4);
-    let (mut copied, mut from) = (0, 0);
-    while let Some(start) = find(from, b">>\nstream\n") {
-        let dict_start = pdf[..start]
-            .windows(11)
-            .rposition(|window| window == b"<< /Length ")
-            .expect("a stream dictionary");
-        let dict = String::from_utf8_lossy(&pdf[dict_start..start]);
-        let length: usize = dict[11..]
-            .split_whitespace()
-            .next()
-            .and_then(|length| length.parse().ok())
-            .expect("a stream length");
-        let data = start + 10..start + 10 + length;
-        if dict.contains("/FlateDecode") && !dict.contains("/Subtype /Image") {
-            out.extend_from_slice(&pdf[copied..data.start]);
-            flate2::read::ZlibDecoder::new(&pdf[data.clone()])
-                .read_to_end(&mut out)
-                .expect("valid zlib data");
-            copied = data.end;
-        }
-        from = data.end;
-    }
-    out.extend_from_slice(&pdf[copied..]);
-    String::from_utf8_lossy(&out).into_owned()
+fn pdf_extracted_text(pdf: &[u8]) -> String {
+    let mut ctx = weavon::Context::pure();
+    let doc = weavon_pdf::read_pdf(pdf, &weavon::ReaderOptions::default(), &mut ctx)
+        .expect("read generated embedded PDF");
+    weavon::shared::stringify_blocks(&doc.blocks).into_string()
 }
 
 /// Runs weavon with an empty `PATH`, so that no external program can run.
@@ -683,7 +655,8 @@ fn the_embedded_pdf_engine_needs_no_program_and_works_in_the_sandbox() {
     );
     let pdf = work.read("out.pdf");
     assert_pdf(&pdf);
-    assert!(pdf_text(&pdf).contains("(Hello"));
+    let extracted = pdf_extracted_text(&pdf);
+    assert!(extracted.contains("Hello PDF."), "{extracted}");
     let output = run_without_path(&work, &["input.md", "-t", "pdf", "--pdf-engine=embedded"]);
     assert!(output.status.success());
     assert_pdf(&output.stdout);
@@ -943,8 +916,8 @@ fn diff_writes_a_pdf_redline_with_the_embedded_engine() {
     );
     let pdf = work.read("redline.pdf");
     assert_pdf(&pdf);
-    let text = pdf_text(&pdf);
-    assert!(text.contains("quick") && text.contains("slow"));
+    let text = pdf_extracted_text(&pdf);
+    assert!(text.contains("quick") && text.contains("slow"), "{text}");
     let output = run_without_path(&work, &["diff", "old.md", "new.md", "-t", "pdf"]);
     assert!(output.status.success());
     assert_pdf(&output.stdout);
@@ -1894,4 +1867,376 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
     ] {
         assert!(native.stdout.contains(text), "{text}");
     }
+}
+
+#[test]
+fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+
+    let work = Work::new("docx-pdf-flags");
+
+    // 1. Compat mode (--compat=pandoc-3.13, WEAVON_COMPAT=pandoc-3.13, argv[0]="pandoc")
+    //    must reject all 4 flags with Pandoc's exact unknown-option error (exit code 6).
+    for option in [
+        "--docx-live-fields",
+        "--pdf-preset=article",
+        "--pdf-standard=a-2u",
+        "--pdf-fallback=fragment",
+    ] {
+        let name = option.split('=').next().unwrap_or(option);
+        for run in compat_runs(&work, &[option], "") {
+            assert_eq!(
+                (run.code, run.stderr.as_str()),
+                (
+                    6,
+                    format!("Unknown option {name}.\nTry pandoc --help for more information.\n")
+                        .as_str()
+                ),
+                "{option}"
+            );
+        }
+    }
+
+    // 2. Native mode accepts all 4 flags and injects them into document metadata.
+    let run = work.run(
+        &[
+            "--docx-live-fields",
+            "--pdf-preset=article",
+            "--pdf-standard=a-2u,ua-1",
+            "--pdf-fallback=fragment",
+            "-t",
+            "json",
+        ],
+        "# Heading\n\nHello.\n",
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid JSON");
+    assert_eq!(json["meta"]["docx-live-fields"]["t"], "MetaBool");
+    assert_eq!(json["meta"]["docx-live-fields"]["c"], true);
+    assert_eq!(json["meta"]["pdf-preset"]["c"], "article");
+    assert_eq!(json["meta"]["pdf-standard"]["c"], "a-2u,ua-1");
+    assert_eq!(json["meta"]["pdf-fallback"]["c"], "fragment");
+
+    // 3. --docx-live-fields emits live Word Zotero citation fields in DOCX output.
+    let docx_run = work.run(
+        &["--docx-live-fields", "-t", "docx", "-o", "live.docx"],
+        "See [@smith2020].\n",
+    );
+    assert_eq!(docx_run.code, 0, "{}", docx_run.stderr);
+    let docx_bytes = work.read("live.docx");
+    let mut docx_zip = Archive::open(&docx_bytes, ArchiveLimits::default()).expect("open docx");
+    let doc_xml = String::from_utf8(
+        docx_zip
+            .read("word/document.xml")
+            .expect("read document.xml")
+            .expect("document.xml present"),
+    )
+    .expect("utf8");
+    assert!(
+        doc_xml.contains("ADDIN ZOTERO_ITEM CSL_CITATION"),
+        "expected live Word citation field in DOCX: {doc_xml}"
+    );
+
+    // 4. Embedded PDF succeeds with supported PDF native flags (including --pdf-standard=none).
+    let pdf_run = work.run(
+        &[
+            "--pdf-engine=embedded",
+            "--pdf-preset=report",
+            "--pdf-standard=a-2u",
+            "--pdf-fallback=off",
+            "-o",
+            "out.pdf",
+        ],
+        "# Report\n\nBody text.\n",
+    );
+    assert_eq!(pdf_run.code, 0, "{}", pdf_run.stderr);
+    assert!(work.read("out.pdf").starts_with(b"%PDF-1.7"));
+
+    let pdf_none = work.run(
+        &[
+            "--pdf-engine=embedded",
+            "--pdf-standard=none",
+            "-o",
+            "out-none.pdf",
+        ],
+        "# Plain PDF\n\nBody.\n",
+    );
+    assert_eq!(pdf_none.code, 0, "{}", pdf_none.stderr);
+    assert!(work.read("out-none.pdf").starts_with(b"%PDF-1.7"));
+
+    // 5. Invalid and unsupported values fail cleanly with exit code 6.
+    for bad in [
+        "--pdf-preset=tabloid",
+        "--pdf-standard=bogus",
+        "--pdf-standard=x-4",
+        "--pdf-standard=a-1b",
+        "--pdf-standard=a-4",
+        "--pdf-standard=ua-2",
+        "--pdf-standard=none,a-2u",
+        "--pdf-fallback=always",
+    ] {
+        let fail = work.run(&[bad, "-t", "plain"], "hi\n");
+        assert_eq!(fail.code, 6, "{bad}: {}", fail.stderr);
+        if bad.starts_with("--pdf-standard=") && !bad.contains(',') {
+            assert!(
+                fail.stderr.contains("none, a-2b, a-2u, ua-1"),
+                "{bad}: {}",
+                fail.stderr
+            );
+        }
+    }
+
+    // 5b. Native --help lists all 4 flags; compat --help omits them completely.
+    let native_help = work.run(&["--help"], "");
+    assert_eq!(native_help.code, 0);
+    let compat_helps = compat_runs(&work, &["--help"], "");
+    for flag in [
+        "--pdf-preset",
+        "--pdf-standard",
+        "--pdf-fallback",
+        "--docx-live-fields",
+    ] {
+        assert!(
+            native_help.stdout.contains(flag),
+            "native --help missing {flag}"
+        );
+        for compat_help in &compat_helps {
+            assert_eq!(compat_help.code, 0);
+            assert!(
+                !compat_help.stdout.contains(flag),
+                "compat --help leaked {flag}"
+            );
+        }
+    }
+
+    // 5c. Untrusted document metadata `pdf-fallback` warns; CLI `--pdf-fallback` is trusted.
+    let untrusted_fb = work.run(
+        &[
+            "--pdf-engine=embedded",
+            "--diagnostics=json",
+            "-o",
+            "untrusted-fb.pdf",
+        ],
+        "---\npdf-fallback: fragment\n---\n\nHello.\n",
+    );
+    assert_eq!(untrusted_fb.code, 0, "{}", untrusted_fb.stderr);
+    assert!(
+        untrusted_fb.stderr.contains("W_PDF_FALLBACK_UNTRUSTED"),
+        "expected untrusted fallback diagnostic: {}",
+        untrusted_fb.stderr
+    );
+    let trusted_fb = work.run(
+        &[
+            "--pdf-engine=embedded",
+            "--pdf-fallback=off",
+            "--diagnostics=json",
+            "-o",
+            "trusted-fb.pdf",
+        ],
+        "---\npdf-fallback: fragment\n---\n\nHello.\n",
+    );
+    assert_eq!(trusted_fb.code, 0, "{}", trusted_fb.stderr);
+    assert!(
+        !trusted_fb.stderr.contains("W_PDF_FALLBACK_UNTRUSTED"),
+        "CLI --pdf-fallback must be trusted: {}",
+        trusted_fb.stderr
+    );
+
+    // 6. weavon.yaml top-level keys work without unknown-key warnings and CLI overrides them.
+    work.write(
+        "weavon.yaml",
+        "docx-live-fields: true\npdf-preset: book\npdf-standard: a-2b\npdf-fallback: document\n",
+    );
+    work.write("doc.md", "Hello.\n");
+    let cfg_run = work.run(&["doc.md", "-t", "json"], "");
+    assert_eq!(cfg_run.code, 0, "{}", cfg_run.stderr);
+    assert!(
+        !cfg_run.stderr.contains("unknown key"),
+        "{}",
+        cfg_run.stderr
+    );
+    let cfg_json: serde_json::Value = serde_json::from_str(&cfg_run.stdout).expect("valid JSON");
+    assert_eq!(cfg_json["meta"]["docx-live-fields"]["c"], true);
+    assert_eq!(cfg_json["meta"]["pdf-preset"]["c"], "book");
+    assert_eq!(cfg_json["meta"]["pdf-standard"]["c"], "a-2b");
+    assert_eq!(cfg_json["meta"]["pdf-fallback"]["c"], "document");
+
+    let override_run = work.run(&["doc.md", "--pdf-preset=slides", "-t", "json"], "");
+    assert_eq!(override_run.code, 0, "{}", override_run.stderr);
+    let override_json: serde_json::Value =
+        serde_json::from_str(&override_run.stdout).expect("valid JSON");
+    assert_eq!(override_json["meta"]["pdf-preset"]["c"], "slides");
+}
+
+#[test]
+fn x_diagrams_embeds_rasterized_png_or_svg_across_docx_pptx_epub_and_latex_without_rsvg() {
+    use weavon_archive::media::image_size_and_mime;
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+
+    let work = Work::new("diagrams-vector-wiring");
+    let source = "# Architecture\n\n```mermaid\nflowchart LR\n  A[Client] --> B[Weavon]\n```\n";
+
+    // Run with empty PATH so neither rsvg-convert nor inkscape can ever be invoked.
+    let run_no_path = |args: &[&str]| {
+        work.run_with(args, source, |command| {
+            command.env("PATH", "");
+        })
+    };
+
+    // 1. DOCX: embeds rasterized PNG media cleanly without raw SVG.
+    let docx = run_no_path(&["-f", "markdown+x_diagrams", "-t", "docx", "-o", "out.docx"]);
+    assert_eq!(docx.code, 0, "{}", docx.stderr);
+    let docx_bytes = work.read("out.docx");
+    let mut docx_zip = Archive::open(&docx_bytes, ArchiveLimits::default()).expect("open docx");
+    let docx_png = docx_zip
+        .entry_names()
+        .into_iter()
+        .find(|name| name.starts_with("word/media/") && name.ends_with(".png"))
+        .map(str::to_owned)
+        .expect("DOCX should embed rasterized diagram PNG");
+    assert!(
+        !docx_zip
+            .entry_names()
+            .iter()
+            .any(|name| name.ends_with(".svg")),
+        "DOCX should rasterize diagram SVG to PNG"
+    );
+    let (dims, mime) = image_size_and_mime(
+        &docx_zip
+            .read(&docx_png)
+            .expect("read png")
+            .expect("png bytes"),
+        None,
+    );
+    assert_eq!(mime, Some("image/png"));
+    assert!(dims.is_some_and(|(w, h)| w > 0 && h > 0), "{dims:?}");
+
+    // 2. PPTX: embeds rasterized PNG media cleanly without raw SVG.
+    let pptx = run_no_path(&["-f", "markdown+x_diagrams", "-t", "pptx", "-o", "out.pptx"]);
+    assert_eq!(pptx.code, 0, "{}", pptx.stderr);
+    let pptx_bytes = work.read("out.pptx");
+    let mut pptx_zip = Archive::open(&pptx_bytes, ArchiveLimits::default()).expect("open pptx");
+    let pptx_png = pptx_zip
+        .entry_names()
+        .into_iter()
+        .find(|name| name.starts_with("ppt/media/") && name.ends_with(".png"))
+        .map(str::to_owned)
+        .expect("PPTX should embed rasterized diagram PNG");
+    assert!(
+        !pptx_zip
+            .entry_names()
+            .iter()
+            .any(|name| name.ends_with(".svg")),
+        "PPTX should rasterize diagram SVG to PNG"
+    );
+    let (dims, mime) = image_size_and_mime(
+        &pptx_zip
+            .read(&pptx_png)
+            .expect("read png")
+            .expect("png bytes"),
+        None,
+    );
+    assert_eq!(mime, Some("image/png"));
+    assert!(dims.is_some_and(|(w, h)| w > 0 && h > 0), "{dims:?}");
+
+    // 3. EPUB: bundles MediaBag SVG with image/svg+xml and properties="svg" on spine item.
+    let epub = run_no_path(&["-f", "markdown+x_diagrams", "-t", "epub", "-o", "out.epub"]);
+    assert_eq!(epub.code, 0, "{}", epub.stderr);
+    let epub_bytes = work.read("out.epub");
+    let mut epub_zip = Archive::open(&epub_bytes, ArchiveLimits::default()).expect("open epub");
+    let epub_svg = epub_zip
+        .entry_names()
+        .into_iter()
+        .find(|name| name.starts_with("EPUB/media/") && name.ends_with(".svg"))
+        .map(str::to_owned)
+        .expect("EPUB should embed diagram SVG");
+    let svg_bytes = epub_zip
+        .read(&epub_svg)
+        .expect("read svg")
+        .expect("svg bytes");
+    assert!(svg_bytes.starts_with(b"<svg "));
+    let opf = String::from_utf8(
+        epub_zip
+            .read("EPUB/content.opf")
+            .expect("read opf")
+            .expect("opf bytes"),
+    )
+    .expect("utf8");
+    assert!(opf.contains("media-type=\"image/svg+xml\""), "{opf}");
+    assert!(opf.contains("properties=\"svg\""), "{opf}");
+
+    // 4. LaTeX: emits \includegraphics referencing rasterized companion .png (never \includesvg).
+    let latex = run_no_path(&["-f", "markdown+x_diagrams", "-t", "latex"]);
+    assert_eq!(latex.code, 0, "{}", latex.stderr);
+    assert!(
+        latex.stdout.contains("\\includegraphics[") && latex.stdout.contains(".png}"),
+        "{}",
+        latex.stdout
+    );
+    assert!(
+        !latex.stdout.contains("\\includesvg") && !latex.stdout.contains("data:image/svg+xml"),
+        "{}",
+        latex.stdout
+    );
+
+    // 5. LaTeX with `-o out.tex` writes the companion diagram PNG next to out.tex so it does not dangle.
+    let extract_png_ref = |tex: &str| -> String {
+        let marker = "\\includegraphics";
+        let start = tex.find(marker).expect("includegraphics in tex");
+        let after = &tex[start..];
+        let brace = after.find("]{").expect("]{ after includegraphics options") + 2;
+        let close = after[brace..].find('}').expect("closing brace");
+        after[brace..brace + close].to_owned()
+    };
+
+    let latex_file = run_no_path(&["-f", "markdown+x_diagrams", "-t", "latex", "-o", "out.tex"]);
+    assert_eq!(latex_file.code, 0, "{}", latex_file.stderr);
+    let tex_text = String::from_utf8(work.read("out.tex")).expect("utf8 tex");
+    let png_rel = extract_png_ref(&tex_text);
+    assert!(
+        png_rel.starts_with("media/diagram-") && png_rel.ends_with(".png"),
+        "unexpected diagram ref: {png_rel}"
+    );
+    let png_bytes = work.read(&png_rel);
+    let (dims, mime) = image_size_and_mime(&png_bytes, None);
+    assert_eq!(mime, Some("image/png"));
+    assert!(dims.is_some_and(|(w, h)| w > 0 && h > 0), "{dims:?}");
+
+    // 6. LaTeX in a subdirectory `-o nested/out.tex` writes companion PNG relative to `nested/`.
+    let nested_latex = run_no_path(&[
+        "-f",
+        "markdown+x_diagrams",
+        "-t",
+        "latex",
+        "-o",
+        "nested/out.tex",
+    ]);
+    assert_eq!(nested_latex.code, 0, "{}", nested_latex.stderr);
+    let nested_tex = String::from_utf8(work.read("nested/out.tex")).expect("utf8 nested tex");
+    let nested_rel = extract_png_ref(&nested_tex);
+    let nested_png = work.read(&format!("nested/{nested_rel}"));
+    assert_eq!(image_size_and_mime(&nested_png, None).1, Some("image/png"));
+
+    // 7. LaTeX with `--extract-media=assets -o extracted.tex` writes companion PNG under `assets/`.
+    let extracted_latex = run_no_path(&[
+        "-f",
+        "markdown+x_diagrams",
+        "-t",
+        "latex",
+        "--extract-media=assets",
+        "-o",
+        "extracted.tex",
+    ]);
+    assert_eq!(extracted_latex.code, 0, "{}", extracted_latex.stderr);
+    let extracted_tex = String::from_utf8(work.read("extracted.tex")).expect("utf8 extracted tex");
+    let extracted_rel = extract_png_ref(&extracted_tex);
+    assert!(
+        extracted_rel.starts_with("assets/media/diagram-") && extracted_rel.ends_with(".png"),
+        "unexpected extracted ref: {extracted_rel}"
+    );
+    let extracted_png = work.read(&extracted_rel);
+    assert_eq!(
+        image_size_and_mime(&extracted_png, None).1,
+        Some("image/png")
+    );
 }

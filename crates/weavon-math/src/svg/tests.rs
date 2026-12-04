@@ -547,3 +547,245 @@ fn deep_nesting_terminates_with_finite_output() {
         "the conversion overflowed the stack or panicked"
     );
 }
+
+#[test]
+fn layout_tex_positions_fractions_radicals_integrals_matrices_and_scripts() {
+    use crate::{DisplayList, EstimatedMetrics, MathFont, MathItem, MathPathSeg, layout_tex};
+
+    fn find_glyph(list: &DisplayList, text: &str) -> (f64, f64, f64, MathFont) {
+        list.items
+            .iter()
+            .find_map(|item| match item {
+                MathItem::Glyph {
+                    x,
+                    y,
+                    size,
+                    font,
+                    text: t,
+                    ..
+                } if t == text => Some((*x, *y, *size, *font)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing glyph {text:?} in {list:?}"))
+    }
+
+    // 1. Fraction: numerator above bar, denominator below bar, rule present.
+    let frac = layout_tex(r"\frac{a}{b}", true, DEPTH, &EstimatedMetrics).unwrap();
+    assert!(frac.width > 0.5 && frac.ascent > 0.5 && frac.descent > 0.5);
+    let (ax, ay, a_size, a_font) = find_glyph(&frac, "a");
+    let (_, by, _, b_font) = find_glyph(&frac, "b");
+    assert_eq!(a_font, MathFont::Italic);
+    assert_eq!(b_font, MathFont::Italic);
+    assert!((a_size - 1.0).abs() < 1e-9);
+    assert!(ay < 0.0 && by > 0.0, "ay={ay} by={by}");
+    let rule = frac
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MathItem::Rule {
+                x,
+                y,
+                width,
+                height,
+            } => Some((*x, *y, *width, *height)),
+            _ => None,
+        })
+        .expect("fraction bar rule");
+    assert!(rule.2 > 0.0 && rule.3 > 0.0);
+    assert!(ax + 1e-9 >= rule.0 && ay < rule.1 && by > rule.1);
+
+    // 2. Radical with index: vector path + positioned index.
+    let rad = layout_tex(r"\sqrt[3]{x+1}", true, DEPTH, &EstimatedMetrics).unwrap();
+    assert!(
+        rad.items.iter().any(
+            |item| matches!(item, MathItem::Path { segs, stroke_width: Some(w), .. } if !segs.is_empty() && *w > 0.0)
+        )
+    );
+    let (i3x, i3y, i3size, i3font) = find_glyph(&rad, "3");
+    let (xx, xy, _, _) = find_glyph(&rad, "x");
+    assert_eq!(i3font, MathFont::Roman);
+    assert!((i3size - 0.5).abs() < 1e-9);
+    assert!(i3x < xx && i3y < xy);
+
+    // 3. Integral with limits and display sum with stacked limits.
+    let integral = layout_tex(
+        r"\int_0^\infty e^{-x^2}\,dx",
+        true,
+        DEPTH,
+        &EstimatedMetrics,
+    )
+    .unwrap();
+    let (ix, _, isize, _) = find_glyph(&integral, "\u{222b}");
+    let (z_x, z_y, _, _) = find_glyph(&integral, "0");
+    let (inf_x, inf_y, _, _) = find_glyph(&integral, "\u{221e}");
+    assert!((isize - 1.4).abs() < 1e-9);
+    assert!(z_x > ix && inf_x > ix && inf_y < z_y);
+
+    let sum = layout_tex(r"\sum_{i=1}^n i^2", true, DEPTH, &EstimatedMetrics).unwrap();
+    let (_, sum_y, _, _) = find_glyph(&sum, "\u{2211}");
+    let (_, n_y, _, _) = find_glyph(&sum, "n");
+    let (_, eq_y, _, _) = find_glyph(&sum, "=");
+    assert!(n_y < sum_y && eq_y > sum_y);
+
+    // 4. Matrix: aligned rows and columns + tall stretched delimiter paths.
+    let mat = layout_tex(
+        r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+        true,
+        DEPTH,
+        &EstimatedMetrics,
+    )
+    .unwrap();
+    let (ax, ay, _, _) = find_glyph(&mat, "a");
+    let (bx, by, _, _) = find_glyph(&mat, "b");
+    let (cx, cy, _, _) = find_glyph(&mat, "c");
+    let (dx, dy, _, _) = find_glyph(&mat, "d");
+    assert!((ay - by).abs() < 1e-9 && (cy - dy).abs() < 1e-9);
+    assert!(ax < bx && cx < dx && ay < cy);
+    let path_count = mat
+        .items
+        .iter()
+        .filter(|item| matches!(item, MathItem::Path { .. }))
+        .count();
+    assert_eq!(path_count, 2);
+
+    // 5. Subscripts, superscripts, accents (filled dot & stroked ring), boxed, font styles.
+    let scripts = layout_tex(
+        r"x_i^2 + \dot{a} + \mathring{b} + \boxed{c}",
+        false,
+        DEPTH,
+        &EstimatedMetrics,
+    )
+    .unwrap();
+    let (xx, xy, _, _) = find_glyph(&scripts, "x");
+    let (sub_x, sub_y, sub_size, _) = find_glyph(&scripts, "i");
+    let (sup_x, sup_y, sup_size, _) = find_glyph(&scripts, "2");
+    assert!((sub_size - 0.7).abs() < 1e-9 && (sup_size - 0.7).abs() < 1e-9);
+    assert!(sub_x > xx && sup_x > xx && sup_y < xy && sub_y > xy);
+    // Filled dot has stroke_width == None and closed path.
+    assert!(scripts.items.iter().any(|item| matches!(
+        item,
+        MathItem::Path { segs, stroke_width: None, .. } if segs.contains(&MathPathSeg::Close)
+    )));
+    // Ring and box both emit stroked closed paths.
+    assert!(
+        scripts
+            .items
+            .iter()
+            .filter(|item| matches!(
+                item,
+                MathItem::Path { segs, stroke_width: Some(_), .. } if segs.contains(&MathPathSeg::Close)
+            ))
+            .count()
+            >= 2
+    );
+
+    let fonts = layout_tex(
+        r"\textbf{A} \mathbfit{B} \mathsf{C} \mathtt{D} \mathcal{A} \mathfrak{g} \mathbb{R}",
+        false,
+        DEPTH,
+        &EstimatedMetrics,
+    )
+    .unwrap();
+    assert_eq!(find_glyph(&fonts, "A").3, MathFont::Bold);
+    assert_eq!(find_glyph(&fonts, "B").3, MathFont::BoldItalic);
+    assert_eq!(find_glyph(&fonts, "C").3, MathFont::Sans);
+    assert_eq!(find_glyph(&fonts, "D").3, MathFont::Mono);
+    assert_eq!(find_glyph(&fonts, "\u{1d49c}").3, MathFont::Script);
+    assert_eq!(find_glyph(&fonts, "\u{1d524}").3, MathFont::Fraktur);
+    assert_eq!(find_glyph(&fonts, "\u{211d}").3, MathFont::DoubleStruck);
+}
+
+#[test]
+fn layout_tex_respects_custom_math_metrics() {
+    use crate::{GlyphMetrics, MathFont, MathMetrics, layout_tex};
+
+    struct WideMetrics;
+    impl MathMetrics for WideMetrics {
+        fn measure(&self, _font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
+            GlyphMetrics {
+                width: text.chars().count() as f64 * 2.0 * size_em,
+                ascent: 0.9 * size_em,
+                descent: 0.3 * size_em,
+            }
+        }
+    }
+
+    let est = layout_tex(r"\frac{a}{b}", true, DEPTH, &crate::EstimatedMetrics).unwrap();
+    let wide = layout_tex(r"\frac{a}{b}", true, DEPTH, &WideMetrics).unwrap();
+    assert!(
+        wide.width > est.width * 2.0,
+        "wide={} est={}",
+        wide.width,
+        est.width
+    );
+    assert!(
+        wide.ascent > est.ascent,
+        "wide={} est={}",
+        wide.ascent,
+        est.ascent
+    );
+    assert!(
+        wide.descent > est.descent,
+        "wide={} est={}",
+        wide.descent,
+        est.descent
+    );
+    assert!(layout_tex("x^", false, DEPTH, &WideMetrics).is_err());
+}
+
+#[test]
+fn styled_math_preserves_pre_mapping_estimated_width_and_passes_unicode_to_font_metrics() {
+    use std::cell::RefCell;
+
+    use crate::{EstimatedMetrics, GlyphMetrics, MathFont, MathItem, MathMetrics, layout_tex};
+
+    // 1. EstimatedMetrics (`layout_tex` and `--math-svg`) keeps pre-mapping width 0.32 em for `\mathbb{i}`.
+    let list = layout_tex(r"\mathbb{i}", false, DEPTH, &EstimatedMetrics).unwrap();
+    assert!(
+        (list.width - 0.32).abs() < 1e-9,
+        "expected \\mathbb{{i}} width 0.32 em, got {}",
+        list.width
+    );
+    assert!(list.items.iter().any(|item| matches!(
+        item,
+        MathItem::Glyph { text, font: MathFont::DoubleStruck, .. } if text == "\u{1d55a}"
+    )));
+
+    let bb_svg = svg(InlineMath, r"\mathbb{i}");
+    let rm_svg = svg(InlineMath, r"\mathrm{i}");
+    assert!(bb_svg.contains(">\u{1d55a}</text>"), "{bb_svg}");
+    let bb_w = em(attr(&bb_svg, "width").unwrap());
+    let rm_w = em(attr(&rm_svg, "width").unwrap());
+    assert!(
+        (bb_w - rm_w).abs() < 1e-6,
+        "expected \\mathbb{{i}} SVG width ({bb_w}em) to match \\mathrm{{i}} ({rm_w}em)"
+    );
+
+    // 2. Font-backed MathMetrics receives the mapped Unicode character `\u{1d55a}` and sets width.
+    struct RecordingFontMetrics {
+        seen: RefCell<Vec<(MathFont, String)>>,
+    }
+    impl MathMetrics for RecordingFontMetrics {
+        fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
+            self.seen.borrow_mut().push((font, text.to_owned()));
+            GlyphMetrics {
+                width: 0.55 * size_em,
+                ascent: 0.68 * size_em,
+                descent: 0.02 * size_em,
+            }
+        }
+    }
+    let recorder = RecordingFontMetrics {
+        seen: RefCell::new(Vec::new()),
+    };
+    let font_list = layout_tex(r"\mathbb{i}", false, DEPTH, &recorder).unwrap();
+    assert!(
+        (font_list.width - 0.55).abs() < 1e-9,
+        "expected font-backed width 0.55 em, got {}",
+        font_list.width
+    );
+    assert_eq!(
+        *recorder.seen.borrow(),
+        vec![(MathFont::DoubleStruck, "\u{1d55a}".to_owned())]
+    );
+}

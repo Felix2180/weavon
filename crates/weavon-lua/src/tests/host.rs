@@ -617,3 +617,48 @@ fn restricted_mode_keeps_the_messages_of_read() {
         "{rendered:?}"
     );
 }
+
+#[test]
+fn pandoc_read_keeps_the_outer_office_shadow() {
+    use std::fmt::Write;
+    use std::sync::Arc;
+    use weavon_core::{CompatMode, OfficeFamily, OfficeShadow, SourcePackage, WriterOptions};
+
+    let mut context = Context::pure().with_compat(CompatMode::Native);
+    context.set_preserve_office_shadow(true);
+    let package = Arc::new(SourcePackage::default());
+    let writer = weavon::formats::writer_with_mode("docx", CompatMode::Native).unwrap();
+    let nested = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str("Nested".into())])],
+        ..Pandoc::default()
+    };
+    let bytes = writer
+        .write(&nested, &WriterOptions::default(), &mut context)
+        .unwrap()
+        .into_bytes();
+    context.office_shadow = Some(OfficeShadow::new(OfficeFamily::Docx, Arc::clone(&package)));
+
+    let mut source = String::from("function Pandoc(d) local nested = pandoc.read('");
+    for byte in bytes {
+        write!(source, "\\{byte:03}").unwrap();
+    }
+    source.push_str(concat!(
+        "', 'docx') ",
+        "assert(nested.blocks[1].content[1].text == 'Nested') ",
+        "assert(not pcall(pandoc.read, 'invalid DOCX', 'docx')) ",
+        "return d end",
+    ));
+    let mut environment = environment();
+    environment.mode = Mode::Full;
+    environment.readers = weavon::formats::reader;
+    let filter = LuaFilter {
+        path: "office-shadow.lua",
+        source: source.as_bytes(),
+    };
+    apply_filter(&mut Pandoc::default(), &filter, &environment, &mut context).unwrap();
+    assert!(context.preserve_office_shadow());
+    assert!(Arc::ptr_eq(
+        &context.office_shadow.unwrap().package,
+        &package
+    ));
+}

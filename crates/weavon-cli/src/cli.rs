@@ -3,9 +3,11 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use weavon::ast::{
     MetaValue,
-    json::{DEFAULT_MAX_DEPTH, parse_value},
+    json::{DEFAULT_MAX_DEPTH, JsonEntries, JsonItems, JsonKind, JsonValue, parse_value},
 };
 use weavon::{
     CaptionPosition, CiteMethod, Error, HtmlMathMethod, ObfuscationMethod, ReferenceLocation,
@@ -13,7 +15,7 @@ use weavon::{
 };
 
 use crate::opts::{Action, Opt};
-use crate::settings::{Eol, Filter, IpynbOutput, Settings, VarValue};
+use crate::settings::{Eol, Filter, IpynbOutput, Settings, VarJson, VarValue};
 
 /// An information command: it prints a text and ends the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,9 +228,86 @@ pub fn math_method(text: &str) -> Result<HtmlMathMethod> {
     })
 }
 
-/// Parses a JSON text and gives the message of Pandoc for an error.
-pub fn parse_json(text: &str) -> std::result::Result<serde_json::Value, String> {
-    serde_json::from_str(text).map_err(|error| crate::node::json_error(text, error))
+/// Parses a JSON text into a [`VarJson`] value and gives the message of Pandoc
+/// for an error, preserving exact number precision.
+pub fn parse_json(text: &str) -> std::result::Result<VarJson, String> {
+    let tape = parse_value(text, DEFAULT_MAX_DEPTH).map_err(|error| error.to_string())?;
+    Ok(tape_to_var_json(tape.root()))
+}
+
+fn tape_to_var_json(root: JsonValue<'_>) -> VarJson {
+    enum Children<'a> {
+        Array(JsonItems<'a>),
+        Object(JsonEntries<'a>),
+    }
+    enum Container {
+        Array(Vec<VarJson>),
+        Object(BTreeMap<String, VarJson>),
+    }
+    fn next_child<'a>(children: &mut Children<'a>) -> Option<(Option<String>, JsonValue<'a>)> {
+        match children {
+            Children::Array(items) => items.next().map(|v| (None, v)),
+            Children::Object(entries) => entries.next().map(|(k, v)| (Some(k.to_owned()), v)),
+        }
+    }
+
+    let mut frames: Vec<(Option<String>, Children<'_>, Container)> = Vec::new();
+    let mut next: Option<(Option<String>, JsonValue<'_>)> = Some((None, root));
+    loop {
+        let (key, built) = if let Some((key, value)) = next {
+            let built = match value.kind() {
+                JsonKind::Null => VarJson::Null,
+                JsonKind::Bool(flag) => VarJson::Bool(flag),
+                JsonKind::Number(token) => VarJson::Number(
+                    crate::template::number_display(token).unwrap_or_else(|| token.to_owned()),
+                ),
+                JsonKind::String(text) => VarJson::String(text.to_owned()),
+                JsonKind::Array => {
+                    frames.push((
+                        key,
+                        Children::Array(value.items()),
+                        Container::Array(Vec::new()),
+                    ));
+                    next = frames
+                        .last_mut()
+                        .and_then(|(_, items, _)| next_child(items));
+                    continue;
+                }
+                JsonKind::Object => {
+                    frames.push((
+                        key,
+                        Children::Object(value.entries()),
+                        Container::Object(BTreeMap::new()),
+                    ));
+                    next = frames
+                        .last_mut()
+                        .and_then(|(_, items, _)| next_child(items));
+                    continue;
+                }
+            };
+            (key, built)
+        } else if let Some((key, _, container)) = frames.pop() {
+            let built = match container {
+                Container::Array(items) => VarJson::Array(items),
+                Container::Object(map) => VarJson::Object(map),
+            };
+            (key, built)
+        } else {
+            return VarJson::Null;
+        };
+        let Some((_, items, container)) = frames.last_mut() else {
+            return built;
+        };
+        match container {
+            Container::Array(values) => values.push(built),
+            Container::Object(map) => {
+                if let Some(key) = key {
+                    map.entry(key).or_insert(built);
+                }
+            }
+        }
+        next = next_child(items);
+    }
 }
 
 /// Applies one option to the settings.
@@ -265,15 +344,12 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::VariableJson => {
             let (key, value) = match split_key_value(arg) {
                 (key, Some(text)) => {
-                    let error = |message| {
+                    let json = parse_json(text).map_err(|message| {
                         option_error(format!("Could not parse '{text}' as JSON:\n{message}"))
-                    };
-                    parse_value(text, DEFAULT_MAX_DEPTH).map_err(|e| error(e.to_string()))?;
-                    // Keep the exact number text before serde_json can round it.
-                    let json = parse_json(&crate::template::exact_numbers(text)).map_err(error)?;
+                    })?;
                     (key, VarValue::Json(json))
                 }
-                (key, None) => (key, VarValue::Json(serde_json::Value::Bool(true))),
+                (key, None) => (key, VarValue::Json(VarJson::Bool(true))),
             };
             s.variables.push((key.to_owned(), value));
         }

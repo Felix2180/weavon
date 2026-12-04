@@ -17,11 +17,11 @@ weavon-archive = { workspace = true }
 weavon-data = { workspace = true }
 weavon-embed = { workspace = true }
 weavon-pdf = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 
 [dev-dependencies]
 flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

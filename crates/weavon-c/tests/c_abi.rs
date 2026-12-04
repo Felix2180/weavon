@@ -284,48 +284,16 @@ fn assert_pdf(taken: &Taken) {
     );
 }
 
-/// Returns the PDF as text, with each compressed stream that is not an image
-/// in decompressed form, so a test can find the words of the page content.
+/// Extracts the text of an embedded PDF through the native C ABI reader.
 fn pdf_text(pdf: &[u8]) -> String {
-    use std::io::Read;
-    let find = |from: usize, needle: &[u8]| {
-        pdf[from..]
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .map(|index| index + from)
-    };
-    let mut out = Vec::with_capacity(pdf.len() * 4);
-    let (mut copied, mut from) = (0, 0);
-    while let Some(start) = find(from, b">>\nstream\n") {
-        let dict_start = pdf[..start]
-            .windows(11)
-            .rposition(|window| window == b"<< /Length ")
-            .unwrap();
-        let dict = String::from_utf8_lossy(&pdf[dict_start..start]);
-        let length: usize = dict[11..]
-            .split_whitespace()
-            .next()
-            .and_then(|length| length.parse().ok())
-            .unwrap();
-        let data = start + 10..start + 10 + length;
-        if dict.contains("/FlateDecode") && !dict.contains("/Subtype /Image") {
-            out.extend_from_slice(&pdf[copied..data.start]);
-            flate2::read::ZlibDecoder::new(&pdf[data.clone()])
-                .read_to_end(&mut out)
-                .unwrap();
-            copied = data.end;
-        }
-        from = data.end;
-    }
-    out.extend_from_slice(&pdf[copied..]);
-    String::from_utf8_lossy(&out).into_owned()
+    convert(pdf, Some("pdf"), "markdown", WEAVON_MODE_NATIVE).text()
 }
 
 #[test]
 fn native_mode_writes_pdf_with_the_embedded_engine() {
     let taken = convert(b"# Title\n\nHello PDF.\n", Some("markdown"), "pdf", 0);
     assert_pdf(&taken);
-    assert!(pdf_text(&taken.data).contains("(Hello"));
+    assert!(pdf_text(&taken.data).contains("Hello PDF."));
     assert_pdf(&convert(
         b"<html><body><p>Sniffed.</p></body></html>",
         None,

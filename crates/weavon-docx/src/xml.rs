@@ -62,7 +62,7 @@ struct TextRef {
 }
 
 impl TextRef {
-    #[inline]
+    #[inline(always)]
     fn from_source(start: usize, len: usize) -> Self {
         Self {
             start: start as u32,
@@ -70,7 +70,7 @@ impl TextRef {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn from_decoded(start: usize, len: usize) -> Self {
         Self {
             start: start as u32,
@@ -78,7 +78,7 @@ impl TextRef {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
         let start = self.start as usize;
         let len = (self.len_and_src & !DECODED_TAG) as usize;
@@ -206,6 +206,8 @@ struct ElemData {
     local: TextRef,
     attr_start: u32,
     attr_len: u32,
+    raw_start: u32,
+    raw_end: u32,
     first_child: u32,
     next_sibling: u32,
 }
@@ -348,6 +350,8 @@ impl CompactDoc {
                 local,
                 attr_start,
                 attr_len,
+                raw_start: 0,
+                raw_end: 0,
                 first_child: NONE,
                 next_sibling: NONE,
             });
@@ -502,25 +506,32 @@ pub struct ElemRef<'a> {
 }
 
 impl<'a> ElemRef<'a> {
-    #[inline]
+    #[inline(always)]
     fn data(self) -> &'a ElemData {
         &self.arena.elems[self.id as usize]
     }
 
     /// Returns the element's numeric ID inside its [`Arena`].
-    #[inline]
+    /// Returns the original element text when the parser has byte offsets.
+    pub(crate) fn raw_xml(self) -> Option<&'a str> {
+        let data = self.data();
+        (data.raw_end > data.raw_start)
+            .then(|| &self.source[data.raw_start as usize..data.raw_end as usize])
+    }
+
+    #[inline(always)]
     pub fn id(self) -> ElemId {
         self.id
     }
 
     /// Returns the interned namespace URI ID (`0` when unqualified).
-    #[inline]
+    #[inline(always)]
     pub fn ns_id(self) -> SymId {
         self.data().ns
     }
 
     /// Returns the local name of this element.
-    #[inline]
+    #[inline(always)]
     pub fn local(self) -> &'a str {
         self.data().local.resolve(self.source, &self.arena.decoded)
     }
@@ -591,7 +602,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Iterates direct child elements of this element in document order.
-    #[inline]
+    #[inline(always)]
     pub fn elements(self) -> ElemIter<'a> {
         ElemIter {
             source: self.source,
@@ -601,7 +612,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Iterates direct text child slices of this element in document order.
-    #[inline]
+    #[inline(always)]
     pub fn text_chunks(self) -> TextChunkIter<'a> {
         TextChunkIter {
             source: self.source,
@@ -876,7 +887,7 @@ impl ParserState {
                 }
                 match bytes[self.pos] {
                     b'/' => {
-                        self.parse_end_tag(source, tag_start)?;
+                        self.parse_end_tag(source, arena, tag_start)?;
                     }
                     b'?' => self.parse_pi(source, tag_start)?,
                     b'!' => {
@@ -938,7 +949,7 @@ impl ParserState {
                     b'/' => {
                         let closed_depth = self.stack.len();
                         let closed_elem = self
-                            .parse_end_tag(source, tag_start)
+                            .parse_end_tag(source, arena, tag_start)
                             .map_err(StreamError::Xml)?;
                         if in_body && closed_depth == 3 {
                             // A direct child of `<w:body>` just closed: emit it and reset arena!
@@ -1538,6 +1549,8 @@ impl ParserState {
                 local: local_ref,
                 attr_start,
                 attr_len,
+                raw_start: tag_start as u32,
+                raw_end: self.pos as u32,
                 first_child: NONE,
                 next_sibling: NONE,
             });
@@ -1581,7 +1594,12 @@ impl ParserState {
         Ok((elem_id, empty))
     }
 
-    fn parse_end_tag(&mut self, source: &str, tag_start: usize) -> Result<u32, XmlError> {
+    fn parse_end_tag(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+    ) -> Result<u32, XmlError> {
         let bytes = source.as_bytes();
         let len = bytes.len();
         self.pos += 1; // skip '/'
@@ -1603,6 +1621,9 @@ impl ParserState {
             && bytes[open.raw_start..open.raw_end] == bytes[name_start..name_end]
         {
             let elem_id = open.elem_id;
+            if elem_id != NONE {
+                arena.elems[elem_id as usize].raw_end = self.pos as u32;
+            }
             let ns_decl_count = open.ns_decl_count;
             self.stack.pop();
             if ns_decl_count > 0 {

@@ -1,10 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use weavon_archive::media::{image_size_and_mime, sanitize_media_path};
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
-use weavon_ast::{Attr, Block, Cell, Inline, Pandoc, Row, Target};
-use weavon_core::{BinaryReader, Context, MediaItem, ReaderOptions, Result};
+use weavon_ast::{Attr, Block, Cell, ColWidth, Inline, Pandoc, Row, Target};
+use weavon_core::{
+    BinaryReader, Context, MediaItem, OfficeFamily, OfficeShadow, ReaderOptions, Result,
+    SlideShadow, SourcePackage,
+};
 
 use crate::package::{A, P, Package, internal_target, rel_attr, rel_index, rel_kind, table};
 
@@ -14,7 +18,32 @@ pub(crate) struct PptxReader;
 
 impl BinaryReader for PptxReader {
     fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+        let native = context.compat_mode().is_native();
         let mut package = Package::open(bytes, &context.limits, "PPTX")?;
+        let preserve_shadow = context.preserve_office_shadow();
+        let shadow = if preserve_shadow {
+            context.office_shadow = None;
+            let names: Vec<_> = package
+                .entry_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let mut entries = BTreeMap::new();
+            for name in names {
+                context.check_deadline()?;
+                let bytes = package.read(&name)?;
+                entries.insert(name, bytes);
+            }
+            Some(OfficeShadow::new(
+                OfficeFamily::Pptx,
+                Arc::new(SourcePackage { entries }),
+            ))
+        } else {
+            None
+        };
+        if let Some(shadow) = &shadow {
+            package = Package::from_shadow(&shadow.package, &context.limits);
+        }
         let root = package.relationships("")?;
         let part = root
             .iter()
@@ -28,9 +57,12 @@ impl BinaryReader for PptxReader {
             context,
             media: HashMap::new(),
             used_cells: 0,
-            groups: options.native_features,
+            groups: native || options.native_features,
+            native,
+            preserve_shadow,
         };
         let mut blocks = Vec::new();
+        let mut slide_shadows = Vec::new();
         for (number, slide) in presentation
             .root
             .child(P, "sldIdLst")
@@ -42,7 +74,15 @@ impl BinaryReader for PptxReader {
                 .and_then(|id| rels.get(id))
                 .and_then(|rel| internal_target(&part, rel))
                 .ok_or_else(|| reader.package.error("Invalid slide relationship"))?;
-            reader.slide(&path, number + 1, &mut blocks)?;
+            let slide = reader.slide(&path, number + 1, &mut blocks)?;
+            if let Some(slide) = slide {
+                slide_shadows.push(slide);
+            }
+        }
+        if let Some(mut shadow) = shadow {
+            shadow.slides = slide_shadows;
+            shadow.archive = Some(Arc::from(bytes));
+            context.office_shadow = Some(shadow);
         }
         Ok(Pandoc {
             blocks,
@@ -58,32 +98,91 @@ struct SlideReader<'a, 'b> {
     used_cells: usize,
     /// Native mode reads the shapes of a group (`p:grpSp`).
     groups: bool,
+    native: bool,
+    preserve_shadow: bool,
 }
 
 impl SlideReader<'_, '_> {
-    fn slide(&mut self, path: &str, number: usize, output: &mut Vec<Block>) -> Result<()> {
+    fn slide(
+        &mut self,
+        path: &str,
+        number: usize,
+        output: &mut Vec<Block>,
+    ) -> Result<Option<SlideShadow>> {
         let xml = self.package.xml(path)?;
-        let Some(tree) = xml
+        let tree = xml
             .root
             .child(P, "cSld")
-            .and_then(|slide| slide.child(P, "spTree"))
-        else {
-            return Ok(());
-        };
+            .and_then(|slide| slide.child(P, "spTree"));
+        if tree.is_none() && !self.native {
+            return Ok(None);
+        }
         let rels = rel_index(self.package.relationships(path)?);
+        let related = |kind| {
+            rels.values()
+                .find(|rel| rel_kind(rel, kind))
+                .and_then(|rel| internal_target(path, rel))
+        };
+        let layout_path = self.native.then(|| related("slideLayout")).flatten();
+        let layout = layout_path
+            .as_ref()
+            .map(|path| self.package.xml(path))
+            .transpose()?;
+        let layout_name = layout
+            .as_ref()
+            .and_then(|layout| layout.root.child(P, "cSld"))
+            .and_then(|slide| slide.attr_unqualified("name"));
         let title = tree
-            .children_ns(P, "sp")
-            .find(|shape| is_title(shape))
+            .and_then(|tree| tree.children_ns(P, "sp").find(|shape| is_title(shape)))
             .and_then(|shape| shape.child(P, "txBody"))
             .map(body_text)
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| format!("Slide {number}"));
+        let start = output.len();
         output.push(Block::header(
             2,
-            Attr::new(format!("slide-{number}"), vec![], vec![]),
+            Attr::new(
+                format!("slide-{number}"),
+                vec![],
+                layout_name
+                    .into_iter()
+                    .map(|name| ("layout".into(), name.into()))
+                    .collect(),
+            ),
             vec![Inline::Str(title.into())],
         ));
-        self.shapes(path, &rels, tree, output)
+        if let Some(tree) = tree {
+            self.shapes(path, &rels, tree, output)?;
+        }
+        if !self.native {
+            return Ok(None);
+        }
+        let notes_path = related("notesSlide");
+        if let Some(path) = &notes_path {
+            let parsed = self.package.xml(path)?;
+            let mut content = Vec::new();
+            if let Some(tree) = parsed
+                .root
+                .child(P, "cSld")
+                .and_then(|slide| slide.child(P, "spTree"))
+            {
+                for shape in tree.children_ns(P, "sp").filter(|shape| {
+                    placeholder(shape).and_then(|ph| ph.attr_unqualified("type")) == Some("body")
+                }) {
+                    shape_text(shape, &mut content);
+                }
+            }
+            output.push(Block::div(
+                Attr::new("", vec!["notes".into()], vec![]),
+                content,
+            ));
+        }
+        Ok(self.preserve_shadow.then(|| SlideShadow {
+            layout_name: layout_name.map(Into::into),
+            layout_path: layout_path.map(Into::into),
+            notes_path: notes_path.map(Into::into),
+            content_hash: Some(OfficeShadow::hash_blocks(&output[start..])),
+        }))
     }
 
     /// Reads the shapes of `tree` in document order.
@@ -100,6 +199,16 @@ impl SlideReader<'_, '_> {
         output: &mut Vec<Block>,
     ) -> Result<()> {
         let groups = self.groups;
+        let multi_column = self.native
+            && tree
+                .elements()
+                .filter_map(body_slot)
+                .collect::<HashSet<_>>()
+                .len()
+                >= 2;
+        let mut columns: Vec<Vec<Block>> = Vec::new();
+        let mut column_indices = HashMap::new();
+        let mut column_position = None;
         let mut open = vec![tree.elements()];
         while let Some(children) = open.last_mut() {
             let Some(shape) = children.next() else {
@@ -109,12 +218,24 @@ impl SlideReader<'_, '_> {
             if shape.name.ns.as_deref() != Some(P) {
                 continue;
             }
+            let target = if let Some(slot) = multi_column.then(|| body_slot(shape)).flatten() {
+                column_position.get_or_insert(output.len());
+                let index = *column_indices.entry(slot).or_insert_with(|| {
+                    columns.push(Vec::new());
+                    columns.len() - 1
+                });
+                &mut columns[index]
+            } else {
+                &mut *output
+            };
             match shape.name.local.as_str() {
                 "grpSp" if groups => open.push(shape.elements()),
-                "sp" if !is_title(shape) => shape_text(shape, output),
+                "sp" if !is_title(shape) && (!self.native || !is_auxiliary_placeholder(shape)) => {
+                    shape_text(shape, target)
+                }
                 "pic" => {
                     if let Some(image) = self.image(path, rels, shape)? {
-                        output.push(Block::Para(vec![image]));
+                        target.push(Block::Para(vec![image]));
                     }
                 }
                 "graphicFrame" => {
@@ -125,15 +246,29 @@ impl SlideReader<'_, '_> {
                         continue;
                     };
                     if let Some(table) = data.child(A, "tbl") {
-                        output.push(self.read_table(table)?);
+                        target.push(self.read_table(table)?);
                     } else if let Some(ids) = data.child(DGM, "relIds")
                         && let Some(block) = self.diagram(path, rels, ids)?
                     {
-                        output.push(block);
+                        target.push(block);
                     }
                 }
                 _ => {}
             }
+        }
+        if let Some(position) = column_position {
+            output.insert(
+                position,
+                Block::div(
+                    Attr::new("", vec!["columns".into()], vec![]),
+                    columns
+                        .into_iter()
+                        .map(|blocks| {
+                            Block::div(Attr::new("", vec!["column".into()], vec![]), blocks)
+                        })
+                        .collect(),
+                ),
+            );
         }
         Ok(())
     }
@@ -206,6 +341,47 @@ impl SlideReader<'_, '_> {
             .and_then(|padding| self.used_cells.checked_add(padding))
             .filter(|total| *total <= self.context.limits.max_table_cells)
             .ok_or_else(|| self.package.error("Table exceeds the cell limit"))?;
+        if self.native {
+            let rows = element.children_ns(A, "tr").map(|row| Row {
+                cells: row
+                    .children_ns(A, "tc")
+                    .filter(|cell| {
+                        !["hMerge", "vMerge"]
+                            .iter()
+                            .any(|attr| matches!(cell.attr_unqualified(attr), Some("1" | "true")))
+                    })
+                    .map(|cell| Cell {
+                        col_span: cell_span(cell, "gridSpan", width),
+                        row_span: cell_span(cell, "rowSpan", height),
+                        ..plain_cell(cell.child(A, "txBody").map_or_else(String::new, body_text))
+                    })
+                    .collect(),
+                ..Row::default()
+            });
+            let mut block = table(width, rows);
+            if let Block::Table(value) = &mut block
+                && let Some(grid) = element.child(A, "tblGrid")
+            {
+                let sizes: Vec<_> = grid
+                    .children_ns(A, "gridCol")
+                    .map(|col| {
+                        col.attr_unqualified("w")
+                            .and_then(|w| w.parse::<u32>().ok())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let total: f64 = sizes.iter().map(|w| f64::from(*w)).sum();
+                for (spec, size) in value
+                    .col_specs
+                    .iter_mut()
+                    .zip(sizes)
+                    .filter(|(_, size)| *size > 0)
+                {
+                    spec.width = ColWidth::ColWidth(f64::from(size) / total);
+                }
+            }
+            return Ok(block);
+        }
         let rows = element.children_ns(A, "tr").map(|row| {
             let mut cells: Vec<_> = row
                 .children_ns(A, "tc")
@@ -346,6 +522,40 @@ fn body_text(body: &XmlElement) -> String {
         .map(paragraph_text)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn cell_span(cell: &XmlElement, name: &str, limit: usize) -> i64 {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX).max(1);
+    cell.attr_unqualified(name)
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(1)
+        .clamp(1, limit)
+}
+
+fn placeholder(shape: &XmlElement) -> Option<&XmlElement> {
+    let properties = match shape.name.local.as_str() {
+        "sp" => "nvSpPr",
+        "pic" => "nvPicPr",
+        "graphicFrame" => "nvGraphicFramePr",
+        _ => return None,
+    };
+    shape.child(P, properties)?.child(P, "nvPr")?.child(P, "ph")
+}
+
+fn body_slot(shape: &XmlElement) -> Option<&str> {
+    let ph = placeholder(shape)?;
+    match ph.attr_unqualified("type") {
+        Some("body" | "obj" | "pic" | "tbl") => Some(ph.attr_unqualified("idx").unwrap_or("0")),
+        None => ph.attr_unqualified("idx"),
+        _ => None,
+    }
+}
+
+fn is_auxiliary_placeholder(shape: &XmlElement) -> bool {
+    matches!(
+        placeholder(shape).and_then(|ph| ph.attr_unqualified("type")),
+        Some("ftr" | "hdr" | "sldNum" | "dt")
+    )
 }
 
 fn is_title(shape: &XmlElement) -> bool {

@@ -65,8 +65,8 @@ pub enum DiagramOutput {
     DataUriImage,
     /// A paragraph with an image that refers to a media bag entry,
     /// `media/diagram-<12 hex digits>.svg` with the type `image/svg+xml`,
-    /// for the archive outputs that embed the media bag: DOCX, ODT, PPTX
-    /// and EPUB.
+    /// for the binary and archive outputs that embed the media bag: DOCX,
+    /// ODT, PPTX, EPUB and PDF.
     MediaBagSvg,
 }
 
@@ -76,8 +76,9 @@ impl DiagramOutput {
     /// because a language model reads the source better than an SVG.
     ///
     /// HTML, slide, Markdown and static site outputs get
-    /// [`DiagramOutput::InlineSvg`]. The archive outputs that embed the
-    /// media bag get [`DiagramOutput::MediaBagSvg`]. The other outputs get
+    /// [`DiagramOutput::InlineSvg`]. Binary and archive outputs that embed
+    /// the media bag (DOCX, ODT, PPTX, EPUB and PDF) get
+    /// [`DiagramOutput::MediaBagSvg`]. The other outputs get
     /// [`DiagramOutput::DataUriImage`].
     pub fn for_writer(writer: &str) -> Option<DiagramOutput> {
         let html_like = matches!(
@@ -107,10 +108,13 @@ impl DiagramOutput {
                 | "json"
                 | "native"
         );
-        // Only an archive writer embeds the media bag. A text writer keeps
-        // a data URI, because without `--extract-media` no code writes the
-        // media files next to its output.
-        let media_files = matches!(writer, "docx" | "odt" | "pptx" | "epub" | "epub2" | "epub3");
+        // Binary and archive writers embed the media bag directly. A text
+        // writer keeps a data URI, because without `--extract-media` no code
+        // writes the media files next to its output.
+        let media_files = matches!(
+            writer,
+            "docx" | "odt" | "pptx" | "epub" | "epub2" | "epub3" | "pdf"
+        );
         match writer {
             "llm-markdown" => None,
             _ if html_like => Some(DiagramOutput::InlineSvg),
@@ -610,4 +614,57 @@ fn diagram_block(
             title: Default::default(),
         },
     )])
+}
+
+#[cfg(test)]
+mod pdf_media_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn pdf_writer_uses_media_bag_svg_and_populates_context_media() {
+        assert_eq!(
+            DiagramOutput::for_writer("pdf"),
+            Some(DiagramOutput::MediaBagSvg)
+        );
+        assert_eq!(
+            DiagramOutput::for_writer("html5"),
+            Some(DiagramOutput::InlineSvg)
+        );
+
+        let source = "flowchart LR\n  A[Start] --> B[End]";
+        let mut doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![Block::code_block(
+                Attr {
+                    id: "fig-pdf".into(),
+                    classes: vec!["mermaid".into()],
+                    attributes: vec![("alt".into(), "Flow diagram".into())],
+                },
+                source.into(),
+            )],
+        };
+        let options = DiagramOptions {
+            output: DiagramOutput::for_writer("pdf").unwrap(),
+            ..DiagramOptions::default()
+        };
+        let mut context = Context::pure();
+        let stats = expand_diagrams(&mut doc, &options, &mut context).unwrap();
+        assert_eq!(stats.rendered, 1);
+
+        let expected_path = media_path(&cache_key("mermaid", source, &options));
+        let item = context.media.get(&expected_path).unwrap();
+        assert_eq!(item.mime_type, "image/svg+xml");
+        assert!(item.contents.starts_with(b"<svg "));
+
+        let Block::Para(inlines) = &doc.blocks[0] else {
+            panic!("expected paragraph block, got {:?}", doc.blocks[0]);
+        };
+        let Inline::Image(img) = &inlines[0] else {
+            panic!("expected image inline, got {:?}", inlines[0]);
+        };
+        assert_eq!(img.0.id, "fig-pdf");
+        assert_eq!(img.2.url.as_str(), expected_path);
+    }
 }

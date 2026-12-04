@@ -622,15 +622,15 @@ fn setup_rejects_conflicting_options() {
     for (args, message) in [
         (
             &["setup", "--as-pandoc", "--unlink"][..],
-            "weavon setup: use --as-pandoc or --unlink, not both.",
+            "weavon setup: use only one of --as-pandoc, --unlink, or --fonts.",
         ),
         (
             &["setup", "--unlink", "--force"][..],
-            "weavon setup: --force works only with --as-pandoc.",
+            "weavon setup: --force works only with --as-pandoc or --fonts.",
         ),
         (
             &["setup", "--dir", "x"][..],
-            "weavon setup: --dir works only with --as-pandoc or --unlink.",
+            "weavon setup: --dir works only with --as-pandoc, --unlink, or --fonts.",
         ),
     ] {
         let result = run(&work, args, |_| {});
@@ -639,10 +639,9 @@ fn setup_rejects_conflicting_options() {
     }
     let help = run(&work, &["setup", "-h"], |_| {});
     assert_eq!(help.code, 0);
-    assert!(
-        help.stdout
-            .starts_with("Usage: weavon setup [--as-pandoc | --unlink] [--dir DIR] [--force]\n")
-    );
+    assert!(help.stdout.starts_with(
+        "Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--dir DIR] [--force]\n"
+    ));
 }
 
 #[test]

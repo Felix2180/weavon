@@ -3,7 +3,228 @@
 //! Layout works in em. The writer gives the SVG user unit the size of
 //! 1/1000 em, so each coordinate is a whole number.
 
+use super::metrics::MathFont;
 use crate::render::Unsupported;
+
+/// One drawing segment of a [`MathItem::Path`], in em units (Y grows downward).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MathPathSeg {
+    /// Starts a new subpath at `(x, y)`.
+    MoveTo(f64, f64),
+    /// Draws a straight line to `(x, y)`.
+    LineTo(f64, f64),
+    /// Draws a quadratic Bézier curve with control point `(x1, y1)` to `(x, y)`.
+    QuadTo(f64, f64, f64, f64),
+    /// Draws a cubic Bézier curve with control points `(x1, y1)` and `(x2, y2)` to `(x, y)`.
+    CubicTo(f64, f64, f64, f64, f64, f64),
+    /// Closes the current subpath.
+    Close,
+}
+
+/// One positioned primitive in a laid-out [`DisplayList`].
+///
+/// Coordinates are in em units relative to the formula origin `(0, 0)` on the
+/// main baseline, with X growing rightward and Y growing downward.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MathItem {
+    /// A positioned glyph run whose left edge is `x` and baseline is `y`.
+    Glyph {
+        /// Horizontal left origin of the glyph run, in em units.
+        x: f64,
+        /// Vertical baseline position, in em units (Y grows downward).
+        y: f64,
+        /// Font size in em units (`1.0` for base text/display size).
+        size: f64,
+        /// Vertical stretch factor (`1.0` normally; `> 1.0` for stretched glyph delimiters).
+        stretch_y: f64,
+        /// Math font style.
+        font: MathFont,
+        /// Unicode text of the glyph run.
+        text: String,
+    },
+    /// A filled axis-aligned rectangle (fraction bar, overline, vertical bar).
+    Rule {
+        /// Left edge X coordinate, in em units.
+        x: f64,
+        /// Top edge Y coordinate, in em units (Y grows downward).
+        y: f64,
+        /// Rule width, in em units.
+        width: f64,
+        /// Rule height, in em units.
+        height: f64,
+    },
+    /// A vector path (radicals, extensible fences, wide accents, boxes, dots/rings).
+    ///
+    /// When `stroke_width` is `Some(w)`, the path is stroked with width `w` in em
+    /// units; when `None`, the path is filled (for example accent dots).
+    Path {
+        /// Horizontal translation offset, in em units.
+        x: f64,
+        /// Vertical translation offset, in em units.
+        y: f64,
+        /// Horizontal scale factor (`1.0` when unscaled).
+        scale_x: f64,
+        /// Vertical scale factor (`1.0` when unscaled).
+        scale_y: f64,
+        /// Path segments in em units.
+        segs: Vec<MathPathSeg>,
+        /// Optional stroke width in em units (`None` indicates a filled path).
+        stroke_width: Option<f64>,
+    },
+}
+
+/// A flat, positioned math display list in em units with baseline at `y = 0`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayList {
+    /// Total advance width of the formula, in em units.
+    pub width: f64,
+    /// Extent above the baseline (`y < 0`), in em units.
+    pub ascent: f64,
+    /// Extent below the baseline (`y > 0`), in em units.
+    pub descent: f64,
+    /// Positioned glyphs, rules, and vector paths.
+    pub items: Vec<MathItem>,
+}
+
+/// Converts a circle into four closed cubic Bézier segments.
+fn circle_path(cx: f64, cy: f64, r: f64) -> Vec<MathPathSeg> {
+    let r = r.max(0.0);
+    let k = 0.552_284_749_830_793_6 * r;
+    vec![
+        MathPathSeg::MoveTo(cx + r, cy),
+        MathPathSeg::CubicTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r),
+        MathPathSeg::CubicTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy),
+        MathPathSeg::CubicTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r),
+        MathPathSeg::CubicTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy),
+        MathPathSeg::Close,
+    ]
+}
+
+/// Converts a laid-out [`LayoutBox`] into a public [`DisplayList`].
+pub(super) fn to_display_list(formula: &LayoutBox) -> DisplayList {
+    let finite = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let mut items = Vec::with_capacity(formula.elems.len());
+    for elem in &formula.elems {
+        match elem {
+            Elem::Text {
+                x,
+                y,
+                width,
+                size,
+                stretch,
+                math_font,
+                text,
+                ..
+            } => items.push(MathItem::Glyph {
+                x: *x - *width / 2.0,
+                y: *y,
+                size: *size,
+                stretch_y: *stretch,
+                font: *math_font,
+                text: text.clone(),
+            }),
+            Elem::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                stroke,
+            } => {
+                if (y1 - y2).abs() <= 1e-9 {
+                    items.push(MathItem::Rule {
+                        x: x1.min(*x2),
+                        y: *y1 - *stroke / 2.0,
+                        width: (x2 - x1).abs(),
+                        height: *stroke,
+                    });
+                } else if (x1 - x2).abs() <= 1e-9 {
+                    items.push(MathItem::Rule {
+                        x: *x1 - *stroke / 2.0,
+                        y: y1.min(*y2),
+                        width: *stroke,
+                        height: (y2 - y1).abs(),
+                    });
+                } else {
+                    items.push(MathItem::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        segs: vec![MathPathSeg::MoveTo(*x1, *y1), MathPathSeg::LineTo(*x2, *y2)],
+                        stroke_width: Some(*stroke),
+                    });
+                }
+            }
+            Elem::Path { segs, stroke } => {
+                let converted = segs
+                    .iter()
+                    .map(|seg| match *seg {
+                        Seg::Move(x, y) => MathPathSeg::MoveTo(x, y),
+                        Seg::Line(x, y) => MathPathSeg::LineTo(x, y),
+                        Seg::Quad(x1, y1, x, y) => MathPathSeg::QuadTo(x1, y1, x, y),
+                        Seg::Cubic(x1, y1, x2, y2, x, y) => {
+                            MathPathSeg::CubicTo(x1, y1, x2, y2, x, y)
+                        }
+                    })
+                    .collect();
+                items.push(MathItem::Path {
+                    x: 0.0,
+                    y: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    segs: converted,
+                    stroke_width: Some(*stroke),
+                });
+            }
+            Elem::Rect {
+                x,
+                y,
+                width,
+                height,
+                stroke,
+            } => {
+                let w = width.max(0.0);
+                let h = height.max(0.0);
+                items.push(MathItem::Path {
+                    x: 0.0,
+                    y: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    segs: vec![
+                        MathPathSeg::MoveTo(*x, *y),
+                        MathPathSeg::LineTo(*x + w, *y),
+                        MathPathSeg::LineTo(*x + w, *y + h),
+                        MathPathSeg::LineTo(*x, *y + h),
+                        MathPathSeg::Close,
+                    ],
+                    stroke_width: Some(*stroke),
+                });
+            }
+            Elem::Dot { cx, cy, r } => items.push(MathItem::Path {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                segs: circle_path(*cx, *cy, *r),
+                stroke_width: None,
+            }),
+            Elem::Ring { cx, cy, r, stroke } => items.push(MathItem::Path {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                segs: circle_path(*cx, *cy, *r),
+                stroke_width: Some(*stroke),
+            }),
+        }
+    }
+    DisplayList {
+        width: finite(formula.width),
+        ascent: finite(formula.ascent),
+        descent: finite(formula.descent),
+        items,
+    }
+}
 
 /// The font family of a glyph run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,9 +280,11 @@ pub(super) enum Elem {
     Text {
         x: f64,
         y: f64,
+        width: f64,
         size: f64,
         stretch: f64,
         font: Font,
+        math_font: MathFont,
         text: String,
     },
     Line {
@@ -272,6 +495,7 @@ impl Writer {
                 stretch,
                 font,
                 text,
+                ..
             } => {
                 self.out.push_str("<text");
                 if (stretch - 1.0).abs() > 1e-6 {

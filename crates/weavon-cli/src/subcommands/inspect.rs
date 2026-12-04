@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use serde_json::{Value, json};
+use weavon::ast::json::JsonWriter;
 use weavon::ast::walk::{Visitor, query};
 use weavon::ast::{Block, Inline, Pandoc};
 use weavon::config::discover_config_path;
@@ -114,18 +114,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         ast,
     };
     let text = if json {
-        let mut value = report_json(&loaded, config.as_deref(), &sections);
-        if let Value::Object(map) = &mut value
-            && sections.ast
-        {
-            map.insert(
-                "ast".to_owned(),
-                Value::Array(block_tree_json(&loaded.doc.blocks)),
-            );
-        }
-        let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
-        text.push('\n');
-        text
+        report_json(&loaded, config.as_deref(), &sections)
     } else {
         report_text(&loaded, config.as_deref(), &sections)
     };
@@ -212,49 +201,83 @@ fn report_text(loaded: &Loaded, config: Option<&str>, sections: &Sections) -> St
     out
 }
 
-fn report_json(loaded: &Loaded, config: Option<&str>, sections: &Sections) -> Value {
-    let mut map = serde_json::Map::new();
-    if sections.summary {
-        map.insert("format".to_owned(), json!(loaded.format));
-        map.insert(
-            "sniffed".to_owned(),
-            loaded.sniffed.map_or(Value::Null, |sniffed| {
-                json!({
-                    "confidence": confidence(sniffed.confidence),
-                    "reason": sniffed.reason,
-                })
-            }),
-        );
-        map.insert("mode".to_owned(), json!(CompatMode::Native.as_str()));
-        map.insert("config".to_owned(), json!(config));
-    }
-    if sections.extensions {
-        map.insert("extensions".to_owned(), json!(extension_names(loaded)));
-    }
-    if sections.meta {
-        map.insert("metadata".to_owned(), json!(meta_keys(&loaded.doc)));
-    }
-    if sections.summary {
-        let counts = counts(&loaded.doc);
-        map.insert(
-            "counts".to_owned(),
-            json!({
-                "blocks": counts.blocks,
-                "inlines": counts.inlines,
-                "headings": counts.headings,
-                "tables": counts.tables,
-                "code_blocks": counts.code_blocks,
-                "images": counts.images,
-                "links": counts.links,
-            }),
-        );
-        let outline: Vec<Value> = headings(&loaded.doc)
-            .into_iter()
-            .map(|(level, title)| json!({"level": level, "title": title}))
-            .collect();
-        map.insert("outline".to_owned(), Value::Array(outline));
-    }
-    Value::Object(map)
+fn report_json(loaded: &Loaded, config: Option<&str>, sections: &Sections) -> String {
+    let mut writer = JsonWriter::pretty(2);
+    writer.object(|w| {
+        if sections.ast {
+            w.field("ast", |w| {
+                w.array(|w| {
+                    for block in &loaded.doc.blocks {
+                        w.item(|w| write_block_json(block, w));
+                    }
+                });
+            });
+        }
+        if sections.summary {
+            w.field_opt_str("config", config);
+            let counts = counts(&loaded.doc);
+            w.field("counts", |w| {
+                w.object(|w| {
+                    w.field_usize("blocks", counts.blocks)
+                        .field_usize("code_blocks", counts.code_blocks)
+                        .field_usize("headings", counts.headings)
+                        .field_usize("images", counts.images)
+                        .field_usize("inlines", counts.inlines)
+                        .field_usize("links", counts.links)
+                        .field_usize("tables", counts.tables);
+                });
+            });
+        }
+        if sections.extensions {
+            w.field("extensions", |w| {
+                w.array(|w| {
+                    for ext in extension_names(loaded) {
+                        w.item_str(ext);
+                    }
+                });
+            });
+        }
+        if sections.summary {
+            w.field_str("format", &loaded.format);
+        }
+        if sections.meta {
+            w.field("metadata", |w| {
+                w.array(|w| {
+                    for key in meta_keys(&loaded.doc) {
+                        w.item_str(&key);
+                    }
+                });
+            });
+        }
+        if sections.summary {
+            w.field_str("mode", CompatMode::Native.as_str());
+            w.field("outline", |w| {
+                w.array(|w| {
+                    for (level, title) in headings(&loaded.doc) {
+                        w.item(|w| {
+                            w.object(|w| {
+                                w.field_i64("level", level).field_str("title", &title);
+                            });
+                        });
+                    }
+                });
+            });
+            w.field("sniffed", |w| match loaded.sniffed {
+                None => {
+                    w.null();
+                }
+                Some(sniffed) => {
+                    w.object(|w| {
+                        w.field_str("confidence", confidence(sniffed.confidence))
+                            .field_str("reason", sniffed.reason);
+                    });
+                }
+            });
+        }
+    });
+    let mut text = writer.into_string();
+    text.push('\n');
+    text
 }
 
 /// Returns the level and the text of each heading in document order.
@@ -315,15 +338,18 @@ fn block_tree(blocks: &[&Block], depth: usize, out: &mut String) {
     }
 }
 
-fn block_tree_json(blocks: &[Block]) -> Vec<Value> {
-    blocks.iter().map(block_json).collect()
-}
-
-fn block_json(block: &Block) -> Value {
-    let inner: Vec<Value> = children(block).into_iter().map(block_json).collect();
-    if inner.is_empty() {
-        json!({"type": block_kind(block)})
-    } else {
-        json!({"type": block_kind(block), "children": inner})
-    }
+fn write_block_json(block: &Block, writer: &mut JsonWriter) {
+    let inner = children(block);
+    writer.object(|w| {
+        if !inner.is_empty() {
+            w.field("children", |w| {
+                w.array(|w| {
+                    for child in &inner {
+                        w.item(|w| write_block_json(child, w));
+                    }
+                });
+            });
+        }
+        w.field_str("type", &block_kind(block));
+    });
 }

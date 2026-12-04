@@ -728,6 +728,18 @@ pub struct Context {
     /// `Some` after [`Context::set_source_date_epoch`]: the value replaces
     /// the environment variable.
     source_date_epoch: Option<Option<i64>>,
+    /// Content-hashed Office package shadow captured by DOCX/PPTX readers in
+    /// native mode for lossless round-trip writes (ADR 43). Always `None` in
+    /// compat mode.
+    pub office_shadow: Option<crate::OfficeShadow>,
+    /// Whether native DOCX/PPTX readers should capture [`Self::office_shadow`]
+    /// and preserve round-trip style scaffolding. Enabled only when the
+    /// conversion target is the matching Office format.
+    preserve_office_shadow: bool,
+    /// Trusted PDF fallback mode set explicitly by the CLI, a trusted project
+    /// configuration, or the embedding application. Document metadata never
+    /// populates this field.
+    trusted_pdf_fallback: Option<Text>,
 }
 
 #[derive(Default)]
@@ -924,6 +936,37 @@ impl Context {
             cancel_token: None,
             progress_sink: None,
             source_date_epoch: None,
+            office_shadow: None,
+            preserve_office_shadow: false,
+            trusted_pdf_fallback: None,
+        }
+    }
+
+    /// Controls whether native DOCX and PPTX readers capture
+    /// [`Self::office_shadow`] and preserve round-trip style metadata.
+    pub fn set_preserve_office_shadow(&mut self, enable: bool) {
+        self.preserve_office_shadow = enable;
+    }
+
+    /// Returns `true` when native Office readers should capture a lossless
+    /// round-trip shadow. Always `false` in compat mode.
+    pub fn preserve_office_shadow(&self) -> bool {
+        self.preserve_office_shadow && self.compat.is_native()
+    }
+
+    /// Sets the trusted PDF fallback mode (`off`, `fragment`, or `document`)
+    /// authorized by the CLI, trusted project config, or embedding caller.
+    pub fn set_trusted_pdf_fallback(&mut self, mode: Option<Text>) {
+        self.trusted_pdf_fallback = mode;
+    }
+
+    /// Returns the trusted PDF fallback mode authorized by the caller, if any.
+    /// Always `None` in compat mode.
+    pub fn trusted_pdf_fallback(&self) -> Option<&str> {
+        if self.compat.is_native() {
+            self.trusted_pdf_fallback.as_deref()
+        } else {
+            None
         }
     }
 

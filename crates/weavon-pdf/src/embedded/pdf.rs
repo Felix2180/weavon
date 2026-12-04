@@ -5,17 +5,38 @@
 //! compression depends on the input bytes only, so the output stays
 //! reproducible. The XMP metadata stream stays uncompressed, as PDF/UA
 //! and PDF/A expect.
+//!
+//! Each font is a `Type0` font with the `Identity-H` encoding over a
+//! `CIDFontType2` font with an embedded TrueType subset (`/FontFile2`), the
+//! `/W` widths and a `/ToUnicode` CMap. A CFF font embeds whole as an
+//! OpenType font program (`/FontFile3`). The layout writes the glyph IDs of
+//! the full fonts; the writer maps them to the subset glyph IDs, so the
+//! `/CIDToGIDMap` is `/Identity`. A PDF/A file has the sRGB output intent
+//! and the `pdfaid` XMP properties.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 
 use weavon_core::shared::{civil_date, sha256_parts};
-use weavon_core::{Context, Error, Result};
+use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_data::fonts::srgb_v2_icc;
+use weavon_font::{GlyphId, subset_truetype, to_unicode_cmap};
 
 use super::DocInfo;
-use super::font::Font;
-use super::image::{Filter, Image, deflate};
+use super::font::{Face, Fonts};
+use super::image::{Filter, Form, Image, deflate};
 use super::layout::{Action, Outline, Rendered};
+use super::page_import::ImportedPage;
 use super::tags::AnnotRef;
+
+/// The standards that the file claims.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Profile {
+    /// The PDF/A-2 conformance level: `B` or `U`.
+    pub(super) archive: Option<char>,
+    /// PDF/UA-1.
+    pub(super) ua: bool,
+}
 
 /// The time and the identity seed of one file.
 pub(super) struct Stamp {
@@ -219,14 +240,14 @@ pub(super) fn assemble(
     rendered: &Rendered,
     info: &DocInfo,
     stamp: &Stamp,
-    context: &Context,
+    profile: Profile,
+    context: &mut Context,
 ) -> Result<Vec<u8>> {
     let mut file = PdfFile::new(context.limits.max_output_size);
     let catalog = file.alloc();
     let pages = file.alloc();
     let info_id = file.alloc();
     let resources = file.alloc();
-    let fonts: Vec<u32> = Font::ALL.iter().map(|_| file.alloc()).collect();
     let page_ids: Vec<(u32, u32)> = rendered
         .pages
         .iter()
@@ -242,20 +263,8 @@ pub(super) fn assemble(
         .collect();
     let metadata = file.alloc();
 
-    for (font, &id) in Font::ALL.iter().zip(&fonts) {
-        file.object(
-            id,
-            &format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /{} /Encoding /WinAnsiEncoding >>",
-                font.base_font()
-            ),
-        )?;
-    }
-    let mut resource_dict = String::from("<< /Font <<");
-    for (font, id) in Font::ALL.iter().zip(&fonts) {
-        let _ = write!(resource_dict, " /{} {id} 0 R", font.resource());
-    }
-    resource_dict.push_str(" >>");
+    let (font_entries, maps) = write_fonts(&mut file, &rendered.fonts, context)?;
+    let mut resource_dict = format!("<< /Font <<{font_entries} >>");
     if image_ids.is_empty() {
         resource_dict.push_str(" /ProcSet [/PDF /Text] >>");
     } else {
@@ -269,7 +278,10 @@ pub(super) fn assemble(
 
     for (image, &(id, alpha_id)) in rendered.images.iter().zip(&image_ids) {
         context.check_deadline()?;
-        write_image(&mut file, image, id, alpha_id)?;
+        match &image.form {
+            Some(form) => write_form(&mut file, form, id, resources, &font_entries, &maps)?,
+            None => write_image(&mut file, image, id, alpha_id)?,
+        }
     }
 
     let dest = |page: usize, y: f64| format!("[{} 0 R /XYZ 0 {} null]", page_ids[page].0, Num(y));
@@ -328,7 +340,7 @@ pub(super) fn assemble(
         .enumerate()
     {
         context.check_deadline()?;
-        file.flate_stream(content_id, "", content.as_bytes())?;
+        file.flate_stream(content_id, "", remap_glyphs(content, &maps).as_bytes())?;
         let mut annots = String::new();
         for id in page_annots {
             let _ = write!(annots, " {id} 0 R");
@@ -400,8 +412,24 @@ pub(super) fn assemble(
     file.stream(
         metadata,
         " /Type /Metadata /Subtype /XML",
-        xmp(info, &lang_code, stamp.seconds).as_bytes(),
+        xmp(info, &lang_code, stamp.seconds, profile).as_bytes(),
     )?;
+    let intents = match profile.archive {
+        Some(_) => {
+            let icc = srgb_v2_icc();
+            if icc.is_empty() {
+                return Err(Error::Pdf(
+                    "The sRGB color profile for PDF/A is missing.".into(),
+                ));
+            }
+            let id = file.alloc();
+            file.flate_stream(id, " /N 3", icc)?;
+            format!(
+                " /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {id} 0 R >>]"
+            )
+        }
+        None => String::new(),
+    };
 
     let mut lang = String::new();
     push_literal(&mut lang, lang_code.as_bytes());
@@ -411,7 +439,7 @@ pub(super) fn assemble(
     file.object(
         catalog,
         &format!(
-            "<< /Type /Catalog /Pages {pages} 0 R{outlines} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >> /MarkInfo << /Marked true >> /StructTreeRoot {} 0 R /Metadata {metadata} 0 R >>",
+            "<< /Type /Catalog /Pages {pages} 0 R{outlines} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >> /MarkInfo << /Marked true >> /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
             tree.root
         ),
     )?;
@@ -486,7 +514,7 @@ fn xml_escape(text: &str) -> String {
 
 /// Returns the XMP metadata packet. The date is the date of the
 /// information dictionary, so both agree.
-fn xmp(info: &DocInfo, lang: &str, seconds: i64) -> String {
+fn xmp(info: &DocInfo, lang: &str, seconds: i64, profile: Profile) -> String {
     let (year, month, day, in_day) = date_parts(seconds);
     let date = format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
@@ -502,6 +530,7 @@ fn xmp(info: &DocInfo, lang: &str, seconds: i64) -> String {
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
          xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
          xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" \
+         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
          xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\n\
          <dc:format>application/pdf</dc:format>\n",
     );
@@ -513,11 +542,12 @@ fn xmp(info: &DocInfo, lang: &str, seconds: i64) -> String {
         );
     }
     if !info.authors.is_empty() {
-        out.push_str("<dc:creator><rdf:Seq>");
-        for author in &info.authors {
-            let _ = write!(out, "<rdf:li>{}</rdf:li>", xml_escape(author));
-        }
-        out.push_str("</rdf:Seq></dc:creator>\n");
+        // One entry that equals the `/Author` entry, as PDF/A requires.
+        let _ = writeln!(
+            out,
+            "<dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>",
+            xml_escape(&info.authors.join(", "))
+        );
     }
     let _ = write!(
         out,
@@ -526,14 +556,469 @@ fn xmp(info: &DocInfo, lang: &str, seconds: i64) -> String {
          <xmp:ModifyDate>{date}</xmp:ModifyDate>\n\
          <xmp:MetadataDate>{date}</xmp:MetadataDate>\n\
          <xmp:CreatorTool>Weavon</xmp:CreatorTool>\n\
-         <pdf:Producer>Weavon Embedded PDF Engine</pdf:Producer>\n\
-         <pdfuaid:part>1</pdfuaid:part>\n\
-         </rdf:Description>\n\
-         </rdf:RDF>\n\
-         </x:xmpmeta>\n\
-         <?xpacket end=\"r\"?>"
+         <pdf:Producer>Weavon Embedded PDF Engine</pdf:Producer>\n"
     );
+    if let Some(level) = profile.archive {
+        let _ = writeln!(
+            out,
+            "<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>{level}</pdfaid:conformance>"
+        );
+    }
+    if profile.ua {
+        out.push_str("<pdfuaid:part>1</pdfuaid:part>\n");
+    }
+    out.push_str("</rdf:Description>\n");
+    if profile.archive.is_some() && profile.ua {
+        // PDF/A-2 needs an extension schema for each property outside the
+        // XMP specification, such as `pdfuaid:part`.
+        out.push_str(PDFUA_EXTENSION);
+    }
+    out.push_str("</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"r\"?>");
     out
+}
+
+/// The PDF/A extension schema that declares the `pdfuaid` namespace.
+const PDFUA_EXTENSION: &str = "<rdf:Description rdf:about=\"\" \
+xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" \
+xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n\
+<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\
+<pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>\
+<pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>\
+<pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>\
+<pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+<pdfaProperty:name>part</pdfaProperty:name>\
+<pdfaProperty:valueType>Integer</pdfaProperty:valueType>\
+<pdfaProperty:category>internal</pdfaProperty:category>\
+<pdfaProperty:description>Indicates, which part of ISO 14289 standard is followed</pdfaProperty:description>\
+</rdf:li></rdf:Seq></pdfaSchema:property>\
+</rdf:li></rdf:Bag></pdfaExtension:schemas>\n\
+</rdf:Description>\n";
+
+/// The subset glyph ID of each glyph, for each font resource name.
+type GlyphMaps = HashMap<String, BTreeMap<GlyphId, u16>>;
+
+/// The PDF objects of one embedded font program.
+struct FaceObjects {
+    program: u32,
+    to_unicode: u32,
+    widths: String,
+    cff: bool,
+    /// The subset prefix and the PostScript name, for example
+    /// `ABCDEF+Arimo-Regular`.
+    name: String,
+    bbox: [i64; 4],
+    ascent: i64,
+    descent: i64,
+    cap_height: i64,
+    italic_angle: f64,
+    /// The subset glyph ID of each glyph, or `None` when the IDs stay.
+    map: Option<BTreeMap<GlyphId, u16>>,
+}
+
+/// Writes the fonts of each used resource. Returns the font resource
+/// entries and the glyph map of each resource name.
+fn write_fonts(
+    file: &mut PdfFile,
+    fonts: &Fonts,
+    context: &mut Context,
+) -> Result<(String, GlyphMaps)> {
+    let mut entries = String::new();
+    let mut maps = HashMap::new();
+    let mut embedded: Vec<Option<FaceObjects>> = fonts.faces.iter().map(|_| None).collect();
+    for variant in &fonts.variants {
+        context.check_deadline()?;
+        let Some(face) = fonts.faces.get(variant.face) else {
+            continue;
+        };
+        let slot = &mut embedded[variant.face];
+        if slot.is_none() {
+            *slot = Some(embed_face(file, face, context)?);
+        }
+        let Some(objects) = slot.as_ref() else {
+            continue;
+        };
+        if let Some(map) = &objects.map {
+            maps.insert(variant.name.clone(), map.clone());
+        }
+        let mono = face.mono;
+        let bold = variant.bold || face.bold;
+        let suffix = match (variant.bold, variant.italic) {
+            (true, true) => "-BoldOblique",
+            (true, false) => "-Bold",
+            (false, true) => "-Oblique",
+            (false, false) => "",
+        };
+        let name = format!("{}{suffix}", objects.name);
+        let flags = 4
+            | u32::from(mono)
+            | if variant.italic { 64 } else { 0 }
+            | if bold { 0x40000 } else { 0 };
+        let angle = if variant.italic {
+            -12.0
+        } else {
+            objects.italic_angle
+        };
+        let [x1, y1, x2, y2] = objects.bbox;
+        let (descriptor, cid, type0) = (file.alloc(), file.alloc(), file.alloc());
+        file.object(
+            descriptor,
+            &format!(
+                "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{x1} {y1} {x2} {y2}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontWeight {} /{} {} 0 R >>",
+                Num(angle),
+                objects.ascent,
+                objects.descent,
+                objects.cap_height,
+                if bold { 120 } else { 80 },
+                if bold { 700 } else { 400 },
+                if objects.cff { "FontFile3" } else { "FontFile2" },
+                objects.program
+            ),
+        )?;
+        let (subtype, map) = if objects.cff {
+            ("CIDFontType0", "")
+        } else {
+            ("CIDFontType2", " /CIDToGIDMap /Identity")
+        };
+        file.object(
+            cid,
+            &format!(
+                "<< /Type /Font /Subtype /{subtype} /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /W {}{map} >>",
+                objects.widths
+            ),
+        )?;
+        file.object(
+            type0,
+            &format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {} 0 R >>",
+                objects.to_unicode
+            ),
+        )?;
+        let _ = write!(entries, " /{} {type0} 0 R", variant.name);
+    }
+    Ok((entries, maps))
+}
+
+/// Writes the font program and the `/ToUnicode` CMap of a face. A
+/// TrueType face becomes a subset; a CFF face embeds whole and gives the
+/// warning `W_PDF_FONT_NOT_SUBSET`.
+fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<FaceObjects> {
+    let data = face.data.face();
+    let upem = i64::from(data.units_per_em().max(1));
+    let scale = |value: i64| value * 1000 / upem;
+    let identity = || -> (Vec<(u16, u16)>, Vec<u8>) {
+        let widths = face
+            .used
+            .keys()
+            .map(|glyph| (glyph.0, data.advance(*glyph)))
+            .collect();
+        let text: Vec<(u16, String)> = face
+            .used
+            .iter()
+            .map(|(glyph, chars)| (glyph.0, chars.iter().collect()))
+            .collect();
+        (widths, to_unicode_cmap(&text))
+    };
+    let cff = face.data.is_cff();
+    let (program, map, widths, cmap) = if cff {
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_FONT_NOT_SUBSET",
+                format!(
+                    "The font {} has CFF outlines, so the PDF embeds the whole font.",
+                    face.data.postscript_name().unwrap_or("without a name")
+                ),
+            )
+            .with_help("Use a TrueType font to make the PDF smaller."),
+        );
+        let (widths, cmap) = identity();
+        (face.data.bytes().to_vec(), None, widths, cmap)
+    } else {
+        match subset_truetype(&data, &face.used) {
+            Ok(subset) => (
+                subset.bytes,
+                Some(subset.gid_map),
+                subset.widths,
+                subset.to_unicode_cmap,
+            ),
+            Err(_) => {
+                let (widths, cmap) = identity();
+                (face.data.bytes().to_vec(), None, widths, cmap)
+            }
+        }
+    };
+    let digest = sha256_parts(&[&program]);
+    let tag: String = digest[..6]
+        .iter()
+        .map(|byte| char::from(b'A' + byte % 26))
+        .collect();
+    let base: String = face
+        .data
+        .postscript_name()
+        .unwrap_or("Font")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(48)
+        .collect();
+    let base = if base.is_empty() {
+        "Font".to_owned()
+    } else {
+        base
+    };
+    let program_id = file.alloc();
+    let to_unicode = file.alloc();
+    if cff {
+        file.flate_stream(program_id, " /Subtype /OpenType", &program)?;
+    } else {
+        file.flate_stream(
+            program_id,
+            &format!(" /Length1 {}", program.len()),
+            &program,
+        )?;
+    }
+    file.flate_stream(to_unicode, "", &cmap)?;
+    let metrics = data.metrics();
+    let mut bbox = [
+        0i64,
+        scale(i64::from(metrics.descender)),
+        1000,
+        scale(i64::from(metrics.ascender)),
+    ];
+    for glyph in face.used.keys() {
+        if let Some(rect) = data.bbox(*glyph) {
+            bbox[0] = bbox[0].min(scale(i64::from(rect.x_min)));
+            bbox[1] = bbox[1].min(scale(i64::from(rect.y_min)));
+            bbox[2] = bbox[2].max(scale(i64::from(rect.x_max)));
+            bbox[3] = bbox[3].max(scale(i64::from(rect.y_max)));
+        }
+    }
+    Ok(FaceObjects {
+        program: program_id,
+        to_unicode,
+        widths: w_array(&widths, upem),
+        cff,
+        name: format!("{tag}+{base}"),
+        bbox,
+        ascent: scale(i64::from(metrics.ascender)),
+        descent: scale(i64::from(metrics.descender)),
+        cap_height: scale(i64::from(if metrics.cap_height > 0 {
+            metrics.cap_height
+        } else {
+            metrics.ascender
+        })),
+        italic_angle: f64::from(metrics.italic_angle),
+        map,
+    })
+}
+
+/// Returns a CIDFont `/W` array for (glyph ID, advance) pairs in order.
+fn w_array(widths: &[(u16, u16)], upem: i64) -> String {
+    let mut out = String::from("[");
+    let mut prev: Option<u16> = None;
+    for &(glyph, advance) in widths {
+        let width = (i64::from(advance) * 1000 + upem / 2) / upem;
+        if prev.is_some_and(|p| p.checked_add(1) == Some(glyph)) {
+            let _ = write!(out, " {width}");
+        } else {
+            if prev.is_some() {
+                out.push_str("] ");
+            }
+            let _ = write!(out, "{glyph} [{width}");
+        }
+        prev = Some(glyph);
+    }
+    if prev.is_some() {
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
+/// Maps the glyph IDs in the hex strings of a content stream to the subset
+/// glyph IDs of the current font. The engine writes each content stream,
+/// so the strings are hex strings with four digits for each glyph, and a
+/// `Tf` operator selects the font before them.
+pub(super) fn remap_glyphs(content: &str, maps: &GlyphMaps) -> String {
+    if maps.is_empty() {
+        return content.to_owned();
+    }
+    let bytes = content.as_bytes();
+    let mut out = String::with_capacity(content.len());
+    let mut map: Option<&BTreeMap<GlyphId, u16>> = None;
+    let mut name: &str = "";
+    let mut copied = 0;
+    let mut index = 0;
+    // A hex string in a dictionary, for example `/ActualText`, is text.
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'<' if bytes.get(index + 1) == Some(&b'<') => {
+                depth += 1;
+                index += 2;
+            }
+            b'>' if bytes.get(index + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                index += 2;
+            }
+            b'<' => {
+                let end = content[index..]
+                    .find('>')
+                    .map_or(bytes.len(), |end| index + end);
+                if let Some(map) = map.filter(|_| depth == 0) {
+                    out.push_str(&content[copied..=index]);
+                    for chunk in bytes[index + 1..end].chunks(4) {
+                        let glyph = std::str::from_utf8(chunk)
+                            .ok()
+                            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+                            .unwrap_or(0);
+                        let mapped = map.get(&GlyphId(glyph)).copied().unwrap_or(0);
+                        let _ = write!(out, "{mapped:04X}");
+                    }
+                    copied = end;
+                }
+                index = end + 1;
+            }
+            b'/' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && !matches!(bytes[end], b' ' | b'\n' | b'/' | b'<' | b'>' | b'[' | b'(')
+                {
+                    end += 1;
+                }
+                name = &content[start..end];
+                index = end;
+            }
+            b'T' if bytes.get(index + 1) == Some(&b'f')
+                && index > 0
+                && bytes[index - 1] == b' '
+                && bytes
+                    .get(index + 2)
+                    .is_none_or(|next| matches!(next, b' ' | b'\n')) =>
+            {
+                map = maps.get(name);
+                index += 2;
+            }
+            _ => index += 1,
+        }
+    }
+    out.push_str(&content[copied.min(content.len())..]);
+    out
+}
+
+/// Writes a form XObject. Its matrix maps the form to the unit square, as
+/// an image, so one drawing operator places both.
+fn write_form(
+    file: &mut PdfFile,
+    form: &Form,
+    id: u32,
+    resources: u32,
+    font_entries: &str,
+    maps: &GlyphMaps,
+) -> Result<()> {
+    match form {
+        Form::Vector {
+            ops,
+            width,
+            height,
+            gstates,
+        } => {
+            let (w, h) = (width.max(0.01), height.max(0.01));
+            let res_ref = if gstates.is_empty() {
+                format!("{resources} 0 R")
+            } else {
+                let mut gs_dict = String::new();
+                for gs in gstates {
+                    let _ = write!(
+                        gs_dict,
+                        " /{} << /Type /ExtGState /ca {} /CA {} >>",
+                        gs.name,
+                        Real(f64::from(gs.fill_alpha)),
+                        Real(f64::from(gs.stroke_alpha))
+                    );
+                }
+                format!(
+                    "<< /Font <<{font_entries} >> /ExtGState <<{gs_dict} >> /ProcSet [/PDF /Text] >>"
+                )
+            };
+            file.flate_stream(
+                id,
+                &format!(
+                    " /Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Matrix [{} 0 0 {} 0 0] /Resources {res_ref}",
+                    Num(w),
+                    Num(h),
+                    Real(1.0 / w),
+                    Real(1.0 / h)
+                ),
+                remap_glyphs(ops, maps).as_bytes(),
+            )
+        }
+        Form::Page(page) => write_page_form(file, page, id),
+        Form::Svg(_) => file.flate_stream(
+            id,
+            &format!(" /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources {resources} 0 R"),
+            b"",
+        ),
+    }
+}
+
+/// Writes an imported page as a form XObject with its objects.
+fn write_page_form(file: &mut PdfFile, page: &ImportedPage, id: u32) -> Result<()> {
+    let ids: Vec<u32> = page.objects.iter().map(|_| file.alloc()).collect();
+    for (object, &object_id) in page.objects.iter().zip(&ids) {
+        file.begin(object_id);
+        match &object.stream {
+            Some(data) => {
+                let dict = page.serialize_dict(&object.value, &ids, Some(data.len()));
+                file.buf.extend(dict.as_bytes());
+                file.buf.extend(b"\nstream\n");
+                file.buf.extend(data);
+                file.buf.extend(b"\nendstream");
+            }
+            None => file
+                .buf
+                .extend(page.serialize(&object.value, &ids).as_bytes()),
+        }
+        file.end()?;
+    }
+    let [x1, y1, x2, y2] = page.bbox;
+    let (w, h) = ((x2 - x1).max(0.01), (y2 - y1).max(0.01));
+    file.flate_stream(
+        id,
+        &format!(
+            " /Type /XObject /Subtype /Form /BBox [{} {} {} {}] /Matrix [{} 0 0 {} {} {}] /Resources {}",
+            Num(x1),
+            Num(y1),
+            Num(x2),
+            Num(y2),
+            Real(1.0 / w),
+            Real(1.0 / h),
+            Real(-x1 / w),
+            Real(-y1 / h),
+            page.serialize(&page.resources, &ids)
+        ),
+        &page.content,
+    )
+}
+
+/// A number with up to six decimals, for matrix entries.
+struct Real(f64);
+
+impl fmt::Display for Real {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value = if self.0.is_finite() {
+            self.0.clamp(-1e9, 1e9)
+        } else {
+            0.0
+        };
+        let text = format!("{value:.6}");
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        f.write_str(if text == "-0" || text.is_empty() {
+            "0"
+        } else {
+            text
+        })
+    }
 }
 
 /// Writes the outline tree. Each heading is the child of the nearest
@@ -633,6 +1118,19 @@ mod tests {
         push_literal(&mut out, b"a(b)\\c\x97");
         assert_eq!(out, "(a\\(b\\)\\\\c\\227)");
         assert_eq!(uri_string("https://x.org/a b"), "(https://x.org/a%20b)");
+    }
+
+    #[test]
+    fn remapping_keeps_the_hex_strings_of_dictionaries() {
+        let maps: GlyphMaps = HashMap::from([(
+            "F1".to_owned(),
+            BTreeMap::from([(GlyphId(9), 3), (GlyphId(5), 4)]),
+        )]);
+        let content = "/Artifact <</Type /Pagination /Subtype /Footer>> BDC EMC /P <</MCID 0>> BDC BT /F1 11 Tf <0005> Tj /Span << /ActualText <FEFF2215> >> BDC /F1 11 Tf <0009> Tj EMC ET EMC";
+        assert_eq!(
+            remap_glyphs(content, &maps),
+            "/Artifact <</Type /Pagination /Subtype /Footer>> BDC EMC /P <</MCID 0>> BDC BT /F1 11 Tf <0004> Tj /Span << /ActualText <FEFF2215> >> BDC /F1 11 Tf <0003> Tj EMC ET EMC"
+        );
     }
 
     #[test]

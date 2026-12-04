@@ -10,13 +10,17 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use weavon::{Error, Result, WEAVON_VERSION};
+use weavon::{
+    AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, Result,
+    WEAVON_VERSION, follow_redirects,
+};
+use weavon_data::fonts::{FONT_PACKS, FontPackSpec};
 
 use super::args::{Arg, Args};
 use super::doctor::{Pandoc, find_program, folder_of, is_this_program};
 
 pub(super) const USAGE: &str = "\
-Usage: weavon setup [--as-pandoc | --unlink] [--dir DIR] [--force]
+Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--dir DIR] [--force]
 
 Without an option, prints whether drop-in mode is on and the commands that
 turn it on and install the shell completions. In drop-in mode a program
@@ -28,27 +32,35 @@ Options:
                    not writable.
       --unlink     Remove the pandoc link when it points to weavon. Another
                    pandoc program stays in place.
-      --dir DIR    Use DIR for the link instead of the default folder.
+      --fonts PACK Download SHA-256 verified font packs into the Weavon data
+                   folder (<data-dir>/fonts). PACK is cjk, arabic, math, all,
+                   list, or a comma-separated list of pack names.
+      --dir DIR    Use DIR for the link or font pack folder instead of the
+                   default folder.
       --force      With --as-pandoc, replace a pandoc that is another
-                   program.
+                   program. With --fonts, re-download installed packs.
   -h, --help       Show this text.
 ";
 
-const KNOWN: &[&str] = &["as-pandoc", "unlink", "dir", "force", "help"];
+const KNOWN: &[&str] = &["as-pandoc", "unlink", "fonts", "dir", "force", "help"];
+
+/// Maximum allowed size of a downloaded font pack file (64 MiB).
+const MAX_FONT_PACK_BYTES: u64 = 64 << 20;
+
+/// What `weavon setup` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    Status,
+    Link,
+    Unlink,
+    Fonts(String),
+}
 
 /// The file name of the link.
 #[cfg(not(windows))]
 const PANDOC_FILE: &str = "pandoc";
 #[cfg(windows)]
 const PANDOC_FILE: &str = "pandoc.exe";
-
-/// What `weavon setup` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Status,
-    Link,
-    Unlink,
-}
 
 /// What a folder holds under the name of the link.
 #[derive(Debug, PartialEq, Eq)]
@@ -79,9 +91,20 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     Action::Unlink
                 };
                 if action != Action::Status && action != chosen {
-                    return Err(usage_error("use --as-pandoc or --unlink, not both"));
+                    return Err(usage_error(
+                        "use only one of --as-pandoc, --unlink, or --fonts",
+                    ));
                 }
                 action = chosen;
+            }
+            Arg::Option(name, value) if name == "--fonts" => {
+                let pack = args.value(&name, value)?;
+                if action != Action::Status {
+                    return Err(usage_error(
+                        "use only one of --as-pandoc, --unlink, or --fonts",
+                    ));
+                }
+                action = Action::Fonts(pack);
             }
             Arg::Option(name, value) if name == "--dir" => {
                 dir = Some(PathBuf::from(args.value(&name, value)?));
@@ -94,17 +117,38 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             Arg::Positional(path) => return Err(args.extra(&path)),
         }
     }
-    if force && action != Action::Link {
-        return Err(usage_error("--force works only with --as-pandoc"));
+    let is_fonts = matches!(action, Action::Fonts(_));
+    if force && action != Action::Link && !is_fonts {
+        return Err(usage_error(
+            "--force works only with --as-pandoc or --fonts",
+        ));
     }
     if dir.is_some() && action == Action::Status {
-        return Err(usage_error("--dir works only with --as-pandoc or --unlink"));
+        return Err(usage_error(
+            "--dir works only with --as-pandoc, --unlink, or --fonts",
+        ));
     }
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let program = weavon_program(&path_var)?;
     let text = match action {
-        Action::Status => status(&program, &path_var),
+        Action::Fonts(spec) => {
+            let fonts_dir = dir.unwrap_or_else(default_fonts_dir);
+            let offline = std::env::var("WEAVON_OFFLINE")
+                .ok()
+                .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"));
+            let mut host = ConfiguredNativeHost::new(if offline {
+                NetworkPolicy::Disabled
+            } else {
+                NetworkPolicy::Enabled
+            });
+            install_font_packs(&spec, &fonts_dir, force, &mut host)?
+        }
+        Action::Status => {
+            let path_var = std::env::var_os("PATH").unwrap_or_default();
+            let program = weavon_program(&path_var)?;
+            status(&program, &path_var)
+        }
         Action::Link => {
+            let path_var = std::env::var_os("PATH").unwrap_or_default();
+            let program = weavon_program(&path_var)?;
             let dir = match dir {
                 Some(dir) => dir,
                 None => default_dir(&program)?,
@@ -112,6 +156,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             link(&program, &dir, force, &path_var)?
         }
         Action::Unlink => {
+            let path_var = std::env::var_os("PATH").unwrap_or_default();
+            let program = weavon_program(&path_var)?;
             let dir = match dir {
                 Some(dir) => dir,
                 None => default_dir(&program)?,
@@ -121,6 +167,196 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     };
     crate::write_stdout(text.as_bytes())?;
     Ok(0)
+}
+
+fn default_fonts_dir() -> PathBuf {
+    PathBuf::from(crate::default_user_data_dir()).join("fonts")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = weavon::shared::sha256(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn select_font_packs(spec: &str) -> Result<Vec<&'static FontPackSpec>> {
+    let trimmed = spec.trim();
+    if trimmed.eq_ignore_ascii_case("all") {
+        return Ok(FONT_PACKS.iter().collect());
+    }
+    let mut selected = Vec::new();
+    for raw in trimmed.split(',') {
+        let id = raw.trim().to_ascii_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(pack) = FONT_PACKS.iter().find(|p| p.id == id) else {
+            return Err(usage_error(&format!(
+                "unknown font pack '{id}' (choose cjk, arabic, math, all, or list)"
+            )));
+        };
+        if !selected
+            .iter()
+            .any(|existing: &&FontPackSpec| existing.id == pack.id)
+        {
+            selected.push(pack);
+        }
+    }
+    if selected.is_empty() {
+        return Err(usage_error(
+            "expected a font pack name (cjk, arabic, math, all, or list)",
+        ));
+    }
+    Ok(selected)
+}
+
+fn install_font_packs(
+    spec: &str,
+    fonts_dir: &Path,
+    force: bool,
+    host: &mut dyn Host,
+) -> Result<String> {
+    if spec.trim().eq_ignore_ascii_case("list") {
+        let mut out = format!("Font pack folder: {}\n", fonts_dir.display());
+        for pack in FONT_PACKS {
+            let path = fonts_dir.join(pack.filename);
+            let installed = std::fs::read(&path)
+                .ok()
+                .is_some_and(|bytes| sha256_hex(&bytes) == pack.sha256);
+            let state = if installed {
+                "installed"
+            } else {
+                "not installed"
+            };
+            let _ = writeln!(
+                out,
+                "  {:<8} {:<24} [{}] ({}) - {}",
+                pack.id, pack.filename, state, pack.license, pack.description
+            );
+        }
+        return Ok(out);
+    }
+
+    let packs = select_font_packs(spec)?;
+    std::fs::create_dir_all(fonts_dir).map_err(|error| {
+        weavon::error::io_error(&fonts_dir.to_string_lossy(), "createDirectory", &error)
+    })?;
+
+    let mut out = String::new();
+    for pack in packs {
+        let dest = fonts_dir.join(pack.filename);
+        if !force
+            && let Ok(existing) = std::fs::read(&dest)
+            && sha256_hex(&existing) == pack.sha256
+        {
+            let _ = writeln!(out, "{}: already installed ({})", pack.id, dest.display());
+            continue;
+        }
+        let request = FetchRequest {
+            max_bytes: MAX_FONT_PACK_BYTES,
+            addresses: AddressPolicy::Public,
+            ..FetchRequest::new(pack.url, &[])
+        };
+        let response = follow_redirects(
+            &request,
+            |hop| host.fetch(&hop.with_addresses(AddressPolicy::Public)),
+            |url| {
+                if url.starts_with("https://") {
+                    Ok(())
+                } else {
+                    Err(Error::Http {
+                        url: url.into(),
+                        message: "font packs require https:// URLs".into(),
+                    })
+                }
+            },
+        )?;
+        if !response.is_success() {
+            return Err(Error::Http {
+                url: pack.url.into(),
+                message: format!(
+                    "HTTP {} while downloading font pack '{}'",
+                    response.status, pack.id
+                )
+                .into(),
+            });
+        }
+        let actual = sha256_hex(&response.body);
+        if actual != pack.sha256 {
+            return Err(Error::App(
+                format!(
+                    "weavon setup --fonts {}: SHA-256 mismatch (expected {}, got {})",
+                    pack.id, pack.sha256, actual
+                )
+                .into(),
+            ));
+        }
+        let tmp =
+            write_private_temp(fonts_dir, pack.filename, &response.body).map_err(|error| {
+                weavon::error::io_error(&fonts_dir.to_string_lossy(), "writeFile", &error)
+            })?;
+        std::fs::rename(&tmp, &dest).map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            weavon::error::io_error(&dest.to_string_lossy(), "renameFile", &error)
+        })?;
+        let _ = writeln!(
+            out,
+            "{}: installed {} ({} bytes, {}, SHA-256 verified)",
+            pack.id,
+            dest.display(),
+            response.body.len(),
+            pack.license
+        );
+    }
+    Ok(out)
+}
+
+/// Creates a new file at `path` that only the owner can read and write.
+/// The call fails when anything, also a symbolic link, is at `path`, so it
+/// never follows a link or overwrites a file.
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Writes `bytes` to a new private file in `dir` with a name that no other
+/// process or call uses (`.NAME.part-PID-COUNTER`), and returns its path.
+/// A write error removes the file.
+fn write_private_temp(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    const ATTEMPTS: usize = 64;
+    for _ in 0..ATTEMPTS {
+        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".{name}.part-{}-{count}", std::process::id()));
+        let mut file = match create_private_file(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        return match file.write_all(bytes).and_then(|()| file.sync_all()) {
+            Ok(()) => Ok(path),
+            Err(error) => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                Err(error)
+            }
+        };
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free temporary file name",
+    ))
 }
 
 fn usage_error(message: &str) -> Error {
@@ -815,5 +1051,91 @@ mod tests {
         {
             assert_eq!(quote(Path::new("/a b/it's")), "'/a b/it'\\''s'");
         }
+    }
+
+    #[test]
+    fn font_temp_files_are_new_private_and_unique() {
+        let dir = Dir::new("fonts-temp");
+        let first = write_private_temp(&dir.0, "a.ttf", b"one").unwrap();
+        let second = write_private_temp(&dir.0, "a.ttf", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // Some file systems, for example exFAT, do not keep modes.
+            let probe = dir.0.join("probe");
+            std::fs::write(&probe, b"").unwrap();
+            std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let keeps_modes =
+                std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777 == 0o640;
+            let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+            if keeps_modes {
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+        // An existing file at the path stays as it is.
+        assert_eq!(
+            create_private_file(&first).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_symlink_is_never_followed() {
+        let dir = Dir::new("fonts-symlink");
+        let victim = dir.0.join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let planted = dir.0.join(".a.ttf.part-planted");
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        assert_eq!(
+            create_private_file(&planted).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        // Plant links at the next names that the installer can pick.
+        let pid = std::process::id();
+        for count in 0..256 {
+            let _ = std::os::unix::fs::symlink(
+                &victim,
+                dir.0.join(format!(".b.ttf.part-{pid}-{count}")),
+            );
+        }
+        let written = write_private_temp(&dir.0, "b.ttf", b"font");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        if let Ok(path) = written {
+            assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+            assert_eq!(std::fs::read(&path).unwrap(), b"font");
+        }
+    }
+
+    #[test]
+    fn font_pack_install_verifies_sha256_and_rejects_tampered_payload() {
+        struct TamperedHost;
+        impl Host for TamperedHost {
+            fn supports_single_hop_fetch(&self) -> bool {
+                true
+            }
+            fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<weavon::FetchResponse> {
+                Ok(weavon::FetchResponse {
+                    status: 200,
+                    final_url: request.url.into(),
+                    content_type: Some("font/ttf".into()),
+                    body: b"corrupted font bytes".to_vec(),
+                    location: None,
+                })
+            }
+        }
+        let dir = Dir::new("fonts-tamper");
+        let mut host = TamperedHost;
+        let err = install_font_packs("arabic", &dir.0, false, &mut host).unwrap_err();
+        assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+        assert!(!dir.0.join("DroidNaskh-Regular.ttf").exists());
+
+        let listed = install_font_packs("list", &dir.0, false, &mut host).unwrap();
+        assert!(listed.contains("cjk") && listed.contains("arabic") && listed.contains("math"));
+        assert!(listed.contains("not installed"));
     }
 }

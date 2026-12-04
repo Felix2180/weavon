@@ -34,12 +34,55 @@ enum Node<'a> {
 pub struct Tape<'a> {
     nodes: Vec<Node<'a>>,
     owned: Vec<Text>,
+    values: usize,
 }
+
+/// Default nesting depth enforced by [`Tape::parse_with_max_values`] and
+/// [`Tape::parse_prefix_with_max_values`].
+const BOUNDED_MAX_DEPTH: usize = 128;
 
 impl<'a> Tape<'a> {
     /// The first value of the text.
     pub fn root(&self) -> Value<'_> {
         Value { tape: self, at: 0 }
+    }
+
+    /// The total number of JSON values recorded in this tape.
+    pub fn value_count(&self) -> usize {
+        self.values
+    }
+
+    /// Parses one complete JSON value from UTF-8 `input`, immediately failing
+    /// during parsing when the number of JSON values exceeds `max_values`.
+    pub fn parse_with_max_values(
+        input: &'a [u8],
+        max_values: usize,
+    ) -> Result<Self, super::JsonError> {
+        let text = std::str::from_utf8(input)
+            .map_err(|error| super::JsonError::syntax(error.to_string()))?;
+        let initial_cap = (input.len().min(32 * 1024) / 4).min(max_values.min(4096));
+        let (tape, end) = parse_with_options(text, BOUNDED_MAX_DEPTH, max_values, initial_cap)
+            .map_err(super::JsonError::from_parse)?;
+        super::check_rest(text, end)?;
+        Ok(tape)
+    }
+
+    /// Parses one JSON value at the start of UTF-8 `input`, returning the tape
+    /// and the byte offset immediately after the value.
+    ///
+    /// Enforces `max_values` on every JSON value during parsing and bounds the
+    /// initial tape allocation regardless of the remaining slice length so
+    /// streaming / batch callers never pre-allocate proportionally to the full
+    /// request body.
+    pub fn parse_prefix_with_max_values(
+        input: &'a [u8],
+        max_values: usize,
+    ) -> Result<(Self, usize), super::JsonError> {
+        let text = std::str::from_utf8(input)
+            .map_err(|error| super::JsonError::syntax(error.to_string()))?;
+        let initial_cap = (input.len().min(32 * 1024) / 8).min(max_values.min(4096));
+        parse_with_options(text, BOUNDED_MAX_DEPTH, max_values, initial_cap)
+            .map_err(super::JsonError::from_parse)
     }
 }
 
@@ -248,6 +291,8 @@ pub enum ParseError {
     Syntax(String),
     /// The text has more levels of arrays and objects than the limit.
     TooDeep,
+    /// The text has more JSON values than the configured limit.
+    TooManyValues,
 }
 
 const INVALID_STRING: &str =
@@ -268,19 +313,31 @@ struct Frame {
 /// Returns the tape and the byte offset after the value. The caller checks
 /// the rest of the text, because `aeson` converts the value before it checks the rest.
 pub fn parse(text: &str, max_depth: usize) -> Result<(Tape<'_>, usize), ParseError> {
+    // Pandoc JSON has about one node for each 4.6 bytes.
+    parse_with_options(text, max_depth, usize::MAX, text.len() / 4 + 1)
+}
+
+fn parse_with_options(
+    text: &str,
+    max_depth: usize,
+    max_values: usize,
+    initial_cap: usize,
+) -> Result<(Tape<'_>, usize), ParseError> {
     let mut parser = Parser {
         text,
         bytes: text.as_bytes(),
         pos: 0,
-        // Pandoc JSON has about one node for each 4.6 bytes.
-        nodes: Vec::with_capacity(text.len() / 4 + 1),
+        nodes: Vec::with_capacity(initial_cap),
         owned: Vec::new(),
+        values: 0,
+        max_values,
     };
     let end = parser.run(max_depth)?;
     Ok((
         Tape {
             nodes: parser.nodes,
             owned: parser.owned,
+            values: parser.values,
         },
         end,
     ))
@@ -292,9 +349,20 @@ struct Parser<'a> {
     pos: usize,
     nodes: Vec<Node<'a>>,
     owned: Vec<Text>,
+    values: usize,
+    max_values: usize,
 }
 
 impl<'a> Parser<'a> {
+    #[inline]
+    fn count_value(&mut self) -> Result<(), ParseError> {
+        self.values = self.values.saturating_add(1);
+        if self.values > self.max_values {
+            return Err(ParseError::TooManyValues);
+        }
+        Ok(())
+    }
+
     fn run(&mut self, max_depth: usize) -> Result<usize, ParseError> {
         let mut stack: Vec<Frame> = Vec::new();
         // The expectation for the next value: after `[` the end of input has its own message.
@@ -310,6 +378,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::TooDeep);
                 }
                 Some(b'{') => {
+                    self.count_value()?;
                     self.pos += 1;
                     self.skip_space();
                     let node = self.nodes.len();
@@ -336,6 +405,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Some(b'[') => {
+                    self.count_value()?;
                     self.pos += 1;
                     self.skip_space();
                     let node = self.nodes.len();
@@ -356,20 +426,27 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                 }
-                Some(b'"') => self.string()?,
+                Some(b'"') => {
+                    self.count_value()?;
+                    self.string()?;
+                }
                 Some(b'-' | b'0'..=b'9') => {
+                    self.count_value()?;
                     let number = self.number()?;
                     self.nodes.push(Node::Number(number));
                 }
                 Some(b't') if self.bytes[self.pos..].starts_with(b"true") => {
+                    self.count_value()?;
                     self.pos += 4;
                     self.nodes.push(Node::Bool(true));
                 }
                 Some(b'f') if self.bytes[self.pos..].starts_with(b"false") => {
+                    self.count_value()?;
                     self.pos += 5;
                     self.nodes.push(Node::Bool(false));
                 }
                 Some(b'n') if self.bytes[self.pos..].starts_with(b"null") => {
+                    self.count_value()?;
                     self.pos += 4;
                     self.nodes.push(Node::Null);
                 }
@@ -455,6 +532,9 @@ impl<'a> Parser<'a> {
 
     /// Reads a key and the `:` after it, and puts the key on the tape. The current byte is `"`.
     fn key(&mut self) -> Result<(), ParseError> {
+        if self.values >= self.max_values {
+            return Err(ParseError::TooManyValues);
+        }
         self.string()?;
         self.skip_space();
         if self.peek() != Some(b':') {
@@ -801,6 +881,50 @@ mod tests {
             [
                 "Null", "Boolean", "Number", "String", "Array", "Object", "String"
             ]
+        );
+    }
+
+    #[test]
+    fn parse_with_max_values_stops_during_parsing_and_bounds_prefix_capacity() {
+        // `{"fields":[1,2,3]}` contains 5 JSON values: root object, array, 1, 2, 3.
+        let ok = Tape::parse_with_max_values(br#"{"fields":[1,2,3]}"#, 5).unwrap();
+        assert_eq!(ok.value_count(), 5);
+        let err = Tape::parse_with_max_values(br#"{"fields":[1,2,3]}"#, 4).unwrap_err();
+        assert!(err.is_too_many_values());
+        assert!(
+            Tape::parse_with_max_values(b"1", 0)
+                .unwrap_err()
+                .is_too_many_values()
+        );
+        assert_eq!(
+            Tape::parse_with_max_values(b"1 x", 4)
+                .unwrap_err()
+                .to_string(),
+            "Trailing garbage"
+        );
+
+        // Dense payload far larger than max_values fails immediately without allocating for the tail.
+        let mut dense = String::from("[");
+        for i in 0..100_000 {
+            if i > 0 {
+                dense.push(',');
+            }
+            dense.push('1');
+        }
+        dense.push(']');
+        let err = Tape::parse_with_max_values(dense.as_bytes(), 128).unwrap_err();
+        assert!(err.is_too_many_values());
+
+        // `parse_prefix_with_max_values` must NOT pre-allocate proportional to a huge trailing body.
+        let mut padded = String::from(r#"{"text":"hi"}"#);
+        padded.extend(std::iter::repeat_n(' ', 4 * 1024 * 1024));
+        let (tape, end) = Tape::parse_prefix_with_max_values(padded.as_bytes(), 256).unwrap();
+        assert_eq!(end, 13);
+        assert_eq!(tape.value_count(), 2);
+        assert!(
+            tape.nodes.capacity() <= 4096,
+            "unexpectedly large prefix capacity: {}",
+            tape.nodes.capacity()
         );
     }
 }

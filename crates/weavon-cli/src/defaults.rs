@@ -486,7 +486,7 @@ pub fn normalize(path: &str) -> String {
 /// Returns the JSON text of a value, as Pandoc prints a value that is not a
 /// name in an error, for example `3`, `null` or `["a","b"]`.
 fn json_text(node: &Node) -> String {
-    node.to_json().to_string()
+    node.to_json()
 }
 
 fn text(node: &Node) -> std::result::Result<String, KeyError> {

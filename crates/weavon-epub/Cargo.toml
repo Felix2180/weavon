@@ -19,6 +19,7 @@ weavon-html = { workspace = true }
 weavon-html-reader = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-templates = { workspace = true }
+weavon-vector = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -17,6 +17,7 @@ weavon-highlight = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-native = { workspace = true }
 weavon-templates = { workspace = true }
+weavon-vector = { workspace = true }
 
 [lints]
 workspace = true

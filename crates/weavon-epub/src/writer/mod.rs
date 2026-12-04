@@ -105,7 +105,7 @@ fn write(
     let mut chapter_fields = pages.context("", None, "../");
     for (index, chapter) in chapters.iter().enumerate() {
         let html = write_epub_chapter(&chapter.blocks, options, context, version)?;
-        let (body, remote) = embed_markup(&html.body, &mut resources, context)?;
+        let embedded = embed_markup(&html.body, &mut resources, context)?;
         if custom_template
             && options.variables.get("title").is_none()
             && let Some(Block::Header(heading)) = chapter.blocks.first()
@@ -120,7 +120,7 @@ fn write(
         }
         chapter_fields.insert("pagetitle", Val::text(chapters::name(index)));
         chapter_fields.insert("body-type", Val::text(chapter.matter));
-        chapter_fields.insert("body", Val::text(body));
+        chapter_fields.insert("body", Val::text(embedded.body));
         let saved_css = html.highlighting_css.as_ref().map(|css| {
             chapter_fields
                 .0
@@ -135,7 +135,11 @@ fn write(
             }
         }
         resources.charge(output.len())?;
-        rendered.push((chapter_resource(index, output), properties(&html, remote)));
+        let has_svg = html.has_svg || (context.compat_mode().is_native() && embedded.svg_media);
+        rendered.push((
+            chapter_resource(index, output),
+            properties(&html, has_svg, embedded.remote),
+        ));
     }
 
     let cover_source = options
@@ -431,10 +435,10 @@ fn chapter_resource(index: usize, page: String) -> Resource {
     }
 }
 
-fn properties(html: &EpubChapter, remote: bool) -> String {
+fn properties(html: &EpubChapter, has_svg: bool, remote: bool) -> String {
     [
         (html.has_math, "mathml"),
-        (html.has_svg, "svg"),
+        (has_svg, "svg"),
         (html.has_script, "scripted"),
         (remote, "remote-resources"),
     ]
@@ -557,15 +561,22 @@ impl<'a> PackageDocument<'a> {
     }
 }
 
+struct EmbeddedMarkup {
+    body: String,
+    remote: bool,
+    svg_media: bool,
+}
+
 /// Rewrites resource URLs in generated tags and in raw XHTML.
 fn embed_markup(
     body: &str,
     resources: &mut Resources,
     context: &mut Context,
-) -> Result<(String, bool)> {
+) -> Result<EmbeddedMarkup> {
     let mut output = String::new();
     let mut rest = body;
     let mut remote = false;
+    let mut svg_media = false;
     while let Some((text, tail)) = rest.split_once('<') {
         output.push_str(text);
         output.push('<');
@@ -616,6 +627,18 @@ fn embed_markup(
                     remote |= rewritten.starts_with("http://")
                         || rewritten.starts_with("https://")
                         || rewritten.starts_with("//");
+                    if let Some(href) = rewritten.strip_prefix("../")
+                        && resources.media.iter().any(|res| {
+                            res.href == href
+                                && res
+                                    .mime
+                                    .split(';')
+                                    .next()
+                                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("image/svg+xml"))
+                        })
+                    {
+                        svg_media = true;
+                    }
                     let rewritten = path::escape(&rewritten);
                     if quote == '\'' {
                         output.push_str(&rewritten.replace('\'', "&apos;"));
@@ -636,7 +659,11 @@ fn embed_markup(
         rest = after;
     }
     output.push_str(rest);
-    Ok((output, remote))
+    Ok(EmbeddedMarkup {
+        body: output,
+        remote,
+        svg_media,
+    })
 }
 
 #[cfg(test)]
@@ -651,10 +678,11 @@ mod tests {
         let mut run = |count| {
             let input = "<!-- > ".repeat(count);
             let start = Instant::now();
-            let (output, remote) = embed_markup(&input, &mut resources, &mut context).unwrap();
+            let embedded = embed_markup(&input, &mut resources, &mut context).unwrap();
             let elapsed = start.elapsed();
-            assert_eq!(output, input);
-            assert!(!remote);
+            assert_eq!(embedded.body, input);
+            assert!(!embedded.remote);
+            assert!(!embedded.svg_media);
             elapsed
         };
         let small = run(16_384);

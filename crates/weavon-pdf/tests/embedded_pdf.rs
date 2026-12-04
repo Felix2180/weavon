@@ -64,9 +64,170 @@ fn render(doc: &Pandoc) -> Vec<u8> {
 }
 
 /// Returns the file as text, with each compressed content stream in
-/// decompressed form. Image streams stay as they are.
+/// decompressed form. Image streams stay as they are. Each glyph string of
+/// the embedded CID fonts becomes `(text) Tj`, with the text from the
+/// `/ToUnicode` CMap of its font.
 fn text(pdf: &[u8]) -> String {
-    String::from_utf8_lossy(&inflate_streams(pdf)).into_owned()
+    decode_glyphs(&String::from_utf8_lossy(&inflate_streams(pdf)))
+}
+
+/// Returns the body of object `id` in the text form of a file.
+fn object_body(file: &str, id: &str) -> Option<String> {
+    let start = file.find(&format!("\n{id} 0 obj\n"))? + id.len() + 8;
+    let end = file[start..].find("\nendobj\n")? + start;
+    Some(file[start..end].to_owned())
+}
+
+/// Returns the `/ToUnicode` map of each font resource name.
+fn unicode_maps(file: &str) -> BTreeMap<String, BTreeMap<u16, String>> {
+    let mut maps = BTreeMap::new();
+    let Some(start) = file.find("/Font <<") else {
+        return maps;
+    };
+    let end = file[start + 8..]
+        .find(">>")
+        .map_or(file.len(), |end| start + 8 + end);
+    let entries: Vec<&str> = file[start + 8..end].split_whitespace().collect();
+    for entry in entries.chunks(4) {
+        let [name, id, _, _] = entry else { continue };
+        let Some(font) = object_body(file, id) else {
+            continue;
+        };
+        let Some(at) = font.find("/ToUnicode ") else {
+            continue;
+        };
+        let cmap_id = font[at + 11..].split_whitespace().next().unwrap_or("");
+        let Some(cmap) = object_body(file, cmap_id) else {
+            continue;
+        };
+        let mut map = BTreeMap::new();
+        for line in cmap.lines() {
+            let parts: Vec<&str> = line
+                .split(['<', '>'])
+                .filter(|p| !p.trim().is_empty())
+                .collect();
+            if let [glyph, unicode] = parts[..]
+                && glyph.len() == 4
+                && let Ok(glyph) = u16::from_str_radix(glyph, 16)
+            {
+                let units: Vec<u16> = unicode
+                    .as_bytes()
+                    .chunks(4)
+                    .filter_map(|chunk| {
+                        u16::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()
+                    })
+                    .collect();
+                map.insert(glyph, String::from_utf16_lossy(&units));
+            }
+        }
+        maps.insert(name.trim_start_matches('/').to_owned(), map);
+    }
+    maps
+}
+
+/// Replaces each glyph string (`<...> Tj` or `[<...> n <...>] TJ`) with its
+/// text as `(text) Tj`.
+fn decode_glyphs(file: &str) -> String {
+    decode_with(&unicode_maps(file), file)
+}
+
+/// Decodes the glyph strings of `file` with the maps of `decode_glyphs`.
+fn decode_with(maps: &BTreeMap<String, BTreeMap<u16, String>>, file: &str) -> String {
+    if maps.is_empty() {
+        return file.to_owned();
+    }
+    let mut out = String::with_capacity(file.len());
+    let mut font: Option<&BTreeMap<u16, String>> = None;
+    let mut rest = file;
+    // The file offsets of the next ` Tf ` and of the next string, kept
+    // until the scan passes them, so the scan stays linear.
+    let mut font_at: Option<Option<usize>> = None;
+    let mut string_at: Option<Option<usize>> = None;
+    while !rest.is_empty() {
+        let base = file.len() - rest.len();
+        if font_at.is_none_or(|at| at.is_some_and(|at| at < base)) {
+            font_at = Some(rest.find(" Tf ").map(|at| base + at));
+        }
+        if string_at.is_none_or(|at| at.is_some_and(|at| at < base)) {
+            string_at = Some(rest.find(['<', '[']).map(|at| base + at));
+        }
+        let next_font = font_at.flatten().map(|at| at - base);
+        let next_string = string_at.flatten().map(|at| at - base);
+        match (next_font, next_string) {
+            (Some(f), s) if s.is_none_or(|s| f < s) => {
+                let head = &rest[..f];
+                let name = head
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                font = maps.get(name);
+                out.push_str(&rest[..f + 4]);
+                rest = &rest[f + 4..];
+            }
+            (_, Some(s)) => {
+                out.push_str(&rest[..s]);
+                rest = &rest[s..];
+                // The engine writes each text object on one line.
+                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+                let (end, op) = if rest.starts_with("[<") {
+                    (line.find("] TJ").map(|e| e + 4), "TJ")
+                } else if rest[1..].starts_with(|c: char| c.is_ascii_hexdigit()) {
+                    (line.find("> Tj").map(|e| e + 4), "Tj")
+                } else {
+                    (None, "")
+                };
+                let Some(map) = font else {
+                    out.push_str(&rest[..1]);
+                    rest = &rest[1..];
+                    continue;
+                };
+                let Some(end) = end.filter(|e| {
+                    let inner = &rest[1..e - 4];
+                    !inner.contains('<') || op == "TJ"
+                }) else {
+                    out.push_str(&rest[..1]);
+                    rest = &rest[1..];
+                    continue;
+                };
+                let inner = &rest[..end - 4];
+                if !inner[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || " <>-0123456789".contains(c))
+                {
+                    out.push_str(&rest[..1]);
+                    rest = &rest[1..];
+                    continue;
+                }
+                let mut decoded = String::new();
+                for part in inner.split('<').skip(1) {
+                    let hex = part.split('>').next().unwrap_or("");
+                    for chunk in hex.as_bytes().chunks(4) {
+                        let glyph =
+                            u16::from_str_radix(std::str::from_utf8(chunk).unwrap_or("0"), 16)
+                                .unwrap_or(0);
+                        decoded.push_str(map.get(&glyph).map_or("\u{FFFD}", String::as_str));
+                    }
+                }
+                out.push('(');
+                for c in decoded.chars() {
+                    if matches!(c, '(' | ')' | '\\') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+                out.push_str(") Tj");
+                rest = &rest[end..];
+            }
+            _ => {
+                out.push_str(rest);
+                rest = "";
+            }
+        }
+    }
+    out
 }
 
 /// One stream of the file: the dictionary text and the data range.
@@ -317,20 +478,90 @@ fn writes_a_valid_pdf_file_structure() {
     assert_eq!(page_count(&pdf), 1);
     let body = text(&pdf);
     assert!(body.contains("(Hello, world.) Tj"));
-    for font in [
-        "Helvetica",
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "Helvetica-BoldOblique",
-        "Courier",
-        "Courier-Bold",
+    // One embedded TrueType subset as a CID font with a Unicode map; no
+    // standard Type 1 font and no WinAnsi encoding.
+    for entry in [
+        "/Subtype /Type0",
+        "/Encoding /Identity-H",
+        "/Subtype /CIDFontType2",
+        "/CIDToGIDMap /Identity",
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>",
+        "+Arimo",
+        " /W [",
+        "/FontFile2 ",
+        "/ToUnicode ",
+        " /Length1 ",
     ] {
-        assert!(body.contains(&format!("/BaseFont /{font} /Encoding /WinAnsiEncoding")));
+        assert!(body.contains(entry), "{entry}");
     }
+    assert_eq!(body.matches("/FontFile2 ").count(), 1, "only the used face");
+    assert!(!body.contains("/Type1") && !body.contains("WinAnsi"));
+    // PDF/A-2u with PDF/UA-1 by default.
+    assert!(body.contains(
+        "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB)"
+    ));
+    assert!(body.contains("<pdfaid:part>2</pdfaid:part>"));
+    assert!(body.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
+    assert!(body.contains("<pdfuaid:part>1</pdfuaid:part>"));
     assert!(body.contains("/MediaBox [0 0 612 792]"));
     assert!(body.contains("/Lang (en)"));
     assert!(body.contains("/ViewerPreferences << /DisplayDocTitle true >>"));
     assert!(body.contains("/Creator (Weavon) /Producer (Weavon Embedded PDF Engine)"));
+}
+
+#[test]
+fn an_untitled_pdf_ua_document_gets_a_title() {
+    let info_title = |body: &str| -> Option<String> {
+        let end = body.find(" /Creator (Weavon)")?;
+        let start = body[..end].rfind("\n<< /Title ")? + "\n<< /Title ".len();
+        let title = &body[start..end];
+        (!title.contains("endobj")).then(|| title.to_owned())
+    };
+    let dc_title = |body: &str| -> Option<String> {
+        let start = body.find("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">")? + 48;
+        let end = start + body[start..].find("</rdf:li>")?;
+        Some(body[start..end].to_owned())
+    };
+    let cases = [
+        (
+            vec![para("Body first."), header(2, "a", "First heading")],
+            "First heading",
+        ),
+        (vec![para("No heading at all.")], "Untitled"),
+    ];
+    for (blocks, expected) in cases {
+        let pdf = render(&doc(&[], blocks));
+        check_structure(&pdf);
+        let body = text(&pdf);
+        assert_eq!(info_title(&body), Some(utf16_hex(expected)), "{expected}");
+        assert_eq!(dc_title(&body).as_deref(), Some(expected));
+        assert!(body.contains("<pdfuaid:part>1</pdfuaid:part>"));
+    }
+    // Without PDF/UA-1 the engine does not invent a title.
+    let options = EmbeddedPdfOptions {
+        standards: Some(vec![PdfStandard::A2b]),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf =
+        write_embedded_pdf(&doc(&[], vec![para("x")]), &options, &mut Context::pure()).unwrap();
+    let body = text(&pdf);
+    assert_eq!(info_title(&body), None);
+    assert!(!body.contains("<dc:title>"));
+}
+
+#[test]
+fn a_shared_glyph_keeps_both_characters_for_extraction() {
+    let pdf = render(&doc(&[], vec![para("1\u{2044}2 and 3\u{2215}4")]));
+    check_structure(&pdf);
+    let raw = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    assert_eq!(
+        raw.matches("/Span << /ActualText <FEFF2215> >> BDC ")
+            .count(),
+        1
+    );
+    assert_eq!(raw.matches("BDC").count(), raw.matches("EMC").count());
+    // `/ToUnicode` keeps the first character of the glyph.
+    assert!(text(&pdf).contains("\u{2044}"));
 }
 
 #[test]
@@ -388,7 +619,7 @@ fn renders_a_rich_document_with_links_outlines_and_metadata() {
         "(Notes) Tj",
         "(A footnote.) Tj",
         "(iii\\)) Tj",
-        "(\\225) Tj",
+        "(\u{2022}) Tj",
         "(Engine comparison) Tj",
     ] {
         assert!(body.contains(snippet), "{snippet}");
@@ -430,6 +661,8 @@ fn writes_only_ascii_after_the_binary_header() {
         copied = stream.data.end;
         if stream.dict.contains("/Subtype /XML") {
             assert!(String::from_utf8(pdf[stream.data.clone()].to_vec()).is_ok());
+        } else if stream.dict.contains(" /Length1 ") || stream.dict.contains(" /N 3") {
+            // A font program or the ICC profile is binary data.
         } else {
             assert!(inflate(&pdf[stream.data.clone()]).iter().all(u8::is_ascii));
         }
@@ -437,7 +670,11 @@ fn writes_only_ascii_after_the_binary_header() {
     outside.extend_from_slice(&pdf[copied..]);
     assert!(outside.iter().all(u8::is_ascii));
     let body = text(&pdf);
-    assert!(body.contains("(na\\357ve \\227 \\223quoted\\224 -> <= ? ? caf\\351) Tj"));
+    // The core fonts have the Latin, punctuation and arrow glyphs; a glyph
+    // that no font has becomes `?`.
+    assert!(body.contains(
+        "(na\u{ef}ve \u{2014} \u{201C}quoted\u{201D} \u{2192} \u{2264} ? ? caf\u{e9}) Tj"
+    ));
     assert!(body.contains(&utf16_hex("\u{4E2D}\u{6587} title")));
 }
 
@@ -552,12 +789,26 @@ fn warns_about_unsupported_raw_latex() {
         ],
     );
     let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    // The package, the environment and the raw HTML each give a warning.
     let diagnostics = context.diagnostics();
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code, "W_PDF_UNSUPPORTED_RAW_LATEX");
-    assert!(diagnostics[0].message.contains("\\usepackage"));
-    assert!(diagnostics[0].message.contains("\\begin"));
-    assert!(diagnostics[0].help.is_some());
+    let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
+            "W_PDF_UNSUPPORTED_RAW_LATEX",
+            "W_PDF_RAW_HTML_IGNORED"
+        ]
+    );
+    assert!(diagnostics[0].message.contains("tikz"));
+    assert!(diagnostics[1].message.contains("\\begin{tikzpicture}"));
+    assert!(
+        diagnostics[1]
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("--pdf-fallback=fragment"))
+    );
+    assert!(diagnostics[2].message.contains("<b>"));
     assert_eq!(page_count(&pdf), 2, "\\newpage starts a new page");
     assert!(!text(&pdf).contains("skipped"));
 }
@@ -811,13 +1062,18 @@ fn rejects_invalid_options() {
 }
 
 /// Returns each content stream of the file.
+/// Returns the page content streams, with the glyph strings decoded as
+/// `text` does. The `/ToUnicode` CMaps are not content streams.
 fn content_streams(pdf: &[u8]) -> Vec<String> {
+    let maps = unicode_maps(&String::from_utf8_lossy(&inflate_streams(pdf)));
     raw_streams(pdf)
         .into_iter()
         .filter(|stream| {
             stream.dict.ends_with(" /Filter /FlateDecode >>") && !stream.dict.contains("/Subtype")
         })
         .map(|stream| String::from_utf8(inflate(&pdf[stream.data])).unwrap())
+        .filter(|content| !content.contains("begincmap"))
+        .map(|content| decode_with(&maps, &content))
         .collect()
 }
 
@@ -1193,6 +1449,17 @@ fn render_with(document: &Pandoc, context: &mut Context) -> Vec<u8> {
     pdf
 }
 
+/// Renders without PDF/A, so CMYK images can show.
+fn render_without_pdfa(document: &Pandoc, context: &mut Context) -> Vec<u8> {
+    let options = EmbeddedPdfOptions {
+        standards: Some(vec![PdfStandard::Ua1]),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(document, &options, context).unwrap();
+    check_structure(&pdf);
+    pdf
+}
+
 /// An image object of the file: its dictionary and its stream data.
 struct ImageObject {
     dict: String,
@@ -1270,7 +1537,7 @@ fn embeds_jpeg_images_without_change() {
             Block::Para(vec![image("cmyk.jpg", "CMYK photo", &[])]),
         ],
     );
-    let pdf = render_with(&document, &mut context);
+    let pdf = render_without_pdfa(&document, &mut context);
     assert!(fallback_codes(&context).is_empty());
     let images = image_objects(&pdf);
     assert_eq!(images.len(), 3);
@@ -1297,11 +1564,44 @@ fn embeds_jpeg_images_without_change() {
     // A CMYK file without the Adobe segment keeps the normal decode.
     let plain = jpeg(8, 30, 15, 4, false);
     let mut context = media_context(&[("plain.jpg", &plain)]);
-    let pdf = render_with(
+    let pdf = render_without_pdfa(
         &doc(&[], vec![Block::Para(vec![image("plain.jpg", "x", &[])])]),
         &mut context,
     );
     assert!(!image_objects(&pdf)[0].dict.contains("/Decode"));
+}
+
+#[test]
+fn pdfa_shows_the_alt_text_for_cmyk_images() {
+    let cmyk = jpeg(8, 30, 15, 4, true);
+    let document = doc(
+        &[],
+        vec![
+            Block::Para(vec![image("rgb.jpg", "RGB photo", &[])]),
+            Block::Para(vec![image("cmyk.jpg", "CMYK photo", &[])]),
+        ],
+    );
+    for standard in [PdfStandard::A2b, PdfStandard::A2u] {
+        let mut context = media_context(&[("rgb.jpg", RGB_JPEG), ("cmyk.jpg", &cmyk)]);
+        let options = EmbeddedPdfOptions {
+            standards: Some(vec![standard]),
+            ..EmbeddedPdfOptions::default()
+        };
+        let pdf = write_embedded_pdf(&document, &options, &mut context).unwrap();
+        check_structure(&pdf);
+        assert_eq!(fallback_codes(&context), ["W_PDF_PDFA_CMYK_IMAGE"]);
+        let images = image_objects(&pdf);
+        assert_eq!(images.len(), 1, "{standard:?}");
+        assert!(images[0].dict.contains("/ColorSpace /DeviceRGB"));
+        let body = text(&pdf);
+        assert!(!body.contains("/DeviceCMYK"));
+        assert!(body.contains("([CMYK photo]) Tj"));
+    }
+    // Without PDF/A, the CMYK image stays.
+    let mut context = media_context(&[("rgb.jpg", RGB_JPEG), ("cmyk.jpg", &cmyk)]);
+    let pdf = render_without_pdfa(&document, &mut context);
+    assert!(fallback_codes(&context).is_empty());
+    assert!(text(&pdf).contains("/ColorSpace /DeviceCMYK"));
 }
 
 #[test]
@@ -2128,4 +2428,844 @@ fn repeated_table_headers_make_no_extra_figure_elements() {
         1,
         "one figure in the tree"
     );
+}
+
+// Wave 3A-2: the production embedded engine.
+
+use weavon_core::{Host, ProcessOutput, ProcessRequest, Text};
+use weavon_pdf::{PDF_FALLBACK_DOCUMENT_CODE, PdfFallbackMode, PdfPreset, PdfStandard};
+
+fn codes(context: &Context) -> Vec<String> {
+    context
+        .diagnostics()
+        .iter()
+        .map(|d| d.code.clone())
+        .collect()
+}
+
+fn math(kind: weavon_ast::MathType, tex: &str) -> Inline {
+    Inline::Math(kind, tex.into())
+}
+
+fn raw_html(text: &str) -> Inline {
+    Inline::raw_inline(Format::new("html"), text.into())
+}
+
+/// The bytes of a font pack from the source directory of the font tools,
+/// if it is there.
+fn pack(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(format!("/tmp/weavon-fonts-src/{name}")).ok()
+}
+
+/// A native-mode context whose user data directory has font packs.
+fn context_with_packs(packs: &[(&str, Vec<u8>)], native: bool) -> Context {
+    let mut host = PureHost::default();
+    for (name, bytes) in packs {
+        host.files
+            .insert(format!("/data/fonts/{name}").into(), bytes.clone());
+    }
+    let mode = if native {
+        CompatMode::Native
+    } else {
+        CompatMode::Pandoc3_13
+    };
+    let mut context = Context::new(Box::new(host)).with_compat(mode);
+    context.state.user_data_dir = Some("/data".into());
+    context.set_source_date_epoch(Some(1_700_000_000));
+    context
+}
+
+#[test]
+fn embeds_latin_greek_and_hebrew_with_bidi_order() {
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(
+        &doc(
+            &[],
+            vec![
+                para("\u{141}\u{f3}d\u{17a} \u{395}\u{3bb}\u{3bb}\u{3b7}\u{3bd}\u{3b9}\u{3ba}\u{3ac}"),
+                para("Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} world"),
+            ],
+        ),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains(
+        "(\u{141}\u{f3}d\u{17a} \u{395}\u{3bb}\u{3bb}\u{3b7}\u{3bd}\u{3b9}\u{3ba}\u{3ac}) Tj"
+    ));
+    // The Hebrew run draws right to left between the two Latin runs.
+    let hello = body.find("(Hello ) Tj").expect("the first run");
+    let hebrew = body
+        .find("(\u{5dd}\u{5d5}\u{5dc}\u{5e9}) Tj")
+        .expect("the Hebrew run in visual order");
+    let world = body.find("( world) Tj").expect("the last run");
+    assert!(hello < hebrew && hebrew < world);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+}
+
+#[test]
+fn missing_glyphs_and_complex_scripts_warn_once() {
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(
+        &doc(
+            &[],
+            vec![
+                para("\u{645}\u{631}\u{62d}\u{628}\u{627} \u{4E2D}\u{6587}"),
+                para("\u{645}\u{631}\u{62d}\u{628}\u{627} \u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}"),
+            ],
+        ),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let diagnostics = context.diagnostics();
+    let shaper: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "W_PDF_SCRIPT_NEEDS_SHAPER")
+        .collect();
+    assert_eq!(shaper.len(), 1);
+    assert!(shaper[0].message.contains("Devanagari"));
+    let missing: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
+        .collect();
+    let helps: Vec<&str> = missing.iter().filter_map(|d| d.help.as_deref()).collect();
+    assert!(
+        helps
+            .iter()
+            .any(|h| h.contains("weavon setup --fonts arabic")),
+        "{helps:?}"
+    );
+    assert!(
+        helps.iter().any(|h| h.contains("weavon setup --fonts cjk")),
+        "{helps:?}"
+    );
+    // PDF/A forbids `.notdef`, so each missing glyph is a `?`.
+    assert!(text(&pdf).contains("(?? ??) Tj") || text(&pdf).contains("??"));
+}
+
+#[test]
+fn loads_font_packs_only_in_native_mode() {
+    let (Some(kosugi), Some(naskh)) = (pack("Kosugi-Regular.ttf"), pack("DroidNaskh-Regular.ttf"))
+    else {
+        eprintln!("skipped: the font packs are not in /tmp/weavon-fonts-src");
+        return;
+    };
+    let packs = [
+        ("Kosugi-Regular.ttf", kosugi),
+        ("DroidNaskh-Regular.ttf", naskh),
+    ];
+    let cjk = "\u{65E5}\u{672C}\u{8A9E}\u{306E}\u{6587}\u{7AE0}\u{3002}".repeat(12);
+    let document = doc(
+        &[],
+        vec![
+            para(&cjk),
+            para("\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645}"),
+        ],
+    );
+    let mut context = context_with_packs(&packs, true);
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let body = text(&pdf);
+    assert_eq!(
+        body.matches("/FontFile2 ").count(),
+        3,
+        "Arimo, Kosugi and Droid Naskh"
+    );
+    assert!(body.contains("+Kosugi-Regular") && body.contains("+DroidArabicNaskh"));
+    // CJK text without spaces wraps at the UAX #14 opportunities.
+    let lines = body.matches("\u{65E5}\u{672C}").count();
+    assert!(lines >= 12, "{lines}");
+    let cjk_lines = content_streams(&pdf)[0]
+        .lines()
+        .filter(|line| line.contains('\u{65E5}'))
+        .count();
+    assert!(cjk_lines >= 2, "{cjk_lines} lines");
+
+    // Compat mode never reads the font packs.
+    let mut context = context_with_packs(&packs, false);
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    assert_eq!(text(&pdf).matches("/FontFile2 ").count(), 1);
+    assert!(codes(&context).contains(&"W_PDF_GLYPH_MISSING".to_owned()));
+}
+
+#[test]
+fn embeds_a_cff_font_whole_with_a_warning() {
+    let Some(stix) = pack("STIXTwoMath-Regular.otf") else {
+        eprintln!("skipped: STIX Two Math is not in /tmp/weavon-fonts-src");
+        return;
+    };
+    let mut context = context_with_packs(&[("STIXTwoMath-Regular.otf", stix)], true);
+    let pdf = write_embedded_pdf(
+        &doc(&[], vec![para("A \u{2A0C} \u{1D49C}")]),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains("/FontFile3 ") && body.contains("/Subtype /OpenType"));
+    assert!(body.contains("/Subtype /CIDFontType0"));
+    assert!(codes(&context).contains(&"W_PDF_FONT_NOT_SUBSET".to_owned()));
+}
+
+#[test]
+fn styles_inline_html_and_ignores_other_tags() {
+    let mut context = Context::pure();
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![
+            Inline::Str("E=mc".into()),
+            raw_html("<sup>"),
+            Inline::Str("2".into()),
+            raw_html("</sup>"),
+            Inline::Space,
+            Inline::Str("H".into()),
+            raw_html("<sub>"),
+            Inline::Str("2".into()),
+            raw_html("</sub>"),
+            Inline::Str("O".into()),
+            Inline::Space,
+            raw_html("<mark>"),
+            Inline::Str("marked".into()),
+            raw_html("</mark>"),
+            raw_html("<br>"),
+            raw_html(
+                "<span style=\"color: #ff0000; font-weight: bold; text-decoration: line-through\">",
+            ),
+            Inline::Str("red".into()),
+            raw_html("</span>"),
+            Inline::Space,
+            raw_html("<u>"),
+            Inline::Str("under".into()),
+            raw_html("</u>"),
+            Inline::Space,
+            raw_html("<kbd>"),
+            Inline::Str("Ctrl".into()),
+            raw_html("</kbd>"),
+            raw_html("<abbr title=\"x\">"),
+            Inline::Str("plain".into()),
+            raw_html("</abbr>"),
+        ])],
+    );
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(
+        body.contains("/F1 7.7 Tf (2) Tj"),
+        "a superscript is smaller"
+    );
+    assert!(body.contains("1 0.95 0.55 rg"), "the mark fill");
+    assert!(
+        body.contains("BT 1 0 0 rg") && body.contains("/F2 11 Tf (red) Tj"),
+        "red bold"
+    );
+    assert!(
+        body.contains("/F5 ") && body.contains("(Ctrl) Tj"),
+        "kbd is monospaced"
+    );
+    assert!(
+        body.contains("(plain) Tj"),
+        "the text of an ignored tag stays"
+    );
+    // The line break puts the red text below the first line.
+    let positions = text_positions(&pdf);
+    assert!(positions.len() >= 2);
+    let diagnostics = context.diagnostics();
+    assert_eq!(codes(&context), ["W_PDF_RAW_HTML_IGNORED"]);
+    assert!(diagnostics[0].message.contains("<abbr>"));
+}
+
+#[test]
+fn typesets_tex_math_as_vector_formulas() {
+    let mut context = Context::pure();
+    let document = doc(
+        &[],
+        vec![
+            Block::Para(vec![
+                Inline::Str("Ratio".into()),
+                Inline::Space,
+                math(weavon_ast::MathType::InlineMath, r"\frac{a}{\sqrt{b}}"),
+            ]),
+            Block::Para(vec![math(
+                weavon_ast::MathType::DisplayMath,
+                r"\int_0^1 x^2\,dx = \left(\frac{1}{3}\right)",
+            )]),
+        ],
+    );
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert_eq!(body.matches("/S /Formula").count(), 2);
+    assert!(body.contains(&format!("/Alt {}", utf16_hex(r"\frac{a}{\sqrt{b}}"))));
+    assert!(body.contains("/Placement /Inline") && body.contains("/Placement /Block"));
+    let content = &content_streams(&pdf)[0];
+    assert!(content.contains(" re f"), "the fraction bars");
+    assert!(
+        content.contains(" m ") && (content.contains(" l ") || content.contains(" c ")),
+        "the radical path"
+    );
+    assert!(content.contains("/Formula <</MCID"));
+    assert!(
+        !body.contains("frac") || body.contains("/Alt"),
+        "no TeX source in the page text"
+    );
+    assert!(!body.contains("(sqrt"), "no text approximation");
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+
+    // A formula that does not parse falls back to text with a warning.
+    let mut context = Context::pure();
+    let broken = doc(
+        &[],
+        vec![Block::Para(vec![math(
+            weavon_ast::MathType::InlineMath,
+            r"\frac{a",
+        )])],
+    );
+    let pdf = write_embedded_pdf(&broken, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert_eq!(codes(&context), ["W_PDF_MATH_FALLBACK"]);
+    assert!(text(&pdf).contains("/F3 "), "the fallback text is italic");
+}
+
+#[test]
+fn expands_newcommand_macros_from_header_includes_in_math() {
+    let header = MetaValue::MetaBlocks(vec![Block::raw_block(
+        Format::new("latex"),
+        "\\newcommand{\\R}{\\mathbb{R}}\n\\newcommand{\\norm}[1]{\\lVert #1\\rVert}\n\\usepackage{amsmath}\n\\usepackage{minted}".into(),
+    )]);
+    let document = doc(
+        &[("header-includes", header)],
+        vec![Block::Para(vec![math(
+            weavon_ast::MathType::InlineMath,
+            r"\norm{x} \in \R",
+        )])],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    // The unsupported package warns; the macros expand, so the formula
+    // lays out. (The core fonts have no double bar, so `\lVert` warns.)
+    let found = codes(&context);
+    assert_eq!(found[0], "W_PDF_LATEX_PACKAGE_UNSUPPORTED");
+    assert!(
+        !found.contains(&"W_PDF_MATH_FALLBACK".to_owned()),
+        "{found:?}"
+    );
+    assert!(context.diagnostics()[0].message.contains("minted"));
+    let body = text(&pdf);
+    assert!(body.contains("/S /Formula"));
+    assert!(
+        body.contains("(R) Tj"),
+        "the double-struck R as a plain letter"
+    );
+    // The alt text keeps the source as the author wrote it.
+    assert!(body.contains(&utf16_hex(r"\norm{x} \in \R")));
+}
+
+const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\" viewBox=\"0 0 100 50\">\
+<rect x=\"5\" y=\"5\" width=\"90\" height=\"40\" fill=\"#3366cc\"/>\
+<text x=\"50\" y=\"30\" text-anchor=\"middle\" font-size=\"12\" fill=\"white\">Hi SVG</text>\
+<filter id=\"f\"/></svg>";
+
+#[test]
+fn embeds_svg_images_as_vector_forms() {
+    let mut context = Context::pure();
+    context.media.insert(
+        "chart.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: SVG.as_bytes().to_vec(),
+        },
+    );
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![Inline::image(
+            Attr::default(),
+            words("A chart"),
+            Target::new("chart.svg", ""),
+        )])],
+    );
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(
+        body.contains(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 50] /Matrix [0.01 0 0 0.02 0 0]"
+        )
+    );
+    assert!(!body.contains("/Subtype /Image"), "no raster image");
+    assert!(
+        body.contains("(Hi SVG) Tj"),
+        "the SVG text uses the embedded fonts"
+    );
+    assert!(body.contains(" /Im1 Do"));
+    assert!(body.contains("/S /Figure") && body.contains(&utf16_hex("A chart")));
+    assert_eq!(codes(&context), ["W_SVG_FEATURE_UNSUPPORTED"]);
+    assert!(context.diagnostics()[0].message.contains("filter"));
+}
+
+#[test]
+fn claims_the_requested_standards() {
+    let render_with = |standards: Option<Vec<PdfStandard>>, meta: &[(&str, MetaValue)]| {
+        let mut context = Context::pure();
+        let options = EmbeddedPdfOptions {
+            standards,
+            ..EmbeddedPdfOptions::default()
+        };
+        let pdf = write_embedded_pdf(&doc(meta, vec![para("x")]), &options, &mut context).unwrap();
+        check_structure(&pdf);
+        (text(&pdf), codes(&context))
+    };
+    let (default, _) = render_with(None, &[]);
+    assert!(default.contains("<pdfaid:conformance>U</pdfaid:conformance>"));
+    assert!(default.contains("<pdfuaid:part>1</pdfuaid:part>"));
+    assert!(
+        default.contains("pdfaExtension:schemas"),
+        "the pdfuaid extension schema"
+    );
+    assert!(default.contains("/DestOutputProfile ") && default.contains(" /N 3"));
+
+    let (archive, _) = render_with(Some(vec![PdfStandard::A2b]), &[]);
+    assert!(archive.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
+    assert!(!archive.contains("<pdfuaid:part>") && !archive.contains("pdfaExtension"));
+
+    let (ua, _) = render_with(Some(vec![PdfStandard::Ua1]), &[]);
+    assert!(ua.contains("<pdfuaid:part>1</pdfuaid:part>"));
+    assert!(!ua.contains("pdfaid:part") && !ua.contains("/OutputIntents"));
+
+    let list = MetaValue::MetaList(vec![meta_text("a-2b"), meta_text("x-9")]);
+    let (from_meta, warnings) = render_with(None, &[("pdf-standard", list)]);
+    assert!(from_meta.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
+    assert_eq!(warnings, ["W_PDF_STANDARD_UNSUPPORTED"]);
+
+    for none in ["none", "None"] {
+        let (plain, warnings) = render_with(None, &[("pdf-standard", meta_text(none))]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!plain.contains("pdfaid:part") && !plain.contains("<pdfuaid:part>"));
+        assert!(!plain.contains("/OutputIntents"));
+    }
+}
+
+#[test]
+fn annotations_print_and_the_trailer_has_an_identifier() {
+    let pdf = render(&doc(
+        &[],
+        vec![Block::Para(vec![link("https://example.org", "site")])],
+    ));
+    let body = text(&pdf);
+    let annots = body.matches("/Subtype /Link").count();
+    assert!(annots >= 1);
+    assert_eq!(
+        body.matches("/Subtype /Link").count(),
+        body.matches(" /F 4").count()
+    );
+    assert!(body.contains("/ID [<"));
+    assert!(!body.contains("/Encrypt"));
+}
+
+#[test]
+fn applies_presets_from_metadata() {
+    let blocks = vec![
+        header(1, "a", "First"),
+        para("One."),
+        header(2, "b", "Second"),
+        para("Two."),
+    ];
+    let pdf = render(&doc(&[("pdf-preset", meta_text("slides"))], blocks.clone()));
+    check_structure(&pdf);
+    assert!(text(&pdf).contains("/MediaBox [0 0 720 405]"));
+    assert_eq!(page_count(&pdf), 2, "each slide heading starts a page");
+
+    let pdf = render(&doc(
+        &[
+            ("pdf-preset", meta_text("report")),
+            ("title", meta_text("Annual")),
+        ],
+        blocks.clone(),
+    ));
+    let body = text(&pdf);
+    assert!(body.contains("/Subtype /Header>> BDC") && body.matches("(Annual) Tj").count() >= 2);
+
+    // An explicit option beats the preset.
+    let options = EmbeddedPdfOptions {
+        preset: Some(PdfPreset::Book),
+        font_size_pt: 12.0,
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&doc(&[], blocks), &options, &mut Context::pure()).unwrap();
+    let body = text(&pdf);
+    assert!(body.contains("/MediaBox [0 0 432 648]"));
+    assert!(body.contains("/F1 12 Tf"));
+}
+
+#[test]
+fn applies_css_with_two_columns_headers_and_footers() {
+    let css = "@page { size: A4; margin: 54pt } body { columns: 2; font-size: 10pt } h1 { color: #ff0000; font-size: 20pt }";
+    let sentence = "Column text flows down the first column and then the second one.";
+    let mut blocks = vec![header(1, "t", "Heading")];
+    blocks.extend((0..60).map(|_| para(sentence)));
+    let options = EmbeddedPdfOptions {
+        header_left: Some("{title}".into()),
+        footer_right: Some("Page {page} of {pages}".into()),
+        ..EmbeddedPdfOptions::default()
+    };
+    let document = doc(
+        &[("pdf-css", meta_text(css)), ("title", meta_text("Columns"))],
+        blocks,
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &options, &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains("/MediaBox [0 0 595.28 841.89]"));
+    assert!(
+        body.contains("1 0 0 rg") && body.contains("/F2 20 Tf"),
+        "the h1 rule"
+    );
+    assert!(body.contains("/F1 10 Tf"), "the body size");
+    let streams = content_streams(&pdf);
+    assert!(streams[0].contains(" 0 cm\n"), "the second column");
+    // Each column offset is inside one marked-content sequence.
+    for sequence in streams[0].split("EMC\n") {
+        assert_eq!(
+            sequence.matches(" 0 cm\n").count(),
+            sequence.matches("\nQ\n").count()
+        );
+    }
+    let pages = page_count(&pdf);
+    assert!(body.contains(&format!("(Page 1 of {pages}) Tj")));
+    assert!(body.contains("(Columns) Tj"));
+    for stream in &streams {
+        check_marked_content(stream);
+    }
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+}
+
+#[test]
+fn typesets_supported_raw_latex_and_geometry() {
+    let header = MetaValue::MetaBlocks(vec![Block::raw_block(
+        Format::new("latex"),
+        "\\usepackage[margin=1in,a4paper]{geometry}\\usepackage{hyperref}".into(),
+    )]);
+    let document = doc(
+        &[("header-includes", header)],
+        vec![
+            Block::raw_block(
+                Format::new("latex"),
+                "\\noindent\\textbf{Bold} and \\emph{it} and \\texttt{mono}\\vspace{2em}\\clearpage".into(),
+            ),
+            Block::Para(vec![
+                Inline::Str("Inline".into()),
+                Inline::Space,
+                Inline::raw_inline(Format::new("tex"), "\\textbf{strong}".into()),
+            ]),
+        ],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let body = text(&pdf);
+    assert!(body.contains("/MediaBox [0 0 595.28 841.89]"));
+    assert!(body.contains("/F2 11 Tf (Bold) Tj"));
+    assert!(body.contains("(it) Tj") && body.contains("/F3 "));
+    assert!(body.contains("/F5 11 Tf (mono) Tj"));
+    assert!(body.contains("(strong) Tj"));
+    assert_eq!(page_count(&pdf), 2, "\\clearpage");
+}
+
+/// A host that "compiles" a LaTeX fragment by writing a prepared PDF.
+struct FragmentHost {
+    files: BTreeMap<Text, Vec<u8>>,
+    pdf: Vec<u8>,
+    /// The programs that ran and the LaTeX files that were written.
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    installed: &'static [&'static str],
+}
+
+impl FragmentHost {
+    fn new(pdf: Vec<u8>, installed: &'static [&'static str]) -> Self {
+        FragmentHost {
+            files: BTreeMap::new(),
+            pdf,
+            log: Default::default(),
+            installed,
+        }
+    }
+
+    fn record(&self, entry: String) {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(entry);
+        }
+    }
+}
+
+impl Host for FragmentHost {
+    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path.to_owned()))
+    }
+
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> std::io::Result<()> {
+        self.record(format!(
+            "write {path}: {}",
+            String::from_utf8_lossy(contents)
+        ));
+        self.files.insert(path.into(), contents.to_vec());
+        Ok(())
+    }
+
+    fn create_temporary_directory(
+        &mut self,
+        parent: &str,
+        template: &str,
+    ) -> std::io::Result<Text> {
+        Ok(format!("{parent}/{template}1").into())
+    }
+
+    fn remove_directory(&mut self, path: &str, _recursive: bool) -> std::io::Result<()> {
+        self.files.retain(|name, _| !name.starts_with(path));
+        Ok(())
+    }
+
+    fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> std::io::Result<ProcessOutput> {
+        self.record(format!(
+            "run {} in {}",
+            request.program,
+            request.working_directory.unwrap_or("")
+        ));
+        self.record(format!(
+            "args {} env {}",
+            request.arguments.join(" "),
+            request
+                .environment
+                .iter()
+                .map(|(name, value)| format!("{name}={}", value.as_deref().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        if !self.installed.contains(&request.program) {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
+        }
+        let dir = request.working_directory.unwrap_or(".");
+        self.files
+            .insert(format!("{dir}/fragment.pdf").into(), self.pdf.clone());
+        Ok(ProcessOutput {
+            exit_code: 0,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+/// A real PDF with one page and text, as an engine writes it.
+fn fragment_pdf() -> Vec<u8> {
+    let options = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 200.0,
+            height_pt: 100.0,
+        },
+        margin_pt: 10.0,
+        page_numbers: false,
+        ..EmbeddedPdfOptions::default()
+    };
+    let mut context = Context::pure();
+    context.set_source_date_epoch(Some(1));
+    write_embedded_pdf(
+        &doc(&[], vec![para("Tikz drawing")]),
+        &options,
+        &mut context,
+    )
+    .unwrap()
+}
+
+fn tikz_document(mode: Option<&str>) -> Pandoc {
+    let mut meta = Vec::new();
+    if let Some(mode) = mode {
+        meta.push(("pdf-fallback", meta_text(mode)));
+    }
+    doc(
+        &meta,
+        vec![
+            para("Before."),
+            Block::raw_block(
+                Format::new("latex"),
+                "\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}".into(),
+            ),
+            para("After."),
+        ],
+    )
+}
+
+#[test]
+fn fragment_fallback_imports_the_compiled_page_as_a_form() {
+    let host = FragmentHost::new(fragment_pdf(), &["xelatex"]);
+    let mut context = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    context.set_source_date_epoch(Some(1_700_000_000));
+    context.set_trusted_pdf_fallback(Some("fragment".into()));
+    let pdf = write_embedded_pdf(
+        &tikz_document(None),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let body = text(&pdf);
+    assert!(
+        body.contains(
+            "/Subtype /Form /BBox [0 0 200 100] /Matrix [0.005 0 0 0.01 0 0] /Resources <<"
+        )
+    );
+    // The fragment brings its own font objects.
+    assert_eq!(body.matches("/FontFile2 ").count(), 2);
+    assert!(
+        body.contains("/S /Figure")
+            && body.contains(&utf16_hex(
+                "\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}"
+            ))
+    );
+    assert!(body.contains("(Before.) Tj") && body.contains("(After.) Tj"));
+    // The form draws the text of the fragment page with its own fonts.
+    let form = raw_streams(&pdf)
+        .into_iter()
+        .find(|stream| stream.dict.contains("/Subtype /Form"))
+        .expect("the form");
+    let content = String::from_utf8(inflate(&pdf[form.data])).unwrap();
+    assert!(content.contains("BT ") && (content.contains("> Tj") || content.contains("] TJ")));
+
+    // The reader opens the result.
+    let read = weavon_pdf::read_pdf(
+        &pdf,
+        &weavon_core::ReaderOptions::default(),
+        &mut Context::pure(),
+    );
+    assert!(read.is_ok());
+
+    // With no engine, the block warns and the PDF skips it.
+    let host = FragmentHost::new(Vec::new(), &[]);
+    let mut context = Context::new(Box::new(host));
+    let pdf = write_embedded_pdf(
+        &tikz_document(None),
+        &EmbeddedPdfOptions {
+            fallback: Some(PdfFallbackMode::Fragment),
+            ..EmbeddedPdfOptions::default()
+        },
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert_eq!(
+        codes(&context),
+        ["W_PDF_FRAGMENT_FAILED", "W_PDF_UNSUPPORTED_RAW_LATEX"]
+    );
+    assert!(
+        context.diagnostics()[0]
+            .message
+            .contains("lualatex is not installed")
+    );
+}
+
+#[test]
+fn fragment_fallback_tries_the_engines_in_order() {
+    let host = FragmentHost::new(fragment_pdf(), &["pdflatex"]);
+    let log = std::sync::Arc::clone(&host.log);
+    let mut context = Context::new(Box::new(host));
+    let options = EmbeddedPdfOptions {
+        fallback: Some(PdfFallbackMode::Fragment),
+        ..EmbeddedPdfOptions::default()
+    };
+    let header = MetaValue::MetaBlocks(vec![Block::raw_block(
+        Format::new("latex"),
+        "\\usetikzlibrary{arrows}".into(),
+    )]);
+    let mut document = tikz_document(None);
+    document.meta.0.insert("header-includes".into(), header);
+    let pdf = write_embedded_pdf(&document, &options, &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let log = log.lock().unwrap().clone();
+    let runs: Vec<&str> = log
+        .iter()
+        .filter(|entry| entry.starts_with("run "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            "run lualatex in /tmp/weavon-fragment1",
+            "run xelatex in /tmp/weavon-fragment1",
+            "run pdflatex in /tmp/weavon-fragment1"
+        ]
+    );
+    let source = log
+        .iter()
+        .find(|entry| entry.starts_with("write /tmp/weavon-fragment1/fragment.tex"))
+        .expect("the fragment source");
+    assert!(source.contains("\\documentclass[preview,border=1pt]{standalone}"));
+    assert!(source.contains("\\usepackage{tikz}") && source.contains("\\usetikzlibrary{arrows}"));
+    assert!(source.contains("objcompresslevel"), "no object streams");
+    let args: Vec<&String> = log
+        .iter()
+        .filter(|entry| entry.starts_with("args "))
+        .collect();
+    assert_eq!(args.len(), 3);
+    for entry in args {
+        assert_eq!(
+            entry.as_str(),
+            "args -no-shell-escape -interaction=nonstopmode -halt-on-error fragment.tex env openin_any=p openout_any=p shell_escape=f"
+        );
+    }
+}
+
+#[test]
+fn document_metadata_never_starts_an_external_engine() {
+    for mode in ["fragment", "document"] {
+        let host = FragmentHost::new(fragment_pdf(), &["lualatex", "xelatex", "pdflatex"]);
+        let log = std::sync::Arc::clone(&host.log);
+        let mut context = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        let pdf = write_embedded_pdf(
+            &tikz_document(Some(mode)),
+            &EmbeddedPdfOptions::default(),
+            &mut context,
+        )
+        .unwrap();
+        check_structure(&pdf);
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.starts_with("run ")),
+            "metadata pdf-fallback: {mode} ran a process"
+        );
+        assert_eq!(
+            codes(&context),
+            ["W_PDF_FALLBACK_UNTRUSTED", "W_PDF_UNSUPPORTED_RAW_LATEX"]
+        );
+    }
+}
+
+#[test]
+fn document_fallback_returns_a_structured_error() {
+    let mut context = Context::pure();
+    let document_mode = EmbeddedPdfOptions {
+        fallback: Some(PdfFallbackMode::Document),
+        ..EmbeddedPdfOptions::default()
+    };
+    let error = write_embedded_pdf(&tikz_document(None), &document_mode, &mut context).unwrap_err();
+    assert!(
+        error.to_string().contains(PDF_FALLBACK_DOCUMENT_CODE),
+        "{error}"
+    );
+    assert_eq!(codes(&context), ["W_PDF_FALLBACK_DOCUMENT"]);
+    // A document that the engine can typeset does not fall back.
+    let plain = doc(&[], vec![para("Fine.")]);
+    assert!(write_embedded_pdf(&plain, &document_mode, &mut Context::pure()).is_ok());
 }

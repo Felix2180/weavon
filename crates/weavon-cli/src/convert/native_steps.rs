@@ -2,7 +2,9 @@
 //! cross-references, citation lockfiles, the clean tree for a language
 //! model and the structured diagnostics. Compat mode does not call them.
 
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
+use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
 use weavon::ast::Pandoc;
@@ -44,8 +46,13 @@ pub(super) fn expand(
         };
         expand_includes(doc, &include, context)?;
     }
+    let diagram_output = if matches!(writer, "latex" | "beamer") {
+        Some(DiagramOutput::MediaBagSvg)
+    } else {
+        DiagramOutput::for_writer(writer)
+    };
     if extensions.contains(Extension::XDiagrams)
-        && let Some(output) = DiagramOutput::for_writer(writer)
+        && let Some(output) = diagram_output
     {
         let diagrams = DiagramOptions {
             output,
@@ -73,6 +80,166 @@ pub(super) fn expand(
         resolve_document_citations(doc, &citations, context)?;
     }
     Ok(())
+}
+
+/// Aliases MediaBag SVG entries under their `--extract-media` rewritten paths
+/// so `weavon-latex` still finds and rasterizes diagram SVGs after
+/// `extract_media` rewrites image URLs in the AST.
+pub(super) fn alias_extracted_latex_svgs(dir: &str, context: &mut Context) {
+    let clean_dir = dir.trim_end_matches(is_separator);
+    let aliases: Vec<(String, weavon::MediaItem)> = context
+        .media
+        .iter()
+        .filter(|(key, item)| {
+            item.mime_type
+                .split(';')
+                .next()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("image/svg+xml"))
+                || key.to_ascii_lowercase().ends_with(".svg")
+        })
+        .map(|(key, item)| {
+            let safe_key = weavon_archive::media::sanitize_media_path(key, &item.contents);
+            let aliased = if clean_dir.is_empty() {
+                format!("/{safe_key}")
+            } else {
+                format!("{clean_dir}/{safe_key}")
+            };
+            (
+                aliased,
+                weavon::MediaItem {
+                    mime_type: item.mime_type.clone(),
+                    contents: item.contents.clone(),
+                },
+            )
+        })
+        .collect();
+    for (aliased, item) in aliases {
+        if context.media.get(&aliased).is_none() {
+            context.media.insert(aliased, item);
+        }
+    }
+}
+
+/// Writes companion diagram PNGs inserted into `context.media` by `weavon-latex`
+/// to disk (relative to `--extract-media` or the `-o` output directory) so
+/// emitted `\includegraphics{media/diagram-*.png}` paths do not dangle.
+pub(super) fn write_latex_media_pngs(
+    before_keys: &BTreeSet<String>,
+    settings: &Settings,
+    output: Option<&str>,
+    context: &mut Context,
+) -> Result<()> {
+    let pngs: Vec<(String, Vec<u8>)> = context
+        .media
+        .iter()
+        .filter(|(key, item)| {
+            !before_keys.contains(key.as_str())
+                && (item
+                    .mime_type
+                    .split(';')
+                    .next()
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("image/png"))
+                    || key.to_ascii_lowercase().ends_with(".png"))
+        })
+        .map(|(key, item)| (key.to_string(), item.contents.clone()))
+        .collect();
+    if pngs.is_empty() {
+        return Ok(());
+    }
+
+    if let Some(dir) = &settings.extract_media {
+        let clean_dir = dir.trim_end_matches(is_separator);
+        let prefix = if clean_dir.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("{clean_dir}/")
+        };
+        for (key, bytes) in pngs {
+            let rel_path = key
+                .strip_prefix(&prefix)
+                .or_else(|| key.strip_prefix("./"))
+                .unwrap_or(key.as_str());
+            context
+                .host()
+                .write_media_file(dir, rel_path, &bytes)
+                .map_err(|err| super::write_error(&key, "withBinaryFile", &err))?;
+        }
+        return Ok(());
+    }
+
+    if let Some(out_path) = output
+        && !settings.sandbox
+    {
+        let out_dir = Path::new(out_path)
+            .parent()
+            .and_then(|parent| {
+                let text = parent.to_string_lossy();
+                (!text.is_empty()).then(|| text.into_owned())
+            })
+            .unwrap_or_else(|| ".".to_owned());
+        for (key, bytes) in pngs {
+            let rel_path = key.strip_prefix("./").unwrap_or(key.as_str());
+            context
+                .host()
+                .write_media_file(&out_dir, rel_path, &bytes)
+                .map_err(|err| super::write_error(&key, "withBinaryFile", &err))?;
+        }
+    }
+    Ok(())
+}
+
+/// Injects native CLI DOCX/PDF option values into document metadata so writers
+/// and downstream filters observe them. Compat mode never calls this function.
+pub(super) fn apply_native_metadata(doc: &mut Pandoc, native: &NativeSettings) {
+    if native.docx_live_fields {
+        doc.meta
+            .insert("docx-live-fields", weavon::ast::MetaValue::MetaBool(true));
+    }
+    if let Some(preset) = &native.pdf_preset {
+        doc.meta.insert(
+            "pdf-preset",
+            weavon::ast::MetaValue::MetaString(preset.as_str().into()),
+        );
+    }
+    if let Some(standard) = &native.pdf_standard {
+        doc.meta.insert(
+            "pdf-standard",
+            weavon::ast::MetaValue::MetaString(standard.as_str().into()),
+        );
+    }
+    if let Some(fallback) = &native.pdf_fallback {
+        doc.meta.insert(
+            "pdf-fallback",
+            weavon::ast::MetaValue::MetaString(fallback.as_str().into()),
+        );
+    }
+}
+
+/// Injects native CLI DOCX/PDF option values into writer template variables so
+/// writers (`weavon-docx`, `weavon-pdf`) pick them up directly. Compat mode
+/// never calls this function.
+pub(super) fn apply_native_variables(
+    variables: &mut weavon_templates::Context,
+    native: &NativeSettings,
+) {
+    if native.docx_live_fields {
+        variables.insert("docx-live-fields", weavon_templates::Val::Bool(true));
+    }
+    if let Some(preset) = &native.pdf_preset {
+        variables.insert("pdf-preset", weavon_templates::Val::text(preset.as_str()));
+    }
+    if let Some(standard) = &native.pdf_standard {
+        variables.insert(
+            "pdf-standard",
+            weavon_templates::Val::text(standard.as_str()),
+        );
+    }
+    if let Some(fallback) = &native.pdf_fallback {
+        variables.insert(
+            "pdf-fallback",
+            weavon_templates::Val::text(fallback.as_str()),
+        );
+    }
 }
 
 /// Cleans the tree for a language model (`--clean` or `-t llm-markdown`),

@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-use serde_json::{Map, Value};
 use weavon_ast::MetaValue;
+use weavon_ast::json::{JsonKind, JsonValue};
 use weavon_core::{
     CaptionPosition, CiteMethod, HighlightMethod, HtmlMathMethod, ObfuscationMethod, ReaderOptions,
     ReferenceLocation, TopLevelDivision, TrackChanges, WrapOption, WriterOptions,
@@ -13,7 +12,7 @@ pub(crate) struct Params<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub template: Option<&'a str>,
-    pub variables: Option<&'a Map<String, Value>>,
+    pub variables: Option<JsonValue<'a>>,
     pub metadata: BTreeMap<String, MetaValue>,
     pub files: BTreeMap<&'a str, &'a str>,
     pub resource_path: Option<Vec<String>>,
@@ -45,38 +44,46 @@ impl<'a> Params<'a> {
         }
     }
 
-    pub fn parse(value: &'a Value, path: &str) -> Result<Self, String> {
-        let values = value.as_object().ok_or_else(|| {
+    pub fn parse(value: JsonValue<'a>, path: &str) -> Result<Self, String> {
+        let entries = value.as_object().ok_or_else(|| {
             format!(
                 "Error in {path}: parsing Params failed, expected Object, but encountered {}",
-                kind(value)
+                value.type_name()
             )
         })?;
-        let fields = Fields { values, path };
+        let mut values = BTreeMap::new();
+        for (key, item) in entries {
+            values.insert(key, item);
+        }
+        let fields = Fields {
+            values: &values,
+            path,
+        };
         let text = values
             .get("text")
+            .copied()
             .ok_or_else(|| format!("Error in {path}: key \"text\" not found"))?;
         let text = text.as_str().ok_or_else(|| {
             format!(
                 "Error in {path}.text: parsing Text failed, expected String, but encountered {}",
-                kind(text)
+                text.type_name()
             )
         })?;
         let mut params = Self::new(text);
         params.from = fields.text("from")?.unwrap_or(params.from);
         params.to = fields.text("to")?.unwrap_or(params.to);
-        params.template = fields.get("template", "String")?;
+        params.template = fields.str_field("template")?;
         params.variables = fields.object("variables", "Expecting MapVal")?;
         params.metadata = fields.metadata()?;
         params.files = fields.files()?;
         params.resource_path = fields.list("resource-path", |value, path| {
             string(value, path, "").map(str::to_owned)
         })?;
-        params.abbreviations = fields.get("abbreviations", "String")?;
+        params.abbreviations = fields.str_field("abbreviations")?;
         params.preserve_tabs = fields.flag("preserve-tabs")?;
         let self_contained = fields.flag("self-contained")?;
         params.embed_resources = fields
-            .get("embed-resources", "Bool")?
+            .bool_field("embed-resources")?
             .unwrap_or(self_contained);
         params.citeproc = fields.flag("citeproc")?;
         // There is only one source per request, so file scope cannot split it.
@@ -88,23 +95,40 @@ impl<'a> Params<'a> {
     }
 }
 
-struct Fields<'a, 'p> {
-    values: &'a Map<String, Value>,
+struct Fields<'a, 'm, 'p> {
+    values: &'m BTreeMap<&'a str, JsonValue<'a>>,
     path: &'p str,
 }
 
-impl<'a> Fields<'a, '_> {
+impl<'a> Fields<'a, '_, '_> {
     fn path(&self, key: &str) -> String {
         path_key(self.path, key)
     }
 
-    fn value(&self, key: &str) -> Option<&'a Value> {
-        self.values.get(key).filter(|value| !value.is_null())
+    fn value(&self, key: &str) -> Option<JsonValue<'a>> {
+        self.values
+            .get(key)
+            .copied()
+            .filter(|value| !value.is_null())
     }
 
-    fn get<T: Deserialize<'a>>(&self, key: &str, expected: &str) -> Result<Option<T>, String> {
+    fn str_field(&self, key: &str) -> Result<Option<&'a str>, String> {
         self.value(key)
-            .map(|value| T::deserialize(value).map_err(|_| self.type_error(key, expected, value)))
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| self.type_error(key, "String", value))
+            })
+            .transpose()
+    }
+
+    fn bool_field(&self, key: &str) -> Result<Option<bool>, String> {
+        self.value(key)
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| self.type_error(key, "Bool", value))
+            })
             .transpose()
     }
 
@@ -123,7 +147,7 @@ impl<'a> Fields<'a, '_> {
     fn list<T>(
         &self,
         key: &str,
-        parse: impl Fn(&'a Value, &str) -> Result<T, String>,
+        parse: impl Fn(JsonValue<'a>, &str) -> Result<T, String>,
     ) -> Result<Option<Vec<T>>, String> {
         let Some(value) = self.value(key) else {
             return Ok(None);
@@ -132,53 +156,50 @@ impl<'a> Fields<'a, '_> {
         let values = value.as_array().ok_or_else(|| {
             format!(
                 "Error in {path}: parsing [] failed, expected Array, but encountered {}",
-                kind(value)
+                value.type_name()
             )
         })?;
         values
-            .iter()
             .enumerate()
             .map(|(i, value)| parse(value, &format!("{path}[{i}]")))
             .collect::<Result<_, _>>()
             .map(Some)
     }
 
-    fn type_error(&self, key: &str, expected: &str, value: &Value) -> String {
+    fn type_error(&self, key: &str, expected: &str, value: JsonValue<'_>) -> String {
         format!(
             "Error in {}: expected {expected}, but encountered {}",
             self.path(key),
-            kind(value)
+            value.type_name()
         )
     }
 
     fn flag(&self, key: &str) -> Result<bool, String> {
-        Ok(self.get(key, "Bool")?.unwrap_or(false))
+        Ok(self.bool_field(key)?.unwrap_or(false))
     }
 
-    fn object(
-        &self,
-        key: &str,
-        diagnostic: &str,
-    ) -> Result<Option<&'a Map<String, Value>>, String> {
+    fn object(&self, key: &str, diagnostic: &str) -> Result<Option<JsonValue<'a>>, String> {
         self.value(key)
             .map(|value| {
-                value.as_object().ok_or_else(|| {
+                if value.is_object() {
+                    Ok(value)
+                } else {
                     let path = self.path(key);
                     if key == "variables" {
-                        format!("Error in {path}: {diagnostic}")
+                        Err(format!("Error in {path}: {diagnostic}"))
                     } else {
-                        format!(
+                        Err(format!(
                             "Error in {path}: {diagnostic}, expected Object, but encountered {}",
-                            kind(value)
-                        )
+                            value.type_name()
+                        ))
                     }
-                })
+                }
             })
             .transpose()
     }
 
     fn validate_ignored(&self) -> Result<(), String> {
-        self.get::<&str>("output-file", "String")?;
+        self.str_field("output-file")?;
         self.flag("fail-if-warnings")?;
         for key in [
             "input-files",
@@ -191,19 +212,19 @@ impl<'a> Fields<'a, '_> {
         self.list("filters", |value, path| {
             let valid = value.is_string()
                 || value
-                    .get("type")
-                    .and_then(Value::as_str)
+                    .lookup("type")
+                    .and_then(|v| v.as_str())
                     .is_some_and(|kind| {
                         kind == "citeproc"
                             || matches!(kind, "lua" | "json")
-                                && value.get("path").is_some_and(Value::is_string)
+                                && value.lookup("path").is_some_and(|v| v.is_string())
                     });
             if valid {
                 Ok(())
             } else {
                 Err(format!(
                     "Error in {path}: parsing Filter failed, expected String, but encountered {}",
-                    kind(value)
+                    value.type_name()
                 ))
             }
         })?;
@@ -219,7 +240,12 @@ impl<'a> Fields<'a, '_> {
                         "{prefix} expected a String with the tag of a constructor but got {value}."
                     ));
                 }
-                None => return Err(format!("{prefix} expected String but got {}.", kind(value))),
+                None => {
+                    return Err(format!(
+                        "{prefix} expected String but got {}.",
+                        value.type_name()
+                    ));
+                }
             }
         }
         Ok(())
@@ -227,41 +253,49 @@ impl<'a> Fields<'a, '_> {
 
     fn files(&self) -> Result<BTreeMap<&'a str, &'a str>, String> {
         let path = self.path("files");
-        self.object("files", "parsing Map failed")?
-            .into_iter()
-            .flatten()
-            .map(|(name, value)| {
-                value
-                    .as_str()
-                    .map(|text| (name.as_str(), text))
-                    .ok_or_else(|| {
-                        format!(
-                            "Error in {}: parsing Blob failed, expected String, but encountered {}",
-                            path_key(&path, name),
-                            kind(value)
-                        )
-                    })
-            })
-            .collect()
+        let Some(object) = self.object("files", "parsing Map failed")? else {
+            return Ok(BTreeMap::new());
+        };
+        let mut out = BTreeMap::new();
+        for (name, value) in object.entries() {
+            let text = value.as_str().ok_or_else(|| {
+                format!(
+                    "Error in {}: parsing Blob failed, expected String, but encountered {}",
+                    path_key(&path, name),
+                    value.type_name()
+                )
+            })?;
+            out.insert(name, text);
+        }
+        Ok(out)
     }
 
     fn metadata(&self) -> Result<BTreeMap<String, MetaValue>, String> {
         let path = self.path("metadata");
-        self.object("metadata", "parsing Map ~Text failed")?.into_iter().flatten().map(|(name, value)| {
+        let Some(object) = self.object("metadata", "parsing Map ~Text failed")? else {
+            return Ok(BTreeMap::new());
+        };
+        let mut out = BTreeMap::new();
+        for (name, value) in object.entries() {
             let path = path_key(&path, name);
             if !value.is_object() {
-                return Err(format!("Error in {path}: When parsing Text.Pandoc.Definition.MetaValue expected Object but got {}.", kind(value)));
+                return Err(format!(
+                    "Error in {path}: When parsing Text.Pandoc.Definition.MetaValue expected Object but got {}.",
+                    value.type_name()
+                ));
             }
-            weavon_ast::json::value_from_json_with_limit(&value.to_string(), 64)
-                .map(|value| (name.clone(), value))
-                .map_err(|error| {
-                    let error = error.to_string();
-                    error.strip_prefix("Error in $").map_or_else(
-                        || format!("Error in {path}: {error}"),
-                        |rest| format!("Error in {path}{rest}"),
-                    )
-                })
-        }).collect()
+            let decoded =
+                weavon_ast::json::value_from_json_with_limit(&value.to_compact_json(), 64)
+                    .map_err(|error| {
+                        let error = error.to_string();
+                        error.strip_prefix("Error in $").map_or_else(
+                            || format!("Error in {path}: {error}"),
+                            |rest| format!("Error in {path}{rest}"),
+                        )
+                    })?;
+            out.insert(name.to_owned(), decoded);
+        }
+        Ok(out)
     }
 
     fn choice<T: Copy + Default>(
@@ -276,7 +310,13 @@ impl<'a> Fields<'a, '_> {
         choices
             .iter()
             .find_map(|(name, option)| (Some(*name) == value.as_str()).then_some(*option))
-            .ok_or_else(|| format!("Error in {}: {error} {}", self.path(key), value))
+            .ok_or_else(|| {
+                format!(
+                    "Error in {}: {error} {}",
+                    self.path(key),
+                    value.to_compact_json()
+                )
+            })
     }
 
     fn reader(&self) -> Result<ReaderOptions, String> {
@@ -291,7 +331,7 @@ impl<'a> Fields<'a, '_> {
             })?
             .unwrap_or_default();
         options.default_image_extension = self
-            .get::<String>("default-image-extension", "String")?
+            .str_field("default-image-extension")?
             .map(Into::into)
             .unwrap_or_default();
         options.track_changes = self.choice(
@@ -314,8 +354,9 @@ impl<'a> Fields<'a, '_> {
             Some("above") => Ok(CaptionPosition::CaptionAbove),
             Some("below") => Ok(CaptionPosition::CaptionBelow),
             _ => Err(format!(
-                "Error in {}: Unknown caption position {value}",
-                self.path(key)
+                "Error in {}: Unknown caption position {}",
+                self.path(key),
+                value.to_compact_json()
             )),
         }
     }
@@ -325,13 +366,15 @@ impl<'a> Fields<'a, '_> {
             return HtmlMathMethod::default();
         };
         if value
-            .get("url")
+            .lookup("url")
             .is_some_and(|url| !url.is_string() && !url.is_null())
         {
             return HtmlMathMethod::default();
         }
-        let method = value.as_str().or_else(|| value.get("method")?.as_str());
-        let url = value.get("url").and_then(Value::as_str);
+        let method = value
+            .as_str()
+            .or_else(|| value.lookup("method").and_then(|v| v.as_str()));
+        let url = value.lookup("url").and_then(|v| v.as_str());
         match method {
             Some("plain") => HtmlMathMethod::PlainMath,
             Some("gladtex") => HtmlMathMethod::GladTex,
@@ -358,11 +401,9 @@ impl<'a> Fields<'a, '_> {
         options.reference_links = self.flag("reference-links")?;
         options.prefer_ascii = self.flag("ascii")?;
         options.setext_headers = self
-            .get("setext-headers", "Bool")?
+            .bool_field("setext-headers")?
             .unwrap_or(options.setext_headers);
-        options.reference_doc = self
-            .get::<String>("reference-doc", "String")?
-            .map(Into::into);
+        options.reference_doc = self.str_field("reference-doc")?.map(Into::into);
         options.dpi = self.integer("dpi")?.unwrap_or(options.dpi);
         options.figure_caption_position =
             self.caption("figure-caption-position", options.figure_caption_position)?;
@@ -379,7 +420,7 @@ impl<'a> Fields<'a, '_> {
             .list("number-offset", integer)?
             .unwrap_or(options.number_offset);
         options.identifier_prefix = self
-            .get::<String>("identifier-prefix", "String")?
+            .str_field("identifier-prefix")?
             .map(Into::into)
             .unwrap_or_default();
         options.wrap_text = self.choice(
@@ -448,42 +489,35 @@ impl<'a> Fields<'a, '_> {
     }
 }
 
-fn string<'a>(value: &'a Value, path: &str, prefix: &str) -> Result<&'a str, String> {
+fn string<'a>(value: JsonValue<'a>, path: &str, prefix: &str) -> Result<&'a str, String> {
     value.as_str().ok_or_else(|| {
         format!(
             "Error in {path}: {prefix}expected String, but encountered {}",
-            kind(value)
+            value.type_name()
         )
     })
 }
 
-fn integer(value: &Value, path: &str) -> Result<i64, String> {
+fn integer(value: JsonValue<'_>, path: &str) -> Result<i64, String> {
     if let Some(integer) = value.as_i64() {
         return Ok(integer);
     }
-    let number = value.as_f64().ok_or_else(|| {
-        format!(
+    let JsonKind::Number(raw) = value.kind() else {
+        return Err(format!(
             "Error in {path}: parsing Int failed, expected Number, but encountered {}",
-            kind(value)
-        )
-    })?;
-    if number.fract() == 0.0 && number >= i64::MIN as f64 && number < -(i64::MIN as f64) {
+            value.type_name()
+        ));
+    };
+    if let Ok(number) = raw.parse::<f64>()
+        && number.fract() == 0.0
+        && number >= i64::MIN as f64
+        && number < -(i64::MIN as f64)
+    {
         Ok(number as i64)
     } else {
         Err(format!(
-            "Error in {path}: parsing Int failed, value is either floating or will cause over or underflow {value}"
+            "Error in {path}: parsing Int failed, value is either floating or will cause over or underflow {raw}"
         ))
-    }
-}
-
-pub(crate) fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "Null",
-        Value::Bool(_) => "Boolean",
-        Value::Number(_) => "Number",
-        Value::String(_) => "String",
-        Value::Array(_) => "Array",
-        Value::Object(_) => "Object",
     }
 }
 
@@ -503,17 +537,20 @@ fn path_key(path: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn request_options_reach_the_writer() -> Result<(), String> {
-        let request = json!({
-            "text":"", "dpi":144, "setext-headers":true, "ascii":true,
-            "table-caption-position":"below", "figure-caption-position":"above",
-            "syntax-highlighting":"idiomatic",
-            "html-math-method":{"method":"webtex", "url":"images/"}
-        });
-        let writer = Params::parse(&request, "$")?.writer;
+        let tape = weavon_ast::json::parse_value(
+            r#"{
+                "text":"", "dpi":144, "setext-headers":true, "ascii":true,
+                "table-caption-position":"below", "figure-caption-position":"above",
+                "syntax-highlighting":"idiomatic",
+                "html-math-method":{"method":"webtex", "url":"images/"}
+            }"#,
+            128,
+        )
+        .map_err(|e| e.to_string())?;
+        let writer = Params::parse(tape.root(), "$")?.writer;
         assert_eq!(writer.dpi, 144);
         assert!(writer.setext_headers && writer.prefer_ascii && writer.listings);
         assert_eq!(writer.table_caption_position, CaptionPosition::CaptionBelow);

@@ -26,8 +26,19 @@ impl Renderer<'_> {
             String::new()
         };
         if self.table_styles.is_empty() {
-            for cell in ["TableHeaderRowCell", "TableRowCell"] {
-                self.table_styles.push(format!("<style:style style:name=\"{cell}\" style:family=\"table-cell\">\n  <style:table-cell-properties fo:border=\"none\" />\n</style:style>"));
+            let native = self.context.compat_mode().is_native();
+            for (cell, shading) in [
+                ("TableHeaderRowCell", r##" fo:background-color="#e8f0f4""##),
+                ("TableRowCell", ""),
+            ] {
+                let properties = if native {
+                    format!(
+                        r##"fo:border-bottom="0.5pt solid #c3d1db" fo:padding="0.08in"{shading}"##
+                    )
+                } else {
+                    r#"fo:border="none""#.to_owned()
+                };
+                self.table_styles.push(format!("<style:style style:name=\"{cell}\" style:family=\"table-cell\">\n  <style:table-cell-properties {properties} />\n</style:style>"));
             }
         }
         self.table_styles.push(format!("<style:style style:name=\"{name}\" style:family=\"table\">\n  <style:table-properties table:align=\"center\"{width} />\n</style:style>"));

@@ -18,6 +18,9 @@ use weavon_archive::image::image_size;
 use weavon_ast::Attr;
 use weavon_core::shared::sha256_hex;
 use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_vector::{PdfExtGState, Scene, SvgLimits, parse_svg};
+
+use super::page_import::ImportedPage;
 
 /// The largest width or height of an image, in pixels.
 pub(super) const MAX_DIMENSION: u32 = 8192;
@@ -86,6 +89,57 @@ pub(super) struct Image {
     pub(super) alpha: Option<Vec<u8>>,
     /// The natural width and height in points, from the image resolution.
     pub(super) natural: (f64, f64),
+    /// The vector content of an image that is a form XObject.
+    pub(super) form: Option<Form>,
+}
+
+/// The content of a form XObject image.
+#[derive(Debug)]
+pub(super) enum Form {
+    /// A parsed SVG image before its content stream exists.
+    Svg(Box<Scene>),
+    /// A content stream of `width` × `height` units.
+    Vector {
+        ops: String,
+        width: f64,
+        height: f64,
+        gstates: Vec<PdfExtGState>,
+    },
+    /// The first page of a PDF file.
+    Page(ImportedPage),
+}
+
+impl Image {
+    /// Returns an image that is a form XObject.
+    fn form(form: Form, natural: (f64, f64)) -> Self {
+        Image {
+            width: 0,
+            height: 0,
+            color: ColorSpace::Rgb,
+            filter: Filter::Flate,
+            data: Vec::new(),
+            inverted: false,
+            alpha: None,
+            natural,
+            form: Some(form),
+        }
+    }
+}
+
+/// Returns `true` for SVG bytes, from the media type, the file name or the
+/// start of the content.
+fn is_svg(bytes: &[u8], url: &str, mime: &str) -> bool {
+    if mime.eq_ignore_ascii_case("image/svg+xml") {
+        return true;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if path.to_ascii_lowercase().ends_with(".svg") {
+        return true;
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+    let head = head.trim_start_matches('\u{FEFF}').trim_start();
+    head.starts_with("<svg")
+        || (head.starts_with("<?xml") || head.starts_with("<!doctype svg")) && head.contains("<svg")
 }
 
 /// Why an image did not load.
@@ -94,6 +148,9 @@ enum Failure {
     Stop(Error),
     /// The PDF shows the alt text in place of the image.
     Skip(String),
+    /// A CMYK image under the sRGB output intent of PDF/A: the PDF shows
+    /// the alt text in place of the image.
+    PdfaCmyk,
 }
 
 impl From<Error> for Failure {
@@ -145,9 +202,21 @@ pub(super) struct ImageStore {
     work: usize,
     /// The number of sources that the store tried to load.
     attempts: usize,
+    /// PDF/A is active: the output intent is sRGB, so a CMYK image does not
+    /// show.
+    pdfa: bool,
 }
 
 impl ImageStore {
+    /// Returns an empty store. With `pdfa`, a CMYK image gives
+    /// `W_PDF_PDFA_CMYK_IMAGE` and the PDF shows its alt text.
+    pub(super) fn new(pdfa: bool) -> Self {
+        ImageStore {
+            pdfa,
+            ..ImageStore::default()
+        }
+    }
+
     /// Loads the image at `url` and returns its index. Returns `None` when
     /// the PDF must show the alt text. A failed image gives the warning
     /// `W_PDF_IMAGE_FALLBACK` one time for each URL. Returns an error only
@@ -180,6 +249,19 @@ impl ImageStore {
         let loaded = match self.fetch_and_decode(context, url) {
             Ok(index) => Some(index),
             Err(Failure::Stop(error)) => return Err(error),
+            Err(Failure::PdfaCmyk) => {
+                context.emit_diagnostic(
+                    Diagnostic::warning(
+                        "W_PDF_PDFA_CMYK_IMAGE",
+                        format!(
+                            "The image {} is a CMYK JPEG, and PDF/A with an sRGB output intent cannot show CMYK colors. The PDF shows the alt text.",
+                            short_url(url)
+                        ),
+                    )
+                    .with_help("Convert the image to RGB, or use --pdf-standard=none or ua-1 for a PDF without PDF/A."),
+                );
+                None
+            }
             Err(Failure::Skip(reason)) => {
                 context.emit_diagnostic(
                     Diagnostic::warning(
@@ -189,7 +271,7 @@ impl ImageStore {
                             short_url(url)
                         ),
                     )
-                    .with_help("Use a JPEG or a non-interlaced PNG image within the size limits."),
+                    .with_help("Use a JPEG, a non-interlaced PNG or an SVG image within the size limits."),
                 );
                 None
             }
@@ -214,8 +296,8 @@ impl ImageStore {
         }
         let resource_path = context.state.resource_path.clone();
         let limit = context.limits.max_resource_size;
-        let bytes = match fetch_resource(context, trimmed, &resource_path, &[], limit) {
-            Ok((bytes, _mime)) => bytes,
+        let (bytes, mime) = match fetch_resource(context, trimmed, &resource_path, &[], limit) {
+            Ok(fetched) => fetched,
             Err(error) => return skip(error.to_string()),
         };
         context.check_deadline()?;
@@ -226,11 +308,65 @@ impl ImageStore {
         if self.images.len() >= MAX_IMAGES {
             return skip(format!("the document has more than {MAX_IMAGES} images"));
         }
+        if is_svg(&bytes, trimmed, &mime) {
+            let cost = bytes.len();
+            if cost > MAX_DOCUMENT_BYTES.saturating_sub(self.decoded) {
+                return skip(format!(
+                    "the images of the document need more than {MAX_DOCUMENT_BYTES} bytes"
+                ));
+            }
+            let limits = SvgLimits {
+                max_bytes: usize::try_from(limit).unwrap_or(usize::MAX),
+                ..SvgLimits::default()
+            };
+            let (scene, unsupported) = match parse_svg(&bytes, &limits) {
+                Ok(parsed) => parsed,
+                Err(error) => return skip(format!("the SVG image does not parse: {error}")),
+            };
+            let mut seen: Vec<&str> = Vec::new();
+            for feature in &unsupported {
+                if seen.contains(&feature.feature.as_str()) || seen.len() >= 8 {
+                    continue;
+                }
+                seen.push(&feature.feature);
+            }
+            if !seen.is_empty() {
+                context.emit_diagnostic(
+                    Diagnostic::warning(
+                        "W_SVG_FEATURE_UNSUPPORTED",
+                        format!(
+                            "The SVG image {} uses features that the embedded PDF engine does not draw: {}.",
+                            short_url(url),
+                            seen.join(", ")
+                        ),
+                    )
+                    .with_help("Simplify the SVG image, or convert it to PNG."),
+                );
+            }
+            let (w, h) = (scene.width, scene.height);
+            if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+                return skip("the SVG image has no size");
+            }
+            // One CSS pixel is 0.75 points.
+            let natural = (
+                (w * 0.75).clamp(MIN_POINTS, MAX_POINTS),
+                (h * 0.75).clamp(MIN_POINTS, MAX_POINTS),
+            );
+            self.decoded = self.decoded.saturating_add(cost);
+            self.images
+                .push(Image::form(Form::Svg(Box::new(scene)), natural));
+            let index = self.images.len() - 1;
+            self.by_digest.insert(digest, index);
+            return Ok(index);
+        }
         let budget = Budget {
             document: MAX_DOCUMENT_BYTES.saturating_sub(self.decoded),
             work: MAX_DECODE_WORK.saturating_sub(self.work),
         };
         let (image, cost) = decode(bytes, context, budget, &mut self.work)?;
+        if self.pdfa && image.color == ColorSpace::Cmyk {
+            return Err(Failure::PdfaCmyk);
+        }
         self.decoded = self.decoded.saturating_add(cost);
         self.images.push(image);
         let index = self.images.len() - 1;
@@ -240,6 +376,20 @@ impl ImageStore {
 
     pub(super) fn get(&self, index: usize) -> &Image {
         &self.images[index]
+    }
+
+    /// Adds a form XObject image, for example an imported page. Returns
+    /// `None` when the document has too many images.
+    pub(super) fn add_form(&mut self, form: Form, natural: (f64, f64)) -> Option<usize> {
+        if self.images.len() >= MAX_IMAGES {
+            return None;
+        }
+        let natural = (
+            natural.0.clamp(MIN_POINTS, MAX_POINTS),
+            natural.1.clamp(MIN_POINTS, MAX_POINTS),
+        );
+        self.images.push(Image::form(form, natural));
+        Some(self.images.len() - 1)
     }
 
     pub(super) fn into_images(self) -> Vec<Image> {
@@ -406,6 +556,7 @@ fn parse_jpeg(bytes: &[u8]) -> std::result::Result<Image, Failure> {
         inverted: color == ColorSpace::Cmyk && adobe,
         alpha: None,
         natural: (0.0, 0.0),
+        form: None,
     })
 }
 
@@ -682,6 +833,7 @@ fn decode_png(
         inverted: false,
         alpha,
         natural: (0.0, 0.0),
+        form: None,
     };
     Ok((image, cost))
 }

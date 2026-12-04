@@ -139,6 +139,7 @@ pub(super) fn apply_identifiers_and_bookmarks(
     options: &ReaderOptions,
     has_anchors: bool,
     has_notes: bool,
+    native: bool,
 ) {
     // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
     // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
@@ -150,13 +151,13 @@ pub(super) fn apply_identifiers_and_bookmarks(
         blocks,
         options,
         auto_ids,
-        has_anchors,
+        has_anchors && !native,
         has_notes,
         &mut id_set,
         &mut retarget,
     );
 
-    if !has_anchors {
+    if native || !has_anchors {
         return;
     }
 

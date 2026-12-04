@@ -2,7 +2,12 @@
 //! defaults file or a metadata file through Aeson, and a JSON reader that
 //! gives the same nodes.
 
+use std::collections::BTreeMap;
+
+use weavon::ast::json::JsonWriter;
 use weavon_yaml::{Kind, Mark, Node, Style, Value, YamlError};
+
+use crate::settings::VarJson;
 
 /// The accessors that the decoders of the program use.
 pub trait NodeExt {
@@ -23,11 +28,11 @@ pub trait NodeExt {
     fn text_form(&self) -> Option<String>;
     /// The name of the JSON type, as Aeson prints it in an error.
     fn type_name(&self) -> &'static str;
-    /// The JSON value.
-    fn to_json(&self) -> serde_json::Value;
+    /// The compact JSON text of the value.
+    fn to_json(&self) -> String;
     /// The JSON value for template variables, preserving exact decimal number
     /// precision without rounding through `f64`.
-    fn to_variable_json(&self) -> serde_json::Value;
+    fn to_variable_json(&self) -> VarJson;
 }
 
 impl NodeExt for Node {
@@ -82,47 +87,73 @@ impl NodeExt for Node {
         }
     }
 
-    fn to_json(&self) -> serde_json::Value {
-        use serde_json::Value as Json;
-        match self.resolve() {
-            Value::Null => Json::Null,
-            Value::Bool(b) => Json::Bool(b),
-            Value::Integer(n) => Json::from(n),
-            Value::Float(text) => text
-                .parse::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
-                .map_or(Json::String(text), Json::Number),
-            Value::String(text) => Json::String(text.to_owned()),
-            Value::Sequence(items) => Json::Array(items.iter().map(NodeExt::to_json).collect()),
-            Value::Mapping(entries) => Json::Object(
-                entries
-                    .iter()
-                    .map(|(k, v)| (k.text_form().unwrap_or_default(), v.to_json()))
-                    .collect(),
-            ),
-        }
+    fn to_json(&self) -> String {
+        let mut writer = JsonWriter::new();
+        write_node_json(self, &mut writer);
+        writer.into_string()
     }
 
-    fn to_variable_json(&self) -> serde_json::Value {
-        use serde_json::Value as Json;
+    fn to_variable_json(&self) -> VarJson {
         match self.resolve() {
-            Value::Null => Json::Null,
-            Value::Bool(b) => Json::Bool(b),
-            Value::Integer(n) => Json::from(n),
+            Value::Null => VarJson::Null,
+            Value::Bool(b) => VarJson::Bool(b),
+            Value::Integer(n) => VarJson::Number(n.to_string()),
             Value::Float(text) => {
-                Json::String(crate::template::number_display(&text).unwrap_or(text))
+                VarJson::String(crate::template::number_display(&text).unwrap_or(text))
             }
-            Value::String(text) => Json::String(text.to_owned()),
+            Value::String(text) => VarJson::String(text.to_owned()),
             Value::Sequence(items) => {
-                Json::Array(items.iter().map(NodeExt::to_variable_json).collect())
+                VarJson::Array(items.iter().map(NodeExt::to_variable_json).collect())
             }
-            Value::Mapping(entries) => Json::Object(
+            Value::Mapping(entries) => VarJson::Object(
                 entries
                     .iter()
                     .map(|(k, v)| (k.text_form().unwrap_or_default(), v.to_variable_json()))
                     .collect(),
             ),
+        }
+    }
+}
+
+fn write_node_json(node: &Node, writer: &mut JsonWriter) {
+    match node.resolve() {
+        Value::Null => {
+            writer.null();
+        }
+        Value::Bool(b) => {
+            writer.bool(b);
+        }
+        Value::Integer(n) => {
+            writer.i64(n);
+        }
+        Value::Float(text) => match text.parse::<f64>() {
+            Ok(number) if number.is_finite() => {
+                writer.f64(number);
+            }
+            _ => {
+                writer.str(&text);
+            }
+        },
+        Value::String(text) => {
+            writer.str(text);
+        }
+        Value::Sequence(items) => {
+            writer.array(|w| {
+                for item in items {
+                    w.item(|w| write_node_json(item, w));
+                }
+            });
+        }
+        Value::Mapping(entries) => {
+            let mut sorted: BTreeMap<String, &Node> = BTreeMap::new();
+            for (k, v) in entries {
+                sorted.insert(k.text_form().unwrap_or_default(), v);
+            }
+            writer.object(|w| {
+                for (k, v) in sorted {
+                    w.field(&k, |w| write_node_json(v, w));
+                }
+            });
         }
     }
 }
@@ -176,15 +207,6 @@ pub fn parse_json(text: &str) -> Result<Node, String> {
     use weavon::ast::json::{DEFAULT_MAX_DEPTH, parse_value};
     let tape = parse_value(text, DEFAULT_MAX_DEPTH).map_err(|error| error.to_string())?;
     Ok(json_value_to_node(tape.root()))
-}
-
-/// Gets the Aeson syntax error when the JSON text is invalid.
-pub(crate) fn json_error(text: &str, error: serde_json::Error) -> String {
-    use weavon::ast::json::{DEFAULT_MAX_DEPTH, parse_value};
-    match parse_value(text, DEFAULT_MAX_DEPTH) {
-        Err(syntax) => syntax.to_string(),
-        Ok(_) => format!("Unexpected {error}"),
-    }
 }
 
 /// Returns the text of a YAML file in the encoding that its first bytes
@@ -270,7 +292,17 @@ mod tests {
         assert_eq!(entries[0].1.resolve(), Value::Integer(1));
         assert_eq!(entries[2].1.type_name(), "String");
         assert_eq!(entries[3].1.type_name(), "Number");
-        assert_eq!(node.to_json()["a"]["x"], 1);
+        let json = node.to_json();
+        let tape = weavon::ast::json::parse_value(&json, 16).unwrap();
+        assert_eq!(
+            tape.root()
+                .lookup("a")
+                .unwrap()
+                .lookup("x")
+                .unwrap()
+                .as_i64(),
+            Some(1)
+        );
         assert_eq!(
             parse_json("{").unwrap_err(),
             "Unexpected end-of-input, expecting record key literal or }"
@@ -283,8 +315,7 @@ mod tests {
         let node = yaml("a: 1\nb: [x, 'y']\nc: &k {d: true}\ne: *k\nf: ~\ng: 1.50\nh: '2'\n");
         assert_eq!(
             node.to_json(),
-            serde_json::json!({"a": 1, "b": ["x", "y"], "c": {"d": true}, "e": {"d": true},
-                "f": null, "g": 1.5, "h": "2"})
+            r#"{"a":1,"b":["x","y"],"c":{"d":true},"e":{"d":true},"f":null,"g":1.5,"h":"2"}"#
         );
         let names: Vec<_> = match &node.kind {
             Kind::Mapping(entries) => entries.iter().map(|(_, v)| v.type_name()).collect(),

@@ -9,7 +9,7 @@ use weavon_templates::{CompileError, Context as Variables, Template, Val};
 use std::collections::VecDeque;
 
 use crate::convert::{check_utf8, data_path, resource_candidates};
-use crate::settings::{Settings, VarValue};
+use crate::settings::{Settings, VarJson, VarValue};
 
 /// The version that `pandoc-version` gives.
 const PANDOC_VERSION: &str = "3.13";
@@ -392,14 +392,13 @@ fn add(vars: &mut Variables, name: &str, value: Val) {
 
 /// Converts a JSON value of `--variable-json` or a defaults file, or gives
 /// `None` for a value with more than `depth` levels of lists and maps.
-fn json_val(json: &serde_json::Value, depth: usize) -> Option<Val> {
-    use serde_json::Value;
+fn json_val(json: &VarJson, depth: usize) -> Option<Val> {
     Some(match json {
-        Value::Null => Val::Null,
-        Value::Bool(b) => Val::Bool(*b),
-        Value::Number(n) => Val::text(number_text(n)),
-        Value::String(s) => Val::text(s.as_str()),
-        Value::Array(items) => {
+        VarJson::Null => Val::Null,
+        VarJson::Bool(b) => Val::Bool(*b),
+        VarJson::Number(n) => Val::text(number_display(n).unwrap_or_else(|| n.clone())),
+        VarJson::String(s) => Val::text(s.as_str()),
+        VarJson::Array(items) => {
             let depth = depth.checked_sub(1)?;
             Val::List(
                 items
@@ -408,7 +407,7 @@ fn json_val(json: &serde_json::Value, depth: usize) -> Option<Val> {
                     .collect::<Option<_>>()?,
             )
         }
-        Value::Object(map) => {
+        VarJson::Object(map) => {
             let depth = depth.checked_sub(1)?;
             let mut vars = Variables::new();
             for (key, value) in map {
@@ -417,11 +416,6 @@ fn json_val(json: &serde_json::Value, depth: usize) -> Option<Val> {
             Val::Map(vars)
         }
     })
-}
-
-/// The text of a JSON number: an integer without a fraction.
-fn number_text(n: &serde_json::Number) -> String {
-    number_display(&n.to_string()).unwrap_or_else(|| n.to_string())
 }
 
 /// The most zeros that an integral number gets in its text. A larger one
@@ -917,28 +911,24 @@ mod tests {
     }
 
     /// Nests `depth` lists or maps around a string, without recursion.
-    fn nested_json(depth: usize, map: bool) -> serde_json::Value {
-        let mut value = serde_json::Value::String("x".to_owned());
+    fn nested_json(depth: usize, map: bool) -> VarJson {
+        let mut value = VarJson::String("x".to_owned());
         for _ in 0..depth {
             value = if map {
-                serde_json::Value::Object(serde_json::Map::from_iter([("k".to_owned(), value)]))
+                VarJson::Object(std::collections::BTreeMap::from_iter([(
+                    "k".to_owned(),
+                    value,
+                )]))
             } else {
-                serde_json::Value::Array(vec![value])
+                VarJson::Array(vec![value])
             };
         }
         value
     }
 
     /// Takes a nested value apart without recursion, so that its drop is safe.
-    fn take_apart(value: serde_json::Value) {
-        let mut stack = vec![value];
-        while let Some(value) = stack.pop() {
-            match value {
-                serde_json::Value::Array(items) => stack.extend(items),
-                serde_json::Value::Object(map) => stack.extend(map.into_iter().map(|(_, v)| v)),
-                _ => {}
-            }
-        }
+    fn take_apart(value: VarJson) {
+        drop(value);
     }
 
     // Review cli-R9-01: the conversion of a deep value overflowed the stack.
@@ -1017,7 +1007,10 @@ mod tests {
         let mut settings = settings(&["-V", "x=1"]);
         settings.variables.push((
             "x".to_owned(),
-            VarValue::Json(serde_json::json!(["d1", "d2"])),
+            VarValue::Json(VarJson::Array(vec![
+                VarJson::String("d1".to_owned()),
+                VarJson::String("d2".to_owned()),
+            ])),
         ));
         settings
             .variables

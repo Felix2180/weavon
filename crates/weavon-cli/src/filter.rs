@@ -229,8 +229,6 @@ fn failure(label: &str, message: String) -> Error {
 /// `PANDOC_READER_OPTIONS`, with the fields in the order of Pandoc. The
 /// `--typst-input` pairs come last first, as in Pandoc.
 fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -> String {
-    use serde_json::Value;
-    let texts = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
     let mut extensions: Vec<&str> = options.extensions.iter().map(|e| e.name()).collect();
     crate::info::sort_extensions(&mut extensions);
     let track_changes = match options.track_changes {
@@ -238,56 +236,48 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -
         TrackChanges::RejectChanges => "reject-changes",
         TrackChanges::AllChanges => "all-changes",
     };
-    let fields = [
-        (
-            "extensions",
-            texts(extensions.into_iter().map(str::to_owned).collect()),
-        ),
-        ("standalone", Value::Bool(options.standalone)),
-        ("columns", Value::from(options.columns)),
-        ("tab-stop", Value::from(options.tab_stop)),
-        (
-            "indented-code-classes",
-            texts(
-                options
-                    .indented_code_classes
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-            ),
-        ),
-        (
-            "abbreviations",
-            texts(
-                options
-                    .abbreviations
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-            ),
-        ),
-        (
-            "default-image-extension",
-            Value::String(options.default_image_extension.to_string()),
-        ),
-        ("track-changes", Value::String(track_changes.to_owned())),
-        ("strip-comments", Value::Bool(options.strip_comments)),
-        (
-            "typst-inputs",
-            Value::Array(
-                typst_inputs
-                    .iter()
-                    .rev()
-                    .map(|(key, value)| texts(vec![key.to_string(), value.to_string()]))
-                    .collect(),
-            ),
-        ),
-    ];
-    let body: Vec<String> = fields
-        .iter()
-        .map(|(name, value)| format!("{}:{value}", Value::String((*name).to_owned())))
-        .collect();
-    format!("{{{}}}", body.join(","))
+    let mut writer = weavon::ast::json::JsonWriter::new();
+    writer.object(|w| {
+        w.field("extensions", |w| {
+            w.array(|w| {
+                for ext in extensions {
+                    w.item_str(ext);
+                }
+            });
+        })
+        .field_bool("standalone", options.standalone)
+        .field_i64("columns", options.columns)
+        .field_i64("tab-stop", options.tab_stop)
+        .field("indented-code-classes", |w| {
+            w.array(|w| {
+                for cls in &options.indented_code_classes {
+                    w.item_str(cls);
+                }
+            });
+        })
+        .field("abbreviations", |w| {
+            w.array(|w| {
+                for abbr in &options.abbreviations {
+                    w.item_str(abbr);
+                }
+            });
+        })
+        .field_str("default-image-extension", &options.default_image_extension)
+        .field_str("track-changes", track_changes)
+        .field_bool("strip-comments", options.strip_comments)
+        .field("typst-inputs", |w| {
+            w.array(|w| {
+                for (key, value) in typst_inputs.iter().rev() {
+                    w.item(|w| {
+                        w.array(|w| {
+                            w.item_str(key).item_str(value);
+                        });
+                    });
+                }
+            });
+        });
+    });
+    writer.into_string()
 }
 
 #[cfg(test)]

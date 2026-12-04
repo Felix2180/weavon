@@ -208,253 +208,296 @@ fn write_log(path: &str, messages: &[LogMessage]) -> Result<()> {
 /// of 4 spaces and no final newline. Each record has `type`, `verbosity`,
 /// the fields of the message kind, and `pretty` (I-CLI-10).
 pub fn log_text(messages: &[LogMessage]) -> String {
-    use serde_json::Value;
+    use weavon::ast::json::JsonWriter;
     if messages.is_empty() {
         return "[]".to_owned();
     }
-    let string = |text: &str| Value::String(text.to_owned());
-    let pos_fields = |contents: Option<&str>, pos: &weavon::SourcePos| {
+    enum LogVal<'a> {
+        Str(&'a str),
+        Owned(String),
+        I64(i64),
+        U64(u64),
+        Strs(&'a [weavon::ast::Text]),
+    }
+    fn pos_fields<'a>(
+        contents: Option<&'a str>,
+        pos: &'a weavon::SourcePos,
+    ) -> Vec<(&'static str, LogVal<'a>)> {
         let mut fields = Vec::with_capacity(4);
         if let Some(contents) = contents {
-            fields.push(("contents", string(contents)));
+            fields.push(("contents", LogVal::Str(contents)));
         }
-        fields.push(("source", string(&pos.source)));
-        fields.push(("line", Value::from(pos.line)));
-        fields.push(("column", Value::from(pos.column)));
+        fields.push(("source", LogVal::Str(&pos.source)));
+        fields.push(("line", LogVal::U64(u64::from(pos.line))));
+        fields.push(("column", LogVal::U64(u64::from(pos.column))));
         fields
-    };
-    let mut out = String::from("[");
-    for (index, message) in messages.iter().enumerate() {
-        let (kind, fields): (&str, Vec<(&str, Value)>) = match message {
-            LogMessage::NotUtf8Encoded(source) => {
-                ("NotUTF8Encoded", vec![("source", string(source))])
-            }
-            LogMessage::CouldNotDeduceFormat(extensions, format) => (
-                "CouldNotDeduceFormat",
-                vec![
-                    (
-                        "extensions",
-                        Value::Array(extensions.iter().map(|e| string(e)).collect()),
-                    ),
-                    ("format", string(format)),
-                ],
-            ),
-            LogMessage::LoadedResource(original, found) => (
-                "LoadedResource",
-                vec![("for", string(original)), ("from", string(found))],
-            ),
-            LogMessage::NoTitleElement(fallback) => {
-                ("NoTitleElement", vec![("fallback", string(fallback))])
-            }
-            LogMessage::NoLangSpecified => ("NoLangSpecified", Vec::new()),
-            LogMessage::InvalidLang(lang) => ("InvalidLang", vec![("lang", string(lang))]),
-            LogMessage::RunningFilter(path) => ("RunningFilter", vec![("path", string(path))]),
-            LogMessage::FilterCompleted(path, ms) => (
-                "FilterCompleted",
-                vec![
-                    ("path", string(path)),
-                    ("milliseconds", string(&ms.to_string())),
-                ],
-            ),
-            LogMessage::Deprecated(thing, detail) => (
-                "Deprecated",
-                vec![("message", string(detail)), ("thing", string(thing))],
-            ),
-            LogMessage::NoTranslation(term) => ("NoTranslation", vec![("term", string(term))]),
-            LogMessage::CouldNotLoadTranslations(lang, detail) => (
-                "CouldNotLoadTranslations",
-                vec![("message", string(detail)), ("lang", string(lang))],
-            ),
-            LogMessage::CiteprocWarning(detail) => {
-                ("CiteprocWarning", vec![("message", string(detail))])
-            }
-            LogMessage::CouldNotFetchResource(path, detail) => (
-                "CouldNotFetchResource",
-                vec![("message", string(detail)), ("path", string(path))],
-            ),
-            LogMessage::CouldNotDetermineImageSize(path, detail) => (
-                "CouldNotDetermineImageSize",
-                vec![("message", string(detail)), ("path", string(path))],
-            ),
-            LogMessage::CouldNotConvertImage(path, detail) => (
-                "CouldNotConvertImage",
-                vec![("message", string(detail)), ("path", string(path))],
-            ),
-            LogMessage::Fetching(path) => ("Fetching", vec![("path", string(path))]),
-            LogMessage::Extracting(path) => ("Extracting", vec![("path", string(path))]),
-            LogMessage::CouldNotDetermineMimeType(path) => {
-                ("CouldNotDetermineMimeType", vec![("path", string(path))])
-            }
-            LogMessage::NoteDefinedButNotUsed(key, pos) => {
-                let mut fields = pos_fields(None, pos);
-                fields.push(("key", string(key)));
-                ("NoteDefinedButNotUsed", fields)
-            }
-            LogMessage::SkippedContent(contents, pos) => {
-                ("SkippedContent", pos_fields(Some(contents), pos))
-            }
-            LogMessage::DuplicateLinkReference(contents, pos) => {
-                ("DuplicateLinkReference", pos_fields(Some(contents), pos))
-            }
-            LogMessage::DuplicateNoteReference(contents, pos) => {
-                ("DuplicateNoteReference", pos_fields(Some(contents), pos))
-            }
-            LogMessage::DuplicateIdentifier(contents, pos) => {
-                ("DuplicateIdentifier", pos_fields(Some(contents), pos))
-            }
-            LogMessage::ReferenceNotFound(contents, pos) => {
-                ("ReferenceNotFound", pos_fields(Some(contents), pos))
-            }
-            LogMessage::CircularReference(contents, pos) => {
-                ("CircularReference", pos_fields(Some(contents), pos))
-            }
-            LogMessage::UndefinedToggle(contents, pos) => {
-                ("UndefinedToggle", pos_fields(Some(contents), pos))
-            }
-            LogMessage::ParsingUnescaped(contents, pos) => {
-                ("ParsingUnescaped", pos_fields(Some(contents), pos))
-            }
-            LogMessage::CouldNotLoadIncludeFile(contents, pos) => {
-                ("CouldNotLoadIncludeFile", pos_fields(Some(contents), pos))
-            }
-            LogMessage::CouldNotParseIncludeFile(contents, pos) => {
-                ("CouldNotParseIncludeFile", pos_fields(Some(contents), pos))
-            }
-            LogMessage::MacroAlreadyDefined(contents, pos) => {
-                ("MacroAlreadyDefined", pos_fields(Some(contents), pos))
-            }
-            LogMessage::ScriptingInfo(detail, pos) => {
-                let mut fields = vec![("message", string(detail))];
-                if let Some(pos) = pos {
-                    fields.extend(pos_fields(None, pos));
-                }
-                ("ScriptingInfo", fields)
-            }
-            LogMessage::ScriptingWarning(detail, pos) => {
-                let mut fields = vec![("message", string(detail))];
-                if let Some(pos) = pos {
-                    fields.extend(pos_fields(None, pos));
-                }
-                ("ScriptingWarning", fields)
-            }
-            LogMessage::YamlWarning(pos, detail) => {
-                let mut fields = vec![("message", string(detail))];
-                fields.extend(pos_fields(None, pos));
-                ("YamlWarning", fields)
-            }
-            LogMessage::CouldNotConvertTexMath(input, detail) => (
-                "CouldNotConvertTeXMath",
-                vec![("input", string(input)), ("message", string(detail))],
-            ),
-            LogMessage::IgnoredElement(element) => {
-                ("IgnoredElement", vec![("element", string(element))])
-            }
-            LogMessage::InlineNotRendered(shown) => {
-                ("InlineNotRendered", vec![("contents", string(shown))])
-            }
-            LogMessage::BlockNotRendered(shown) => {
-                ("BlockNotRendered", vec![("contents", string(shown))])
-            }
-            LogMessage::DocxParserWarning(detail) => {
-                ("DocxParserWarning", vec![("message", string(detail))])
-            }
-            LogMessage::PowerpointTemplateWarning(detail) => (
-                "PowerpointTemplateWarning",
-                vec![("message", string(detail))],
-            ),
-            LogMessage::IgnoredIoError(detail) => {
-                ("IgnoredIOError", vec![("message", string(detail))])
-            }
-            LogMessage::CouldNotParseCss(detail) => {
-                ("CouldNotParseCSS", vec![("message", string(detail))])
-            }
-            LogMessage::CouldNotHighlight(detail) => {
-                ("CouldNotHighlight", vec![("message", string(detail))])
-            }
-            LogMessage::MissingCharacter(character) => {
-                ("MissingCharacter", vec![("character", string(character))])
-            }
-            LogMessage::UnusualConversion(detail) => {
-                ("UnusualConversion", vec![("message", string(detail))])
-            }
-            LogMessage::UnexpectedXmlElement(element, parent) => (
-                "UnexpectedXmlElement",
-                vec![("element", string(element)), ("parent", string(parent))],
-            ),
-            LogMessage::UnknownOrgExportOption(option) => {
-                ("UnknownOrgExportOption", vec![("option", string(option))])
-            }
-            LogMessage::AtxHeadingInLhs(level, text) => (
-                "AtxHeadingInLhs",
-                vec![("level", Value::from(*level)), ("contents", string(text))],
-            ),
-            LogMessage::EnvironmentVariableUndefined(name) => {
-                ("EnvironmentVariableUndefined", vec![("name", string(name))])
-            }
-            LogMessage::DuplicateAttribute(attribute, element) => (
-                "DuplicateAttribute",
-                vec![
-                    ("attribute", string(attribute)),
-                    ("element", string(element)),
-                ],
-            ),
-            LogMessage::MakePdfInfo(command, detail) => (
-                "MakePDFInfo",
-                vec![("command", string(command)), ("message", string(detail))],
-            ),
-            LogMessage::MakePdfWarning(detail) => {
-                ("MakePDFWarning", vec![("message", string(detail))])
-            }
-            LogMessage::UnclosedDiv(open, close) => (
-                "UnclosedDiv",
-                vec![
-                    ("source", string(&open.source)),
-                    ("line", Value::from(open.line)),
-                    ("column", Value::from(open.column)),
-                    ("closeLine", Value::from(close.line)),
-                    ("closeColumn", Value::from(close.column)),
-                ],
-            ),
-            LogMessage::UnsupportedCodePage(codepage) => (
-                "UnsupportedCodePage",
-                vec![("codepage", Value::from(*codepage))],
-            ),
-        };
-        let mut record: Vec<(&str, Value)> = vec![
-            ("type", string(kind)),
-            ("verbosity", string(message.level().label())),
-        ];
-        record.extend(fields);
-        record.push(("pretty", string(&message.text())));
-        out.push_str(if index == 0 { "\n    {" } else { ",\n    {" });
-        for (position, (name, value)) in record.iter().enumerate() {
-            out.push_str(if position == 0 {
-                "\n        "
-            } else {
-                ",\n        "
-            });
-            out.push_str(&Value::String((*name).to_owned()).to_string());
-            out.push_str(": ");
-            match value {
-                Value::Array(items) => {
-                    out.push('[');
-                    for (i, item) in items.iter().enumerate() {
-                        out.push_str(if i == 0 {
-                            "\n            "
-                        } else {
-                            ",\n            "
-                        });
-                        out.push_str(&item.to_string());
-                    }
-                    out.push_str(if items.is_empty() { "]" } else { "\n        ]" });
-                }
-                other => out.push_str(&other.to_string()),
-            }
-        }
-        out.push_str("\n    }");
     }
-    out.push_str("\n]");
-    out
+    let mut writer = JsonWriter::pretty(4);
+    writer.array(|w| {
+        for message in messages {
+            let (kind, fields): (&str, Vec<(&str, LogVal<'_>)>) = match message {
+                LogMessage::NotUtf8Encoded(source) => {
+                    ("NotUTF8Encoded", vec![("source", LogVal::Str(source))])
+                }
+                LogMessage::CouldNotDeduceFormat(extensions, format) => (
+                    "CouldNotDeduceFormat",
+                    vec![
+                        ("extensions", LogVal::Strs(extensions)),
+                        ("format", LogVal::Str(format)),
+                    ],
+                ),
+                LogMessage::LoadedResource(original, found) => (
+                    "LoadedResource",
+                    vec![("for", LogVal::Str(original)), ("from", LogVal::Str(found))],
+                ),
+                LogMessage::NoTitleElement(fallback) => {
+                    ("NoTitleElement", vec![("fallback", LogVal::Str(fallback))])
+                }
+                LogMessage::NoLangSpecified => ("NoLangSpecified", Vec::new()),
+                LogMessage::InvalidLang(lang) => ("InvalidLang", vec![("lang", LogVal::Str(lang))]),
+                LogMessage::RunningFilter(path) => {
+                    ("RunningFilter", vec![("path", LogVal::Str(path))])
+                }
+                LogMessage::FilterCompleted(path, ms) => (
+                    "FilterCompleted",
+                    vec![
+                        ("path", LogVal::Str(path)),
+                        ("milliseconds", LogVal::Owned(ms.to_string())),
+                    ],
+                ),
+                LogMessage::Deprecated(thing, detail) => (
+                    "Deprecated",
+                    vec![
+                        ("message", LogVal::Str(detail)),
+                        ("thing", LogVal::Str(thing)),
+                    ],
+                ),
+                LogMessage::NoTranslation(term) => {
+                    ("NoTranslation", vec![("term", LogVal::Str(term))])
+                }
+                LogMessage::CouldNotLoadTranslations(lang, detail) => (
+                    "CouldNotLoadTranslations",
+                    vec![
+                        ("message", LogVal::Str(detail)),
+                        ("lang", LogVal::Str(lang)),
+                    ],
+                ),
+                LogMessage::CiteprocWarning(detail) => {
+                    ("CiteprocWarning", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::CouldNotFetchResource(path, detail) => (
+                    "CouldNotFetchResource",
+                    vec![
+                        ("message", LogVal::Str(detail)),
+                        ("path", LogVal::Str(path)),
+                    ],
+                ),
+                LogMessage::CouldNotDetermineImageSize(path, detail) => (
+                    "CouldNotDetermineImageSize",
+                    vec![
+                        ("message", LogVal::Str(detail)),
+                        ("path", LogVal::Str(path)),
+                    ],
+                ),
+                LogMessage::CouldNotConvertImage(path, detail) => (
+                    "CouldNotConvertImage",
+                    vec![
+                        ("message", LogVal::Str(detail)),
+                        ("path", LogVal::Str(path)),
+                    ],
+                ),
+                LogMessage::Fetching(path) => ("Fetching", vec![("path", LogVal::Str(path))]),
+                LogMessage::Extracting(path) => ("Extracting", vec![("path", LogVal::Str(path))]),
+                LogMessage::CouldNotDetermineMimeType(path) => (
+                    "CouldNotDetermineMimeType",
+                    vec![("path", LogVal::Str(path))],
+                ),
+                LogMessage::NoteDefinedButNotUsed(key, pos) => {
+                    let mut fields = pos_fields(None, pos);
+                    fields.push(("key", LogVal::Str(key)));
+                    ("NoteDefinedButNotUsed", fields)
+                }
+                LogMessage::SkippedContent(contents, pos) => {
+                    ("SkippedContent", pos_fields(Some(contents), pos))
+                }
+                LogMessage::DuplicateLinkReference(contents, pos) => {
+                    ("DuplicateLinkReference", pos_fields(Some(contents), pos))
+                }
+                LogMessage::DuplicateNoteReference(contents, pos) => {
+                    ("DuplicateNoteReference", pos_fields(Some(contents), pos))
+                }
+                LogMessage::DuplicateIdentifier(contents, pos) => {
+                    ("DuplicateIdentifier", pos_fields(Some(contents), pos))
+                }
+                LogMessage::ReferenceNotFound(contents, pos) => {
+                    ("ReferenceNotFound", pos_fields(Some(contents), pos))
+                }
+                LogMessage::CircularReference(contents, pos) => {
+                    ("CircularReference", pos_fields(Some(contents), pos))
+                }
+                LogMessage::UndefinedToggle(contents, pos) => {
+                    ("UndefinedToggle", pos_fields(Some(contents), pos))
+                }
+                LogMessage::ParsingUnescaped(contents, pos) => {
+                    ("ParsingUnescaped", pos_fields(Some(contents), pos))
+                }
+                LogMessage::CouldNotLoadIncludeFile(contents, pos) => {
+                    ("CouldNotLoadIncludeFile", pos_fields(Some(contents), pos))
+                }
+                LogMessage::CouldNotParseIncludeFile(contents, pos) => {
+                    ("CouldNotParseIncludeFile", pos_fields(Some(contents), pos))
+                }
+                LogMessage::MacroAlreadyDefined(contents, pos) => {
+                    ("MacroAlreadyDefined", pos_fields(Some(contents), pos))
+                }
+                LogMessage::ScriptingInfo(detail, pos) => {
+                    let mut fields = vec![("message", LogVal::Str(detail))];
+                    if let Some(pos) = pos {
+                        fields.extend(pos_fields(None, pos));
+                    }
+                    ("ScriptingInfo", fields)
+                }
+                LogMessage::ScriptingWarning(detail, pos) => {
+                    let mut fields = vec![("message", LogVal::Str(detail))];
+                    if let Some(pos) = pos {
+                        fields.extend(pos_fields(None, pos));
+                    }
+                    ("ScriptingWarning", fields)
+                }
+                LogMessage::YamlWarning(pos, detail) => {
+                    let mut fields = vec![("message", LogVal::Str(detail))];
+                    fields.extend(pos_fields(None, pos));
+                    ("YamlWarning", fields)
+                }
+                LogMessage::CouldNotConvertTexMath(input, detail) => (
+                    "CouldNotConvertTeXMath",
+                    vec![
+                        ("input", LogVal::Str(input)),
+                        ("message", LogVal::Str(detail)),
+                    ],
+                ),
+                LogMessage::IgnoredElement(element) => {
+                    ("IgnoredElement", vec![("element", LogVal::Str(element))])
+                }
+                LogMessage::InlineNotRendered(shown) => {
+                    ("InlineNotRendered", vec![("contents", LogVal::Str(shown))])
+                }
+                LogMessage::BlockNotRendered(shown) => {
+                    ("BlockNotRendered", vec![("contents", LogVal::Str(shown))])
+                }
+                LogMessage::DocxParserWarning(detail) => {
+                    ("DocxParserWarning", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::PowerpointTemplateWarning(detail) => (
+                    "PowerpointTemplateWarning",
+                    vec![("message", LogVal::Str(detail))],
+                ),
+                LogMessage::IgnoredIoError(detail) => {
+                    ("IgnoredIOError", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::CouldNotParseCss(detail) => {
+                    ("CouldNotParseCSS", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::CouldNotHighlight(detail) => {
+                    ("CouldNotHighlight", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::MissingCharacter(character) => (
+                    "MissingCharacter",
+                    vec![("character", LogVal::Str(character))],
+                ),
+                LogMessage::UnusualConversion(detail) => {
+                    ("UnusualConversion", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::UnexpectedXmlElement(element, parent) => (
+                    "UnexpectedXmlElement",
+                    vec![
+                        ("element", LogVal::Str(element)),
+                        ("parent", LogVal::Str(parent)),
+                    ],
+                ),
+                LogMessage::UnknownOrgExportOption(option) => (
+                    "UnknownOrgExportOption",
+                    vec![("option", LogVal::Str(option))],
+                ),
+                LogMessage::AtxHeadingInLhs(level, text) => (
+                    "AtxHeadingInLhs",
+                    vec![
+                        ("level", LogVal::I64(*level)),
+                        ("contents", LogVal::Str(text)),
+                    ],
+                ),
+                LogMessage::EnvironmentVariableUndefined(name) => (
+                    "EnvironmentVariableUndefined",
+                    vec![("name", LogVal::Str(name))],
+                ),
+                LogMessage::DuplicateAttribute(attribute, element) => (
+                    "DuplicateAttribute",
+                    vec![
+                        ("attribute", LogVal::Str(attribute)),
+                        ("element", LogVal::Str(element)),
+                    ],
+                ),
+                LogMessage::MakePdfInfo(command, detail) => (
+                    "MakePDFInfo",
+                    vec![
+                        ("command", LogVal::Str(command)),
+                        ("message", LogVal::Str(detail)),
+                    ],
+                ),
+                LogMessage::MakePdfWarning(detail) => {
+                    ("MakePDFWarning", vec![("message", LogVal::Str(detail))])
+                }
+                LogMessage::UnclosedDiv(open, close) => (
+                    "UnclosedDiv",
+                    vec![
+                        ("source", LogVal::Str(&open.source)),
+                        ("line", LogVal::U64(u64::from(open.line))),
+                        ("column", LogVal::U64(u64::from(open.column))),
+                        ("closeLine", LogVal::U64(u64::from(close.line))),
+                        ("closeColumn", LogVal::U64(u64::from(close.column))),
+                    ],
+                ),
+                LogMessage::UnsupportedCodePage(codepage) => (
+                    "UnsupportedCodePage",
+                    vec![("codepage", LogVal::I64(*codepage))],
+                ),
+            };
+            let pretty = message.text();
+            w.item(|w| {
+                w.object(|w| {
+                    w.field_str("type", kind)
+                        .field_str("verbosity", message.level().label());
+                    for (name, value) in &fields {
+                        match value {
+                            LogVal::Str(text) => {
+                                w.field_str(name, text);
+                            }
+                            LogVal::Owned(text) => {
+                                w.field_str(name, text);
+                            }
+                            LogVal::I64(n) => {
+                                w.field_i64(name, *n);
+                            }
+                            LogVal::U64(n) => {
+                                w.field_u64(name, *n);
+                            }
+                            LogVal::Strs(items) => {
+                                w.field(name, |w| {
+                                    w.array(|w| {
+                                        for item in *items {
+                                            w.item_str(item);
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    }
+                    w.field_str("pretty", &pretty);
+                });
+            });
+        }
+    });
+    writer.into_string()
 }
 
 fn supports_embed_resources(name: &str) -> bool {
@@ -1003,6 +1046,17 @@ fn convert(
     if pdf_output && settings.output_file.is_none() && std::io::stdout().is_terminal() {
         return Err(terminal_output_error("pdf"));
     }
+    let preserve_office_shadow = mode.is_native()
+        && matches!(
+            (from_spec.name.as_str(), to_spec.name.as_str()),
+            ("docx", "docx") | ("pptx", "pptx")
+        );
+    context.set_preserve_office_shadow(preserve_office_shadow);
+    if mode.is_native()
+        && let Some(fallback) = &settings.native.pdf_fallback
+    {
+        context.set_trusted_pdf_fallback(Some(fallback.as_str().into()));
+    }
     let mut doc = if let Some(page) = clipped_page {
         read_sandbox_named_files(settings, context)?;
         load_translations(
@@ -1046,6 +1100,7 @@ fn convert(
     // run before the filters, so they come before `--citeproc` (ADR 34
     // items 9, 10 and 11).
     if mode.is_native() {
+        native_steps::apply_native_metadata(&mut doc, &settings.native);
         native_steps::expand(
             &mut doc,
             inputs,
@@ -1084,6 +1139,11 @@ fn convert(
         .filters
         .iter()
         .any(|filter| matches!(filter, Filter::Lua(_)));
+    let has_native_writer_vars = mode.is_native()
+        && (settings.native.docx_live_fields
+            || settings.native.pdf_preset.is_some()
+            || settings.native.pdf_standard.is_some()
+            || settings.native.pdf_fallback.is_some());
     let needs_variables = writer_options.template.is_some()
         || !settings.variables.is_empty()
         || !settings.filters.is_empty()
@@ -1091,7 +1151,8 @@ fn convert(
         || pdf_plan.is_some()
         || matches!(writer, OutputWriter::Script(..))
         || is_binary_format(&to_spec.name)
-        || (to_spec.name == "ms" && settings.pdf_engine.is_some());
+        || (to_spec.name == "ms" && settings.pdf_engine.is_some())
+        || has_native_writer_vars;
     if needs_variables {
         let curdir = context.host().working_directory().unwrap_or_default();
         writer_options.variables = crate::template::variables(
@@ -1101,6 +1162,9 @@ fn convert(
             &curdir,
             context.limits.max_nesting_depth,
         )?;
+        if mode.is_native() {
+            native_steps::apply_native_variables(&mut writer_options.variables, &settings.native);
+        }
         let pdf_engine = pdf_plan.as_ref().map(|plan| plan.program()).or_else(|| {
             settings
                 .pdf_engine
@@ -1181,8 +1245,13 @@ fn convert(
     if let Some(slot) = capture {
         *slot = Some(doc.clone());
     }
+    let latex_media_output =
+        mode.is_native() && matches!(to_spec.name.as_str(), "latex" | "beamer");
     if let Some(dir) = &settings.extract_media {
         extract_media(dir, &mut doc, settings, context)?;
+        if latex_media_output {
+            native_steps::alias_extracted_latex_svgs(dir, context);
+        }
     }
     if is_html_format(&to_spec.name) && writer_options.template.is_some() {
         if template_refs.lang {
@@ -1247,8 +1316,21 @@ fn convert(
     if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
         weavon_layout::set_skip_drop_on_exit(true);
     }
+    let before_latex_media: std::collections::BTreeSet<String> = if latex_media_output {
+        context.media.iter().map(|(k, _)| k.to_string()).collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     let bytes = match writer.write(&doc, &writer_options, context)? {
         Output::Text(text) => {
+            if latex_media_output {
+                native_steps::write_latex_media_pngs(
+                    &before_latex_media,
+                    settings,
+                    output,
+                    context,
+                )?;
+            }
             let mut text = text.into_string();
             if settings.embed_resources && supports_embed_resources(&to_spec.name) {
                 text = weavon_embed::embed_resources(&text, context)?;

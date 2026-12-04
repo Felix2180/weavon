@@ -1,10 +1,9 @@
 use std::sync::{Arc, OnceLock};
 
-use serde::Serialize;
-use serde_json::Value;
 use weavon::formats;
 use weavon::templates::{CompileError, Template, Val};
 use weavon_archive::media::base64_encode;
+use weavon_ast::json::{JsonKind, JsonValue, JsonWriter};
 use weavon_ast::{Inline, MetaValue, Pandoc};
 use weavon_core::{
     CancelToken, Context, Error, Extension, FormatSpec, Limits, LoadedFile, LogMessage, Output,
@@ -17,10 +16,18 @@ use crate::params::Params;
 const MAX_FILE_BYTES: usize = 16 << 20;
 const PDF_HINT: &str = "To create a pdf using pandoc, use -t latex|beamer|context|ms|html5|typst\nand specify an output file with .pdf extension (-o filename.pdf).";
 
-#[derive(Serialize)]
 pub(crate) struct Message {
     verbosity: &'static str,
     message: String,
+}
+
+impl Message {
+    pub(crate) fn write_json(&self, writer: &mut JsonWriter) {
+        writer.object(|w| {
+            w.field_str("verbosity", self.verbosity)
+                .field_str("message", &self.message);
+        });
+    }
 }
 
 pub(crate) struct Conversion {
@@ -117,7 +124,7 @@ pub(crate) fn convert(
         params.writer.template = Some(Template::default());
     }
     if let Some(variables) = params.variables {
-        for (key, value) in variables {
+        for (key, value) in variables.entries() {
             params.writer.variables.insert(key, template_value(value));
         }
     }
@@ -229,19 +236,19 @@ fn message(message: &LogMessage) -> Message {
     }
 }
 
-fn template_value(value: &Value) -> Val {
-    match value {
-        Value::Bool(value) => Val::Bool(*value),
-        Value::String(value) => Val::text(value),
-        Value::Number(value) => Val::text(value.to_string()),
-        Value::Array(values) => Val::List(values.iter().map(template_value).collect()),
-        Value::Object(values) => Val::Map(weavon::templates::Context(
-            values
-                .iter()
-                .map(|(key, value)| (key.clone(), template_value(value)))
+fn template_value(value: JsonValue<'_>) -> Val {
+    match value.kind() {
+        JsonKind::Bool(value) => Val::Bool(value),
+        JsonKind::String(value) => Val::text(value),
+        JsonKind::Number(value) => Val::text(value),
+        JsonKind::Array => Val::List(value.items().map(template_value).collect()),
+        JsonKind::Object => Val::Map(weavon::templates::Context(
+            value
+                .entries()
+                .map(|(key, value)| (key.to_owned(), template_value(value)))
                 .collect(),
         )),
-        Value::Null => Val::Null,
+        JsonKind::Null => Val::Null,
     }
 }
 

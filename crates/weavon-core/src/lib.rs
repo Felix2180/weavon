@@ -19,6 +19,7 @@ mod extensions;
 mod extensions_data;
 mod format;
 mod logging;
+pub mod office_shadow;
 pub mod options;
 pub mod shared;
 pub mod sniff;
@@ -48,6 +49,9 @@ pub use format::{
     TextWriter, TextWriterFn, Writer,
 };
 pub use logging::{LogMessage, SourcePos, Verbosity};
+pub use office_shadow::{
+    BlockHash, OfficeFamily, OfficeShadow, SlideShadow, SourcePackage, hash_block,
+};
 pub use options::{
     CaptionPosition, CiteMethod, HighlightMethod, HtmlMathMethod, IpynbOutput, LoadedFile,
     ObfuscationMethod, ReaderOptions, ReferenceLocation, TopLevelDivision, TrackChanges,

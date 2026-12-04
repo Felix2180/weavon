@@ -236,7 +236,7 @@ pub(super) fn styles_xml(
         return Ok(out);
     }
 
-    let mut out = default_styles(lang);
+    let mut out = default_styles(lang, context.compat_mode().is_native());
     for style in additions {
         out.push_str(&style);
     }
@@ -244,7 +244,33 @@ pub(super) fn styles_xml(
     Ok(out)
 }
 
-fn default_styles(lang: Option<&Lang>) -> String {
+fn native_paragraph(name: &str) -> &'static str {
+    match name {
+        "Title" => {
+            r##"<style:paragraph-properties fo:keep-with-next="always" fo:margin-bottom="0.18in" /><style:text-properties fo:font-size="32pt" fo:font-weight="bold" fo:color="#17344a" />"##
+        }
+        "Subtitle" => r##"<style:text-properties fo:font-size="16pt" fo:color="#4e6577" />"##,
+        "Quotations" => {
+            r##"<style:paragraph-properties fo:margin-left="0.25in" fo:border-left="1.5pt solid #7497a6" fo:padding-left="0.12in" />"##
+        }
+        "Preformatted_20_Text" => {
+            r##"<style:paragraph-properties fo:background-color="#f0f4f7" fo:padding="0.10in" fo:line-height="120%" /><style:text-properties style:font-name="Courier New" fo:font-size="10pt" />"##
+        }
+        "Table_20_Heading" => {
+            r##"<style:paragraph-properties fo:margin-bottom="0in" /><style:text-properties fo:font-weight="bold" fo:color="#17344a" />"##
+        }
+        "Table_20_Contents" => r#"<style:paragraph-properties fo:margin-bottom="0in" />"#,
+        "Footnote" | "Caption" | "TableCaption" => {
+            r##"<style:text-properties fo:font-size="9pt" fo:color="#465d6e" />"##
+        }
+        "Horizontal_20_Line" => {
+            r##"<style:paragraph-properties fo:border-bottom="0.5pt solid #a8bac7" />"##
+        }
+        _ => "",
+    }
+}
+
+fn default_styles(lang: Option<&Lang>, native: bool) -> String {
     let mut out = format!(
         "{XML}<office:document-styles xmlns:office=\"{OFFICE}\" xmlns:style=\"{STYLE}\" xmlns:text=\"{}\" xmlns:fo=\"{}\" xmlns:svg=\"{}\" office:version=\"1.3\"><office:font-face-decls><style:font-face style:name=\"Courier New\" svg:font-family=\"'Courier New'\" style:font-pitch=\"fixed\" /></office:font-face-decls><office:styles>",
         ns::TEXT,
@@ -252,12 +278,22 @@ fn default_styles(lang: Option<&Lang>) -> String {
         ns::SVG
     );
     let language = lang.map_or_else(String::new, |lang| attribute("fo:language", &lang.language));
-    if let Some(lang) = lang {
-        let country = attribute("fo:country", lang.region.as_deref().unwrap_or(""));
+    if native || lang.is_some() {
+        let country = lang.map_or_else(String::new, |lang| {
+            attribute("fo:country", lang.region.as_deref().unwrap_or(""))
+        });
         let locale = format!("{language}{country}");
+        let (paragraph, typography) = if native {
+            (
+                r#"<style:paragraph-properties fo:line-height="128%" fo:margin-bottom="0.16in" />"#,
+                r##" fo:font-family="Carlito" fo:font-size="11pt" fo:color="#233546""##,
+            )
+        } else {
+            ("", "")
+        };
         let _ = write!(
             out,
-            "<style:default-style style:family=\"paragraph\"><style:text-properties{locale} /></style:default-style>"
+            "<style:default-style style:family=\"paragraph\">{paragraph}<style:text-properties{locale}{typography} /></style:default-style>"
         );
     }
     for (name, props) in [
@@ -323,22 +359,36 @@ fn default_styles(lang: Option<&Lang>) -> String {
             out,
             "<style:style style:name=\"{name}\" style:family=\"paragraph\"{parent}>"
         );
-        out.push_str(match name {
-            "Quotations" => "<style:paragraph-properties fo:margin-left=\"0.25in\" />",
-            "Table_20_Heading" | "Title" => "<style:text-properties fo:font-weight=\"bold\" />",
-            "Preformatted_20_Text" => "<style:text-properties style:font-name=\"Courier New\" />",
-            "Horizontal_20_Line" => {
-                "<style:paragraph-properties fo:border-bottom=\"0.5pt solid #000000\" />"
+        out.push_str(if native {
+            native_paragraph(name)
+        } else {
+            match name {
+                "Quotations" => "<style:paragraph-properties fo:margin-left=\"0.25in\" />",
+                "Table_20_Heading" | "Title" => "<style:text-properties fo:font-weight=\"bold\" />",
+                "Preformatted_20_Text" => {
+                    "<style:text-properties style:font-name=\"Courier New\" />"
+                }
+                "Horizontal_20_Line" => {
+                    "<style:paragraph-properties fo:border-bottom=\"0.5pt solid #000000\" />"
+                }
+                _ => "",
             }
-            _ => "",
         });
         out.push_str("</style:style>");
     }
     out.push_str("<style:style style:name=\"Formula\" style:family=\"graphic\" />");
     for level in 1..=10 {
+        let properties = if native {
+            let points = [24, 19, 16, 14, 13, 12, 12, 12, 12, 12][level - 1];
+            format!(
+                r##"<style:paragraph-properties fo:keep-with-next="always" fo:margin-top="0.23in" fo:margin-bottom="0.07in" /><style:text-properties fo:font-weight="bold" fo:font-size="{points}pt" fo:color="#17344a" />"##
+            )
+        } else {
+            r#"<style:text-properties fo:font-weight="bold" />"#.to_owned()
+        };
         let _ = write!(
             out,
-            "<style:style style:name=\"Heading_20_{level}\" style:family=\"paragraph\" style:default-outline-level=\"{level}\"><style:text-properties fo:font-weight=\"bold\" /></style:style><style:style style:name=\"Contents_20_{level}\" style:family=\"paragraph\" />"
+            "<style:style style:name=\"Heading_20_{level}\" style:family=\"paragraph\" style:default-outline-level=\"{level}\">{properties}</style:style><style:style style:name=\"Contents_20_{level}\" style:family=\"paragraph\" />"
         );
     }
     for (name, kind, attrs) in [

@@ -28,6 +28,18 @@ mod typst;
 mod typst_symbols;
 mod unprintable;
 
+pub use svg::{
+    DisplayList, EstimatedMetrics, GlyphMetrics, MathFont, MathItem, MathMetrics, MathPathSeg,
+};
+
+/// Public TeX math box-layout display list and pluggable glyph metrics API.
+pub mod layout {
+    pub use crate::layout_tex;
+    pub use crate::svg::{
+        DisplayList, EstimatedMetrics, GlyphMetrics, MathFont, MathItem, MathMetrics, MathPathSeg,
+    };
+}
+
 use weavon_ast::{Inline, MathType};
 
 /// The reason why a formula has no conversion.
@@ -259,6 +271,35 @@ pub fn to_svg(kind: MathType, tex: &str, max_depth: usize) -> Result<String, Mat
     // A tree that the parser accepts is never deeper than its limit, so the
     // layout limit only guards the stack.
     svg::render(&items, kind == MathType::DisplayMath, tex, limit)
+        .map_err(|render::Unsupported| MathError::Unsupported)
+}
+
+/// Parses TeX math and lays it out into a flat positioned [`DisplayList`] in
+/// em units with the formula baseline at `y = 0` and Y growing downward.
+///
+/// The parser uses the smaller of `max_depth` and `256`. Callers can supply
+/// [`EstimatedMetrics`] for standalone heuristic layout or a custom
+/// [`MathMetrics`] backed by real TrueType/OpenType glyph measurements.
+///
+/// ```
+/// let list = weavon_math::layout_tex(
+///     r"\frac{a}{b}",
+///     true,
+///     128,
+///     &weavon_math::EstimatedMetrics,
+/// ).unwrap();
+/// assert!(list.width > 0.0 && list.ascent > 0.0 && list.descent > 0.0);
+/// assert!(list.items.iter().any(|item| matches!(item, weavon_math::MathItem::Rule { .. })));
+/// ```
+pub fn layout_tex(
+    tex: &str,
+    display: bool,
+    max_depth: usize,
+    metrics: &dyn MathMetrics,
+) -> Result<DisplayList, MathError> {
+    let limit = max_depth.min(WRITER_DEPTH_LIMIT);
+    let items = parse(tex, limit)?;
+    svg::layout_items(&items, display, limit, metrics)
         .map_err(|render::Unsupported| MathError::Unsupported)
 }
 

@@ -197,6 +197,13 @@ pub fn read_pdf_with_fallback(
         cells_left = cells_left.saturating_sub(table_cells);
     }
 
+    // Identify repeated running headers/footers across pages (>= 3 pages).
+    let page_heights: Vec<f64> = pages
+        .iter()
+        .map(|page| (page.media_box[3] - page.media_box[1]).abs())
+        .collect();
+    let running_margins = layout::running_header_footer_runs(&contents, &page_heights, body);
+
     // The blocks of each page that the structure tree does not cover.
     let mut page_blocks: Vec<(usize, Vec<Block>)> = Vec::new();
     for (index, (page, content)) in pages.iter().zip(&contents).enumerate() {
@@ -213,14 +220,17 @@ pub fn read_pdf_with_fallback(
             }
             continue;
         }
-        let blocks = layout::page_blocks(&content.runs, body, &mut cells_left, shared)?;
+        let ignored = running_margins.get(index);
+        let blocks =
+            layout::page_blocks_filtered(&content.runs, ignored, body, &mut cells_left, shared)?;
         if !blocks.is_empty() {
             page_blocks.push((index, blocks));
         }
     }
 
+    let first_page_tagged = used_pages.contains(&0);
     let mut blocks = merge(tagged_blocks, page_blocks);
-    remove_title_block(&meta, &mut blocks);
+    remove_title_block(&meta, &mut blocks, first_page_tagged);
     for diagnostic in diagnostics {
         context.emit_diagnostic(diagnostic);
     }
@@ -282,9 +292,10 @@ fn merge(tagged: Vec<(Option<usize>, Block)>, pages: Vec<(usize, Vec<Block>)>) -
 }
 
 /// Removes the title block at the start of the document when it repeats
-/// the metadata: the title, then the authors. The work is linear in the
-/// number of authors.
-fn remove_title_block(meta: &Meta, blocks: &mut Vec<Block>) {
+/// the metadata: the title, then the authors. On a tagged first page, body
+/// headings (`Block::Header`) are preserved so a PDF/UA-1 fallback title
+/// copied from the first heading never deletes that heading on round-trip.
+fn remove_title_block(meta: &Meta, blocks: &mut Vec<Block>, first_page_tagged: bool) {
     let plain = |value: &MetaValue| match value {
         MetaValue::MetaInlines(inlines) => text::plain(inlines),
         _ => String::new(),
@@ -300,6 +311,9 @@ fn remove_title_block(meta: &Meta, blocks: &mut Vec<Block>) {
     let Some(title) = meta.0.get("title").map(plain) else {
         return;
     };
+    if first_page_tagged && matches!(blocks.first(), Some(Block::Header(_))) {
+        return;
+    }
     if blocks.first().and_then(block_text).as_deref() != Some(title.as_str()) {
         return;
     }

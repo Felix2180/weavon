@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use weavon_ast::json::{JsonValue, JsonWriter, parse_value};
 use weavon_ast::{Attr, Citation, CitationMode, Inline, Text};
 use weavon_core::{Error, Result};
 
@@ -139,6 +142,28 @@ impl<'a, 'b> Converter<'a, 'b> {
         let trimmed = instr.trim();
         let upper = trimmed.to_ascii_uppercase();
 
+        if self.shadow.is_some()
+            && matches!(
+                upper.split_whitespace().next(),
+                Some("SEQ" | "REF" | "PAGEREF")
+            )
+        {
+            seq.has_any |= upper.starts_with("SEQ ");
+            let mut display = if let Some(anchor) = parse_ref_instr(trimmed)
+                && !upper.starts_with("SEQ ")
+            {
+                vec![RawInline::Link {
+                    target: format!("#{anchor}").into(),
+                    title: Text::default(),
+                    items: result,
+                }]
+            } else {
+                result
+            };
+            let inlines = self.render_raw_inlines(&mut display);
+            return vec![self.preserve_field(trimmed, inlines, false)];
+        }
+
         if upper.starts_with("SEQ ") {
             seq.has_any = true;
             return result;
@@ -184,7 +209,10 @@ impl<'a, 'b> Converter<'a, 'b> {
             }];
         }
 
-        if self.citations_enabled() && upper.starts_with("ADDIN ") {
+        let zotero = upper.starts_with("ADDIN ZOTERO_ITEM CSL_CITATION");
+        if (self.citations_enabled() || (self.shadow.is_some() && zotero))
+            && upper.starts_with("ADDIN ")
+        {
             if upper.starts_with("ADDIN ZOTERO_BIBL")
                 || upper.starts_with("ADDIN MENDELEY BIBLIOGRAPHY")
                 || upper.contains("CSL_BIBLIOGRAPHY")
@@ -192,17 +220,48 @@ impl<'a, 'b> Converter<'a, 'b> {
                 return Vec::new();
             }
             if let Some(cite) = self.parse_csl_citation(trimmed, &mut result) {
-                return vec![RawInline::Inline(cite)];
+                return vec![if zotero && self.shadow.is_some() {
+                    self.preserve_field(trimmed, vec![cite], true)
+                } else {
+                    RawInline::Inline(cite)
+                }];
             }
         }
 
         result
     }
 
+    fn preserve_field(
+        &mut self,
+        instruction: &str,
+        content: Vec<Inline>,
+        zotero: bool,
+    ) -> RawInline {
+        let Some(shadow) = &mut self.shadow else {
+            return RawInline::Inline(Inline::span(Attr::default(), content));
+        };
+        let fields = if zotero {
+            &mut shadow.zotero_fields
+        } else {
+            &mut shadow.live_fields
+        };
+        let key = format!(
+            "{}-{}",
+            if zotero { "zotero" } else { "field" },
+            fields.len() + 1
+        );
+        fields.insert(key.as_str().into(), Arc::from(instruction));
+        RawInline::Inline(Inline::span(
+            crate::shadow::field_attr(&key, instruction),
+            content,
+        ))
+    }
+
     fn parse_csl_citation(&mut self, instr: &str, result: &mut Vec<RawInline>) -> Option<Inline> {
         let json_start = instr.find('{')?;
-        let val: serde_json::Value = serde_json::from_str(&instr[json_start..]).ok()?;
-        let items = val.get("citationItems")?.as_array()?;
+        let tape = parse_value(&instr[json_start..], self.context.limits.max_nesting_depth).ok()?;
+        let val = tape.root();
+        let items = val.lookup("citationItems")?.as_array()?;
         let mut citations = Vec::new();
         let i64_to_text = |n: i64| {
             use std::fmt::Write;
@@ -210,34 +269,46 @@ impl<'a, 'b> Converter<'a, 'b> {
             let _ = write!(out, "{n}");
             out
         };
+        let id_from = |v: JsonValue<'_>| {
+            v.as_str()
+                .map(Text::new)
+                .or_else(|| v.as_i64().map(i64_to_text))
+        };
         for item in items {
             let id = item
-                .get("id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(Text::new)
-                        .or_else(|| v.as_i64().map(i64_to_text))
-                })
+                .lookup("id")
+                .and_then(id_from)
                 .or_else(|| {
-                    item.get("itemData")
-                        .and_then(|d| d.get("id"))
-                        .and_then(|v| {
-                            v.as_str()
-                                .map(Text::new)
-                                .or_else(|| v.as_i64().map(i64_to_text))
-                        })
+                    item.lookup("itemData")
+                        .and_then(|d| d.lookup("id"))
+                        .and_then(id_from)
                 })
                 .unwrap_or_default();
             if id.is_empty() {
                 continue;
             }
-            if let Some(item_data) = item.get("itemData") {
-                let mut obj = item_data.clone();
-                if let Some(map) = obj.as_object_mut() {
-                    // Pandoc keys each reference by the citationItem's `id`.
-                    map.insert("id".to_owned(), serde_json::Value::String(id.to_string()));
-                }
-                let arr_json = serde_json::Value::Array(vec![obj]).to_string();
+            if let Some(item_data) = item.lookup("itemData") {
+                let mut writer = JsonWriter::new();
+                writer.array(|w| {
+                    w.item(|w| {
+                        if item_data.is_object() {
+                            w.object(|w| {
+                                // Pandoc keys each reference by the citationItem's `id`.
+                                w.field_str("id", &id);
+                                for (key, value) in item_data.entries() {
+                                    if key != "id" {
+                                        w.field(key, |w| {
+                                            w.value(value);
+                                        });
+                                    }
+                                }
+                            });
+                        } else {
+                            w.value(item_data);
+                        }
+                    });
+                });
+                let arr_json = writer.into_string();
                 if let Ok(refs) = weavon_citeproc::csljson::read_references(
                     &arr_json,
                     self.context.limits.max_nesting_depth,
@@ -250,17 +321,17 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
             }
             let prefix = item
-                .get("prefix")
+                .lookup("prefix")
                 .and_then(|v| v.as_str())
                 .map(|s| normalize_inline_list(tokenize_text_preserving_edges(s)))
                 .unwrap_or_default();
             let mut suffix_inlines = Vec::new();
-            if let Some(locator) = item.get("locator").and_then(|v| v.as_str())
+            if let Some(locator) = item.lookup("locator").and_then(|v| v.as_str())
                 && !locator.is_empty()
             {
                 suffix_inlines.push(Inline::Str(",".into()));
                 suffix_inlines.push(Inline::Space);
-                if let Some(label) = item.get("label").and_then(|v| v.as_str())
+                if let Some(label) = item.lookup("label").and_then(|v| v.as_str())
                     && !label.is_empty()
                 {
                     suffix_inlines.extend(tokenize_text_preserving_edges(label));
@@ -269,14 +340,14 @@ impl<'a, 'b> Converter<'a, 'b> {
                 suffix_inlines.extend(tokenize_text_preserving_edges(locator));
                 suffix_inlines.push(Inline::Space);
             }
-            if let Some(suf) = item.get("suffix").and_then(|v| v.as_str())
+            if let Some(suf) = item.lookup("suffix").and_then(|v| v.as_str())
                 && !suf.is_empty()
             {
                 suffix_inlines.extend(tokenize_text_preserving_edges(suf));
             }
             let suffix = normalize_inline_list(suffix_inlines);
             let mode = if item
-                .get("suppress-author")
+                .lookup("suppress-author")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
             {

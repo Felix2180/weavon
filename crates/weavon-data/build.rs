@@ -20,6 +20,18 @@ const PRIVATE: &[(&str, &str)] = &[
     ("csl/weavon-author-date.csl", "CSL_STYLE"),
 ];
 
+/// The binary files that `fonts.rs` embeds. Each file is one zlib stream
+/// named after the file.
+const BINARIES: &[&str] = &[
+    "fonts/arimo-regular.ttf",
+    "fonts/arimo-bold.ttf",
+    "fonts/cousine-regular.ttf",
+    "srgb_v2.icc",
+];
+
+/// The limit for the compressed size of all binary files together.
+const MAX_BINARY_BYTES: usize = 170_000;
+
 /// The label table: a header row, then tag, term and value.
 const TERMS: &str = "terms.tsv";
 
@@ -104,6 +116,28 @@ fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
         group += 1;
     }
     Ok((blob, groups, slots))
+}
+
+/// Compresses each binary file into `out`. The build stops if the total
+/// compressed size is above `MAX_BINARY_BYTES`.
+fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
+    let mut total = 0;
+    for path in BINARIES {
+        println!("cargo:rerun-if-changed=data/{path}");
+        let bytes = fs::read(data.join(path))?;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&bytes)?;
+        let stream = encoder.finish()?;
+        total += stream.len();
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fs::write(out.join(format!("{name}.zlib")), stream)?;
+    }
+    if total > MAX_BINARY_BYTES {
+        return Err(io::Error::other(format!(
+            "the compressed fonts and ICC profile have {total} bytes, more than {MAX_BINARY_BYTES}"
+        )));
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -259,6 +293,7 @@ fn main() -> io::Result<()> {
     let out = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
+    compress_binaries(&data, &out)?;
     fs::write(out.join("data.zlib"), &blob)?;
     fs::write(out.join("data-index.rs"), index)
 }

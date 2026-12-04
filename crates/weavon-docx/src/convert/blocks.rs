@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, Text};
 use weavon_core::shared::stringify;
 use weavon_core::{Error, Result, TrackChanges};
@@ -14,15 +16,34 @@ impl<'a, 'b> Converter<'a, 'b> {
         allow_meta: bool,
         allow_lists: bool,
     ) -> Result<Vec<Block>> {
+        self.build_blocks_with_origins(items, allow_meta, allow_lists, None)
+    }
+
+    pub(super) fn build_blocks_with_origins(
+        &self,
+        items: Vec<BodyItem>,
+        allow_meta: bool,
+        allow_lists: bool,
+        mut origins: Option<&mut Vec<Option<Range<usize>>>>,
+    ) -> Result<Vec<Block>> {
+        let mut item_origins = origins.is_some().then(Vec::new);
         // Each item gives its blocks one time, so the branches take the
         // inlines and blocks out of `merged` instead of cloning them.
-        let mut merged = self.merge_tracked_and_dropcap_paragraphs(items);
+        let mut merged = self.merge_tracked_and_dropcap_paragraphs(items, item_origins.as_mut());
         let mut blocks = Vec::with_capacity(merged.len());
         let mut list_counters = ListCounters::new();
         let mut in_bibl = false;
         let mut idx = 0usize;
 
+        let mut previous = (0, 0);
         while idx < merged.len() {
+            for_each_origin(
+                &mut origins,
+                item_origins.as_deref().unwrap_or_default(),
+                &mut previous,
+                idx,
+                blocks.len(),
+            );
             if in_bibl {
                 if let BodyItem::Para(p) = &merged[idx]
                     && p.is_bibl_end
@@ -173,10 +194,18 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
 
             if let Some((level, custom_class)) = heading_info(&p.style_names) {
+                let attributes = if self.shadow.is_some() && custom_class.is_some() {
+                    primary_style_name(&p.style_names)
+                        .map(|name| ("custom-style".into(), name.into()))
+                        .into_iter()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let classes = custom_class.into_iter().collect();
                 blocks.push(Block::header(
                     level,
-                    Attr::new("", classes, vec![]),
+                    Attr::new("", classes, attributes),
                     take_inlines(&mut merged, idx),
                 ));
                 blocks.extend(take_extra(&mut merged, idx));
@@ -271,12 +300,23 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
             idx += 1;
         }
+        for_each_origin(
+            &mut origins,
+            item_origins.as_deref().unwrap_or_default(),
+            &mut previous,
+            idx,
+            blocks.len(),
+        );
         Ok(blocks)
     }
 
     /// Merges adjacent paragraphs for tracked paragraph-mark changes (with a Space)
     /// and drop-cap frames (without a Space), in O(n).
-    fn merge_tracked_and_dropcap_paragraphs(&self, mut items: Vec<BodyItem>) -> Vec<BodyItem> {
+    fn merge_tracked_and_dropcap_paragraphs(
+        &self,
+        mut items: Vec<BodyItem>,
+        mut origins: Option<&mut Vec<Option<Range<usize>>>>,
+    ) -> Vec<BodyItem> {
         let needs_merge = items.iter().any(|item| match item {
             BodyItem::Para(p) => {
                 p.props.drop_cap
@@ -289,6 +329,9 @@ impl<'a, 'b> Converter<'a, 'b> {
             _ => false,
         });
         if !needs_merge {
+            if let Some(origins) = &mut origins {
+                origins.extend((0..items.len()).map(|index| Some(index..index + 1)));
+            }
             for item in &mut items {
                 if let BodyItem::Para(p) = item {
                     p.inlines = normalize_inline_list(std::mem::take(&mut p.inlines));
@@ -305,7 +348,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let mut out: Vec<BodyItem> = Vec::with_capacity(items.len());
         let mut mode = MergeMode::None;
 
-        for item in items {
+        for (index, item) in items.into_iter().enumerate() {
             match item {
                 BodyItem::Para(mut p) => {
                     let next_mode = if p.props.drop_cap {
@@ -344,6 +387,16 @@ impl<'a, 'b> Converter<'a, 'b> {
                         }
                         prev.extend_extra(p.extra);
                         mode = next_mode;
+                        if let Some(origins) = &mut origins
+                            && let Some(origin) = origins.last_mut()
+                        {
+                            if drop_cap_rule {
+                                *origin = None;
+                                origins.push(None);
+                            } else if let Some(origin) = origin {
+                                origin.end = index + 1;
+                            }
+                        }
                         if drop_cap_rule {
                             out.insert(
                                 out.len().saturating_sub(1),
@@ -353,12 +406,18 @@ impl<'a, 'b> Converter<'a, 'b> {
                     } else {
                         p.inlines = normalize_inline_list(p.inlines);
                         out.push(BodyItem::Para(p));
+                        if let Some(origins) = &mut origins {
+                            origins.push(Some(index..index + 1));
+                        }
                         mode = next_mode;
                     }
                 }
                 other => {
                     mode = MergeMode::None;
                     out.push(other);
+                    if let Some(origins) = &mut origins {
+                        origins.push(Some(index..index + 1));
+                    }
                 }
             }
         }
@@ -728,4 +787,29 @@ fn meta_style_key(names: &StyleNames) -> Option<&'static str> {
             .into_iter()
             .find(|key| n.eq_ignore_ascii_case(key))
     })
+}
+
+fn for_each_origin(
+    origins: &mut Option<&mut Vec<Option<Range<usize>>>>,
+    item_origins: &[Option<Range<usize>>],
+    previous: &mut (usize, usize),
+    item_end: usize,
+    block_end: usize,
+) {
+    if let Some(origins) = origins {
+        let block_count = block_end - previous.1;
+        if block_count == 1 {
+            let items = &item_origins[previous.0..item_end];
+            let contiguous = items.iter().all(Option::is_some);
+            let range = items
+                .first()
+                .zip(items.last())
+                .and_then(|(first, last)| Some(first.as_ref()?.start..last.as_ref()?.end))
+                .filter(|_| contiguous);
+            origins.push(range);
+        } else {
+            origins.resize(block_end, None);
+        }
+        *previous = (item_end, block_end);
+    }
 }

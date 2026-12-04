@@ -22,12 +22,14 @@ mod fast;
 mod haskell;
 mod parse;
 mod swar;
+mod writer;
 
 pub use haskell::{show_char, show_double, show_string};
 pub use parse::{
     Entries as JsonEntries, Items as JsonItems, Kind as JsonKind, Tape as JsonTape,
     Value as JsonValue,
 };
+pub use writer::{JsonWriter, write_escaped_str};
 
 use crate::Pandoc;
 use parse::ParseError;
@@ -53,18 +55,34 @@ impl<T: decode::Decode> FromJson for T {}
 pub struct JsonError {
     message: String,
     too_deep: bool,
+    too_many_values: bool,
 }
 
 impl JsonError {
-    fn from_parse(error: ParseError) -> JsonError {
+    pub(super) fn syntax(message: String) -> JsonError {
+        JsonError {
+            message,
+            too_deep: false,
+            too_many_values: false,
+        }
+    }
+
+    pub(super) fn from_parse(error: ParseError) -> JsonError {
         match error {
             ParseError::Syntax(message) => JsonError {
                 message,
                 too_deep: false,
+                too_many_values: false,
             },
             ParseError::TooDeep => JsonError {
                 message: "the document is nested too deeply".to_owned(),
                 too_deep: true,
+                too_many_values: false,
+            },
+            ParseError::TooManyValues => JsonError {
+                message: "The JSON request has too many values.".to_owned(),
+                too_deep: false,
+                too_many_values: true,
             },
         }
     }
@@ -73,6 +91,11 @@ impl JsonError {
     /// Pandoc has no such limit.
     pub fn is_too_deep(&self) -> bool {
         self.too_deep
+    }
+
+    /// Returns `true` when the text exceeded a configured value-count limit.
+    pub fn is_too_many_values(&self) -> bool {
+        self.too_many_values
     }
 }
 
@@ -160,6 +183,7 @@ pub fn value_from_json_with_limit<T: FromJson>(
     let value = T::decode(tree.root()).map_err(|error| JsonError {
         message: error.render(),
         too_deep: false,
+        too_many_values: false,
     })?;
     check_rest(text, end)?;
     Ok(value)
@@ -189,6 +213,21 @@ pub fn parse_value(text: &str, max_depth: usize) -> Result<JsonTape<'_>, JsonErr
     Ok(tape)
 }
 
+/// Alias for [`parse_value`]: parses one complete JSON value into a [`JsonTape`]
+/// with the given nesting depth limit.
+pub fn parse_json_tape(input: &str, max_depth: usize) -> Result<JsonTape<'_>, JsonError> {
+    parse_value(input, max_depth)
+}
+
+/// Parses one JSON value at the start of `text`, returning the tape and the
+/// byte offset immediately after the value without checking trailing text.
+pub fn parse_value_prefix(
+    text: &str,
+    max_depth: usize,
+) -> Result<(JsonTape<'_>, usize), JsonError> {
+    parse::parse(text, max_depth).map_err(JsonError::from_parse)
+}
+
 /// Accepts only white space after the value that ends at `end`.
 fn check_rest(text: &str, end: usize) -> Result<(), JsonError> {
     let rest = text.as_bytes().get(end..).unwrap_or_default();
@@ -201,6 +240,7 @@ fn check_rest(text: &str, end: usize) -> Result<(), JsonError> {
         Err(JsonError {
             message: "Trailing garbage".to_owned(),
             too_deep: false,
+            too_many_values: false,
         })
     }
 }

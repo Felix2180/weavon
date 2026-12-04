@@ -46,6 +46,8 @@ members = [
     "crates/weavon-light",
     "crates/weavon-tail-writers",
     "crates/weavon-office",
+    "crates/weavon-font",
+    "crates/weavon-vector",
     "crates/weavon-pdf",
     "crates/weavon-c",
     "crates/weavon-wasm",
@@ -70,6 +72,8 @@ exclude = [
     "crates/weavon-yaml/fuzz",
     "crates/weavon-lua/fuzz",
     "crates/weavon-latex-reader/fuzz",
+    "crates/weavon-font/fuzz",
+    "crates/weavon-vector/fuzz",
 ]
 
 [workspace.package]
@@ -127,6 +131,8 @@ weavon-djot = { path = "crates/weavon-djot", version = "0.1.0" }
 weavon-light = { path = "crates/weavon-light", version = "0.1.0" }
 weavon-tail-writers = { path = "crates/weavon-tail-writers", version = "0.1.0" }
 weavon-office = { path = "crates/weavon-office", version = "0.1.0" }
+weavon-font = { path = "crates/weavon-font", version = "0.1.0" }
+weavon-vector = { path = "crates/weavon-vector", version = "0.1.0" }
 weavon-pdf = { path = "crates/weavon-pdf", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -139,6 +145,8 @@ mlua = { version = "=0.12.2", default-features = false, features = ["lua54"] }
 mlua-sys = { version = "=0.13.0", default-features = false, features = ["lua54", "external"] }
 cc = "=1.11.1"
 compact_str = { version = "=0.10.0", default-features = false, features = ["std"] }
+unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"] }
+unicode-linebreak = "=0.1.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -165,10 +173,9 @@ debug = false
 # Release binaries for distribution. `release` stays fast for local benchmarks.
 # Most crates are compiled with `opt-level = "z"` for size. The 11 crates on
 # the hot paths of the speed benchmarks (AST, readers, writers, layout,
-# highlighting, DOCX, LaTeX) use `opt-level = "s"` (saving ~1.5 MB over
-# `opt-level = 3` while keeping comfortable speed wins on all 11 benchmark
-# paths and lowering peak RSS), and `zlib-rs` keeps `opt-level = 3` for fast
-# decompression. The program crate `weavon-cli` must stay at `"z"`: fat LTO
+# highlighting, LaTeX) use `opt-level = "s"` (saving ~1.7 MB over
+# `opt-level = 3` while keeping comfortable speed wins and lowering peak RSS),
+# and `zlib-rs` keeps `opt-level = 3` for fast decompression. The program crate `weavon-cli` must stay at `"z"`: fat LTO
 # optimizes the merged code with its level. `panic = "abort"` removes the
 # unwind tables and landing pads (about 2.2 MB). The program installs a panic
 # hook that keeps the exit code 62 of Pandoc. Lua errors do not unwind Rust
@@ -230,9 +237,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.dist.package.weavon-latex-reader]
-opt-level = "s"
-
-[profile.dist.package.weavon-docx]
 opt-level = "s"
 
 [profile.dist.package.zlib-rs]

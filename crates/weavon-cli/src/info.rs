@@ -446,6 +446,10 @@ Native options:
   --citations-lockfile=PATH
   --diagram-cache=DIR
   --pdf-engine=embedded
+  --pdf-preset=article|report|book|letter|resume|slides
+  --pdf-standard=none|a-2b|a-2u|ua-1
+  --pdf-fallback=off|fragment|document
+  --docx-live-fields
   --math-svg
   --offline
 
@@ -637,6 +641,10 @@ mod tests {
             "--citations-lockfile",
             "--diagram-cache",
             "--pdf-engine=embedded",
+            "--pdf-preset",
+            "--pdf-standard",
+            "--pdf-fallback",
+            "--docx-live-fields",
             "--math-svg",
         ] {
             assert!(native.contains(word), "{word}");

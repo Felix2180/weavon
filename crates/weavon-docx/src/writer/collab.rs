@@ -127,7 +127,7 @@ impl Renderer<'_> {
     /// Writes the attributes of a change element: the next ID, the author
     /// and the date.
     fn change_attributes(&mut self, out: &mut Xml, author: &str, date: Option<&str>) -> u64 {
-        let id = self.id();
+        let id = self.word_id();
         write_change_attributes(out, id, author, date);
         id
     }
@@ -308,7 +308,7 @@ impl Renderer<'_> {
         if !self.collab.comment_spans || !attr.has_class("comment") {
             return Ok(false);
         }
-        let id = self.id();
+        let id = self.word_id();
         self.comment_text(id, attr, children, depth)?;
         let _ = write!(
             out,

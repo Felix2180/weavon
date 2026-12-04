@@ -14,6 +14,12 @@ weavon-embed = { workspace = true }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 weavon-archive = { workspace = true }
+weavon-data = { workspace = true }
+weavon-font = { workspace = true }
+weavon-vector = { workspace = true }
+weavon-math = { workspace = true }
+weavon-tagsoup = { workspace = true }
+weavon-latex-reader = { workspace = true }
 flate2 = { workspace = true }
 
 [dev-dependencies]

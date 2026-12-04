@@ -4,7 +4,8 @@ use super::style::{Atom, Ctx, Level, variant_font};
 use super::{Layout, append, join};
 use crate::render::{self, Unsupported};
 use crate::svg::boxes::{Elem, Font, LayoutBox};
-use crate::svg::{metrics, shapes};
+use crate::svg::metrics::MathFont;
+use crate::svg::shapes;
 use crate::tree::{Aligns, Class, Exp, Row};
 
 /// The column alignment of column `i`, and whether the column has no
@@ -32,7 +33,7 @@ fn column_align(
     }
 }
 
-impl Layout {
+impl Layout<'_> {
     pub(super) fn fenced(
         &mut self,
         open: Option<&str>,
@@ -100,29 +101,33 @@ impl Layout {
             return Ok(shape);
         }
         // No vector form: stretch the glyph to the height.
-        let (font, pairs) = other.map_or((Font::default(), &[][..]), variant_font);
-        let m = metrics::measure(text, font);
-        let natural = (m.ascent + m.descent).max(0.1) * s;
+        let (font, math_font, pairs) =
+            other.map_or((Font::default(), MathFont::Roman, &[][..]), variant_font);
+        let rendered: String = text
+            .chars()
+            .map(|c| render::variant_char(pairs, c))
+            .collect();
+        let m = self.metrics.measure(math_font, &rendered, s);
+        let natural = (m.ascent + m.descent).max(0.1 * s);
         let stretch = (height / natural).clamp(1.0, 1000.0);
-        let width = m.width * s;
+        let width = m.width;
         let mut out = LayoutBox {
             width,
             ascent: -top,
             descent: bottom,
             elems: Vec::new(),
         };
-        if !text.is_empty() {
+        if !rendered.is_empty() {
             self.emit(1)?;
             out.elems.push(Elem::Text {
                 x: width / 2.0,
-                y: top + m.ascent * s * stretch,
+                y: top + m.ascent * stretch,
+                width,
                 size: s,
                 stretch,
                 font,
-                text: text
-                    .chars()
-                    .map(|c| render::variant_char(pairs, c))
-                    .collect(),
+                math_font,
+                text: rendered,
             });
         }
         Ok(out)

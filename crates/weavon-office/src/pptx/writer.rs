@@ -11,13 +11,30 @@ use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::sections::{prepare_slides, slide_level};
 use weavon_core::shared::stringify_meta;
-use weavon_core::{BinaryWriter, Context, Error, Result, WriterOptions};
+use weavon_core::{
+    BinaryWriter, Context, Error, OfficeFamily, OfficeShadow, Result, SlideShadow, SourcePackage,
+    WriterOptions,
+};
 
 use crate::package::{P, R, rel_kind, resource_path, xml_limits};
 
 use super::reference::{
     Layout, Reference, TYPES, append_main_children, relationship, relative_target,
 };
+
+pub(super) fn source_shadow<'a>(
+    options: &WriterOptions,
+    context: &'a Context,
+) -> Option<&'a OfficeShadow> {
+    if context.compat_mode().is_native() && options.reference_doc.is_none() {
+        context
+            .office_shadow
+            .as_ref()
+            .filter(|shadow| shadow.family == OfficeFamily::Pptx)
+    } else {
+        None
+    }
+}
 
 pub(crate) struct PptxWriter;
 
@@ -75,13 +92,69 @@ impl BinaryWriter for PptxWriter {
         if slides.len() > context.limits.max_archive_entries {
             return Err(Error::App("PPTX exceeds the archive entry limit".into()));
         }
+        if let Some(shadow) = source_shadow(options, context)
+            && !toc
+            && metadata.iter().all(String::is_empty)
+            && slides.len() == shadow.slides.len()
+            && slides
+                .iter()
+                .zip(&shadow.slides)
+                .enumerate()
+                .all(|(index, (slide, origin))| {
+                    slide.source_index() == Some(index) && slide.unchanged(origin)
+                })
+        {
+            if let Some(bytes) = &shadow.archive {
+                context.check_deadline()?;
+                if shadow.package.entries.len() > context.limits.max_archive_entries {
+                    return Err(Error::App("PPTX exceeds the archive entry limit".into()));
+                }
+                let limit = output_limit(context);
+                if bytes.len() as u64 > limit
+                    || shadow
+                        .package
+                        .entries
+                        .values()
+                        .map(|part| part.len() as u64)
+                        .sum::<u64>()
+                        > limit
+                {
+                    return Err(Error::App("PPTX exceeds the output limit".into()));
+                }
+                return Ok(bytes.to_vec());
+            }
+            let package = std::sync::Arc::clone(&shadow.package);
+            let stamp = timestamp(context);
+            return write_entries(&package.entries, stamp, context);
+        }
         let headings = index_headings(&slides, depth)?;
         let mut reference = Reference::load(options, context)?;
+        let shadow = source_shadow(options, context).map(|shadow| {
+            (
+                std::sync::Arc::clone(&shadow.package),
+                shadow.slides.clone(),
+            )
+        });
+        let mut paths = slide_paths(&reference, slides.len() + 1).into_iter();
+        let mut assigned = HashSet::new();
+        let mut slide_paths: Vec<_> = slides
+            .iter()
+            .map(|slide| {
+                slide
+                    .source_index()
+                    .and_then(|index| reference.source_slides.get(index))
+                    .filter(|path| assigned.insert(path.as_str()))
+                    .cloned()
+                    .or_else(|| paths.next())
+                    .unwrap_or_default()
+            })
+            .collect();
+        slide_paths.extend(paths.next());
         let stamp = timestamp(context);
         let mut state = DocumentState {
             context,
             options,
-            slide_paths: slide_paths(&reference, slides.len() + 1),
+            slide_paths,
             heading_slides: headings
                 .iter()
                 .map(|(id, _, _, number)| (*id, *number))
@@ -102,6 +175,21 @@ impl BinaryWriter for PptxWriter {
             .filter(|(_, slide)| !slide.toc)
             .chain(slides.iter().enumerate().filter(|(_, slide)| slide.toc));
         for (index, slide) in order {
+            reference.select_layout(slide.attr.and_then(|attr| attr.get("layout")));
+            if let Some((package, origins)) = &shadow
+                && let Some(origin_index) = slide.source_index()
+                && let Some(origin) = origins.get(origin_index)
+                && reference.source_slides.get(origin_index) == state.slide_paths.get(index)
+                && slide.unchanged(origin)
+            {
+                replay_slide(
+                    package,
+                    &mut reference,
+                    &state.slide_paths[index],
+                    &state.context.limits,
+                )?;
+                continue;
+            }
             let output = drawing::draw_slide(
                 &mut state,
                 &mut reference,
@@ -114,6 +202,7 @@ impl BinaryWriter for PptxWriter {
         }
         let mut count = slides.len();
         if !state.endnotes.is_empty() {
+            reference.select_layout(None);
             let output = drawing::draw_endnotes(&mut state, &mut reference)?;
             write_slide(&state, &mut reference, count, output);
             count += 1;
@@ -148,6 +237,51 @@ impl Default for Slide<'_> {
             body: Vec::new(),
         }
     }
+}
+
+impl Slide<'_> {
+    fn source_index(&self) -> Option<usize> {
+        self.attr?
+            .id
+            .strip_prefix("slide-")?
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)
+    }
+
+    fn unchanged(&self, origin: &SlideShadow) -> bool {
+        let Some(attr) = self.attr else { return false };
+        if origin.layout_name.as_deref() != attr.get("layout") {
+            return false;
+        }
+        let blocks: Vec<_> = std::iter::once(Block::header(
+            self.heading_level,
+            attr.clone(),
+            self.title.to_vec(),
+        ))
+        .chain(self.body.iter().map(|block| (*block).clone()))
+        .collect();
+        origin.content_hash == Some(OfficeShadow::hash_blocks(&blocks))
+    }
+}
+
+fn replay_slide(
+    package: &SourcePackage,
+    reference: &mut Reference,
+    path: &str,
+    limits: &weavon_core::Limits,
+) -> Result<()> {
+    let mut source = crate::package::Package::from_shadow(package, limits);
+    for rel in source.relationships(path)? {
+        if rel_kind(&rel, "notesSlide")
+            && let Some(notes_path) = crate::package::internal_target(path, &rel)
+        {
+            reference.notes_master_used = true;
+            reference.replay_part(package, &notes_path, "presentationml.notesSlide");
+        }
+    }
+    reference.replay_part(package, path, "presentationml.slide");
+    Ok(())
 }
 
 fn plan(blocks: &[Block], level: i64, depth: usize) -> Result<Vec<Slide<'_>>> {
@@ -445,7 +579,7 @@ fn write_slide(
     let mut relationships = output.relationships;
     if let Some(notes) = output.notes {
         reference.add_notes_master();
-        let note_path = reference.unused_path("ppt/notesSlides/notesSlide", "xml");
+        let note_path = reference.unused_notes_path();
         relationships.push(relationship(
             relationships.len() + 1,
             "notesSlide",
@@ -472,7 +606,10 @@ fn slide_paths(reference: &Reference, count: usize) -> Vec<String> {
     let mut paths = Vec::new();
     for number in 1.. {
         let path = format!("ppt/slides/slide{number}.xml");
-        if !reference.parts.contains_key(&path) && reference.main_path != path {
+        if !reference.parts.contains_key(&path)
+            && reference.main_path != path
+            && !reference.source_slides.contains(&path)
+        {
             paths.push(path);
             if paths.len() == count {
                 break;
@@ -573,6 +710,23 @@ fn finish(
             r#"<p:notesMasterIdLst xmlns:p="{P}" xmlns:r="{R}"><p:notesMasterId r:id="{id}" /></p:notesMasterIdLst>"#
         );
     }
+    let source_ids: HashMap<_, u32> = reference
+        .source_slides
+        .iter()
+        .zip(
+            reference
+                .main
+                .root
+                .child(P, "sldIdLst")
+                .into_iter()
+                .flat_map(|list| list.children_ns(P, "sldId")),
+        )
+        .filter_map(|(path, slide)| {
+            Some((path.as_str(), slide.attr_unqualified("id")?.parse().ok()?))
+        })
+        .collect();
+    let mut max_slide_id = source_ids.values().copied().max().unwrap_or(255).max(255);
+    let mut retained_ids = HashSet::new();
     let mut slide_xml = format!(r#"<p:sldIdLst xmlns:p="{P}" xmlns:r="{R}">"#);
     for (index, path) in slides.iter().enumerate() {
         let rel = if let Some(rel) = slide_rels.get(index) {
@@ -580,12 +734,17 @@ fn finish(
         } else {
             make_rel("slide", relative_target(&reference.main_path, path))
         };
-        let _ = write!(
-            slide_xml,
-            r#"<p:sldId id="{}" r:id="{}" />"#,
-            index + 256,
-            rel.id
-        );
+        let id = if let Some(&id) = source_ids.get(path.as_str()) {
+            retained_ids.insert(id);
+            id
+        } else {
+            max_slide_id = max_slide_id
+                .checked_add(1)
+                .filter(|&id| id < (1 << 31))
+                .ok_or_else(|| Error::App("PPTX slide ID limit exceeded".into()))?;
+            max_slide_id
+        };
+        let _ = write!(slide_xml, r#"<p:sldId id="{id}" r:id="{}" />"#, rel.id);
         if !reference.imported {
             reference.main_rels.push(rel);
         }
@@ -601,6 +760,9 @@ fn finish(
     }
     slide_xml.push_str("</p:sldIdLst>");
     let xml_limits = xml_limits(&context.limits);
+    if !source_ids.is_empty() {
+        super::reference::prune_section_slides(&mut reference.main.root, &retained_ids);
+    }
     append_main_children(&mut reference, &slide_xml, &notes_xml, &xml_limits)?;
     let rels = super::reference::relationship_xml(&reference.main_rels);
     reference.parts.insert(
@@ -644,14 +806,23 @@ fn finish(
     reference
         .parts
         .insert("[Content_Types].xml".into(), types.into_bytes());
-    if reference.parts.len() > context.limits.max_archive_entries {
+    write_entries(&reference.parts, stamp, context)
+}
+
+fn write_entries(
+    parts: &std::collections::BTreeMap<String, Vec<u8>>,
+    stamp: i64,
+    context: &Context,
+) -> Result<Vec<u8>> {
+    if parts.len() > context.limits.max_archive_entries {
         return Err(Error::App("PPTX exceeds the archive entry limit".into()));
     }
     let mut archive = ArchiveWriter::with_input_limit(output_limit(context));
     let error = |error| Error::App(format!("Could not write PPTX: {error}").into());
-    for (name, bytes) in reference.parts {
+    for (name, bytes) in parts {
+        context.check_deadline()?;
         archive
-            .write_deflated_with_time(&name, &bytes, Some(stamp))
+            .write_deflated_with_time(name, bytes, Some(stamp))
             .map_err(error)?;
     }
     archive.finish().map_err(error)

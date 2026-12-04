@@ -19,7 +19,7 @@ weavon-highlight = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-math = { workspace = true }
 weavon-templates = { workspace = true }
-serde_json = { workspace = true }
+weavon-vector = { workspace = true }
 
 [lints]
 workspace = true

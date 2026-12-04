@@ -1,16 +1,65 @@
 //! Bounded ZIP archive reader and deterministic ZIP writer.
+//!
+//! Both parts are built directly on `flate2`. They support the `Stored`
+//! (method 0) and `Deflated` (method 8) compression methods, UTF-8 entry
+//! names (general purpose flag bit 11), data descriptors (flag bit 3), and
+//! ZIP64 sizes, offsets, and entry counts. The reader rejects encrypted
+//! entries and all other compression methods.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Read, Write};
 
+use flate2::Compression;
+use flate2::bufread::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 use weavon_ast::Text;
 use weavon_core::Limits;
 use weavon_core::shared::civil_date;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 /// Threshold above which compression-ratio protection is checked (1 MiB).
 const RATIO_CHECK_MIN_BYTES: u64 = 1 << 20;
+
+const LOCAL_SIG: u32 = 0x0403_4b50;
+const CENTRAL_SIG: u32 = 0x0201_4b50;
+const EOCD_SIG: u32 = 0x0605_4b50;
+const ZIP64_EOCD_SIG: u32 = 0x0606_4b50;
+const ZIP64_LOCATOR_SIG: u32 = 0x0706_4b50;
+
+const CENTRAL_LEN: usize = 46;
+const EOCD_LEN: usize = 22;
+const ZIP64_EOCD_LEN: usize = 56;
+const ZIP64_LOCATOR_LEN: usize = 20;
+const MAX_COMMENT_LEN: usize = 65_535;
+
+const ZIP64_EXTRA_ID: u16 = 0x0001;
+const UNICODE_PATH_EXTRA_ID: u16 = 0x7075;
+
+const FLAG_ENCRYPTED: u16 = 1;
+const FLAG_UTF8: u16 = 1 << 11;
+/// Flag bit 3: the CRC and sizes follow the data in a data descriptor, and
+/// the local header may hold zeros for them.
+const FLAG_DESCRIPTOR: u16 = 1 << 3;
+/// The flag bits that must be the same in the local and central headers.
+const FLAGS_MUST_MATCH: u16 = FLAG_ENCRYPTED | FLAG_DESCRIPTOR | FLAG_UTF8;
+const STORED: u16 = 0;
+const DEFLATED: u16 = 8;
+
+/// The 16-bit field value that means "see the ZIP64 record".
+const SENTINEL16: u16 = u16::MAX;
+/// The 32-bit field value that means "see the ZIP64 extra field or record".
+const SENTINEL32: u64 = 0xFFFF_FFFF;
+
+/// The most end-of-central-directory candidates that one open tries to parse.
+/// The limit bounds the work on crafted input with many signatures.
+const MAX_EOCD_ATTEMPTS: usize = 32;
+
+/// Unix regular file with mode `rw-r--r--`, written in the external attributes.
+const UNIX_FILE_MODE: u32 = 0o100_644;
+/// "Version made by" host system: Unix.
+const HOST_UNIX: u16 = 3 << 8;
+/// DOS time and date for `1980-01-01 00:00:00`.
+const DOS_EPOCH: (u16, u16) = (0, (1 << 5) | 1);
 
 /// Resource bounds enforced when reading a ZIP archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,115 +196,326 @@ impl fmt::Display for ArchiveError {
 
 impl std::error::Error for ArchiveError {}
 
+fn corrupt(name: &str, detail: impl Into<Text>) -> ArchiveError {
+    ArchiveError::Corrupt {
+        name: name.into(),
+        detail: detail.into(),
+    }
+}
+
+fn write_error(detail: impl Into<Text>) -> ArchiveError {
+    ArchiveError::Write {
+        detail: detail.into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CRC-32 (IEEE 802.3 via flate2 / zlib-rs)
+// ---------------------------------------------------------------------------
+
+/// Computes the IEEE CRC-32 checksum of `bytes` using `flate2::Crc`
+/// (hardware-accelerated via `zlib-rs`).
+fn crc32_bytes(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+// ---------------------------------------------------------------------------
+// Little-endian field access
+// ---------------------------------------------------------------------------
+
+/// A little-endian field cursor over a byte slice. Each read returns `None`
+/// instead of reading past the end.
+struct Fields<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Fields<'a> {
+    fn at(bytes: &'a [u8], pos: usize) -> Option<Self> {
+        bytes.get(pos..).map(|rest| Self { rest })
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.rest.split_at_checked(len)?;
+        self.rest = tail;
+        Some(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        self.array().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+}
+
+fn le_u16(bytes: &[u8], pos: usize) -> Option<u16> {
+    Fields::at(bytes, pos)?.u16()
+}
+
+fn le_u32(bytes: &[u8], pos: usize) -> Option<u32> {
+    Fields::at(bytes, pos)?.u32()
+}
+
+fn le_u64(bytes: &[u8], pos: usize) -> Option<u64> {
+    Fields::at(bytes, pos)?.u64()
+}
+
+fn put16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+/// Returns the data of the first extra field with header `id`.
+fn extra_field(extra: &[u8], id: u16) -> Option<&[u8]> {
+    let mut fields = Fields { rest: extra };
+    while let (Some(header), Some(len)) = (fields.u16(), fields.u16()) {
+        let data = fields.take(usize::from(len))?;
+        if header == id {
+            return Some(data);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// End of central directory
+// ---------------------------------------------------------------------------
+
+/// Yields each end-of-central-directory signature position in the last
+/// 65,535 + 22 bytes whose comment length fits the input, from the end.
+fn eocd_candidates(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let first = bytes.len().saturating_sub(EOCD_LEN + MAX_COMMENT_LEN);
+    bytes
+        .len()
+        .checked_sub(EOCD_LEN)
+        .into_iter()
+        .flat_map(move |last| (first..=last).rev())
+        .filter(move |&pos| {
+            le_u32(bytes, pos) == Some(EOCD_SIG)
+                && le_u16(bytes, pos + 20)
+                    .is_some_and(|len| usize::from(len) <= bytes.len() - pos - EOCD_LEN)
+        })
+}
+
+/// Returns the position of the ZIP64 end-of-central-directory record that the
+/// locator directly before `eocd` names, if both records are valid.
+fn zip64_eocd(bytes: &[u8], eocd: usize) -> Option<usize> {
+    let locator = eocd.checked_sub(ZIP64_LOCATOR_LEN)?;
+    if le_u32(bytes, locator)? != ZIP64_LOCATOR_SIG {
+        return None;
+    }
+    let record = usize::try_from(le_u64(bytes, locator + 8)?).ok()?;
+    let fits = record
+        .checked_add(ZIP64_EOCD_LEN)
+        .is_some_and(|end| end <= locator);
+    (fits && le_u32(bytes, record)? == ZIP64_EOCD_SIG).then_some(record)
+}
+
+/// Pre-checks the raw end-of-central-directory (and ZIP64 record when present)
+/// entry count of every candidate before the central directory is parsed,
+/// preventing unbounded allocation on crafted archives.
+fn precheck_eocd_entry_count(bytes: &[u8], max_entries: usize) -> Result<(), ArchiveError> {
+    for eocd in eocd_candidates(bytes) {
+        let declared = match zip64_eocd(bytes, eocd) {
+            Some(record) => le_u64(bytes, record + 24)
+                .unwrap_or(0)
+                .max(le_u64(bytes, record + 32).unwrap_or(0)),
+            None => u64::from(
+                le_u16(bytes, eocd + 8)
+                    .unwrap_or(0)
+                    .max(le_u16(bytes, eocd + 10).unwrap_or(0)),
+            ),
+        };
+        if declared > max_entries as u64 {
+            return Err(ArchiveError::TooManyEntries {
+                count: usize::try_from(declared).unwrap_or(usize::MAX),
+                limit: max_entries,
+            });
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Central directory
+// ---------------------------------------------------------------------------
+
+/// One central directory entry, with offsets relative to the input start.
+#[derive(Debug, Clone, Copy)]
+struct Entry<'a> {
+    /// Raw name bytes from the central directory.
+    raw: &'a [u8],
+    /// The name, when the entry is addressable by its raw UTF-8 bytes.
+    name: Option<&'a str>,
+    flags: u16,
+    method: u16,
+    time: u16,
+    date: u16,
+    crc: u32,
+    compressed: u64,
+    uncompressed: u64,
+    header_start: u64,
+    /// The end of the bytes that the entry may use: the next local header or
+    /// the central directory start, whichever comes first.
+    end: u64,
+}
+
+struct Directory<'a> {
+    entries: Vec<Entry<'a>>,
+    start: u64,
+}
+
+/// Parses the central directory that the record at `eocd` describes.
+fn parse_directory(bytes: &[u8], eocd: usize) -> Option<Directory<'_>> {
+    let mut fields = Fields::at(bytes, eocd + 10)?;
+    let mut count = u64::from(fields.u16()?);
+    let mut size = u64::from(fields.u32()?);
+    let mut offset = u64::from(fields.u32()?);
+    let mut end = eocd;
+    if let Some(record) = zip64_eocd(bytes, eocd) {
+        let mut fields = Fields::at(bytes, record + 32)?;
+        count = fields.u64()?;
+        size = fields.u64()?;
+        offset = fields.u64()?;
+        end = record;
+    }
+    // Bytes in front of the archive (for example a self-extractor stub) move
+    // every offset by the same amount.
+    let start = (end as u64).checked_sub(size)?;
+    let prefix = start.checked_sub(offset)?;
+    let directory = bytes.get(usize::try_from(start).ok()?..end)?;
+    let count = usize::try_from(count).ok()?;
+    if count > directory.len() / CENTRAL_LEN {
+        return None;
+    }
+    let mut fields = Fields { rest: directory };
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        entries.push(parse_central_entry(&mut fields, prefix)?);
+    }
+    Some(Directory { entries, start })
+}
+
+fn parse_central_entry<'a>(fields: &mut Fields<'a>, prefix: u64) -> Option<Entry<'a>> {
+    if fields.u32()? != CENTRAL_SIG {
+        return None;
+    }
+    fields.take(4)?; // version made by, version needed
+    let flags = fields.u16()?;
+    let method = fields.u16()?;
+    let time = fields.u16()?;
+    let date = fields.u16()?;
+    let crc = fields.u32()?;
+    let mut compressed = u64::from(fields.u32()?);
+    let mut uncompressed = u64::from(fields.u32()?);
+    let name_len = usize::from(fields.u16()?);
+    let extra_len = usize::from(fields.u16()?);
+    let comment_len = usize::from(fields.u16()?);
+    fields.take(8)?; // disk number, internal attributes, external attributes
+    let mut offset = u64::from(fields.u32()?);
+    let raw = fields.take(name_len)?;
+    let extra = fields.take(extra_len)?;
+    fields.take(comment_len)?;
+
+    let sentinels = [&mut uncompressed, &mut compressed, &mut offset];
+    if sentinels.iter().any(|value| **value == SENTINEL32) {
+        let mut zip64 = Fields {
+            rest: extra_field(extra, ZIP64_EXTRA_ID)?,
+        };
+        for value in sentinels {
+            if *value == SENTINEL32 {
+                *value = zip64.u64()?;
+            }
+        }
+    }
+
+    Some(Entry {
+        raw,
+        name: addressable_name(raw, flags, extra),
+        flags,
+        method,
+        time,
+        date,
+        crc,
+        compressed,
+        uncompressed,
+        header_start: offset.checked_add(prefix)?,
+        end: 0,
+    })
+}
+
+/// Returns the name when the raw bytes are the exact entry name: UTF-8 bytes
+/// with flag bit 11, or plain ASCII. Other names are CP437 text that other
+/// readers transcode, so a lookup by raw bytes would be ambiguous.
+fn addressable_name<'a>(raw: &'a [u8], flags: u16, extra: &[u8]) -> Option<&'a str> {
+    let name = std::str::from_utf8(raw).ok()?;
+    if flags & FLAG_UTF8 != 0 {
+        return Some(name);
+    }
+    (name.is_ascii() && !unicode_path_overrides(raw, extra)).then_some(name)
+}
+
+/// Returns `true` when a current Info-ZIP Unicode Path extra field (0x7075)
+/// names the entry differently from its raw name.
+fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
+    let Some(mut field) = extra_field(extra, UNICODE_PATH_EXTRA_ID).map(|rest| Fields { rest })
+    else {
+        return false;
+    };
+    match (field.array::<1>(), field.u32()) {
+        (Some([1]), Some(crc)) => crc == crc32_bytes(raw) && field.rest != raw,
+        _ => false,
+    }
+}
+
+/// Sets each entry end to the next local header start or to the directory
+/// start. Entries that share a local header get no data, so overlapping
+/// entries cannot reuse compressed bytes.
+fn set_entry_ends(entries: &mut [Entry<'_>], directory_start: u64) {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_unstable_by_key(|&idx| entries[idx].header_start);
+    let starts: Vec<u64> = order.iter().map(|&idx| entries[idx].header_start).collect();
+    for (pos, &idx) in order.iter().enumerate() {
+        let start = starts[pos];
+        let shared = pos.checked_sub(1).is_some_and(|prev| starts[prev] == start);
+        let next = starts.get(pos + 1).copied().unwrap_or(directory_start);
+        entries[idx].end = if shared || next == start {
+            start
+        } else {
+            next.min(directory_start)
+        };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------
+
 /// A bounded, read-only ZIP archive backed by an in-memory byte slice.
 pub struct Archive<'a> {
-    zip: ZipArchive<Cursor<&'a [u8]>>,
+    bytes: &'a [u8],
     limits: ArchiveLimits,
-    entry_ends: Vec<u64>,
+    entries: Vec<Entry<'a>>,
+    index: HashMap<&'a str, usize>,
     used: u64,
-    addressable: Vec<bool>,
-    names: Vec<Option<String>>,
-}
-
-/// Pre-checks the raw ZIP End of Central Directory (and ZIP64 EOCD when present)
-/// entry count before calling `ZipArchive::new`, preventing unbounded central
-/// directory allocation on crafted archives.
-fn precheck_eocd_entry_count(bytes: &[u8], max_entries: usize) -> Result<(), ArchiveError> {
-    const EOCD_MIN_LEN: usize = 22;
-    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-
-    if bytes.len() < EOCD_MIN_LEN {
-        return Ok(());
-    }
-    let min_pos = bytes.len().saturating_sub(EOCD_MIN_LEN + 65_536);
-    for pos in (min_pos..=bytes.len() - EOCD_MIN_LEN).rev() {
-        if bytes[pos..pos + 4] == EOCD_SIG {
-            let comment_len = usize::from(u16::from_le_bytes([bytes[pos + 20], bytes[pos + 21]]));
-            if comment_len <= bytes.len() - pos - EOCD_MIN_LEN {
-                precheck_eocd_candidate(bytes, pos, max_entries)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn precheck_eocd_candidate(
-    bytes: &[u8],
-    eocd_pos: usize,
-    max_entries: usize,
-) -> Result<(), ArchiveError> {
-    const ZIP64_LOC_LEN: usize = 20;
-    const ZIP64_LOC_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
-    const ZIP64_EOCD_MIN_LEN: usize = 56;
-    const ZIP64_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
-
-    // Check for ZIP64 EOCD locator immediately before the standard EOCD.
-    if let Some(loc_pos) = eocd_pos.checked_sub(ZIP64_LOC_LEN)
-        && bytes[loc_pos..loc_pos + 4] == ZIP64_LOC_SIG
-    {
-        let z64_off = u64::from_le_bytes([
-            bytes[loc_pos + 8],
-            bytes[loc_pos + 9],
-            bytes[loc_pos + 10],
-            bytes[loc_pos + 11],
-            bytes[loc_pos + 12],
-            bytes[loc_pos + 13],
-            bytes[loc_pos + 14],
-            bytes[loc_pos + 15],
-        ]);
-        if let Ok(off) = usize::try_from(z64_off)
-            && off
-                .checked_add(ZIP64_EOCD_MIN_LEN)
-                .is_some_and(|end| end <= loc_pos)
-            && bytes[off..off + 4] == ZIP64_EOCD_SIG
-        {
-            let disk_entries = u64::from_le_bytes([
-                bytes[off + 24],
-                bytes[off + 25],
-                bytes[off + 26],
-                bytes[off + 27],
-                bytes[off + 28],
-                bytes[off + 29],
-                bytes[off + 30],
-                bytes[off + 31],
-            ]);
-            let total_entries = u64::from_le_bytes([
-                bytes[off + 32],
-                bytes[off + 33],
-                bytes[off + 34],
-                bytes[off + 35],
-                bytes[off + 36],
-                bytes[off + 37],
-                bytes[off + 38],
-                bytes[off + 39],
-            ]);
-            let declared = disk_entries.max(total_entries);
-            if declared > max_entries as u64 {
-                return Err(ArchiveError::TooManyEntries {
-                    count: usize::try_from(declared).unwrap_or(usize::MAX),
-                    limit: max_entries,
-                });
-            }
-            return Ok(());
-        }
-    }
-
-    let disk_entries = usize::from(u16::from_le_bytes([
-        bytes[eocd_pos + 8],
-        bytes[eocd_pos + 9],
-    ]));
-    let total_entries = usize::from(u16::from_le_bytes([
-        bytes[eocd_pos + 10],
-        bytes[eocd_pos + 11],
-    ]));
-    let declared = disk_entries.max(total_entries);
-    if declared > max_entries {
-        return Err(ArchiveError::TooManyEntries {
-            count: declared,
-            limit: max_entries,
-        });
-    }
-    Ok(())
 }
 
 impl<'a> Archive<'a> {
@@ -278,83 +538,44 @@ impl<'a> Archive<'a> {
                 .min(size.saturating_mul(ratio).max(RATIO_CHECK_MIN_BYTES));
         }
         precheck_eocd_entry_count(bytes, limits.max_entries)?;
-        let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|err| match err {
-            zip::result::ZipError::InvalidArchive(_) => ArchiveError::NoCentralDirectory,
-            other => ArchiveError::Corrupt {
-                name: Text::default(),
-                detail: other.to_string().into(),
-            },
-        })?;
-        let count = zip.len();
+        let Directory { mut entries, start } = eocd_candidates(bytes)
+            .take(MAX_EOCD_ATTEMPTS)
+            .find_map(|eocd| parse_directory(bytes, eocd))
+            .ok_or(ArchiveError::NoCentralDirectory)?;
+        let count = entries.len();
         if count > limits.max_entries {
             return Err(ArchiveError::TooManyEntries {
                 count,
                 limit: limits.max_entries,
             });
         }
-        if zip.has_duplicate_names() {
+        let mut seen = HashSet::with_capacity(count);
+        if !entries.iter().all(|entry| seen.insert(entry.raw)) {
             return Err(ArchiveError::DuplicateNames);
         }
-
-        let directory_start = zip.central_directory_start();
-        let mut entries: Vec<_> = (0..count)
-            .filter_map(|idx| {
-                zip.by_index_data(idx)
-                    .ok()
-                    .map(|entry| (entry.header_start(), idx))
-            })
+        set_entry_ends(&mut entries, start);
+        let index = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| Some((entry.name?, idx)))
             .collect();
-        entries.sort_unstable();
-        let mut entry_ends = vec![directory_start; count];
-        for pair in entries.windows(2) {
-            let [(_, idx), (next_start, _)] = pair else {
-                continue;
-            };
-            entry_ends[*idx] = directory_start.min(*next_start);
-        }
-
-        let mut addressable = Vec::with_capacity(count);
-        let mut names = Vec::with_capacity(count);
-        for idx in 0..count {
-            let (is_addr, name) = match zip.by_index_raw(idx) {
-                Ok(file) => {
-                    let raw = file.name_raw();
-                    // An entry with non-ASCII bytes is only addressable if the
-                    // UTF-8 flag was set (so `file.name()` equals the raw UTF-8
-                    // bytes without CP437 transcoding or Info-ZIP substitution).
-                    let raw_utf8 = std::str::from_utf8(raw).ok();
-                    let decoded = file.name().ok();
-                    let ok = matches!((raw_utf8, decoded), (Some(r), Some(d)) if r == d.as_ref());
-                    if ok {
-                        (true, raw_utf8.map(str::to_owned))
-                    } else {
-                        (false, None)
-                    }
-                }
-                Err(_) => (false, None),
-            };
-            addressable.push(is_addr);
-            names.push(name);
-        }
-
         Ok(Self {
-            zip,
+            bytes,
             limits,
-            entry_ends,
+            entries,
+            index,
             used: 0,
-            addressable,
-            names,
         })
     }
 
     /// Returns the total number of entries in the archive.
     pub fn len(&self) -> usize {
-        self.zip.len()
+        self.entries.len()
     }
 
     /// Returns `true` if the archive has no entries.
     pub fn is_empty(&self) -> bool {
-        self.zip.is_empty()
+        self.entries.is_empty()
     }
 
     /// Returns the cumulative decompressed bytes read so far.
@@ -364,39 +585,34 @@ impl<'a> Archive<'a> {
 
     /// Returns `true` if an addressable entry with exact raw name `name` exists.
     pub fn contains(&self, name: &str) -> bool {
-        self.addressable_index(name).is_some()
+        self.index.contains_key(name)
     }
 
     /// Returns all addressable entry names in archive order.
     pub fn entry_names(&self) -> Vec<&str> {
-        self.names.iter().filter_map(|opt| opt.as_deref()).collect()
+        self.entries.iter().filter_map(|entry| entry.name).collect()
     }
 
     /// Returns the DOS modification time of the entry as Unix seconds.
     pub fn entry_modified(&self, idx: usize) -> Option<i64> {
-        let dt = self.zip.by_index_data(idx).ok()?.last_modified()?;
+        let entry = self.entries.get(idx)?;
+        let [year, month, day, hour, minute, second] = dos_date_time(entry.date, entry.time)?;
         // Days since 1970-01-01, with March as the first month of the year.
-        let month = i64::from(dt.month());
-        let year = i64::from(dt.year()) - i64::from(month <= 2);
+        let year = year - i64::from(month <= 2);
         let era = year.div_euclid(400);
         let year_of_era = year.rem_euclid(400);
         let month_from_march = if month > 2 { month - 3 } else { month + 9 };
-        let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(dt.day()) - 1;
+        let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
         let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
             + day_of_year
             - 719_468;
-        Some(
-            days * 86_400
-                + i64::from(dt.hour()) * 3600
-                + i64::from(dt.minute()) * 60
-                + i64::from(dt.second()),
-        )
+        Some(days * 86_400 + hour * 3600 + minute * 60 + second)
     }
 
     /// Reads an entry by exact raw name. Returns `Ok(None)` if absent or not
     /// addressable. Enforces `max_entry`, `max_total`, and `max_ratio`.
     pub fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, ArchiveError> {
-        let Some(idx) = self.addressable_index(name) else {
+        let Some(&idx) = self.index.get(name) else {
             return Ok(None);
         };
         self.read_index(idx).map(Some)
@@ -404,50 +620,76 @@ impl<'a> Archive<'a> {
 
     /// Reads the entry at `idx`, enforcing per-entry, cumulative, and ratio limits.
     pub fn read_index(&mut self, idx: usize) -> Result<Vec<u8>, ArchiveError> {
-        let display_name = self
-            .names
+        let entry = *self
+            .entries
             .get(idx)
-            .and_then(|n| n.as_deref())
-            .unwrap_or("")
-            .to_owned();
-        let mut file = self
-            .zip
-            .by_index(idx)
-            .map_err(|err| ArchiveError::Corrupt {
-                name: display_name.clone().into(),
-                detail: err.to_string().into(),
-            })?;
+            .ok_or_else(|| corrupt("", format!("no entry at index {idx}")))?;
+        let name = entry.name.unwrap_or("");
+        if entry.flags & FLAG_ENCRYPTED != 0 {
+            return Err(corrupt(name, "encrypted entries are not supported"));
+        }
+        let data = entry_data(self.bytes, &entry).map_err(|detail| corrupt(name, detail))?;
+        let mut reader: Box<dyn Read + 'a> = match entry.method {
+            STORED => Box::new(data),
+            DEFLATED => Box::new(DeflateDecoder::new(data)),
+            method => {
+                return Err(corrupt(
+                    name,
+                    format!("unsupported compression method {method}"),
+                ));
+            }
+        };
 
-        let data_start = file.data_start().unwrap_or(self.entry_ends[idx]);
-        let compressed_size = file
-            .compressed_size()
-            .min(self.entry_ends[idx].saturating_sub(data_start));
+        let compressed = data.len() as u64;
+        let declared = entry.uncompressed;
         let remaining_total = self.limits.max_total.saturating_sub(self.used);
+        // Reject a declared size over a limit before any byte inflates.
+        if let Some(max_ratio) = self.limits.max_ratio
+            && declared > RATIO_CHECK_MIN_BYTES
+        {
+            let ratio = declared.div_ceil(compressed.max(1));
+            if ratio > max_ratio {
+                return Err(ArchiveError::CompressionRatioExceeded {
+                    name: name.into(),
+                    ratio,
+                    limit: max_ratio,
+                });
+            }
+        }
+        if declared > self.limits.max_entry {
+            return Err(ArchiveError::EntryTooLarge {
+                name: name.into(),
+                limit: self.limits.max_entry,
+            });
+        }
+        if declared > remaining_total {
+            return Err(ArchiveError::TotalTooLarge {
+                limit: self.limits.max_total,
+            });
+        }
         let read_cap = self.limits.max_entry.min(remaining_total);
+        // Reading one byte past the smaller bound detects a size that lies
+        // and an entry that is too large, before a large buffer exists.
+        let read_limit = declared.min(read_cap).saturating_add(1);
 
         // Pre-allocate conservatively (never trusting a huge declared size).
-        let declared = file.size();
         let initial_cap =
             usize::try_from(declared.min(read_cap).min(MAX_PREALLOC_BYTES)).unwrap_or(0);
         let mut buf = Vec::with_capacity(initial_cap);
         let mut actual: u64 = 0;
+        let mut crc = flate2::Crc::new();
         let mut chunk = [0u8; 32 * 1024];
 
-        while actual < declared {
-            let remaining =
-                (declared - actual).min(read_cap.saturating_sub(actual).saturating_add(1));
+        while actual < read_limit {
             let chunk_len = chunk
                 .len()
-                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-            let n = file
-                .read(&mut chunk[..chunk_len])
-                .map_err(|err| ArchiveError::Corrupt {
-                    name: display_name.clone().into(),
-                    detail: err.to_string().into(),
-                })?;
-            if n == 0 {
-                break;
-            }
+                .min(usize::try_from(read_limit - actual).unwrap_or(usize::MAX));
+            let n = match reader.read(&mut chunk[..chunk_len]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(corrupt(name, error.to_string())),
+            };
             let n64 = n as u64;
             actual = actual.saturating_add(n64);
             // Charge inflated bytes immediately so failed reads (CRC/ratio/limit)
@@ -456,18 +698,17 @@ impl<'a> Archive<'a> {
 
             if actual > self.limits.max_entry {
                 return Err(ArchiveError::EntryTooLarge {
-                    name: display_name.into(),
+                    name: name.into(),
                     limit: self.limits.max_entry,
                 });
             }
             if let Some(max_ratio) = self.limits.max_ratio
                 && actual > RATIO_CHECK_MIN_BYTES
             {
-                let denom = compressed_size.max(1);
-                let ratio = actual.div_ceil(denom);
+                let ratio = actual.div_ceil(compressed.max(1));
                 if ratio > max_ratio {
                     return Err(ArchiveError::CompressionRatioExceeded {
-                        name: display_name.into(),
+                        name: name.into(),
                         ratio,
                         limit: max_ratio,
                     });
@@ -478,44 +719,116 @@ impl<'a> Archive<'a> {
                     limit: self.limits.max_total,
                 });
             }
+            if actual > declared {
+                break;
+            }
             if buf.len().saturating_add(n) > buf.capacity()
                 && let Some(extra) = next_zip_buffer_extra(buf.len(), n, declared, read_cap)
             {
                 buf.reserve_exact(extra);
             }
             buf.extend_from_slice(&chunk[..n]);
+            crc.update(&chunk[..n]);
         }
 
         if actual != declared {
-            return Err(ArchiveError::Corrupt {
-                name: display_name.into(),
-                detail: "entry size does not match the declared uncompressed size".into(),
-            });
+            return Err(corrupt(
+                name,
+                "entry size does not match the declared uncompressed size",
+            ));
         }
-        // The ZIP reader probes at most one byte past the declared size in
-        // read_to_end. Probing into a tiny tail buffer preserves that byte
-        // accounting while avoiding doubling `buf` when it is at exact capacity.
-        let mut tail = Vec::new();
-        let result = file.read_to_end(&mut tail);
-        self.used = self.used.saturating_add(tail.len() as u64);
-        result.map_err(|error| ArchiveError::Corrupt {
-            name: display_name.into(),
-            detail: error.to_string().into(),
-        })?;
-        if !tail.is_empty() {
-            buf.extend_from_slice(&tail);
+        if crc.sum() != entry.crc {
+            return Err(corrupt(name, "CRC-32 does not match the central directory"));
         }
         Ok(buf)
     }
+}
 
-    fn addressable_index(&self, name: &str) -> Option<usize> {
-        let idx = self.zip.index_for_name_raw(name.as_bytes())?;
-        if self.addressable.get(idx).copied().unwrap_or(false) {
-            Some(idx)
-        } else {
-            None
+/// Returns the compressed bytes of `entry` after its local header.
+///
+/// The local header must agree with the central directory: the signature,
+/// the compression method, the flag bits of [`FLAGS_MUST_MATCH`], the name,
+/// and the CRC and sizes. With flag bit 3, the local CRC and sizes may be
+/// zero, and the central directory values apply. The whole compressed range
+/// must end before the next entry or the central directory.
+fn entry_data<'a>(bytes: &'a [u8], entry: &Entry<'_>) -> Result<&'a [u8], &'static str> {
+    const OUT_OF_BOUNDS: &str = "local file header is invalid or out of bounds";
+    let start = usize::try_from(entry.header_start).map_err(|_| OUT_OF_BOUNDS)?;
+    let end = usize::try_from(entry.end).map_err(|_| OUT_OF_BOUNDS)?;
+    let mut fields = Fields {
+        rest: bytes.get(start..end).ok_or(OUT_OF_BOUNDS)?,
+    };
+    let mut header = || -> Option<_> {
+        if fields.u32()? != LOCAL_SIG {
+            return None;
         }
+        fields.take(2)?; // version needed
+        let flags = fields.u16()?;
+        let method = fields.u16()?;
+        fields.take(4)?; // time, date
+        let crc = fields.u32()?;
+        let compressed = u64::from(fields.u32()?);
+        let uncompressed = u64::from(fields.u32()?);
+        let name_len = usize::from(fields.u16()?);
+        let extra_len = usize::from(fields.u16()?);
+        let name = fields.take(name_len)?;
+        let extra = fields.take(extra_len)?;
+        Some((flags, method, crc, compressed, uncompressed, name, extra))
+    };
+    let (flags, method, crc, compressed, uncompressed, name, extra) =
+        header().ok_or(OUT_OF_BOUNDS)?;
+    if method != entry.method {
+        return Err("local header compression method does not match the central directory");
     }
+    if (flags ^ entry.flags) & FLAGS_MUST_MATCH != 0 {
+        return Err("local header flags do not match the central directory");
+    }
+    if name != entry.raw {
+        return Err("local header name does not match the central directory");
+    }
+    let (compressed, uncompressed) = if compressed == SENTINEL32 || uncompressed == SENTINEL32 {
+        // A local ZIP64 extra field holds both sizes.
+        let mut zip64 = Fields {
+            rest: extra_field(extra, ZIP64_EXTRA_ID).ok_or(OUT_OF_BOUNDS)?,
+        };
+        let uncompressed = zip64.u64().ok_or(OUT_OF_BOUNDS)?;
+        let compressed = zip64.u64().ok_or(OUT_OF_BOUNDS)?;
+        (compressed, uncompressed)
+    } else {
+        (compressed, uncompressed)
+    };
+    let agrees =
+        |local: u64, central: u64| local == central || (flags & FLAG_DESCRIPTOR != 0 && local == 0);
+    if !agrees(u64::from(crc), u64::from(entry.crc))
+        || !agrees(compressed, entry.compressed)
+        || !agrees(uncompressed, entry.uncompressed)
+    {
+        return Err("local header CRC-32 or sizes do not match the central directory");
+    }
+    let len = usize::try_from(entry.compressed).map_err(|_| OUT_OF_BOUNDS)?;
+    fields
+        .take(len)
+        .ok_or("compressed data runs past the next entry or the central directory")
+}
+
+/// Decodes a DOS date and time into year, month, day, hour, minute, and
+/// second. Returns `None` for a value that is not a valid calendar time.
+fn dos_date_time(date: u16, time: u16) -> Option<[i64; 6]> {
+    let year = (date >> 9) + 1980;
+    let month = (date >> 5) & 0x0F;
+    let day = date & 0x1F;
+    let hour = time >> 11;
+    let minute = (time >> 5) & 0x3F;
+    let second = (time & 0x1F) * 2;
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u16::from(leap),
+        _ => return None,
+    };
+    let valid = (1..=max_day).contains(&day) && hour <= 23 && minute <= 59 && second <= 60;
+    valid.then(|| [year, month, day, hour, minute, second.min(58)].map(i64::from))
 }
 
 /// Maximum initial pre-allocation and minimum geometric growth step when reading a ZIP entry.
@@ -539,10 +852,128 @@ fn next_zip_buffer_extra(
     (extra >= needed).then_some(extra)
 }
 
+// ---------------------------------------------------------------------------
+// Writer
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Stored,
+    Deflated,
+    /// `Deflated` when compression reduces the size, otherwise `Stored`.
+    Smallest,
+}
+
+/// The header fields of one written entry.
+struct Record {
+    method: u16,
+    flags: u16,
+    time: u16,
+    date: u16,
+    crc: u32,
+    compressed: u64,
+    uncompressed: u64,
+    offset: u64,
+    /// Both sizes go in a ZIP64 extra field.
+    zip64_sizes: bool,
+}
+
+impl Record {
+    fn zip64_offset(&self) -> bool {
+        self.offset >= SENTINEL32
+    }
+
+    fn version_needed(&self) -> u16 {
+        if self.zip64_sizes || self.zip64_offset() {
+            45
+        } else if self.method == DEFLATED {
+            20
+        } else {
+            10
+        }
+    }
+
+    fn size32(&self, size: u64) -> u32 {
+        if self.zip64_sizes {
+            u32::MAX
+        } else {
+            u32::try_from(size).unwrap_or(u32::MAX)
+        }
+    }
+
+    /// Writes the fields that local and central headers share, from
+    /// "version needed" to the uncompressed size.
+    fn put_common(&self, out: &mut Vec<u8>) {
+        put16(out, self.version_needed());
+        put16(out, self.flags);
+        put16(out, self.method);
+        put16(out, self.time);
+        put16(out, self.date);
+        put32(out, self.crc);
+        put32(out, self.size32(self.compressed));
+        put32(out, self.size32(self.uncompressed));
+    }
+
+    fn local_header(&self, name: &[u8], name_len: u16, out: &mut Vec<u8>) {
+        put32(out, LOCAL_SIG);
+        self.put_common(out);
+        put16(out, name_len);
+        put16(out, if self.zip64_sizes { 20 } else { 0 });
+        out.extend_from_slice(name);
+        if self.zip64_sizes {
+            put16(out, ZIP64_EXTRA_ID);
+            put16(out, 16);
+            put64(out, self.uncompressed);
+            put64(out, self.compressed);
+        }
+    }
+
+    fn central_header(&self, name: &[u8], name_len: u16, out: &mut Vec<u8>) {
+        let zip64_len =
+            if self.zip64_sizes { 16 } else { 0 } + if self.zip64_offset() { 8 } else { 0 };
+        put32(out, CENTRAL_SIG);
+        put16(out, HOST_UNIX | self.version_needed());
+        self.put_common(out);
+        put16(out, name_len);
+        put16(out, if zip64_len == 0 { 0 } else { 4 + zip64_len });
+        put16(out, 0); // comment length
+        put16(out, 0); // disk number
+        put16(out, 0); // internal attributes
+        put32(out, UNIX_FILE_MODE << 16);
+        put32(out, u32::try_from(self.offset).unwrap_or(u32::MAX));
+        out.extend_from_slice(name);
+        if zip64_len != 0 {
+            put16(out, ZIP64_EXTRA_ID);
+            put16(out, zip64_len);
+            if self.zip64_sizes {
+                put64(out, self.uncompressed);
+                put64(out, self.compressed);
+            }
+            if self.zip64_offset() {
+                put64(out, self.offset);
+            }
+        }
+    }
+}
+
+/// The largest DEFLATE output for `len` input bytes (zlib `compressBound`).
+fn deflate_bound(len: u64) -> u64 {
+    len + (len >> 12) + (len >> 14) + (len >> 25) + 13
+}
+
+fn deflate_into(out: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
+    let mut encoder = DeflateEncoder::new(out, Compression::default());
+    encoder.write_all(bytes)?;
+    encoder.finish().map(drop)
+}
+
 /// Deterministic ZIP archive writer supporting uncompressed `Stored` first
 /// entries (such as ODF/EPUB `mimetype`) and `Deflated` entries.
 pub struct ArchiveWriter {
-    zip: ZipWriter<Cursor<Vec<u8>>>,
+    out: Vec<u8>,
+    central: Vec<u8>,
+    count: u64,
+    names: HashSet<String>,
     remaining_input: u64,
 }
 
@@ -561,7 +992,10 @@ impl ArchiveWriter {
     /// Creates a writer with a limit on the total uncompressed entry bytes.
     pub fn with_input_limit(max: u64) -> Self {
         Self {
-            zip: ZipWriter::new(Cursor::new(Vec::new())),
+            out: Vec::new(),
+            central: Vec::new(),
+            count: 0,
+            names: HashSet::new(),
             remaining_input: max,
         }
     }
@@ -579,7 +1013,7 @@ impl ArchiveWriter {
         bytes: &[u8],
         unix_seconds: Option<i64>,
     ) -> Result<(), ArchiveError> {
-        self.write_entry(name, bytes, CompressionMethod::Stored, unix_seconds)
+        self.write_entry(name, bytes, Method::Stored, unix_seconds)
     }
 
     /// Writes a `Deflated` entry with the deterministic default DOS timestamp.
@@ -594,7 +1028,7 @@ impl ArchiveWriter {
         bytes: &[u8],
         unix_seconds: Option<i64>,
     ) -> Result<(), ArchiveError> {
-        self.write_entry(name, bytes, CompressionMethod::Deflated, unix_seconds)
+        self.write_entry(name, bytes, Method::Deflated, unix_seconds)
     }
 
     /// Writes a deflated entry when compression reduces the size.
@@ -605,87 +1039,139 @@ impl ArchiveWriter {
         bytes: &[u8],
         unix_seconds: Option<i64>,
     ) -> Result<(), ArchiveError> {
-        // A temporary ZIP lets the same encoder produce and measure the
-        // deflated data before this writer adds the entry.
-        let mut trial = Self::with_input_limit(self.remaining_input);
-        trial.write_deflated_with_time(name, bytes, unix_seconds)?;
-        let remaining = trial.remaining_input;
-        let zip_error = |error: zip::result::ZipError| ArchiveError::Write {
-            detail: error.to_string().into(),
-        };
-        let mut trial = ZipArchive::new(Cursor::new(trial.finish()?)).map_err(zip_error)?;
-        let entry = trial.by_index_raw(0).map_err(zip_error)?;
-        if entry.compressed_size() >= bytes.len() as u64 {
-            return self.write_stored_with_time(name, bytes, unix_seconds);
-        }
-        self.zip.raw_copy_file(entry).map_err(zip_error)?;
-        self.remaining_input = remaining;
-        Ok(())
+        self.write_entry(name, bytes, Method::Smallest, unix_seconds)
     }
 
     fn write_entry(
         &mut self,
         name: &str,
         bytes: &[u8],
-        method: CompressionMethod,
+        method: Method,
         unix_seconds: Option<i64>,
     ) -> Result<(), ArchiveError> {
         let remaining = self
             .remaining_input
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| ArchiveError::Write {
-                detail: "ZIP input exceeds the uncompressed byte limit".into(),
-            })?;
-        let dt = unix_seconds
-            .map(unix_seconds_to_dos_datetime)
-            .unwrap_or_default();
-        let options = SimpleFileOptions::default()
-            .compression_method(method)
-            .last_modified_time(dt)
-            .large_file(bytes.len() >= (u32::MAX as usize));
-        self.zip
-            .start_file(name, options)
-            .map_err(|err| ArchiveError::Write {
-                detail: err.to_string().into(),
-            })?;
-        self.zip
-            .write_all(bytes)
-            .map_err(|err| ArchiveError::Write {
-                detail: err.to_string().into(),
-            })?;
+            .ok_or_else(|| write_error("ZIP input exceeds the uncompressed byte limit"))?;
+        if self.names.contains(name) {
+            return Err(write_error(format!("duplicate ZIP entry name '{name}'")));
+        }
+        let name_len = u16::try_from(name.len())
+            .map_err(|_| write_error("ZIP entry name is longer than 65535 bytes"))?;
+        let (time, date) = unix_seconds.map_or(DOS_EPOCH, unix_seconds_to_dos_datetime);
+        let uncompressed = bytes.len() as u64;
+        let start = self.out.len();
+        let mut record = Record {
+            method: STORED,
+            flags: if name.is_ascii() { 0 } else { FLAG_UTF8 },
+            time,
+            date,
+            crc: crc32_bytes(bytes),
+            compressed: uncompressed,
+            uncompressed,
+            offset: start as u64,
+            zip64_sizes: uncompressed >= SENTINEL32,
+        };
+
+        if method != Method::Stored {
+            // The header goes first with a placeholder size, so the encoder
+            // writes straight into the archive buffer.
+            record.method = DEFLATED;
+            record.zip64_sizes = deflate_bound(uncompressed) >= SENTINEL32;
+            record.local_header(name.as_bytes(), name_len, &mut self.out);
+            let data_start = self.out.len();
+            if let Err(error) = deflate_into(&mut self.out, bytes) {
+                self.out.truncate(start);
+                return Err(write_error(error.to_string()));
+            }
+            record.compressed = (self.out.len() - data_start) as u64;
+            if method == Method::Smallest && record.compressed >= uncompressed {
+                self.out.truncate(start);
+                record.method = STORED;
+                record.compressed = uncompressed;
+                record.zip64_sizes = uncompressed >= SENTINEL32;
+            } else {
+                let mut header = Vec::with_capacity(data_start - start);
+                record.local_header(name.as_bytes(), name_len, &mut header);
+                if let Some(slot) = self.out.get_mut(start..data_start) {
+                    slot.copy_from_slice(&header);
+                }
+            }
+        }
+        if record.method == STORED {
+            record.local_header(name.as_bytes(), name_len, &mut self.out);
+            self.out.extend_from_slice(bytes);
+        }
+
+        record.central_header(name.as_bytes(), name_len, &mut self.central);
+        self.count += 1;
+        self.names.insert(name.to_owned());
         self.remaining_input = remaining;
         Ok(())
     }
 
     /// Finishes the ZIP archive and returns the complete byte buffer.
-    pub fn finish(self) -> Result<Vec<u8>, ArchiveError> {
-        let cursor = self.zip.finish().map_err(|err| ArchiveError::Write {
-            detail: err.to_string().into(),
-        })?;
-        Ok(cursor.into_inner())
+    pub fn finish(mut self) -> Result<Vec<u8>, ArchiveError> {
+        let offset = self.out.len() as u64;
+        let size = self.central.len() as u64;
+        self.out.append(&mut self.central);
+        let count16 = u16::try_from(self.count)
+            .ok()
+            .filter(|&count| count != SENTINEL16);
+        let size32 = u32::try_from(size).ok().filter(|&size| size != u32::MAX);
+        let offset32 = u32::try_from(offset)
+            .ok()
+            .filter(|&offset| offset != u32::MAX);
+        let out = &mut self.out;
+        if count16.is_none() || size32.is_none() || offset32.is_none() {
+            let record = out.len() as u64;
+            put32(out, ZIP64_EOCD_SIG);
+            put64(out, (ZIP64_EOCD_LEN - 12) as u64);
+            put16(out, HOST_UNIX | 45);
+            put16(out, 45);
+            put32(out, 0); // this disk
+            put32(out, 0); // disk with the central directory
+            put64(out, self.count);
+            put64(out, self.count);
+            put64(out, size);
+            put64(out, offset);
+            put32(out, ZIP64_LOCATOR_SIG);
+            put32(out, 0); // disk with the ZIP64 record
+            put64(out, record);
+            put32(out, 1); // total disks
+        }
+        put32(out, EOCD_SIG);
+        put16(out, 0); // this disk
+        put16(out, 0); // disk with the central directory
+        put16(out, count16.unwrap_or(SENTINEL16));
+        put16(out, count16.unwrap_or(SENTINEL16));
+        put32(out, size32.unwrap_or(u32::MAX));
+        put32(out, offset32.unwrap_or(u32::MAX));
+        put16(out, 0); // comment length
+        Ok(self.out)
     }
 }
 
-/// Converts a UTC Unix timestamp to a ZIP DOS [`DateTime`], clamping years to
-/// the valid DOS range `1980..=2107`.
-fn unix_seconds_to_dos_datetime(unix_seconds: i64) -> DateTime {
+/// Converts a UTC Unix timestamp to a DOS `(time, date)` pair, clamping years
+/// to the valid DOS range `1980..=2107`. DOS times have 2-second resolution.
+fn unix_seconds_to_dos_datetime(unix_seconds: i64) -> (u16, u16) {
     // 1980-01-01 00:00:00 UTC is 315532800.
     const MIN_DOS_UNIX: i64 = 315_532_800;
     // 2107-12-31 23:59:58 UTC.
     const MAX_DOS_UNIX: i64 = 4_354_819_198;
     let secs = unix_seconds.clamp(MIN_DOS_UNIX, MAX_DOS_UNIX);
     let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400) as u32;
-    let hour = (secs_of_day / 3600) as u8;
-    let minute = ((secs_of_day % 3600) / 60) as u8;
-    let second = (secs_of_day % 60) as u8;
-
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = (secs_of_day / 3600) as u16;
+    let minute = ((secs_of_day % 3600) / 60) as u16;
+    let second = (secs_of_day % 60) as u16;
     let (year, month, day) = civil_date(days);
-    DateTime::from_date_and_time(year as u16, month, day, hour, minute, second).unwrap_or_default()
+    let time = (hour << 11) | (minute << 5) | (second / 2);
+    let date = (((year - 1980) as u16) << 9) | (u16::from(month) << 5) | u16::from(day);
+    (time, date)
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -699,6 +1185,96 @@ mod tests {
             }
         }
         w.finish().unwrap_or_default()
+    }
+
+    /// Returns the central directory offset from an archive without a comment.
+    fn central_start(bytes: &[u8]) -> usize {
+        let eocd = bytes.len() - EOCD_LEN;
+        le_u32(bytes, eocd + 16).unwrap() as usize
+    }
+
+    /// A hand-built entry for archives that the writer cannot produce.
+    /// The offset of the name in a local header at the archive start.
+    const LOCAL_HEADER_NAME: usize = 30;
+
+    struct Raw<'a> {
+        name: &'a [u8],
+        flags: u16,
+        method: u16,
+        payload: &'a [u8],
+        extra: &'a [u8],
+    }
+
+    impl<'a> Raw<'a> {
+        fn new(name: &'a [u8], payload: &'a [u8]) -> Self {
+            Self {
+                name,
+                flags: 0,
+                method: STORED,
+                payload,
+                extra: &[],
+            }
+        }
+    }
+
+    /// Builds an archive. Entries with flag bit 3 get zero local CRC and sizes
+    /// and a signed data descriptor after the data.
+    fn build_raw(entries: &[Raw<'_>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for entry in entries {
+            let data = if entry.method == DEFLATED {
+                let mut data = Vec::new();
+                deflate_into(&mut data, entry.payload).unwrap();
+                data
+            } else {
+                entry.payload.to_vec()
+            };
+            let crc = crc32_bytes(entry.payload);
+            let descriptor = entry.flags & (1 << 3) != 0;
+            let offset = out.len() as u32;
+            let mut common = Vec::new();
+            put16(&mut common, 20);
+            put16(&mut common, entry.flags);
+            put16(&mut common, entry.method);
+            put16(&mut common, DOS_EPOCH.0);
+            put16(&mut common, DOS_EPOCH.1);
+            let sizes = [crc, data.len() as u32, entry.payload.len() as u32];
+            put32(&mut out, LOCAL_SIG);
+            out.extend_from_slice(&common);
+            for value in sizes {
+                put32(&mut out, if descriptor { 0 } else { value });
+            }
+            put16(&mut out, entry.name.len() as u16);
+            put16(&mut out, entry.extra.len() as u16);
+            out.extend_from_slice(entry.name);
+            out.extend_from_slice(entry.extra);
+            out.extend_from_slice(&data);
+            if descriptor {
+                put32(&mut out, 0x0807_4b50);
+                sizes.iter().for_each(|&value| put32(&mut out, value));
+            }
+            put32(&mut central, CENTRAL_SIG);
+            put16(&mut central, HOST_UNIX | 20);
+            central.extend_from_slice(&common);
+            sizes.iter().for_each(|&value| put32(&mut central, value));
+            put16(&mut central, entry.name.len() as u16);
+            put16(&mut central, entry.extra.len() as u16);
+            central.extend_from_slice(&[0; 10]);
+            put32(&mut central, offset);
+            central.extend_from_slice(entry.name);
+            central.extend_from_slice(entry.extra);
+        }
+        let offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        put32(&mut out, EOCD_SIG);
+        put32(&mut out, 0);
+        put16(&mut out, entries.len() as u16);
+        put16(&mut out, entries.len() as u16);
+        put32(&mut out, central.len() as u32);
+        put32(&mut out, offset);
+        put16(&mut out, 0);
+        out
     }
 
     #[test]
@@ -722,14 +1298,11 @@ mod tests {
         let bytes = writer.finish().expect("ZIP bytes");
         let mut archive = Archive::open(&bytes, ArchiveLimits::default()).expect("archive");
         for (idx, method, time, contents) in [
-            (0, CompressionMethod::Stored, 315_532_800, &b"x"[..]),
-            (1, CompressionMethod::Deflated, 1_700_000_000, &large[..]),
-            (2, CompressionMethod::Stored, 4_354_819_198, &b"max"[..]),
+            (0, STORED, 315_532_800, &b"x"[..]),
+            (1, DEFLATED, 1_700_000_000, &large[..]),
+            (2, STORED, 4_354_819_198, &b"max"[..]),
         ] {
-            assert_eq!(
-                archive.zip.by_index_data(idx).expect("entry").compression(),
-                method
-            );
+            assert_eq!(archive.entries[idx].method, method);
             assert_eq!(archive.entry_modified(idx), Some(time));
             assert_eq!(archive.read_index(idx).expect("content"), contents);
         }
@@ -979,12 +1552,10 @@ mod tests {
         let payload = vec![0; 2 * 1024 * 1024 + 1];
         let other = vec![0; 64 * 1024];
         let mut bytes = make_zip(&[("first.bin", &payload, false), ("second.bin", &other, true)]);
-        let mut zip = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
-        let entry = zip.by_index_raw(0).unwrap();
-        let ratio = payload.len() as u64 / entry.compressed_size();
-        assert_ne!(payload.len() as u64 % entry.compressed_size(), 0);
-        let central = usize::try_from(entry.central_header_start()).unwrap();
-        drop(entry);
+        let central = central_start(&bytes);
+        let compressed = u64::from(le_u32(&bytes, central + 20).unwrap());
+        let ratio = payload.len() as u64 / compressed;
+        assert_ne!(payload.len() as u64 % compressed, 0);
         let limits = ArchiveLimits {
             max_ratio: Some(ratio),
             ..ArchiveLimits::default()
@@ -994,20 +1565,111 @@ mod tests {
             Err(ArchiveError::CompressionRatioExceeded { .. })
         ));
 
+        // A compressed size that runs into the next entry is corrupt; the
+        // reader does not shorten it to fit.
         let overstated = 32_768u32.to_le_bytes();
         bytes[18..22].copy_from_slice(&overstated);
         bytes[central + 20..central + 24].copy_from_slice(&overstated);
+        let Err(ArchiveError::Corrupt { detail, .. }) =
+            Archive::open(&bytes, limits).unwrap().read_index(0)
+        else {
+            panic!("an overstated compressed size must be corrupt");
+        };
+        assert!(detail.contains("past the next entry"), "{detail}");
+    }
+
+    #[test]
+    fn declared_sizes_over_a_limit_fail_before_inflating() {
+        let payload = vec![b'x'; 4096];
+        let mut bytes = make_zip(&[("big.bin", &payload, false)]);
+        let central = central_start(&bytes);
+        let claim = |bytes: &mut Vec<u8>, size: u32| {
+            bytes[22..26].copy_from_slice(&size.to_le_bytes());
+            bytes[central + 24..central + 28].copy_from_slice(&size.to_le_bytes());
+        };
+        // A 4 GiB claim under a 1 MiB entry limit.
+        claim(&mut bytes, u32::MAX - 1);
+        let limits = ArchiveLimits {
+            max_entry: 1 << 20,
+            max_ratio: None,
+            ..ArchiveLimits::default()
+        };
+        let mut archive = Archive::open(&bytes, limits).unwrap();
         assert!(matches!(
-            Archive::open(&bytes, limits).unwrap().read_index(0),
-            Err(ArchiveError::CompressionRatioExceeded { .. })
+            archive.read_index(0),
+            Err(ArchiveError::EntryTooLarge { .. })
         ));
+        assert_eq!(archive.used_bytes(), 0, "no byte inflated");
+
+        // A claim over the remaining total.
+        claim(&mut bytes, 8192);
+        let limits = ArchiveLimits {
+            max_entry: 1 << 20,
+            max_total: 6000,
+            max_ratio: None,
+            ..ArchiveLimits::default()
+        };
+        let mut archive = Archive::open(&bytes, limits).unwrap();
+        assert!(matches!(
+            archive.read_index(0),
+            Err(ArchiveError::TotalTooLarge { .. })
+        ));
+        assert_eq!(archive.used_bytes(), 0, "no byte inflated");
+    }
+
+    #[test]
+    fn the_local_header_must_match_the_central_directory() {
+        let read_detail = |bytes: &[u8]| -> Text {
+            let mut archive = Archive::open(bytes, ArchiveLimits::default()).unwrap();
+            match archive.read_index(0) {
+                Err(ArchiveError::Corrupt { detail, .. }) => detail,
+                other => panic!("must be corrupt: {other:?}"),
+            }
+        };
+        let bytes = build_raw(&[Raw::new(b"a.txt", b"payload")]);
+        assert!(
+            Archive::open(&bytes, ArchiveLimits::default())
+                .unwrap()
+                .read_index(0)
+                .is_ok()
+        );
+
+        let mut method = bytes.clone();
+        method[8..10].copy_from_slice(&DEFLATED.to_le_bytes());
+        assert!(read_detail(&method).contains("compression method"));
+
+        let mut flags = bytes.clone();
+        flags[6..8].copy_from_slice(&FLAG_UTF8.to_le_bytes());
+        assert!(read_detail(&flags).contains("flags"));
+
+        let mut name = bytes.clone();
+        name[LOCAL_HEADER_NAME] = b'b';
+        assert!(read_detail(&name).contains("name"));
+
+        // Without flag bit 3, zero local sizes are an error.
+        let mut sizes = bytes.clone();
+        sizes[18..26].fill(0);
+        assert!(read_detail(&sizes).contains("sizes"));
+
+        // With flag bit 3 in both headers, zero local values are valid.
+        let descriptor = build_raw(&[Raw {
+            flags: FLAG_DESCRIPTOR,
+            ..Raw::new(b"a.txt", b"payload")
+        }]);
+        assert_eq!(le_u32(&descriptor, 18), Some(0));
+        let mut archive = Archive::open(&descriptor, ArchiveLimits::default()).unwrap();
+        assert_eq!(archive.read_index(0).unwrap(), b"payload");
+
+        // Flag bit 3 only in the local header is a mismatch.
+        let mut local_only = bytes.clone();
+        local_only[6..8].copy_from_slice(&FLAG_DESCRIPTOR.to_le_bytes());
+        assert!(read_detail(&local_only).contains("flags"));
     }
 
     #[test]
     fn a_byte_hidden_by_a_size_error_counts_toward_the_total() {
         let mut bytes = make_zip(&[("short.bin", b"12345", false)]);
-        let zip = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
-        let central = usize::try_from(zip.central_directory_start()).unwrap();
+        let central = central_start(&bytes);
         bytes[22..26].copy_from_slice(&2u32.to_le_bytes());
         bytes[central + 24..central + 28].copy_from_slice(&2u32.to_le_bytes());
         let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
@@ -1113,5 +1775,371 @@ mod tests {
         let read = arc.read("large.bin").expect("read").expect("present");
         assert_eq!(read.len(), payload.len());
         assert_eq!(read.capacity(), payload.len());
+    }
+
+    #[test]
+    fn crc32_matches_the_reference_check_value() {
+        assert_eq!(crc32_bytes(b"123456789"), 0xCBF4_3926);
+        let mut crc = flate2::Crc::new();
+        crc.update(b"1234");
+        crc.update(b"56789");
+        assert_eq!(crc.sum(), 0xCBF4_3926);
+        assert_eq!(crc32_bytes(b""), 0);
+    }
+
+    #[test]
+    fn a_crc_mismatch_in_the_central_directory_is_corrupt() {
+        let mut bytes = make_zip(&[("a.txt", b"payload", false)]);
+        let central = central_start(&bytes);
+        bytes[central + 16] ^= 0x01;
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        let Err(ArchiveError::Corrupt { name, detail }) = archive.read("a.txt") else {
+            panic!("CRC mismatch must be corrupt");
+        };
+        assert_eq!(name.as_str(), "a.txt");
+        assert!(detail.contains("CRC-32"));
+    }
+
+    #[test]
+    fn truncated_or_corrupt_central_directories_have_no_central_directory() {
+        let bytes = make_zip(&[("a.txt", b"one", true), ("b.txt", b"two", false)]);
+        let central = central_start(&bytes);
+        let eocd = bytes.len() - EOCD_LEN;
+        let no_directory = |input: &[u8]| {
+            assert_eq!(
+                Archive::open(input, ArchiveLimits::default()).err(),
+                Some(ArchiveError::NoCentralDirectory)
+            );
+        };
+
+        let mut bad_signature = bytes.clone();
+        bad_signature[central] ^= 0xFF;
+        no_directory(&bad_signature);
+
+        let mut truncated = bytes.clone();
+        truncated.drain(central + 10..central + 20);
+        no_directory(&truncated);
+
+        let mut extra_entry = bytes.clone();
+        extra_entry[eocd + 10..eocd + 12].copy_from_slice(&3u16.to_le_bytes());
+        no_directory(&extra_entry);
+
+        let mut past_end = bytes.clone();
+        past_end[eocd + 16..eocd + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+        no_directory(&past_end);
+
+        let mut long_name = bytes.clone();
+        long_name[central + 28..central + 30].copy_from_slice(&u16::MAX.to_le_bytes());
+        no_directory(&long_name);
+
+        no_directory(&bytes[..eocd]);
+    }
+
+    #[test]
+    fn reads_entries_with_data_descriptors() {
+        let text = b"data descriptor payload, repeated, repeated, repeated";
+        let bytes = build_raw(&[
+            Raw {
+                flags: 1 << 3,
+                method: DEFLATED,
+                ..Raw::new(b"deflated.txt", text)
+            },
+            Raw {
+                flags: 1 << 3,
+                ..Raw::new(b"stored.txt", b"stored")
+            },
+        ]);
+        assert_eq!(le_u32(&bytes, 14), Some(0));
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        assert_eq!(
+            archive.read("deflated.txt").unwrap().as_deref(),
+            Some(&text[..])
+        );
+        assert_eq!(
+            archive.read("stored.txt").unwrap().as_deref(),
+            Some(&b"stored"[..])
+        );
+    }
+
+    #[test]
+    fn rejects_encrypted_entries_and_unsupported_methods() {
+        let bytes = build_raw(&[
+            Raw {
+                flags: FLAG_ENCRYPTED,
+                ..Raw::new(b"secret.txt", b"ciphertext")
+            },
+            Raw {
+                method: 12,
+                ..Raw::new(b"bzip2.bin", b"BZh")
+            },
+        ]);
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        for (name, detail) in [
+            ("secret.txt", "encrypted"),
+            ("bzip2.bin", "compression method 12"),
+        ] {
+            let Err(ArchiveError::Corrupt { detail: got, .. }) = archive.read(name) else {
+                panic!("{name} must be rejected");
+            };
+            assert!(got.contains(detail), "{got}");
+        }
+        assert_eq!(archive.used_bytes(), 0);
+    }
+
+    #[test]
+    fn only_utf8_flagged_or_ascii_names_are_addressable() {
+        let unicode_path = |target: &[u8], raw: &[u8]| {
+            let mut extra = Vec::new();
+            put16(&mut extra, UNICODE_PATH_EXTRA_ID);
+            put16(&mut extra, 5 + target.len() as u16);
+            extra.push(1);
+            put32(&mut extra, crc32_bytes(raw));
+            extra.extend_from_slice(target);
+            extra
+        };
+        let current = unicode_path(b"renamed.txt", b"plain.txt");
+        let stale = unicode_path(b"renamed.txt", b"other");
+        let bytes = build_raw(&[
+            Raw::new(b"caf\x82.txt", b"cp437"),
+            Raw::new("café-unflagged.txt".as_bytes(), b"cp437 bytes"),
+            Raw {
+                flags: FLAG_UTF8,
+                ..Raw::new("café.txt".as_bytes(), b"utf-8")
+            },
+            Raw::new(b"ascii.txt", b"ascii"),
+            Raw {
+                extra: &current,
+                ..Raw::new(b"plain.txt", b"overridden")
+            },
+            Raw {
+                extra: &stale,
+                ..Raw::new(b"stale.txt", b"kept")
+            },
+        ]);
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        assert_eq!(archive.len(), 6);
+        assert_eq!(
+            archive.entry_names(),
+            ["café.txt", "ascii.txt", "stale.txt"]
+        );
+        assert!(!archive.contains("café-unflagged.txt"));
+        assert!(!archive.contains("plain.txt"));
+        assert_eq!(archive.read("plain.txt").unwrap(), None);
+        assert_eq!(
+            archive.read("café.txt").unwrap().as_deref(),
+            Some(&b"utf-8"[..])
+        );
+        assert_eq!(archive.read_index(0).unwrap(), b"cp437");
+    }
+
+    #[test]
+    fn writer_flags_non_ascii_names_as_utf8() {
+        let bytes = make_zip(&[("café.txt", b"x", true), ("plain.txt", b"y", true)]);
+        assert_eq!(le_u16(&bytes, 6), Some(FLAG_UTF8));
+        let central = central_start(&bytes);
+        assert_eq!(le_u16(&bytes, central + 8), Some(FLAG_UTF8));
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        assert_eq!(archive.entries[1].flags, 0);
+        assert_eq!(
+            archive.read("café.txt").unwrap().as_deref(),
+            Some(&b"x"[..])
+        );
+    }
+
+    #[test]
+    fn writer_rejects_duplicate_and_overlong_names() {
+        let mut writer = ArchiveWriter::new();
+        writer.write_stored("a.txt", b"1").unwrap();
+        assert!(matches!(
+            writer.write_deflated("a.txt", b"2"),
+            Err(ArchiveError::Write { .. })
+        ));
+        let long = "n".repeat(70_000);
+        assert!(matches!(
+            writer.write_stored(&long, b""),
+            Err(ArchiveError::Write { .. })
+        ));
+        let bytes = writer.finish().unwrap();
+        assert_eq!(
+            Archive::open(&bytes, ArchiveLimits::default())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_and_overlapping_local_headers() {
+        let bytes = make_zip(&[("a.txt", b"one", true), ("b.txt", b"two", true)]);
+        let central = central_start(&bytes);
+        let second = central + CENTRAL_LEN + 5;
+        let corrupt_read = |input: &[u8], idx: usize| {
+            let mut archive = Archive::open(input, ArchiveLimits::default()).unwrap();
+            assert!(matches!(
+                archive.read_index(idx),
+                Err(ArchiveError::Corrupt { .. })
+            ));
+        };
+
+        let mut shared = bytes.clone();
+        shared[second + 42..second + 46].copy_from_slice(&0u32.to_le_bytes());
+        corrupt_read(&shared, 0);
+        corrupt_read(&shared, 1);
+
+        let mut inside_directory = bytes.clone();
+        let offset = (central as u32 + 4).to_le_bytes();
+        inside_directory[second + 42..second + 46].copy_from_slice(&offset);
+        corrupt_read(&inside_directory, 1);
+
+        let mut bad_local = bytes.clone();
+        bad_local[0] ^= 0xFF;
+        corrupt_read(&bad_local, 0);
+
+        let mut long_local_name = bytes.clone();
+        long_local_name[26..28].copy_from_slice(&u16::MAX.to_le_bytes());
+        corrupt_read(&long_local_name, 0);
+
+        let archive = Archive::open(&bytes, ArchiveLimits::default());
+        assert!(archive.unwrap().read_index(2).is_err());
+    }
+
+    #[test]
+    fn reads_archives_with_prepended_bytes() {
+        let mut bytes = b"#!/bin/sh stub\n".to_vec();
+        bytes.extend(make_zip(&[
+            ("a.txt", b"one", false),
+            ("b.txt", b"two", true),
+        ]));
+        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        assert_eq!(archive.read("a.txt").unwrap().as_deref(), Some(&b"one"[..]));
+        assert_eq!(archive.read("b.txt").unwrap().as_deref(), Some(&b"two"[..]));
+    }
+
+    #[test]
+    fn invalid_dos_dates_have_no_modified_time() {
+        let mut bytes = make_zip(&[("a.txt", b"x", true)]);
+        let central = central_start(&bytes);
+        for (date, time, expected) in [
+            ((1 << 5) | 1, 0, Some(315_532_800)),
+            ((13 << 5) | 1, 0, None),
+            ((2 << 5) | 30, 0, None),
+            ((2 << 5) | 29, 0, Some(320_630_400)),
+            ((1 << 5) | 1, 24 << 11, None),
+            ((1 << 5) | 1, 30, Some(315_532_858)),
+            ((1 << 5) | 1, 31, None),
+        ] {
+            bytes[central + 12..central + 14].copy_from_slice(&u16::to_le_bytes(time));
+            bytes[central + 14..central + 16].copy_from_slice(&u16::to_le_bytes(date));
+            let archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+            assert_eq!(archive.entry_modified(0), expected, "{date:#x} {time:#x}");
+        }
+    }
+
+    #[test]
+    fn reads_zip64_sizes_offsets_and_end_records() {
+        let data = b"hello";
+        let crc = crc32_bytes(data);
+        let mut out = Vec::new();
+        put32(&mut out, LOCAL_SIG);
+        for value in [45, 0, STORED, DOS_EPOCH.0, DOS_EPOCH.1] {
+            put16(&mut out, value);
+        }
+        put32(&mut out, crc);
+        put32(&mut out, u32::MAX);
+        put32(&mut out, u32::MAX);
+        put16(&mut out, 5);
+        put16(&mut out, 20);
+        out.extend_from_slice(b"a.txt");
+        for value in [ZIP64_EXTRA_ID, 16] {
+            put16(&mut out, value);
+        }
+        put64(&mut out, 5);
+        put64(&mut out, 5);
+        out.extend_from_slice(data);
+
+        let central = out.len() as u64;
+        put32(&mut out, CENTRAL_SIG);
+        for value in [HOST_UNIX | 45, 45, 0, STORED, DOS_EPOCH.0, DOS_EPOCH.1] {
+            put16(&mut out, value);
+        }
+        put32(&mut out, crc);
+        put32(&mut out, u32::MAX);
+        put32(&mut out, u32::MAX);
+        for value in [5, 28, 0, 0, 0] {
+            put16(&mut out, value);
+        }
+        put32(&mut out, 0);
+        put32(&mut out, u32::MAX);
+        out.extend_from_slice(b"a.txt");
+        for value in [ZIP64_EXTRA_ID, 24] {
+            put16(&mut out, value);
+        }
+        for value in [5, 5, 0] {
+            put64(&mut out, value);
+        }
+
+        let record = out.len() as u64;
+        put32(&mut out, ZIP64_EOCD_SIG);
+        put64(&mut out, 44);
+        put16(&mut out, 45);
+        put16(&mut out, 45);
+        put64(&mut out, 0);
+        for value in [1, 1, record - central, central] {
+            put64(&mut out, value);
+        }
+        put32(&mut out, ZIP64_LOCATOR_SIG);
+        put32(&mut out, 0);
+        put64(&mut out, record);
+        put32(&mut out, 1);
+        put32(&mut out, EOCD_SIG);
+        for value in [0, 0, SENTINEL16, SENTINEL16] {
+            put16(&mut out, value);
+        }
+        put32(&mut out, u32::MAX);
+        put32(&mut out, u32::MAX);
+        put16(&mut out, 0);
+
+        let mut archive = Archive::open(&out, ArchiveLimits::default()).unwrap();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(archive.read("a.txt").unwrap().as_deref(), Some(&data[..]));
+
+        // A ZIP64 size without its extra field value is not a valid directory.
+        let mut missing = out.clone();
+        let extra_len = central as usize + 30;
+        missing[extra_len..extra_len + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            Archive::open(&missing, ArchiveLimits::default()).err(),
+            Some(ArchiveError::NoCentralDirectory)
+        );
+    }
+
+    #[test]
+    fn writer_uses_zip64_end_records_for_more_than_65534_entries() {
+        let mut writer = ArchiveWriter::new();
+        let count = usize::from(SENTINEL16) + 1;
+        for idx in 0..count {
+            writer.write_stored(&idx.to_string(), b"").unwrap();
+        }
+        let bytes = writer.finish().unwrap();
+        let eocd = bytes.len() - EOCD_LEN;
+        assert_eq!(le_u16(&bytes, eocd + 10), Some(SENTINEL16));
+        assert!(zip64_eocd(&bytes, eocd).is_some());
+        let limits = ArchiveLimits {
+            max_entries: count,
+            ..ArchiveLimits::default()
+        };
+        let mut archive = Archive::open(&bytes, limits).unwrap();
+        assert_eq!(archive.len(), count);
+        assert_eq!(archive.read("65535").unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn writer_records_unix_mode_and_versions() {
+        let bytes = make_zip(&[("s", b"x", true), ("d", b"y", false)]);
+        let central = central_start(&bytes);
+        let second = central + CENTRAL_LEN + 1;
+        assert_eq!(le_u16(&bytes, central + 4), Some(HOST_UNIX | 10));
+        assert_eq!(le_u16(&bytes, second + 4), Some(HOST_UNIX | 20));
+        assert_eq!(le_u32(&bytes, central + 38), Some(UNIX_FILE_MODE << 16));
     }
 }

@@ -1,6 +1,7 @@
 //! Math styles, atom types, the TeX spaces between atoms, and fonts.
 
 use super::super::boxes::{Family, Font};
+use super::super::metrics::MathFont;
 use crate::render;
 use crate::tree::{Alphabet, Class, Exp};
 
@@ -153,26 +154,38 @@ pub(super) fn space_width(width: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The font and the character map of a `mathvariant` value.
-pub(super) fn variant_font(variant: &str) -> (Font, &'static [(char, char)]) {
+/// The font, public [`MathFont`], and character map of a `mathvariant` value.
+pub(super) fn variant_font(variant: &str) -> (Font, MathFont, &'static [(char, char)]) {
     let font = |italic, bold, family| Font {
         italic,
         bold,
         family,
     };
     match variant {
-        "italic" => (font(true, false, Family::Serif), &[]),
-        "bold" => (font(false, true, Family::Serif), &[]),
-        "bold-italic" => (font(true, true, Family::Serif), &[]),
-        "sans-serif" => (font(false, false, Family::Sans), &[]),
-        "sans-serif-italic" => (font(true, false, Family::Sans), &[]),
-        "bold-sans-serif" => (font(false, true, Family::Sans), &[]),
-        "sans-serif-bold-italic" => (font(true, true, Family::Sans), &[]),
-        "monospace" => (font(false, false, Family::Mono), &[]),
-        "double-struck" | "script" | "bold-script" | "fraktur" | "bold-fraktur" => {
-            (Font::default(), render::variant_chars(variant))
-        }
-        _ => (Font::default(), &[]),
+        "italic" => (font(true, false, Family::Serif), MathFont::Italic, &[]),
+        "bold" => (font(false, true, Family::Serif), MathFont::Bold, &[]),
+        "bold-italic" => (font(true, true, Family::Serif), MathFont::BoldItalic, &[]),
+        "sans-serif" => (font(false, false, Family::Sans), MathFont::Sans, &[]),
+        "sans-serif-italic" => (font(true, false, Family::Sans), MathFont::Sans, &[]),
+        "bold-sans-serif" => (font(false, true, Family::Sans), MathFont::Sans, &[]),
+        "sans-serif-bold-italic" => (font(true, true, Family::Sans), MathFont::Sans, &[]),
+        "monospace" => (font(false, false, Family::Mono), MathFont::Mono, &[]),
+        "double-struck" => (
+            Font::default(),
+            MathFont::DoubleStruck,
+            render::variant_chars(variant),
+        ),
+        "script" | "bold-script" => (
+            Font::default(),
+            MathFont::Script,
+            render::variant_chars(variant),
+        ),
+        "fraktur" | "bold-fraktur" => (
+            Font::default(),
+            MathFont::Fraktur,
+            render::variant_chars(variant),
+        ),
+        _ => (Font::default(), MathFont::Roman, &[]),
     }
 }
 

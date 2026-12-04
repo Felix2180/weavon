@@ -36,7 +36,12 @@ pub(super) fn add(reference: &mut Reference, doc: &Pandoc, stamp: i64, count: us
             custom(doc),
         ),
     ] {
-        reference.parts.insert(path.into(), xml.into_bytes());
+        if path != "docProps/core.xml"
+            || !doc.meta.0.is_empty()
+            || !reference.parts.contains_key(path)
+        {
+            reference.parts.insert(path.into(), xml.into_bytes());
+        }
         reference.overrides.insert(path.into(), mime.into());
     }
     reference.overrides.insert(

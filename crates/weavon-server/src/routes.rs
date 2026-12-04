@@ -1,8 +1,6 @@
 use std::io::{self, Write};
 
-use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use weavon_ast::json::{JsonError, JsonTape, JsonWriter};
 use weavon_core::{CancelToken, CompatMode, Output};
 
 use crate::ServerLimits;
@@ -65,7 +63,9 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         None => match (request.method.as_str(), path.as_str()) {
             ("GET" | "HEAD", "/version") => {
                 match negotiate(request, &[Media::Plain, Media::Json]) {
-                    Some(Media::Json) => json(&weavon::PANDOC_VERSION, limit),
+                    Some(Media::Json) => json_response(limit, |w| {
+                        w.str(weavon::PANDOC_VERSION);
+                    }),
                     Some(Media::Plain) => Response::with_body(200, PLAIN, weavon::PANDOC_VERSION),
                     _ => Response::empty(406),
                 }
@@ -296,30 +296,34 @@ fn post(request: &Request, batch: bool, scope: &Scope) -> Response {
         };
         return Response::empty(if accepts_all { 415 } else { 406 });
     }
-    if batch && request.body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'[') {
-        let items = match serde_json::from_slice::<Batch>(&request.body) {
-            Ok(batch) => batch.0,
-            Err(error) if error.to_string().starts_with(BATCH_LIMIT_ERROR) => {
-                return error_response(400, BATCH_LIMIT_ERROR);
-            }
-            Err(error) => return error_response(400, json_error(&request.body, &error)),
+    if batch
+        && request
+            .body
+            .iter()
+            .find(|byte| !matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
+            == Some(&b'[')
+    {
+        let item_ranges = match parse_batch(&request.body) {
+            Ok(ranges) => ranges,
+            Err(error) => return error_response(400, error),
         };
-        return batch_response(&items, scope);
+        return batch_response(&request.body, &item_ranges, scope);
     }
-    let value = match request_json(&request.body) {
-        Ok(value) => value,
-        Err(error) => return error_response(400, json_error(&request.body, &error)),
+    let tape = match request_json(&request.body, MAX_JSON_VALUES) {
+        Ok(tape) => tape,
+        Err(error) => return error_response(400, error),
     };
+    let value = tape.root();
     if batch {
         return error_response(
             400,
             format!(
                 "Error in $: parsing [] failed, expected Array, but encountered {}",
-                crate::params::kind(&value)
+                value.type_name()
             ),
         );
     }
-    let params = match Params::parse(&value, "$") {
+    let params = match Params::parse(value, "$") {
         Ok(params) => params,
         Err(error) => return error_response(400, error),
     };
@@ -340,150 +344,115 @@ fn post(request: &Request, batch: bool, scope: &Scope) -> Response {
     }
 }
 
-fn json_error(body: &[u8], error: &serde_json::Error) -> String {
-    // Keep the detailed syntax diagnostic for short requests.
-    if error.is_data() || body.len() > 64 << 10 {
-        return error.to_string();
-    }
-    std::str::from_utf8(body)
-        .ok()
-        .and_then(|text| weavon_ast::json::parse_value(text, 128).err())
-        .map_or_else(|| error.to_string(), |error| error.to_string())
-}
-
 const BATCH_LIMIT_ERROR: &str = "The batch has more than 256 requests.";
-
-struct Batch(Vec<Value>);
-
-impl<'de> Deserialize<'de> for Batch {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BatchVisitor;
-
-        impl<'de> Visitor<'de> for BatchVisitor {
-            type Value = Batch;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an array of conversion requests")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Batch, A::Error> {
-                let mut items = Vec::new();
-                let mut remaining = MAX_JSON_VALUES;
-                while items.len() < MAX_BATCH {
-                    let Some(item) = seq.next_element_seed(JsonValue(&mut remaining))? else {
-                        return Ok(Batch(items));
-                    };
-                    items.push(item);
-                }
-                if seq.next_element::<IgnoredAny>()?.is_some() {
-                    return Err(de::Error::custom(BATCH_LIMIT_ERROR));
-                }
-                Ok(Batch(items))
-            }
-        }
-
-        deserializer.deserialize_seq(BatchVisitor)
-    }
-}
+const TOO_MANY_VALUES_ERROR: &str = "The JSON request has too many values.";
 
 // Preserve the option diagnostics from Params while limiting the size of
 // the intermediate JSON tree. A long text field uses only one work unit.
 const MAX_JSON_VALUES: usize = 256 << 10;
 
-fn request_json(bytes: &[u8]) -> serde_json::Result<Value> {
+fn map_json_error(error: JsonError) -> String {
+    if error.is_too_many_values() {
+        TOO_MANY_VALUES_ERROR.to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
+fn request_json(bytes: &[u8], max_values: usize) -> Result<JsonTape<'_>, String> {
+    JsonTape::parse_with_max_values(bytes, max_values).map_err(map_json_error)
+}
+
+fn parse_batch(bytes: &[u8]) -> Result<Vec<(usize, usize)>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let raw = text.as_bytes();
+    let skip_ws = |mut pos: usize| -> usize {
+        while let Some(b' ' | b'\n' | b'\r' | b'\t') = raw.get(pos) {
+            pos += 1;
+        }
+        pos
+    };
+    let mut pos = skip_ws(0);
+    if raw.get(pos) != Some(&b'[') {
+        return Err(JsonTape::parse_with_max_values(bytes, MAX_JSON_VALUES)
+            .err()
+            .map_or_else(|| "expected '['".to_owned(), map_json_error));
+    }
+    pos = skip_ws(pos + 1);
+    if raw.get(pos) == Some(&b']') {
+        pos = skip_ws(pos + 1);
+        if pos != raw.len() {
+            return Err("Trailing garbage".to_owned());
+        }
+        return Ok(Vec::new());
+    }
+    if pos >= raw.len() {
+        return Err("Unexpected end-of-input, expecting JSON value or ]".to_owned());
+    }
+    let mut item_ranges = Vec::new();
     let mut remaining = MAX_JSON_VALUES;
-    let mut json = serde_json::Deserializer::from_slice(bytes);
-    let value = JsonValue(&mut remaining).deserialize(&mut json)?;
-    json.end()?;
-    Ok(value)
-}
-
-struct JsonValue<'a>(&'a mut usize);
-
-impl<'de> DeserializeSeed<'de> for JsonValue<'_> {
-    type Value = Value;
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, json: D) -> Result<Value, D::Error> {
-        *self.0 = self
-            .0
-            .checked_sub(1)
-            .ok_or_else(|| de::Error::custom("The JSON request has too many values."))?;
-        json.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for JsonValue<'_> {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
-        Ok(value.into())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
-        while let Some(value) = seq.next_element_seed(JsonValue(self.0))? {
-            items.push(value);
+    loop {
+        let start = pos;
+        let (tape, consumed) = JsonTape::parse_prefix_with_max_values(&raw[pos..], remaining)
+            .map_err(map_json_error)?;
+        if item_ranges.len() >= MAX_BATCH {
+            return Err(BATCH_LIMIT_ERROR.to_owned());
         }
-        Ok(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut fields = serde_json::Map::new();
-        while let Some(key) = map.next_key()? {
-            fields.insert(key, map.next_value_seed(JsonValue(self.0))?);
+        remaining = remaining.saturating_sub(tape.value_count());
+        drop(tape);
+        item_ranges.push((start, start + consumed));
+        pos = skip_ws(pos + consumed);
+        match raw.get(pos) {
+            Some(b',') => {
+                pos = skip_ws(pos + 1);
+            }
+            Some(b']') => {
+                pos = skip_ws(pos + 1);
+                if pos != raw.len() {
+                    return Err("Trailing garbage".to_owned());
+                }
+                return Ok(item_ranges);
+            }
+            None => return Err("Unexpected end-of-input, expecting , or ]".to_owned()),
+            Some(_) => {
+                return Err(JsonTape::parse_with_max_values(bytes, MAX_JSON_VALUES)
+                    .err()
+                    .map_or_else(|| "invalid JSON".to_owned(), map_json_error));
+            }
         }
-        Ok(Value::Object(fields))
     }
 }
 
-fn batch_response(values: &[Value], scope: &Scope) -> Response {
+fn batch_response(body: &[u8], item_ranges: &[(usize, usize)], scope: &Scope) -> Response {
     let Scope {
         limits, deadline, ..
     } = *scope;
-    let params = values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| Params::parse(value, &format!("$[{index}]")))
-        .collect::<Result<Vec<_>, _>>();
-    let params = match params {
-        Ok(params) => params,
-        Err(error) => return error_response(400, error),
-    };
+    // Validate every batch item before converting any item, dropping each
+    // item's JSON tape immediately so peak memory stays bounded to one item.
+    for (index, &(start, end)) in item_ranges.iter().enumerate() {
+        let tape = match JsonTape::parse_with_max_values(&body[start..end], MAX_JSON_VALUES) {
+            Ok(tape) => tape,
+            Err(error) => return error_response(400, map_json_error(error)),
+        };
+        if let Err(error) = Params::parse(tape.root(), &format!("$[{index}]")) {
+            return error_response(400, error);
+        }
+    }
     let mut bytes = BoundedBytes::new(limits.max_response_bytes);
     let mut budget = convert::file_budget();
-    let write = || -> io::Result<()> {
+    let mut write = || -> io::Result<()> {
         bytes.write_all(b"[")?;
-        for (index, params) in params.into_iter().enumerate() {
+        for (index, &(start, end)) in item_ranges.iter().enumerate() {
             if deadline.remaining().is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             if index > 0 {
                 bytes.write_all(b",")?;
             }
+            let tape = JsonTape::parse_with_max_values(&body[start..end], MAX_JSON_VALUES)
+                .map_err(|error| io::Error::other(map_json_error(error)))?;
+            let params =
+                Params::parse(tape.root(), &format!("$[{index}]")).map_err(io::Error::other)?;
             let output = convert::convert(
                 params,
                 &mut budget,
@@ -492,8 +461,11 @@ fn batch_response(values: &[Value], scope: &Scope) -> Response {
                 deadline,
                 Some(&scope.cancel),
             );
+            drop(tape);
             let result = json_result(output, bytes.remaining()).ok_or_else(response_limit)?;
-            serde_json::to_writer(&mut bytes, &result)?;
+            let mut writer = JsonWriter::new();
+            result.write_json(&mut writer);
+            bytes.write_all(writer.as_str().as_bytes())?;
         }
         bytes.write_all(b"]")
     };
@@ -538,18 +510,13 @@ fn babelmark(query: &str, scope: &Scope) -> Response {
         Some(&scope.cancel),
     ) {
         Ok(result) if fits(&result.output, true, limit) => {
-            #[derive(Serialize)]
-            struct Babelmark {
-                html: String,
-                version: &'static str,
-            }
-            json(
-                &Babelmark {
-                    html: result.encoded().0,
-                    version: weavon::PANDOC_VERSION,
-                },
-                limit,
-            )
+            let html = result.encoded().0;
+            json_response(limit, |w| {
+                w.object(|w| {
+                    w.field_str("html", &html)
+                        .field_str("version", weavon::PANDOC_VERSION);
+                });
+            })
         }
         Ok(_) => Response::empty(500),
         Err(error) => error_response(500, error.to_string()),
@@ -602,8 +569,6 @@ fn fits(output: &Output, encode: bool, limit: usize) -> bool {
     }
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
 enum JsonResult {
     Success {
         output: String,
@@ -613,6 +578,35 @@ enum JsonResult {
     Error {
         error: String,
     },
+}
+
+impl JsonResult {
+    fn write_json(&self, writer: &mut JsonWriter) {
+        match self {
+            Self::Success {
+                output,
+                base64,
+                messages,
+            } => {
+                writer.object(|w| {
+                    w.field_str("output", output)
+                        .field_bool("base64", *base64)
+                        .field("messages", |w| {
+                            w.array(|w| {
+                                for msg in messages {
+                                    w.item(|w| msg.write_json(w));
+                                }
+                            });
+                        });
+                });
+            }
+            Self::Error { error } => {
+                writer.object(|w| {
+                    w.field_str("error", error);
+                });
+            }
+        }
+    }
 }
 
 fn json_result(output: weavon_core::Result<Conversion>, limit: usize) -> Option<JsonResult> {
@@ -633,7 +627,10 @@ fn json_result(output: weavon_core::Result<Conversion>, limit: usize) -> Option<
 }
 
 fn result_json(output: weavon_core::Result<Conversion>, limit: usize) -> Response {
-    json_result(output, limit).map_or_else(|| Response::empty(500), |result| json(&result, limit))
+    json_result(output, limit).map_or_else(
+        || Response::empty(500),
+        |result| json_response(limit, |w| result.write_json(w)),
+    )
 }
 
 fn error_response(status: u16, body: impl Into<Vec<u8>>) -> Response {
@@ -644,10 +641,12 @@ fn error_response(status: u16, body: impl Into<Vec<u8>>) -> Response {
     }
 }
 
-fn json(value: &impl Serialize, limit: usize) -> Response {
-    let mut bytes = BoundedBytes::new(limit);
-    if serde_json::to_writer(&mut bytes, value).is_ok() {
-        Response::with_body(200, JSON, bytes.body)
+fn json_response(limit: usize, write: impl FnOnce(&mut JsonWriter)) -> Response {
+    let mut writer = JsonWriter::new();
+    write(&mut writer);
+    let body = writer.into_string();
+    if body.len() <= limit {
+        Response::with_body(200, JSON, body)
     } else {
         Response::empty(500)
     }
@@ -692,11 +691,8 @@ impl Write for BoundedBytes {
 #[cfg(test)]
 #[test]
 fn json_value_budget_applies_to_nested_fields() {
-    let mut json = serde_json::Deserializer::from_str(r#"{"fields":[1,2,3]}"#);
-    let result = JsonValue(&mut 4).deserialize(&mut json);
-    assert!(
-        matches!(result, Err(error) if error.to_string().starts_with("The JSON request has too many values."))
-    );
+    let result = request_json(br#"{"fields":[1,2,3]}"#, 4);
+    assert!(matches!(result, Err(error) if error.starts_with(TOO_MANY_VALUES_ERROR)));
 }
 
 #[cfg(test)]

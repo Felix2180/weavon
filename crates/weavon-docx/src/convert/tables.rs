@@ -270,7 +270,14 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        for &(start_r, end_r) in &[(0usize, header_count), (header_count, num_rows)] {
+        let compat_sections = [(0usize, header_count), (header_count, num_rows)];
+        let native_sections = [(0, num_rows)];
+        let sections: &[_] = if self.shadow.is_some() {
+            &native_sections
+        } else {
+            &compat_sections
+        };
+        for &(start_r, end_r) in sections {
             for c_pos in 0..max_cols {
                 let mut anchor: Option<(usize, usize)> = None;
                 for r_idx in start_r..end_r {
@@ -317,7 +324,11 @@ impl<'a, 'b> Converter<'a, 'b> {
         // The table keeps the first `max_cols` of them; a zero width is the default.
         let col_widths: Vec<ColWidth> = if !grid_widths.is_empty() && grid_widths_valid {
             let columns = grid_widths.len();
-            let base = (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);
+            let base = if self.shadow.is_some() {
+                self.page_width
+            } else {
+                (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0)
+            };
             let mut fracs: Vec<f64> = grid_widths.iter().map(|&w| w / base).collect();
             let total: f64 = fracs.iter().sum();
             if total > 1.0 {

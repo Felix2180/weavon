@@ -460,10 +460,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
+name = "unicode-bidi"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-linebreak"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "wasm-bindgen"
@@ -555,7 +567,6 @@ dependencies = [
  "quick-xml",
  "weavon-ast",
  "weavon-core",
- "zip",
 ]
 
 [[package]]
@@ -688,7 +699,6 @@ dependencies = [
 name = "weavon-docx"
 version = "0.1.0"
 dependencies = [
- "serde_json",
  "weavon-archive",
  "weavon-ast",
  "weavon-citeproc",
@@ -698,6 +708,7 @@ dependencies = [
  "weavon-layout",
  "weavon-math",
  "weavon-templates",
+ "weavon-vector",
 ]
 
 [[package]]
@@ -725,6 +736,15 @@ dependencies = [
  "weavon-html-reader",
  "weavon-layout",
  "weavon-templates",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-font"
+version = "0.1.0"
+dependencies = [
+ "unicode-bidi",
+ "unicode-linebreak",
 ]
 
 [[package]]
@@ -778,7 +798,6 @@ dependencies = [
 name = "weavon-ipynb"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
  "weavon-archive",
  "weavon-ast",
@@ -800,6 +819,7 @@ dependencies = [
  "weavon-layout",
  "weavon-native",
  "weavon-templates",
+ "weavon-vector",
 ]
 
 [[package]]
@@ -925,6 +945,7 @@ dependencies = [
  "weavon-layout",
  "weavon-math",
  "weavon-templates",
+ "weavon-vector",
 ]
 
 [[package]]
@@ -950,7 +971,13 @@ dependencies = [
  "weavon-archive",
  "weavon-ast",
  "weavon-core",
+ "weavon-data",
  "weavon-embed",
+ "weavon-font",
+ "weavon-latex-reader",
+ "weavon-math",
+ "weavon-tagsoup",
+ "weavon-vector",
 ]
 
 [[package]]
@@ -1073,6 +1100,15 @@ dependencies = [
  "weavon-layout",
  "weavon-math",
  "weavon-templates",
+]
+
+[[package]]
+name = "weavon-vector"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "weavon-font",
+ "weavon-tagsoup",
 ]
 
 [[package]]

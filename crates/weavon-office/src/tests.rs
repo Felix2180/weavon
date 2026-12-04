@@ -1417,3 +1417,419 @@ fn pptx_reference_keeps_the_notes_master_only_for_speaker_notes() {
         }
     }
 }
+
+fn pptx_parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut archive = Archive::open(bytes, ArchiveLimits::default()).unwrap();
+    archive
+        .entry_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|path| {
+            let bytes = archive.read(&path).unwrap().unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn pptx_xml<'a>(parts: &'a BTreeMap<String, Vec<u8>>, path: &str) -> &'a str {
+    std::str::from_utf8(&parts[path]).unwrap()
+}
+
+fn pptx_columns(labels: &[&str]) -> Block {
+    Block::div(
+        Attr::new("", vec!["columns".into()], vec![]),
+        labels
+            .iter()
+            .map(|label| {
+                Block::div(
+                    Attr::new("", vec!["column".into()], vec![]),
+                    vec![para(label)],
+                )
+            })
+            .collect(),
+    )
+}
+
+fn native_presentation() -> Vec<u8> {
+    let table = crate::package::table(
+        3,
+        [
+            Row {
+                cells: vec![
+                    Cell {
+                        col_span: 2,
+                        row_span: 2,
+                        content: vec![para("Merged")],
+                        ..Cell::default()
+                    },
+                    Cell {
+                        content: vec![para("Top")],
+                        ..Cell::default()
+                    },
+                ],
+                ..Row::default()
+            },
+            Row {
+                cells: vec![Cell {
+                    content: vec![para("Bottom")],
+                    ..Cell::default()
+                }],
+                ..Row::default()
+            },
+        ],
+    );
+    let doc = Pandoc {
+        blocks: vec![
+            header(2, "Two columns"),
+            pptx_columns(&["Left", "Right"]),
+            Block::div(
+                Attr::new("", vec!["notes".into()], vec![]),
+                vec![para("Speaker notes")],
+            ),
+            header(2, "Three columns"),
+            pptx_columns(&["One", "Two", "Three"]),
+            header(2, "Table"),
+            table,
+        ],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let mut parts = pptx_parts(&bytes);
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &mut parts {
+        if path.starts_with("ppt/slideLayouts/") && !path.ends_with(".rels") {
+            let xml = std::str::from_utf8(bytes).unwrap();
+            *bytes = xml
+                .replace(r#"name="Two Content""#, r#"name="Custom Split""#)
+                .into_bytes();
+        }
+        if path == "ppt/theme/theme1.xml" {
+            let xml = std::str::from_utf8(bytes).unwrap();
+            *bytes = xml.replace("0A6F75", "276B58").into_bytes();
+        }
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    zip.finish().unwrap()
+}
+
+fn shadow_context() -> Context {
+    let mut context = native();
+    context.set_preserve_office_shadow(true);
+    context
+}
+
+#[test]
+fn native_pptx_round_trip_preserves_layout_notes_columns_and_merges() {
+    let source = native_presentation();
+    let mut ctx = shadow_context();
+    let doc = read("pptx", &source, &mut ctx).unwrap();
+    let original = pptx_parts(&source);
+    let shadow = ctx.office_shadow.as_ref().unwrap();
+    assert_eq!(shadow.family, weavon_core::OfficeFamily::Pptx);
+    assert_eq!(shadow.slides.len(), 3);
+    assert_eq!(
+        shadow.slides[0].layout_name.as_deref(),
+        Some("Custom Split")
+    );
+    assert!(
+        pptx_xml(&original, shadow.slides[0].notes_path.as_deref().unwrap())
+            .contains("Speaker notes")
+    );
+    let Block::Header(heading) = &doc.blocks[0] else {
+        panic!("Expected a slide heading");
+    };
+    assert_eq!(heading.1.get("layout"), Some("Custom Split"));
+    let Block::Div(columns) = &doc.blocks[1] else {
+        panic!("Expected columns");
+    };
+    assert!(columns.0.has_class("columns"));
+    assert_eq!(columns.1.len(), 2);
+    let Block::Div(notes) = &doc.blocks[2] else {
+        panic!("Expected notes");
+    };
+    assert!(notes.0.has_class("notes"));
+    let Block::Div(columns) = &doc.blocks[4] else {
+        panic!("Expected columns");
+    };
+    assert_eq!(columns.1.len(), 3);
+    let Block::Table(table) = &doc.blocks[6] else {
+        panic!("Expected a table");
+    };
+    assert_eq!(table.head.rows[0].cells[0].col_span, 2);
+    assert_eq!(table.head.rows[0].cells[0].row_span, 2);
+    let table_xml = pptx_xml(&original, "ppt/slides/slide3.xml");
+    for marker in [
+        r#"gridSpan="2""#,
+        r#"rowSpan="2""#,
+        r#"hMerge="1""#,
+        r#"vMerge="1""#,
+    ] {
+        assert!(table_xml.contains(marker), "{marker}");
+    }
+    let output = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    assert_eq!(source, output);
+}
+
+#[test]
+fn native_pptx_partial_edit_selects_the_named_layout_and_replays_other_slides() {
+    let source = native_presentation();
+    let original = pptx_parts(&source);
+    let mut ctx = shadow_context();
+    let mut doc = read("pptx", &source, &mut ctx).unwrap();
+    let layout_path = ctx.office_shadow.as_ref().unwrap().slides[0]
+        .layout_path
+        .clone()
+        .unwrap();
+    let Block::Header(heading) = &mut doc.blocks[0] else {
+        panic!("Expected a heading");
+    };
+    heading.2 = vec![Inline::Str("Edited slide".into())];
+    heading.1.attributes[0].1 = "custom split".into();
+    let output = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    let changed = pptx_parts(&output);
+    let first = pptx_xml(&changed, "ppt/slides/slide1.xml");
+    assert!(first.contains("Edited slide"));
+    assert_ne!(
+        changed["ppt/slides/slide1.xml"],
+        original["ppt/slides/slide1.xml"]
+    );
+    let rels = pptx_xml(&changed, "ppt/slides/_rels/slide1.xml.rels");
+    assert!(rels.contains(layout_path.rsplit('/').next().unwrap()));
+    for (path, bytes) in &original {
+        if [
+            "ppt/slideMasters/",
+            "ppt/slideLayouts/",
+            "ppt/theme/",
+            "ppt/notesMasters/",
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+            || matches!(
+                path.as_str(),
+                "ppt/slides/slide2.xml" | "ppt/slides/slide3.xml"
+            )
+        {
+            assert_eq!(&changed[path], bytes, "{path}");
+        }
+    }
+    let mut reread = shadow_context();
+    let _ = read("pptx", &output, &mut reread).unwrap();
+    assert_eq!(
+        reread.office_shadow.as_ref().unwrap().slides[0]
+            .layout_name
+            .as_deref(),
+        Some("Custom Split")
+    );
+    assert!(
+        pptx_xml(
+            &changed,
+            reread.office_shadow.as_ref().unwrap().slides[0]
+                .notes_path
+                .as_deref()
+                .unwrap()
+        )
+        .contains("Speaker notes")
+    );
+}
+
+#[test]
+fn compat_pptx_read_and_write_do_not_use_the_shadow() {
+    let source = native_presentation();
+    let mut ctx = Context::pure();
+    ctx.set_preserve_office_shadow(true);
+    let doc = read("pptx", &source, &mut ctx).unwrap();
+    assert!(ctx.office_shadow.is_none());
+    let expected = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    let mut other = shadow_context();
+    let _ = read("pptx", &source, &mut other).unwrap();
+    ctx.office_shadow = other.office_shadow.take();
+    let actual = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    assert_eq!(pptx_parts(&expected), pptx_parts(&actual));
+}
+
+#[test]
+fn pptx_native_mode_rasterizes_svg_to_2x_png_and_compat_keeps_svg() {
+    use weavon_archive::media::image_size_and_mime;
+    use weavon_core::MediaItem;
+
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
+<defs><filter id="fx"/></defs>
+<rect x="2" y="2" width="96" height="46" fill="#0ea5e9" filter="url(#fx)"/>
+</svg>"##;
+
+    let slide_with_svg = |title: &str| {
+        vec![
+            header(1, title),
+            Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("diagram".into())],
+                Target::new("media/diagram-1.svg", ""),
+            )]),
+        ]
+    };
+    let mut blocks = slide_with_svg("Slide One");
+    blocks.extend(slide_with_svg("Slide Two"));
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+
+    // Native mode rasterizes SVG once into a 2x PNG (200x100) and reuses it across slides.
+    let mut native_ctx = native();
+    native_ctx.media.insert(
+        "media/diagram-1.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let native_pptx = write(&doc, &WriterOptions::default(), &mut native_ctx).unwrap();
+    let parts = pptx_parts(&native_pptx);
+    let png_entries: Vec<_> = parts
+        .keys()
+        .filter(|path| path.starts_with("ppt/media/") && path.ends_with(".png"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        png_entries.len(),
+        1,
+        "expected 1 deduplicated PNG: {png_entries:?}"
+    );
+    assert!(
+        !parts.keys().any(|path| path.ends_with(".svg")),
+        "native PPTX should not embed raw SVG when rasterization succeeds"
+    );
+    let (dims, mime) = image_size_and_mime(&parts[&png_entries[0]], None);
+    assert_eq!(mime, Some("image/png"));
+    assert_eq!(dims, Some((200, 100)));
+    let types = pptx_xml(&parts, "[Content_Types].xml");
+    assert!(
+        types.contains(&format!(
+            "PartName=\"/{}\" ContentType=\"image/png\"",
+            png_entries[0]
+        )),
+        "{types}"
+    );
+    assert!(
+        native_ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_SVG_FEATURE_UNSUPPORTED"),
+        "expected W_SVG_FEATURE_UNSUPPORTED, got {:?}",
+        native_ctx.diagnostics()
+    );
+
+    // Compat mode keeps the original SVG untouched without rasterizing.
+    let mut compat_ctx = Context::pure();
+    compat_ctx.media.insert(
+        "media/diagram-1.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let compat_pptx = write(&doc, &WriterOptions::default(), &mut compat_ctx).unwrap();
+    let compat_parts = pptx_parts(&compat_pptx);
+    let svg_entry = compat_parts
+        .keys()
+        .find(|path| path.starts_with("ppt/media/") && path.ends_with(".svg"))
+        .cloned()
+        .expect("compat PPTX should keep original SVG");
+    assert_eq!(compat_parts[&svg_entry], svg);
+    assert!(compat_ctx.diagnostics().is_empty());
+}
+
+#[test]
+fn pptx_shadow_is_opt_in_and_uses_one_archive_budget() {
+    let source = native_presentation();
+    let mut ctx = native();
+    let without = read("pptx", &source, &mut ctx).unwrap();
+    assert!(ctx.office_shadow.is_none());
+
+    ctx.set_preserve_office_shadow(true);
+    let parts = pptx_parts(&source);
+    ctx.limits.max_archive_size = parts.values().map(|part| part.len() as u64).sum();
+    let with = read("pptx", &source, &mut ctx).unwrap();
+    assert_eq!(with, without);
+    assert_eq!(ctx.office_shadow.as_ref().unwrap().package.entries, parts);
+}
+
+#[test]
+fn pptx_edit_keeps_slide_ids_and_core_properties_and_prunes_sections() {
+    const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mut parts = pptx_parts(&native_presentation());
+    let main_path = "ppt/presentation.xml";
+    let sections = format!(
+        concat!(
+            r#"<p:extLst><p:ext uri="{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}"><p14:sectionLst xmlns:p14="{0}">"#,
+            r#"<p14:section name="Main" id="{{1C865E1D-7ADE-4A4B-909C-1600DC1F0C2D}}">"#,
+            r#"<p14:sldIdLst><p14:sldId id="510"/><p14:sldId id="900"/><p14:sldId id="705"/></p14:sldIdLst>"#,
+            "</p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>",
+        ),
+        P14
+    );
+    let main = pptx_xml(&parts, main_path)
+        .replace(r#"id="256""#, r#"id="510""#)
+        .replace(r#"id="257""#, r#"id="900""#)
+        .replace(r#"id="258""#, r#"id="705""#)
+        .replace("</p:presentation>", &sections);
+    parts.insert(main_path.into(), main.into_bytes());
+    let core_path = "docProps/core.xml";
+    let core = pptx_xml(&parts, core_path)
+        .replace("<dc:title></dc:title>", "<dc:title>Source title</dc:title>")
+        .replace(
+            "<dc:creator></dc:creator>",
+            "<dc:creator>Source author</dc:creator>",
+        );
+    parts.insert(core_path.into(), core.as_bytes().to_vec());
+
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let mut ctx = shadow_context();
+    let mut doc = read("pptx", &zip.finish().unwrap(), &mut ctx).unwrap();
+    doc.blocks.drain(3..5);
+    doc.blocks
+        .extend([header(2, "New slide"), para("New content")]);
+    let output = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    let mut zip = Archive::open(&output, ArchiveLimits::default()).unwrap();
+    let main = part(&mut zip, main_path);
+
+    let ids = |node: &weavon_archive::xml::XmlElement, ns: &str| {
+        node.children_ns(ns, "sldId")
+            .map(|slide| {
+                slide
+                    .attr_unqualified("id")
+                    .unwrap()
+                    .parse::<u32>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(main.root.child(P, "sldIdLst").unwrap(), P),
+        [510, 705, 901]
+    );
+    let section_slides = main
+        .root
+        .child(P, "extLst")
+        .unwrap()
+        .child(P, "ext")
+        .unwrap()
+        .child(P14, "sectionLst")
+        .unwrap()
+        .child(P14, "section")
+        .unwrap()
+        .child(P14, "sldIdLst")
+        .unwrap();
+    assert_eq!(ids(section_slides, P14), [510, 705]);
+    assert_eq!(zip.read(core_path).unwrap().unwrap(), core.as_bytes());
+    for path in ["ppt/slides/slide1.xml", "ppt/slides/slide3.xml"] {
+        assert_eq!(zip.read(path).unwrap().unwrap(), parts[path]);
+    }
+    assert!(!zip.contains("ppt/slides/slide2.xml"));
+}

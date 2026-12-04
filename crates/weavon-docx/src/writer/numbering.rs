@@ -19,14 +19,27 @@ pub(super) struct Numbering {
     definitions: Vec<(i64, Marker)>,
     index: HashMap<Marker, i64>,
     instances: Vec<(i64, i64, Option<i64>)>,
+    native_offsets: Option<(i64, i64)>,
 }
 
 impl Numbering {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(reference: Option<&XmlDoc>) -> Self {
+        let native_offsets = reference.map(|reference| {
+            let next = |tag, attr| {
+                reference
+                    .root
+                    .children_ns(W, tag)
+                    .filter_map(|element| element.attr(W, attr)?.parse::<i32>().ok())
+                    .max()
+                    .map_or(1, |id| i64::from(id).max(0) + 1)
+            };
+            (next("abstractNum", "abstractNumId"), next("num", "numId"))
+        });
         let mut numbering = Self {
             definitions: Vec::new(),
             index: HashMap::new(),
             instances: Vec::new(),
+            native_offsets,
         };
         numbering.insert(Marker::None);
         numbering
@@ -37,19 +50,27 @@ impl Numbering {
         Ok(self.insert(marker))
     }
 
+    pub(super) fn has_lists(&self) -> bool {
+        self.instances.len() > 1
+    }
+
     fn insert(&mut self, marker: Marker) -> i64 {
         let abstract_id = *self.index.entry(marker).or_insert_with(|| {
-            let id = match marker {
-                Marker::None => 990,
-                Marker::Bullet => 991,
-                Marker::Task(false) => 992,
-                Marker::Task(true) => 993,
-                Marker::Ordered(attr) => ordered_id(attr),
+            let id = if let Some((base, _)) = self.native_offsets {
+                base + self.definitions.len() as i64
+            } else {
+                match marker {
+                    Marker::None => 990,
+                    Marker::Bullet => 991,
+                    Marker::Task(false) => 992,
+                    Marker::Task(true) => 993,
+                    Marker::Ordered(attr) => ordered_id(attr),
+                }
             };
             self.definitions.push((id, marker));
             id
         });
-        let id = 1000 + self.instances.len() as i64;
+        let id = self.native_offsets.map_or(1000, |(_, base)| base) + self.instances.len() as i64;
         let start = match marker {
             Marker::Ordered(attr) => Some(attr.start),
             _ => None,
@@ -62,12 +83,13 @@ impl Numbering {
     /// the reference below 990 and the `num` elements below 1000, the ranges
     /// that it does not use, and no other child of the reference root.
     pub(super) fn finish(self, reference: Option<XmlDoc>, budget: &Budget) -> Result<String> {
+        let native = self.native_offsets.is_some();
         let kept = |local: &'static str, attr: &'static str, limit: i64| {
             reference.iter().flat_map(move |reference| {
                 reference.root.children_ns(W, local).filter(move |el| {
                     el.attr(W, attr)
                         .and_then(|id| id.parse::<i64>().ok())
-                        .is_some_and(|id| id < limit)
+                        .is_some_and(|id| native || id < limit)
                 })
             })
         };
@@ -82,6 +104,9 @@ impl Numbering {
             }
         }
         out.raw(">");
+        if native && let Some(reference) = &reference {
+            write_elements(&mut out, reference.root.children_ns(W, "numPicBullet"));
+        }
         write_elements(&mut out, abstracts);
         for (id, marker) in self.definitions {
             definition(&mut out, id, marker);

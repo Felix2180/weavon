@@ -3,11 +3,11 @@ use std::fmt::Write;
 use weavon_ast::{Attr, Block, Inline};
 use weavon_core::Result;
 
-use super::Renderer;
 use super::blocks::Flow;
 use super::inlines::Run;
 use super::styles::Kind;
-use super::xml::Xml;
+use super::xml::{WORD_NAMESPACES, Xml};
+use super::{LinkPart, Renderer};
 
 pub(super) const SEPARATORS: &str = concat!(
     r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator /></w:r></w:p></w:footnote>"#,
@@ -16,9 +16,13 @@ pub(super) const SEPARATORS: &str = concat!(
 
 impl Renderer<'_> {
     pub(super) fn note(&mut self, out: &mut Xml, blocks: &[Block], depth: usize) -> Result<()> {
-        let id = self.id();
+        let id = self.word_id();
         let mut note = self.budget.xml();
-        let _ = write!(note, "<w:footnote w:id=\"{id}\">");
+        let _ = write!(note, "<w:footnote w:id=\"{id}\"");
+        if self.part_links.is_some() {
+            let _ = write!(note, " {WORD_NAMESPACES}");
+        }
+        note.raw(">");
         let mut flow = Flow {
             style: Some("FootnoteText"),
             note: true,
@@ -32,8 +36,11 @@ impl Renderer<'_> {
             note.raw("</w:p>");
         }
         let first = self.first;
-        self.blocks(&mut note, blocks, flow, depth)?;
+        let part = std::mem::replace(&mut self.link_part, LinkPart::Footnotes);
+        let result = self.blocks(&mut note, blocks, flow, depth);
+        self.link_part = part;
         self.first = first;
+        result?;
         note.raw("</w:footnote>");
         self.notes.append(note);
         let reference = format!("<w:footnoteReference w:id=\"{id}\" />");
@@ -56,17 +63,26 @@ impl Renderer<'_> {
             .get("id")
             .or_else(|| attr.get("comment-id"))
             .unwrap_or(&attr.id);
+        let original = key
+            .parse::<u64>()
+            .ok()
+            .filter(|id| self.source_comments.contains_key(id));
         if attr.has_class("comment-start") {
             self.budget.charge(key.len().saturating_add(32))?;
-            let id = if self.collab.tracking {
-                self.id()
+            let retained = original.filter(|id| {
+                self.source_comments[id] == weavon_core::shared::stringify(content).as_str()
+            });
+            let id = if let Some(id) = original {
+                id
+            } else if self.collab.tracking {
+                self.word_id()
             } else {
                 key.parse::<u64>()
                     .ok()
                     .filter(|id| u32::try_from(*id).is_ok() && self.used_comment_ids.insert(*id))
                     .unwrap_or_else(|| {
                         loop {
-                            let id = self.id();
+                            let id = self.word_id();
                             if self.used_comment_ids.insert(id) {
                                 break id;
                             }
@@ -74,10 +90,15 @@ impl Renderer<'_> {
                     })
             };
             self.comment_ids.insert(key.to_owned(), id);
-            self.comment_text(id, attr, content, depth)?;
+            if retained.is_none() {
+                if original.is_some() {
+                    self.updated_comment_ids.insert(id);
+                }
+                self.comment_text(id, attr, content, depth)?;
+            }
             let _ = write!(out, "<w:commentRangeStart w:id=\"{id}\" />");
         } else {
-            if let Some(id) = self.comment_ids.remove(key) {
+            if let Some(id) = self.comment_ids.remove(key).or(original) {
                 let _ = write!(out, "<w:commentRangeEnd w:id=\"{id}\" />");
                 self.comment_reference(out, id, run);
             }
@@ -107,16 +128,22 @@ impl Renderer<'_> {
             comment.escaped(&date);
             comment.raw("\"");
         }
+        if self.part_links.is_some() {
+            let _ = write!(comment, " {WORD_NAMESPACES}");
+        }
         comment.raw(">");
         let first = self.first;
-        self.untracked(|this| {
+        let part = std::mem::replace(&mut self.link_part, LinkPart::Comments);
+        let result = self.untracked(|this| {
             this.open_paragraph(&mut comment, &mut Flow::default(), Some("CommentText"));
             Run::default()
                 .styled(this.styles.id(Kind::Character, "CommentReference"))
                 .markup(&mut comment, "<w:annotationRef />");
             this.inlines(&mut comment, content, Run::default(), depth)
-        })?;
+        });
+        self.link_part = part;
         self.first = first;
+        result?;
         comment.raw("</w:p></w:comment>");
         self.comments.append(comment);
         Ok(())

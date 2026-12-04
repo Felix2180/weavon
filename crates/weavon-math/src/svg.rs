@@ -13,6 +13,9 @@ mod shapes;
 #[cfg(test)]
 mod tests;
 
+pub use boxes::{DisplayList, MathItem, MathPathSeg};
+pub use metrics::{EstimatedMetrics, GlyphMetrics, MathFont, MathMetrics};
+
 use crate::render::Unsupported;
 use crate::tree::Exp;
 
@@ -24,6 +27,17 @@ pub(crate) fn render(
     tex: &str,
     max_depth: usize,
 ) -> Result<String, Unsupported> {
-    let formula = layout::Layout::new(max_depth).formula(items, display)?;
+    let formula = layout::Layout::new(max_depth, &EstimatedMetrics).formula(items, display)?;
     boxes::write(&formula, display, tex)
+}
+
+/// Lays out a parsed formula into a positioned [`DisplayList`] using `metrics`.
+pub(crate) fn layout_items(
+    items: &[Exp],
+    display: bool,
+    max_depth: usize,
+    metrics: &dyn MathMetrics,
+) -> Result<DisplayList, Unsupported> {
+    let formula = layout::Layout::new(max_depth, metrics).formula(items, display)?;
+    Ok(boxes::to_display_list(&formula))
 }

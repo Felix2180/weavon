@@ -17,12 +17,16 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
-use weavon_ast::Pandoc;
+use weavon_ast::{Block, Pandoc};
 use weavon_core::shared::stringify_meta;
-use weavon_core::{BinaryWriter, Context, Error, Extension, Result, WriterOptions};
+use weavon_core::{
+    BinaryWriter, BlockHash, Context, Error, Extension, OfficeFamily, OfficeShadow, Result,
+    WriterOptions, hash_block,
+};
 use weavon_highlight::Registry;
 
 use self::xml::{Budget, Xml};
@@ -41,18 +45,50 @@ impl BinaryWriter for DocxWriter {
         context: &mut Context,
     ) -> Result<Vec<u8>> {
         limits::validate_depth(doc, context.limits.max_nesting_depth)?;
-        let reference = package::Reference::load(options, context)?;
+        let native = context.compat_mode().is_native();
+        let replay = if native {
+            context
+                .office_shadow
+                .as_ref()
+                .filter(|shadow| shadow.family == OfficeFamily::Docx)
+                .map(|shadow| Replay {
+                    shadow: shadow.clone(),
+                    used: HashMap::new(),
+                })
+        } else {
+            None
+        };
+        if let Some(replay) = &replay
+            && options.reference_doc.is_none()
+            && options.template.is_none()
+            && !options.number_sections
+            && !options.table_of_contents
+            && !options.list_of_figures
+            && !options.list_of_tables
+            && replay
+                .shadow
+                .blocks
+                .contains_key(&crate::shadow::document_hash(doc))
+        {
+            let stamp = package::timestamp(context);
+            return package::write_source(&replay.shadow, context, stamp);
+        }
+        let reference = match &replay {
+            Some(replay) => package::Reference::from_shadow(&replay.shadow.package, context)?,
+            None => package::Reference::load(options, context)?,
+        };
         let clock = package::timestamp(context);
         let budget = Budget::new(reference.remaining_bytes(context));
         let (relations, next_id) = reference.document_relationships();
-        let native = options.native_features;
+        let part_links = reference.source_links();
+        let native_features = native || options.native_features;
         let criticmarkup = options.extensions.contains(Extension::XCriticmarkup);
         let collab = collab::Collab::new(
-            native,
-            native || criticmarkup,
+            native_features,
+            native_features || criticmarkup,
             criticmarkup,
             context.source_date_epoch().map(metadata::iso_time),
-            native
+            native_features
                 .then(|| doc.meta.0.get("default-table-style").map(stringify_meta))
                 .flatten()
                 .filter(|name| !name.is_empty())
@@ -61,8 +97,10 @@ impl BinaryWriter for DocxWriter {
         let mut renderer = Renderer {
             options,
             context,
-            styles: styles::Styles::new(reference.styles.as_ref(), options, &budget)?,
-            numbering: numbering::Numbering::new(),
+            styles: styles::Styles::new(reference.styles.as_ref(), options, &budget, native)?,
+            numbering: numbering::Numbering::new(
+                reference.numbering.as_ref().filter(|_| replay.is_some()),
+            ),
             registry: styles::registry(options)?,
             notes: budget.xml(),
             comments: budget.xml(),
@@ -70,10 +108,15 @@ impl BinaryWriter for DocxWriter {
             relations,
             next_id,
             links: HashMap::new(),
+            part_links,
+            link_part: LinkPart::Document,
+            updated_comment_ids: HashSet::new(),
             comment_ids: HashMap::new(),
             used_comment_ids: HashSet::new(),
             media: BTreeMap::new(),
             inherited_parts: reference.part_names(),
+            source_bookmarks: reference.source_bookmarks(),
+            source_comments: reference.source_comments(),
             first: true,
             table_cells: 0,
             headings: [0; 10],
@@ -81,9 +124,40 @@ impl BinaryWriter for DocxWriter {
             table_count: 0,
             width: reference.text_width(),
             collab,
+            ids: reference.word_ids(),
+            native,
+            replay,
+            live_citations: native
+                && (options.variables.0.contains_key("docx-live-fields")
+                    || doc.meta.0.get("docx-live-fields").is_some_and(|value| {
+                        !matches!(value, weavon_ast::MetaValue::MetaBool(false))
+                    })),
         };
         let document = renderer.document(doc, &reference.section)?;
         renderer.finish(reference, document, &doc.meta, clock)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LinkPart {
+    Footnotes,
+    Comments,
+    Document,
+}
+
+struct PartLinks {
+    next_id: u64,
+    ids: HashMap<String, u64>,
+    relations: Vec<Relationship>,
+}
+
+impl PartLinks {
+    fn new(next_id: u64) -> Self {
+        Self {
+            next_id,
+            ids: HashMap::new(),
+            relations: Vec::new(),
+        }
     }
 }
 
@@ -99,10 +173,15 @@ struct Renderer<'a> {
     relations: Vec<Relationship>,
     next_id: u64,
     links: HashMap<String, u64>,
+    part_links: Option<[PartLinks; 2]>,
+    link_part: LinkPart,
+    updated_comment_ids: HashSet<u64>,
     comment_ids: HashMap<String, u64>,
     used_comment_ids: HashSet<u64>,
     media: BTreeMap<String, media::Image>,
     inherited_parts: HashSet<String>,
+    source_bookmarks: HashSet<String>,
+    source_comments: HashMap<u64, String>,
     first: bool,
     table_cells: usize,
     headings: [i64; 10],
@@ -110,6 +189,10 @@ struct Renderer<'a> {
     table_count: usize,
     width: i64,
     collab: collab::Collab,
+    ids: IdAllocator,
+    native: bool,
+    replay: Option<Replay>,
+    live_citations: bool,
 }
 
 impl Renderer<'_> {
@@ -126,6 +209,14 @@ impl Renderer<'_> {
         id
     }
 
+    fn word_id(&mut self) -> u64 {
+        if self.native {
+            self.ids.next()
+        } else {
+            self.id()
+        }
+    }
+
     fn relation(&mut self, id: u64, kind: &str, target: &str, external: bool) -> Result<()> {
         if self.relations.len() >= self.context.limits.max_archive_entries {
             return Err(Error::Parse("DOCX relationship limit exceeded.".into()));
@@ -136,16 +227,55 @@ impl Renderer<'_> {
         Ok(())
     }
 
+    fn hyperlink_id(&mut self, target: &str) -> Result<u64> {
+        if let Some(links) = self
+            .part_links
+            .as_mut()
+            .and_then(|parts| parts.get_mut(self.link_part as usize))
+        {
+            if let Some(&id) = links.ids.get(target) {
+                return Ok(id);
+            }
+            if links.relations.len() >= self.context.limits.max_archive_entries {
+                return Err(Error::Parse("DOCX relationship limit exceeded.".into()));
+            }
+            self.budget.charge(target.len().saturating_add(128))?;
+            let id = links.next_id;
+            links.next_id = id
+                .checked_add(1)
+                .ok_or_else(|| Error::Parse("DOCX relationship ID limit exceeded.".into()))?;
+            links
+                .relations
+                .push(package::relationship(id, "hyperlink", target, true));
+            links.ids.insert(target.to_owned(), id);
+            return Ok(id);
+        }
+
+        if let Some(&id) = self.links.get(target) {
+            return Ok(id);
+        }
+        let id = self.id();
+        self.relation(id, "hyperlink", target, true)?;
+        self.links.insert(target.to_owned(), id);
+        Ok(id)
+    }
+
+    fn bookmark_target(&self, name: &str) -> String {
+        if self.source_bookmarks.contains(name) {
+            name.to_owned()
+        } else {
+            bookmark_name(name)
+        }
+    }
+
     fn bookmark(&mut self, out: &mut Xml, name: &str) -> Option<u64> {
         if name.is_empty() {
             return None;
         }
-        let id = self.id();
-        let _ = write!(
-            out,
-            "<w:bookmarkStart w:id=\"{id}\" w:name=\"{}\" />",
-            bookmark_name(name)
-        );
+        let id = self.word_id();
+        let _ = write!(out, "<w:bookmarkStart w:id=\"{id}\" w:name=\"");
+        out.escaped(&self.bookmark_target(name));
+        out.raw("\" />");
         Some(id)
     }
 }
@@ -157,6 +287,68 @@ impl Renderer<'_> {
             out.element();
         }
         self.bookmark(out, name)
+    }
+}
+
+struct IdAllocator {
+    next: u64,
+    remapped: HashMap<(package::IdKind, u64), u64>,
+}
+
+impl IdAllocator {
+    fn new(first: u64, collisions: &[(package::IdKind, u64)]) -> Self {
+        let remapped = collisions
+            .iter()
+            .enumerate()
+            .map(|(index, &key)| (key, first + index as u64))
+            .collect();
+        Self {
+            next: first + collisions.len() as u64,
+            remapped,
+        }
+    }
+
+    fn next(&mut self) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+
+    fn replay<'a>(&self, xml: &'a str) -> Cow<'a, str> {
+        if self.remapped.is_empty() {
+            return Cow::Borrowed(xml);
+        }
+        let mut updated = String::new();
+        let mut end = 0;
+        for (kind, id, value) in package::word_ids(xml) {
+            if let Some(new) = kind.and_then(|kind| self.remapped.get(&(kind, id))) {
+                updated.push_str(&xml[end..value.start]);
+                let _ = write!(updated, "{new}");
+                end = value.end;
+            }
+        }
+        if end == 0 {
+            Cow::Borrowed(xml)
+        } else {
+            updated.push_str(&xml[end..]);
+            Cow::Owned(updated)
+        }
+    }
+}
+
+struct Replay {
+    shadow: OfficeShadow,
+    used: HashMap<BlockHash, usize>,
+}
+
+impl Replay {
+    fn block(&mut self, block: &Block) -> Option<Arc<str>> {
+        let hash = hash_block(block);
+        let originals = self.shadow.blocks.get(&hash)?;
+        let index = self.used.entry(hash).or_default();
+        let xml = Arc::clone(originals.get(*index)?);
+        *index += 1;
+        Some(xml)
     }
 }
 

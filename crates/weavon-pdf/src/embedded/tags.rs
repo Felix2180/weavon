@@ -9,6 +9,8 @@
 
 use std::fmt::Write as _;
 
+use super::pdf::Num;
+
 /// A child of a structure element.
 #[derive(Clone, Copy, Debug)]
 enum Kid {
@@ -62,6 +64,12 @@ pub(super) struct Tagger {
     artifact_depth: usize,
     /// For each page, the element of each marked-content identifier.
     parents: Vec<Vec<usize>>,
+    /// The horizontal offset of the content, for a second column. Each
+    /// marked-content sequence applies it inside itself (`q ... cm`), so
+    /// the graphics state stays balanced within the sequence.
+    offset: f64,
+    /// `true` while the open sequence has the offset applied.
+    shifted: bool,
 }
 
 /// The identifier of the document element.
@@ -81,6 +89,8 @@ impl Default for Tagger {
             open: None,
             artifact_depth: 0,
             parents: Vec::new(),
+            offset: 0.0,
+            shifted: false,
         }
     }
 }
@@ -173,6 +183,10 @@ impl Tagger {
                 let _ = writeln!(out, "/{} <</MCID {mcid}>> BDC", self.elems[id].tag);
             }
         }
+        if self.offset != 0.0 {
+            let _ = writeln!(out, "q 1 0 0 1 {} 0 cm", Num(self.offset));
+            self.shifted = true;
+        }
         self.open = Some(want);
     }
 
@@ -180,8 +194,19 @@ impl Tagger {
     /// a page.
     pub(super) fn close(&mut self, out: &mut String) {
         if self.open.take().is_some() {
+            if self.shifted {
+                out.push_str("Q\n");
+                self.shifted = false;
+            }
             out.push_str("EMC\n");
         }
+    }
+
+    /// Closes the open sequence and sets the horizontal offset of the
+    /// content that follows.
+    pub(super) fn set_offset(&mut self, out: &mut String, offset: f64) {
+        self.close(out);
+        self.offset = offset;
     }
 
     /// Changes the structure type of an element, for example a `/Link`

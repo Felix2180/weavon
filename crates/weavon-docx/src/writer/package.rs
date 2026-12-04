@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+mod source;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 use weavon_archive::media::{is_safe_media_path, mime_from_extension};
@@ -6,7 +8,9 @@ use weavon_archive::opc::{Relationship, parse_relationships, rels_part_for, reso
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::Meta;
-use weavon_core::{Context, Error, Result, WriterOptions};
+use weavon_core::{Context, Error, Result, SourcePackage, WriterOptions};
+
+pub(super) use source::{IdKind, word_ids, write_source};
 
 use super::Renderer;
 use super::media::{fetch_url, is_file, is_web_url, resource_path};
@@ -223,6 +227,7 @@ pub(super) struct Reference {
     types: BTreeMap<String, String>,
     width: i64,
     used: usize,
+    source: Option<source::Binding>,
 }
 
 impl Reference {
@@ -252,12 +257,13 @@ impl Reference {
             types: BTreeMap::new(),
             width: 7920,
             used: 0,
+            source: None,
         };
         // Pandoc reads the section of its default reference document as it
         // reads the section of a given one.
         let fallback =
             format!("<w:document xmlns:w=\"{W}\"><w:body>{FALLBACK_SECTION}</w:body></w:document>");
-        reference.read_section(parse_part(fallback.as_bytes(), DOC, context)?, context)?;
+        reference.read_section(&parse_part(fallback.as_bytes(), DOC, context)?, context)?;
         if let Some(path) = path {
             let mut limits = ArchiveLimits::from_limits(&context.limits);
             limits.max_input = limits.max_input.min(context.limits.max_resource_size);
@@ -334,7 +340,7 @@ impl Reference {
             .filter(|path| is_safe_media_path(path))
             .unwrap_or_else(|| DOC.into());
         if let Some(doc) = part(&doc_path, context)? {
-            self.read_section(doc, context)?;
+            self.read_section(&doc, context)?;
         }
         if let Some(rels) = part(&rels_part_for(&doc_path), context)? {
             self.relations = parse_relationships(&rels);
@@ -434,7 +440,7 @@ impl Reference {
         Ok(())
     }
 
-    fn read_section(&mut self, doc: XmlDoc, context: &Context) -> Result<()> {
+    fn read_section(&mut self, doc: &XmlDoc, context: &Context) -> Result<()> {
         if let Some(body) = doc.root.child(W, "body")
             && let Some(section) = body.children_ns(W, "sectPr").last()
         {
@@ -503,6 +509,37 @@ impl Reference {
         self.width
     }
 
+    pub(super) fn from_shadow(package: &SourcePackage, context: &Context) -> Result<Self> {
+        source::load(package, context)
+    }
+
+    pub(super) fn word_ids(&self) -> super::IdAllocator {
+        match &self.source {
+            Some(source) => super::IdAllocator::new(source.first_id, &source.colliding_ids),
+            None => super::IdAllocator::new(1, &[]),
+        }
+    }
+
+    pub(super) fn source_bookmarks(&self) -> HashSet<String> {
+        self.source
+            .as_ref()
+            .map(|source| source.bookmarks.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn source_comments(&self) -> HashMap<u64, String> {
+        self.source
+            .as_ref()
+            .map(|source| source.comments.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn source_links(&self) -> Option<[super::PartLinks; 2]> {
+        self.source
+            .as_ref()
+            .map(|source| source.next_link_ids.map(super::PartLinks::new))
+    }
+
     pub(super) fn document_relationships(&self) -> (Vec<Relationship>, u64) {
         let mut id = self
             .relations
@@ -517,6 +554,9 @@ impl Reference {
             .max()
             .unwrap_or_default()
             + 1;
+        if self.source.is_some() {
+            return (self.relations.clone(), id);
+        }
         let mut result = Vec::new();
         for (kind, target) in STANDARD_RELS {
             result.push(relationship(id, kind, target, false));
@@ -528,7 +568,10 @@ impl Reference {
     }
 
     pub(super) fn part_names(&self) -> HashSet<String> {
-        self.parts.keys().cloned().collect()
+        self.source.as_ref().map_or_else(
+            || self.parts.keys().cloned().collect(),
+            |source| source.part_names.clone(),
+        )
     }
 }
 
@@ -673,6 +716,9 @@ impl Renderer<'_> {
         meta: &Meta,
         stamp: i64,
     ) -> Result<Vec<u8>> {
+        if let Some(binding) = reference.source.take() {
+            return source::finish(self, reference, binding, document, stamp);
+        }
         let remaining = reference.remaining_bytes(self.context);
         if document.len() > remaining {
             return Err(size_error());

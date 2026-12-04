@@ -725,3 +725,96 @@ fn the_default_section_keeps_the_reference_indentation() {
     let expected = "<w:footnotePr>\n        \n                \n        <w:numRestart w:val=\"eachSect\" />\n        \n              \n      </w:footnotePr>";
     assert!(xml.contains(expected), "{xml}");
 }
+
+#[test]
+fn native_mode_rasterizes_svg_to_2x_png_and_compat_mode_keeps_svg() {
+    use weavon_archive::media::image_size_and_mime;
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+    use weavon_ast::{Attr, Block, Inline, Target};
+    use weavon_core::{CompatMode, MediaItem};
+
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+<defs><filter id="blur"/></defs>
+<rect x="4" y="4" width="112" height="52" rx="6" fill="#2563eb" filter="url(#blur)"/>
+</svg>"##;
+
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::image(
+            Attr::default(),
+            vec![Inline::Str("diagram".into())],
+            Target::new("media/diagram-1.svg", ""),
+        )])],
+        ..Pandoc::default()
+    };
+
+    // Native mode rasterizes SVG to 2x PNG (240x120) and warns on unsupported <filter>.
+    let mut native_ctx = Context::pure();
+    native_ctx.set_compat_mode(CompatMode::Native);
+    native_ctx.media.insert(
+        "media/diagram-1.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let native_docx = super::DocxWriter
+        .write(&doc, &WriterOptions::default(), &mut native_ctx)
+        .unwrap();
+    let mut archive = Archive::open(&native_docx, ArchiveLimits::default()).unwrap();
+    let png_name = archive
+        .entry_names()
+        .into_iter()
+        .find(|name| name.starts_with("word/media/") && name.ends_with(".png"))
+        .map(str::to_owned)
+        .unwrap();
+    assert!(
+        !archive
+            .entry_names()
+            .iter()
+            .any(|name| name.ends_with(".svg")),
+        "native DOCX should embed PNG instead of raw SVG"
+    );
+    let png_bytes = archive.read(&png_name).unwrap().unwrap();
+    let (dims, mime) = image_size_and_mime(&png_bytes, None);
+    assert_eq!(mime, Some("image/png"));
+    assert_eq!(dims, Some((240, 120)));
+    let types = String::from_utf8(archive.read("[Content_Types].xml").unwrap().unwrap()).unwrap();
+    assert!(
+        types.contains(&format!(
+            "PartName=\"/{png_name}\" ContentType=\"image/png\""
+        )),
+        "{types}"
+    );
+    assert!(
+        native_ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_SVG_FEATURE_UNSUPPORTED"),
+        "expected W_SVG_FEATURE_UNSUPPORTED diagnostic, got {:?}",
+        native_ctx.diagnostics()
+    );
+
+    // Compat mode keeps the original SVG untouched without rasterizing.
+    let mut compat_ctx = Context::pure();
+    compat_ctx.set_compat_mode(CompatMode::Pandoc3_13);
+    compat_ctx.media.insert(
+        "media/diagram-1.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let compat_docx = super::DocxWriter
+        .write(&doc, &WriterOptions::default(), &mut compat_ctx)
+        .unwrap();
+    let mut compat_archive = Archive::open(&compat_docx, ArchiveLimits::default()).unwrap();
+    let svg_name = compat_archive
+        .entry_names()
+        .into_iter()
+        .find(|name| name.starts_with("word/media/") && name.ends_with(".svg"))
+        .map(str::to_owned)
+        .unwrap();
+    assert_eq!(compat_archive.read(&svg_name).unwrap().unwrap(), svg);
+    assert!(compat_ctx.diagnostics().is_empty());
+}

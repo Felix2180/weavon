@@ -1,19 +1,15 @@
 use std::{
-    collections::{BTreeMap, HashSet},
-    io::{self, Write},
+    collections::{BTreeMap, HashSet, btree_map},
     path::Path,
 };
 
-use serde::Serialize;
-use serde_json::{
-    ser::{Formatter, PrettyFormatter},
-    value::RawValue,
-};
 use weavon_archive::media::{
     base64_encode, decode_data_uri, decode_percent_bytes, mime_from_extension,
 };
 use weavon_ast::{
-    Attr, Block, Inline, Meta, MetaValue, Pandoc, Text, json::parse_value, walk::walk_inlines_mut,
+    Attr, Block, Inline, Meta, MetaValue, Pandoc, Text,
+    json::{parse_value, write_escaped_str},
+    walk::walk_inlines_mut,
 };
 use weavon_core::{
     Context, Error, Result, WriterOptions,
@@ -24,17 +20,14 @@ use crate::schema::{NumberFormat, budget_error, charge, encode};
 
 type Map = BTreeMap<String, Json>;
 
-#[derive(Serialize)]
-#[serde(untagged)]
 enum Json {
     Object(Map),
     Array(Vec<Json>),
     String(String),
     Bool(bool),
-    Raw(Box<RawValue>),
+    Raw(String),
 }
 
-#[derive(Serialize)]
 struct Notebook {
     cells: Vec<Cell>,
     nbformat: u8,
@@ -42,13 +35,10 @@ struct Notebook {
     metadata: Map,
 }
 
-#[derive(Serialize)]
-#[serde(tag = "cell_type", rename_all = "snake_case")]
 enum Cell {
     Markdown {
         metadata: Map,
         source: Vec<String>,
-        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         attachments: BTreeMap<String, Map>,
         id: String,
     },
@@ -66,8 +56,6 @@ enum Cell {
     },
 }
 
-#[derive(Serialize)]
-#[serde(tag = "output_type", rename_all = "snake_case")]
 enum CellOutput {
     Stream {
         name: String,
@@ -154,73 +142,352 @@ pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         nbformat_minor: 5,
         metadata,
     };
-    let mut output = BoundedBuffer {
+    let mut output = BoundedWriter {
         limit: limit.saturating_sub(1),
-        bytes: Vec::new(),
+        out: String::new(),
+        depth: 0,
     };
-    notebook
-        .serialize(&mut serde_json::Serializer::with_formatter(
-            &mut output,
-            NotebookFormatter {
-                pretty: PrettyFormatter::with_indent(b" "),
-                depth: 0,
-            },
-        ))
-        .map_err(|_| budget_error())?;
-    output.bytes.push(b'\n');
-    String::from_utf8(output.bytes)
-        .map(Into::into)
-        .map_err(|_| budget_error())
+    output.write_notebook(&notebook)?;
+    output.out.push('\n');
+    Ok(output.out.into())
 }
 
-// Serde formats the notebook structure. Raw values use the same indentation,
-// with an explicit depth counter to avoid recursive serialization.
-struct NotebookFormatter {
-    pretty: PrettyFormatter<'static>,
+// Writes one-space-indented notebook JSON within a strict byte limit.
+// Nested `Json` trees and raw JSON fragments are written iteratively so
+// deeply nested notebooks cannot overflow the stack.
+struct BoundedWriter {
+    limit: usize,
+    out: String,
     depth: usize,
 }
 
-macro_rules! delegate_format {
-    ($($method:ident($($arg:ident: $kind:ty),*)),* $(,)?) => {
-        $(
-            fn $method<W: ?Sized + Write>(&mut self, w: &mut W, $($arg: $kind),*) -> io::Result<()> {
-                self.pretty.$method(w, $($arg),*)
+impl BoundedWriter {
+    fn push_str(&mut self, text: &str) -> Result<()> {
+        if text.len() > self.limit.saturating_sub(self.out.len()) {
+            return Err(budget_error());
+        }
+        self.out.push_str(text);
+        Ok(())
+    }
+
+    fn push(&mut self, ch: char) -> Result<()> {
+        if ch.len_utf8() > self.limit.saturating_sub(self.out.len()) {
+            return Err(budget_error());
+        }
+        self.out.push(ch);
+        Ok(())
+    }
+
+    fn push_spaces(&mut self, count: usize) -> Result<()> {
+        if count > self.limit.saturating_sub(self.out.len()) {
+            return Err(budget_error());
+        }
+        const SPACES: &str = "                                                                ";
+        for _ in 0..count / SPACES.len() {
+            self.out.push_str(SPACES);
+        }
+        self.out.push_str(&SPACES[..count % SPACES.len()]);
+        Ok(())
+    }
+
+    fn newline_indent(&mut self, depth: usize) -> Result<()> {
+        self.push('\n')?;
+        self.push_spaces(depth)
+    }
+
+    fn write_string(&mut self, text: &str) -> Result<()> {
+        if text.len().saturating_add(2) > self.limit.saturating_sub(self.out.len()) {
+            return Err(budget_error());
+        }
+        write_escaped_str(&mut self.out, text);
+        if self.out.len() > self.limit {
+            return Err(budget_error());
+        }
+        Ok(())
+    }
+
+    fn write_i64(&mut self, value: i64) -> Result<()> {
+        self.push_str(&value.to_string())
+    }
+
+    fn begin_field(&mut self, first: &mut bool, key: &str) -> Result<()> {
+        if !*first {
+            self.push(',')?;
+        }
+        *first = false;
+        self.newline_indent(self.depth)?;
+        self.write_string(key)?;
+        self.push_str(": ")
+    }
+
+    fn write_object(
+        &mut self,
+        body: impl FnOnce(&mut Self, &mut bool) -> Result<()>,
+    ) -> Result<()> {
+        self.push('{')?;
+        self.depth += 1;
+        let mut first = true;
+        body(self, &mut first)?;
+        self.depth -= 1;
+        if !first {
+            self.newline_indent(self.depth)?;
+        }
+        self.push('}')
+    }
+
+    fn write_array(&mut self, body: impl FnOnce(&mut Self, &mut bool) -> Result<()>) -> Result<()> {
+        self.push('[')?;
+        self.depth += 1;
+        let mut first = true;
+        body(self, &mut first)?;
+        self.depth -= 1;
+        if !first {
+            self.newline_indent(self.depth)?;
+        }
+        self.push(']')
+    }
+
+    fn write_string_array(&mut self, items: &[String]) -> Result<()> {
+        self.write_array(|w, first| {
+            for item in items {
+                if !*first {
+                    w.push(',')?;
+                }
+                *first = false;
+                w.newline_indent(w.depth)?;
+                w.write_string(item)?;
             }
-        )*
-    };
-}
+            Ok(())
+        })
+    }
 
-impl Formatter for NotebookFormatter {
-    delegate_format!(
-        begin_array_value(first: bool),
-        end_array_value(),
-        begin_object_key(first: bool),
-        end_object_key(),
-        begin_object_value(),
-        end_object_value(),
-    );
+    fn write_notebook(&mut self, notebook: &Notebook) -> Result<()> {
+        self.write_object(|w, first| {
+            w.begin_field(first, "cells")?;
+            w.write_array(|w, first| {
+                for cell in &notebook.cells {
+                    if !*first {
+                        w.push(',')?;
+                    }
+                    *first = false;
+                    w.newline_indent(w.depth)?;
+                    w.write_cell(cell)?;
+                }
+                Ok(())
+            })?;
+            w.begin_field(first, "nbformat")?;
+            w.write_i64(i64::from(notebook.nbformat))?;
+            w.begin_field(first, "nbformat_minor")?;
+            w.write_i64(i64::from(notebook.nbformat_minor))?;
+            w.begin_field(first, "metadata")?;
+            w.write_map(&notebook.metadata)
+        })
+    }
 
-    fn begin_array<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
+    fn write_cell(&mut self, cell: &Cell) -> Result<()> {
+        self.write_object(|w, first| match cell {
+            Cell::Markdown {
+                metadata,
+                source,
+                attachments,
+                id,
+            } => {
+                w.begin_field(first, "cell_type")?;
+                w.write_string("markdown")?;
+                w.begin_field(first, "metadata")?;
+                w.write_map(metadata)?;
+                w.begin_field(first, "source")?;
+                w.write_string_array(source)?;
+                if !attachments.is_empty() {
+                    w.begin_field(first, "attachments")?;
+                    w.write_object(|w, first| {
+                        for (name, bundle) in attachments {
+                            w.begin_field(first, name)?;
+                            w.write_map(bundle)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                w.begin_field(first, "id")?;
+                w.write_string(id)
+            }
+            Cell::Code {
+                execution_count,
+                metadata,
+                outputs,
+                source,
+                id,
+            } => {
+                w.begin_field(first, "cell_type")?;
+                w.write_string("code")?;
+                w.begin_field(first, "execution_count")?;
+                match execution_count {
+                    Some(n) => w.write_i64(*n)?,
+                    None => w.push_str("null")?,
+                }
+                w.begin_field(first, "metadata")?;
+                w.write_map(metadata)?;
+                w.begin_field(first, "outputs")?;
+                w.write_array(|w, first| {
+                    for output in outputs {
+                        if !*first {
+                            w.push(',')?;
+                        }
+                        *first = false;
+                        w.newline_indent(w.depth)?;
+                        w.write_output(output)?;
+                    }
+                    Ok(())
+                })?;
+                w.begin_field(first, "source")?;
+                w.write_string_array(source)?;
+                w.begin_field(first, "id")?;
+                w.write_string(id)
+            }
+            Cell::Raw {
+                metadata,
+                source,
+                id,
+            } => {
+                w.begin_field(first, "cell_type")?;
+                w.write_string("raw")?;
+                w.begin_field(first, "metadata")?;
+                w.write_map(metadata)?;
+                w.begin_field(first, "source")?;
+                w.write_string_array(source)?;
+                w.begin_field(first, "id")?;
+                w.write_string(id)
+            }
+        })
+    }
+
+    fn write_output(&mut self, output: &CellOutput) -> Result<()> {
+        self.write_object(|w, first| match output {
+            CellOutput::Stream { name, text } => {
+                w.begin_field(first, "output_type")?;
+                w.write_string("stream")?;
+                w.begin_field(first, "name")?;
+                w.write_string(name)?;
+                w.begin_field(first, "text")?;
+                w.write_string_array(text)
+            }
+            CellOutput::Error {
+                ename,
+                evalue,
+                traceback,
+            } => {
+                w.begin_field(first, "output_type")?;
+                w.write_string("error")?;
+                w.begin_field(first, "ename")?;
+                w.write_string(ename)?;
+                w.begin_field(first, "evalue")?;
+                w.write_string(evalue)?;
+                w.begin_field(first, "traceback")?;
+                w.write_string_array(traceback)
+            }
+            CellOutput::ExecuteResult {
+                execution_count,
+                metadata,
+                data,
+            } => {
+                w.begin_field(first, "output_type")?;
+                w.write_string("execute_result")?;
+                w.begin_field(first, "execution_count")?;
+                w.write_i64(*execution_count)?;
+                w.begin_field(first, "metadata")?;
+                w.write_map(metadata)?;
+                w.begin_field(first, "data")?;
+                w.write_map(data)
+            }
+            CellOutput::DisplayData { metadata, data } => {
+                w.begin_field(first, "output_type")?;
+                w.write_string("display_data")?;
+                w.begin_field(first, "metadata")?;
+                w.write_map(metadata)?;
+                w.begin_field(first, "data")?;
+                w.write_map(data)
+            }
+        })
+    }
+
+    fn write_map(&mut self, map: &Map) -> Result<()> {
+        enum Frame<'a> {
+            Object {
+                iter: btree_map::Iter<'a, String, Json>,
+                had_items: bool,
+            },
+            Array {
+                iter: std::slice::Iter<'a, Json>,
+                had_items: bool,
+            },
+        }
+
+        self.push('{')?;
         self.depth += 1;
-        self.pretty.begin_array(w)
+        let mut frames = vec![Frame::Object {
+            iter: map.iter(),
+            had_items: false,
+        }];
+        loop {
+            let next = match frames.last_mut() {
+                Some(Frame::Object { iter, had_items }) => iter.next().map(|(k, v)| {
+                    let first = !*had_items;
+                    *had_items = true;
+                    (first, Some(k.as_str()), v)
+                }),
+                Some(Frame::Array { iter, had_items }) => iter.next().map(|v| {
+                    let first = !*had_items;
+                    *had_items = true;
+                    (first, None, v)
+                }),
+                None => return Ok(()),
+            };
+            let Some((first, key, value)) = next else {
+                let (close, had_items) = match frames.pop() {
+                    Some(Frame::Object { had_items, .. }) => ('}', had_items),
+                    Some(Frame::Array { had_items, .. }) => (']', had_items),
+                    None => return Ok(()),
+                };
+                self.depth -= 1;
+                if had_items {
+                    self.newline_indent(self.depth)?;
+                }
+                self.push(close)?;
+                continue;
+            };
+            if !first {
+                self.push(',')?;
+            }
+            self.newline_indent(self.depth)?;
+            if let Some(key) = key {
+                self.write_string(key)?;
+                self.push_str(": ")?;
+            }
+            match value {
+                Json::Object(inner) => {
+                    self.push('{')?;
+                    self.depth += 1;
+                    frames.push(Frame::Object {
+                        iter: inner.iter(),
+                        had_items: false,
+                    });
+                }
+                Json::Array(items) => {
+                    self.push('[')?;
+                    self.depth += 1;
+                    frames.push(Frame::Array {
+                        iter: items.iter(),
+                        had_items: false,
+                    });
+                }
+                Json::String(text) => self.write_string(text)?,
+                Json::Bool(flag) => self.push_str(if *flag { "true" } else { "false" })?,
+                Json::Raw(raw) => self.write_raw_fragment(raw)?,
+            }
+        }
     }
 
-    fn end_array<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.depth -= 1;
-        self.pretty.end_array(w)
-    }
-
-    fn begin_object<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.depth += 1;
-        self.pretty.begin_object(w)
-    }
-
-    fn end_object<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.depth -= 1;
-        self.pretty.end_object(w)
-    }
-
-    fn write_raw_fragment<W: ?Sized + Write>(&mut self, w: &mut W, json: &str) -> io::Result<()> {
+    fn write_raw_fragment(&mut self, json: &str) -> Result<()> {
         let bytes = json.as_bytes();
         let mut depth = self.depth;
         let mut start = 0;
@@ -237,7 +504,7 @@ impl Formatter for NotebookFormatter {
                 }
                 continue;
             }
-            let (end, space) = match byte {
+            let (end, newline) = match byte {
                 b'"' => {
                     in_string = true;
                     continue;
@@ -247,52 +514,28 @@ impl Formatter for NotebookFormatter {
                     if matches!(bytes.get(i + 1), Some(b'}' | b']')) {
                         continue;
                     }
-                    (i + 1, b"\n".as_slice())
+                    (i + 1, true)
                 }
                 b'}' | b']' => {
                     depth -= 1;
                     if i > 0 && matches!(bytes[i - 1], b'{' | b'[') {
                         continue;
                     }
-                    (i, b"\n".as_slice())
+                    (i, true)
                 }
-                b',' => (i + 1, b"\n".as_slice()),
-                b':' => (i + 1, b" ".as_slice()),
+                b',' => (i + 1, true),
+                b':' => (i + 1, false),
                 _ => continue,
             };
-            w.write_all(&bytes[start..end])?;
-            w.write_all(space)?;
-            if space == b"\n" {
-                const SPACES: [u8; 64] = [b' '; 64];
-                for _ in 0..depth / SPACES.len() {
-                    w.write_all(&SPACES)?;
-                }
-                w.write_all(&SPACES[..depth % SPACES.len()])?;
+            self.push_str(&json[start..end])?;
+            if newline {
+                self.newline_indent(depth)?;
+            } else {
+                self.push(' ')?;
             }
             start = end;
         }
-        w.write_all(&bytes[start..])
-    }
-}
-
-struct BoundedBuffer {
-    limit: usize,
-    bytes: Vec<u8>,
-}
-
-impl io::Write for BoundedBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(io::Error::other(
-                "Notebook exceeds the conversion size limit",
-            ));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.push_str(&json[start..])
     }
 }
 
@@ -428,8 +671,7 @@ impl NotebookWriter<'_> {
             return Ok(None);
         };
         let encoded = encode(tape.root(), NumberFormat::Pretty, &mut self.budget)?;
-        let raw = RawValue::from_string(encoded).map_err(|_| budget_error())?;
-        Ok(Some(Json::Raw(raw)))
+        Ok(Some(Json::Raw(encoded)))
     }
 
     fn attr_value(&mut self, value: &str) -> Result<Json> {

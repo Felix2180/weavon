@@ -1,0 +1,37 @@
+//! Pure-Rust TrueType/OpenType font parsing, subsetting, bidi, line breaking,
+//! and minimal Arabic shaping for Weavon's embedded PDF engine and SVG renderer.
+//!
+//! The main types:
+//!
+//! - [`Face`] parses a font that borrows its bytes, and [`FaceData`] owns
+//!   them.
+//! - [`subset_truetype`] writes a compact TrueType subset with the PDF
+//!   `/ToUnicode` CMap and `/W` widths.
+//! - [`reorder_bidi`], [`line_break_opportunities`] and [`shape`] prepare
+//!   text for layout.
+//!
+//! All parsing checks its bounds. Damaged fonts give errors, never panics.
+
+#![forbid(unsafe_code)]
+
+mod error;
+mod face;
+mod facedata;
+mod otl;
+mod reader;
+mod shape;
+mod subset;
+mod text;
+
+pub use error::{FontError, FontLimits};
+pub use face::{Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
+pub use facedata::FaceData;
+pub use shape::{FontStack, ShapedGlyph, ShapedRun, shape};
+pub use subset::{GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};
+pub use text::{
+    BidiRun, BreakOpportunity, Direction, line_break_opportunities, needs_complex_shaper,
+    reorder_bidi,
+};
+
+#[cfg(test)]
+mod tests;

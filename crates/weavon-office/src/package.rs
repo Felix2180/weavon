@@ -5,7 +5,7 @@ use weavon_archive::opc::{self, Relationship};
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead};
-use weavon_core::{Context, Error, Limits, PathKind, Result};
+use weavon_core::{Context, Error, Limits, PathKind, Result, SourcePackage};
 
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -13,9 +13,14 @@ pub(crate) const P: &str = "http://schemas.openxmlformats.org/presentationml/200
 pub(crate) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
 pub(crate) struct Package<'a> {
-    pub archive: Archive<'a>,
+    source: PackageSource<'a>,
     pub xml_limits: XmlLimits,
     format: &'static str,
+}
+
+enum PackageSource<'a> {
+    Zip(Box<Archive<'a>>),
+    Shadow(&'a SourcePackage),
 }
 
 impl<'a> Package<'a> {
@@ -33,10 +38,32 @@ impl<'a> Package<'a> {
     ) -> Result<Self> {
         let archive = Archive::open(bytes, ArchiveLimits::from_limits(limits)).map_err(on_error)?;
         Ok(Self {
-            archive,
+            source: PackageSource::Zip(Box::new(archive)),
             xml_limits: xml_limits(limits),
             format,
         })
+    }
+
+    pub(crate) fn from_shadow(source: &'a SourcePackage, limits: &Limits) -> Self {
+        Self {
+            source: PackageSource::Shadow(source),
+            xml_limits: xml_limits(limits),
+            format: "PPTX",
+        }
+    }
+
+    pub(crate) fn entry_names(&self) -> Vec<&str> {
+        match &self.source {
+            PackageSource::Zip(archive) => archive.entry_names(),
+            PackageSource::Shadow(package) => package.entries.keys().map(String::as_str).collect(),
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match &self.source {
+            PackageSource::Zip(archive) => archive.contains(name),
+            PackageSource::Shadow(package) => package.entries.contains_key(name),
+        }
     }
 
     pub fn error(&self, message: impl std::fmt::Display) -> Error {
@@ -44,10 +71,11 @@ impl<'a> Package<'a> {
     }
 
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
-        self.archive
-            .read(name)
-            .map_err(|error| self.error(error))?
-            .ok_or_else(|| self.error(format_args!("Entry not found: {name}")))
+        let entry = match &mut self.source {
+            PackageSource::Zip(archive) => archive.read(name).map_err(|error| self.error(error))?,
+            PackageSource::Shadow(package) => package.entries.get(name).cloned(),
+        };
+        entry.ok_or_else(|| self.error(format_args!("Entry not found: {name}")))
     }
 
     pub fn xml(&mut self, name: &str) -> Result<PartXml> {
@@ -58,7 +86,7 @@ impl<'a> Package<'a> {
 
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
         let path = opc::rels_part_for(part);
-        if !self.archive.contains(&path) {
+        if !self.contains(&path) {
             return Ok(Vec::new());
         }
         let document = self.xml(&path)?;

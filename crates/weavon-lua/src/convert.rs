@@ -260,7 +260,13 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
     let Some(reader) = lookup(&format.name) else {
         return Err(thrown(&Error::UnknownReader(format.name)));
     };
-    let doc = match reader {
+    let outer_shadow = context.office_shadow.take();
+    let native = context.compat_mode().is_native();
+    let preserve_shadow = context.preserve_office_shadow();
+    if native {
+        context.set_preserve_office_shadow(false);
+    }
+    let doc = (|| match reader {
         Reader::Text(reader) => {
             let sources = if let Value::Table(table) = call.argument(0)
                 && crate::peek::metatable_name(&table).as_deref() == Some("Sources")
@@ -274,12 +280,19 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
                     text: utf8(markup.concat())?,
                 }]
             };
-            reader.read(&Sources(sources), &options, context)
+            reader
+                .read(&Sources(sources), &options, context)
+                .map_err(|error| thrown(&error))
         }
-        Reader::Binary(reader) => reader.read(&markup.concat(), &options, context),
+        Reader::Binary(reader) => reader
+            .read(&markup.concat(), &options, context)
+            .map_err(|error| thrown(&error)),
+    })();
+    context.office_shadow = outer_shadow;
+    if native {
+        context.set_preserve_office_shadow(preserve_shadow);
     }
-    .map_err(|error| thrown(&error))?;
-    Ok(push::pandoc(cx.lua, &doc)?)
+    Ok(push::pandoc(cx.lua, &doc?)?)
 }
 
 /// `pandoc.write (doc[, format[, writer_options]])`.

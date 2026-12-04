@@ -1,11 +1,44 @@
-//! The standard Type 1 fonts, the WinAnsi encoding and the glyph widths.
+//! The fonts of the embedded engine: the core faces, the optional font
+//! packs, the shaping of text and the record of used glyphs.
 //!
-//! Each PDF viewer has the 14 standard fonts, so the engine embeds no font
-//! data. The widths are the advance widths of the standard font metrics, in
-//! units of 1/1000 of the font size.
+//! The engine embeds the core faces Arimo Regular, Arimo Bold and Cousine
+//! Regular (metric-compatible with Helvetica and Courier). An oblique style
+//! is a skew of the text matrix, and a bold style of a face without a bold
+//! form is a fill and a stroke of each glyph (`2 Tr`). In native mode, the
+//! font packs in `<user data dir>/fonts/` and the font files that the
+//! metadata names extend the fallback chain.
 
-/// One of the six standard fonts of the engine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::sync::{Arc, OnceLock};
+
+use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_data::fonts::{arimo_bold, arimo_regular, cousine_regular};
+use weavon_font::{Direction, FaceData, FontLimits, FontStack, GlyphId, GlyphSet, shape};
+
+use super::pdf::{Num, text_string};
+
+/// A color as red, green and blue from 0 to 1.
+pub(super) type Rgb = [f64; 3];
+
+/// The horizontal skew of synthetic oblique text: tan(12°).
+pub(super) const OBLIQUE: f64 = 0.2125;
+
+/// The file names of the font packs, in fallback order.
+const PACKS: [&str; 3] = [
+    "Kosugi-Regular.ttf",
+    "DroidNaskh-Regular.ttf",
+    "STIXTwoMath-Regular.otf",
+];
+
+/// The largest font file that the engine reads.
+const MAX_FONT_BYTES: usize = 32 << 20;
+
+/// The largest number of cached word widths.
+const MAX_CACHED_WIDTHS: usize = 1 << 16;
+
+/// One of the six text styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Font {
     Regular,
     Bold,
@@ -16,16 +49,7 @@ pub(crate) enum Font {
 }
 
 impl Font {
-    pub(super) const ALL: [Font; 6] = [
-        Font::Regular,
-        Font::Bold,
-        Font::Oblique,
-        Font::BoldOblique,
-        Font::Mono,
-        Font::MonoBold,
-    ];
-
-    /// Selects the font for a style. Courier has no oblique face here.
+    /// Selects the style. Monospaced text has no oblique form.
     pub(super) fn pick(bold: bool, italic: bool, mono: bool) -> Font {
         match (mono, bold, italic) {
             (true, false, _) => Font::Mono,
@@ -37,31 +61,30 @@ impl Font {
         }
     }
 
-    /// The resource name in the page resources.
-    pub(super) fn resource(self) -> &'static str {
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The fallback chain: 0 regular, 1 bold, 2 monospaced.
+    fn family(self) -> usize {
         match self {
-            Font::Regular => "F1",
-            Font::Bold => "F2",
-            Font::Oblique => "F3",
-            Font::BoldOblique => "F4",
-            Font::Mono => "F5",
-            Font::MonoBold => "F6",
+            Font::Regular | Font::Oblique => 0,
+            Font::Bold | Font::BoldOblique => 1,
+            Font::Mono | Font::MonoBold => 2,
         }
     }
 
-    /// The PostScript name of the standard font.
-    pub(super) fn base_font(self) -> &'static str {
-        match self {
-            Font::Regular => "Helvetica",
-            Font::Bold => "Helvetica-Bold",
-            Font::Oblique => "Helvetica-Oblique",
-            Font::BoldOblique => "Helvetica-BoldOblique",
-            Font::Mono => "Courier",
-            Font::MonoBold => "Courier-Bold",
-        }
+    fn bold(self) -> bool {
+        matches!(self, Font::Bold | Font::BoldOblique | Font::MonoBold)
+    }
+
+    fn italic(self) -> bool {
+        matches!(self, Font::Oblique | Font::BoldOblique)
     }
 
     /// The advance width of one WinAnsi byte, in 1/1000 of the font size.
+    /// The PDF reader uses these widths for the standard fonts without
+    /// widths in the file.
     pub(crate) fn glyph_width(self, byte: u8) -> u16 {
         let bold = match self {
             Font::Mono | Font::MonoBold => return 600,
@@ -75,15 +98,6 @@ impl Font {
             }
             _ => high_width(byte, bold),
         }
-    }
-
-    /// The width of WinAnsi text at a font size, in points.
-    pub(super) fn width(self, bytes: &[u8], size: f64) -> f64 {
-        let units: u32 = bytes
-            .iter()
-            .map(|&byte| u32::from(self.glyph_width(byte)))
-            .sum();
-        f64::from(units) * size / 1000.0
     }
 }
 
@@ -165,166 +179,567 @@ impl Font {
     }
 }
 
-/// The WinAnsi bytes 0x80 to 0x9F and their Unicode characters.
-const WIN_ANSI_HIGH: [(char, u8); 27] = [
-    ('\u{20AC}', 0x80),
-    ('\u{201A}', 0x82),
-    ('\u{0192}', 0x83),
-    ('\u{201E}', 0x84),
-    ('\u{2026}', 0x85),
-    ('\u{2020}', 0x86),
-    ('\u{2021}', 0x87),
-    ('\u{02C6}', 0x88),
-    ('\u{2030}', 0x89),
-    ('\u{0160}', 0x8A),
-    ('\u{2039}', 0x8B),
-    ('\u{0152}', 0x8C),
-    ('\u{017D}', 0x8E),
-    ('\u{2018}', 0x91),
-    ('\u{2019}', 0x92),
-    ('\u{201C}', 0x93),
-    ('\u{201D}', 0x94),
-    ('\u{2022}', 0x95),
-    ('\u{2013}', 0x96),
-    ('\u{2014}', 0x97),
-    ('\u{02DC}', 0x98),
-    ('\u{2122}', 0x99),
-    ('\u{0161}', 0x9A),
-    ('\u{203A}', 0x9B),
-    ('\u{0153}', 0x9C),
-    ('\u{017E}', 0x9E),
-    ('\u{0178}', 0x9F),
-];
-
-/// The base letter of each character from U+0100 to U+017F.
-const LATIN_EXTENDED_A: &[u8; 128] = b"AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi??JjKkkLlLlLlLlLlNnNnNnnNnOoOoOo??RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-
-const GREEK_UPPER: [&str; 25] = [
-    "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa",
-    "Lambda", "Mu", "Nu", "Xi", "Omicron", "Pi", "Rho", "?", "Sigma", "Tau", "Upsilon", "Phi",
-    "Chi", "Psi", "Omega",
-];
-
-const GREEK_LOWER: [&str; 25] = [
-    "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
-    "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "sigma", "tau", "upsilon", "phi",
-    "chi", "psi", "omega",
-];
-
-/// Encodes text as WinAnsi bytes. A character with no WinAnsi glyph gets
-/// a plain replacement, such as `->` for `→`, or `?`.
-pub(super) fn encode(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        encode_char(c, &mut out);
-    }
-    out
+/// The role of a font file that the document names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    /// `mainfont`: the first face of the regular and bold chains.
+    Main,
+    /// `monofont`: the first face of the monospaced chain.
+    Mono,
+    /// `pdf-font`: a fallback after the core faces.
+    Fallback,
 }
 
-fn encode_char(c: char, out: &mut Vec<u8>) {
-    let code = u32::from(c);
-    match code {
-        0x20..=0x7E => out.push(code as u8),
-        0x09 | 0x0A | 0x0D => out.push(b' '),
-        0x00..=0x1F | 0x7F..=0x9F | 0xAD => {}
-        0xA0..=0xFF => out.push(code as u8),
-        _ => {
-            if let Some(&(_, byte)) = WIN_ANSI_HIGH.iter().find(|(ch, _)| *ch == c) {
-                out.push(byte);
-            } else if let Some(text) = replacement(c) {
-                for ch in text.chars() {
-                    encode_char(ch, out);
-                }
-            } else {
-                out.push(b'?');
+/// One embedded font program and its used glyphs.
+pub(super) struct Face {
+    pub(super) data: Arc<FaceData>,
+    /// The used glyphs with their Unicode text.
+    pub(super) used: GlyphSet,
+    /// `true` when the face has a bold design.
+    pub(super) bold: bool,
+    /// `true` when all glyphs have one width.
+    pub(super) mono: bool,
+}
+
+/// A PDF font resource: a face with synthetic styles.
+pub(super) struct Variant {
+    pub(super) face: usize,
+    /// Synthetic bold: fill and stroke.
+    pub(super) bold: bool,
+    /// Synthetic oblique: a skewed text matrix.
+    pub(super) italic: bool,
+    /// The resource name, for example `F1`.
+    pub(super) name: String,
+}
+
+/// A run of glyphs of one font resource. Each glyph has its adjustment
+/// after it in 1/1000 em, as the `TJ` operator takes it.
+pub(super) struct GlyphRun {
+    pub(super) variant: usize,
+    pub(super) glyphs: Vec<(u16, i32)>,
+    /// The text of a glyph that an earlier character already maps to in
+    /// `/ToUnicode`. The run has only this glyph, and the content stream
+    /// gives the text as `/ActualText`.
+    pub(super) actual: Option<String>,
+}
+
+/// One positioned glyph before it goes into a run.
+struct Placed {
+    face: usize,
+    glyph: u16,
+    /// The advance plus the kerning, in em.
+    advance: f64,
+    kern: f64,
+    cluster: std::ops::Range<usize>,
+    /// `true` for a substitute of a missing glyph.
+    substitute: bool,
+}
+
+/// The measured box of a text, in em.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extent {
+    pub(super) width: f64,
+    pub(super) ascent: f64,
+    pub(super) descent: f64,
+}
+
+/// The faces, the fallback chains and the glyph use of one document.
+pub(super) struct Fonts {
+    pub(super) faces: Vec<Face>,
+    /// For each family: the stack and the face index of each stack entry.
+    stacks: [(FontStack, Vec<usize>); 3],
+    pub(super) variants: Vec<Variant>,
+    by_variant: HashMap<(usize, bool, bool), usize>,
+    widths: [HashMap<Box<str>, f64>; 6],
+    missing: BTreeSet<char>,
+    complex: Vec<&'static str>,
+    /// The number of resource names after `F6`.
+    extra_names: usize,
+}
+
+fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
+    static CORE: OnceLock<Option<[Arc<FaceData>; 3]>> = OnceLock::new();
+    CORE.get_or_init(|| {
+        let parse = |bytes: &[u8]| {
+            FaceData::new(bytes.to_vec(), &FontLimits::default())
+                .ok()
+                .map(Arc::new)
+        };
+        Some([
+            parse(arimo_regular())?,
+            parse(arimo_bold())?,
+            parse(cousine_regular())?,
+        ])
+    })
+    .as_ref()
+    .ok_or_else(|| Error::Pdf("The core fonts of the embedded PDF engine are damaged.".into()))
+}
+
+impl Fonts {
+    /// Makes the font set with the core faces only.
+    pub(super) fn core() -> Result<Self> {
+        Self::with_extras(Vec::new())
+    }
+
+    /// Makes the font set with the core faces, the font packs in the user
+    /// data directory and the font files that `explicit` names. Only native
+    /// mode reads files; compat mode uses the core faces only. A file that
+    /// does not load gives the warning `W_PDF_FONT_UNAVAILABLE`.
+    pub(super) fn load(context: &mut Context, explicit: &[(Role, String)]) -> Result<Self> {
+        let mut extras: Vec<(Role, Arc<FaceData>)> = Vec::new();
+        if !context.compat_mode().is_native() {
+            return Self::core();
+        }
+        for (role, path) in explicit {
+            match read_face(context, path) {
+                Some(face) => extras.push((*role, face)),
+                None => context.emit_diagnostic(
+                    Diagnostic::warning(
+                        "W_PDF_FONT_UNAVAILABLE",
+                        format!("The embedded PDF engine cannot load the font file {path}. It uses the core fonts."),
+                    )
+                    .with_help("Give the path of a TrueType or OpenType font file."),
+                ),
             }
         }
-    }
-}
-
-/// The replacement text for a character outside WinAnsi.
-fn replacement(c: char) -> Option<&'static str> {
-    let code = u32::from(c);
-    match code {
-        0x0132 => return Some("IJ"),
-        0x0133 => return Some("ij"),
-        0x0149 => return Some("'n"),
-        0x0100..=0x017F => {
-            let index = (code - 0x0100) as usize;
-            let byte = LATIN_EXTENDED_A[index];
-            return (byte != b'?').then(|| ascii_letter(byte));
+        if let Some(dir) = context.state.user_data_dir.clone() {
+            for name in PACKS {
+                let path = format!("{}/fonts/{name}", dir.trim_end_matches('/'));
+                if let Some(face) = read_face(context, &path) {
+                    extras.push((Role::Fallback, face));
+                }
+            }
         }
-        0x0218 => return Some("S"),
-        0x0219 => return Some("s"),
-        0x021A => return Some("T"),
-        0x021B => return Some("t"),
-        0x0300..=0x036F | 0x200B..=0x200F | 0x2060 | 0xFEFF => return Some(""),
-        0x2000..=0x200A | 0x202F | 0x205F | 0x3000 => return Some(" "),
-        0x0391..=0x03A9 => return Some(GREEK_UPPER[(code - 0x0391) as usize]),
-        0x03B1..=0x03C9 => return Some(GREEK_LOWER[(code - 0x03B1) as usize]),
-        _ => {}
+        Self::with_extras(extras)
     }
-    Some(match c {
-        '\u{03D1}' => "theta",
-        '\u{03D5}' => "phi",
-        '\u{03F5}' => "epsilon",
-        '\u{2010}' | '\u{2011}' | '\u{2043}' | '\u{2212}' => "-",
-        '\u{2012}' => "\u{2013}",
-        '\u{2015}' => "\u{2014}",
-        '\u{2023}' | '\u{25CF}' | '\u{25E6}' | '\u{25AA}' | '\u{25A0}' => "\u{2022}",
-        '\u{2027}' | '\u{22C5}' | '\u{2219}' => "\u{B7}",
-        '\u{2032}' => "'",
-        '\u{2033}' => "\"",
-        '\u{201B}' => "\u{2018}",
-        '\u{201F}' => "\u{201C}",
-        '\u{2044}' | '\u{2215}' => "/",
-        '\u{2264}' | '\u{21D0}' => "<=",
-        '\u{2265}' => ">=",
-        '\u{2260}' => "!=",
-        '\u{2248}' | '\u{223C}' => "~",
-        '\u{2261}' => "==",
-        '\u{2192}' | '\u{27F6}' => "->",
-        '\u{2190}' | '\u{27F5}' => "<-",
-        '\u{2194}' => "<->",
-        '\u{21D2}' | '\u{27F9}' => "=>",
-        '\u{21D4}' | '\u{27FA}' => "<=>",
-        '\u{2191}' => "^",
-        '\u{2193}' => "v",
-        '\u{2213}' => "-+",
-        '\u{221E}' => "inf",
-        '\u{221A}' => "sqrt",
-        '\u{2211}' => "Sum",
-        '\u{220F}' => "Prod",
-        '\u{222B}' => "integral",
-        '\u{2202}' => "d",
-        '\u{2207}' => "nabla",
-        '\u{2208}' => " in ",
-        '\u{2209}' => " not in ",
-        '\u{2200}' => "for all ",
-        '\u{2203}' => "exists ",
-        '\u{2205}' => "\u{D8}",
-        '\u{2227}' => " and ",
-        '\u{2228}' => " or ",
-        '\u{2229}' => " cap ",
-        '\u{222A}' => " cup ",
-        '\u{2217}' | '\u{2605}' | '\u{2606}' => "*",
-        '\u{2713}' | '\u{2714}' => "v",
-        '\u{2717}' | '\u{2718}' => "x",
-        '\u{2116}' => "No.",
-        '\u{FB00}' => "ff",
-        '\u{FB01}' => "fi",
-        '\u{FB02}' => "fl",
-        '\u{FB03}' => "ffi",
-        '\u{FB04}' => "ffl",
-        _ => return None,
-    })
+
+    /// Makes the font set from the core faces and extra faces.
+    pub(super) fn with_extras(extras: Vec<(Role, Arc<FaceData>)>) -> Result<Self> {
+        let core = core_faces()?;
+        let mut faces: Vec<Face> = core
+            .iter()
+            .enumerate()
+            .map(|(index, data)| Face {
+                data: Arc::clone(data),
+                used: GlyphSet::new(),
+                bold: index == 1,
+                mono: index == 2,
+            })
+            .collect();
+        let mut main = None;
+        let mut mono = None;
+        let mut fallbacks = Vec::new();
+        for (role, data) in extras {
+            let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
+            let fixed = data.face().metrics().is_fixed_pitch;
+            faces.push(Face {
+                data,
+                used: GlyphSet::new(),
+                bold: name.contains("bold"),
+                mono: fixed,
+            });
+            let index = faces.len() - 1;
+            match role {
+                Role::Main if main.is_none() => main = Some(index),
+                Role::Mono if mono.is_none() => mono = Some(index),
+                _ => fallbacks.push(index),
+            }
+        }
+        let chain = |first: Option<usize>, core: &[usize]| -> Vec<usize> {
+            first
+                .into_iter()
+                .chain(core.iter().copied())
+                .chain(fallbacks.iter().copied())
+                .collect()
+        };
+        let orders = [
+            chain(main, &[0]),
+            chain(main, &[1, 0]),
+            chain(mono, &[2, 0]),
+        ];
+        let stacks = orders.map(|order| {
+            let mut stack = FontStack::new();
+            for &index in &order {
+                stack.push(Arc::clone(&faces[index].data));
+            }
+            (stack, order)
+        });
+        Ok(Fonts {
+            faces,
+            stacks,
+            variants: Vec::new(),
+            by_variant: HashMap::new(),
+            widths: Default::default(),
+            missing: BTreeSet::new(),
+            complex: Vec::new(),
+            extra_names: 0,
+        })
+    }
+
+    /// Returns the font resource of a face in a style, and makes it on
+    /// first use. The core resources keep fixed names: `F1` Arimo, `F2`
+    /// Arimo Bold, `F3` and `F4` their oblique forms, `F5` Cousine and `F6`
+    /// Cousine with synthetic bold.
+    fn variant(&mut self, face: usize, font: Font) -> usize {
+        let bold = font.bold() && !self.faces[face].bold;
+        let italic = font.italic();
+        if let Some(&known) = self.by_variant.get(&(face, bold, italic)) {
+            return known;
+        }
+        let name = match (face, bold, italic) {
+            (0, false, false) => "F1".to_owned(),
+            (1, false, false) => "F2".to_owned(),
+            (0, false, true) => "F3".to_owned(),
+            (1, false, true) => "F4".to_owned(),
+            (2, false, false) => "F5".to_owned(),
+            (2, true, false) => "F6".to_owned(),
+            _ => {
+                self.extra_names += 1;
+                format!("F{}", 6 + self.extra_names)
+            }
+        };
+        self.variants.push(Variant {
+            face,
+            bold,
+            italic,
+            name,
+        });
+        let index = self.variants.len() - 1;
+        self.by_variant.insert((face, bold, italic), index);
+        index
+    }
+
+    /// Places the glyphs of a text in visual order.
+    fn place(
+        &self,
+        text: &str,
+        font: Font,
+        dir: Direction,
+    ) -> (Vec<Placed>, Vec<char>, Vec<&'static str>) {
+        let (stack, order) = &self.stacks[font.family()];
+        let shaped = shape(text, stack, dir);
+        let primary = order[0];
+        let mut placed = Vec::with_capacity(shaped.glyphs.len());
+        for glyph in &shaped.glyphs {
+            let Some(&face) = order.get(glyph.face) else {
+                continue;
+            };
+            let mut entry = Placed {
+                face,
+                glyph: glyph.glyph.0,
+                advance: 0.0,
+                kern: 0.0,
+                cluster: glyph.cluster.clone(),
+                substitute: false,
+            };
+            let data = self.faces[face].data.face();
+            let upem = f64::from(data.units_per_em().max(1));
+            if glyph.glyph.0 == 0 {
+                // PDF/A forbids `.notdef`: a missing glyph becomes `?`, and
+                // a missing control character draws nothing.
+                let visible = text
+                    .get(glyph.cluster.clone())
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(|c| !c.is_control() && !is_format(c));
+                let primary_face = self.faces[primary].data.face();
+                let Some(question) = primary_face.glyph('?').filter(|_| visible) else {
+                    continue;
+                };
+                entry.face = primary;
+                entry.glyph = question.0;
+                entry.substitute = true;
+                entry.advance = f64::from(primary_face.advance(question))
+                    / f64::from(primary_face.units_per_em().max(1));
+            } else {
+                entry.advance = f64::from(glyph.advance) / upem;
+                entry.kern = f64::from(glyph.kern) / upem;
+            }
+            placed.push(entry);
+        }
+        (placed, shaped.missing_chars, shaped.complex_scripts)
+    }
+
+    /// Returns `true` when a face of the fallback chain of `font` has `c`.
+    pub(super) fn covers(&self, c: char, font: Font) -> bool {
+        self.stacks[font.family()].0.resolve_char(c).is_some()
+    }
+
+    /// Returns the width, the ascent and the descent of a text at size 1.
+    /// The call records no glyph use.
+    pub(super) fn extent(&self, text: &str, font: Font) -> Extent {
+        let (placed, _, _) = self.place(text, font, Direction::Ltr);
+        let mut extent = Extent::default();
+        for glyph in &placed {
+            extent.width += glyph.advance + glyph.kern;
+            let data = self.faces[glyph.face].data.face();
+            let upem = f64::from(data.units_per_em().max(1));
+            if let Some(bbox) = data.bbox(GlyphId(glyph.glyph)) {
+                extent.ascent = extent.ascent.max(f64::from(bbox.y_max) / upem);
+                extent.descent = extent.descent.max(-f64::from(bbox.y_min) / upem);
+            }
+        }
+        extent
+    }
+
+    /// Returns the width of a text at size 1, from a cache.
+    pub(super) fn measure(&mut self, text: &str, font: Font) -> f64 {
+        if let Some(&width) = self.widths[font.index()].get(text) {
+            return width;
+        }
+        let width = self.extent(text, font).width;
+        let cache = &mut self.widths[font.index()];
+        if cache.len() >= MAX_CACHED_WIDTHS {
+            cache.clear();
+        }
+        cache.insert(text.into(), width);
+        width
+    }
+
+    /// Shapes a text, records its glyphs and returns the glyph runs.
+    pub(super) fn runs(&mut self, text: &str, font: Font, dir: Direction) -> Vec<GlyphRun> {
+        let (placed, missing, complex) = self.place(text, font, dir);
+        for c in missing {
+            if !c.is_control() && !is_format(c) && !c.is_whitespace() {
+                self.missing.insert(c);
+            }
+        }
+        for script in complex {
+            if !self.complex.contains(&script) {
+                self.complex.push(script);
+            }
+        }
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        for glyph in placed {
+            let chars: Vec<char> = if glyph.substitute {
+                vec!['?']
+            } else {
+                text.get(glyph.cluster.clone())
+                    .map(|s| s.chars().collect())
+                    .unwrap_or_default()
+            };
+            // `/ToUnicode` keeps the first text of a glyph. A glyph that a
+            // font shares between characters, for example U+2044 and
+            // U+2215 in Arimo, gets its other texts as `/ActualText`.
+            let used = &mut self.faces[glyph.face].used;
+            let actual = match used.get(&GlyphId(glyph.glyph)) {
+                Some(first) if *first != chars && !chars.is_empty() => {
+                    Some(chars.iter().collect::<String>())
+                }
+                Some(_) => None,
+                None => {
+                    used.insert(GlyphId(glyph.glyph), chars);
+                    None
+                }
+            };
+            let variant = self.variant(glyph.face, font);
+            let adjust = -(glyph.kern * 1000.0).round() as i32;
+            match runs.last_mut() {
+                Some(run) if run.variant == variant && run.actual.is_none() && actual.is_none() => {
+                    run.glyphs.push((glyph.glyph, adjust));
+                }
+                _ => runs.push(GlyphRun {
+                    variant,
+                    glyphs: vec![(glyph.glyph, adjust)],
+                    actual,
+                }),
+            }
+        }
+        runs
+    }
+
+    /// Writes a text object that shows `text` with its baseline origin at
+    /// `(x, y)`. `stretch` scales the glyphs vertically.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    pub(super) fn show(
+        &mut self,
+        out: &mut String,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        (x, y): (f64, f64),
+        dir: Direction,
+        stretch: f64,
+    ) {
+        let runs = self.runs(text, font, dir);
+        if runs.is_empty() {
+            return;
+        }
+        let synthetic = runs.iter().any(|run| self.variants[run.variant].bold);
+        let [r, g, b] = color;
+        if synthetic {
+            out.push_str("q ");
+        }
+        let _ = write!(out, "BT {} {} {} rg ", Num(r), Num(g), Num(b));
+        if synthetic {
+            let _ = write!(
+                out,
+                "{} {} {} RG {} w ",
+                Num(r),
+                Num(g),
+                Num(b),
+                Num((size * 0.03).max(0.1))
+            );
+        }
+        let skew = if font.italic() {
+            OBLIQUE * stretch
+        } else {
+            0.0
+        };
+        if skew != 0.0 || (stretch - 1.0).abs() > 1e-6 {
+            let _ = write!(
+                out,
+                "1 0 {} {} {} {} Tm ",
+                Num(skew),
+                Num(stretch),
+                Num(x),
+                Num(y)
+            );
+        } else {
+            let _ = write!(out, "{} {} Td ", Num(x), Num(y));
+        }
+        let mut mode = 0;
+        for run in &runs {
+            let variant = &self.variants[run.variant];
+            let want = if variant.bold { 2 } else { 0 };
+            if want != mode {
+                let _ = write!(out, "{want} Tr ");
+                mode = want;
+            }
+            if let Some(actual) = &run.actual {
+                let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
+            }
+            let _ = write!(out, "/{} {} Tf ", variant.name, Num(size));
+            push_glyphs(out, &run.glyphs);
+            if run.actual.is_some() {
+                out.push_str("EMC ");
+            }
+        }
+        out.push_str("ET");
+        if synthetic {
+            out.push_str(" Q");
+        }
+        out.push('\n');
+    }
+
+    /// Reports the missing glyphs and the scripts that need a complex
+    /// shaper, each one time.
+    pub(super) fn report(&self, context: &mut Context) {
+        for script in &self.complex {
+            context.emit_diagnostic(
+                Diagnostic::warning(
+                    "W_PDF_SCRIPT_NEEDS_SHAPER",
+                    format!("The embedded PDF engine has no complex shaper for {script} text. The glyphs show without reordering or conjuncts."),
+                )
+                .with_help("Use an external engine, for example --pdf-engine=lualatex, for this script."),
+            );
+        }
+        let mut groups: BTreeMap<&str, Vec<char>> = BTreeMap::new();
+        for &c in &self.missing {
+            groups.entry(pack_for(c)).or_default().push(c);
+        }
+        for (pack, chars) in groups {
+            let shown: Vec<String> = chars
+                .iter()
+                .take(8)
+                .map(|c| format!("U+{:04X}", u32::from(*c)))
+                .collect();
+            let more = if chars.len() > 8 { ", ..." } else { "" };
+            let help = if pack.is_empty() {
+                "Load a font with these characters with the pdf-font metadata field.".to_owned()
+            } else {
+                format!(
+                    "Run `weavon setup --fonts {pack}` to install a font pack with these characters."
+                )
+            };
+            context.emit_diagnostic(
+                Diagnostic::warning(
+                    "W_PDF_GLYPH_MISSING",
+                    format!(
+                        "No embedded font has a glyph for {}{more}. The PDF shows `?`.",
+                        shown.join(", ")
+                    ),
+                )
+                .with_help(help),
+            );
+        }
+    }
 }
 
-fn ascii_letter(byte: u8) -> &'static str {
-    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    LETTERS
-        .find(char::from(byte))
-        .map_or("?", |index| &LETTERS[index..=index])
+/// Appends glyph IDs as a `Tj` hex string, or as a `TJ` array when a glyph
+/// has an adjustment.
+pub(super) fn push_glyphs(out: &mut String, glyphs: &[(u16, i32)]) {
+    if glyphs.iter().all(|(_, adjust)| *adjust == 0) {
+        out.push('<');
+        for (glyph, _) in glyphs {
+            let _ = write!(out, "{glyph:04X}");
+        }
+        out.push_str("> Tj ");
+        return;
+    }
+    out.push_str("[<");
+    for (index, (glyph, adjust)) in glyphs.iter().enumerate() {
+        let _ = write!(out, "{glyph:04X}");
+        if *adjust != 0 && index + 1 < glyphs.len() {
+            let _ = write!(out, "> {adjust} <");
+        }
+    }
+    out.push_str(">] TJ ");
+}
+
+/// Returns `true` for an invisible formatting character.
+fn is_format(c: char) -> bool {
+    matches!(u32::from(c), 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF | 0xAD)
+}
+
+/// Returns the font pack for a character, or an empty name.
+fn pack_for(c: char) -> &'static str {
+    match u32::from(c) {
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            "arabic"
+        }
+        0x1100..=0x11FF
+        | 0x2E80..=0x9FFF
+        | 0xAC00..=0xD7AF
+        | 0xF900..=0xFAFF
+        | 0xFF00..=0xFFEF
+        | 0x20000..=0x3FFFF => "cjk",
+        0x2200..=0x22FF | 0x27C0..=0x27EF | 0x2980..=0x2AFF | 0x1D400..=0x1D7FF => "math",
+        _ => "",
+    }
+}
+
+/// Reads and parses a font file. Returns `None` when it does not load.
+fn read_face(context: &mut Context, path: &str) -> Option<Arc<FaceData>> {
+    let bytes = context
+        .host()
+        .read_file_limited(path, MAX_FONT_BYTES)
+        .ok()?;
+    let face = FaceData::new(bytes, &FontLimits::default()).ok()?;
+    usable_face(context, path, face)
+}
+
+/// Returns the face when the PDF can embed it. A CID-keyed CFF font gives
+/// `W_PDF_FONT_CID_KEYED` and does not load: the PDF uses glyph IDs as
+/// CIDs, and the CIDs of such a font can be different, so its glyphs would
+/// show wrong.
+fn usable_face(context: &mut Context, path: &str, face: FaceData) -> Option<Arc<FaceData>> {
+    if face.is_cid_keyed_cff() {
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_FONT_CID_KEYED",
+                format!(
+                    "The font file {path} has CID-keyed CFF outlines, which the embedded PDF engine cannot map. It uses the other fonts."
+                ),
+            )
+            .with_help("Use a TrueType font or a name-keyed OpenType CFF font."),
+        );
+        return None;
+    }
+    Some(Arc::new(face))
 }
 
 #[cfg(test)]
@@ -332,36 +747,165 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_typographic_characters_without_utf8_bytes() {
-        let text = "\u{2014}\u{2013}\u{201C}\u{201D}\u{2018}\u{2019}\u{2026}\u{2022}\u{D7}\u{F7}\u{2264}\u{2265}\u{2260}\u{2192}\u{2190}\u{2194}\u{B1}\u{B0}\u{A9}\u{AE}\u{2122}\u{A7}\u{A0}\u{E9}\u{4E2D}";
-        let bytes = encode(text);
-        assert_eq!(
-            bytes,
-            [
-                &[0x97, 0x96, 0x93, 0x94, 0x91, 0x92, 0x85, 0x95, 0xD7, 0xF7][..],
-                b"<=>=!=-><-<->",
-                &[0xB1, 0xB0, 0xA9, 0xAE, 0x99, 0xA7, 0xA0, 0xE9],
-                b"?",
-            ]
-            .concat()
-        );
+    fn measures_the_core_faces_like_helvetica_and_courier() {
+        let mut fonts = Fonts::core().unwrap();
+        assert!((fonts.measure("Hi", Font::Regular) - 0.944).abs() < 0.01);
+        assert!((fonts.measure("Hi!", Font::Mono) - 1.8).abs() < 0.01);
+        assert!(fonts.measure("Hi", Font::Bold) > fonts.measure("Hi", Font::Regular) - 0.01);
     }
 
     #[test]
-    fn replaces_latin_extended_and_greek_letters() {
-        assert_eq!(
-            encode("\u{141}\u{f3}d\u{17A} \u{3B1}\u{3A9} \u{301}"),
-            [&b"L"[..], &[0xF3], b"dz alphaOmega "].concat()
+    fn names_the_core_resources_and_records_glyphs() {
+        let mut fonts = Fonts::core().unwrap();
+        let mut out = String::new();
+        fonts.show(
+            &mut out,
+            "Ab",
+            Font::Oblique,
+            10.0,
+            [0.0; 3],
+            (1.0, 2.0),
+            Direction::Ltr,
+            1.0,
         );
-        assert_eq!(encode("x\u{301}"), b"x");
+        assert!(out.contains("/F3 10 Tf"), "{out}");
+        assert!(out.contains("Tm"), "{out}");
+        fonts.show(
+            &mut out,
+            "x",
+            Font::MonoBold,
+            10.0,
+            [0.0; 3],
+            (1.0, 2.0),
+            Direction::Ltr,
+            1.0,
+        );
+        assert!(out.contains("/F6 10 Tf") && out.contains("2 Tr"), "{out}");
+        assert_eq!(fonts.faces[0].used.len(), 2);
     }
 
     #[test]
-    fn measures_helvetica_and_courier() {
-        assert_eq!(Font::Regular.width(b"Hi", 1000.0), 944.0);
-        assert_eq!(Font::Bold.width(b"Hi", 1000.0), 1000.0);
-        assert_eq!(Font::Mono.width(b"Hi!", 10.0), 18.0);
-        assert_eq!(Font::Regular.glyph_width(0xE9), 556);
-        assert_eq!(Font::Regular.glyph_width(0x97), 1000);
+    fn a_shared_glyph_keeps_each_text_with_actual_text() {
+        let mut fonts = Fonts::core().unwrap();
+        let face = fonts.faces[0].data.face();
+        let (fraction, division) = (face.glyph('\u{2044}'), face.glyph('\u{2215}'));
+        assert!(
+            fraction.is_some() && fraction == division,
+            "Arimo shares the glyph"
+        );
+        let mut out = String::new();
+        fonts.show(
+            &mut out,
+            "1\u{2044}2 1\u{2215}2",
+            Font::Regular,
+            10.0,
+            [0.0; 3],
+            (0.0, 0.0),
+            Direction::Ltr,
+            1.0,
+        );
+        assert_eq!(out.matches(" BDC ").count(), 1, "{out}");
+        assert_eq!(out.matches("EMC ").count(), 1, "{out}");
+        assert!(
+            out.contains("/Span << /ActualText <FEFF2215> >> BDC "),
+            "{out}"
+        );
+        let glyph = fraction.unwrap().0;
+        assert_eq!(
+            fonts.faces[0].used.get(&GlyphId(glyph)),
+            Some(&vec!['\u{2044}'])
+        );
+        // The same character again needs no `/ActualText`.
+        let mut again = String::new();
+        fonts.show(
+            &mut again,
+            "\u{2044}",
+            Font::Regular,
+            10.0,
+            [0.0; 3],
+            (0.0, 0.0),
+            Direction::Ltr,
+            1.0,
+        );
+        assert!(!again.contains("BDC"), "{again}");
+    }
+
+    /// Returns a font file with one glyph and a `CFF ` table whose Top
+    /// DICT is `top`.
+    fn cff_font(top: &[u8]) -> Vec<u8> {
+        let be =
+            |values: &[u16]| -> Vec<u8> { values.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        let mut cff = vec![1, 0, 4, 1];
+        cff.extend([0, 1, 1, 1, 2, b'A']);
+        cff.extend([0, 1, 1, 1, 1 + u8::try_from(top.len()).unwrap()]);
+        cff.extend(top);
+        cff.extend([0, 0, 0, 0]);
+        let mut head = vec![0u8; 54];
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
+        let mut maxp = be(&[0, 0x5000, 1]);
+        maxp.extend([0, 0]);
+        let tables: [(&[u8; 4], Vec<u8>); 5] = [
+            (b"CFF ", cff),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", be(&[500, 0])),
+            (b"maxp", maxp),
+        ];
+        let mut out = b"OTTO".to_vec();
+        out.extend(be(&[5, 64, 2, 16]));
+        let mut offset = 12 + 16 * tables.len();
+        let mut body = Vec::new();
+        for (tag, data) in &tables {
+            out.extend(*tag);
+            out.extend([0; 4]);
+            out.extend(u32::try_from(offset).unwrap().to_be_bytes());
+            out.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+            body.extend(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+            offset = 12 + 16 * tables.len() + body.len();
+        }
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn a_cid_keyed_cff_font_does_not_load() {
+        // `ROS` (Adobe, Identity, 0) after a real number, then CharStrings.
+        let cid = cff_font(&[139, 139, 139, 12, 30, 30, 0x1A, 0x2F, 12, 31, 139, 17]);
+        let face = FaceData::new(cid, &FontLimits::default()).unwrap();
+        assert!(face.is_cff() && face.is_cid_keyed_cff());
+        let mut context = Context::pure();
+        assert!(usable_face(&mut context, "cid.otf", face).is_none());
+        let codes: Vec<&str> = context
+            .diagnostics()
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        assert_eq!(codes, ["W_PDF_FONT_CID_KEYED"]);
+
+        let named = cff_font(&[30, 0x1A, 0x2F, 12, 31, 139, 17]);
+        let face = FaceData::new(named, &FontLimits::default()).unwrap();
+        assert!(face.is_cff() && !face.is_cid_keyed_cff());
+        let mut context = Context::pure();
+        assert!(usable_face(&mut context, "named.otf", face).is_some());
+        assert!(context.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_missing_glyph_becomes_a_question_mark_and_a_warning() {
+        let mut fonts = Fonts::core().unwrap();
+        let runs = fonts.runs("\u{4E2D}", Font::Regular, Direction::Ltr);
+        assert_eq!(runs.len(), 1);
+        let question = fonts.faces[0].data.face().glyph('?').unwrap().0;
+        assert_eq!(runs[0].glyphs, vec![(question, 0)]);
+        let mut context = Context::pure();
+        fonts.report(&mut context);
+        let diagnostic = &context.diagnostics()[0];
+        assert_eq!(diagnostic.code, "W_PDF_GLYPH_MISSING");
     }
 }

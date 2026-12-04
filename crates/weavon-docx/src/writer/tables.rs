@@ -95,7 +95,12 @@ impl Renderer<'_> {
             };
             // Pandoc sizes table columns for a fixed text width of 7920
             // twips; the page of the reference document changes only images.
-            let width = (fraction * 7920.0).round() as i64;
+            let width = if self.native {
+                self.width as f64
+            } else {
+                7920.0
+            };
+            let width = (fraction * width).round() as i64;
             let _ = write!(tbl, "<w:gridCol w:w=\"{width}\" />");
         }
         tbl.raw("</w:tblGrid>");
@@ -109,6 +114,7 @@ impl Renderer<'_> {
                 ]
             }))
             .chain(std::iter::once((table.foot.rows.as_slice(), false, 0)));
+        let mut remaining_rows = num_rows;
         for (rows, header, row_head) in sections {
             for (index, row) in rows.iter().enumerate() {
                 self.table_row(
@@ -118,10 +124,15 @@ impl Renderer<'_> {
                     header,
                     row_head,
                     &mut active,
-                    rows.len() - index,
+                    if self.native {
+                        remaining_rows
+                    } else {
+                        rows.len() - index
+                    },
                     flow,
                     depth + 1,
                 )?;
+                remaining_rows -= 1;
             }
         }
         tbl.raw("</w:tbl>");

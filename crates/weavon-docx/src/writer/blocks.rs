@@ -37,7 +37,16 @@ impl Renderer<'_> {
             self.depth(depth)?;
         }
         for block in blocks {
-            self.block(out, block, &mut flow, depth)?;
+            if depth == 0
+                && (!self.options.number_sections || !matches!(block, Block::Header(_)))
+                && let Some(xml) = self.replay.as_mut().and_then(|replay| replay.block(block))
+            {
+                out.element();
+                out.raw(&self.ids.replay(&xml));
+                self.first = matches!(block, Block::Header(_) | Block::Table(_) | Block::Figure(_));
+            } else {
+                self.block(out, block, &mut flow, depth)?;
+            }
             self.budget.check()?;
         }
         Ok(())
@@ -78,6 +87,7 @@ impl Renderer<'_> {
             Block::CodeBlock(b) => {
                 let (attr, code) = &**b;
                 let bookmark = self.block_bookmark(out, &attr.id);
+                self.styles.source_code();
                 self.open_paragraph(out, flow, Some("SourceCode"));
                 let run = flow.run;
                 self.tracked(out, |this, out| this.code(out, attr, code, run))?;
@@ -238,9 +248,17 @@ impl Renderer<'_> {
         level: usize,
         attr: &Attr,
         inlines: &[Inline],
-        mut flow: Flow<'_>,
+        flow: Flow<'_>,
         depth: usize,
     ) -> Result<()> {
+        let mut flow = Flow {
+            custom: if self.native {
+                attr.get("custom-style").or(flow.custom)
+            } else {
+                flow.custom
+            },
+            ..flow
+        };
         self.open_paragraph(out, &mut flow, Some(&format!("Heading{level}")));
         let bookmark = self.bookmark(out, &attr.id);
         if self.options.number_sections && !attr.has_class("unnumbered") {

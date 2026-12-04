@@ -28,8 +28,8 @@ use std::sync::Arc;
 
 use weavon_ast::{Block, Inline, Pandoc, Text};
 use weavon_core::{
-    CiteMethod, Context, Error, Extension, LogMessage, Result, TemplateWriter, TopLevelDivision,
-    WrapOption, Writer, WriterOptions,
+    CiteMethod, Context, Diagnostic, Error, Extension, LogMessage, MediaBag, Result,
+    TemplateWriter, TopLevelDivision, WrapOption, Writer, WriterOptions,
 };
 use weavon_layout::{Sink, Tape};
 
@@ -59,13 +59,23 @@ pub fn inlines_to_doc(
     context: &mut Context,
 ) -> Result<weavon_layout::Doc> {
     let mut writer = LatexWriter::new(options, context.limits.max_nesting_depth, false)?;
+    writer.native = context.compat_mode().is_native();
+    if writer.native {
+        writer.media = Some(std::mem::take(&mut context.media));
+    }
     let result = writer.write_inlines(inlines);
+    if let Some(media) = writer.media.take() {
+        context.media = media;
+    }
     let doc = result.map(|()| {
         let out = std::mem::replace(&mut writer.out, Sink::recorder());
         out.into_tape().to_doc()
     });
     for warning in writer.warnings {
         context.report(warning);
+    }
+    for diagnostic in writer.diagnostics {
+        context.emit_diagnostic(diagnostic);
     }
     doc
 }
@@ -103,27 +113,38 @@ fn write(
     writer.chapter_class = standalone::has_chapters(
         standalone::document_class(&doc.meta, &options.variables).as_deref(),
     );
-    // Pandoc converts the metadata before the body.
-    let mut fields = match options.template {
-        Some(_) => Some(writer.meta_context(&doc.meta)?),
-        None => None,
-    };
-    let blocks = body_blocks(&doc.blocks, options.cite_method);
+    writer.native = context.compat_mode().is_native();
+    if writer.native {
+        writer.media = Some(std::mem::take(&mut context.media));
+    }
     let width = match options.wrap_text {
         WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
         WrapOption::WrapNone | WrapOption::WrapPreserve => None,
     };
-    writer.out = if options.template.is_some() || cfg!(test) {
-        Sink::recorder()
-    } else {
-        Sink::new(width, usize::MAX)
-    };
-    writer.out.reserve(blocks.len().saturating_mul(64));
-    if beamer {
-        writer.write_slides(&blocks)?;
-    } else {
-        writer.write_blocks_iter(blocks)?;
+    let body_result = (|| -> Result<Option<weavon_templates::Context>> {
+        // Pandoc converts the metadata before the body.
+        let fields = match options.template {
+            Some(_) => Some(writer.meta_context(&doc.meta)?),
+            None => None,
+        };
+        let blocks = body_blocks(&doc.blocks, options.cite_method);
+        writer.out = if options.template.is_some() || cfg!(test) {
+            Sink::recorder()
+        } else {
+            Sink::new(width, usize::MAX)
+        };
+        writer.out.reserve(blocks.len().saturating_mul(64));
+        if beamer {
+            writer.write_slides(&blocks)?;
+        } else {
+            writer.write_blocks_iter(blocks)?;
+        }
+        Ok(fields)
+    })();
+    if let Some(media) = writer.media.take() {
+        context.media = media;
     }
+    let mut fields = body_result?;
     let out = std::mem::replace(&mut writer.out, Sink::recorder());
     let text = match (&options.template, fields.as_mut()) {
         (Some(template), Some(fields)) => {
@@ -135,6 +156,9 @@ fn write(
     };
     for warning in writer.warnings {
         context.report(warning);
+    }
+    for diagnostic in writer.diagnostics {
+        context.emit_diagnostic(diagnostic);
     }
     Ok(text.into())
 }
@@ -277,6 +301,12 @@ pub(crate) struct LatexWriter<'a> {
     pub(crate) usage: standalone::Usage,
     /// The warnings of the conversion, in order.
     pub(crate) warnings: Vec<LogMessage>,
+    /// `true` when running in native mode (enables SVG-to-PNG MediaBag rasterization).
+    pub(crate) native: bool,
+    /// Borrowed/swapped document media bag during native LaTeX emission.
+    pub(crate) media: Option<MediaBag>,
+    /// Native structured diagnostics collected during writing.
+    pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> LatexWriter<'a> {
@@ -326,6 +356,9 @@ impl<'a> LatexWriter<'a> {
             registry: highlight::load_registry(options)?,
             usage: standalone::Usage::default(),
             warnings: Vec::new(),
+            native: false,
+            media: None,
+            diagnostics: Vec::new(),
         })
     }
 
@@ -469,5 +502,81 @@ mod tests {
 
         let rendered = crate::write_latex(&doc, &options, &mut ctx).expect("write_latex");
         assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn native_mode_rasterizes_media_bag_svg_to_companion_png_and_compat_keeps_includesvg() {
+        use weavon_ast::{Attr, Target};
+        use weavon_core::{CompatMode, MediaItem};
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+<defs><filter id="shadow"/></defs>
+<rect x="2" y="2" width="76" height="36" fill="#16a34a" filter="url(#shadow)"/>
+</svg>"##;
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("Flowchart".into())],
+                Target::new("media/diagram-1.svg", ""),
+            )])],
+        };
+        let mut options = WriterOptions::default();
+        options.wrap_text = weavon_core::WrapOption::WrapNone;
+
+        // Native mode emits companion PNG in context.media and uses \includegraphics.
+        let mut native_ctx = Context::pure();
+        native_ctx.set_compat_mode(CompatMode::Native);
+        native_ctx.media.insert(
+            "media/diagram-1.svg",
+            MediaItem {
+                mime_type: "image/svg+xml".into(),
+                contents: svg.to_vec(),
+            },
+        );
+        let native_tex = crate::write_latex(&doc, &options, &mut native_ctx)
+            .unwrap_or_default()
+            .into_string();
+        assert!(
+            native_tex.contains(
+                "\\includegraphics[keepaspectratio,alt={Flowchart}]{media/diagram-1.png}"
+            ),
+            "{native_tex}"
+        );
+        assert!(!native_tex.contains("\\includesvg"), "{native_tex}");
+        let png = native_ctx
+            .media
+            .get("media/diagram-1.png")
+            .unwrap_or_else(|| unreachable!("companion PNG missing from media bag"));
+        assert_eq!(png.mime_type, "image/png");
+        assert!(png.contents.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            native_ctx
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "W_SVG_FEATURE_UNSUPPORTED"),
+            "expected W_SVG_FEATURE_UNSUPPORTED diagnostic, got {:?}",
+            native_ctx.diagnostics()
+        );
+
+        // Compat mode leaves MediaBag untouched and emits \includesvg as Pandoc 3.13 does.
+        let mut compat_ctx = Context::pure();
+        compat_ctx.set_compat_mode(CompatMode::Pandoc3_13);
+        compat_ctx.media.insert(
+            "media/diagram-1.svg",
+            MediaItem {
+                mime_type: "image/svg+xml".into(),
+                contents: svg.to_vec(),
+            },
+        );
+        let compat_tex = crate::write_latex(&doc, &options, &mut compat_ctx)
+            .unwrap_or_default()
+            .into_string();
+        assert!(
+            compat_tex.contains("\\includesvg[keepaspectratio]{media/diagram-1.svg}"),
+            "{compat_tex}"
+        );
+        assert!(compat_ctx.media.get("media/diagram-1.png").is_none());
+        assert!(compat_ctx.diagnostics().is_empty());
     }
 }

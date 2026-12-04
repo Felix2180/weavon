@@ -113,6 +113,7 @@ impl Media<'_, '_> {
 
     fn resolve(&mut self, url: &str, options: &mut PdfOptions<'_>) -> Result<Option<Text>> {
         let key = url.strip_prefix("./").unwrap_or(url);
+        let native = self.context.compat_mode().is_native();
         let limit = self.context.limits.max_resource_size.min(self.bytes_left);
         let mut loaded = None;
         let item = match self
@@ -163,7 +164,12 @@ impl Media<'_, '_> {
                             .extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
                     {
-                        self.convert_svg(source, options)?
+                        if native {
+                            let svg = item.contents.clone();
+                            self.rasterize_svg(&svg, source)?
+                        } else {
+                            self.convert_svg(source, options)?
+                        }
                     } else {
                         source
                     }
@@ -174,6 +180,37 @@ impl Media<'_, '_> {
             self.context.media.insert(key, item);
         }
         Ok(Some(replacement))
+    }
+
+    /// Rasterizes an SVG image to PNG in pure Rust (native mode), at the
+    /// requested resolution. A failure keeps the SVG path and reports it.
+    fn rasterize_svg(&mut self, svg: &[u8], source: Text) -> Result<Text> {
+        let scale = (self.dpi.max(1) as f64 / 96.0).clamp(0.25, 16.0);
+        let limits = weavon_vector::SvgLimits {
+            max_bytes: usize::try_from(self.context.limits.max_resource_size).unwrap_or(usize::MAX),
+            ..weavon_vector::SvgLimits::default()
+        };
+        let png = match weavon_vector::svg_to_png(svg, scale, &limits) {
+            Ok((png, _, _, _)) => png,
+            Err(error) => {
+                self.context.report(LogMessage::CouldNotConvertImage(
+                    source.clone(),
+                    format!("conversion from SVG failed: {error}").into(),
+                ));
+                return Ok(source);
+            }
+        };
+        let name: Text = format!("{}.png", sha1_hex(source.as_bytes())).into();
+        let path = join(&self.staging.root, &name);
+        match self.staged.get(&name) {
+            Some(None) => return Ok(path),
+            Some(Some(_)) => return Err(staging_collision(&name)),
+            None if self.staging.host.file_exists(&path) => return Err(staging_collision(&name)),
+            None => {}
+        }
+        self.staging.write(&name, &png)?;
+        self.staged.insert(name, None);
+        Ok(path)
     }
 
     fn convert_svg(&mut self, source: Text, options: &mut PdfOptions<'_>) -> Result<Text> {

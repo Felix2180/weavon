@@ -10,6 +10,7 @@ mod numbering;
 mod omml;
 #[cfg(test)]
 mod reader_tests;
+mod shadow;
 mod styles;
 mod symbol;
 mod xml;
@@ -509,3 +510,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod shadow_tests;

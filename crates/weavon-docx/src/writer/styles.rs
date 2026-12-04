@@ -28,6 +28,9 @@ impl Kind {
 pub(super) struct Styles {
     names: HashMap<(Kind, String), String>,
     ids: HashSet<String>,
+    native: bool,
+    used_highlighting: bool,
+    pending_source_code: Option<(String, String)>,
     extra: Xml,
     theme: Option<Style>,
 }
@@ -37,10 +40,14 @@ impl Styles {
         reference: Option<&XmlDoc>,
         options: &WriterOptions,
         budget: &Budget,
+        native: bool,
     ) -> Result<Self> {
         let mut styles = Self {
             names: HashMap::new(),
             ids: HashSet::new(),
+            native,
+            used_highlighting: false,
+            pending_source_code: None,
             extra: budget.xml(),
             theme: highlight_theme(options)?,
         };
@@ -54,6 +61,11 @@ impl Styles {
                 };
                 if let Some(id) = element.attr(W, "styleId") {
                     styles.ids.insert(id.to_owned());
+                    if native {
+                        styles
+                            .names
+                            .insert((kind, id.to_lowercase()), id.to_owned());
+                    }
                     if let Some(name) = element
                         .child(W, "name")
                         .and_then(|name| name.attr(W, "val"))
@@ -65,8 +77,15 @@ impl Styles {
                 }
             }
         }
+        let builtin_native = native && reference.is_none();
         for (id, name, properties) in PARAGRAPH {
-            if *id == "SourceCode"
+            let properties = if builtin_native {
+                native_paragraph(id).unwrap_or(properties)
+            } else {
+                properties
+            };
+            if !builtin_native
+                && *id == "SourceCode"
                 && let Some(theme) = &styles.theme
             {
                 // Pandoc adds the highlighting paragraph style that a
@@ -90,16 +109,27 @@ impl Styles {
                 let properties = properties.into_string()?;
                 let base = styles.id(Kind::Paragraph, "Normal").to_owned();
                 let missing = !styles.ids.contains(styles.id(Kind::Paragraph, name));
-                styles.styled(Kind::Paragraph, id, name, Some(&base), &properties, missing);
+                if native && missing {
+                    styles.pending_source_code = Some((base, properties));
+                } else {
+                    styles.styled(Kind::Paragraph, id, name, Some(&base), &properties, missing);
+                }
             } else {
                 styles.standard(Kind::Paragraph, id, name, properties, reference.is_none());
             }
         }
         for level in 1..=10 {
             let outline = level - 1;
-            let properties = format!(
-                "<w:pPr><w:keepNext /><w:outlineLvl w:val=\"{outline}\" /></w:pPr><w:rPr><w:b /><w:sz w:val=\"28\" /></w:rPr>"
-            );
+            let properties = if builtin_native {
+                let size = [44, 34, 28, 26, 24, 22, 22, 22, 22, 22][outline];
+                format!(
+                    r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:color w:val="17344A" /><w:sz w:val="{size}" /></w:rPr>"#
+                )
+            } else {
+                format!(
+                    "<w:pPr><w:keepNext /><w:outlineLvl w:val=\"{outline}\" /></w:pPr><w:rPr><w:b /><w:sz w:val=\"28\" /></w:rPr>"
+                )
+            };
             styles.standard(
                 Kind::Paragraph,
                 &format!("Heading{level}"),
@@ -118,7 +148,12 @@ impl Styles {
             "",
             reference.is_none(),
         );
-        styles.standard(Kind::Table, "Table", "Table", r#"<w:tblPr><w:tblBorders><w:top w:val="single" /><w:bottom w:val="single" /></w:tblBorders></w:tblPr>"#, reference.is_none());
+        let table = if builtin_native {
+            r#"<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="A8BAC7" /><w:bottom w:val="single" w:sz="4" w:color="A8BAC7" /><w:insideH w:val="single" w:sz="4" w:color="DCE5EB" /></w:tblBorders><w:tblCellMar><w:top w:w="85" w:type="dxa" /><w:left w:w="125" w:type="dxa" /><w:bottom w:w="85" w:type="dxa" /><w:right w:w="125" w:type="dxa" /></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b /><w:color w:val="17344A" /></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="E8F0F4" /></w:tcPr></w:tblStylePr>"#
+        } else {
+            r#"<w:tblPr><w:tblBorders><w:top w:val="single" /><w:bottom w:val="single" /></w:tblBorders></w:tblPr>"#
+        };
+        styles.standard(Kind::Table, "Table", "Table", table, reference.is_none());
         budget.check()?;
         Ok(styles)
     }
@@ -200,6 +235,30 @@ impl Styles {
         Ok(id)
     }
 
+    pub(super) fn source_code(&mut self) {
+        if let Some((base, properties)) = self.pending_source_code.take() {
+            self.styled(
+                Kind::Paragraph,
+                "SourceCode",
+                "Source Code",
+                Some(&base),
+                &properties,
+                true,
+            );
+        }
+    }
+
+    pub(super) fn mark_highlighting(&mut self) {
+        self.used_highlighting = true;
+    }
+
+    pub(super) fn additions(mut self, budget: &Budget) -> Result<String> {
+        if self.used_highlighting {
+            self.token_styles(budget)?;
+        }
+        self.extra.into_string()
+    }
+
     pub(super) fn highlighting(&self) -> bool {
         self.theme.is_some()
     }
@@ -260,7 +319,9 @@ impl Styles {
     }
 
     pub(super) fn finish(mut self, reference: Option<XmlDoc>, budget: &Budget) -> Result<String> {
-        self.token_styles(budget)?;
+        if !self.native || self.used_highlighting {
+            self.token_styles(budget)?;
+        }
         let mut out = budget.xml();
         out.raw(DECL);
         if reference.is_none() {
@@ -278,6 +339,27 @@ impl Styles {
         }
         out.into_string()
     }
+}
+
+fn native_paragraph(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "Normal" | "BodyText" | "FirstParagraph" => {
+            r#"<w:pPr><w:spacing w:after="135" w:line="282" w:lineRule="auto" /></w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" /><w:color w:val="233546" /><w:sz w:val="22" /></w:rPr>"#
+        }
+        "Title" => {
+            r#"<w:pPr><w:keepNext /><w:spacing w:after="210" /></w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" /><w:b /><w:color w:val="17344A" /><w:sz w:val="62" /></w:rPr>"#
+        }
+        "Subtitle" => {
+            r#"<w:pPr><w:keepNext /><w:spacing w:after="210" /></w:pPr><w:rPr><w:color w:val="4E6577" /><w:sz w:val="32" /></w:rPr>"#
+        }
+        "SourceCode" => {
+            r#"<w:pPr><w:keepLines /><w:shd w:val="clear" w:fill="F0F4F7" /><w:spacing w:before="100" w:after="100" w:line="260" /><w:ind w:left="160" w:right="160" /></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" /><w:color w:val="233546" /><w:sz w:val="19" /></w:rPr>"#
+        }
+        "FootnoteText" | "ImageCaption" | "TableCaption" => {
+            r#"<w:pPr><w:spacing w:before="75" w:after="100" w:line="260" /></w:pPr><w:rPr><w:color w:val="465D6E" /><w:sz w:val="19" /></w:rPr>"#
+        }
+        _ => return None,
+    })
 }
 
 fn color(color: Color) -> String {

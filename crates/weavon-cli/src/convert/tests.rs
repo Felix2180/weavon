@@ -828,7 +828,7 @@ fn guessed_formats_warn_for_unknown_extensions() {
 #[test]
 fn log_text_serializes_typed_fields_for_pandoc_variants() {
     let pos = weavon::SourcePos::new("a.md", 3, 5);
-    let json: serde_json::Value = serde_json::from_str(&log_text(&[
+    let text = log_text(&[
         LogMessage::NoLangSpecified,
         LogMessage::NoTitleElement("fallback-name".into()),
         LogMessage::RunningFilter("citeproc".into()),
@@ -837,28 +837,34 @@ fn log_text_serializes_typed_fields_for_pandoc_variants() {
         LogMessage::DuplicateIdentifier("sec".into(), pos.clone()),
         LogMessage::NoteDefinedButNotUsed("n1".into(), pos),
         LogMessage::CouldNotFetchResource("img.png".into(), "404".into()),
-    ]))
-    .unwrap();
-    let arr = json.as_array().unwrap();
-    assert_eq!(arr[0]["type"], "NoLangSpecified");
-    assert_eq!(arr[0]["verbosity"], "INFO");
-    assert_eq!(arr[1]["type"], "NoTitleElement");
-    assert_eq!(arr[1]["fallback"], "fallback-name");
-    assert_eq!(arr[2]["type"], "RunningFilter");
-    assert_eq!(arr[2]["path"], "citeproc");
-    assert_eq!(arr[3]["type"], "FilterCompleted");
-    assert_eq!(arr[3]["path"], "citeproc");
-    assert_eq!(arr[3]["milliseconds"], "12");
-    assert_eq!(arr[4]["type"], "Deprecated");
-    assert_eq!(arr[4]["thing"], "markdown_github");
-    assert_eq!(arr[4]["message"], "Use gfm instead.");
-    assert_eq!(arr[5]["contents"], "sec");
-    assert_eq!(arr[5]["source"], "a.md");
-    assert_eq!(arr[5]["line"], 3);
-    assert_eq!(arr[5]["column"], 5);
-    assert_eq!(arr[6]["key"], "n1");
-    assert_eq!(arr[7]["path"], "img.png");
-    assert_eq!(arr[7]["message"], "404");
+    ]);
+    let tape = weavon::ast::json::parse_value(&text, 16).unwrap();
+    let arr: Vec<_> = tape.root().as_array().unwrap().collect();
+    fn field_str<'a>(item: weavon::ast::json::JsonValue<'a>, key: &str) -> Option<&'a str> {
+        item.lookup(key).and_then(|v| v.as_str())
+    }
+    fn field_i64(item: weavon::ast::json::JsonValue<'_>, key: &str) -> Option<i64> {
+        item.lookup(key).and_then(|v| v.as_i64())
+    }
+    assert_eq!(field_str(arr[0], "type"), Some("NoLangSpecified"));
+    assert_eq!(field_str(arr[0], "verbosity"), Some("INFO"));
+    assert_eq!(field_str(arr[1], "type"), Some("NoTitleElement"));
+    assert_eq!(field_str(arr[1], "fallback"), Some("fallback-name"));
+    assert_eq!(field_str(arr[2], "type"), Some("RunningFilter"));
+    assert_eq!(field_str(arr[2], "path"), Some("citeproc"));
+    assert_eq!(field_str(arr[3], "type"), Some("FilterCompleted"));
+    assert_eq!(field_str(arr[3], "path"), Some("citeproc"));
+    assert_eq!(field_str(arr[3], "milliseconds"), Some("12"));
+    assert_eq!(field_str(arr[4], "type"), Some("Deprecated"));
+    assert_eq!(field_str(arr[4], "thing"), Some("markdown_github"));
+    assert_eq!(field_str(arr[4], "message"), Some("Use gfm instead."));
+    assert_eq!(field_str(arr[5], "contents"), Some("sec"));
+    assert_eq!(field_str(arr[5], "source"), Some("a.md"));
+    assert_eq!(field_i64(arr[5], "line"), Some(3));
+    assert_eq!(field_i64(arr[5], "column"), Some(5));
+    assert_eq!(field_str(arr[6], "key"), Some("n1"));
+    assert_eq!(field_str(arr[7], "path"), Some("img.png"));
+    assert_eq!(field_str(arr[7], "message"), Some("404"));
 }
 
 #[test]

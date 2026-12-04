@@ -1,26 +1,44 @@
 //! The embedded PDF engine (ADR 31).
 //!
 //! The engine writes PDF 1.7 directly from the AST. It needs no TeX
-//! installation and runs no external program, so it also works with a
-//! sandboxed host. It uses the standard PDF fonts Helvetica and Courier
-//! with the WinAnsi encoding, so the file embeds no font data.
+//! installation, so it also works with a sandboxed host. It embeds subsets
+//! of the TrueType fonts Arimo and Cousine (metric-compatible with
+//! Helvetica and Courier) as CID fonts with Unicode maps, so each script
+//! that a font has shows correctly. In native mode, the font packs and the
+//! font files that the metadata names extend the fonts.
 //!
 //! The page content streams are compressed with zlib. JPEG and PNG images
-//! go into the file as image objects. The file is tagged for PDF/UA: it
-//! has a structure tree, marked content, the document language and XMP
-//! metadata.
+//! go into the file as image objects, and SVG images as vector form
+//! XObjects. TeX math is laid out with the embedded fonts and drawn as
+//! glyphs, rules and paths. The file is tagged for PDF/UA-1 and by default
+//! claims PDF/A-2u: it has a structure tree, marked content, the document
+//! language, the sRGB output intent and XMP metadata.
 
+mod css;
 pub(crate) mod font;
 mod image;
+mod inline_html;
+mod latex_boundary;
 mod layout;
 mod math;
+mod page_import;
 mod pdf;
+mod presets;
 mod tags;
 
-use weavon_ast::{Meta, MetaValue, Pandoc};
-use weavon_core::shared::stringify_meta;
+use weavon_ast::{Block, Meta, MetaValue, Pandoc};
+use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::templates::Val;
-use weavon_core::{Context, Error, Result, WriterOptions};
+use weavon_core::{Context, Diagnostic, Error, Result, WriterOptions};
+
+pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
+
+use font::{Fonts, Role};
+use latex_boundary::Macros;
+
+/// The error code of [`PdfFallbackMode::Document`]: the document has raw
+/// LaTeX that only an external engine can typeset.
+pub const PDF_FALLBACK_DOCUMENT_CODE: &str = "E_PDF_FALLBACK_DOCUMENT";
 
 /// The size of each page.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -139,6 +157,33 @@ pub struct EmbeddedPdfOptions {
     /// The largest number of pages. A longer document gives an error. The
     /// default is 1000.
     pub max_pages: usize,
+    /// A preset for the settings that keep their default value. `None`
+    /// uses the `pdf-preset` metadata field, if any.
+    pub preset: Option<PdfPreset>,
+    /// The standards that the PDF claims. `None` uses the `pdf-standard`
+    /// metadata field, or else PDF/A-2u and PDF/UA-1.
+    pub standards: Option<Vec<PdfStandard>>,
+    /// What to do with raw LaTeX that the engine cannot typeset. `None`
+    /// uses the trusted mode of the context
+    /// ([`Context::trusted_pdf_fallback`]), or else
+    /// [`PdfFallbackMode::Off`]. The `pdf-fallback` metadata field never
+    /// enables an external engine.
+    pub fallback: Option<PdfFallbackMode>,
+    /// The number of body columns: 1 or 2. The default is 1.
+    pub columns: usize,
+    /// The text at the left of the page header. `{page}`, `{pages}` and
+    /// `{title}` become the page number, the page count and the title.
+    pub header_left: Option<String>,
+    /// The text at the right of the page header.
+    pub header_right: Option<String>,
+    /// The text at the left of the page footer.
+    pub footer_left: Option<String>,
+    /// The text at the right of the page footer.
+    pub footer_right: Option<String>,
+    /// A style sheet (see the `css` module of the engine). `None` uses the
+    /// `pdf-css` metadata field: CSS text, or in native mode the path of a
+    /// `.css` file.
+    pub css: Option<String>,
 }
 
 impl Default for EmbeddedPdfOptions {
@@ -150,7 +195,49 @@ impl Default for EmbeddedPdfOptions {
             line_height: 1.4,
             page_numbers: true,
             max_pages: 1000,
+            preset: None,
+            standards: None,
+            fallback: None,
+            columns: 1,
+            header_left: None,
+            header_right: None,
+            footer_left: None,
+            footer_right: None,
+            css: None,
         }
+    }
+}
+
+impl EmbeddedPdfOptions {
+    /// Returns the preset settings with each setting of `self` that is
+    /// not the default on top.
+    fn over_preset(&self, preset: PdfPreset) -> Self {
+        let base = EmbeddedPdfOptions::default();
+        let mut out = preset.options();
+        macro_rules! keep {
+            ($($field:ident),*) => {
+                $(if self.$field != base.$field {
+                    out.$field = self.$field.clone();
+                })*
+            };
+        }
+        keep!(
+            page_size,
+            margin_pt,
+            font_size_pt,
+            line_height,
+            page_numbers,
+            max_pages,
+            standards,
+            fallback,
+            columns,
+            header_left,
+            header_right,
+            footer_left,
+            footer_right,
+            css
+        );
+        out
     }
 }
 
@@ -225,13 +312,31 @@ fn clean_texts(texts: Vec<String>) -> Vec<String> {
 /// needs more than `max_pages` pages, when the output is larger than
 /// `context.limits.max_output_size`, and when the conversion deadline
 /// passes. A raw LaTeX block with commands that the engine cannot typeset
-/// gives the diagnostic `W_PDF_UNSUPPORTED_RAW_LATEX`.
+/// gives the diagnostic `W_PDF_UNSUPPORTED_RAW_LATEX`, or with
+/// [`PdfFallbackMode::Fragment`] compiles with an external LaTeX engine
+/// and imports as a vector figure. [`PdfFallbackMode::Document`] gives an
+/// error with the code [`PDF_FALLBACK_DOCUMENT_CODE`] instead.
+///
+/// The metadata field `pdf-fallback` gives the warning
+/// `W_PDF_FALLBACK_UNTRUSTED` and has no effect: only
+/// [`EmbeddedPdfOptions::fallback`] and [`Context::trusted_pdf_fallback`]
+/// enable an external LaTeX engine. The metadata fields `pdf-preset`,
+/// `pdf-standard`, `pdf-css`, `pdf-columns` and `header-includes` (geometry, packages and
+/// `\newcommand` macros) apply when the options leave them open. In native
+/// mode, `mainfont`, `monofont` and `pdf-font` paths of `.ttf` and `.otf`
+/// files and the font packs of the user data directory extend the fonts. A
+/// glyph that no font has gives `W_PDF_GLYPH_MISSING`, a script that needs
+/// a complex shaper gives `W_PDF_SCRIPT_NEEDS_SHAPER`, a formula that does
+/// not lay out gives `W_PDF_MATH_FALLBACK`, and raw HTML that the engine
+/// does not style gives `W_PDF_RAW_HTML_IGNORED`.
 ///
 /// Images load from the media bag, from `data:` URIs and through the host,
 /// with the resource path and `context.limits.max_resource_size`. A
 /// sandboxed host gets no network images. An image that does not load, or
 /// that is not a baseline or progressive JPEG or a non-interlaced PNG, gives
 /// the diagnostic `W_PDF_IMAGE_FALLBACK`, and the PDF shows its alt text.
+/// An SVG image becomes a vector form XObject; an SVG feature that the
+/// engine does not draw gives `W_SVG_FEATURE_UNSUPPORTED`.
 /// The limits are 8192 pixels for each side, 32 MiB of decoded data for
 /// each PNG image, 64 MiB of image data for each document and 256
 /// different images. The `width` and `height` attributes set the image
@@ -256,14 +361,33 @@ pub fn write_embedded_pdf(
     options: &EmbeddedPdfOptions,
     context: &mut Context,
 ) -> Result<Vec<u8>> {
-    render(doc, options, &DocInfo::from_meta(&doc.meta), context)
+    let lookup = |name: &str| meta_texts(&doc.meta, name);
+    let preset = options.preset.or_else(|| {
+        lookup("pdf-preset")
+            .first()
+            .and_then(|text| PdfPreset::parse(text))
+    });
+    let options = match preset {
+        Some(preset) => options.over_preset(preset),
+        None => options.clone(),
+    };
+    let header = header_includes(doc, None);
+    render(
+        doc,
+        &options,
+        preset,
+        &DocInfo::from_meta(&doc.meta),
+        &lookup,
+        &header,
+        context,
+    )
 }
 
 /// Writes a document as PDF with the embedded engine and settings from the
 /// writer options.
 ///
 /// The settings come from the template variables first and then from the
-/// metadata: `papersize`, `margin` (or a `margin=` entry of `geometry`),
+/// metadata: `pdf-preset`, `papersize`, `margin` (or a `margin=` entry of `geometry`),
 /// `fontsize`, `pagestyle` (`empty` removes the page numbers), `title`,
 /// `subtitle`, `author`, `date` and `lang`. A value that the engine cannot
 /// read, for example `fontsize: big`, keeps the default. A value that the
@@ -285,7 +409,8 @@ pub fn write_embedded_pdf_from_writer_options(
     };
     let first = |name: &str| all(name).into_iter().next();
 
-    let mut options = EmbeddedPdfOptions::default();
+    let preset = first("pdf-preset").and_then(|text| PdfPreset::parse(&text));
+    let mut options = preset.map_or_else(EmbeddedPdfOptions::default, PdfPreset::options);
     if let Some(size) = first("papersize").and_then(|text| PageSize::parse(&text)) {
         options.page_size = size;
     }
@@ -326,18 +451,255 @@ pub fn write_embedded_pdf_from_writer_options(
     if let Some(lang) = variable_texts(writer_options, "lang").into_iter().next() {
         info.lang = lang;
     }
-    render(doc, &options, &info, context)
+    let header = header_includes(doc, Some(writer_options));
+    render(doc, &options, preset, &info, &all, &header, context)
 }
 
+/// Returns the LaTeX of the `header-includes` variable or metadata field.
+fn header_includes(doc: &Pandoc, writer_options: Option<&WriterOptions>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(options) = writer_options {
+        let simple = |value: &Val| match value {
+            Val::Simple(doc) => Some(doc.render(None)),
+            _ => None,
+        };
+        match options.variables.get("header-includes") {
+            Some(Val::List(items)) => out.extend(items.iter().filter_map(simple)),
+            Some(value) => out.extend(simple(value)),
+            None => {}
+        }
+    }
+    if out.is_empty()
+        && let Some(value) = doc.meta.0.get("header-includes")
+    {
+        latex_boundary::header_texts(value, &mut out);
+    }
+    out
+}
+
+/// Returns `true` for a path of a TrueType or OpenType font file.
+fn is_font_path(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [".ttf", ".otf"].iter().any(|ext| lower.ends_with(ext))
+}
+
+/// Reads the metadata settings of the new features and renders.
 fn render(
     doc: &Pandoc,
     options: &EmbeddedPdfOptions,
+    preset: Option<PdfPreset>,
     info: &DocInfo,
+    lookup: &dyn Fn(&str) -> Vec<String>,
+    header: &[String],
     context: &mut Context,
 ) -> Result<Vec<u8>> {
-    let settings = settings(options)?;
+    let mut options = options.clone();
+    let native = context.compat_mode().is_native();
+    let standards = match &options.standards {
+        Some(standards) => standards.clone(),
+        None => {
+            let names = lookup("pdf-standard");
+            let parsed: Vec<PdfStandard> = names
+                .iter()
+                .flat_map(|text| {
+                    text.split([',', ' '])
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("none"))
+                .filter_map(|name| {
+                    let standard = PdfStandard::parse(&name);
+                    if standard.is_none() {
+                        context.emit_diagnostic(
+                            Diagnostic::warning(
+                                "W_PDF_STANDARD_UNSUPPORTED",
+                                format!(
+                                    "The embedded PDF engine does not support the standard {name}."
+                                ),
+                            )
+                            .with_help("Use a-2b, a-2u or ua-1."),
+                        );
+                    }
+                    standard
+                })
+                .collect();
+            if names.is_empty() {
+                PdfStandard::defaults()
+            } else {
+                parsed
+            }
+        }
+    };
+    let fallback = options
+        .fallback
+        .or_else(|| {
+            context
+                .trusted_pdf_fallback()
+                .and_then(PdfFallbackMode::parse)
+        })
+        .unwrap_or_else(|| {
+            if !lookup("pdf-fallback").is_empty() {
+                context.emit_diagnostic(
+                    Diagnostic::warning(
+                        "W_PDF_FALLBACK_UNTRUSTED",
+                        "Document metadata cannot enable the external LaTeX fallback, so the engine ignores pdf-fallback.",
+                    )
+                    .with_help("Use --pdf-fallback=fragment or --pdf-fallback=document, or put pdf-fallback in a project config with --trust-config."),
+                );
+            }
+            PdfFallbackMode::Off
+        });
+
+    let preamble = latex_boundary::preamble(header, doc, options.font_size_pt);
+    for name in &preamble.unsupported {
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
+                format!("The embedded PDF engine does not support the LaTeX package {name} and skips it."),
+            )
+            .with_help("Use --pdf-fallback=document or an external engine, for example --pdf-engine=lualatex."),
+        );
+    }
+    if fallback == PdfFallbackMode::Document && latex_boundary::needs_engine(doc, &preamble) {
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_FALLBACK_DOCUMENT",
+                "The document has raw LaTeX that the embedded PDF engine cannot typeset, so it needs an external LaTeX engine.",
+            )
+            .with_help("Convert the document with --pdf-engine=lualatex, xelatex or pdflatex."),
+        );
+        return Err(Error::Pdf(
+            format!("{PDF_FALLBACK_DOCUMENT_CODE}: the document needs an external LaTeX engine.")
+                .into(),
+        ));
+    }
+    let defaults = EmbeddedPdfOptions::default();
+    if options.margin_pt == defaults.margin_pt
+        && let Some(margin) = preamble.margin
+    {
+        options.margin_pt = margin;
+    }
+    if options.page_size == defaults.page_size
+        && let Some(size) = preamble.page_size
+    {
+        options.page_size = size;
+    }
+
+    let mut css = options
+        .css
+        .clone()
+        .or_else(|| lookup("pdf-css").into_iter().next())
+        .unwrap_or_default();
+    if native && !css.contains('{') && css.trim().to_ascii_lowercase().ends_with(".css") {
+        let path = css.trim().to_owned();
+        css = match context.read_file_limited(&path, 1 << 20) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => {
+                context.emit_diagnostic(Diagnostic::warning(
+                    "W_PDF_CSS_UNAVAILABLE",
+                    format!("The embedded PDF engine cannot read the style sheet {path}."),
+                ));
+                String::new()
+            }
+        };
+    }
+    for block in &doc.blocks {
+        if let Block::RawBlock(b) = block
+            && inline_html::is_html(&b.0.0)
+            && let Some(start) = b.1.find("<style")
+            && let Some(open) = b.1[start..].find('>')
+            && let Some(end) = b.1.find("</style>")
+            && start + open < end
+        {
+            css.push('\n');
+            css.push_str(&b.1[start + open + 1..end]);
+        }
+    }
+    let sheet = css::parse_sheet(&css);
+    if let Some(size) = sheet.page_size {
+        options.page_size = size;
+    }
+    if let Some(margin) = sheet.margin {
+        options.margin_pt = margin;
+    }
+    if let Some(size) = sheet.body.font_size {
+        options.font_size_pt = size.resolve(options.font_size_pt);
+    }
+    if let Some(height) = sheet.body.line_height {
+        options.line_height = height;
+    }
+    if let Some(columns) = sheet.body.columns {
+        options.columns = columns;
+    }
+    if let Some(columns) = lookup("pdf-columns")
+        .into_iter()
+        .chain(lookup("columns"))
+        .find_map(|text| text.trim().parse::<usize>().ok())
+    {
+        options.columns = columns;
+    }
+
+    let mut settings = settings(&options)?;
+    settings.heading_break = preset.map_or(0, PdfPreset::heading_break);
+    settings.fallback = fallback;
+    settings.pdfa = standards
+        .iter()
+        .any(|standard| matches!(standard, PdfStandard::A2b | PdfStandard::A2u));
+    settings.macros = preamble.macros.clone();
+    settings.preamble = preamble.source.clone();
+    if let Some(color) = sheet.body.color {
+        settings.color = color;
+    }
+    for (style, rule) in settings.headings.iter_mut().zip(&sheet.headings) {
+        let base = options.font_size_pt;
+        if let Some(size) = rule.font_size {
+            style.size = size.resolve(base);
+            style.before = style.size * 0.9;
+            style.after = style.size * 0.45;
+        }
+        if let Some(height) = rule.line_height {
+            style.line_height = height;
+        }
+        if let Some(top) = rule.margin_top {
+            style.before = top.resolve(style.size);
+        }
+        if let Some(bottom) = rule.margin_bottom {
+            style.after = bottom.resolve(style.size);
+        }
+        if let Some(color) = rule.color {
+            style.color = color;
+        }
+        if let Some(mono) = rule.mono {
+            style.mono = mono;
+        }
+    }
+    let title = info.title.clone().unwrap_or_default();
+    let running = |text: &Option<String>| text.as_ref().map(|text| text.replace("{title}", &title));
+    settings.header = [
+        running(&options.header_left),
+        running(&options.header_right),
+    ];
+    settings.footer = [
+        running(&options.footer_left),
+        running(&options.footer_right),
+    ];
+
+    let mut explicit = Vec::new();
+    for (name, role) in [
+        ("mainfont", Role::Main),
+        ("monofont", Role::Mono),
+        ("pdf-font", Role::Fallback),
+    ] {
+        for path in lookup(name) {
+            if is_font_path(&path) {
+                explicit.push((role, path));
+            }
+        }
+    }
+    let fonts = Fonts::load(context, &explicit)?;
+
     context.check_deadline()?;
-    let rendered = layout::render(doc, info, &settings, context)?;
+    let rendered = layout::render(doc, info, &settings, fonts, context)?;
     let stamp = match context.source_date_epoch() {
         Some(seconds) => pdf::Stamp {
             seconds,
@@ -351,7 +713,44 @@ fn render(
             }
         }
     };
-    pdf::assemble(&rendered, info, &stamp, context)
+    let archive = if standards.contains(&PdfStandard::A2u) {
+        Some('U')
+    } else if standards.contains(&PdfStandard::A2b) {
+        Some('B')
+    } else {
+        None
+    };
+    let profile = pdf::Profile {
+        archive,
+        ua: standards.contains(&PdfStandard::Ua1),
+    };
+    if profile.ua && !info.title.as_deref().is_some_and(has_xml_text) {
+        // PDF/UA-1 needs a non-empty XML title in the Info dictionary and in dc:title.
+        let mut titled = info.clone();
+        titled.title = Some(fallback_title(&doc.blocks));
+        return pdf::assemble(&rendered, &titled, &stamp, profile, context);
+    }
+    pdf::assemble(&rendered, info, &stamp, profile, context)
+}
+
+/// Returns `true` when `text` still has non-whitespace content after XML 1.0
+/// control-character stripping.
+fn has_xml_text(text: &str) -> bool {
+    text.chars()
+        .any(|c| !c.is_whitespace() && !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+}
+
+/// Returns the text of the first heading with XML-valid text, or `Untitled`.
+fn fallback_title(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Header(header) => clean_texts(vec![stringify(&header.2).into_string()])
+                .into_iter()
+                .find(|title| has_xml_text(title)),
+            _ => None,
+        })
+        .unwrap_or_else(|| "Untitled".to_owned())
 }
 
 fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
@@ -381,6 +780,20 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
     if options.max_pages == 0 {
         return invalid("The page limit must be at least 1.");
     }
+    if !(1..=2).contains(&options.columns) {
+        return invalid("The column count must be 1 or 2.");
+    }
+    let headings = std::array::from_fn(|index| {
+        let size = layout::HEADING_SIZES[index] * options.font_size_pt / 11.0;
+        layout::HeadingStyle {
+            size,
+            line_height: 1.25,
+            before: size * 0.9,
+            after: size * 0.45,
+            color: layout::HEADING,
+            mono: false,
+        }
+    });
     Ok(layout::Settings {
         width,
         height,
@@ -389,6 +802,17 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
         line_height: options.line_height,
         page_numbers: options.page_numbers,
         max_pages: options.max_pages,
+        columns: options.columns,
+        column_gap: (options.font_size_pt * 2.0).min((width - 2.0 * margin) / 4.0),
+        header: [None, None],
+        footer: [None, None],
+        headings,
+        color: layout::TEXT,
+        heading_break: 0,
+        fallback: PdfFallbackMode::Off,
+        macros: Macros::default(),
+        preamble: String::new(),
+        pdfa: false,
     })
 }
 

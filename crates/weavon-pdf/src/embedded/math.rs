@@ -1,8 +1,236 @@
-//! A plain text form of TeX math for the embedded engine.
+//! TeX math for the embedded engine.
 //!
-//! The engine has no math fonts. It writes math as text: symbol commands
-//! become characters, `\frac{a}{b}` becomes `a/b`, and style commands keep
-//! only their argument.
+//! `weavon_math::layout_tex` lays out each formula with the glyph metrics of
+//! the embedded fonts. The display list draws as glyphs of the embedded CID
+//! fonts, filled rectangles (`re f`) and vector paths. A formula that does
+//! not lay out falls back to a plain text form: symbol commands become
+//! characters, `\frac{a}{b}` becomes `a/b`, and style commands keep only
+//! their argument.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
+use weavon_font::Direction;
+use weavon_math::layout::{
+    DisplayList, GlyphMetrics, MathFont, MathItem, MathMetrics, MathPathSeg,
+};
+
+use super::font::{Font, Fonts, Rgb};
+use super::pdf::Num;
+
+/// The glyph metrics of the embedded fonts for the math layout.
+pub(super) struct FaceMetrics<'a>(pub(super) &'a Fonts);
+
+impl MathMetrics for FaceMetrics<'_> {
+    fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
+        let style = font_for(font);
+        let text = plain_math(self.0, text, style);
+        let extent = self.0.extent(&text, style);
+        GlyphMetrics {
+            width: extent.width * size_em,
+            ascent: extent.ascent * size_em,
+            descent: extent.descent * size_em,
+        }
+    }
+}
+
+/// Returns the text style of a math font.
+fn font_for(font: MathFont) -> Font {
+    match font {
+        MathFont::Italic => Font::Oblique,
+        MathFont::Bold => Font::Bold,
+        MathFont::BoldItalic => Font::BoldOblique,
+        MathFont::Mono => Font::Mono,
+        MathFont::Roman
+        | MathFont::Sans
+        | MathFont::Script
+        | MathFont::Fraktur
+        | MathFont::DoubleStruck => Font::Regular,
+    }
+}
+
+/// Replaces each mathematical alphanumeric character that no font has with
+/// its plain letter or digit, for example `\u{211D}` with `R`.
+fn plain_math<'t>(fonts: &Fonts, text: &'t str, font: Font) -> Cow<'t, str> {
+    if text.chars().all(|c| c.is_ascii() || fonts.covers(c, font)) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| {
+                if fonts.covers(c, font) {
+                    c
+                } else {
+                    plain_letter(c).unwrap_or(c)
+                }
+            })
+            .collect(),
+    )
+}
+
+fn plain_letter(c: char) -> Option<char> {
+    const LETTERS: &[u8; 52] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let code = u32::from(c);
+    match code {
+        0x1D400..=0x1D6A3 => Some(char::from(LETTERS[((code - 0x1D400) % 52) as usize])),
+        0x1D7CE..=0x1D7FF => char::from_digit((code - 0x1D7CE) % 10, 10),
+        _ => {
+            let letter = match c {
+                '\u{2102}' | '\u{212D}' => 'C',
+                '\u{210B}' | '\u{210C}' | '\u{210D}' => 'H',
+                '\u{2110}' | '\u{2111}' => 'I',
+                '\u{2112}' => 'L',
+                '\u{2115}' => 'N',
+                '\u{2119}' => 'P',
+                '\u{211A}' => 'Q',
+                '\u{211B}' | '\u{211C}' | '\u{211D}' => 'R',
+                '\u{2124}' | '\u{2128}' => 'Z',
+                '\u{212C}' => 'B',
+                '\u{2130}' => 'E',
+                '\u{2131}' => 'F',
+                '\u{2133}' => 'M',
+                '\u{210A}' => 'g',
+                '\u{210E}' => 'h',
+                '\u{212F}' => 'e',
+                '\u{2134}' => 'o',
+                _ => return None,
+            };
+            Some(letter)
+        }
+    }
+}
+
+/// Draws a display list with its origin at `(x, baseline)`. One em is
+/// `size` points.
+pub(super) fn draw(
+    list: &DisplayList,
+    fonts: &mut Fonts,
+    out: &mut String,
+    (x, baseline): (f64, f64),
+    size: f64,
+    color: Rgb,
+) {
+    let [r, g, b] = color;
+    let at = |px: f64, py: f64| (x + px * size, baseline - py * size);
+    for item in &list.items {
+        match item {
+            MathItem::Glyph {
+                x: gx,
+                y: gy,
+                size: glyph_size,
+                stretch_y,
+                font,
+                text,
+            } => {
+                let style = font_for(*font);
+                let text = plain_math(fonts, text, style);
+                let stretch = if stretch_y.is_finite() && *stretch_y > 0.0 {
+                    *stretch_y
+                } else {
+                    1.0
+                };
+                fonts.show(
+                    out,
+                    &text,
+                    style,
+                    glyph_size * size,
+                    color,
+                    at(*gx, *gy),
+                    Direction::Ltr,
+                    stretch,
+                );
+            }
+            MathItem::Rule {
+                x: rx,
+                y: ry,
+                width,
+                height,
+            } => {
+                let (left, top) = at(*rx, *ry);
+                let _ = writeln!(
+                    out,
+                    "{} {} {} rg {} {} {} {} re f",
+                    Num(r),
+                    Num(g),
+                    Num(b),
+                    Num(left),
+                    Num(top - height * size),
+                    Num(width * size),
+                    Num(height * size)
+                );
+            }
+            MathItem::Path {
+                x: px,
+                y: py,
+                scale_x,
+                scale_y,
+                segs,
+                stroke_width,
+            } => {
+                let point = |sx: f64, sy: f64| at(px + sx * scale_x, py + sy * scale_y);
+                match stroke_width {
+                    Some(width) => {
+                        let _ = write!(
+                            out,
+                            "{} {} {} RG {} w 1 J 1 j ",
+                            Num(r),
+                            Num(g),
+                            Num(b),
+                            Num(width * size)
+                        );
+                    }
+                    None => {
+                        let _ = write!(out, "{} {} {} rg ", Num(r), Num(g), Num(b));
+                    }
+                }
+                let mut current = (0.0, 0.0);
+                for seg in segs {
+                    match *seg {
+                        MathPathSeg::MoveTo(sx, sy) => {
+                            current = (sx, sy);
+                            let (ex, ey) = point(sx, sy);
+                            let _ = write!(out, "{} {} m ", Num(ex), Num(ey));
+                        }
+                        MathPathSeg::LineTo(sx, sy) => {
+                            current = (sx, sy);
+                            let (ex, ey) = point(sx, sy);
+                            let _ = write!(out, "{} {} l ", Num(ex), Num(ey));
+                        }
+                        MathPathSeg::QuadTo(cx, cy, sx, sy) => {
+                            // A quadratic curve is a cubic curve with control
+                            // points two thirds of the way to the control point.
+                            let (ox, oy) = current;
+                            let c1 = point(ox + 2.0 / 3.0 * (cx - ox), oy + 2.0 / 3.0 * (cy - oy));
+                            let c2 = point(sx + 2.0 / 3.0 * (cx - sx), sy + 2.0 / 3.0 * (cy - sy));
+                            let end = point(sx, sy);
+                            current = (sx, sy);
+                            write_curve(out, c1, c2, end);
+                        }
+                        MathPathSeg::CubicTo(x1, y1, x2, y2, sx, sy) => {
+                            current = (sx, sy);
+                            write_curve(out, point(x1, y1), point(x2, y2), point(sx, sy));
+                        }
+                        MathPathSeg::Close => out.push_str("h "),
+                    }
+                }
+                out.push_str(if stroke_width.is_some() { "S\n" } else { "f\n" });
+            }
+        }
+    }
+}
+
+fn write_curve(out: &mut String, (x1, y1): (f64, f64), (x2, y2): (f64, f64), (x, y): (f64, f64)) {
+    let _ = write!(
+        out,
+        "{} {} {} {} {} {} c ",
+        Num(x1),
+        Num(y1),
+        Num(x2),
+        Num(y2),
+        Num(x),
+        Num(y)
+    );
+}
 
 /// The deepest group nesting that the cleanup follows. Deeper groups become
 /// their text with no commands.
@@ -237,7 +465,22 @@ fn symbol(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::tex_to_text;
+    use super::*;
+
+    #[test]
+    fn lays_out_with_the_embedded_fonts_and_draws_vector_operators() {
+        let mut fonts = Fonts::core().unwrap();
+        let list =
+            weavon_math::layout_tex(r"\frac{a}{\sqrt{b}}", true, 64, &FaceMetrics(&fonts)).unwrap();
+        assert!(list.width > 0.0);
+        let mut out = String::new();
+        draw(&list, &mut fonts, &mut out, (10.0, 100.0), 10.0, [0.0; 3]);
+        assert!(out.contains(" re f"), "{out}");
+        assert!(out.contains(" Tj") || out.contains(" TJ"), "{out}");
+        assert!(out.contains(" m ") && out.contains(" l "), "{out}");
+        assert_eq!(plain_letter('\u{211D}'), Some('R'));
+        assert_eq!(plain_letter('\u{1D44E}'), Some('a'));
+    }
 
     #[test]
     fn writes_common_math_as_text() {

@@ -6,11 +6,15 @@ use weavon_archive::media::{
 };
 use weavon_ast::{Attr, Inline, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Error, LogMessage, PathKind, Result};
+use weavon_core::{Context, Diagnostic, Error, LogMessage, PathKind, Result};
+use weavon_vector::SvgLimits;
 
 use super::Renderer;
 use super::inlines::Run;
 use super::xml::{Xml, bookmark_end};
+
+/// HiDPI scale factor used when rasterizing SVG images to PNG in native mode.
+const SVG_RASTER_SCALE: f64 = 2.0;
 
 pub(super) struct Image {
     pub(super) target: String,
@@ -85,17 +89,44 @@ impl Renderer<'_> {
             .limits
             .max_resource_size
             .min(self.budget.remaining() as u64);
-        let Some((bytes, declared)) = fetch(self.context, source, limit) else {
+        let Some((mut bytes, declared)) = fetch(self.context, source, limit) else {
             return Ok(false);
         };
-        let (pixels, mime) = image_size_and_mime(&bytes, Some(source));
-        let Some(mime) = mime
+        let (mut pixels, mime) = image_size_and_mime(&bytes, Some(source));
+        let Some(mut mime) = mime
             .or(declared.as_deref())
             .filter(|mime| mime.starts_with("image/"))
+            .map(str::to_owned)
         else {
             return Ok(false);
         };
-        let Some(extension) = extension_for_mime(mime) else {
+        let mut raster_scale: Option<f64> = None;
+        if self.context.compat_mode().is_native()
+            && is_svg(source, &bytes, &mime)
+            && let Ok((png_bytes, width, height, unsupported)) =
+                weavon_vector::svg_to_png(&bytes, SVG_RASTER_SCALE, &SvgLimits::default())
+        {
+            if !unsupported.is_empty() {
+                let mut features = Vec::new();
+                for feat in &unsupported {
+                    if !features.contains(&feat.feature.as_str()) {
+                        features.push(feat.feature.as_str());
+                    }
+                }
+                self.context.emit_diagnostic(Diagnostic::warning(
+                    "W_SVG_FEATURE_UNSUPPORTED",
+                    format!(
+                        "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
+                        features.join(", ")
+                    ),
+                ));
+            }
+            bytes = png_bytes;
+            pixels = Some((width, height));
+            mime = "image/png".to_owned();
+            raster_scale = Some(SVG_RASTER_SCALE);
+        }
+        let Some(extension) = extension_for_mime(&mime) else {
             return Ok(false);
         };
         self.budget
@@ -107,12 +138,18 @@ impl Renderer<'_> {
             target = format!("media/rId{suffix}.{extension}");
         }
         self.relation(id, "image", &target, false)?;
-        let size = intrinsic_size(&bytes, pixels);
+        let size = match (raster_scale, pixels) {
+            (Some(scale), Some((w, h))) => {
+                let dpi = 72.0 * scale;
+                (f64::from(w.max(1)) / dpi, f64::from(h.max(1)) / dpi)
+            }
+            _ => intrinsic_size(&bytes, pixels),
+        };
         self.media.insert(
             source.to_owned(),
             Image {
                 target,
-                mime: mime.to_owned(),
+                mime,
                 bytes,
                 id,
                 size,
@@ -120,6 +157,22 @@ impl Renderer<'_> {
         );
         Ok(true)
     }
+}
+
+fn is_svg(source: &str, bytes: &[u8], mime: &str) -> bool {
+    let base_mime = mime.split(';').next().unwrap_or("").trim();
+    if base_mime.eq_ignore_ascii_case("image/svg+xml") {
+        return true;
+    }
+    if source
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.to_ascii_lowercase().ends_with(".svg"))
+    {
+        return true;
+    }
+    let prefix = &bytes[..bytes.len().min(1024)];
+    std::str::from_utf8(prefix).is_ok_and(|head| head.contains("<svg"))
 }
 
 fn fetch(

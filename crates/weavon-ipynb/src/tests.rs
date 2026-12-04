@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use serde_json::Value;
 use weavon_ast::{
     Attr, Block, Format, Inline, MetaValue, Pandoc, Target,
     json::{JsonKind, parse_value},
@@ -361,14 +360,29 @@ fn attachment_round_trip_leaves_links_unchanged() {
     )
     .unwrap();
     assert_eq!(context.media.get("m-a%20b.png").unwrap().contents, b"a");
-    let written: Value = serde_json::from_str(&write(&doc, &mut context).unwrap()).unwrap();
-    let cell = &written["cells"][0];
-    assert_eq!(cell["id"], "m");
+    let written = write(&doc, &mut context).unwrap();
+    let tape = parse_value(&written, 128).unwrap();
+    let cell = tape.root().lookup("cells").unwrap().items().next().unwrap();
+    assert_eq!(cell.lookup("id").unwrap().as_str(), Some("m"));
     assert_eq!(
-        cell["source"][0],
-        "![image](attachment:m-a%20b.png) [link](attachment:a%20b.png)"
+        cell.lookup("source")
+            .unwrap()
+            .items()
+            .next()
+            .unwrap()
+            .as_str(),
+        Some("![image](attachment:m-a%20b.png) [link](attachment:a%20b.png)")
     );
-    assert_eq!(cell["attachments"]["m-a%20b.png"]["image/png"], "YQ==\n");
+    assert_eq!(
+        cell.lookup("attachments")
+            .unwrap()
+            .lookup("m-a%20b.png")
+            .unwrap()
+            .lookup("image/png")
+            .unwrap()
+            .as_str(),
+        Some("YQ==\n")
+    );
 }
 
 #[test]
@@ -399,12 +413,21 @@ fn markdown_cells_keep_internal_line_breaks_and_trim_the_end() {
         )],
         ..Pandoc::default()
     };
-    let notebook: Value =
-        serde_json::from_str(&write(&doc, &mut Context::pure()).unwrap()).unwrap();
-    assert_eq!(
-        notebook["cells"][0]["source"],
-        serde_json::json!(["  x\n", "  y\u{85}"])
-    );
+    let written = write(&doc, &mut Context::pure()).unwrap();
+    let tape = parse_value(&written, 128).unwrap();
+    let source: Vec<_> = tape
+        .root()
+        .lookup("cells")
+        .unwrap()
+        .items()
+        .next()
+        .unwrap()
+        .lookup("source")
+        .unwrap()
+        .items()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert_eq!(source, ["  x\n", "  y\u{85}"]);
 }
 
 #[test]
@@ -416,14 +439,32 @@ fn writer_keeps_base64_images_and_traceback_lines() {
     let mut options = ReaderOptions::default();
     options.output_format = Some("ipynb".into());
     let doc = super::reader::read(&Sources::from_text(source), &options, &mut context).unwrap();
-    let written: Value = serde_json::from_str(&write(&doc, &mut context).unwrap()).unwrap();
-    let outputs = &written["cells"][0]["outputs"];
-    assert_eq!(outputs[0]["data"]["image/png"], "YQ==\n");
-    assert_eq!(outputs[0]["data"]["image/svg+xml"], "PHN2Zy8+\n");
+    let written = write(&doc, &mut context).unwrap();
+    let tape = parse_value(&written, 128).unwrap();
+    let outputs: Vec<_> = tape
+        .root()
+        .lookup("cells")
+        .unwrap()
+        .items()
+        .next()
+        .unwrap()
+        .lookup("outputs")
+        .unwrap()
+        .items()
+        .collect();
+    let data = outputs[0].lookup("data").unwrap();
+    assert_eq!(data.lookup("image/png").unwrap().as_str(), Some("YQ==\n"));
     assert_eq!(
-        outputs[1]["traceback"],
-        serde_json::json!(["one\n", "two\n", "\n"])
+        data.lookup("image/svg+xml").unwrap().as_str(),
+        Some("PHN2Zy8+\n")
     );
+    let traceback: Vec<_> = outputs[1]
+        .lookup("traceback")
+        .unwrap()
+        .items()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert_eq!(traceback, ["one\n", "two\n", "\n"]);
 }
 
 #[test]
@@ -444,10 +485,19 @@ fn missing_resources_and_uuid() {
         blocks: vec![Block::Para(vec![Inline::Str("text".into())])],
         ..Pandoc::default()
     };
-    let mut result: Value =
-        serde_json::from_str(&write(&doc, &mut Context::pure()).unwrap()).unwrap();
-    let id = result["cells"][0]["id"].take();
-    assert_eq!(id, "00000000-0000-4000-8000-000000000000");
+    let written = write(&doc, &mut Context::pure()).unwrap();
+    let tape = parse_value(&written, 128).unwrap();
+    let id = tape
+        .root()
+        .lookup("cells")
+        .unwrap()
+        .items()
+        .next()
+        .unwrap()
+        .lookup("id")
+        .unwrap()
+        .as_str();
+    assert_eq!(id, Some("00000000-0000-4000-8000-000000000000"));
 }
 
 #[test]

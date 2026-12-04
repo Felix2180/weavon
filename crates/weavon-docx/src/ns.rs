@@ -84,13 +84,13 @@ impl DocxNs {
     }
 
     /// Returns `true` if `el` is a WordprocessingML element with local name `local`.
-    #[inline]
+    #[inline(always)]
     pub fn is_w(&self, el: ElemRef<'_>, local: &str) -> bool {
         self.w_uri != 0 && el.ns_id() == self.w_uri && el.local() == local
     }
 
     /// Returns `true` if `el` is in the WordprocessingML namespace.
-    #[inline]
+    #[inline(always)]
     pub fn in_w(&self, el: ElemRef<'_>) -> bool {
         self.w_uri != 0 && el.ns_id() == self.w_uri
     }

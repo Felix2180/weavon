@@ -21,8 +21,8 @@
 
 use weavon_ast::{Pandoc, drop_deep};
 use weavon_core::{
-    CompatMode, Context, Error, Extension, Output, ProgressEvent, Reader, ReaderOptions, Result,
-    Source, SourceMap, Sources, Stage, WriterOptions, sniff_format,
+    CompatMode, Context, Error, Extension, FormatSpec, Output, ProgressEvent, Reader,
+    ReaderOptions, Result, Source, SourceMap, Sources, Stage, WriterOptions, sniff_format,
 };
 
 use crate::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
@@ -134,6 +134,7 @@ pub fn convert_bytes(
     options: &PipelineOptions,
     context: &mut Context,
 ) -> Result<PipelineResult> {
+    context.office_shadow = None;
     let mode = options.compat;
     context.set_compat_mode(mode);
     let from_text = match &options.from {
@@ -142,6 +143,30 @@ pub fn convert_bytes(
         None => "markdown".to_owned(),
     };
     let from_spec = formats::format_spec_with_mode(&from_text, mode);
+    let to_spec = formats::format_spec_with_mode(&options.to, mode);
+    let previous = context.preserve_office_shadow();
+    if mode.is_native() {
+        context.set_preserve_office_shadow(
+            matches!(from_spec.name.as_str(), "docx" | "pptx") && from_spec.name == to_spec.name,
+        );
+    }
+    let result = convert_with_formats(bytes, source_name, options, context, from_spec, to_spec);
+    context.office_shadow = None;
+    if mode.is_native() {
+        context.set_preserve_office_shadow(previous);
+    }
+    result
+}
+
+fn convert_with_formats(
+    bytes: &[u8],
+    source_name: Option<&str>,
+    options: &PipelineOptions,
+    context: &mut Context,
+    from_spec: FormatSpec,
+    to_spec: FormatSpec,
+) -> Result<PipelineResult> {
+    let mode = options.compat;
     let from = from_spec.name.to_string();
     context.report_progress(&ProgressEvent::new(Stage::Read));
     context.check_deadline()?;
@@ -176,7 +201,6 @@ pub fn convert_bytes(
     // A failed step drops the tree without recursion, as a deep tree can
     // overflow the stack in the normal recursive drop.
     let mut transform_and_write = || -> Result<_> {
-        let to_spec = formats::format_spec_with_mode(&options.to, mode);
         let mut included_files = Vec::new();
         if mode.is_native() {
             let extensions = reader_options.extensions;
@@ -325,5 +349,109 @@ fn decode(bytes: &[u8], name: &str) -> Result<String> {
                 byte: bytes.get(offset).copied().unwrap_or_default(),
             })
         }
+    }
+}
+
+#[cfg(all(test, feature = "format-office", feature = "format-markdown"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use weavon_ast::{Block, Inline};
+    use weavon_core::{OfficeFamily, OfficeShadow, SourcePackage, TrackChanges};
+
+    use super::*;
+
+    #[test]
+    fn docx_conversion_applies_the_reader_revision_mode() {
+        let mut context = Context::pure().with_compat(CompatMode::Native);
+        let source = Pandoc {
+            blocks: vec![Block::Para(
+                [("insertion", "Added"), ("deletion", "Removed")]
+                    .into_iter()
+                    .map(|(class, text)| {
+                        Inline::span(
+                            weavon_ast::Attr::new("", vec![class.into()], vec![]),
+                            vec![Inline::Str(text.into())],
+                        )
+                    })
+                    .collect(),
+            )],
+            ..Pandoc::default()
+        };
+        let writer = formats::writer_with_mode("docx", CompatMode::Native).unwrap();
+        let original = writer
+            .write(&source, &WriterOptions::default(), &mut context)
+            .unwrap()
+            .into_bytes();
+        let mut options = PipelineOptions::new(CompatMode::Native, "docx");
+        options.from = Some("docx".into());
+        for (mode, text) in [
+            (TrackChanges::AcceptChanges, "Added"),
+            (TrackChanges::RejectChanges, "Removed"),
+        ] {
+            options.reader_options.track_changes = mode;
+            let result = convert_bytes(&original, None, &options, &mut context).unwrap();
+            let output = result.output.into_bytes();
+            let mut markdown = PipelineOptions::new(CompatMode::Native, "markdown");
+            markdown.from = Some("docx".into());
+            markdown.reader_options.track_changes = TrackChanges::AllChanges;
+            let result = convert_bytes(&output, None, &markdown, &mut context).unwrap();
+            assert_eq!(
+                result.document.blocks,
+                [Block::Para(vec![Inline::Str(text.into())])]
+            );
+        }
+    }
+
+    #[test]
+    fn conversion_scopes_office_shadow_on_success_and_error() {
+        let mut context = Context::pure();
+        let mut options = PipelineOptions::new(CompatMode::Native, "docx");
+        let input = b"Source paragraph";
+        let original = convert_bytes(input, None, &options, &mut context)
+            .unwrap()
+            .output
+            .into_bytes();
+
+        options.from = Some("docx".into());
+        options.reader_options.track_changes = TrackChanges::AllChanges;
+        let result = convert_bytes(&original, None, &options, &mut context).unwrap();
+        assert_eq!(result.output.into_bytes(), original);
+        assert!(context.office_shadow.is_none());
+        assert!(!context.preserve_office_shadow());
+
+        context.set_preserve_office_shadow(true);
+        let cancel = weavon_core::CancelToken::new();
+        context.set_cancel_token(Some(cancel.clone()));
+        context.set_progress_sink(Some(Arc::new(move |event: &ProgressEvent| {
+            if event.stage == Stage::Write {
+                cancel.cancel();
+            }
+        })));
+        let invalid = convert_bytes(&original, None, &options, &mut context);
+        assert!(matches!(invalid, Err(Error::Cancelled)));
+        assert!(context.office_shadow.is_none());
+        assert!(context.preserve_office_shadow());
+
+        context.office_shadow = Some(OfficeShadow::new(
+            OfficeFamily::Docx,
+            Arc::new(SourcePackage::default()),
+        ));
+        options.from = Some("markdown".into());
+        context.set_cancel_token(None);
+        context.set_progress_sink(None);
+        let next = convert_bytes(b"Next paragraph", None, &options, &mut context).unwrap();
+        assert_eq!(
+            next.document.blocks,
+            vec![Block::Para(vec![
+                Inline::Str("Next".into()),
+                Inline::Space,
+                Inline::Str("paragraph".into())
+            ])]
+        );
+        assert!(context.office_shadow.is_none());
+        assert!(context.preserve_office_shadow());
     }
 }

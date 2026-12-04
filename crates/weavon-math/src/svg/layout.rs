@@ -2,6 +2,7 @@
 //! styles, atom spacing, scripts, fractions, radicals and delimiters.
 
 use super::boxes::{Elem, Font, LayoutBox};
+use super::metrics::{MathFont, MathMetrics};
 use super::{metrics, shapes};
 use crate::render::{self, Unsupported};
 use crate::tree::{Alphabet, Class, Exp, Mark};
@@ -141,17 +142,19 @@ fn stack_boxes(
     out
 }
 
-/// The layout engine: the primitive count and the depth limit.
-pub(super) struct Layout {
+/// The layout engine: the primitive count, the depth limit, and the metrics provider.
+pub(super) struct Layout<'a> {
     elems: usize,
     max_depth: usize,
+    metrics: &'a dyn MathMetrics,
 }
 
-impl Layout {
-    pub(super) fn new(max_depth: usize) -> Self {
+impl<'a> Layout<'a> {
+    pub(super) fn new(max_depth: usize, metrics: &'a dyn MathMetrics) -> Self {
         Layout {
             elems: 0,
             max_depth,
+            metrics,
         }
     }
 
@@ -293,17 +296,43 @@ impl Layout {
         italic: bool,
         size: f64,
     ) -> Result<LayoutBox, Unsupported> {
-        let (font, pairs) = match variant {
+        let (font, math_font, pairs) = match variant {
             Some(variant) => variant_font(variant),
             None => (
                 Font {
                     italic,
                     ..Font::default()
                 },
+                if italic {
+                    MathFont::Italic
+                } else {
+                    MathFont::Roman
+                },
                 &[][..],
             ),
         };
-        self.run(text, font, pairs, size, 0.0)
+        self.run(text, font, math_font, pairs, size, 0.0)
+    }
+
+    /// Measures a glyph run, keeping pre-mapping heuristic spacing for
+    /// [`metrics::EstimatedMetrics`] (for example `\mathbb{i}` stays `0.32` em
+    /// instead of falling into the `0.72` em U+1D400..U+1D7FF bucket) while
+    /// passing the mapped Unicode characters to font-backed [`MathMetrics`].
+    fn measure_glyph_run(
+        &self,
+        source: &str,
+        rendered: &str,
+        math_font: MathFont,
+        size: f64,
+    ) -> metrics::GlyphMetrics {
+        let measured = self.metrics.measure(math_font, rendered, size);
+        if rendered != source
+            && measured == metrics::EstimatedMetrics.measure(math_font, rendered, size)
+        {
+            self.metrics.measure(math_font, source, size)
+        } else {
+            measured
+        }
     }
 
     /// A glyph run with its baseline `shift` below the baseline of the box.
@@ -311,30 +340,34 @@ impl Layout {
         &mut self,
         text: &str,
         font: Font,
+        math_font: MathFont,
         pairs: &[(char, char)],
         size: f64,
         shift: f64,
     ) -> Result<LayoutBox, Unsupported> {
-        let m = metrics::measure(text, font);
-        let width = m.width * size;
+        let rendered: String = text
+            .chars()
+            .map(|c| render::variant_char(pairs, c))
+            .collect();
+        let m = self.measure_glyph_run(text, &rendered, math_font, size);
+        let width = m.width;
         let mut out = LayoutBox {
             width,
-            ascent: m.ascent * size - shift,
-            descent: m.descent * size + shift,
+            ascent: m.ascent - shift,
+            descent: m.descent + shift,
             elems: Vec::new(),
         };
-        if !text.is_empty() {
+        if !rendered.is_empty() {
             self.emit(1)?;
             out.elems.push(Elem::Text {
                 x: width / 2.0,
                 y: shift,
+                width,
                 size,
                 stretch: 1.0,
                 font,
-                text: text
-                    .chars()
-                    .map(|c| render::variant_char(pairs, c))
-                    .collect(),
+                math_font,
+                text: rendered,
             });
         }
         Ok(out)
@@ -363,10 +396,15 @@ impl Layout {
         } else {
             s
         };
-        let (font, pairs) = variant.map_or((Font::default(), &[][..]), variant_font);
-        let m = metrics::measure(text, font);
-        let shift = (m.ascent - m.descent) / 2.0 * size - ctx.axis();
-        self.run(text, font, pairs, size, shift)
+        let (font, math_font, pairs) =
+            variant.map_or((Font::default(), MathFont::Roman, &[][..]), variant_font);
+        let rendered: String = text
+            .chars()
+            .map(|c| render::variant_char(pairs, c))
+            .collect();
+        let m = self.measure_glyph_run(text, &rendered, math_font, size);
+        let shift = (m.ascent - m.descent) / 2.0 - ctx.axis();
+        self.run(text, font, math_font, pairs, size, shift)
     }
 
     fn scripts(

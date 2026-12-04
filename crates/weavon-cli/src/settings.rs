@@ -32,13 +32,49 @@ pub enum Filter {
     Citeproc,
 }
 
+/// An owned JSON value for template variables (`--variable-json` and
+/// defaults files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VarJson {
+    /// `null`.
+    Null,
+    /// `true` or `false`.
+    Bool(bool),
+    /// A number in its exact display text.
+    Number(String),
+    /// A string.
+    String(String),
+    /// An array of values.
+    Array(Vec<VarJson>),
+    /// An object with keys in sorted order.
+    Object(std::collections::BTreeMap<String, VarJson>),
+}
+
+impl Drop for VarJson {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        match self {
+            Self::Array(items) => stack.append(items),
+            Self::Object(map) => stack.extend(std::mem::take(map).into_values()),
+            _ => return,
+        }
+        while let Some(mut value) = stack.pop() {
+            match &mut value {
+                Self::Array(items) => stack.append(items),
+                Self::Object(map) => stack.extend(std::mem::take(map).into_values()),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// A value of a template variable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarValue {
     /// A string of `-V`: it adds a value to the earlier values.
     Text(String),
     /// A value of `--variable-json` or a defaults file: it replaces the earlier values.
-    Json(serde_json::Value),
+    Json(VarJson),
 }
 
 /// The settings of one run.

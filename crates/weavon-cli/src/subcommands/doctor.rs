@@ -1,9 +1,10 @@
 //! `weavon doctor`: the environment checks (ADR 34 item 5).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
+use weavon::ast::json::JsonWriter;
 use weavon::config::discover_config_path;
 use weavon::{NativeHost, Result, WEAVON_VERSION};
 
@@ -259,34 +260,44 @@ fn report_text(report: &Report) -> String {
 }
 
 fn report_json(report: &Report) -> String {
-    let embedded = (
-        weavon_pdf::EMBEDDED_ENGINE.to_owned(),
-        json!(EMBEDDED_STATUS),
+    let mut engines: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    engines.insert(
+        weavon_pdf::EMBEDDED_ENGINE,
+        Some(EMBEDDED_STATUS.to_owned()),
     );
-    let engines: serde_json::Map<String, serde_json::Value> = std::iter::once(embedded)
-        .chain(report.engines.iter().map(|(engine, found)| {
-            let value = found.as_ref().map_or(serde_json::Value::Null, |path| {
-                json!(path.display().to_string())
-            });
-            ((*engine).to_owned(), value)
-        }))
-        .collect();
-    let value = json!({
-        "version": WEAVON_VERSION,
-        "mode": "native",
-        "lua": report.lua,
-        "lpeg": report.lua,
-        "server": report.server,
-        "highlight_syntaxes": report.syntaxes,
-        "user_data_dir": report.data_dir,
-        "user_data_dir_exists": report.data_dir_exists,
-        "csl_locales": report.csl_locales,
-        "config": report.config,
-        "pandoc_on_path": report.pandoc.path().map(|path| path.display().to_string()),
-        "pandoc_is_weavon": matches!(report.pandoc, Pandoc::Weavon(_)),
-        "pdf_engines": engines,
+    for (engine, found) in &report.engines {
+        engines.insert(
+            engine,
+            found.as_ref().map(|path| path.display().to_string()),
+        );
+    }
+    let pandoc_path = report.pandoc.path().map(|path| path.display().to_string());
+    let mut writer = JsonWriter::pretty(2);
+    writer.object(|w| {
+        w.field_opt_str("config", report.config.as_deref())
+            .field_usize("csl_locales", report.csl_locales)
+            .field_usize("highlight_syntaxes", report.syntaxes)
+            .field_bool("lpeg", report.lua)
+            .field_bool("lua", report.lua)
+            .field_str("mode", "native")
+            .field_bool(
+                "pandoc_is_weavon",
+                matches!(report.pandoc, Pandoc::Weavon(_)),
+            )
+            .field_opt_str("pandoc_on_path", pandoc_path.as_deref())
+            .field("pdf_engines", |w| {
+                w.object(|w| {
+                    for (engine, value) in &engines {
+                        w.field_opt_str(engine, value.as_deref());
+                    }
+                });
+            })
+            .field_bool("server", report.server)
+            .field_str("user_data_dir", &report.data_dir)
+            .field_bool("user_data_dir_exists", report.data_dir_exists)
+            .field_str("version", WEAVON_VERSION);
     });
-    let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
+    let mut text = writer.into_string();
     text.push('\n');
     text
 }

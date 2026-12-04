@@ -15,5 +15,13 @@ flate2.workspace = true
 [build-dependencies]
 flate2.workspace = true
 
+[features]
+default = []
+# Optional bundled extended font packs (off in default `dist` builds; users
+# install them on demand via `weavon setup --fonts cjk|arabic|math|all`).
+fonts-cjk = []
+fonts-arabic = []
+fonts-math = []
+
 [lints]
 workspace = true

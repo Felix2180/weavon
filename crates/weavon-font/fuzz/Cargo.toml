@@ -1,0 +1,22 @@
+[package]
+name = "weavon-font-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+weavon-font = { path = ".." }
+
+[[bin]]
+name = "parse_and_subset"
+path = "fuzz_targets/parse_and_subset.rs"
+test = false
+doc = false
+bench = false
+
+# The fuzz crate is not a member of the main workspace.
+[workspace]

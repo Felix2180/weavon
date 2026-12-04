@@ -126,6 +126,8 @@ impl Bounds {
 
 struct LayoutPart {
     path: String,
+    name: String,
+    body_slots: Vec<usize>,
     slots: HashMap<usize, Bounds>,
     placeholders: HashMap<usize, Placeholder>,
     shape_ids: HashSet<usize>,
@@ -137,6 +139,11 @@ impl LayoutPart {
     fn read(path: String, root: &XmlElement, slide: &XmlElement) -> Self {
         let mut part = Self {
             path,
+            name: slide
+                .attr_unqualified("name")
+                .unwrap_or_default()
+                .to_owned(),
+            body_slots: Vec::new(),
             slots: HashMap::new(),
             placeholders: HashMap::new(),
             shape_ids: HashSet::new(),
@@ -192,6 +199,14 @@ impl LayoutPart {
                 part.placeholders.remove(&slot);
             }
             has_title |= is_title;
+            if slot != 0
+                && matches!(
+                    ph.attr_unqualified("type"),
+                    None | Some("obj" | "body" | "pic" | "tbl")
+                )
+            {
+                part.body_slots.push(slot);
+            }
             if let Some(bounds) = Bounds::read(shape) {
                 part.slots.insert(slot, bounds);
             }
@@ -463,12 +478,29 @@ pub(super) struct Reference {
     entry_order: HashMap<String, usize>,
     next_part_number: HashMap<(String, String), usize>,
     layouts: Vec<LayoutPart>,
+    selected_layout: Option<usize>,
+    pub(super) native: bool,
+    pub(super) source_slides: Vec<String>,
+    from_shadow: bool,
+    reserved_notes: HashSet<String>,
     width: i64,
     height: i64,
 }
 
 impl Reference {
     pub fn load(options: &WriterOptions, context: &mut Context) -> Result<Self> {
+        if let Some(shadow) = super::writer::source_shadow(options, context) {
+            let source = Arc::clone(&shadow.package);
+            let mut package = Package::from_shadow(&source, &context.limits);
+            let mut reference = Self::import(&mut package, context, true)?;
+            reference.reserved_notes = source
+                .entries
+                .keys()
+                .filter(|path| path.starts_with("ppt/notesSlides/"))
+                .cloned()
+                .collect();
+            return Ok(reference);
+        }
         let path = if let Some(name) = options.reference_doc.as_deref() {
             Some(resource_path(context, name).ok_or_else(|| Error::ResourceNotFound(name.into()))?)
         } else {
@@ -490,23 +522,44 @@ impl Reference {
         let mut package = Package::open_with_error(&data, &limits, "PPTX reference", |error| {
             Error::Parse(format!("Could not parse reference-doc {name:?}: {error}").into())
         })?;
-        Self::import(&mut package, context)
+        Self::import(&mut package, context, false)
+    }
+
+    fn layout(&self, layout: Layout) -> &LayoutPart {
+        &self.layouts[self.selected_layout.unwrap_or_else(|| layout.index())]
+    }
+
+    pub(super) fn select_layout(&mut self, name: Option<&str>) {
+        self.selected_layout = name.filter(|_| self.native).and_then(|name| {
+            self.layouts
+                .iter()
+                .position(|layout| layout.name == name)
+                .or_else(|| {
+                    self.layouts
+                        .iter()
+                        .position(|layout| layout.name.eq_ignore_ascii_case(name))
+                })
+        });
+    }
+
+    pub(super) fn body_slots(&self, layout: Layout) -> &[usize] {
+        &self.layout(layout).body_slots
     }
 
     pub fn layout_path(&self, layout: Layout) -> &str {
-        &self.layouts[layout.index()].path
+        &self.layout(layout).path
     }
 
     pub fn placeholder(&self, layout: Layout, slot: usize) -> Option<&Placeholder> {
-        self.layouts[layout.index()].placeholders.get(&slot)
+        self.layout(layout).placeholders.get(&slot)
     }
 
     pub fn layout_has_shape_id(&self, layout: Layout, id: usize) -> bool {
-        self.layouts[layout.index()].shape_ids.contains(&id)
+        self.layout(layout).shape_ids.contains(&id)
     }
 
     pub fn slide_group(&self, layout: Layout) -> &str {
-        let group = &self.layouts[layout.index()].group;
+        let group = &self.layout(layout).group;
         if group.is_empty() { TREE } else { group }
     }
 
@@ -516,7 +569,7 @@ impl Reference {
         collect_namespace_prefixes(shapes, &mut used);
         collect_namespace_prefixes(self.slide_group(layout), &mut used);
         let mut declared = HashSet::new();
-        for (prefix, uri) in &self.layouts[layout.index()].namespaces {
+        for (prefix, uri) in &self.layout(layout).namespaces {
             if used.contains(prefix.as_ref()) {
                 declared.insert(prefix.as_ref());
                 let _ = write!(result, r#" xmlns:{prefix}=""#);
@@ -575,11 +628,15 @@ impl Reference {
     }
 
     pub fn bounds(&self, layout: Layout, slot: usize) -> Bounds {
-        self.layouts[layout.index()]
+        self.layout(layout)
             .slots
             .get(&slot)
             .copied()
-            .unwrap_or_else(|| default_bounds(layout, slot, self.width, self.height))
+            .unwrap_or_else(|| default_bounds(layout, slot, self.width, self.height, self.native))
+    }
+
+    pub(super) fn content_frame(&self) -> Bounds {
+        default_bounds(Layout::Content, 1, self.width, self.height, self.native)
     }
 
     pub fn add_xml(&mut self, path: String, kind: &str, xml: String) {
@@ -602,7 +659,7 @@ impl Reference {
         }
         let path = self.unused_path("ppt/notesMasters/notesMaster", "xml");
         let theme = self.unused_path("ppt/theme/theme", "xml");
-        self.add_xml(theme.clone(), "theme", theme_xml());
+        self.add_xml(theme.clone(), "theme", theme_xml(self.native));
         self.add_xml(
             path.clone(),
             "presentationml.notesMaster",
@@ -621,7 +678,7 @@ impl Reference {
     }
 
     pub fn prepare_notes_master(&mut self) {
-        if !self.imported {
+        if !self.imported || self.from_shadow {
             return;
         }
         self.main_rels.retain(|rel| !rel_kind(rel, "notesMaster"));
@@ -632,6 +689,34 @@ impl Reference {
             self.overrides.remove(&rels);
             self.parts.remove(&rels);
             self.notes_master.clear();
+        }
+    }
+
+    pub(super) fn replay_part(
+        &mut self,
+        package: &weavon_core::SourcePackage,
+        path: &str,
+        kind: &str,
+    ) {
+        if let Some(bytes) = package.get(path) {
+            self.overrides.insert(
+                path.into(),
+                format!("application/vnd.openxmlformats-officedocument.{kind}+xml"),
+            );
+            self.parts.insert(path.into(), bytes.to_vec());
+        }
+        let rels = opc::rels_part_for(path);
+        if let Some(bytes) = package.get(&rels) {
+            self.parts.insert(rels, bytes.to_vec());
+        }
+    }
+
+    pub(super) fn unused_notes_path(&mut self) -> String {
+        loop {
+            let path = self.unused_path("ppt/notesSlides/notesSlide", "xml");
+            if !self.reserved_notes.contains(&path) {
+                return path;
+            }
         }
     }
 
@@ -649,7 +734,8 @@ impl Reference {
         }
     }
 
-    fn import(package: &mut Package<'_>, context: &mut Context) -> Result<Self> {
+    fn import(package: &mut Package<'_>, context: &mut Context, from_shadow: bool) -> Result<Self> {
+        let native = context.compat_mode().is_native();
         let mut roots = package.relationships("")?;
         let main_path = roots
             .iter()
@@ -659,6 +745,21 @@ impl Reference {
             .ok_or_else(|| package.error("Missing presentation relationship"))?;
         let main = package.xml(&main_path)?;
         let mut main_rels = package.relationships(&main_path)?;
+        let source_slides = if from_shadow {
+            let rels = crate::package::rel_index(main_rels.clone());
+            main.root
+                .child(P, "sldIdLst")
+                .into_iter()
+                .flat_map(|list| list.children_ns(P, "sldId"))
+                .filter_map(|slide| {
+                    crate::package::rel_attr(slide, "id")
+                        .and_then(|id| rels.get(id))
+                        .and_then(|rel| internal_target(&main_path, rel))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         main_rels.retain(|rel| !rel_kind(rel, "slide"));
         roots.retain(|rel| !rel_kind(rel, "thumbnail"));
         let mut width = 9_144_000;
@@ -721,9 +822,10 @@ impl Reference {
             );
             if !relations.is_empty() {
                 let rels_path = opc::rels_part_for(&path);
-                let bytes = if overrides
-                    .get(&path)
-                    .is_some_and(|mime| mime.ends_with(".slideMaster+xml"))
+                let bytes = if !from_shadow
+                    && overrides
+                        .get(&path)
+                        .is_some_and(|mime| mime.ends_with(".slideMaster+xml"))
                 {
                     canonical_xml(&package.xml(&rels_path)?)
                 } else {
@@ -751,9 +853,10 @@ impl Reference {
             {
                 table_style = style.to_owned();
             }
-            let bytes = if overrides.get(&path).is_some_and(|mime| {
-                mime.ends_with(".slideMaster+xml") || mime.ends_with(".viewProps+xml")
-            }) {
+            let bytes = if !from_shadow
+                && overrides.get(&path).is_some_and(|mime| {
+                    mime.ends_with(".slideMaster+xml") || mime.ends_with(".viewProps+xml")
+                }) {
                 let mut document = PartXml::from_bytes(&bytes, &package.xml_limits)
                     .map_err(|error| package.error(error.format_pandoc()))?;
                 if document.root.name.local == "viewPr" {
@@ -771,7 +874,6 @@ impl Reference {
         // Pandoc keeps the other entries of the reference too, such as a theme
         // that no part uses, but not its slides and their notes.
         let names: Vec<String> = package
-            .archive
             .entry_names()
             .into_iter()
             .map(str::to_owned)
@@ -790,11 +892,9 @@ impl Reference {
                 || name.starts_with("ppt/notesSlides/")
                 || matches!(
                     name.as_str(),
-                    "[Content_Types].xml"
-                        | "_rels/.rels"
-                        | "docProps/core.xml"
-                        | "docProps/custom.xml"
+                    "[Content_Types].xml" | "_rels/.rels" | "docProps/custom.xml"
                 )
+                || (!from_shadow && name == "docProps/core.xml")
             {
                 continue;
             }
@@ -818,6 +918,11 @@ impl Reference {
             entry_order,
             next_part_number: HashMap::new(),
             layouts: Vec::new(),
+            selected_layout: None,
+            native,
+            source_slides,
+            from_shadow,
+            reserved_notes: HashSet::new(),
             width,
             height,
         };
@@ -842,6 +947,11 @@ impl Reference {
             .into_iter()
             .filter_map(|layout| layouts.remove(layout.name()))
             .collect();
+        if native {
+            let mut custom: Vec<_> = layouts.into_values().collect();
+            custom.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
+            reference.layouts.extend(custom);
+        }
         Ok(reference)
     }
 
@@ -930,6 +1040,11 @@ impl Reference {
             entry_order: HashMap::new(),
             next_part_number: HashMap::new(),
             layouts: Vec::new(),
+            selected_layout: None,
+            native: context.compat_mode().is_native(),
+            source_slides: Vec::new(),
+            from_shadow: false,
+            reserved_notes: HashSet::new(),
             width,
             height,
         };
@@ -1000,7 +1115,8 @@ impl Reference {
             let kind = layout.kind();
             let mut shapes = String::new();
             for (index, (kind, slot)) in layout.placeholders().iter().copied().enumerate() {
-                let position = default_bounds(layout, slot, self.width, self.height).transform("a");
+                let position = default_bounds(layout, slot, self.width, self.height, self.native)
+                    .transform("a");
                 let _ = write!(
                     shapes,
                     r#"<p:sp><p:nvSpPr><p:cNvPr id="{}" name="{kind}" /><p:cNvSpPr /><p:nvPr><p:ph type="{kind}" idx="{slot}" /></p:nvPr></p:nvSpPr><p:spPr>{position}</p:spPr><p:txBody><a:bodyPr /><a:lstStyle /><a:p /></p:txBody></p:sp>"#,
@@ -1019,6 +1135,15 @@ impl Reference {
             );
             layouts.push(LayoutPart {
                 path,
+                name: name.to_owned(),
+                body_slots: layout
+                    .placeholders()
+                    .iter()
+                    .filter(|(kind, slot)| {
+                        *slot != 0 && matches!(*kind, "" | "obj" | "body" | "pic" | "tbl")
+                    })
+                    .map(|(_, slot)| *slot)
+                    .collect(),
                 slots: HashMap::new(),
                 placeholders: HashMap::new(),
                 shape_ids: HashSet::new(),
@@ -1029,7 +1154,7 @@ impl Reference {
         let styles = master_styles();
         self.add_xml(master.into(), "presentationml.slideMaster", format!(r#"<p:sldMaster {NAMESPACES}><p:cSld><p:spTree>{TREE}</p:spTree></p:cSld>{COLORS}<p:sldLayoutIdLst>{layout_ids}</p:sldLayoutIdLst>{styles}</p:sldMaster>"#));
         self.add_rels(master, &master_rels);
-        self.add_xml(theme.into(), "theme", theme_xml());
+        self.add_xml(theme.into(), "theme", theme_xml(self.native));
         layouts
     }
 }
@@ -1058,8 +1183,14 @@ fn positive_size(size: &XmlElement, name: &str, default: i64) -> i64 {
         .map_or(default, i64::from)
 }
 
-fn default_bounds(layout: Layout, slot: usize, width: i64, height: i64) -> Bounds {
+fn default_bounds(layout: Layout, slot: usize, width: i64, height: i64, native: bool) -> Bounds {
     let (x, y, w, h) = match (layout, slot) {
+        (Layout::Title, 0) if native => (7, 25, 86, 24),
+        (Layout::Section, 0) if native => (7, 37, 86, 24),
+        (_, 0) if native => (7, 5, 86, 13),
+        (Layout::Columns | Layout::Comparison, 1) if native => (7, 22, 40, 69),
+        (Layout::Columns | Layout::Comparison, 2) if native => (53, 22, 40, 69),
+        (Layout::Content, _) if native => (7, 22, 86, 69),
         (Layout::Title, 0) => (5, 28, 90, 22),
         (Layout::Title, 10) => (10, 79, 80, 8),
         (Layout::Title, _) => (10, 53, 80, 24),
@@ -1079,7 +1210,7 @@ fn default_bounds(layout: Layout, slot: usize, width: i64, height: i64) -> Bound
     }
 }
 
-fn theme_xml() -> String {
+fn theme_xml(native: bool) -> String {
     let colors = [
         ("dk1", "202020"),
         ("lt1", "FFFFFF"),
@@ -1094,8 +1225,13 @@ fn theme_xml() -> String {
         ("hlink", "165B92"),
         ("folHlink", "734873"),
     ];
+    let native_colors = [
+        "152235", "FFFFFF", "33465C", "EDF2F6", "0A6F75", "4066A3", "A85131", "75568C", "4F7355",
+        "94651F", "185D94", "714B81",
+    ];
     let mut palette = String::new();
-    for (name, value) in colors {
+    for ((name, value), native_value) in colors.into_iter().zip(native_colors) {
+        let value = if native { native_value } else { value };
         let _ = write!(
             palette,
             r#"<a:{name}><a:srgbClr val="{value}" /></a:{name}>"#
@@ -1180,6 +1316,35 @@ fn canonical_xml(document: &PartXml) -> Vec<u8> {
     let mut xml = DECLARATION.to_owned();
     document.root.write_to(&mut xml);
     xml.into_bytes()
+}
+
+pub(super) fn prune_section_slides(root: &mut XmlElement, retained_ids: &HashSet<u32>) {
+    const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    fn children<'a>(
+        root: &'a mut XmlElement,
+        ns: &'static str,
+        local: &'static str,
+    ) -> impl Iterator<Item = &'a mut XmlElement> {
+        root.children.iter_mut().filter_map(move |node| match node {
+            XmlNode::Element(el) if el.name.ns.as_deref() == Some(ns) && el.name.local == local => {
+                Some(el)
+            }
+            _ => None,
+        })
+    }
+    for list in children(root, P, "extLst")
+        .flat_map(|list| children(list, P, "ext"))
+        .flat_map(|ext| children(ext, P14, "sectionLst"))
+        .flat_map(|list| children(list, P14, "section"))
+        .flat_map(|section| children(section, P14, "sldIdLst"))
+    {
+        list.children.retain(|node| {
+            !matches!(node, XmlNode::Element(el)
+                if el.name.ns.as_deref() == Some(P14) && el.name.local == "sldId"
+                    && el.attr_unqualified("id").and_then(|id| id.parse().ok())
+                        .is_none_or(|id| !retained_ids.contains(&id)))
+        });
+    }
 }
 
 pub(super) fn append_main_children(

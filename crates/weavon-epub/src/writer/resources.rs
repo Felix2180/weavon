@@ -212,7 +212,14 @@ pub(super) fn styles(
                     Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {
                         return Err(Error::App(error.to_string().into()));
                     }
-                    _ => DEFAULT_CSS.as_bytes().to_vec(),
+                    _ => {
+                        let css = if context.compat_mode().is_native() {
+                            include_str!("epub.css")
+                        } else {
+                            DEFAULT_CSS
+                        };
+                        css.as_bytes().to_vec()
+                    }
                 }
             } else {
                 stylesheet(&source, context)?

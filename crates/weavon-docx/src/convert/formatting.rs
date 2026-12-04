@@ -740,7 +740,9 @@ mod tests {
 
     fn with_converter<R>(keep_styles: bool, f: impl FnOnce(&mut Converter<'_, '_>) -> R) -> R {
         let bytes = ArchiveWriter::new().finish().unwrap();
-        let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
+        let mut archive = super::super::PartSource::Zip(Box::new(
+            Archive::open(&bytes, ArchiveLimits::default()).unwrap(),
+        ));
         let mut context = Context::pure();
         let mut options = ReaderOptions::default();
         if keep_styles {
@@ -748,6 +750,7 @@ mod tests {
         }
         let notes = NotesPart::default();
         let mut converter = Converter {
+            shadow: None,
             archive: &mut archive,
             context: &mut context,
             options: &options,

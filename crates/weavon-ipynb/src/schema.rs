@@ -201,9 +201,12 @@ pub(crate) fn encode(
 }
 
 fn push_string(out: &mut String, text: &str, budget: &mut usize) -> Result<()> {
-    let encoded = serde_json::to_string(text).map_err(|_| budget_error())?;
-    charge(budget, encoded.len())?;
-    out.push_str(&encoded);
+    if text.len().saturating_add(2) > *budget {
+        return Err(budget_error());
+    }
+    let start = out.len();
+    weavon_ast::json::write_escaped_str(out, text);
+    charge(budget, out.len() - start)?;
     Ok(())
 }
 

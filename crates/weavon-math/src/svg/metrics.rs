@@ -5,6 +5,106 @@
 
 use super::boxes::{Family, Font};
 
+/// Font style of a positioned math glyph run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MathFont {
+    /// Upright serif math text.
+    #[default]
+    Roman,
+    /// Italic serif math text.
+    Italic,
+    /// Bold upright serif math text.
+    Bold,
+    /// Bold italic serif math text.
+    BoldItalic,
+    /// Sans-serif math text.
+    Sans,
+    /// Monospace math text.
+    Mono,
+    /// Script or calligraphic math text.
+    Script,
+    /// Fraktur math text.
+    Fraktur,
+    /// Double-struck (blackboard bold) math text.
+    DoubleStruck,
+}
+
+impl MathFont {
+    /// Maps a public [`MathFont`] to the internal [`Font`] used by heuristic metrics.
+    pub(super) fn to_box_font(self) -> Font {
+        match self {
+            MathFont::Roman | MathFont::Script | MathFont::Fraktur | MathFont::DoubleStruck => {
+                Font {
+                    italic: false,
+                    bold: false,
+                    family: Family::Serif,
+                }
+            }
+            MathFont::Italic => Font {
+                italic: true,
+                bold: false,
+                family: Family::Serif,
+            },
+            MathFont::Bold => Font {
+                italic: false,
+                bold: true,
+                family: Family::Serif,
+            },
+            MathFont::BoldItalic => Font {
+                italic: true,
+                bold: true,
+                family: Family::Serif,
+            },
+            MathFont::Sans => Font {
+                italic: false,
+                bold: false,
+                family: Family::Sans,
+            },
+            MathFont::Mono => Font {
+                italic: false,
+                bold: false,
+                family: Family::Mono,
+            },
+        }
+    }
+}
+
+/// Measured dimensions of a glyph run, in em units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlyphMetrics {
+    /// Advance width of the run, in em units.
+    pub width: f64,
+    /// Extent above the baseline, in em units.
+    pub ascent: f64,
+    /// Extent below the baseline, in em units.
+    pub descent: f64,
+}
+
+/// Pluggable glyph metric provider for TeX math layout.
+///
+/// Implementors return dimensions scaled to `size_em` (where `1.0` represents
+/// the base formula font size).
+pub trait MathMetrics {
+    /// Measures `text` rendered in `font` at font size `size_em`, returning
+    /// its advance width, ascent, and descent in em units.
+    fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics;
+}
+
+/// Built-in heuristic serif math metrics that require no external font files.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EstimatedMetrics;
+
+impl MathMetrics for EstimatedMetrics {
+    fn measure(&self, font: MathFont, text: &str, size_em: f64) -> GlyphMetrics {
+        let base = measure(text, font.to_box_font());
+        GlyphMetrics {
+            width: base.width * size_em,
+            ascent: base.ascent * size_em,
+            descent: base.descent * size_em,
+        }
+    }
+}
+
 /// The estimated box of a glyph run at font size 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Metrics {

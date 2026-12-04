@@ -7,6 +7,9 @@ material, its source and its licence. The full licence texts follow.
 | --- | --- | --- |
 | The default templates and partials in `data/templates` | Pandoc 3.13, `data/templates` (dual-licensed GPL or BSD-3-Clause; Weavon uses the BSD-3-Clause option) | BSD-3-Clause |
 | The dzslides template in `data/dzslides` | Pandoc 3.13, `data/dzslides/template.html`, from https://github.com/paulrouget/dzslides | WTFPL |
+| The font subsets `data/fonts/arimo-regular.ttf` and `data/fonts/arimo-bold.ttf` | Croscore Arimo, version 1.23, Google Fonts `google/fonts@5e49edbd1875f214e0decae1e24b200066780fa8`, `apache/arimo` | Apache-2.0 |
+| The font subset `data/fonts/cousine-regular.ttf` | Croscore Cousine, version 1.21, Google Fonts `google/fonts@cd5d13b13143e7bced4f6b358a6f910b585d33bb`, `apache/cousine` | Apache-2.0 |
+| The sRGB profile `data/srgb_v2.icc` | Weavon, `tools/icc_gen.py` | MIT |
 
 ## Document labels and language aliases
 
@@ -22,6 +25,59 @@ labels until a speaker of N'Ko writes them.
 - [Babel German language guide](https://latex3.github.io/babel/guides/locale-german.html)
 - [Babel user guide and language list](https://tug.ctan.org/macros/latex2e/required/babel/base/babel.pdf)
 - [Polyglossia manual, language names and tags](https://github.com/reutenauer/polyglossia/blob/master/doc/polyglossia.tex#L2721-L2845)
+
+## Croscore fonts
+
+The files in `data/fonts` are subsets of the Croscore fonts Arimo Regular,
+Arimo Bold and Cousine Regular. Google made these fonts. The copyright
+string of each font is "Digitized data copyright (c) 2010-2012 Google
+Corporation." The fonts use the Apache License, Version 2.0. The full
+licence text is in `third_party/licences/croscore-apache2.txt` at the root
+of the repository and at https://www.apache.org/licenses/LICENSE-2.0.
+
+| Source file | SHA-256 of the source file |
+| --- | --- |
+| `apache/arimo/Arimo-Regular.ttf` | `eafef8c99e94d10f17506c125e24d98a84256e0e665e6c659498eca96b19e148` |
+| `apache/arimo/Arimo-Bold.ttf` | `89a9a8f88a1da4cc2a96238a19239ef85e12205ea06122e226dd36932cbd482e` |
+| `apache/cousine/Cousine-Regular.ttf` | `69e1ea59eb770014204e5174f805750f9a793db4a2531e6516b30b7460d470b3` |
+
+Weavon changed the fonts. The `croscore_subset` example of the
+`weavon-font` crate kept only the glyphs of WGL4, Greek, Hebrew and common
+math symbols. It removed the hinting instructions and the tables `fpgm`,
+`prep`, `cvt `, `gasp`, `hdmx`, `VDMX`, `LTSH`, `kern`, `GDEF`, `GPOS` and
+`GSUB`. It numbered the glyphs again and wrote new `cmap`, `hmtx`, `loca`,
+`glyf` and `post` tables. The `name` table is not changed.
+
+Optional font packs (`fonts::FONT_PACKS`) are not part of this crate. The
+program downloads them from the pinned URLs and checks their SHA-256 digests.
+
+## sRGB profile
+
+Weavon wrote `tools/icc_gen.py`, which generates `data/srgb_v2.icc`, under
+the MIT licence. The profile uses only the public primaries, white point and
+transfer function of IEC 61966-2-1, and the Bradford chromatic adaptation.
+
+```text
+Copyright (c) 2026 Weavon contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Pandoc templates
 

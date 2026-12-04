@@ -1,10 +1,10 @@
 //! Highlight styles: colours and fonts for each token type, the built-in
 //! styles, and the KDE theme JSON form of a style.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use weavon_ast::json::{DEFAULT_MAX_DEPTH, JsonKind, JsonValue, JsonWriter, parse_value};
 
 use crate::token::TokenType;
 
@@ -588,30 +588,40 @@ impl Style {
     /// # Ok::<(), String>(())
     /// ```
     pub fn from_json(text: &str) -> Result<Style, String> {
-        let json: Json = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let top = json.as_object("the theme")?;
+        let tape = parse_value(text, DEFAULT_MAX_DEPTH).map_err(|e| e.to_string())?;
+        let top = expect_object(tape.root(), "the theme")?;
 
-        let text_styles = lookup(top, "text-styles")
-            .ok_or("the key \"text-styles\" is missing")?
-            .as_object("\"text-styles\"")?;
+        let text_styles = expect_object(
+            top.lookup("text-styles")
+                .ok_or("the key \"text-styles\" is missing")?,
+            "\"text-styles\"",
+        )?;
         let mut named_styles = BTreeMap::new();
-        for (name, value) in text_styles {
-            named_styles.insert(name.as_str(), parse_token_style(name, value)?);
+        for (name, value) in text_styles.entries() {
+            if named_styles.contains_key(name) {
+                continue;
+            }
+            named_styles.insert(name, parse_token_style(name, value)?);
         }
 
         let mut editor_colors = BTreeMap::new();
-        match lookup(top, "editor-colors") {
-            None | Some(Json::Null) => {}
+        match top.lookup("editor-colors") {
+            None => {}
+            Some(value) if value.is_null() => {}
             Some(value) => {
-                for (name, color) in value.as_object("\"editor-colors\"")? {
+                let map = expect_object(value, "\"editor-colors\"")?;
+                for (name, color) in map.entries() {
+                    if editor_colors.contains_key(name) {
+                        continue;
+                    }
                     let color = parse_color(color, name)?
                         .ok_or_else(|| format!("\"editor-colors\": \"{name}\" is null"))?;
-                    editor_colors.insert(name.as_str(), color);
+                    editor_colors.insert(name, color);
                 }
             }
         }
         let editor = |name: &str| editor_colors.get(name).copied();
-        let field = |name: &str| match lookup(top, name) {
+        let field = |name: &str| match top.lookup(name) {
             None => Ok(None),
             Some(value) => parse_color(value, name),
         };
@@ -645,53 +655,49 @@ impl Style {
     /// assert!(json.ends_with("    \"text-styles\": {}\n}\n"));
     /// ```
     pub fn to_json(&self) -> String {
-        let mut out = String::from("{\n");
-        let colors = [
-            ("text-color", self.default_color),
-            ("background-color", self.background_color),
-            ("line-number-color", self.line_number_color),
-            (
+        let mut w = JsonWriter::pretty(4);
+        let write_color = |w: &mut JsonWriter, key: &str, color: Option<Color>| match color {
+            Some(color) => {
+                w.field_str(key, &color.to_string());
+            }
+            None => {
+                w.field_null(key);
+            }
+        };
+        w.object(|w| {
+            write_color(w, "text-color", self.default_color);
+            write_color(w, "background-color", self.background_color);
+            write_color(w, "line-number-color", self.line_number_color);
+            write_color(
+                w,
                 "line-number-background-color",
                 self.line_number_background_color,
-            ),
-        ];
-        for (key, color) in colors {
-            out.push_str(&format!("    \"{key}\": {},\n", json_color(color)));
-        }
-        out.push_str("    \"text-styles\": {");
-        let mut entries: Vec<(&str, &TokenStyle)> = self
-            .token_styles
-            .iter()
-            .map(|(token_type, style)| (token_type.name(), style))
-            .collect();
-        entries.sort_by_key(|(name, _)| *name);
-        let bodies: Vec<String> = entries
-            .iter()
-            .map(|(name, style)| {
-                format!(
-                    "        \"{name}\": {{\n            \"text-color\": {},\n            \"background-color\": {},\n            \"bold\": {},\n            \"italic\": {},\n            \"underline\": {}\n        }}",
-                    json_color(style.color),
-                    json_color(style.background),
-                    style.bold,
-                    style.italic,
-                    style.underline
-                )
-            })
-            .collect();
-        if !bodies.is_empty() {
-            out.push('\n');
-            out.push_str(&bodies.join(",\n"));
-            out.push_str("\n    ");
-        }
-        out.push_str("}\n}\n");
+            );
+            w.field("text-styles", |w| {
+                let mut entries: Vec<(&str, &TokenStyle)> = self
+                    .token_styles
+                    .iter()
+                    .map(|(token_type, style)| (token_type.name(), style))
+                    .collect();
+                entries.sort_by_key(|(name, _)| *name);
+                w.object(|w| {
+                    for (name, style) in entries {
+                        w.field(name, |w| {
+                            w.object(|w| {
+                                write_color(w, "text-color", style.color);
+                                write_color(w, "background-color", style.background);
+                                w.field_bool("bold", style.bold)
+                                    .field_bool("italic", style.italic)
+                                    .field_bool("underline", style.underline);
+                            });
+                        });
+                    }
+                });
+            });
+        });
+        let mut out = w.into_string();
+        out.push('\n');
         out
-    }
-}
-
-fn json_color(color: Option<Color>) -> String {
-    match color {
-        Some(color) => format!("\"{color}\""),
-        None => "null".to_string(),
     }
 }
 
@@ -706,32 +712,36 @@ fn token_type_from_key(key: &str) -> Option<TokenType> {
     TokenType::from_name(key.trim_start_matches(is_haskell_space))
 }
 
-fn lookup<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
-    object.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+fn expect_object<'a>(value: JsonValue<'a>, what: &str) -> Result<JsonValue<'a>, String> {
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(format!("{what} is not a JSON object"))
+    }
 }
 
 /// Reads an optional colour: a missing key and `null` give `None`.
-fn parse_color(value: &Json, key: &str) -> Result<Option<Color>, String> {
-    match value {
-        Json::Null => Ok(None),
-        Json::String(text) => Color::parse(text)
+fn parse_color(value: JsonValue<'_>, key: &str) -> Result<Option<Color>, String> {
+    match value.kind() {
+        JsonKind::Null => Ok(None),
+        JsonKind::String(text) => Color::parse(text)
             .map(Some)
             .ok_or_else(|| format!("\"{key}\": \"{text}\" is not a colour")),
         _ => Err(format!("\"{key}\" is not a string")),
     }
 }
 
-fn parse_flag(object: &[(String, Json)], key: &str) -> Result<bool, String> {
-    match lookup(object, key) {
-        None | Some(Json::Null) => Ok(false),
-        Some(Json::Bool(flag)) => Ok(*flag),
+fn parse_flag(object: JsonValue<'_>, key: &str) -> Result<bool, String> {
+    match object.lookup(key).map(|value| value.kind()) {
+        None | Some(JsonKind::Null) => Ok(false),
+        Some(JsonKind::Bool(flag)) => Ok(flag),
         Some(_) => Err(format!("\"{key}\" is not true or false")),
     }
 }
 
-fn parse_token_style(name: &str, value: &Json) -> Result<TokenStyle, String> {
-    let object = value.as_object(name)?;
-    let color = |key: &str| match lookup(object, key) {
+fn parse_token_style(name: &str, value: JsonValue<'_>) -> Result<TokenStyle, String> {
+    let object = expect_object(value, name)?;
+    let color = |key: &str| match object.lookup(key) {
         None => Ok(None),
         Some(value) => parse_color(value, key),
     };
@@ -747,86 +757,6 @@ fn parse_token_style(name: &str, value: &Json) -> Result<TokenStyle, String> {
 /// The largest theme file that a caller reads. A KDE theme of skylighting
 /// has about 5 KB.
 pub const MAX_THEME_BYTES: usize = 16 * 1024 * 1024;
-
-/// A JSON value whose objects keep the first of two equal keys, as aeson
-/// does. `serde_json::Value` keeps the last.
-enum Json {
-    Null,
-    Bool(bool),
-    Number,
-    String(String),
-    Array,
-    Object(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn as_object(&self, what: &str) -> Result<&[(String, Json)], String> {
-        match self {
-            Json::Object(entries) => Ok(entries),
-            _ => Err(format!("{what} is not a JSON object")),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Json {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Json, D::Error> {
-        deserializer.deserialize_any(JsonVisitor)
-    }
-}
-
-struct JsonVisitor;
-
-impl<'de> Visitor<'de> for JsonVisitor {
-    type Value = Json;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Json, E> {
-        Ok(Json::Null)
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Json, E> {
-        Ok(Json::Bool(value))
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Json, E> {
-        Ok(Json::Number)
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Json, E> {
-        Ok(Json::Number)
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Json, E> {
-        Ok(Json::Number)
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Json, E> {
-        Ok(Json::String(value.to_string()))
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Json, E> {
-        Ok(Json::String(value))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-        while seq.next_element::<Json>()?.is_some() {}
-        Ok(Json::Array)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-        let mut entries: Vec<(String, Json)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some((key, value)) = map.next_entry::<String, Json>()? {
-            if seen.insert(key.clone()) {
-                entries.push((key, value));
-            }
-        }
-        Ok(Json::Object(entries))
-    }
-}
 
 #[cfg(test)]
 mod tests {

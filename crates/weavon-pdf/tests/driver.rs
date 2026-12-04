@@ -1469,3 +1469,31 @@ fn html_embedding_matches_the_engine_route() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_latex_rasterizes_svg_in_pure_rust() -> Result<()> {
+    let mut host = tex_host([Pass {
+        pdf: Some(PDF.to_vec()),
+        ..Pass::default()
+    }]);
+    host.files.insert(
+        "./pixel.svg".into(),
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"red\"/></svg>".to_vec(),
+    );
+    let mut context = Context::pure().with_compat(weavon_core::CompatMode::Native);
+    let urls = render_image_paths(
+        &mut host,
+        &mut context,
+        "pdflatex",
+        &["pixel.svg"],
+        PdfOptions::default(),
+    )?;
+    let source = format!("{TEX_ROOT}/pixel.svg");
+    let png = format!("{TEX_ROOT}/{}.png", sha1_hex(source.as_bytes()));
+    assert_eq!(urls, [png]);
+    // No rsvg-convert call: only the engine runs.
+    assert_eq!(host.calls.len(), 1);
+    assert_eq!(host.calls[0].program, "pdflatex");
+    assert!(context.log().is_empty());
+    Ok(())
+}

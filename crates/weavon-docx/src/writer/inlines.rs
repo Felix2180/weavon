@@ -3,9 +3,9 @@ use std::fmt::Write;
 use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
 use weavon_core::{LogMessage, Result};
 
+use super::Renderer;
 use super::styles::{Kind, Styles};
 use super::xml::{Xml, bookmark_end, size_error};
-use super::{Renderer, bookmark_name};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Run<'a> {
@@ -295,7 +295,35 @@ impl Renderer<'_> {
                 return self.pieces(out, &pieces, run, depth);
             }
             Inline::Cite(b) => {
-                let (_, children) = &**b;
+                let (citations, children) = &**b;
+                if self.live_citations && !citations.is_empty() {
+                    let mut writer = weavon_ast::json::JsonWriter::new();
+                    writer.object(|w| {
+                        w.field("citationItems", |w| {
+                            w.array(|w| {
+                                for cite in citations {
+                                    let prefix = weavon_core::shared::stringify(&cite.prefix);
+                                    let suffix = weavon_core::shared::stringify(&cite.suffix);
+                                    w.item(|w| {
+                                        w.object(|w| {
+                                            w.field_str("id", cite.id.as_str())
+                                                .field_str("prefix", prefix.as_str())
+                                                .field_str("suffix", suffix.as_str());
+                                        });
+                                    });
+                                }
+                            });
+                        });
+                    });
+                    let payload = writer.into_string();
+                    return self.field(
+                        out,
+                        &format!("ADDIN ZOTERO_ITEM CSL_CITATION {payload}"),
+                        children,
+                        run,
+                        depth,
+                    );
+                }
                 return self.inlines(out, children, run, depth);
             }
             Inline::Span(b) => {
@@ -330,6 +358,29 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
+        if self.native && attr.has_class("word-field") {
+            let saved = attr.get("field-key").and_then(|key| {
+                let shadow = &self.replay.as_ref()?.shadow;
+                shadow
+                    .live_fields
+                    .get(key)
+                    .or_else(|| shadow.zotero_fields.get(key))
+                    .cloned()
+            });
+            let fresh = self.field_instruction(attr);
+            if let Some(instruction) = attr
+                .get("instruction")
+                .or(saved.as_deref())
+                .or(fresh.as_deref())
+                && instruction.split_whitespace().next().is_some_and(|word| {
+                    ["REF", "PAGEREF", "SEQ", "ADDIN"]
+                        .iter()
+                        .any(|kind| kind.eq_ignore_ascii_case(word))
+                })
+            {
+                return self.field(out, instruction, children, run, depth);
+            }
+        }
         if attr.has_class("comment-start") || attr.has_class("comment-end") {
             return self.comment(out, attr, children, run, depth);
         }
@@ -339,6 +390,43 @@ impl Renderer<'_> {
             return Ok(());
         }
         self.plain_span(out, attr, children, run, depth)
+    }
+
+    fn field_instruction(&self, attr: &Attr) -> Option<String> {
+        let command = attr.get("field")?.to_ascii_uppercase();
+        let target = attr.get("target")?;
+        let target = match command.as_str() {
+            "REF" | "PAGEREF" => self.bookmark_target(target.trim_start_matches('#')),
+            "SEQ"
+                if !target.is_empty()
+                    && target.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+            {
+                target.to_owned()
+            }
+            _ => return None,
+        };
+        Some(format!("{command} {target}"))
+    }
+
+    fn field(
+        &mut self,
+        out: &mut Xml,
+        instruction: &str,
+        children: &[Inline],
+        run: Run<'_>,
+        depth: usize,
+    ) -> Result<()> {
+        out.raw(r#"<w:r><w:fldChar w:fldCharType="begin" /></w:r><w:r><w:instrText xml:space="preserve"> "#);
+        out.escaped(instruction);
+        out.raw(r#" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate" /></w:r>"#);
+        let children = match children {
+            [Inline::Link(link)] => link.1.as_slice(),
+            [Inline::Cite(cite)] => cite.1.as_slice(),
+            children => children,
+        };
+        self.inlines(out, children, run, depth)?;
+        out.raw(r#"<w:r><w:fldChar w:fldCharType="end" /></w:r>"#);
+        Ok(())
     }
 
     /// Writes a span with no comment or tracked change meaning.
@@ -394,16 +482,11 @@ impl Renderer<'_> {
         let bookmark = self.bookmark(out, &attr.id);
         out.raw("<w:hyperlink");
         if let Some(anchor) = target.url.strip_prefix('#') {
-            let _ = write!(out, " w:anchor=\"{}\"", bookmark_name(anchor));
+            out.raw(" w:anchor=\"");
+            out.escaped(&self.bookmark_target(anchor));
+            out.raw("\"");
         } else {
-            let id = if let Some(id) = self.links.get(target.url.as_str()) {
-                *id
-            } else {
-                let id = self.id();
-                self.relation(id, "hyperlink", &target.url, true)?;
-                self.links.insert(target.url.to_string(), id);
-                id
-            };
+            let id = self.hyperlink_id(&target.url)?;
             let _ = write!(out, " r:id=\"rId{id}\"");
         }
         if !target.title.is_empty() {
@@ -437,6 +520,7 @@ impl Renderer<'_> {
                 self.context.limits.max_nesting_depth,
             )
         {
+            self.styles.mark_highlighting();
             match result {
                 Ok(code) => {
                     for (index, line) in code.lines.iter().enumerate() {

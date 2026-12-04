@@ -9,12 +9,16 @@ mod runs;
 mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use weavon_archive::opc::resolve_target;
 use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::{Block, Inline, MathType, MetaValue, Pandoc, Table, Text};
-use weavon_core::{Context, Error, Extension, ReaderOptions, Result, TrackChanges};
+use weavon_core::{
+    Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result, SourcePackage,
+    TrackChanges,
+};
 
 use self::blocks::{is_caption_style, is_source_code_style};
 use self::document::{
@@ -50,8 +54,26 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         ));
     }
 
-    let arc_limits = ArchiveLimits::from_limits(&context.limits);
-    let mut archive = Archive::open(bytes, arc_limits).map_err(map_open_error)?;
+    let mut zip = Archive::open(bytes, ArchiveLimits::from_limits(&context.limits))
+        .map_err(map_open_error)?;
+    let source = if context.preserve_office_shadow() {
+        context.office_shadow = None;
+        let mut entries = BTreeMap::new();
+        let names: Vec<_> = zip.entry_names().into_iter().map(str::to_owned).collect();
+        for name in names {
+            context.check_deadline()?;
+            if let Some(bytes) = zip.read(&name).map_err(map_read_error)? {
+                entries.insert(name, bytes);
+            }
+        }
+        Some(Arc::new(SourcePackage { entries }))
+    } else {
+        None
+    };
+    let mut archive = match &source {
+        Some(source) => PartSource::Snapshot(source),
+        None => PartSource::Zip(Box::new(zip)),
+    };
     let xml_limits = XmlLimits::from_limits(&context.limits);
 
     let root_rels_bytes = archive
@@ -107,9 +129,21 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
 
     let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
     let max_expanded_text_bytes = context.limits.max_archive_size;
-    let native_features = options.native_features;
+    let native = context.compat_mode().is_native();
+    let native_features = native || options.native_features;
+    // Accept and reject modes must regenerate revision-bearing documents.
+    // Replaying the package could also restore revisions outside the body.
+    let shadow = source
+        .as_ref()
+        .filter(|source| {
+            options.track_changes == TrackChanges::AllChanges || !has_revisions(source, &main_part)
+        })
+        .map(|source| OfficeShadow::new(OfficeFamily::Docx, Arc::clone(source)));
+    let replay = shadow.is_some();
+    let mut raw_xml = replay.then(Vec::new);
     let mut conv = Converter {
         archive: &mut archive,
+        shadow,
         context,
         options,
         styles: &styles,
@@ -155,6 +189,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         |child, &(main_ns, page_width)| {
             conv.page_width = page_width;
             conv.depth = 1;
+            let start = raw_items.len();
             let res = conv.parse_body_element(
                 child,
                 &main_ns,
@@ -163,6 +198,15 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 &mut raw_items,
             );
             conv.depth = 0;
+            if let Some(raw) = &mut raw_xml {
+                if raw_items.len() == start + 1
+                    && (main_ns.is_w(child, "p") || main_ns.is_w(child, "tbl"))
+                {
+                    raw.push(child.raw_xml().map(Arc::<str>::from));
+                } else {
+                    raw.resize(raw_items.len(), None);
+                }
+            }
             res
         },
     )
@@ -174,19 +218,23 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         return Err(Error::Some(DOC_ERROR.into()));
     }
     drop(doc_rels);
-    let mut blocks = conv.build_blocks(raw_items, true, true)?;
+    let mut provenance = replay.then(Vec::new);
+    let mut blocks = conv.build_blocks_with_origins(raw_items, true, true, provenance.as_mut())?;
     if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
         blocks.push(Block::Para(loose));
     }
     let has_anchors = conv.has_anchors;
     let has_notes = conv.has_notes;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
+    let shadow = conv.shadow.take();
 
+    let pre_metadata_len = blocks.len();
     let mut meta = extract_metadata(&mut blocks);
+    let meta_blocks = pre_metadata_len - blocks.len();
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
     }
-    apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes);
+    apply_identifiers_and_bookmarks(&mut blocks, options, has_anchors, has_notes, native);
     let mut doc = Pandoc { meta, blocks };
     if options.track_changes == TrackChanges::AllChanges {
         if native_features {
@@ -195,7 +243,92 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         nest_comment_ends(&mut doc, context.limits.max_nesting_depth);
     }
 
+    if let (Some(mut shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
+        for (block, origin) in doc.blocks.iter().zip(origins.into_iter().skip(meta_blocks)) {
+            let Some(original) = origin.and_then(|range| raw.get(range)) else {
+                continue;
+            };
+            if let [Some(xml)] = original {
+                shadow.record_block(block, Arc::clone(xml));
+            } else if original.iter().all(Option::is_some) {
+                let xml: String = original.iter().filter_map(Option::as_deref).collect();
+                shadow.record_block(block, xml);
+            }
+        }
+        shadow
+            .blocks
+            .entry(crate::shadow::document_hash(&doc))
+            .or_default();
+        shadow.archive = Some(Arc::from(bytes));
+        context.office_shadow = Some(shadow);
+    }
     Ok(doc)
+}
+
+enum PartSource<'a> {
+    Zip(Box<Archive<'a>>),
+    Snapshot(&'a SourcePackage),
+}
+
+impl PartSource<'_> {
+    fn read(&mut self, path: &str) -> std::result::Result<Option<Vec<u8>>, ArchiveError> {
+        match self {
+            Self::Zip(zip) => zip.read(path),
+            Self::Snapshot(source) => Ok(source.entries.get(path).cloned()),
+        }
+    }
+}
+
+/// Returns `true` when `bytes` begins with UTF-8/UTF-16 XML markup.
+fn looks_like_xml(bytes: &[u8]) -> bool {
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if trimmed.starts_with(&[0xFF, 0xFE]) || trimmed.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    trimmed
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|&b| b == b'<')
+}
+
+// Scan local tag names so an alternate XML prefix or non-`.xml` part path
+// cannot hide a revision. If an XML part uses UTF-16, do not replay it in
+// accept or reject mode.
+fn has_revisions(source: &SourcePackage, main_part: &str) -> bool {
+    source.entries.iter().any(|(path, bytes)| {
+        let is_xml_part = path == main_part
+            || path.ends_with(".xml")
+            || (!path.starts_with("word/media/")
+                && !path.starts_with("word/embeddings/")
+                && looks_like_xml(bytes));
+        is_xml_part
+            && (bytes.contains(&0)
+                || bytes.split(|&byte| byte == b'<').skip(1).any(|tag| {
+                    let name = tag
+                        .split(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+                        .next()
+                        .unwrap_or_default();
+                    matches!(
+                        name.rsplit(|&byte| byte == b':').next().unwrap_or_default(),
+                        b"ins"
+                            | b"del"
+                            | b"moveFrom"
+                            | b"moveTo"
+                            | b"rPrChange"
+                            | b"pPrChange"
+                            | b"sectPrChange"
+                            | b"tblPrChange"
+                            | b"tblGridChange"
+                            | b"tblPrExChange"
+                            | b"trPrChange"
+                            | b"tcPrChange"
+                            | b"cellIns"
+                            | b"cellDel"
+                            | b"cellMerge"
+                            | b"numberingChange"
+                    )
+                }))
+    })
 }
 
 fn extract_page_width(body: ElemRef<'_>, ns: &DocxNs) -> f64 {
@@ -384,7 +517,8 @@ fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
 }
 
 struct Converter<'a, 'b> {
-    archive: &'a mut Archive<'b>,
+    archive: &'a mut PartSource<'b>,
+    shadow: Option<OfficeShadow>,
     context: &'a mut Context,
     options: &'a ReaderOptions,
     styles: &'a StyleSheet,
@@ -419,11 +553,11 @@ struct Converter<'a, 'b> {
 
 impl<'a, 'b> Converter<'a, 'b> {
     fn keep_styles(&self) -> bool {
-        self.options.extensions.contains(Extension::Styles)
+        self.shadow.is_some() || self.options.extensions.contains(Extension::Styles)
     }
 
     fn empty_paragraphs(&self) -> bool {
-        self.options.extensions.contains(Extension::EmptyParagraphs)
+        self.shadow.is_some() || self.options.extensions.contains(Extension::EmptyParagraphs)
     }
 
     fn citations_enabled(&self) -> bool {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use weavon_archive::media::image_size_and_mime;
 use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_target};
 use weavon_archive::xml::XmlLimits;
-use weavon_archive::zip::{Archive, ArchiveError};
+use weavon_archive::zip::ArchiveError;
 use weavon_ast::{Attr, Block, Inline, Target, Text};
 use weavon_core::{Error, MediaItem, Result, TrackChanges};
 
@@ -13,7 +13,7 @@ use super::blocks::is_caption_style;
 use super::document::trim_all_block_edges;
 use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
-use super::{BodyItem, Converter, map_read_error, parse_xml_optional};
+use super::{BodyItem, Converter, PartSource, map_read_error, parse_xml_optional};
 use crate::ns::DocxNs;
 use crate::xml::{CompactDoc, ElemId, ElemRef};
 
@@ -30,7 +30,7 @@ impl<'a> PartRels<'a> {
         self,
         rid: &str,
         part_path: &str,
-        archive: &mut Archive<'_>,
+        archive: &mut PartSource<'_>,
         context: &weavon_core::Context,
     ) -> Option<&'a Relationship> {
         let rels = match self {
@@ -71,7 +71,11 @@ pub(super) fn parse_relationships(doc: &CompactDoc) -> Vec<Relationship> {
     out
 }
 
-pub(super) fn load_part_rels(archive: &mut Archive<'_>, part: &str, limits: &XmlLimits) -> RelsMap {
+pub(super) fn load_part_rels(
+    archive: &mut PartSource<'_>,
+    part: &str,
+    limits: &XmlLimits,
+) -> RelsMap {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
         return HashMap::new();
@@ -92,7 +96,7 @@ fn find_rel_target(part: &str, rels: &RelsMap, suffix: &str) -> Option<String> {
 }
 
 pub(super) fn load_optional_part(
-    archive: &mut Archive<'_>,
+    archive: &mut PartSource<'_>,
     parent_part: &str,
     rels: &RelsMap,
     kind_suffix: &str,
@@ -119,7 +123,7 @@ impl NotesPart {
 }
 
 pub(super) fn load_notes_part(
-    archive: &mut Archive<'_>,
+    archive: &mut PartSource<'_>,
     parent_part: &str,
     parent_rels: &RelsMap,
     kind_suffix: &str,
@@ -184,7 +188,7 @@ impl CommentsPart {
 }
 
 pub(super) fn load_comments_part(
-    archive: &mut Archive<'_>,
+    archive: &mut PartSource<'_>,
     parent_part: &str,
     parent_rels: &RelsMap,
     limits: &XmlLimits,

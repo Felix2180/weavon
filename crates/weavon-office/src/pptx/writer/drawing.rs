@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::escape_xml_text;
 
@@ -9,7 +10,8 @@ use weavon_ast::{
     ListNumberStyle, MathType, QuoteType, Table, Target,
 };
 use weavon_core::shared::{stringify, stringify_blocks};
-use weavon_core::{Error, LogMessage, Result};
+use weavon_core::{Diagnostic, Error, LogMessage, Result};
+use weavon_vector::SvgLimits;
 
 use super::super::reference::{
     Bounds, COLOR_OVERRIDE, Layout, NAMESPACES, Reference, TREE, relationship, relative_target,
@@ -17,6 +19,7 @@ use super::super::reference::{
 use super::{DocumentState, Heading, Slide, attr, check_depth};
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
+const SVG_RASTER_SCALE: f64 = 2.0;
 
 pub(super) struct SlideOutput {
     pub xml: String,
@@ -33,6 +36,7 @@ struct Builder<'a, 'b, 'c> {
     next_shape: usize,
     animations: Vec<(usize, usize)>,
     suppress_notes: bool,
+    used_placeholders: std::collections::HashSet<usize>,
 }
 
 pub(super) fn draw_slide<'d>(
@@ -144,14 +148,26 @@ pub(super) fn draw_slide<'d>(
         builder.state.context.limits.max_nesting_depth,
         &mut notes,
     )?;
-    if matches!(layout, Layout::Columns | Layout::Comparison)
+    let native = builder.reference.native;
+    if (native || matches!(layout, Layout::Columns | Layout::Comparison))
         && let Some(Item::Columns(columns, depth, incremental)) = items.first()
     {
-        let columns = columns.iter().filter_map(|block| match block {
-            Block::Div(b) if b.0.has_class("column") => Some(&b.1),
-            _ => None,
-        });
-        for (index, body) in columns.take(2).enumerate() {
+        let columns: Vec<_> = columns
+            .iter()
+            .filter_map(|block| match block {
+                Block::Div(b) if b.0.has_class("column") => Some(&b.1),
+                _ => None,
+            })
+            .collect();
+        let count = if native {
+            columns.len()
+        } else {
+            columns.len().min(2)
+        };
+        let slots = builder.reference.body_slots(layout).to_vec();
+        let subdivide = native && (count >= 3 || slots.len() < count);
+        let frame = builder.reference.content_frame();
+        for (index, body) in columns.into_iter().take(count).enumerate() {
             let nested = flatten_from(
                 body.iter(),
                 *depth + 1,
@@ -159,18 +175,50 @@ pub(super) fn draw_slide<'d>(
                 builder.state.context.limits.max_nesting_depth,
                 &mut notes,
             )?;
-            builder.items(layout, index + 1, &nested, &mut shapes, &mut notes)?;
+            let bounds = subdivide.then(|| split_column(frame, index, count));
+            let slot = if subdivide {
+                100 + index
+            } else if native {
+                slots[index]
+            } else {
+                index + 1
+            };
+            builder.items(slot, &nested, &mut shapes, &mut notes, bounds)?;
         }
         items.remove(0);
     }
     if matches!(layout, Layout::Caption) && items.len() >= 2 {
-        builder.items(layout, 2, &items[..1], &mut shapes, &mut notes)?;
-        builder.items(layout, 1, &items[1..], &mut shapes, &mut notes)?;
+        builder.items(2, &items[..1], &mut shapes, &mut notes, None)?;
+        builder.items(1, &items[1..], &mut shapes, &mut notes, None)?;
     } else {
-        builder.items(layout, 1, &items, &mut shapes, &mut notes)?;
+        let slot = if native {
+            builder
+                .reference
+                .body_slots(layout)
+                .first()
+                .copied()
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        builder.items(slot, &items, &mut shapes, &mut notes, None)?;
     }
     let notes = builder.speaker_notes(&notes)?;
     builder.finish(&shapes, &background, notes)
+}
+
+fn split_column(frame: Bounds, index: usize, count: usize) -> Bounds {
+    let count = count as i64;
+    let index = index as i64;
+    let gutter = (frame.w / count / 8).clamp(1, 260_000);
+    let usable = (frame.w - gutter * (count - 1)).max(count);
+    let start = usable * index / count;
+    let end = usable * (index + 1) / count;
+    Bounds {
+        x: frame.x + start + gutter * index,
+        w: (end - start).max(1),
+        ..frame
+    }
 }
 
 fn metadata_paragraph(text: &str, authors: &str) -> String {
@@ -513,6 +561,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             next_shape: 2,
             animations: Vec::new(),
             suppress_notes: false,
+            used_placeholders: std::collections::HashSet::new(),
         }
     }
 
@@ -531,8 +580,85 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         (self.add_rel("slide", path, false), true)
     }
 
-    fn image_rel(&mut self, source: &str) -> Result<String> {
+    fn resolve_media(&mut self, source: &str) -> Result<super::Media> {
         let media = self.state.media(self.reference, source)?;
+        if !self.state.context.compat_mode().is_native() {
+            return Ok(media);
+        }
+        if self
+            .reference
+            .overrides
+            .get(&media.path)
+            .is_some_and(|mime| mime == "image/png")
+        {
+            return Ok(media);
+        }
+        let is_svg_mime = self
+            .reference
+            .overrides
+            .get(&media.path)
+            .and_then(|mime| mime.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/svg+xml"));
+        let is_svg_ext = media.path.to_ascii_lowercase().ends_with(".svg")
+            || source
+                .split(['?', '#'])
+                .next()
+                .is_some_and(|path| path.to_ascii_lowercase().ends_with(".svg"));
+        let is_svg_bytes = self.reference.parts.get(&media.path).is_some_and(|bytes| {
+            let prefix = &bytes[..bytes.len().min(1024)];
+            std::str::from_utf8(prefix).is_ok_and(|head| head.contains("<svg"))
+        });
+        if !is_svg_mime && !is_svg_ext && !is_svg_bytes {
+            return Ok(media);
+        }
+        let Some(svg_bytes) = self.reference.parts.get(&media.path).cloned() else {
+            return Ok(media);
+        };
+        let Ok((png_bytes, width, height, unsupported)) =
+            weavon_vector::svg_to_png(&svg_bytes, SVG_RASTER_SCALE, &SvgLimits::default())
+        else {
+            return Ok(media);
+        };
+        if !unsupported.is_empty() {
+            let mut features = Vec::new();
+            for feat in &unsupported {
+                if !features.contains(&feat.feature.as_str()) {
+                    features.push(feat.feature.as_str());
+                }
+            }
+            self.state.context.emit_diagnostic(Diagnostic::warning(
+                "W_SVG_FEATURE_UNSUPPORTED",
+                format!(
+                    "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
+                    features.join(", ")
+                ),
+            ));
+        }
+        if png_bytes.len() > svg_bytes.len() {
+            self.state.charge(png_bytes.len() - svg_bytes.len())?;
+        }
+        self.reference.parts.remove(&media.path);
+        self.reference.overrides.remove(&media.path);
+        let png_path = self.reference.unused_path("ppt/media/image", "png");
+        self.reference
+            .overrides
+            .insert(png_path.clone(), "image/png".into());
+        self.reference.parts.insert(png_path.clone(), png_bytes);
+        let png_media = super::Media {
+            path: png_path,
+            size: (width.max(1), height.max(1)),
+        };
+        self.state
+            .media_hashes
+            .insert(sha1_hex(&svg_bytes), png_media.clone());
+        self.state
+            .media_sources
+            .insert(source.to_owned(), png_media.clone());
+        Ok(png_media)
+    }
+
+    fn image_rel(&mut self, source: &str) -> Result<String> {
+        let media = self.resolve_media(source)?;
         let path = relative_target(&self.state.slide_paths[self.slide], &media.path);
         Ok(format!("rId{}", self.add_rel("image", path, false)))
     }
@@ -571,11 +697,11 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
 
     fn items(
         &mut self,
-        layout: Layout,
         slot: usize,
         items: &[Item<'c>],
         shapes: &mut String,
         notes: &mut Notes<'c>,
+        area: Option<Bounds>,
     ) -> Result<()> {
         let count = items
             .iter()
@@ -587,7 +713,8 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             })
             .count()
             .max(1);
-        let area = self.reference.bounds(layout, slot);
+        let layout = self.layout;
+        let area = area.unwrap_or_else(|| self.reference.bounds(layout, slot));
         let mut index = 0;
         let mut shape = 0;
         let mut parts = 0usize;
@@ -638,7 +765,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                     if !caption.is_empty() {
                         bounds.h = (bounds.h * 4 / 5).max(1);
                     }
-                    shapes.push_str(&self.picture(attr, target, &caption, bounds)?);
+                    shapes.push_str(&self.picture(attr, target, &caption, bounds, slot)?);
                     if !caption.is_empty() {
                         let para = self.plain_paragraph(&caption, "ctr", 1400, false)?;
                         bounds.y += bounds.h;
@@ -655,7 +782,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                         self.state.context.limits.max_nesting_depth,
                         notes,
                     )?;
-                    self.items(layout, slot, &nested, shapes, notes)?;
+                    self.items(slot, &nested, shapes, notes, Some(bounds))?;
                     index += 1;
                 }
                 Item::Raw(raw) => {
@@ -835,7 +962,9 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         paras: &str,
         animate: &[usize],
     ) -> String {
-        if let Some(placeholder) = self.reference.placeholder(self.layout, slot) {
+        if let Some(placeholder) = self.reference.placeholder(self.layout, slot)
+            && (!self.reference.native || self.used_placeholders.insert(slot))
+        {
             // Pandoc 3.13 reuses the layout ID for each text shape in the slot.
             let id = placeholder.id;
             let xml = placeholder.draw(paras, bounds, kind == Some(""));
@@ -918,7 +1047,8 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             return Err(table_limit());
         }
         let has_caption = !table.caption.long.is_empty() || table.caption.short.is_some();
-        let imported = self.reference.imported;
+        let native = self.reference.native;
+        let imported = self.reference.imported && !native;
         const EMU_PER_POINT: i64 = 12_700;
         const CAPTION_HEIGHT: i64 = 40 * EMU_PER_POINT;
         let area = if imported {
@@ -983,14 +1113,14 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         } else {
             (frame.h / height as i64).clamp(1, 381_000)
         };
-        let mut covering = vec![0usize; width];
+        let mut covering = vec![Merge::default(); width];
         let mut has_math = false;
         for (row_index, row) in rows.enumerate() {
             let _ = write!(xml, r#"<a:tr h="{row_height}">"#);
             let mut col = 0;
             for cell in &row.cells {
-                while col < width && covering[col] > row_index {
-                    self.padding(&mut xml, 1)?;
+                while col < width && covering[col].end > row_index {
+                    self.merge_cell(&mut xml, covering[col], true, native)?;
                     col += 1;
                 }
                 if col == width {
@@ -998,8 +1128,13 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 }
                 let span = (cell.col_span.max(1) as usize).min(width - col);
                 let rowspan = (cell.row_span.max(1) as usize).min(height - row_index);
-                for until in &mut covering[col..col + span] {
-                    *until = (*until).max(row_index + rowspan);
+                for (offset, merge) in covering[col..col + span].iter_mut().enumerate() {
+                    *merge = Merge {
+                        end: row_index + rowspan,
+                        cols: span,
+                        rows: rowspan,
+                        right: offset != 0,
+                    };
                 }
                 let alignment = match cell.align {
                     Alignment::AlignDefault => table
@@ -1014,7 +1149,11 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                     Alignment::AlignCenter => "ctr",
                     Alignment::AlignDefault => "",
                 };
-                xml.push_str("<a:tc><a:txBody><a:bodyPr /><a:lstStyle />");
+                xml.push_str("<a:tc");
+                if native {
+                    covering[col].attributes(&mut xml, false);
+                }
+                xml.push_str("><a:txBody><a:bodyPr /><a:lstStyle />");
                 let mut notes = Vec::new();
                 let paragraphs = flatten_from(
                     cell.content.iter(),
@@ -1040,10 +1179,18 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                     xml.push_str("<a:tcPr />");
                 }
                 xml.push_str("</a:tc>");
-                self.padding(&mut xml, span - 1)?;
+                for &merge in &covering[col + 1..col + span] {
+                    self.merge_cell(&mut xml, merge, false, native)?;
+                }
                 col += span;
             }
-            self.padding(&mut xml, width - col)?;
+            for &merge in &covering[col..] {
+                if native && merge.end > row_index {
+                    self.merge_cell(&mut xml, merge, true, true)?;
+                } else {
+                    self.padding(&mut xml, 1)?;
+                }
+            }
             xml.push_str("</a:tr>");
             if xml.len() as u64 > super::output_limit(self.state.context) {
                 return Err(Error::App("PPTX exceeds the output limit".into()));
@@ -1083,13 +1230,35 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         Ok(xml)
     }
 
-    fn padding(&mut self, xml: &mut String, count: usize) -> Result<()> {
+    fn merge_cell(
+        &mut self,
+        xml: &mut String,
+        merge: Merge,
+        below: bool,
+        native: bool,
+    ) -> Result<()> {
+        if !native {
+            return self.padding(xml, 1);
+        }
+        self.charge_cells(1)?;
+        xml.push_str("<a:tc");
+        merge.attributes(xml, below);
+        xml.push_str("><a:txBody><a:bodyPr /><a:lstStyle /><a:p /></a:txBody><a:tcPr /></a:tc>");
+        Ok(())
+    }
+
+    fn charge_cells(&mut self, count: usize) -> Result<()> {
         self.state.table_cells = self
             .state
             .table_cells
             .checked_add(count)
             .filter(|total| *total <= self.state.context.limits.max_table_cells)
             .ok_or_else(table_limit)?;
+        Ok(())
+    }
+
+    fn padding(&mut self, xml: &mut String, count: usize) -> Result<()> {
+        self.charge_cells(count)?;
         for _ in 0..count {
             xml.push_str(
                 "<a:tc><a:txBody><a:bodyPr /><a:lstStyle /><a:p /></a:txBody><a:tcPr /></a:tc>",
@@ -1104,8 +1273,9 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         target: &Target,
         caption: &str,
         mut area: Bounds,
+        slot: usize,
     ) -> Result<String> {
-        let media = self.state.media(self.reference, &target.url)?;
+        let media = self.resolve_media(&target.url)?;
         let path = relative_target(&self.state.slide_paths[self.slide], &media.path);
         let rel = self.add_rel("image", path, false);
         let id = self.shape_id();
@@ -1127,8 +1297,13 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         area.w = w;
         area.h = h;
         let position = area.transform("a");
+        let placeholder = if self.reference.native {
+            format!(r#"<p:nvPr><p:ph idx="{slot}" /></p:nvPr>"#)
+        } else {
+            "<p:nvPr />".to_owned()
+        };
         Ok(format!(
-            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="{name}" descr="{caption}" /><p:cNvPicPr><a:picLocks noChangeAspect="1" /></p:cNvPicPr><p:nvPr /></p:nvPicPr><p:blipFill><a:blip r:embed="rId{rel}" /><a:stretch><a:fillRect /></a:stretch></p:blipFill><p:spPr>{position}<a:prstGeom prst="rect"><a:avLst /></a:prstGeom></p:spPr></p:pic>"#
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="{name}" descr="{caption}" /><p:cNvPicPr><a:picLocks noChangeAspect="1" /></p:cNvPicPr>{placeholder}</p:nvPicPr><p:blipFill><a:blip r:embed="rId{rel}" /><a:stretch><a:fillRect /></a:stretch></p:blipFill><p:spPr>{position}<a:prstGeom prst="rect"><a:avLst /></a:prstGeom></p:spPr></p:pic>"#
         ))
     }
 
@@ -1171,6 +1346,31 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             .map_err(|error| {
                 Error::App(format!("Invalid Open XML: {}", error.format_pandoc()).into())
             })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Merge {
+    end: usize,
+    cols: usize,
+    rows: usize,
+    right: bool,
+}
+
+impl Merge {
+    fn attributes(self, xml: &mut String, below: bool) {
+        if self.cols > 1 && !self.right {
+            let _ = write!(xml, r#" gridSpan="{}""#, self.cols);
+        }
+        if self.rows > 1 && !below {
+            let _ = write!(xml, r#" rowSpan="{}""#, self.rows);
+        }
+        if self.right {
+            xml.push_str(r#" hMerge="1""#);
+        }
+        if below {
+            xml.push_str(r#" vMerge="1""#);
+        }
     }
 }
 

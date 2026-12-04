@@ -1092,40 +1092,10 @@ fn assert_pdf(reply: &Reply) {
     );
 }
 
-/// Returns the PDF as text, with each compressed stream that is not an image
-/// in decompressed form, so a test can find the words of the page content.
-fn pdf_text(pdf: &[u8]) -> String {
-    let find = |from: usize, needle: &[u8]| {
-        pdf[from..]
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .map(|index| index + from)
-    };
-    let mut out = Vec::with_capacity(pdf.len() * 4);
-    let (mut copied, mut from) = (0, 0);
-    while let Some(start) = find(from, b">>\nstream\n") {
-        let dict_start = pdf[..start]
-            .windows(11)
-            .rposition(|window| window == b"<< /Length ")
-            .unwrap();
-        let dict = String::from_utf8_lossy(&pdf[dict_start..start]);
-        let length: usize = dict[11..]
-            .split_whitespace()
-            .next()
-            .and_then(|length| length.parse().ok())
-            .unwrap();
-        let data = start + 10..start + 10 + length;
-        if dict.contains("/FlateDecode") && !dict.contains("/Subtype /Image") {
-            out.extend_from_slice(&pdf[copied..data.start]);
-            flate2::read::ZlibDecoder::new(&pdf[data.clone()])
-                .read_to_end(&mut out)
-                .unwrap();
-            copied = data.end;
-        }
-        from = data.end;
-    }
-    out.extend_from_slice(&pdf[copied..]);
-    String::from_utf8_lossy(&out).into_owned()
+fn pdf_extracted_text(pdf: &[u8]) -> String {
+    let mut ctx = weavon::Context::pure();
+    let doc = weavon_pdf::read_pdf(pdf, &weavon::ReaderOptions::default(), &mut ctx).unwrap();
+    weavon::shared::stringify_blocks(&doc.blocks).into_string()
 }
 
 #[test]
@@ -1138,14 +1108,15 @@ fn v1_convert_writes_pdf_with_the_embedded_engine() {
     );
     assert_pdf(&reply);
     assert_eq!(reply.header("X-Weavon-Detected-Format"), Some("markdown"));
-    assert!(pdf_text(&reply.body).contains("(Hello"));
+    let extracted = pdf_extracted_text(&reply.body);
+    assert!(extracted.contains("Hello PDF."), "{extracted}");
     // HTML input is sniffed, and the main content and clean options apply.
     let html = b"<html><body><nav>Menu</nav><main><p>Article words.</p></main></body></html>";
     let reply = raw_post(&server, "/v1/convert?to=pdf&main_content&clean", html);
     assert_pdf(&reply);
     assert_eq!(reply.header("X-Weavon-Detected-Format"), Some("html"));
-    let text = pdf_text(&reply.body);
-    assert!(text.contains("Article") && !text.contains("Menu"));
+    let text = pdf_extracted_text(&reply.body);
+    assert!(text.contains("Article") && !text.contains("Menu"), "{text}");
     // In compat mode, `pdf` is an unknown writer.
     let reply = raw_post(&server, "/v1/convert?to=pdf&compat=pandoc-3.13", b"x");
     assert_eq!(reply.status, 400);
@@ -1236,8 +1207,8 @@ fn v1_diff_writes_a_pdf_redline() {
     let body = json!({"old":"The cat sat.","new":"The dog sat.","to":"pdf","author":"Ann"});
     let reply = raw_post(&server, "/v1/diff", body.to_string().as_bytes());
     assert_pdf(&reply);
-    let text = pdf_text(&reply.body);
-    assert!(text.contains("cat") && text.contains("dog"));
+    let text = pdf_extracted_text(&reply.body);
+    assert!(text.contains("cat") && text.contains("dog"), "{text}");
 }
 
 #[test]
@@ -1613,5 +1584,59 @@ fn keep_alive_degrades_to_connection_close_under_the_cap() {
         "a freed place must permit keep-alive again"
     );
     drop(idle);
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn dense_json_payload_exceeding_max_values_is_rejected_with_400() {
+    let server = server();
+
+    // 300,000 JSON values (> MAX_JSON_VALUES = 262,144) in a ~600 KB payload
+    // (well below the 8 MiB HTTP body cap) must be rejected immediately during parsing.
+    let mut dense = String::with_capacity(620_000);
+    dense.push_str(r#"{"text":"hi","variables":{"a":["#);
+    for i in 0..300_000 {
+        if i > 0 {
+            dense.push(',');
+        }
+        dense.push('1');
+    }
+    dense.push_str("]}}");
+
+    let reply = request(
+        &server,
+        format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\n\r\n{dense}",
+            dense.len(),
+        ),
+    );
+    assert_eq!(
+        (reply.status, reply.body()),
+        (400, "The JSON request has too many values.")
+    );
+
+    // Same limit enforced cumulatively across `/batch` items during prefix parsing.
+    let mut item = String::with_capacity(310_000);
+    item.push_str(r#"{"text":"hi","variables":{"a":["#);
+    for i in 0..150_000 {
+        if i > 0 {
+            item.push(',');
+        }
+        item.push('1');
+    }
+    item.push_str("]}}");
+    let batch_body = format!("[{item},{item}]");
+    let reply = request(
+        &server,
+        format!(
+            "POST /batch HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\n\r\n{batch_body}",
+            batch_body.len(),
+        ),
+    );
+    assert_eq!(
+        (reply.status, reply.body()),
+        (400, "The JSON request has too many values.")
+    );
+
     server.shutdown().unwrap();
 }
