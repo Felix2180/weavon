@@ -473,17 +473,6 @@ jobs:
 
           meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version=1", "--no-deps"], text=True))
           pkgs = {p["name"]: p for p in meta["packages"] if p["publish"] != [] and p["name"] != "weavon-harness"}
-          deps = {n: {d["name"] for d in p["dependencies"] if d["name"] in pkgs and d.get("kind") != "dev"} for n, p in pkgs.items()}
-          order = []
-          while deps:
-              ready = sorted(n for n, ds in deps.items() if not ds)
-              if not ready:
-                  sys.exit(f"cycle in workspace dependencies: {deps}")
-              for n in ready:
-                  order.append(n)
-                  deps.pop(n)
-              for ds in deps.values():
-                  ds.difference_update(ready)
 
           def already_published(name, version):
               req = urllib.request.Request(
@@ -498,40 +487,40 @@ jobs:
                       return False
                   raise
 
-          for name in order:
-              ver = pkgs[name]["version"]
-              if already_published(name, ver):
-                  print(f"skip {name} {ver} (already on crates.io)", flush=True)
+          while True:
+              published = []
+              remaining = []
+              for name in sorted(pkgs):
+                  if already_published(name, pkgs[name]["version"]):
+                      published.append(name)
+                  else:
+                      remaining.append(name)
+              print(f"crates.io status: {len(published)} published, {len(remaining)} remaining", flush=True)
+              if not remaining:
+                  print("All workspace crates are published on crates.io.", flush=True)
+                  break
+              cmd = ["cargo", "publish", "--workspace", "--locked", "--exclude", "weavon-harness"]
+              for name in published:
+                  cmd.extend(["--exclude", name])
+              print(f"running: cargo publish --workspace --locked (excluding {len(published)} already published)", flush=True)
+              proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              print(proc.stdout, flush=True)
+              if proc.returncode == 0:
+                  break
+              if "429 Too Many Requests" in proc.stdout:
+                  m = re.search(r"Please try again after ([^\n]+ GMT)", proc.stdout)
+                  wait = 90
+                  if m:
+                      target = email.utils.parsedate_to_datetime(m.group(1))
+                      now = datetime.datetime.now(datetime.timezone.utc)
+                      wait = max(15, min(900, int((target - now).total_seconds()) + 10))
+                  print(f"crates.io rate limit hit; sleeping {wait}s before retrying remaining crates", flush=True)
+                  time.sleep(wait)
                   continue
-              has_ws_dev_dep = any(
-                  d["name"] in pkgs and d.get("kind") == "dev"
-                  for d in pkgs[name]["dependencies"]
-              )
-              cmd = ["cargo", "publish", "-p", name, "--locked"]
-              if has_ws_dev_dep:
-                  cmd.append("--no-verify")
-              while True:
-                  print(f"publishing {name} {ver}...", flush=True)
-                  proc = subprocess.run(
-                      cmd,
-                      stdout=subprocess.PIPE,
-                      stderr=subprocess.STDOUT,
-                      text=True,
-                  )
-                  print(proc.stdout, flush=True)
-                  if proc.returncode == 0 or "already exists on crates.io" in proc.stdout or "already uploaded" in proc.stdout:
-                      break
-                  if "429 Too Many Requests" in proc.stdout:
-                      m = re.search(r"Please try again after ([^\n]+ GMT)", proc.stdout)
-                      wait = 90
-                      if m:
-                          target = email.utils.parsedate_to_datetime(m.group(1))
-                          now = datetime.datetime.now(datetime.timezone.utc)
-                          wait = max(15, min(900, int((target - now).total_seconds()) + 10))
-                      print(f"crates.io rate limit hit; sleeping {wait}s before retrying {name}", flush=True)
-                      time.sleep(wait)
-                      continue
-                  sys.exit(proc.returncode)
+              if "already exists on crates.io" in proc.stdout or "already uploaded" in proc.stdout:
+                  time.sleep(10)
+                  continue
+              sys.exit(proc.returncode)
           PY
 
   publish-vscode:
