@@ -338,6 +338,298 @@ fn series_and_row_limits_prevent_dos() {
     assert!(err.contains("series limit"), "{err}");
 }
 
+#[test]
+fn root_confinement_fails_closed_on_canonicalize_errors() {
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use weavon_ast::Text;
+    use weavon_core::{Host, PathKind};
+
+    struct CanonFailHost {
+        fail_root: bool,
+        read_called: Arc<AtomicBool>,
+    }
+
+    impl Host for CanonFailHost {
+        fn working_directory(&mut self) -> io::Result<Text> {
+            Ok(Text::from("/workspace"))
+        }
+        fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
+            if self.fail_root || path.ends_with("data.csv") {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 path"));
+            }
+            Ok(Text::from(path))
+        }
+        fn path_kind(&mut self, _path: &str, _follow_links: bool) -> io::Result<PathKind> {
+            Ok(PathKind::File)
+        }
+        fn is_regular_file(&mut self, _path: &str) -> io::Result<bool> {
+            Ok(true)
+        }
+        fn read_file(&mut self, _path: &str) -> io::Result<Vec<u8>> {
+            self.read_called.store(true, Ordering::SeqCst);
+            Ok(b"A,B\n1,2\n".to_vec())
+        }
+    }
+
+    for fail_root in [false, true] {
+        let read_called = Arc::new(AtomicBool::new(false));
+        let host = CanonFailHost {
+            fail_root,
+            read_called: Arc::clone(&read_called),
+        };
+        let mut ctx = Context::new(Box::new(host));
+        let opts = ChartOptions {
+            root: Some("/workspace".to_owned()),
+            base_dir: Some("/workspace".to_owned()),
+            ..ChartOptions::default()
+        };
+        let err = render_chart_svg("type: bar\nsource: data.csv\n", &opts, &mut ctx).unwrap_err();
+        assert!(
+            err.contains("cannot resolve"),
+            "fail_root={fail_root}: {err}"
+        );
+        assert!(
+            !read_called.load(Ordering::SeqCst),
+            "fail_root={fail_root}: read must never be invoked when canonicalization fails"
+        );
+    }
+}
+
+#[test]
+fn special_files_are_rejected_before_reading() {
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use weavon_core::{Host, PathKind};
+
+    struct SpecialFileHost {
+        read_called: Arc<AtomicBool>,
+    }
+
+    impl Host for SpecialFileHost {
+        fn path_kind(&mut self, _path: &str, _follow_links: bool) -> io::Result<PathKind> {
+            Ok(PathKind::File)
+        }
+        fn is_regular_file(&mut self, _path: &str) -> io::Result<bool> {
+            Ok(false)
+        }
+        fn read_file(&mut self, _path: &str) -> io::Result<Vec<u8>> {
+            self.read_called.store(true, Ordering::SeqCst);
+            Ok(b"A,B\n1,2\n".to_vec())
+        }
+    }
+
+    let read_called = Arc::new(AtomicBool::new(false));
+    let mut ctx = Context::new(Box::new(SpecialFileHost {
+        read_called: Arc::clone(&read_called),
+    }));
+    let err = render_chart_svg(
+        "type: bar\nsource: pipe.csv\n",
+        &ChartOptions::default(),
+        &mut ctx,
+    )
+    .unwrap_err();
+    assert!(err.contains("not a regular file"), "{err}");
+    assert!(!read_called.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[test]
+fn real_unix_fifo_is_rejected_without_blocking() {
+    let name = format!("weavon-chart-fifo-{}", std::process::id());
+    let Some((dir, fifo)) = [std::env::temp_dir(), std::path::PathBuf::from("/tmp")]
+        .into_iter()
+        .find_map(|base| {
+            let d = base.join(&name);
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).ok()?;
+            let p = d.join("stream.csv");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&p)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .ok()?;
+            if status.success() {
+                Some((d, p))
+            } else {
+                let _ = std::fs::remove_dir_all(&d);
+                None
+            }
+        })
+    else {
+        return;
+    };
+
+    let start = std::time::Instant::now();
+    let mut ctx = Context::new(Box::new(weavon_core::NativeHost));
+    let opts = ChartOptions {
+        base_dir: Some(dir.to_string_lossy().into_owned()),
+        root: Some(dir.to_string_lossy().into_owned()),
+        ..ChartOptions::default()
+    };
+    let err = render_chart_svg("type: bar\nsource: stream.csv\n", &opts, &mut ctx).unwrap_err();
+    let _ = std::fs::remove_file(&fifo);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(err.contains("not a regular file"), "{err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "FIFO check must not block"
+    );
+}
+
+#[test]
+fn sparse_json_column_count_is_bounded() {
+    let mut json = String::from("[");
+    for i in 0..400 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!("{{\"k{i}\":{i}}}"));
+    }
+    json.push(']');
+
+    let mut host = PureHost::default();
+    host.files.insert("sparse.json".into(), json.into_bytes());
+    let mut ctx = Context::new(Box::new(host));
+    let err = render_chart_svg(
+        "type: bar\nsource: sparse.json\n",
+        &ChartOptions::default(),
+        &mut ctx,
+    )
+    .unwrap_err();
+    assert!(err.contains("column limit"), "{err}");
+}
+
+#[test]
+fn extreme_floats_tiny_ticks_and_non_finite_scatter_x_are_handled() {
+    // Overflowing span [-1e308, 1e308] fails cleanly rather than emitting NaN/Inf.
+    let mut ctx = Context::pure();
+    let err = render_chart_svg(
+        "type: line\nseries:\n  - name: Extreme\n    values: [-1e308, 1e308]\n",
+        &ChartOptions::default(),
+        &mut ctx,
+    )
+    .unwrap_err();
+    assert!(err.contains("finite"), "{err}");
+
+    // Tiny distinct intervals format distinctly (scientific notation, not repeated "0").
+    let tiny_svg = render_inline(
+        "type: line\nlabels: [A, B, C]\nseries:\n  - name: Micro\n    values: [1e-6, 2e-6, 3e-6]\n",
+    );
+    assert_svg(&tiny_svg);
+    assert!(tiny_svg.contains("e-6<"), "{tiny_svg}");
+
+    // Non-finite X values in scatter plots are skipped cleanly.
+    let chart = ResolvedChart {
+        kind: ChartKind::Scatter,
+        title: Some("Clean Scatter".to_owned()),
+        x_label: None,
+        y_label: None,
+        width: 640.0,
+        height: 380.0,
+        show_grid: true,
+        show_legend: Some(false),
+        labels: Vec::new(),
+        series: vec![Series {
+            name: "Pts".to_owned(),
+            color: None,
+            points: vec![
+                (1.0, 2.0),
+                (f64::NAN, 5.0),
+                (f64::INFINITY, 6.0),
+                (3.0, 4.0),
+            ],
+        }],
+    };
+    let scatter_svg = render::render_chart(&chart).unwrap();
+    assert_svg(&scatter_svg);
+    assert_eq!(scatter_svg.matches("<circle ").count(), 2, "{scatter_svg}");
+}
+
+#[test]
+fn bar_chart_pair_inputs_render_all_bars_inside_plot() {
+    for spec in [
+        "type: bar\ndata: [[1, 10], [2, 20], [3, 30]]\n",
+        "type: bar\nseries:\n  - name: S\n    values: [[1, 10], [2, 20], [3, 30]]\n",
+    ] {
+        let svg = render_inline(spec);
+        assert_svg(&svg);
+        for lbl in [">1<", ">2<", ">3<"] {
+            assert!(svg.contains(lbl), "{lbl}: {svg}");
+        }
+        // Extract all bar rects (skip white backdrop which starts at x="0").
+        let bar_xs: Vec<f64> = svg
+            .lines()
+            .filter(|line| line.starts_with("<rect ") && !line.contains("fill=\"#ffffff\""))
+            .map(|line| {
+                let start = line.find("x=\"").unwrap() + 3;
+                let end = line[start..].find('"').unwrap() + start;
+                line[start..end].parse::<f64>().unwrap()
+            })
+            .collect();
+        assert_eq!(bar_xs.len(), 3, "{svg}");
+        for &bx in &bar_xs {
+            assert!(
+                (40.0..616.0).contains(&bx),
+                "bar x={bx} outside plot area in {svg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn csv_tsv_and_json_row_limits_are_consistent_with_and_without_headers() {
+    let csv_no_hdr = b"A,10\nB,20\nC,30\nD,40\n";
+    let tsv_no_hdr = b"A\t10\nB\t20\nC\t30\nD\t40\n";
+    let json_arr_no_hdr = br#"[["A",10],["B",20],["C",30],["D",40]]"#;
+    let json_obj = br#"[{"x":"A","y":10},{"x":"B","y":20},{"x":"C","y":30},{"x":"D","y":40}]"#;
+
+    let count_bars = |svg: &str| {
+        svg.lines()
+            .filter(|l| l.starts_with("<rect ") && !l.contains("fill=\"#ffffff\""))
+            .count()
+    };
+
+    for (name, bytes, header) in [
+        ("h.csv", csv_no_hdr.as_slice(), false),
+        ("h.tsv", tsv_no_hdr.as_slice(), false),
+        ("arr.json", json_arr_no_hdr.as_slice(), false),
+        ("obj.json", json_obj.as_slice(), true),
+    ] {
+        let mut host = PureHost::default();
+        host.files.insert(name.into(), bytes.to_vec());
+        let mut ctx = Context::new(Box::new(host));
+
+        // limit: 0 must reject with no data rows.
+        let spec0 = format!("type: bar\nsource: {name}\nheader: {header}\nlimit: 0\n");
+        let err = render_chart_svg(&spec0, &ChartOptions::default(), &mut ctx).unwrap_err();
+        assert!(err.contains("no data rows"), "{name}: {err}");
+
+        // limit: 2 must render exactly 2 bars (not 3!).
+        let spec2 = format!("type: bar\nsource: {name}\nheader: {header}\nlimit: 2\n");
+        let svg = render_chart_svg(&spec2, &ChartOptions::default(), &mut ctx).unwrap();
+        assert_svg(&svg);
+        assert_eq!(count_bars(&svg), 2, "{name}: {svg}");
+        assert!(svg.contains(">A<") && svg.contains(">B<"), "{name}: {svg}");
+        assert!(!svg.contains(">C<"), "{name}: {svg}");
+    }
+}
+
+#[test]
+fn svg_text_strips_xml_forbidden_noncharacters_in_charts() {
+    let svg = render_inline(
+        r#"{"type":"bar","title":"Safe\uFFFE\uFFFFTitle","labels":["A\uFFFE"],"series":[{"name":"S","values":[5]}]}"#,
+    );
+    assert_svg(&svg);
+    assert!(
+        !svg.contains('\u{FFFE}') && !svg.contains('\u{FFFF}'),
+        "{svg}"
+    );
+    assert!(svg.contains("SafeTitle"), "{svg}");
+}
+
 #[cfg(feature = "format-office")]
 fn minimal_xlsx() -> Vec<u8> {
     const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";

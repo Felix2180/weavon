@@ -4,8 +4,10 @@
 //! containment (`include::is_within` + `canonical_path`), then reuses the
 //! existing tabular parsers (`weavon-tabular`, `weavon-office`, `weavon-ast::json`).
 
+use std::collections::HashMap;
+
 use weavon_ast::json::{JsonKind, JsonTape};
-use weavon_core::Context;
+use weavon_core::{Context, PathKind};
 
 use super::parse::{MAX_TEXT_CHARS, SourceSpec};
 use super::{ChartKind, ChartOptions, Series};
@@ -44,11 +46,13 @@ pub(crate) fn load_external_source(
         check_within_root(&spec.path, &resolved, &base_dir, options, context)?;
     }
 
+    ensure_regular_file(&spec.path, &resolved, context)?;
+
     let limit = MAX_DATA_FILE_BYTES
         .min(usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX));
     let bytes = context
         .host()
-        .read_file_limited(&resolved, limit)
+        .read_regular_file(&resolved, Some(limit))
         .map_err(|err| format!("cannot read chart data source '{}': {err}", spec.path))?;
 
     let fmt = detect_format(&spec.path, spec.format.as_deref())
@@ -63,7 +67,7 @@ pub(crate) fn load_external_source(
         }
         ExternalFormat::Tsv => parse_delimited_rows(&bytes, b'\t', None, spec, max_rows, context)?,
         ExternalFormat::Xlsx => parse_xlsx_rows(&bytes, spec, max_rows, context)?,
-        ExternalFormat::Json => parse_json_rows(&bytes, spec, max_rows)?,
+        ExternalFormat::Json => parse_json_rows(&bytes, spec, max_rows, options)?,
     };
 
     if rows.is_empty() {
@@ -119,19 +123,88 @@ fn check_within_root(
     };
     let abs_root = make_abs(&root);
     let abs_target = make_abs(resolved);
-    let mut inside = !is_absolute_path(raw_file) && is_within(&abs_target, &abs_root);
-    if inside && let Ok(canon_root) = context.host().canonical_path(&abs_root) {
-        match context.host().canonical_path(&abs_target) {
-            Ok(canon_target) => inside = is_within(&canon_target, &canon_root),
-            Err(err) => inside = err.kind() != std::io::ErrorKind::PermissionDenied,
+    if is_absolute_path(raw_file) {
+        return Err(format!(
+            "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
+        ));
+    }
+    match context.host().canonical_path(&abs_root) {
+        Ok(canon_root) => match context.host().canonical_path(&abs_target) {
+            Ok(canon_target) => {
+                if is_within(&canon_target, &canon_root) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
+                    ))
+                }
+            }
+            Err(err) => Err(format!(
+                "cannot resolve chart data source '{raw_file}' within allowed root '{abs_root}': {err}"
+            )),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            if is_within(&abs_target, &abs_root) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
+                ))
+            }
+        }
+        Err(err) => Err(format!(
+            "cannot resolve allowed root '{abs_root}' for chart data source '{raw_file}': {err}"
+        )),
+    }
+}
+
+fn ensure_regular_file(
+    raw_file: &str,
+    resolved: &str,
+    context: &mut Context,
+) -> std::result::Result<(), String> {
+    match context.host().path_kind(resolved, true) {
+        Ok(PathKind::File) => {}
+        Ok(PathKind::Directory) => {
+            return Err(format!(
+                "chart data source '{raw_file}' is a directory, not a regular file"
+            ));
+        }
+        Ok(PathKind::Missing) => {
+            return Err(format!("chart data source '{raw_file}' was not found"));
+        }
+        Ok(PathKind::SymbolicLink) => {
+            return Err(format!(
+                "chart data source '{raw_file}' is not a regular file"
+            ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "cannot inspect chart data source '{raw_file}': {err}"
+            ));
         }
     }
-    if inside {
-        Ok(())
-    } else {
-        Err(format!(
-            "chart data source '{raw_file}' is outside the allowed root '{abs_root}'"
-        ))
+    let check_target = match context.host().path_kind(resolved, false) {
+        Ok(PathKind::SymbolicLink) => match context.host().canonical_path(resolved) {
+            Ok(target) => target.into_string(),
+            Err(err) => {
+                return Err(format!(
+                    "cannot resolve chart data source '{raw_file}': {err}"
+                ));
+            }
+        },
+        _ => resolved.to_owned(),
+    };
+    match context.host().is_regular_file(&check_target) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "chart data source '{raw_file}' is not a regular file (special files such as FIFOs, sockets, and devices are not allowed)"
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        Err(err) => Err(format!(
+            "cannot inspect chart data source '{raw_file}': {err}"
+        )),
     }
 }
 
@@ -148,6 +221,9 @@ fn parse_delimited_rows(
         use std::ops::ControlFlow;
         let decoded = crate::include::data::decode_delimited_bytes(bytes, &spec.path, context)
             .map_err(|e| e.to_string())?;
+        if max_rows == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let csv_opts = weavon_tabular::CsvOptions {
             delimiter,
             quote,
@@ -192,6 +268,9 @@ fn parse_xlsx_rows(
             ),
             None => None,
         };
+        if max_rows == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let row_cap = Some(if spec.header {
             max_rows.saturating_add(1)
         } else {
@@ -228,6 +307,7 @@ fn parse_json_rows(
     bytes: &[u8],
     spec: &SourceSpec,
     max_rows: usize,
+    options: &ChartOptions,
 ) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let tape = JsonTape::parse_with_max_values(bytes, 500_000)
@@ -236,16 +316,40 @@ fn parse_json_rows(
     let Some(items) = root.as_array() else {
         return Err(format!("'{}': expected a JSON array", spec.path));
     };
-    let slice: Vec<_> = items.take(max_rows.saturating_add(1)).collect();
+    if max_rows == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let max_cols = options.max_series.saturating_mul(4).saturating_add(16);
+    let row_cap = if spec.header {
+        max_rows.saturating_add(1)
+    } else {
+        max_rows
+    };
+    let slice: Vec<_> = items.take(row_cap).collect();
     let Some(first) = slice.first() else {
         return Ok((Vec::new(), Vec::new()));
     };
     match first.kind() {
         JsonKind::Object => {
-            let mut headers = Vec::new();
+            let mut headers: Vec<String> = Vec::new();
+            let mut header_idx: HashMap<&str, usize> = HashMap::new();
             for item in slice.iter().take(max_rows) {
+                if item.kind() != JsonKind::Object {
+                    return Err(format!(
+                        "'{}': JSON array items must all be objects",
+                        spec.path
+                    ));
+                }
                 for (k, _) in item.entries() {
-                    if !headers.iter().any(|h: &String| h == k) {
+                    if !header_idx.contains_key(k) {
+                        if headers.len() >= max_cols {
+                            return Err(format!(
+                                "chart data source '{}' has more than {max_cols} columns (the column limit)",
+                                spec.path
+                            ));
+                        }
+                        let idx = headers.len();
+                        header_idx.insert(k, idx);
                         headers.push(k.to_owned());
                     }
                 }
@@ -254,7 +358,7 @@ fn parse_json_rows(
             for item in slice.iter().take(max_rows) {
                 let mut row = vec![String::new(); headers.len()];
                 for (k, v) in item.entries() {
-                    if let Some(pos) = headers.iter().position(|h| h == k) {
+                    if let Some(&pos) = header_idx.get(k) {
                         row[pos] = format_json_cell(v);
                     }
                 }
@@ -263,10 +367,26 @@ fn parse_json_rows(
             Ok((headers, rows))
         }
         JsonKind::Array => {
-            let text_rows: Vec<Vec<String>> = slice
-                .iter()
-                .map(|item| item.items().map(format_json_cell).collect())
-                .collect();
+            let mut text_rows: Vec<Vec<String>> = Vec::with_capacity(slice.len());
+            for item in &slice {
+                if item.kind() != JsonKind::Array {
+                    return Err(format!(
+                        "'{}': JSON array items must all be arrays",
+                        spec.path
+                    ));
+                }
+                let mut row = Vec::new();
+                for cell in item.items() {
+                    if row.len() >= max_cols {
+                        return Err(format!(
+                            "chart data source '{}' has more than {max_cols} columns (the column limit)",
+                            spec.path
+                        ));
+                    }
+                    row.push(format_json_cell(cell));
+                }
+                text_rows.push(row);
+            }
             split_header(text_rows, spec.header)
         }
         _ => Err(format!(
@@ -363,13 +483,17 @@ fn build_series_from_table(
     for (row_idx, row) in rows.iter().enumerate() {
         let x_cell = row.get(x_idx).map_or("", String::as_str).trim();
         let x_val = if kind == ChartKind::Scatter {
-            x_cell.parse::<f64>().map_err(|_| {
+            let x = x_cell.parse::<f64>().map_err(|_| {
                 format!(
                     "row {} in '{}' has non-numeric scatter x value '{x_cell}'",
                     row_idx + 1,
                     spec.path
                 )
-            })?
+            })?;
+            if !x.is_finite() {
+                continue;
+            }
+            x
         } else {
             if x_cell.chars().count() > MAX_TEXT_CHARS {
                 return Err(format!(

@@ -251,7 +251,7 @@ pub(crate) fn render_state(
         let fail = |msg: String| format!("line {line_number}: {msg}");
 
         if in_note {
-            if line.eq_ignore_ascii_case("end note") {
+            if is_end_note(line) {
                 in_note = false;
             }
             continue;
@@ -372,6 +372,9 @@ pub(crate) fn render_state(
         return Err(fail(format!("cannot read state statement '{shown}'")));
     }
 
+    if in_note {
+        return Err("a note block has no closing 'end note'".to_owned());
+    }
     if stack.len() > 1 {
         return Err("a composite state has no closing '}'".to_owned());
     }
@@ -656,6 +659,13 @@ fn state_boundary(
         return (center.0 + dx * r / dist, center.1 + dy * r / dist);
     }
     rect_boundary(size, center, toward)
+}
+
+fn is_end_note(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next().is_some_and(|w| w.eq_ignore_ascii_case("end"))
+        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("note"))
+        && words.next().is_none()
 }
 
 fn strip_comment(line: &str) -> &str {

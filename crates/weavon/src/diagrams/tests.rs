@@ -1086,3 +1086,78 @@ gantt
         .is_err()
     );
 }
+
+#[test]
+fn gantt_unicode_task_ids_and_extreme_durations_are_safe() {
+    // Multibyte UTF-8 task IDs must never panic in duration parsing.
+    let unicode_gantt = "\
+gantt
+    dateFormat YYYY-MM-DD
+    設計 :done, 開発, 2026-01-01, 5d
+    検証 :active, テスト, after 開発, 3d
+    出荷 :milestone, 🚀, after テスト, 0d
+";
+    let svg = render("mermaid", unicode_gantt);
+    assert_svg(&svg);
+    assert!(svg.contains(">設計<") && svg.contains(">検証<"), "{svg}");
+
+    // Extreme durations must be rejected cleanly (no NaN/Inf or i64 overflow panic).
+    for extreme in [
+        "gantt\n  dateFormat YYYY-MM-DD\n  Huge : 2026-01-01, 1e308y\n",
+        "gantt\n  dateFormat YYYY-MM-DD\n  Huge : 2026-01-01, 999999999d\n",
+        "gantt\n  Huge : 1e309d\n",
+    ] {
+        let err = render_diagram_svg("mermaid", extreme, &DiagramOptions::default()).unwrap_err();
+        assert!(
+            err.contains("limit") || err.contains("range"),
+            "{extreme} -> {err}"
+        );
+    }
+}
+
+#[test]
+fn svg_escape_strips_xml_1_0_forbidden_characters() {
+    let escaped = svg::escape("ok\u{FFFE}\u{FFFF}\x00\x08\x0B\x0C\x1F\t!");
+    assert_eq!(escaped, "ok\t!");
+    let svg = render("mermaid", "flowchart TD\nA[Hi\u{FFFE}There\u{FFFF}]-->B");
+    assert_svg(&svg);
+    assert!(
+        !svg.contains('\u{FFFE}') && !svg.contains('\u{FFFF}'),
+        "{svg}"
+    );
+    assert!(svg.contains(">HiThere<"), "{svg}");
+}
+
+#[test]
+fn class_unclosed_namespace_and_state_unclosed_note_return_errors() {
+    let ns_err = render_diagram_svg(
+        "mermaid",
+        "classDiagram\nnamespace Core {\n  class Engine\n",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(ns_err.contains("closing '}'"), "{ns_err}");
+
+    let note_err = render_diagram_svg(
+        "mermaid",
+        "stateDiagram-v2\n  A --> B\n  note right of A\n    Unclosed note body\n",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(note_err.contains("end note"), "{note_err}");
+
+    // Properly closed namespace and note still render cleanly.
+    let closed_ns = render(
+        "mermaid",
+        "classDiagram\nnamespace Core {\n  class Engine\n}\n",
+    );
+    assert_svg(&closed_ns);
+    assert!(closed_ns.contains(">Core<") && closed_ns.contains(">Engine<"));
+
+    let closed_note = render(
+        "mermaid",
+        "stateDiagram-v2\n  A --> B\n  note right of A\n    Closed note\n  end note\n",
+    );
+    assert_svg(&closed_note);
+    assert!(closed_note.contains(">A<") && closed_note.contains(">B<"));
+}

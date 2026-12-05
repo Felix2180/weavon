@@ -33,35 +33,62 @@ fn compute_nice_scale(
     raw_max: f64,
     target_ticks: usize,
     anchor_zero: bool,
-) -> AxisScale {
+) -> std::result::Result<AxisScale, String> {
+    if !raw_min.is_finite() || !raw_max.is_finite() {
+        return Err("the chart has non-finite numeric values".to_owned());
+    }
     let mut lo = raw_min;
     let mut hi = raw_max;
     if anchor_zero {
         lo = lo.min(0.0);
         hi = hi.max(0.0);
     }
-    if (hi - lo).abs() < 1e-12 {
-        let delta = if lo.abs() < 1e-9 { 1.0 } else { lo.abs() * 0.2 };
+    let initial_span = hi - lo;
+    if !initial_span.is_finite() {
+        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+    }
+    let equal_tol = 1e-12 * lo.abs().max(hi.abs());
+    if initial_span <= equal_tol {
+        let delta = if lo.abs() < 1e-12 {
+            1.0
+        } else {
+            lo.abs() * 0.2
+        };
         if anchor_zero && lo >= 0.0 {
             lo = 0.0;
-            hi = (raw_max + delta).max(1.0);
+            hi = if raw_max == 0.0 { 1.0 } else { raw_max + delta };
         } else if anchor_zero && hi <= 0.0 {
-            lo = (raw_min - delta).min(-1.0);
+            lo = if raw_min == 0.0 {
+                -1.0
+            } else {
+                raw_min - delta
+            };
             hi = 0.0;
         } else {
             lo -= delta;
             hi += delta;
         }
     } else if !anchor_zero {
-        let pad = (hi - lo) * 0.05;
+        let pad = initial_span * 0.05;
         lo -= pad;
         hi += pad;
     }
 
-    let range = (hi - lo).max(1e-12);
+    let range = hi - lo;
+    if !lo.is_finite() || !hi.is_finite() || !range.is_finite() || range <= 0.0 {
+        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+    }
     let step = nice_step(range / target_ticks.max(2) as f64);
+    if !step.is_finite() || step <= 0.0 {
+        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+    }
     let tick_min = (lo / step).floor() * step;
     let tick_max = (hi / step).ceil() * step;
+    let tick_span = tick_max - tick_min;
+    if !tick_min.is_finite() || !tick_max.is_finite() || !tick_span.is_finite() || tick_span <= 0.0
+    {
+        return Err("the chart data range exceeds finite numeric bounds".to_owned());
+    }
 
     let mut ticks = Vec::new();
     let mut cur = tick_min;
@@ -69,18 +96,22 @@ fn compute_nice_scale(
     while cur <= tick_max + step * 0.25 && guard < 16 {
         let cleaned = if cur.abs() < step * 1e-6 { 0.0 } else { cur };
         ticks.push(cleaned);
-        cur += step;
+        let next = cur + step;
+        if !next.is_finite() || next <= cur {
+            break;
+        }
+        cur = next;
         guard += 1;
     }
     if ticks.len() < 2 {
         ticks = vec![tick_min, tick_max];
     }
-    AxisScale {
+    Ok(AxisScale {
         min: tick_min,
         max: tick_max,
         step,
         ticks,
-    }
+    })
 }
 
 /// Rounds `rough` up to a nice interval in `{1, 2, 5} * 10^k`.
@@ -104,29 +135,61 @@ pub(crate) fn nice_step(rough: f64) -> f64 {
 }
 
 fn format_tick(val: f64, step: f64) -> String {
-    if val.abs() < step * 1e-6 {
+    if !val.is_finite() || val == 0.0 || val.abs() < step * 1e-6 {
         return "0".to_owned();
     }
     let abs = val.abs();
-    if abs >= 1_000_000_000.0 {
+    if abs >= 1e12 {
+        return format_sci(val, step);
+    }
+    if abs >= 1_000_000_000.0 && step >= 100_000_000.0 {
         return format_suffix(val / 1_000_000_000.0, "B");
     }
-    if abs >= 1_000_000.0 {
+    if abs >= 1_000_000.0 && step >= 100_000.0 {
         return format_suffix(val / 1_000_000.0, "M");
     }
-    if abs >= 10_000.0 {
+    if abs >= 10_000.0 && step >= 100.0 {
         return format_suffix(val / 1_000.0, "k");
+    }
+    if abs < 1e-4 {
+        return format_sci(val, step);
     }
     let decimals = if step >= 1.0 {
         0usize
     } else {
-        ((-step.log10()).ceil().max(0.0) as usize).min(4)
+        ((-step.log10()).ceil().max(0.0) as usize).min(12)
     };
     let s = format!("{val:.decimals$}");
     if decimals > 0 {
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed.is_empty() || trimmed == "-0" {
+            "0".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
     } else {
         s
+    }
+}
+
+fn format_sci(val: f64, step: f64) -> String {
+    let exp = val.abs().log10().floor();
+    let step_exp = if step > 0.0 && step.is_finite() {
+        step.log10().floor()
+    } else {
+        exp
+    };
+    let prec = ((exp - step_exp).max(0.0) as usize).min(6);
+    let raw = format!("{val:.prec$e}");
+    if let Some((mantissa, exponent)) = raw.split_once('e') {
+        let trimmed = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        format!("{trimmed}e{exponent}")
+    } else {
+        raw
     }
 }
 
@@ -161,12 +224,12 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
     }
 
     let anchor_zero = matches!(chart.kind, ChartKind::Bar | ChartKind::Area);
-    let y_scale = compute_nice_scale(y_min, y_max, 5, anchor_zero);
+    let y_scale = compute_nice_scale(y_min, y_max, 5, anchor_zero)?;
     let categorical_x = chart.kind == ChartKind::Bar || !chart.labels.is_empty();
     let x_scale = if categorical_x {
         None
     } else {
-        Some(compute_nice_scale(x_min, x_max, 6, false))
+        Some(compute_nice_scale(x_min, x_max, 6, false)?)
     };
 
     let width = chart.width;
@@ -211,7 +274,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
     let plot_w = (width - margin_left - margin_right).max(80.0);
     let plot_h = (height - margin_top - margin_bottom).max(60.0);
 
-    let y_span = (y_scale.max - y_scale.min).max(1e-12);
+    let y_span = y_scale.max - y_scale.min;
     let map_y = |v: f64| plot_y + plot_h - ((v - y_scale.min) / y_span) * plot_h;
     let zero_y = map_y(0.0_f64.clamp(y_scale.min, y_scale.max));
 
@@ -357,7 +420,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
 
     // Vertical gridlines & X ticks.
     if let Some(xs) = &x_scale {
-        let x_span = (xs.max - xs.min).max(1e-12);
+        let x_span = xs.max - xs.min;
         let map_x = |v: f64| plot_x + ((v - xs.min) / x_span) * plot_w;
         for &tick_val in &xs.ticks {
             let px = map_x(tick_val);
@@ -457,8 +520,21 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
             let bar_w = ((group_w - gap * (s_count - 1) as f64) / s_count as f64).max(2.0);
             for (s_idx, s) in chart.series.iter().enumerate() {
                 let color = series_color(s_idx, s.color.as_deref());
-                for &(cat_f, y_val) in &s.points {
-                    let cat_i = cat_f.round().max(0.0) as usize;
+                let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
+                    cat_f.is_finite()
+                        && cat_f >= -1e-6
+                        && (cat_f - cat_f.round()).abs() < 1e-6
+                        && (cat_f.round() as usize) < cat_count
+                });
+                for (pt_idx, &(cat_f, y_val)) in s.points.iter().enumerate() {
+                    if !y_val.is_finite() {
+                        continue;
+                    }
+                    let cat_i = if use_slot_x {
+                        cat_f.round() as usize
+                    } else {
+                        pt_idx.min(cat_count - 1)
+                    };
                     let group_left = plot_x + (cat_i as f64 + 0.5) * slot_w - group_w / 2.0;
                     let bx = group_left + s_idx as f64 * (bar_w + gap);
                     let py = map_y(y_val);
@@ -496,24 +572,36 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
                         .unwrap_or(1),
                 )
                 .max(1);
-            let map_point = |(x, y): (f64, f64)| -> (f64, f64) {
-                let px = if let Some(xs) = &x_scale {
-                    let x_span = (xs.max - xs.min).max(1e-12);
-                    plot_x + ((x - xs.min) / x_span) * plot_w
-                } else {
-                    cat_x(
-                        chart.kind,
-                        x.round().max(0.0) as usize,
-                        cat_count,
-                        plot_x,
-                        plot_w,
-                    )
-                };
-                (px, map_y(y))
-            };
             for (s_idx, s) in chart.series.iter().enumerate() {
                 let color = series_color(s_idx, s.color.as_deref());
-                let pts: Vec<(f64, f64)> = s.points.iter().map(|&p| map_point(p)).collect();
+                let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
+                    cat_f.is_finite()
+                        && cat_f >= -1e-6
+                        && (cat_f - cat_f.round()).abs() < 1e-6
+                        && (cat_f.round() as usize) < cat_count
+                });
+                let pts: Vec<(f64, f64)> = s
+                    .points
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pt_idx, &(x, y))| {
+                        if !x.is_finite() || !y.is_finite() {
+                            return None;
+                        }
+                        let px = if let Some(xs) = &x_scale {
+                            let x_span = xs.max - xs.min;
+                            plot_x + ((x - xs.min) / x_span) * plot_w
+                        } else {
+                            let cat_i = if use_slot_x {
+                                x.round() as usize
+                            } else {
+                                pt_idx.min(cat_count - 1)
+                            };
+                            cat_x(chart.kind, cat_i, cat_count, plot_x, plot_w)
+                        };
+                        Some((px, map_y(y)))
+                    })
+                    .collect();
                 if pts.is_empty() {
                     continue;
                 }
@@ -566,10 +654,13 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String,
             let Some(xs) = &x_scale else {
                 return Err("scatter chart requires numeric x axis".to_owned());
             };
-            let x_span = (xs.max - xs.min).max(1e-12);
+            let x_span = xs.max - xs.min;
             for (s_idx, s) in chart.series.iter().enumerate() {
                 let color = series_color(s_idx, s.color.as_deref());
                 for &(x, y) in &s.points {
+                    if !x.is_finite() || !y.is_finite() {
+                        continue;
+                    }
                     let px = plot_x + ((x - xs.min) / x_span) * plot_w;
                     let py = map_y(y);
                     let _ = writeln!(

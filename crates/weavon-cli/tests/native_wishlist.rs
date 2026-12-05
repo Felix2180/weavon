@@ -2467,3 +2467,86 @@ series:
         assert!(run.stdout.contains("Inline Bar"), "{}", run.stdout);
     }
 }
+
+#[test]
+fn trusted_book_build_expands_x_charts_and_untrusted_skips_it() {
+    let work = Work::new("book-charts");
+    work.write("metrics.csv", "Quarter,Rev\nQ1,10\nQ2,25\nQ3,40\n");
+    work.write(
+        "ch1.md",
+        "# Metrics\n\n\
+```chart
+type: bar
+title: Book Inline Chart
+labels: [A, B]
+series:
+  - name: S1
+    values: [4, 9]
+```
+
+```chart
+type: line
+title: Book CSV Chart
+source: metrics.csv
+```
+",
+    );
+    work.write(
+        "weavon.yaml",
+        "\
+title: Chart Book
+chapters:
+  - ch1.md
+targets:
+  - format: html
+    output-file: index.html
+  - format: pdf
+    output-file: book.pdf
+",
+    );
+
+    // Trusted book build expands both inline and CSV charts in HTML and PDF.
+    let trusted = work.run(
+        &[
+            "build",
+            "--trust-config",
+            "--target",
+            "html,pdf",
+            "--output-dir",
+            "dist-trusted",
+        ],
+        "",
+    );
+    assert_eq!(trusted.code, 0, "{}", trusted.stderr);
+    let html = String::from_utf8(work.read("dist-trusted/index.html")).unwrap();
+    assert_eq!(
+        html.matches("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+            .count(),
+        2,
+        "{html}"
+    );
+    assert!(html.contains("Book Inline Chart"), "{html}");
+    assert!(html.contains("Book CSV Chart"), "{html}");
+    assert!(html.contains(">Q1<"), "{html}");
+    let pdf_bytes = work.read("dist-trusted/book.pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"));
+    assert!(pdf_bytes.len() > 2000);
+
+    // Untrusted book build does not expand x_charts.
+    let untrusted = work.run(
+        &[
+            "build",
+            "--target",
+            "html",
+            "--output-dir",
+            "dist-untrusted",
+        ],
+        "",
+    );
+    assert_eq!(untrusted.code, 0, "{}", untrusted.stderr);
+    let untrusted_html = String::from_utf8(work.read("dist-untrusted/index.html")).unwrap();
+    assert!(
+        !untrusted_html.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "{untrusted_html}"
+    );
+}

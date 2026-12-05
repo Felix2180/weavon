@@ -37,7 +37,7 @@ pub(crate) fn escape(text: &str) -> String {
             '\'' => out.push_str("&#39;"),
             '{' => out.push_str("&#123;"),
             '}' => out.push_str("&#125;"),
-            c if c.is_control() && c != '\t' => {}
+            c if (c.is_control() && c != '\t') || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             c => out.push(c),
         }
     }

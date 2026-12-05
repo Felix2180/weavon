@@ -323,6 +323,7 @@ fn parse_inline_data(
     // Form 1: explicit `series:` (sequence of series objects, or mapping of name -> values).
     if let Some(series_val) = root.get("series") {
         let mut series = Vec::new();
+        let mut derived_labels: Vec<String> = Vec::new();
         match series_val {
             Val::Seq(items) => {
                 if items.len() > options.max_series {
@@ -332,7 +333,10 @@ fn parse_inline_data(
                     ));
                 }
                 for (idx, item) in items.iter().enumerate() {
-                    let s = parse_series_entry(item, idx, kind, options)?;
+                    let (s, lbls) = parse_series_entry(item, idx, kind, options)?;
+                    if derived_labels.is_empty() && !lbls.is_empty() {
+                        derived_labels = lbls;
+                    }
                     series.push(s);
                 }
             }
@@ -345,7 +349,10 @@ fn parse_inline_data(
                 }
                 for (name, vals) in entries {
                     check_text_len(name)?;
-                    let points = parse_points_seq(vals, kind, options)?;
+                    let (points, lbls) = parse_points_seq(vals, kind, options)?;
+                    if derived_labels.is_empty() && !lbls.is_empty() {
+                        derived_labels = lbls;
+                    }
                     series.push(Series {
                         name: name.clone(),
                         color: None,
@@ -354,6 +361,9 @@ fn parse_inline_data(
                 }
             }
             _ => return Err("`series` must be a list or mapping".to_owned()),
+        }
+        if labels.is_empty() && !derived_labels.is_empty() {
+            labels = derived_labels;
         }
         fill_default_labels(kind, &mut labels, &series);
         return Ok((labels, series));
@@ -432,14 +442,17 @@ fn parse_series_entry(
     idx: usize,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<Series, String> {
+) -> std::result::Result<(Series, Vec<String>), String> {
     if let Val::Seq(_) = entry {
-        let points = parse_points_seq(entry, kind, options)?;
-        return Ok(Series {
-            name: format!("Series {}", idx + 1),
-            color: None,
-            points,
-        });
+        let (points, lbls) = parse_points_seq(entry, kind, options)?;
+        return Ok((
+            Series {
+                name: format!("Series {}", idx + 1),
+                color: None,
+                points,
+            },
+            lbls,
+        ));
     }
     if entry.as_map().is_none() {
         return Err(format!(
@@ -468,38 +481,54 @@ fn parse_series_entry(
             ));
         }
         let mut points = Vec::with_capacity(count);
+        let mut derived_labels = Vec::new();
         for i in 0..count {
-            let x = xs[i]
-                .as_f64()
-                .ok_or_else(|| format!("series '{name}' has non-numeric x at index {i}"))?;
             let y = ys[i]
                 .as_f64()
                 .ok_or_else(|| format!("series '{name}' has non-numeric y at index {i}"))?;
-            points.push((x, y));
+            if kind == ChartKind::Bar {
+                let lbl = xs[i].as_str().unwrap_or_else(|| (i + 1).to_string());
+                check_text_len(&lbl)?;
+                derived_labels.push(lbl);
+                points.push((i as f64, y));
+            } else {
+                let x = xs[i]
+                    .as_f64()
+                    .ok_or_else(|| format!("series '{name}' has non-numeric x at index {i}"))?;
+                points.push((x, y));
+            }
         }
-        return Ok(Series {
-            name,
-            color,
-            points,
-        });
+        return Ok((
+            Series {
+                name,
+                color,
+                points,
+            },
+            derived_labels,
+        ));
     }
 
     let raw_pts = entry
         .get_any(&["values", "data", "points"])
         .ok_or_else(|| format!("series '{name}' is missing `values` or `points`"))?;
-    let points = parse_points_seq(raw_pts, kind, options)?;
-    Ok(Series {
-        name,
-        color,
-        points,
-    })
+    let (points, lbls) = parse_points_seq(raw_pts, kind, options)?;
+    Ok((
+        Series {
+            name,
+            color,
+            points,
+        },
+        lbls,
+    ))
 }
+
+type ParsedPoints = (Vec<(f64, f64)>, Vec<String>);
 
 fn parse_points_seq(
     val: &Val,
     kind: ChartKind,
     options: &ChartOptions,
-) -> std::result::Result<Vec<(f64, f64)>, String> {
+) -> std::result::Result<ParsedPoints, String> {
     let Val::Seq(items) = val else {
         return Err("series values must be a list".to_owned());
     };
@@ -510,27 +539,45 @@ fn parse_points_seq(
         ));
     }
     let mut points = Vec::with_capacity(items.len());
+    let mut derived_labels = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         match item {
             Val::Seq(pair) if pair.len() >= 2 => {
-                let x = pair[0]
-                    .as_f64()
-                    .ok_or_else(|| format!("non-numeric x value at point {idx}"))?;
                 let y = pair[1]
                     .as_f64()
                     .ok_or_else(|| format!("non-numeric y value at point {idx}"))?;
-                points.push((x, y));
+                if kind == ChartKind::Bar {
+                    let lbl = pair[0].as_str().unwrap_or_else(|| (idx + 1).to_string());
+                    check_text_len(&lbl)?;
+                    derived_labels.push(lbl);
+                    points.push((idx as f64, y));
+                } else {
+                    let x = pair[0]
+                        .as_f64()
+                        .ok_or_else(|| format!("non-numeric x value at point {idx}"))?;
+                    points.push((x, y));
+                }
             }
             Val::Map(_) => {
-                let x = item
-                    .get("x")
-                    .and_then(Val::as_f64)
-                    .ok_or_else(|| format!("point {idx} is missing numeric `x`"))?;
                 let y = item
                     .get("y")
                     .and_then(Val::as_f64)
                     .ok_or_else(|| format!("point {idx} is missing numeric `y`"))?;
-                points.push((x, y));
+                if kind == ChartKind::Bar {
+                    let lbl = item
+                        .get("x")
+                        .and_then(Val::as_str)
+                        .ok_or_else(|| format!("point {idx} is missing `x`"))?;
+                    check_text_len(&lbl)?;
+                    derived_labels.push(lbl);
+                    points.push((idx as f64, y));
+                } else {
+                    let x = item
+                        .get("x")
+                        .and_then(Val::as_f64)
+                        .ok_or_else(|| format!("point {idx} is missing numeric `x`"))?;
+                    points.push((x, y));
+                }
             }
             _ => {
                 if kind == ChartKind::Scatter {
@@ -545,7 +592,7 @@ fn parse_points_seq(
             }
         }
     }
-    Ok(points)
+    Ok((points, derived_labels))
 }
 
 fn parse_data_field(
@@ -575,7 +622,9 @@ fn parse_data_field(
                     let x = k
                         .trim()
                         .parse::<f64>()
-                        .map_err(|_| format!("scatter chart key '{k}' must be numeric"))?;
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .ok_or_else(|| format!("scatter chart key '{k}' must be numeric"))?;
                     points.push((x, y));
                 } else {
                     labels.push(k.clone());
@@ -616,7 +665,7 @@ fn parse_data_field(
             {
                 return parse_row_objects(root, items, kind, options);
             }
-            let points = parse_points_seq(data_val, kind, options)?;
+            let (points, derived_labels) = parse_points_seq(data_val, kind, options)?;
             let series = vec![Series {
                 name: root
                     .get("name")
@@ -628,6 +677,9 @@ fn parse_data_field(
                     .and_then(|c| sanitize_color(&c)),
                 points,
             }];
+            if labels.is_empty() && !derived_labels.is_empty() {
+                labels = derived_labels;
+            }
             fill_default_labels(kind, &mut labels, &series);
             Ok((labels, series))
         }
@@ -641,6 +693,7 @@ fn parse_row_objects(
     kind: ChartKind,
     options: &ChartOptions,
 ) -> std::result::Result<(Vec<String>, Vec<Series>), String> {
+    let max_cols = options.max_series.saturating_mul(4).saturating_add(16);
     let mut keys: Vec<String> = Vec::new();
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
     for row in rows {
@@ -649,6 +702,11 @@ fn parse_row_objects(
         };
         for (k, _) in entries {
             if seen.insert(k.clone(), ()).is_none() {
+                if keys.len() >= max_cols {
+                    return Err(format!(
+                        "the chart has more than {max_cols} columns (the column limit)"
+                    ));
+                }
                 keys.push(k.clone());
             }
         }

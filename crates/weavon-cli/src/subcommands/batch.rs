@@ -26,14 +26,15 @@ use std::time::Instant;
 use weavon::ast::json::JsonWriter;
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
 use weavon::cache::{BatchCache, CachedHost};
+use weavon::charts::{ChartOptions, expand_charts};
 use weavon::config::{ResolvedConfig, TargetConfig};
 use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{LlmsEntry, clean_ast_for_llm, render_llms_txt};
 use weavon::{
-    CompatMode, Context, Error, Extension, FormatSpec, Output, Reader, ReaderOptions, Result,
-    ScopedNativeHost, Source, Sources, WriterOptions, default_extensions, formats,
+    CompatMode, Context, Error, Extension, Extensions, FormatSpec, Output, Reader, ReaderOptions,
+    Result, ScopedNativeHost, Source, Sources, WriterOptions, default_extensions, formats,
     shared::{stringify, stringify_blocks, stringify_meta},
 };
 use weavon_yaml::{
@@ -436,12 +437,14 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 .as_deref(),
         );
     let cache = BatchCache::new();
-    let assembled = assemble_book(
+    let sandboxed = cli.sandbox || !trusted;
+    let (assembled, book_extensions) = assemble_book(
         &config,
         &project_dir,
         &canonical_project_root,
         &chapters,
         trusted,
+        sandboxed,
         offline,
         &cache,
     )?;
@@ -485,11 +488,13 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             };
             let outcome = emit_book_target(
                 &assembled,
+                book_extensions,
                 &config,
                 plan,
                 &chapters,
                 &project_dir,
                 &canonical_project_root,
+                sandboxed,
                 offline,
                 &cache,
             )
@@ -1068,6 +1073,7 @@ fn clean_book_outputs(input_paths: &[PathBuf], plans: &[TargetPlan]) -> Result<(
 fn book_context(
     project_dir: &str,
     canonical_project_root: &Path,
+    sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
 ) -> Context {
@@ -1075,6 +1081,7 @@ fn book_context(
     let user_data_dir = crate::default_user_data_dir();
     let mut policy = weavon::CapabilityPolicy::deny_all()
         .allow_read_root(canonical_project_root.to_string_lossy().as_ref());
+    policy.sandboxed = sandboxed;
     if Path::new(&user_data_dir).is_dir() {
         policy = policy.allow_read_root(user_data_dir.as_str());
     }
@@ -1087,18 +1094,29 @@ fn book_context(
     ctx
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "book assembly takes config, roots, chapter list, trust/sandbox/offline flags, and shared cache"
+)]
 fn assemble_book(
     config: &ResolvedConfig,
     project_dir: &str,
     canonical_project_root: &Path,
     chapters: &[String],
     trusted: bool,
+    sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
-) -> Result<Pandoc> {
-    let mut context = book_context(project_dir, canonical_project_root, offline, cache);
+) -> Result<(Pandoc, Extensions)> {
+    let mut context = book_context(
+        project_dir,
+        canonical_project_root,
+        sandboxed,
+        offline,
+        cache,
+    );
     let default_from = if trusted {
-        "markdown+x_include+x_crossref+x_diagrams"
+        "markdown+x_include+x_crossref+x_diagrams+x_charts"
     } else {
         "markdown+x_crossref+x_diagrams"
     };
@@ -1106,7 +1124,7 @@ fn assemble_book(
     let from_spec = formats::format_spec_with_mode(from_spec_str, CompatMode::Native);
     let mut extensions = from_spec.extensions_with_mode(CompatMode::Native)?;
     // Enable native book extensions unless explicitly disabled in `from:`.
-    // Never auto-enable `x_include` when `weavon.yaml` is untrusted.
+    // Never auto-enable `x_include` or `x_charts` when `weavon.yaml` is untrusted.
     let explicitly_disabled = |ext: Extension| {
         from_spec
             .changes
@@ -1120,10 +1138,12 @@ fn assemble_book(
             extensions.enable(ext);
         }
     }
-    if trusted && !explicitly_disabled(Extension::XInclude) {
-        extensions.enable(Extension::XInclude);
-    } else if !trusted {
-        extensions.disable(Extension::XInclude);
+    for ext in [Extension::XInclude, Extension::XCharts] {
+        if trusted && !explicitly_disabled(ext) {
+            extensions.enable(ext);
+        } else if !trusted {
+            extensions.disable(ext);
+        }
     }
 
     let mut assembled = Pandoc::default();
@@ -1242,7 +1262,7 @@ fn assemble_book(
         )?;
     }
 
-    Ok(assembled)
+    Ok((assembled, extensions))
 }
 
 fn run_cached_citeproc(
@@ -1429,26 +1449,47 @@ fn strip_speaker_notes(blocks: &mut Vec<Block>) {
 )]
 fn emit_book_target(
     assembled: &Pandoc,
+    extensions: Extensions,
     config: &ResolvedConfig,
     plan: &TargetPlan,
     chapters: &[String],
     project_dir: &str,
     canonical_project_root: &Path,
+    sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
 ) -> Result<String> {
     let target = &plan.target;
     let out_path = &plan.output_path;
-    let mut ctx = book_context(project_dir, canonical_project_root, offline, cache);
+    let mut ctx = book_context(
+        project_dir,
+        canonical_project_root,
+        sandboxed,
+        offline,
+        cache,
+    );
     let mut doc = assembled.clone();
     let format = target.format.as_str();
 
     if let Some(diag_out) = DiagramOutput::for_writer(format) {
-        let diag_opts = DiagramOptions {
-            output: diag_out,
-            ..DiagramOptions::default()
-        };
-        expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
+        if extensions.contains(Extension::XDiagrams) {
+            let diag_opts = DiagramOptions {
+                output: diag_out,
+                ..DiagramOptions::default()
+            };
+            expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
+        }
+        if extensions.contains(Extension::XCharts) {
+            let root_str = canonical_project_root.to_string_lossy().into_owned();
+            let chart_opts = ChartOptions {
+                output: diag_out,
+                base_dir: Some(root_str.clone()),
+                root: Some(root_str),
+                allow_outside_root: false,
+                ..ChartOptions::default()
+            };
+            expand_charts(&mut doc, &chart_opts, &mut ctx)?;
+        }
     }
 
     if let Some(parent) = out_path.parent()

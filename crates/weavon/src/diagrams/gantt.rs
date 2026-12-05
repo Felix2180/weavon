@@ -18,6 +18,13 @@ const BAR_H: f64 = 18.0;
 const BAR_FONT: f64 = 11.5;
 const AXIS_FONT: f64 = 11.0;
 
+/// Maximum supported duration, timeline span, and calendar day offset (~10,000 years).
+const MAX_DURATION_DAYS: f64 = 3_652_425.0;
+const MAX_TIMELINE_DAY: f64 = 3_652_425.0;
+const MAX_TIMELINE_SPAN_DAYS: f64 = 3_652_425.0;
+const MIN_CIVIL_DAYS: i64 = -3_652_425;
+const MAX_CIVIL_DAYS: i64 = 3_652_425;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct TaskFlags {
     done: bool,
@@ -222,7 +229,7 @@ fn parse_task(
             } else if end.is_none() {
                 end = Some(day);
             }
-        } else if let Some(dur) = parse_duration(tok) {
+        } else if let Some(dur) = parse_duration(tok)? {
             if duration.is_none() {
                 duration = Some(dur);
             }
@@ -241,6 +248,15 @@ fn parse_task(
     } else {
         start_day + 1.0
     };
+    if !start_day.is_finite()
+        || !end_day.is_finite()
+        || !(-MAX_TIMELINE_DAY..=MAX_TIMELINE_DAY).contains(&start_day)
+        || !(-MAX_TIMELINE_DAY..=MAX_TIMELINE_DAY).contains(&end_day)
+        || !(end_day - start_day).is_finite()
+        || (end_day - start_day) > MAX_TIMELINE_SPAN_DAYS
+    {
+        return Err("Gantt task dates exceed the supported timeline range".to_owned());
+    }
 
     Ok((
         id,
@@ -255,27 +271,47 @@ fn parse_task(
 }
 
 /// Parses a duration such as `5d`, `2w`, `12h`, `30m`, `1M` into days.
-fn parse_duration(tok: &str) -> Option<f64> {
+///
+/// Uses character-safe suffix stripping so multibyte Unicode task IDs never
+/// slice inside a UTF-8 code point, and rejects out-of-range durations.
+fn parse_duration(tok: &str) -> Result<Option<f64>, String> {
     let tok = tok.trim();
-    if tok.len() < 2 {
-        return None;
-    }
-    let unit = tok.as_bytes()[tok.len() - 1];
-    let num_str = &tok[..tok.len() - 1];
-    let val: f64 = num_str.parse().ok()?;
-    if !val.is_finite() || val < 0.0 {
-        return None;
-    }
-    let days = match unit {
-        b'd' | b'D' => val,
-        b'w' | b'W' => val * 7.0,
-        b'h' | b'H' => val / 24.0,
-        b'm' => val / (24.0 * 60.0),
-        b'M' => val * 30.0,
-        b'y' | b'Y' => val * 365.0,
-        _ => return None,
+    let Some(unit) = tok.chars().next_back() else {
+        return Ok(None);
     };
-    Some(days)
+    let (num_str, multiplier) = match unit {
+        'd' | 'D' => (tok.strip_suffix(unit), 1.0),
+        'w' | 'W' => (tok.strip_suffix(unit), 7.0),
+        'h' | 'H' => (tok.strip_suffix(unit), 1.0 / 24.0),
+        'm' => (tok.strip_suffix(unit), 1.0 / (24.0 * 60.0)),
+        'M' => (tok.strip_suffix(unit), 30.0),
+        'y' | 'Y' => (tok.strip_suffix(unit), 365.0),
+        _ => return Ok(None),
+    };
+    let Some(num_str) = num_str else {
+        return Ok(None);
+    };
+    if num_str.is_empty()
+        || !num_str.bytes().any(|b| b.is_ascii_digit())
+        || !num_str
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-' | b'e' | b'E'))
+    {
+        return Ok(None);
+    }
+    let Ok(val) = num_str.parse::<f64>() else {
+        return Ok(None);
+    };
+    if !val.is_finite() || val < 0.0 {
+        return Err(format!("Gantt task duration '{tok}' is out of range"));
+    }
+    let days = val * multiplier;
+    if !days.is_finite() || days > MAX_DURATION_DAYS {
+        return Err(format!(
+            "Gantt task duration '{tok}' exceeds the supported limit"
+        ));
+    }
+    Ok(Some(days))
 }
 
 /// Parses a date string (`YYYY-MM-DD`, `YYYY/MM/DD`, `DD-MM-YYYY`, `MM-DD-YYYY`,
@@ -336,7 +372,8 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 /// Inverse of [`days_from_civil`]: returns `(year, month, day)`.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
+    let clamped = days.clamp(MIN_CIVIL_DAYS, MAX_CIVIL_DAYS);
+    let z = clamped + 719_468;
     let era = z.div_euclid(146_097);
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
@@ -354,10 +391,16 @@ const MONTH_ABBR: [&str; 12] = [
 ];
 
 fn format_tick_day(day: f64, is_calendar: bool, axis_format: Option<&str>) -> String {
+    let clamped_day = if day.is_finite() {
+        day.clamp(MIN_CIVIL_DAYS as f64, MAX_CIVIL_DAYS as f64)
+            .round() as i64
+    } else {
+        0
+    };
     if !is_calendar {
-        return format!("Day {}", day.round() as i64);
+        return format!("Day {clamped_day}");
     }
-    let (year, month, d) = civil_from_days(day.round() as i64);
+    let (year, month, d) = civil_from_days(clamped_day);
     let mon_name = MONTH_ABBR
         .get(month.saturating_sub(1) as usize)
         .copied()
@@ -376,13 +419,16 @@ fn pick_tick_step(span: f64) -> f64 {
     const STEPS: &[f64] = &[
         1.0, 2.0, 3.0, 5.0, 7.0, 14.0, 30.0, 60.0, 90.0, 180.0, 365.0,
     ];
+    if !span.is_finite() || span <= 0.0 {
+        return 1.0;
+    }
     let target = (span / 6.0).max(1.0);
     for &s in STEPS {
         if s >= target {
             return s;
         }
     }
-    (target / 365.0).ceil() * 365.0
+    ((target / 365.0).ceil() * 365.0).max(365.0)
 }
 
 fn draw_gantt(
@@ -399,11 +445,21 @@ fn draw_gantt(
         min_day = min_day.min(t.start_day);
         max_day = max_day.max(t.end_day);
     }
-    let mut span = (max_day - min_day).max(1.0);
+    if !min_day.is_finite() || !max_day.is_finite() {
+        return Err("the Gantt chart has non-finite task dates".to_owned());
+    }
+    let raw_span = max_day - min_day;
+    if !raw_span.is_finite() || raw_span > MAX_TIMELINE_SPAN_DAYS {
+        return Err("the Gantt chart timeline span exceeds the supported range".to_owned());
+    }
+    let mut span = raw_span.max(1.0);
     // Add slight right breathing room for milestones / labels at the end.
     let pad_days = (span * 0.06).max(0.5);
     max_day += pad_days;
     span = max_day - min_day;
+    if !max_day.is_finite() || !span.is_finite() || span <= 0.0 {
+        return Err("the Gantt chart timeline span exceeds the supported range".to_owned());
+    }
 
     // Build visual rows (section headers interleaved with tasks).
     enum Row<'a> {

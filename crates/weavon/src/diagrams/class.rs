@@ -181,6 +181,9 @@ pub(crate) fn render_class(
             "title" | "accTitle" | "accDescr" | "classDef" | "cssClass" | "style" | "link"
             | "click" | "callback" | "note" => continue,
             "namespace" => {
+                if open_namespace.is_some() {
+                    return Err(fail("a namespace block has no closing '}'".to_owned()));
+                }
                 if diagram.groups.len() >= MAX_GROUPS {
                     return Err(fail(format!(
                         "the diagram has more than {MAX_GROUPS} namespaces (the group limit)"
@@ -279,6 +282,9 @@ pub(crate) fn render_class(
 
     if open_class.is_some() {
         return Err("a class block has no closing '}'".to_owned());
+    }
+    if open_namespace.is_some() {
+        return Err("a namespace block has no closing '}'".to_owned());
     }
     if diagram.classes.is_empty() {
         return Err("the class diagram has no classes".to_owned());
