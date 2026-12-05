@@ -1042,7 +1042,9 @@ mod tests {
         std::os::unix::fs::symlink("/nowhere/weavon.sh", &pandoc).unwrap_or_default();
         assert_eq!(classify(&pandoc), Existing::Other);
         std::fs::remove_file(&pandoc).unwrap_or_default();
-        std::os::unix::fs::symlink("/usr/bin/true", &pandoc).unwrap_or_default();
+        let other_program = dir.0.join("other-tool");
+        std::fs::write(&other_program, "#!/bin/sh\n").unwrap_or_default();
+        std::os::unix::fs::symlink(&other_program, &pandoc).unwrap_or_default();
         assert_eq!(classify(&pandoc), Existing::Other);
         std::fs::remove_file(&pandoc).unwrap_or_default();
         std::fs::write(&pandoc, "#!/bin/sh\n").unwrap_or_default();

@@ -9,9 +9,12 @@ use std::process::Command;
 use std::ptr;
 
 use weavon_c::{
-    WEAVON_ERR_CONVERT, WEAVON_ERR_INVALID_ARG, WEAVON_ERR_UTF8, WEAVON_MODE_COMPAT_PANDOC_3_13,
-    WEAVON_MODE_NATIVE, WEAVON_OK, WeavonResult, weavon_chunk, weavon_convert,
-    weavon_convert_with_options, weavon_diff, weavon_lint, weavon_result_free, weavon_version,
+    WEAVON_ERR_CANCELLED, WEAVON_ERR_CONVERT, WEAVON_ERR_INVALID_ARG, WEAVON_ERR_TIMEOUT,
+    WEAVON_ERR_UTF8, WEAVON_MODE_COMPAT_PANDOC_3_13, WEAVON_MODE_NATIVE, WEAVON_OK, WeavonResult,
+    weavon_cancel_token_cancel, weavon_cancel_token_free, weavon_cancel_token_is_cancelled,
+    weavon_cancel_token_new, weavon_chunk, weavon_convert, weavon_convert_cancellable,
+    weavon_convert_with_options, weavon_diff, weavon_lint, weavon_list_input_formats,
+    weavon_list_output_formats, weavon_result_free, weavon_version,
 };
 
 /// The parts of a result, copied before the result is released.
@@ -463,6 +466,18 @@ fn each_entry_point_rejects_an_input_above_the_limit() {
                 html.as_ptr(),
                 0,
             ),
+            weavon_convert_cancellable(
+                large.as_ptr(),
+                large.len(),
+                markdown.as_ptr(),
+                html.as_ptr(),
+                0,
+                0,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+            ),
             weavon_diff(
                 large.as_ptr(),
                 large.len(),
@@ -532,6 +547,272 @@ fn an_empty_output_still_has_a_terminating_zero() {
     assert!(taken.data.is_empty());
 }
 
+#[test]
+fn list_input_formats_matches_registry_per_mode() {
+    let compat_text = take(weavon_list_input_formats(WEAVON_MODE_COMPAT_PANDOC_3_13)).text();
+    assert!(compat_text.ends_with('\n'));
+    let compat: Vec<&str> = compat_text.lines().collect();
+    assert_eq!(compat.len(), 52, "{compat:?}");
+    assert!(compat.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(compat.contains(&"markdown"));
+    assert!(compat.contains(&"html"));
+    assert!(compat.contains(&"docx"));
+    assert!(!compat.contains(&"obsidian"));
+    assert!(!compat.contains(&"pdf"));
+    for name in &compat {
+        assert!(
+            weavon::formats::reader_with_mode(name, weavon::CompatMode::Pandoc3_13).is_some(),
+            "missing compat reader for {name}"
+        );
+    }
+
+    let native_text = take(weavon_list_input_formats(WEAVON_MODE_NATIVE)).text();
+    assert!(native_text.ends_with('\n'));
+    let native: Vec<&str> = native_text.lines().collect();
+    assert!(native.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(native.contains(&"obsidian"));
+    assert!(native.contains(&"pdf"));
+    for name in &compat {
+        assert!(native.contains(name), "native missing compat input {name}");
+    }
+    for name in &native {
+        assert!(
+            weavon::formats::reader_with_mode(name, weavon::CompatMode::Native).is_some(),
+            "missing native reader for {name}"
+        );
+    }
+
+    for mode in [-1, 2, i32::MAX] {
+        let taken = take(weavon_list_input_formats(mode));
+        assert_eq!(taken.status, WEAVON_ERR_INVALID_ARG);
+    }
+}
+
+#[test]
+fn list_output_formats_matches_registry_per_mode() {
+    let compat_text = take(weavon_list_output_formats(WEAVON_MODE_COMPAT_PANDOC_3_13)).text();
+    assert!(compat_text.ends_with('\n'));
+    let compat: Vec<&str> = compat_text.lines().collect();
+    // 77 Pandoc 3.13 CLI output formats minus "pdf" (C ABI sandbox has no external PDF engine).
+    assert_eq!(compat.len(), 76, "{compat:?}");
+    assert!(compat.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(compat.contains(&"html"));
+    assert!(compat.contains(&"docx"));
+    assert!(compat.contains(&"markdown"));
+    assert!(!compat.contains(&"pdf"));
+    assert!(!compat.contains(&"llm-markdown"));
+    for name in &compat {
+        assert!(
+            weavon::formats::writer_with_mode(name, weavon::CompatMode::Pandoc3_13).is_some(),
+            "missing compat writer for {name}"
+        );
+    }
+
+    let native_text = take(weavon_list_output_formats(WEAVON_MODE_NATIVE)).text();
+    assert!(native_text.ends_with('\n'));
+    let native: Vec<&str> = native_text.lines().collect();
+    assert!(native.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(native.contains(&"pdf"));
+    assert!(native.contains(&"llm-markdown"));
+    assert!(native.contains(&"docusaurus-mdx"));
+    for name in &compat {
+        assert!(native.contains(name), "native missing compat output {name}");
+    }
+    for name in &native {
+        assert!(
+            *name == "pdf"
+                || weavon::formats::writer_with_mode(name, weavon::CompatMode::Native).is_some(),
+            "missing native writer for {name}"
+        );
+    }
+
+    for mode in [-1, 2, i32::MAX] {
+        let taken = take(weavon_list_output_formats(mode));
+        assert_eq!(taken.status, WEAVON_ERR_INVALID_ARG);
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn cancel_token_null_safety_and_lifecycle() {
+    // SAFETY: null pointers are documented no-ops.
+    unsafe {
+        weavon_cancel_token_cancel(ptr::null_mut());
+        assert_eq!(weavon_cancel_token_is_cancelled(ptr::null()), 0);
+        weavon_cancel_token_free(ptr::null_mut());
+    }
+
+    let token = weavon_cancel_token_new();
+    assert!(!token.is_null());
+    // SAFETY: `token` came from `weavon_cancel_token_new` and is still live.
+    unsafe {
+        assert_eq!(weavon_cancel_token_is_cancelled(token), 0);
+        weavon_cancel_token_cancel(token);
+        assert_eq!(weavon_cancel_token_is_cancelled(token), 1);
+        // Repeated cancellation is idempotent.
+        weavon_cancel_token_cancel(token);
+        assert_eq!(weavon_cancel_token_is_cancelled(token), 1);
+        weavon_cancel_token_free(token);
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn convert_cancellable_stops_when_pre_cancelled_or_with_active_token() {
+    let input = b"# Title\n\nBody text.\n";
+    let (from, to_html, to_pdf) = (c("markdown"), c("html"), c("pdf"));
+    let token = weavon_cancel_token_new();
+    assert!(!token.is_null());
+
+    // Active token with generous timeout succeeds for both HTML and PDF.
+    // SAFETY: pointers come from live buffers, C strings, and a live token.
+    let ok_html = take(unsafe {
+        weavon_convert_cancellable(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            to_html.as_ptr(),
+            WEAVON_MODE_NATIVE,
+            0,
+            0,
+            ptr::null(),
+            30_000,
+            token,
+        )
+    });
+    assert!(ok_html.text().contains("<h1 id=\"title\">Title</h1>"));
+
+    // SAFETY: as above.
+    let ok_pdf = take(unsafe {
+        weavon_convert_cancellable(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            to_pdf.as_ptr(),
+            WEAVON_MODE_NATIVE,
+            0,
+            0,
+            ptr::null(),
+            30_000,
+            token,
+        )
+    });
+    assert_pdf(&ok_pdf);
+
+    // Pre-cancelled token stops immediately for HTML, PDF, and when combined with timeout_ms.
+    // SAFETY: `token` is live.
+    unsafe { weavon_cancel_token_cancel(token) };
+    for (to, timeout_ms) in [(&to_html, 0), (&to_html, 1), (&to_pdf, 0)] {
+        // SAFETY: pointers come from live buffers, C strings, and a live token.
+        let taken = take(unsafe {
+            weavon_convert_cancellable(
+                input.as_ptr(),
+                input.len(),
+                from.as_ptr(),
+                to.as_ptr(),
+                WEAVON_MODE_NATIVE,
+                0,
+                0,
+                ptr::null(),
+                timeout_ms,
+                token,
+            )
+        });
+        assert_eq!(taken.status, WEAVON_ERR_CANCELLED, "{:?}", taken.error);
+        assert!(taken.error.unwrap().contains("cancelled"));
+    }
+
+    // Argument validation still runs before conversion when a token is passed.
+    // SAFETY: `to` is null and rejected before reading.
+    let bad = take(unsafe {
+        weavon_convert_cancellable(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            ptr::null(),
+            WEAVON_MODE_NATIVE,
+            0,
+            0,
+            ptr::null(),
+            0,
+            token,
+        )
+    });
+    assert_eq!(bad.status, WEAVON_ERR_INVALID_ARG);
+
+    // SAFETY: all calls using `token` have returned.
+    unsafe { weavon_cancel_token_free(token) };
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn convert_cancellable_observes_timeout_and_cross_thread_cancel() {
+    // A multi-page Markdown input takes long enough to render to embedded PDF
+    // that a 1 ms timeout and a cross-thread cancel trigger reliably.
+    let mut big = String::with_capacity(500_000);
+    for i in 0..2_000 {
+        big.push_str(&format!(
+            "## Section {i}\n\nParagraph {i} with *emphasis*, **strong**, and `code` text.\n\n"
+        ));
+    }
+    let input = big.as_bytes();
+    let (from, to_pdf) = (c("markdown"), c("pdf"));
+
+    // SAFETY: pointers come from live buffers and C strings.
+    let timed_out = take(unsafe {
+        weavon_convert_cancellable(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            to_pdf.as_ptr(),
+            WEAVON_MODE_NATIVE,
+            0,
+            0,
+            ptr::null(),
+            1,
+            ptr::null(),
+        )
+    });
+    assert_eq!(
+        timed_out.status, WEAVON_ERR_TIMEOUT,
+        "{:?}",
+        timed_out.error
+    );
+    assert!(timed_out.error.unwrap().contains("deadline"));
+
+    let token = weavon_cancel_token_new();
+    assert!(!token.is_null());
+    let token_addr = token as usize;
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        // SAFETY: `token` remains alive until after `canceller.join()` below.
+        unsafe { weavon_cancel_token_cancel(token_addr as *mut weavon_c::WeavonCancelToken) };
+    });
+    // SAFETY: pointers come from live buffers, C strings, and a live token.
+    let cancelled = take(unsafe {
+        weavon_convert_cancellable(
+            input.as_ptr(),
+            input.len(),
+            from.as_ptr(),
+            to_pdf.as_ptr(),
+            WEAVON_MODE_NATIVE,
+            0,
+            0,
+            ptr::null(),
+            0,
+            token,
+        )
+    });
+    canceller.join().unwrap();
+    // SAFETY: both threads are done with `token`.
+    unsafe { weavon_cancel_token_free(token) };
+    assert_eq!(
+        cancelled.status, WEAVON_ERR_CANCELLED,
+        "{:?}",
+        cancelled.error
+    );
+}
+
 /// Returns the folder of the build output, for example `target/debug`.
 fn build_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -554,12 +835,44 @@ int main(void) {
     static const char input[] = "# Hello\n";
     WeavonResult zeroed;
     WeavonResult result;
+    WeavonCancelToken *token;
     memset(&zeroed, 0, sizeof zeroed);
     weavon_result_free(&zeroed);
     weavon_result_free(NULL);
     if (strlen(weavon_version()) == 0) {
         return 1;
     }
+    result = weavon_list_input_formats(WEAVON_MODE_NATIVE);
+    if (result.status != WEAVON_OK || result.error != NULL ||
+        strstr((const char *)result.data, "markdown\n") == NULL ||
+        strstr((const char *)result.data, "pdf\n") == NULL) {
+        return 5;
+    }
+    weavon_result_free(&result);
+    result = weavon_list_output_formats(WEAVON_MODE_NATIVE);
+    if (result.status != WEAVON_OK || result.error != NULL ||
+        strstr((const char *)result.data, "html\n") == NULL ||
+        strstr((const char *)result.data, "pdf\n") == NULL) {
+        return 6;
+    }
+    weavon_result_free(&result);
+    token = weavon_cancel_token_new();
+    if (token == NULL || weavon_cancel_token_is_cancelled(token) != 0) {
+        return 7;
+    }
+    weavon_cancel_token_cancel(token);
+    if (weavon_cancel_token_is_cancelled(token) != 1) {
+        return 8;
+    }
+    result = weavon_convert_cancellable((const uint8_t *)input, sizeof input - 1,
+                                        "markdown", "html", WEAVON_MODE_NATIVE,
+                                        0, 0, NULL, 0, token);
+    if (result.status != WEAVON_ERR_CANCELLED || result.data != NULL || result.error == NULL) {
+        return 9;
+    }
+    weavon_result_free(&result);
+    weavon_cancel_token_free(token);
+    weavon_cancel_token_free(NULL);
     result = weavon_convert((const uint8_t *)input, sizeof input - 1, "markdown", "html",
                             WEAVON_MODE_NATIVE);
     if (result.status != WEAVON_OK || result.error != NULL ||

@@ -47,6 +47,10 @@ extern "C" {
 #define WEAVON_ERR_PANIC 3
 /* A string argument or a text input is not valid UTF-8. */
 #define WEAVON_ERR_UTF8 4
+/* The call was stopped by a WeavonCancelToken. */
+#define WEAVON_ERR_CANCELLED 5
+/* The call exceeded its timeout_ms deadline. */
+#define WEAVON_ERR_TIMEOUT 6
 
 /* Conversion modes. */
 
@@ -74,10 +78,65 @@ typedef struct WeavonResult {
 } WeavonResult;
 
 /*
+ * An opaque cooperative cancellation token. Safe to signal from another
+ * thread while a conversion is running. Release it with
+ * weavon_cancel_token_free after every call that receives it has returned.
+ */
+typedef struct WeavonCancelToken WeavonCancelToken;
+
+/*
  * Returns the Weavon version, for example "0.1.0". The string is static.
  * Do not free it.
  */
 const char *weavon_version(void);
+
+/*
+ * Returns the supported input format names for mode, sorted alphabetically,
+ * one name per line (each line ends with '\n'). Release the result with
+ * weavon_result_free.
+ *
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ */
+WeavonResult weavon_list_input_formats(int32_t mode);
+
+/*
+ * Returns the supported output format names for mode, sorted alphabetically,
+ * one name per line (each line ends with '\n'). Release the result with
+ * weavon_result_free.
+ *
+ * In native mode, the list includes "pdf" (the built-in PDF 1.7 engine) and
+ * the native Markdown dialects. In compat mode, "pdf" is omitted because
+ * the C ABI sandbox does not run an external PDF engine.
+ *
+ * mode  WEAVON_MODE_NATIVE or WEAVON_MODE_COMPAT_PANDOC_3_13.
+ */
+WeavonResult weavon_list_output_formats(int32_t mode);
+
+/*
+ * Creates a new uncancelled token. Returns NULL only if allocation fails.
+ * Release the token with weavon_cancel_token_free.
+ */
+WeavonCancelToken *weavon_cancel_token_new(void);
+
+/*
+ * Signals cancellation on token. Once cancelled, the token stays cancelled.
+ * Safe to call from any thread and safe to call more than once. A NULL
+ * token is a no-op.
+ */
+void weavon_cancel_token_cancel(WeavonCancelToken *token);
+
+/*
+ * Returns 1 if token has been cancelled, or 0 if it is active or NULL.
+ * Safe to call from any thread.
+ */
+int32_t weavon_cancel_token_is_cancelled(const WeavonCancelToken *token);
+
+/*
+ * Releases a token returned by weavon_cancel_token_new. A NULL token is a
+ * no-op. Do not call while another thread is still using the token or while
+ * a call that received the token has not returned.
+ */
+void weavon_cancel_token_free(WeavonCancelToken *token);
 
 /*
  * Converts input from one format to another.
@@ -106,6 +165,33 @@ WeavonResult weavon_convert_with_options(const uint8_t *input, size_t input_len,
                                          const char *from, const char *to, int32_t mode,
                                          int32_t main_content, int32_t clean,
                                          const char *base_url);
+
+/*
+ * Converts input with native pipeline options, an optional cooperative
+ * cancellation token, and an optional timeout.
+ *
+ * Cancellation and timeout are cooperative, not preemptive hard-kills.
+ * Weavon checks the token and deadline before parsing, between pipeline
+ * stages (include, diagrams, crossref, clean/URL resolution, and write), at
+ * cooperative checkpoints inside major readers and writers (including
+ * Markdown, HTML, DOCX, PPTX, EPUB, and PDF), and before returning. Stages
+ * or formats without finer checkpoints run to stage completion before
+ * observing cancellation or timeout.
+ *
+ * If cancel_token is cancelled and timeout_ms has also elapsed,
+ * WEAVON_ERR_CANCELLED takes precedence.
+ *
+ * main_content  Not 0: HTML input keeps only the main article (native mode).
+ * clean         Not 0: cleans the document for a language model (native mode).
+ * base_url      The base URL for relative links and images, or NULL.
+ * timeout_ms    Maximum conversion time in milliseconds, or 0 for no timeout.
+ * cancel_token  Optional token from weavon_cancel_token_new, or NULL.
+ */
+WeavonResult weavon_convert_cancellable(const uint8_t *input, size_t input_len,
+                                        const char *from, const char *to, int32_t mode,
+                                        int32_t main_content, int32_t clean,
+                                        const char *base_url, uint64_t timeout_ms,
+                                        const WeavonCancelToken *cancel_token);
 
 /*
  * Compares two documents block by block and word by word, in native mode.

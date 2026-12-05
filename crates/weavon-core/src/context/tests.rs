@@ -218,7 +218,8 @@ fn process_overrides_apply_only_to_the_child() {
         program: "/bin/sh",
         arguments: &[
             "-c".into(),
-            r#"pwd -P; printf '%s\n' "$WEAVON_CHILD_TEST" "${WEAVON_CHILD_REMOVED-unset}"; /bin/cat"#.into(),
+            r#"pwd -P; printf '%s\n' "$WEAVON_CHILD_TEST" "${WEAVON_CHILD_REMOVED-unset}"; cat"#
+                .into(),
         ],
         input: b"input",
         working_directory: child_dir.to_str(),

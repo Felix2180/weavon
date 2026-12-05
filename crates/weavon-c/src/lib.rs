@@ -21,6 +21,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use weavon::WEAVON_VERSION;
 use weavon::formats;
@@ -33,8 +34,9 @@ use weavon_ast::Pandoc;
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::drop_deep;
 use weavon_core::{
-    CompatMode, Context, DiagnosticFormat, Error, Extension, Limits, Output, PureHost,
-    WriterOptions, default_extensions, render_human, render_json, render_sarif,
+    CancelToken, CompatMode, Context, DiagnosticFormat, Error, Extension, FORMAT_EXTENSIONS,
+    Limits, Output, PureHost, WriterOptions, default_extensions, render_human, render_json,
+    render_sarif,
 };
 
 /// The call succeeded.
@@ -47,6 +49,10 @@ pub const WEAVON_ERR_CONVERT: i32 = 2;
 pub const WEAVON_ERR_PANIC: i32 = 3;
 /// A string argument or a text input is not valid UTF-8.
 pub const WEAVON_ERR_UTF8: i32 = 4;
+/// The call was stopped by a [`WeavonCancelToken`].
+pub const WEAVON_ERR_CANCELLED: i32 = 5;
+/// The call exceeded its `timeout_ms` deadline.
+pub const WEAVON_ERR_TIMEOUT: i32 = 6;
 
 /// The Weavon behaviour, with the native extensions and steps.
 pub const WEAVON_MODE_NATIVE: i32 = 0;
@@ -88,6 +94,17 @@ impl WeavonResult {
     }
 }
 
+/// An opaque cooperative cancellation token for [`weavon_convert_cancellable`].
+///
+/// Create with [`weavon_cancel_token_new`], signal from any thread with
+/// [`weavon_cancel_token_cancel`], query with
+/// [`weavon_cancel_token_is_cancelled`], and release with
+/// [`weavon_cancel_token_free`].
+#[derive(Debug)]
+pub struct WeavonCancelToken {
+    inner: CancelToken,
+}
+
 /// Returns the Weavon version as a static C string. Do not free it.
 #[allow(unsafe_code)]
 // SAFETY: the symbol name is unique in this library, and the signature
@@ -98,6 +115,114 @@ pub extern "C" fn weavon_version() -> *const c_char {
     VERSION
         .get_or_init(|| CString::new(WEAVON_VERSION).unwrap_or_default())
         .as_ptr()
+}
+
+/// Returns the supported input format names for `mode`, sorted alphabetically,
+/// one per line (each ending with `\n`). Release the result with
+/// [`weavon_result_free`].
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_list_input_formats` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_list_input_formats(mode: i32) -> WeavonResult {
+    let outcome = catch_unwind(|| compat_mode(mode).map(list_input_formats));
+    finish(outcome)
+}
+
+/// Returns the supported output format names for `mode`, sorted alphabetically,
+/// one per line (each ending with `\n`). Release the result with
+/// [`weavon_result_free`].
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_list_output_formats` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_list_output_formats(mode: i32) -> WeavonResult {
+    let outcome = catch_unwind(|| compat_mode(mode).map(list_output_formats));
+    finish(outcome)
+}
+
+/// Creates a new uncancelled [`WeavonCancelToken`]. Release it with
+/// [`weavon_cancel_token_free`].
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_cancel_token_new` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_cancel_token_new() -> *mut WeavonCancelToken {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(WeavonCancelToken {
+            inner: CancelToken::new(),
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Signals cancellation on `token`. Safe to call from any thread and more than
+/// once. A null `token` is a no-op.
+///
+/// # Safety
+///
+/// `token` is null or points to a live token returned by
+/// [`weavon_cancel_token_new`] that has not been freed.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_cancel_token_cancel` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_cancel_token_cancel(token: *mut WeavonCancelToken) {
+    if token.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `token` is not null, and the caller guarantees it points to
+        // a live `WeavonCancelToken`. `CancelToken::cancel` is atomic.
+        let token = unsafe { &*token };
+        token.inner.cancel();
+    }));
+}
+
+/// Returns `1` if `token` has been cancelled, or `0` if it is active or null.
+///
+/// # Safety
+///
+/// `token` is null or points to a live token returned by
+/// [`weavon_cancel_token_new`] that has not been freed.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_cancel_token_is_cancelled` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_cancel_token_is_cancelled(token: *const WeavonCancelToken) -> i32 {
+    if token.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `token` is not null, and the caller guarantees it points to
+        // a live `WeavonCancelToken`. `CancelToken::is_cancelled` is atomic.
+        let token = unsafe { &*token };
+        i32::from(token.inner.is_cancelled())
+    }))
+    .unwrap_or(0)
+}
+
+/// Releases a token returned by [`weavon_cancel_token_new`]. A null `token` is
+/// a no-op.
+///
+/// # Safety
+///
+/// `token` is null or points to a token returned by [`weavon_cancel_token_new`]
+/// that is no longer referenced by any thread or in-flight call. The caller
+/// must not use `token` after this call.
+#[allow(unsafe_code)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_cancel_token_free` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_cancel_token_free(token: *mut WeavonCancelToken) {
+    if token.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `weavon_cancel_token_new` created `token` with `Box::into_raw`,
+        // and the caller releases it once with no concurrent users.
+        drop(unsafe { Box::from_raw(token) });
+    }));
 }
 
 /// Converts input from one format to another.
@@ -144,19 +269,73 @@ pub unsafe extern "C" fn weavon_convert_with_options(
     clean: i32,
     base_url: *const c_char,
 ) -> WeavonResult {
+    // SAFETY: the caller keeps the contract of this function, which is the
+    // contract of `weavon_convert_cancellable` with no timeout or token.
+    unsafe {
+        weavon_convert_cancellable(
+            input,
+            input_len,
+            from,
+            to,
+            mode,
+            main_content,
+            clean,
+            base_url,
+            0,
+            ptr::null(),
+        )
+    }
+}
+
+/// Converts input with native options, an optional timeout (`timeout_ms`, where
+/// `0` means no timeout), and an optional cooperative [`WeavonCancelToken`].
+///
+/// Cancellation and timeout are cooperative: Weavon checks the token and
+/// deadline before parsing, between pipeline stages, at cooperative checkpoints
+/// inside major readers and writers (including Markdown, HTML, DOCX, PPTX,
+/// EPUB, and PDF), and before returning. Stages without finer checkpoints run
+/// to completion before observing cancellation or timeout.
+///
+/// # Safety
+///
+/// `input` is null or points to `input_len` readable bytes. `from` and
+/// `base_url` are null or NUL-terminated strings. `to` is a NUL-terminated
+/// string. `cancel_token` is null or points to a live token from
+/// [`weavon_cancel_token_new`] that remains valid until this call returns. The
+/// input and string data do not change during the call.
+#[allow(unsafe_code, clippy::too_many_arguments)]
+// SAFETY: the symbol name is unique in this library, and the signature
+// matches `weavon_convert_cancellable` in `weavon.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_convert_cancellable(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    mode: i32,
+    main_content: i32,
+    clean: i32,
+    base_url: *const c_char,
+    timeout_ms: u64,
+    cancel_token: *const WeavonCancelToken,
+) -> WeavonResult {
     guarded(
         || {
             let mode = compat_mode(mode)?;
             // SAFETY: the caller guarantees the pointer contract of each argument.
-            let (input, from, to, base_url) = unsafe {
+            let (input, from, to, base_url, cancel_token) = unsafe {
                 (
                     bytes_arg("input", input, input_len)?,
                     optional_str("from", from)?,
                     required_str("to", to)?,
                     optional_str("base_url", base_url)?,
+                    optional_cancel_token(cancel_token),
                 )
             };
             check_input("input", input)?;
+            let deadline = (timeout_ms > 0)
+                .then(|| Instant::now().checked_add(Duration::from_millis(timeout_ms)))
+                .flatten();
             let request = ConvertRequest {
                 from,
                 to,
@@ -164,6 +343,8 @@ pub unsafe extern "C" fn weavon_convert_with_options(
                 main_content: main_content != 0,
                 clean: clean != 0,
                 base_url,
+                deadline,
+                cancel_token,
             };
             Ok((input, request))
         },
@@ -398,12 +579,30 @@ unsafe fn required_str<'a>(name: &str, text: *const c_char) -> Result<&'a str, F
         .ok_or_else(|| Failure::InvalidArg(format!("{name} is NULL.")))
 }
 
+/// Clones an optional cancellation token pointer.
+///
+/// # Safety
+///
+/// A non-null `token` points to a live [`WeavonCancelToken`] returned by
+/// [`weavon_cancel_token_new`] that remains valid for the duration of the call.
+#[allow(unsafe_code)]
+unsafe fn optional_cancel_token(token: *const WeavonCancelToken) -> Option<CancelToken> {
+    if token.is_null() {
+        return None;
+    }
+    // SAFETY: `token` is not null, and the caller guarantees it points to a
+    // live `WeavonCancelToken`. Cloning increments the inner `Arc` refcount.
+    Some(unsafe { &*token }.inner.clone())
+}
+
 /// Why a call failed.
 #[derive(Debug)]
 enum Failure {
     InvalidArg(String),
     Utf8(String),
     Convert(String),
+    Cancelled(String),
+    Timeout(String),
 }
 
 impl Failure {
@@ -412,14 +611,18 @@ impl Failure {
             Failure::InvalidArg(_) => WEAVON_ERR_INVALID_ARG,
             Failure::Utf8(_) => WEAVON_ERR_UTF8,
             Failure::Convert(_) => WEAVON_ERR_CONVERT,
+            Failure::Cancelled(_) => WEAVON_ERR_CANCELLED,
+            Failure::Timeout(_) => WEAVON_ERR_TIMEOUT,
         }
     }
 
     fn message(&self) -> &str {
         match self {
-            Failure::InvalidArg(message) | Failure::Utf8(message) | Failure::Convert(message) => {
-                message
-            }
+            Failure::InvalidArg(message)
+            | Failure::Utf8(message)
+            | Failure::Convert(message)
+            | Failure::Cancelled(message)
+            | Failure::Timeout(message) => message,
         }
     }
 }
@@ -428,10 +631,17 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::Utf8Decoding { .. } => Failure::Utf8(error.to_string()),
+            Error::Cancelled => Failure::Cancelled(error.to_string()),
+            Error::App(ref message) if message.as_str() == DEADLINE_MESSAGE => {
+                Failure::Timeout(error.to_string())
+            }
             _ => Failure::Convert(error.to_string()),
         }
     }
 }
+
+/// The message `weavon_core::Context::check_deadline_at` produces on timeout.
+const DEADLINE_MESSAGE: &str = "The conversion deadline passed.";
 
 /// Rejects an input that is larger than the restricted input limit.
 fn check_input(name: &str, input: &[u8]) -> Result<(), Failure> {
@@ -541,6 +751,60 @@ fn sandboxed_context(mode: CompatMode) -> Context {
     context
 }
 
+/// Returns the supported input format names for `mode` as newline-terminated
+/// UTF-8 lines, derived dynamically from the authoritative format registry.
+fn list_input_formats(mode: CompatMode) -> Vec<u8> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::reader_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_reader_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::reader_with_mode(name, mode).is_some()),
+        );
+    }
+    names.sort_unstable();
+    names.dedup();
+    format_lines(&names)
+}
+
+/// Returns the supported output format names for `mode` as newline-terminated
+/// UTF-8 lines, derived dynamically from the authoritative format registry.
+fn list_output_formats(mode: CompatMode) -> Vec<u8> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::writer_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_writer_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::writer_with_mode(name, mode).is_some()),
+        );
+        // Native mode writes PDF 1.7 with the built-in engine in `convert_pdf`.
+        names.push("pdf");
+    }
+    names.sort_unstable();
+    names.dedup();
+    format_lines(&names)
+}
+
+fn format_lines(names: &[&str]) -> Vec<u8> {
+    let capacity = names.iter().map(|name| name.len() + 1).sum();
+    let mut bytes = Vec::with_capacity(capacity);
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
 /// The settings of [`convert`].
 struct ConvertRequest<'a> {
     from: Option<&'a str>,
@@ -549,6 +813,40 @@ struct ConvertRequest<'a> {
     main_content: bool,
     clean: bool,
     base_url: Option<&'a str>,
+    deadline: Option<Instant>,
+    cancel_token: Option<CancelToken>,
+}
+
+fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
+    context.set_cancel_token(request.cancel_token.clone());
+    context.set_deadline(request.deadline);
+}
+
+fn check_control(context: &Context) -> Result<(), Failure> {
+    if context.is_cancelled() {
+        return Err(Failure::Cancelled(Error::Cancelled.to_string()));
+    }
+    if context
+        .deadline()
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Err(Failure::Timeout(DEADLINE_MESSAGE.to_owned()));
+    }
+    Ok(())
+}
+
+fn map_convert_error(error: Error, context: &Context) -> Failure {
+    if matches!(error, Error::Cancelled) || context.is_cancelled() {
+        return Failure::Cancelled(Error::Cancelled.to_string());
+    }
+    if matches!(error, Error::App(ref message) if message.as_str() == DEADLINE_MESSAGE)
+        || context
+            .deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Failure::Timeout(DEADLINE_MESSAGE.to_owned());
+    }
+    Failure::from(error)
 }
 
 fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
@@ -558,44 +856,57 @@ fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failur
     {
         return convert_pdf(input, request);
     }
+    let mut context = sandboxed_context(request.mode);
+    attach_control(&mut context, request);
+    check_control(&context)?;
     let mut options = PipelineOptions::new(request.mode, request.to);
     options.from = request.from.map(str::to_owned);
     options.main_content = request.main_content;
     options.clean = request.clean;
     options.base_url = request.base_url.map(str::to_owned);
-    let mut context = sandboxed_context(request.mode);
     let PipelineResult {
         output, document, ..
-    } = convert_bytes(input, None, &options, &mut context)?;
+    } = convert_bytes(input, None, &options, &mut context)
+        .map_err(|error| map_convert_error(error, &context))?;
     drop_deep(document);
+    check_control(&context)?;
     Ok(output.into_bytes())
 }
 
 /// Reads the input in native mode and writes PDF with the embedded engine.
 fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
     let mut context = sandboxed_context(CompatMode::Native);
+    attach_control(&mut context, request);
+    check_control(&context)?;
     let document = Document {
         input,
         from: request.from,
     };
-    let mut document = read(&document, request.main_content, false, &mut context)?.document;
-    if request.clean {
-        clean_ast_for_llm(&mut document, request.base_url);
-    } else if let Some(base) = request.base_url {
-        resolve_relative_urls(&mut document, base);
-    }
-    let pdf = write_pdf(&document, &mut context);
+    let mut document = read(&document, request.main_content, false, &mut context)
+        .map_err(|error| map_convert_error(error, &context))?
+        .document;
+    let pdf = (|| {
+        check_control(&context)?;
+        if request.clean {
+            clean_ast_for_llm(&mut document, request.base_url);
+        } else if let Some(base) = request.base_url {
+            resolve_relative_urls(&mut document, base);
+        }
+        check_control(&context)?;
+        let bytes = write_pdf(&document, &mut context)
+            .map_err(|error| map_convert_error(error, &context))?;
+        check_control(&context)?;
+        Ok(bytes)
+    })();
     drop_deep(document);
     pdf
 }
 
 /// Writes PDF 1.7 with the embedded engine. It runs no program.
-fn write_pdf(doc: &Pandoc, context: &mut Context) -> Result<Vec<u8>, Failure> {
+fn write_pdf(doc: &Pandoc, context: &mut Context) -> Result<Vec<u8>, Error> {
     let mut options = WriterOptions::default();
     options.native_features = true;
-    Ok(weavon_pdf::write_embedded_pdf_from_writer_options(
-        doc, &options, context,
-    )?)
+    weavon_pdf::write_embedded_pdf_from_writer_options(doc, &options, context)
 }
 
 /// One input document and its format. `None` sniffs the bytes.
@@ -613,15 +924,15 @@ fn read(
     main_content: bool,
     clean: bool,
     context: &mut Context,
-) -> Result<ReadDocument, Failure> {
-    Ok(read_bytes(
+) -> Result<ReadDocument, Error> {
+    read_bytes(
         document.input,
         SOURCE_NAME,
         document.from,
         main_content,
         clean,
         context,
-    )?)
+    )
 }
 
 fn diff(
@@ -657,7 +968,9 @@ fn diff(
     // colored, underlined and struck-through text.
     let output = match writer {
         None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
-        Some("pdf") => write_pdf(&document, &mut context).map(Output::Binary),
+        Some("pdf") => write_pdf(&document, &mut context)
+            .map(Output::Binary)
+            .map_err(Failure::from),
         Some(name) => write_native(&document, name, extra, &mut context),
     };
     drop_deep(document);
@@ -777,5 +1090,27 @@ mod tests {
         unsafe {
             weavon_result_free(&raw mut result)
         };
+    }
+
+    #[test]
+    fn control_checks_map_cancel_and_timeout_with_cancel_precedence() {
+        let mut context = sandboxed_context(CompatMode::Native);
+        assert!(check_control(&context).is_ok());
+
+        context.set_deadline(Instant::now().checked_sub(Duration::from_secs(1)));
+        let timeout_err = check_control(&context).unwrap_err();
+        assert_eq!(timeout_err.status(), WEAVON_ERR_TIMEOUT);
+
+        let mapped_deadline = map_convert_error(Error::App(DEADLINE_MESSAGE.into()), &context);
+        assert_eq!(mapped_deadline.status(), WEAVON_ERR_TIMEOUT);
+
+        let token = CancelToken::new();
+        token.cancel();
+        context.set_cancel_token(Some(token));
+        let cancel_err = check_control(&context).unwrap_err();
+        assert_eq!(cancel_err.status(), WEAVON_ERR_CANCELLED);
+
+        let mapped_cancel = map_convert_error(Error::App(DEADLINE_MESSAGE.into()), &context);
+        assert_eq!(mapped_cancel.status(), WEAVON_ERR_CANCELLED);
     }
 }

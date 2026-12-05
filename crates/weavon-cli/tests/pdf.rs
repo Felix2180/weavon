@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
@@ -31,23 +31,23 @@ printf 'PDF engine stderr\n' >&2
 case "${0##*/}" in
     pdflatex|pdflatex.exe)
         while [ "$#" -gt 1 ]; do shift; done
-        /bin/cat "$1" > "$WEAVON_PDF_TEST_DIR/intermediate"
+        cat "$1" > "$WEAVON_PDF_TEST_DIR/intermediate"
         if [ -f "$WEAVON_PDF_TEST_DIR/local.png" ]; then
             cmp "$WEAVON_PDF_TEST_DIR/local.png" "${1%/*}/local.png"
         fi
         printf '%%PDF-mock\n' > "${1%/*}/input.pdf"
         ;;
     groff|pdfroff)
-        /bin/cat > "$WEAVON_PDF_TEST_DIR/intermediate"
+        cat > "$WEAVON_PDF_TEST_DIR/intermediate"
         printf '%%PDF-mock\n'
         ;;
     context)
-        /bin/cat input.tex > "$WEAVON_PDF_TEST_DIR/intermediate"
+        cat input.tex > "$WEAVON_PDF_TEST_DIR/intermediate"
         printf '%%PDF-mock\n' > input.pdf
         ;;
     *)
         while [ "$#" -gt 2 ]; do shift; done
-        /bin/cat "$1" > "$WEAVON_PDF_TEST_DIR/intermediate"
+        cat "$1" > "$WEAVON_PDF_TEST_DIR/intermediate"
         printf '%%PDF-mock\n' > "$2"
         ;;
 esac
@@ -72,6 +72,13 @@ impl Fixture {
     }
 
     fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut paths = vec![self.0.clone()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        } else {
+            paths.push(PathBuf::from("/usr/bin"));
+            paths.push(PathBuf::from("/bin"));
+        }
         let mut command = Command::new(program);
         command
             .current_dir(&self.0)
@@ -81,10 +88,7 @@ impl Fixture {
             .env("HOME", &self.0)
             .env("XDG_DATA_HOME", &self.0)
             .env("WEAVON_PDF_TEST_DIR", &self.0)
-            .env(
-                "PATH",
-                std::env::join_paths([self.0.as_path(), Path::new("/usr/bin")]).unwrap(),
-            );
+            .env("PATH", std::env::join_paths(&paths).unwrap());
         command
     }
 
@@ -186,10 +190,25 @@ fn pdf_can_write_to_piped_stdout() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn pdf_without_an_output_option_refuses_a_terminal() {
+    let Some(script_bin) = find_on_path("script") else {
+        eprintln!("script is not on PATH: the terminal check did not run.");
+        return;
+    };
     let fixture = Fixture::new("terminal");
-    let mut command = fixture.command("/usr/bin/script");
+    let mut command = fixture.command(&script_bin);
     if cfg!(target_os = "macos") {
         command.args(["-q", "/dev/null", WEAVON, "-t", "pdf"]);
     } else {
@@ -305,7 +324,7 @@ fn sandbox_pdf_runs_the_engine_and_stages_a_local_image() {
 fn pdf_json_filter_gets_the_intermediate_writer() {
     let fixture = Fixture::new("json filter");
     fixture.executable("pdflatex", MOCK_ENGINE);
-    let filter = fixture.executable("filter", "#!/bin/sh\n[ \"$1\" = latex ] && exec /bin/cat\n");
+    let filter = fixture.executable("filter", "#!/bin/sh\n[ \"$1\" = latex ] && exec cat\n");
     let output = fixture.run(
         &["-o", "out.pdf", "--filter", filter.to_str().unwrap()],
         "Text\n",
