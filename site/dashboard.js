@@ -1,20 +1,26 @@
-// The compatibility report: filter the static tables by text and status.
+// The compatibility report: pre-indexed instant filter over static tables.
 
 const search = document.getElementById("filter-text");
 const status = document.getElementById("filter-status");
 const count = document.getElementById("filter-count");
-const rows = [...document.querySelectorAll("table[data-filterable] tbody tr")];
+const rows = [...document.querySelectorAll("table[data-filterable] tbody tr")].map((el) => ({
+  el,
+  status: el.dataset.status,
+  text: el.textContent.toLowerCase(),
+  hidden: false,
+}));
 
 function apply() {
   const text = search.value.trim().toLowerCase();
   const wanted = status.value;
   let shown = 0;
   for (const row of rows) {
-    const match =
-      (wanted === "all" || row.dataset.status === wanted) &&
-      (text === "" || row.textContent.toLowerCase().includes(text));
-    row.hidden = !match;
-    if (match) {
+    const hide = !((wanted === "all" || row.status === wanted) && (text === "" || row.text.includes(text)));
+    if (hide !== row.hidden) {
+      row.hidden = hide;
+      row.el.hidden = hide;
+    }
+    if (!hide) {
       shown += 1;
     }
   }

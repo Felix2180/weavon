@@ -149,23 +149,23 @@ const PRESETS = {
 
 function previewStyle() {
   const dark = document.documentElement.dataset.theme === "dark";
-  const fg = dark ? "#eee9e0" : "#161513";
-  const muted = dark ? "#c4bdb1" : "#3f3b35";
-  const thFg = dark ? "#a39c8f" : "#544f46";
-  const bg = dark ? "#1c1b19" : "#ffffff";
-  const border = dark ? "#2e2b27" : "#e4ddd1";
-  const thBorder = dark ? "#45413b" : "#c5bdb0";
-  const preBg = dark ? "#131211" : "#f7f4ee";
-  const preBorder = dark ? "#2a2824" : "#e8e3d8";
-  const insBg = dark ? "#153d31" : "#d1fae5";
-  const delBg = dark ? "#45201a" : "#fee2e2";
+  const fg = dark ? "#fafafa" : "#080808";
+  const muted = dark ? "#c2c2c2" : "#404040";
+  const thFg = dark ? "#a3a3a3" : "#595959";
+  const bg = dark ? "#111111" : "#ffffff";
+  const border = dark ? "#262626" : "#e2e2e2";
+  const thBorder = dark ? "#444444" : "#bdbdbd";
+  const preBg = dark ? "#141414" : "#f2f2f2";
+  const preBorder = dark ? "#262626" : "#e2e2e2";
   return (
-    `<style>body{font:15.5px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:1.2rem 1.4rem;color:${fg};background:${bg};font-variant-numeric:tabular-nums}` +
-    `h1,h2{font-family:Georgia,'Iowan Old Style',serif;font-weight:400;letter-spacing:-.02em}p{color:${muted}}` +
+    `<style>html{color-scheme:${dark ? "dark" : "light"}}` +
+    `body{font:15px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;margin:1.2rem 1.4rem;color:${fg};background:${bg};font-variant-numeric:tabular-nums}` +
+    `h1,h2,h3{font-weight:600;letter-spacing:-.035em;line-height:1.1}h1{font-size:28px;margin:.2rem 0 1rem}p{color:${muted}}` +
+    `blockquote{margin:0 0 12px;padding-left:14px;border-left:2px solid ${fg};color:${thFg}}` +
     `table{border-collapse:collapse;margin:.75rem 0}td,th{border-bottom:1px solid ${border};padding:.35rem .8rem .35rem .25rem;text-align:left}` +
     `thead th{border-bottom:1.5px solid ${thBorder};color:${thFg};font-weight:600}` +
     `pre{background:${preBg};border:1px solid ${preBorder};padding:.75rem .95rem;border-radius:6px;overflow:auto;font:13px/1.55 ui-monospace,'SF Mono',Menlo,monospace}` +
-    `ins{background:${insBg};text-decoration:none;padding:0 2px}del{background:${delBg}}</style>`
+    `ins{text-decoration:none;border-bottom:1.5px solid ${fg};font-weight:500}del{color:${thFg}}</style>`
   );
 }
 

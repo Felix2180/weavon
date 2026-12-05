@@ -214,24 +214,12 @@ def fill(text: str) -> str:
         return tokens[match.group(1)]
 
     text = re.sub(r"\[\[([a-z_]+)\]\]", replace, text)
-    text = re.sub(r"<!--panda-([a-z0-9]+)-->", lambda m: panda(m.group(1)), text)
+    text = re.sub(r"<!--panda-([a-z0-9]+)-->", "", text)
     return re.sub(r"<!--icon-([a-z-]+)-->", lambda m: icons.icon(m.group(1)), text)
 
 
 # --------------------------------------------------------------------------
 # Components
-
-
-def panda(name: str, extra: str = "", fx: str = "") -> str:
-    """Returns a lazy-loaded transparent panda illustration."""
-    klass = f"panda-scene panda-{name}" + (f" {extra}" if extra else "")
-    image = f'<img src="./assets/panda-{name}.png" alt="" width="512" height="512" loading="lazy" decoding="async">'
-    return f'<span class="{klass}" aria-hidden="true"><span class="panda-motion">{image}</span>{fx}</span>'
-
-
-def peek() -> str:
-    """The terminal panda peeking over the install card on the install page."""
-    return f'<span class="peek" aria-hidden="true">{panda("terminal")}</span>'
 
 
 def chapter_nav(chapters: list[tuple[str, str]]) -> str:
@@ -717,7 +705,7 @@ def dropin_html() -> str:
     return (
         '<div class="dropin">'
         f'<ul class="proof">{items}</ul>'
-        f'<div class="terminal terminal-switcher">{peek()}'
+        '<div class="terminal terminal-switcher">'
         '<div class="terminal-head">'
         '<div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div>'
         f'<div class="tab-list terminal-tabs" role="tablist" aria-label="Workflow">{"".join(tabs)}</div>'
@@ -1158,7 +1146,7 @@ JS_SCRIPT = (
     'else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>'
 )
 
-FONTS = ["newsreader-latin.woff2", "instrument-sans-latin.woff2"]
+FONTS = ["instrument-sans-latin.woff2"]
 
 ICON_REPO = icons.icon("github")
 ICON_COPY = icons.icon("copy", "icon icon-copy")
@@ -1267,8 +1255,8 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 <meta name="description" content="{d}">
 <meta name="robots" content="{robots}">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#080808" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="{url}">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms.txt" title="LLMs.txt">
 <link rel="alternate" type="text/markdown" href="{SITE_URL}/llms-full.txt" title="LLMs full reference">
@@ -1500,16 +1488,13 @@ def article_main(spec: dict, body: str) -> str:
     if "widget" in spec:
         head_html = f"""<header class="page-head install-head">
 <h1>{spec["h1"]}</h1>
-<div class="install-stage">{peek()}{install_widget("install-widget", spec["widget"])}</div>
+<div class="install-stage">{install_widget("install-widget", spec["widget"])}</div>
 </header>"""
     else:
-        art = f'<div class="page-art">{panda(spec["art"])}</div>' if spec.get("art") else ""
-        klass = "page-head has-art" if art else "page-head"
-        head_html = f"""<header class="{klass}">
+        head_html = f"""<header class="page-head">
 <div class="page-head-copy">
 <h1>{spec["h1"]}</h1>
 </div>
-{art}
 </header>"""
     if chapters:
         return f"""<div class="wrap">
@@ -1814,7 +1799,6 @@ def playground_main() -> str:
 <div class="tool-head-copy">
 <h1>{site_copy.PLAYGROUND["h1"]}</h1>
 </div>
-{panda("coding", "tool-panda")}
 </header>
 <noscript><p class="noscript-note">The playground needs JavaScript and WebAssembly. <a href="./install.html">Install Weavon</a> to run the same conversions on the command line, or read the <a href="./dashboard.html">compatibility report</a>.</p></noscript>
 <div class="tool" id="playground">
@@ -1977,7 +1961,7 @@ def render_404() -> str:
     links = "".join(f'<li><a href="{href}">{label}</a></li>' for href, label in FOOTER_PRIMARY[:5] + FOOTER_MORE[:8])
     copy = site_copy.NOT_FOUND
     main = f"""<div class="container not-found">
-<div class="not-found-art">{panda("404")}</div>
+<div class="not-found-code" aria-hidden="true">404</div>
 <h1>{copy["h1"]}</h1>
 <p>{copy["text"]}</p>
 <ul class="gl-list">{links}</ul>
@@ -2106,8 +2090,8 @@ def manifest() -> str:
             "start_url": "./",
             "scope": "./",
             "display": "standalone",
-            "background_color": "#f7f4ee",
-            "theme_color": "#f7f4ee",
+            "background_color": "#fafafa",
+            "theme_color": "#fafafa",
             "icons": [
                 {"src": "./assets/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
                 {"src": "./assets/weavon-avatar.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
@@ -2161,8 +2145,8 @@ def outputs() -> dict[str, str | bytes]:
             "assets/weavon-mark.svg": brand.origami_svg(brand.MONO_INK),
             "assets/weavon-mark-dark.svg": brand.origami_svg(brand.MONO_PAPER),
             "assets/weavon-mascot.svg": brand.origami_themed_svg(),
-            "assets/weave-field.svg": field_svg("#f4f1ea", "#a93220"),
-            "assets/weave-field-light.svg": field_svg("#161513", "#a93220"),
+            "assets/weave-field.svg": field_svg("#fafafa", "#080808"),
+            "assets/weave-field-light.svg": field_svg("#080808", "#fafafa"),
             "assets/og-card.svg": og_svg(),
             "wasm/weavon.mjs": (ROOT / "crates/weavon-wasm/js/weavon.mjs").read_bytes(),
         }

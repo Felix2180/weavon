@@ -621,7 +621,7 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertTrue(60 <= len(description) <= 170, f"description length {len(description)}")
                 self.assertEqual(page.metas["robots"], [ROBOTS])
                 self.assertEqual(page.metas["color-scheme"], ["light dark"])
-                self.assertEqual(page.metas["theme-color"], ["#f7f4ee", "#131211"])
+                self.assertEqual(page.metas["theme-color"], ["#fafafa", "#080808"])
                 self.assertEqual(
                     page.metas["theme-color-media"],
                     ["(prefers-color-scheme: light)", "(prefers-color-scheme: dark)"],
@@ -847,7 +847,7 @@ class SiteSeoTests(unittest.TestCase):
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("@import", css)
         faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
-        self.assertEqual(len(faces), 3)
+        self.assertEqual(len(faces), 1)
         for face in faces:
             self.assertIn("font-display: swap", face)
             for url in re.findall(r"url\(([^)]*)\)", face):
@@ -918,9 +918,9 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn(':root[data-theme="dark"]', palettes)
         self.assertIn(':root:not([data-theme="light"])', palettes)
         self.assertIn("@media (prefers-color-scheme: dark)", css)
-        self.assertEqual(palettes[":root"]["bg"].lower(), "#f7f4ee")
-        self.assertEqual(palettes[":root"]["press"].lower(), "#a93220")
-        self.assertEqual(palettes[':root[data-theme="dark"]']["bg"].lower(), "#131211")
+        self.assertEqual(palettes[":root"]["bg"].lower(), "#fafafa")
+        self.assertEqual(palettes[":root"]["press"].lower(), "#080808")
+        self.assertEqual(palettes[':root[data-theme="dark"]']["bg"].lower(), "#080808")
         for theme_name, tokens in (("light", palettes[":root"]), ("dark", palettes[':root[data-theme="dark"]'])):
             for surface in ("bg", "s1", "s2", "s3", "paper"):
                 for ink in ("ink", "ink-2", "ink-3", "accent", "press", "pass", "partial", "fail"):
@@ -1011,8 +1011,8 @@ class SiteSeoTests(unittest.TestCase):
         manifest = json.loads((SITE / "manifest.webmanifest").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "Weavon")
         self.assertEqual(manifest["start_url"], "./")
-        self.assertEqual(manifest["theme_color"], "#f7f4ee")
-        self.assertEqual(manifest["background_color"], "#f7f4ee")
+        self.assertEqual(manifest["theme_color"], "#fafafa")
+        self.assertEqual(manifest["background_color"], "#fafafa")
         for icon in manifest["icons"]:
             self.assertTrue((SITE / icon["src"]).is_file())
 
@@ -1212,9 +1212,8 @@ class SiteSeoTests(unittest.TestCase):
             self.assertNotIn("sitting", alt, name)
 
     def test_panda_illustrations_are_lazy_and_clean(self) -> None:
-        """Every raster panda is transparent RGBA and lazy loaded. The homepage draws two live SVG panda faces."""
+        """No page loads raster panda PNGs. The homepage draws two live SVG panda faces."""
         index_raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"panda-([a-z0-9]+)\.png", index_raw), [], "the homepage uses no raster panda")
         self.assertEqual(re.findall(r'<g class="np" id="([a-zA-Z]+)"', index_raw), ["dioPanda", "peekPanda"])
         hero = re.search(r'<section class="splash" id="hero".*?</section>', index_raw, re.DOTALL).group(0)
         self.assertNotIn('class="np', hero, "no panda sits on the hero deck")
@@ -1224,16 +1223,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn("--rim0: #fafafa", dark, "a light rim outlines the panda on dark paper")
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw = (SITE / page).read_text(encoding="utf-8")
-            for tag in re.findall(r"<img [^>]*panda-[^>]*>", raw):
-                with self.subTest(page=page, img=tag):
-                    self.assertIn('alt=""', tag)
-                    self.assertIn('loading="lazy"', tag)
-                    self.assertIn('width="512" height="512"', tag)
-            for name in set(re.findall(r"panda-([a-z0-9]+)\.png", raw)):
-                data = (SITE / f"assets/panda-{name}.png").read_bytes()
-                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(struct.unpack(">II", data[16:24]), (512, 512))
-                self.assertEqual(png_corner_alpha(data), 0)
+            self.assertEqual(re.findall(r"panda-([a-z0-9]+)\.png", raw), [], f"{page} uses no raster panda")
 
     def test_parity_rings(self) -> None:
         latest = load("data/latest.json")
@@ -1344,7 +1334,6 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(raw.count('class="install-group"'), 3)
         chapters = re.search(r'<nav class="chapter-nav" aria-label="On this page">.*?</nav>', raw, re.DOTALL).group(0)
         self.assertEqual(re.findall(r'href="#([a-z-]+)"', chapters), ["steps", "packages", "ci", "bindings"])
-        self.assertIn('class="peek"', raw)
 
     def test_visible_copy_punctuation(self) -> None:
         """The visible copy uses plain punctuation. Code, commands, URLs, and numbers keep their own syntax."""
