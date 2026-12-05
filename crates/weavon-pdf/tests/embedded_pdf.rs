@@ -7451,3 +7451,280 @@ fn css_flexbox_inline_directions_and_justify_modes() {
         "ColItemTwo should sit below ColItemOne with row-gap"
     );
 }
+
+#[test]
+fn css_unicode_selector_and_small_page_with_css_margin() {
+    // Blocker 1: `.abcé` must never panic on UTF-8 byte boundary 5.
+    // Blocker 4: `@page { size: 2in 3in; margin: 20pt }` must validate against
+    // the CSS 20pt margin (leaving 104pt x 176pt >= 72pt), not the 72pt default.
+    let css = r#"
+        .abcé { color: red; }
+        @page { size: 2in 3in; margin: 20pt; }
+    "#;
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![para("Pocket card text that fits inside 2in by 3in.")],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+    let boxes = media_boxes(&pdf);
+    assert_eq!(boxes.len(), 1);
+    assert!((boxes[0].0 - 144.0).abs() < 0.1 && (boxes[0].1 - 216.0).abs() < 0.1);
+}
+
+#[test]
+fn css_narrower_post_first_page_rewraps_paragraph_and_active_frame() {
+    // Blocker 2: `@page :first` is wide landscape; `@page` is narrow 4in x 6in.
+    // A framed div containing a long paragraph breaks mid-paragraph onto page 2;
+    // both the re-wrapped lines AND the reopened frame must fit inside 288pt!
+    let css = r#"
+        @page {
+            size: 4in 6in;
+            margin: 36pt;
+        }
+        @page :first {
+            size: A4 landscape;
+            margin: 36pt;
+        }
+        .framed {
+            border: 1pt solid #444;
+            padding: 8pt;
+            background: #f5f5f5;
+        }
+    "#;
+    let long_sentence = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu. ";
+    // Fill most of page 1 (595.28pt tall landscape), then open a framed div
+    // whose single long paragraph breaks across page 1 -> page 2.
+    let mut blocks: Vec<Block> = (0..22)
+        .map(|i| para(&format!("Lead paragraph {i} on the wide first page.")))
+        .collect();
+    blocks.push(Block::div(
+        Attr::new("cross-frame", vec!["framed".into()], vec![]),
+        vec![para(&long_sentence.repeat(12))],
+    ));
+
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let boxes = media_boxes(&pdf);
+    assert!(boxes.len() >= 2, "expected >= 2 pages, got {boxes:?}");
+    assert!((boxes[0].0 - 841.89).abs() < 0.1);
+    assert!((boxes[1].0 - 288.0).abs() < 0.1);
+
+    let streams = content_streams(&pdf);
+    let page2 = &streams[1];
+    // Every rectangle drawn on page 2 (`x y w h re`) must fit inside 288pt width
+    // (content box right edge is 288 - 36 = 252pt).
+    let mut saw_rect = false;
+    for line in page2.lines() {
+        if let Some((before, _)) = line.split_once(" re ") {
+            let nums: Vec<f64> = before
+                .split_whitespace()
+                .rev()
+                .take(4)
+                .filter_map(|t| t.parse::<f64>().ok())
+                .collect();
+            if let [_, w, _, x] = nums[..] {
+                saw_rect = true;
+                assert!(
+                    x + w <= 253.0,
+                    "page 2 frame rect overflows narrow page: x={x}, w={w}, right={} in `{line}`",
+                    x + w
+                );
+            }
+        }
+        // Every text Td X coordinate on page 2 must be strictly within page 2's MediaBox.
+        if let Some((before, _)) = line.split_once(" Td ") {
+            let nums: Vec<f64> = before
+                .split_whitespace()
+                .rev()
+                .take(2)
+                .filter_map(|t| t.parse::<f64>().ok())
+                .collect();
+            if let [_, x] = nums[..] {
+                assert!(
+                    x < 252.0,
+                    "page 2 text starts outside narrow content box: x={x} in `{line}`"
+                );
+            }
+        }
+    }
+    assert!(saw_rect, "expected reopened frame rect on page 2:\n{page2}");
+
+    // Ensure all text on page 2 actually wrapped into many short lines (if it
+    // hadn't re-wrapped from the ~750pt wide first page, there would only be a
+    // few wide lines overflowing off the right edge of the 288pt page).
+    let td_lines = page2.lines().filter(|l| l.contains(" Td ")).count();
+    assert!(
+        td_lines >= 15,
+        "expected re-wrapped narrow lines on page 2, got only {td_lines} Td lines"
+    );
+}
+
+#[test]
+fn css_break_before_right_in_columns_advances_to_physical_right_page() {
+    // Blocker 5: in a 2-column layout, `break-before: right` after content in
+    // column 1 of page 1 must advance to physical page 3 (recto), not column 2 of page 1.
+    let css = r#"
+        body { columns: 2; }
+        h1 { break-before: right; }
+    "#;
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            para("OpeningContentColOne"),
+            header(1, "ch2", "RectoChapter"),
+            para("RectoChapterBody"),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let streams = content_streams(&pdf);
+    assert_eq!(
+        streams.len(),
+        3,
+        "expected 3 physical pages (page 1 content, blank verso page 2, recto page 3)"
+    );
+    assert!(streams[0].contains("OpeningContentColOne"));
+    assert!(
+        !streams[0].contains("RectoChapter"),
+        "break-before: right must not stay on page 1 column 2:\n{}",
+        streams[0]
+    );
+    assert!(
+        !streams[1].contains("RectoChapter"),
+        "break-before: right must skip even verso page 2:\n{}",
+        streams[1]
+    );
+    assert!(
+        streams[2].contains("RectoChapter") && streams[2].contains("RectoChapterBody"),
+        "break-before: right should land on physical page 3:\n{}",
+        streams[2]
+    );
+}
+
+#[test]
+fn css_only_link_populates_pdf_ua_contents_and_strict_target_counter_and_single_warnings() {
+    // Blocker 8: empty link with CSS `::after` text must still populate `/Contents`.
+    // Clean Minor 4: invalid `target-counter(attr(data-href), page)` is ignored.
+    // Blocker 6: multi-pass `target-counter` does not duplicate warnings from discarded passes.
+    let css = r##"
+        a.page-only::after { content: "Page " target-counter(attr(href), page); }
+        a.bad-tc::after { content: target-counter(attr(data-href), page); }
+        h1 { break-before: page; }
+    "##;
+    let empty_link = Inline::link(
+        Attr::new("", vec!["page-only".into()], vec![]),
+        vec![],
+        Target::new("#dest", ""),
+    );
+    let bad_tc_link = Inline::link(
+        Attr::new("", vec!["bad-tc".into()], vec![]),
+        words("PlainLink"),
+        Target::new("#dest", ""),
+    );
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::Para(vec![empty_link, Inline::Space, bad_tc_link]),
+            Block::raw_block(Format::new("latex"), "\\nonexistentcommand{x}".into()),
+            header(1, "dest", "Destination"),
+            para("Target paragraph."),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+
+    // Raw LaTeX warning must appear exactly ONCE across all multi-pass iterations.
+    assert_eq!(
+        codes(&ctx),
+        ["W_PDF_UNSUPPORTED_RAW_LATEX"],
+        "expected single non-duplicated warning across target-counter passes"
+    );
+
+    let body = text(&pdf);
+    let annots = body.matches("/Subtype /Link").count();
+    assert!(annots >= 2, "expected at least 2 link annotations");
+    assert_eq!(
+        body.matches("/Contents <FEFF").count(),
+        annots,
+        "every PDF/UA-1 link annotation must have /Contents"
+    );
+    // The empty CSS-only link must carry its generated "Page 2" text in `/Contents`.
+    assert!(
+        body.contains(&format!("/Contents {}", utf16_hex("Page 2"))),
+        "CSS-only link should populate /Contents with generated text"
+    );
+    // `a.bad-tc` must NOT emit any page counter text.
+    let plain = extracted_text(&pdf);
+    assert!(plain.contains("Page 2"), "extracted text:\n{plain}");
+    assert!(
+        !plain.contains("PlainLink2") && !plain.contains("PlainLink 2"),
+        "invalid target-counter should not resolve:\n{plain}"
+    );
+}
+
+#[test]
+fn css_deeply_nested_flex_and_margin_box_bounds_and_flex_basis_auto_width() {
+    // Blocker 7: deeply nested `display: flex` divs must respect max_depth without overflow.
+    let css = r#"
+        @page {
+            @top-left { content: "LeftAlignedRight"; text-align: right; }
+            @top-right { content: "RightSlot"; }
+        }
+        .fx { display: flex; }
+        .auto-w { flex: 0 0 auto; width: 120pt; border: 1pt solid #333; padding: 4pt; }
+        .huge-grow { flex-grow: 1e300; flex-shrink: 1e300; padding: 4pt; }
+    "#;
+    let mut nested = para("DeepLeafText");
+    for _ in 0..110 {
+        nested = Block::div(Attr::new("", vec!["fx".into()], vec![]), vec![nested]);
+    }
+    let flex_row_test = Block::div(
+        Attr::new("", vec!["fx".into()], vec![]),
+        vec![
+            Block::div(
+                Attr::new("", vec!["auto-w".into()], vec![]),
+                vec![para("FixedAutoBasis")],
+            ),
+            Block::div(
+                Attr::new("", vec!["huge-grow".into()], vec![]),
+                vec![para("HugeGrowSibling")],
+            ),
+        ],
+    );
+    let document = doc(&[("pdf-css", meta_text(css))], vec![flex_row_test, nested]);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let streams = content_streams(&pdf);
+    let p0 = &streams[0];
+    // Clean Minor 6: `FixedAutoBasis` uses its explicit 120pt width despite `flex-basis: auto`,
+    // so `HugeGrowSibling` starts right around 72 + 120 = 192pt (and finite, not NaN).
+    let (fx1, _) = find_text_xy(p0, "FixedAutoBasis").expect("FixedAutoBasis");
+    let (fx2, _) = find_text_xy(p0, "HugeGrowSibling").expect("HugeGrowSibling");
+    assert!(
+        (fx2 - fx1 - 120.0).abs() < 12.0,
+        "flex-basis: auto should fall back to width: 120pt; got fx1={fx1}, fx2={fx2}"
+    );
+    // Clean Minor 3: `@top-left` with `text-align: right` stays in the left half
+    // (<= 72 + 468/2 = 306pt) and does not overlap `@top-right`!
+    let (tl_x, _) = find_text_xy(p0, "LeftAlignedRight").expect("LeftAlignedRight");
+    let (tr_x, _) = find_text_xy(p0, "RightSlot").expect("RightSlot");
+    assert!(
+        tl_x < 306.0 && tr_x > 450.0,
+        "margin-box alignment must stay inside each box: tl_x={tl_x}, tr_x={tr_x}"
+    );
+    assert!(extracted_text(&pdf).contains("DeepLeafText"));
+}

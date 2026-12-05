@@ -264,6 +264,16 @@ impl PageRule {
     }
 }
 
+/// Resolved page size and four-sided margins without margin-box rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PageDims {
+    pub(super) size: Option<PageSize>,
+    pub(super) margin_top: Option<f64>,
+    pub(super) margin_right: Option<f64>,
+    pub(super) margin_bottom: Option<f64>,
+    pub(super) margin_left: Option<f64>,
+}
+
 /// All `@page` pseudo-class rules in specificity order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PageRules {
@@ -274,6 +284,33 @@ pub(super) struct PageRules {
 }
 
 impl PageRules {
+    /// Resolves only page size and margins for 0-based `page_index` with zero
+    /// heap allocations.
+    pub(super) fn page_dims(&self, page_index: usize) -> PageDims {
+        let parity = if page_index.is_multiple_of(2) {
+            &self.right
+        } else {
+            &self.left
+        };
+        let first = (page_index == 0).then_some(&self.first);
+        let pick = |f: fn(&PageRule) -> Option<f64>| {
+            first
+                .and_then(f)
+                .or_else(|| f(parity))
+                .or_else(|| f(&self.default))
+        };
+        PageDims {
+            size: first
+                .and_then(|r| r.size)
+                .or(parity.size)
+                .or(self.default.size),
+            margin_top: pick(|r| r.margin_top),
+            margin_right: pick(|r| r.margin_right),
+            margin_bottom: pick(|r| r.margin_bottom),
+            margin_left: pick(|r| r.margin_left),
+        }
+    }
+
     /// Resolves the effective `@page` rule for 0-based `page_index`:
     /// `@page` < `@page :left` (even) / `@page :right` (odd) < `@page :first`.
     pub(super) fn resolve(&self, page_index: usize) -> PageRule {
@@ -637,6 +674,14 @@ const MAX_DECLARATIONS: usize = 256;
 const MAX_BOX_RULES: usize = 2048;
 /// The largest number of stored link pseudo-element rules.
 const MAX_LINK_PSEUDO_RULES: usize = 256;
+/// The largest number of items in one CSS `content:` list.
+const MAX_CONTENT_ITEMS: usize = 32;
+/// The largest total UTF-8 byte length of literal text in one CSS `content:` list.
+const MAX_CONTENT_TEXT_BYTES: usize = 512;
+/// The largest byte length of a CSS `string()` / `string-set` identifier.
+const MAX_STRING_NAME_BYTES: usize = 64;
+/// Maximum allowed magnitude for `flex-grow` and `flex-shrink`.
+const MAX_FLEX_FACTOR: f64 = 1.0e6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageTarget {
@@ -744,12 +789,14 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
         rule_count += 1;
 
         let mut targets = Targets::default();
-        for selector in selectors.split(',') {
-            if selector_budget == 0 {
-                break;
+        if !parse_page_prelude(selectors, &mut selector_budget, &mut targets) {
+            for selector in selectors.split(',') {
+                if selector_budget == 0 {
+                    break;
+                }
+                selector_budget -= 1;
+                targets.add(selector);
             }
-            selector_budget -= 1;
-            targets.add(selector);
         }
         if !targets.any() {
             if selector_budget == 0 {
@@ -846,14 +893,20 @@ fn strip_comments(css: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
-            out.push(b as char);
             if b == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
                 i += 1;
-                out.push(bytes[i] as char);
-            } else if b == q {
+                let ch = css[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+            let ch = css[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            if b == q {
                 quote = None;
             }
-            i += 1;
+            i += ch.len_utf8();
             continue;
         }
         if b == b'"' || b == b'\'' {
@@ -952,23 +1005,24 @@ fn next_block(css: &str) -> Option<(&str, &str, &str)> {
     Some((prelude, body, after))
 }
 
-fn parse_page_selector(selector: &str) -> Option<PageTarget> {
-    let trimmed = selector.trim();
-    let rest = trimmed
-        .strip_prefix("@page")
-        .or_else(|| trimmed.strip_prefix("@PAGE"))
-        .or_else(|| {
-            if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("@page") {
-                Some(&trimmed[5..])
-            } else {
-                None
-            }
-        })?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return Some(PageTarget::Default);
+/// Strips an ASCII case-insensitive `@page` prefix without slicing mid-UTF-8.
+fn strip_at_page_prefix(s: &str) -> Option<&str> {
+    let head = s.get(..5)?;
+    if !head.eq_ignore_ascii_case("@page") {
+        return None;
     }
-    // Must be followed by pseudo-class `:first`, `:left`, `:right`.
+    let rest = &s[5..];
+    match rest.as_bytes().first() {
+        None | Some(b' ' | b'\t' | b'\n' | b'\r' | b':' | b',') => Some(rest),
+        Some(_) => None,
+    }
+}
+
+fn parse_page_pseudo(pseudo: &str, allow_default: bool) -> Option<PageTarget> {
+    let rest = pseudo.trim();
+    if rest.is_empty() {
+        return allow_default.then_some(PageTarget::Default);
+    }
     if rest.eq_ignore_ascii_case(":first") {
         Some(PageTarget::First)
     } else if rest.eq_ignore_ascii_case(":left") {
@@ -978,6 +1032,37 @@ fn parse_page_selector(selector: &str) -> Option<PageTarget> {
     } else {
         None
     }
+}
+
+/// Parses an `@page` rule prelude, supporting comma-separated pseudo-class
+/// lists like `@page :left, :right` and `@page :left, @page :right`.
+fn parse_page_prelude(prelude: &str, selector_budget: &mut usize, targets: &mut Targets) -> bool {
+    let trimmed = prelude.trim();
+    if strip_at_page_prefix(trimmed).is_none() {
+        return false;
+    }
+    for part in trimmed.split(',') {
+        if *selector_budget == 0 {
+            break;
+        }
+        *selector_budget -= 1;
+        let part = part.trim();
+        let (allow_default, pseudo) = match strip_at_page_prefix(part) {
+            Some(rest) => (true, rest),
+            None => (false, part),
+        };
+        if let Some(page) = parse_page_pseudo(pseudo, allow_default)
+            && !targets.pages.contains(&page)
+        {
+            targets.pages.push(page);
+        }
+    }
+    true
+}
+
+fn parse_page_selector(selector: &str) -> Option<PageTarget> {
+    let rest = strip_at_page_prefix(selector.trim())?;
+    parse_page_pseudo(rest, true)
 }
 
 /// Parses declarations and nested margin-box rules inside an `@page` block.
@@ -1166,6 +1251,90 @@ fn parse_four_margins(value: &str) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a char boundary.
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
+}
+
+/// Splits `args` on top-level commas (outside nested parentheses and quotes).
+fn split_top_level_commas(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = args.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                out.push(&args[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&args[start..]);
+    out
+}
+
+/// Structurally validates `target-counter(attr(href [url]), page [, style])`.
+fn parse_target_counter_page(args: &str) -> bool {
+    let parts = split_top_level_commas(args);
+    if !(2..=3).contains(&parts.len()) {
+        return false;
+    }
+    let url_arg = parts[0].trim();
+    let Some(attr_head) = url_arg.get(..5) else {
+        return false;
+    };
+    if !attr_head.eq_ignore_ascii_case("attr(") || !url_arg.ends_with(')') {
+        return false;
+    }
+    let attr_inner = &url_arg[5..url_arg.len() - 1];
+    let attr_tokens: Vec<&str> = attr_inner.split_whitespace().collect();
+    let valid_href = match attr_tokens.as_slice() {
+        [name] => name.eq_ignore_ascii_case("href"),
+        [name, kind] => name.eq_ignore_ascii_case("href") && kind.eq_ignore_ascii_case("url"),
+        _ => false,
+    };
+    if !valid_href {
+        return false;
+    }
+    let counter_name = parts[1].trim();
+    if !counter_name.eq_ignore_ascii_case("page") {
+        return false;
+    }
+    if let Some(style) = parts.get(2)
+        && !is_css_ident(style.trim())
+    {
+        return false;
+    }
+    true
+}
+
 /// Parses a CSS `content:` value into `Some(None)` for `none`/`normal`, or
 /// `Some(Some(items))` for quoted strings, `counter(page)`, `counter(pages)`,
 /// `string(...)`, and `target-counter(attr(href), page)`.
@@ -1180,8 +1349,9 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
     let bytes = trimmed.as_bytes();
     let mut i = 0usize;
     let mut items = Vec::new();
+    let mut total_text_bytes = 0usize;
     let mut parsed_any = false;
-    while i < bytes.len() {
+    while i < bytes.len() && items.len() < MAX_CONTENT_ITEMS {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -1192,8 +1362,13 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
         if b == b'"' || b == b'\'' {
             let (text, next_i) = parse_css_string(trimmed, i)?;
             parsed_any = true;
-            if !text.is_empty() {
-                items.push(ContentItem::Text(text));
+            if !text.is_empty() && total_text_bytes < MAX_CONTENT_TEXT_BYTES {
+                let remaining = MAX_CONTENT_TEXT_BYTES - total_text_bytes;
+                let clipped = truncate_utf8(&text, remaining);
+                if !clipped.is_empty() {
+                    total_text_bytes += clipped.len();
+                    items.push(ContentItem::Text(clipped.to_owned()));
+                }
             }
             i = next_i;
             continue;
@@ -1223,7 +1398,8 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
                 "string" => {
                     let mut parts = args.split(',');
                     let name = parts.next().unwrap_or("").trim();
-                    if !name.is_empty() {
+                    if !name.is_empty() && name.len() <= MAX_STRING_NAME_BYTES && is_css_ident(name)
+                    {
                         let policy = match parts
                             .next()
                             .unwrap_or("")
@@ -1239,12 +1415,9 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
                         parsed_any = true;
                     }
                 }
-                "target-counter" => {
-                    let lower = args.to_ascii_lowercase();
-                    if lower.contains("attr(") && lower.contains("href") && lower.contains("page") {
-                        items.push(ContentItem::TargetCounterPage);
-                        parsed_any = true;
-                    }
+                "target-counter" if parse_target_counter_page(args) => {
+                    items.push(ContentItem::TargetCounterPage);
+                    parsed_any = true;
                 }
                 _ => {}
             }
@@ -1539,7 +1712,7 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                     && v.is_finite()
                     && v >= 0.0
                 {
-                    out.flex_grow = Some(v);
+                    out.flex_grow = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
                 }
             }
             "flex-shrink" => {
@@ -1547,7 +1720,7 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                     && v.is_finite()
                     && v >= 0.0
                 {
-                    out.flex_shrink = Some(v);
+                    out.flex_shrink = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
                 }
             }
             "flex-basis" => {
@@ -1700,7 +1873,7 @@ fn apply_flex_shorthand(value: &str, out: &mut BoxRule) {
             && n >= 0.0
             && nums.len() < 2
         {
-            nums.push(n);
+            nums.push(n.clamp(0.0, MAX_FLEX_FACTOR));
         } else if let Some(b) = parse_flex_basis(tok) {
             basis = Some(b);
         }
@@ -1813,7 +1986,10 @@ fn parse_string_set(value: &str) -> Option<String> {
     let mut parts = trimmed.split_whitespace();
     let name = parts.next()?;
     let rest = parts.next().unwrap_or("");
-    if is_css_ident(name) && rest.to_ascii_lowercase().starts_with("content(") {
+    if name.len() <= MAX_STRING_NAME_BYTES
+        && is_css_ident(name)
+        && rest.to_ascii_lowercase().starts_with("content(")
+    {
         Some(name.to_owned())
     } else {
         None
@@ -2560,5 +2736,87 @@ mod tests {
         assert_eq!(sheet.para.hyphens, Some(Hyphens::Manual));
         assert_eq!(sheet.para.protrusion, Some(false));
         assert_eq!(sheet.headings[0].text_align, Some(Align::Center));
+    }
+
+    #[test]
+    fn unicode_selector_never_panics_on_page_prefix_check() {
+        let sheet = parse_sheet(".abcé { color: red } @page { margin: 36pt }");
+        assert_eq!(sheet.page.default.margin_top, Some(36.0));
+        // Also test multi-byte characters right around byte index 5.
+        let _ = parse_sheet("aé { color: blue } .abcé, #xyzé, @pägé { margin: 10pt }");
+        assert_eq!(parse_page_selector(".abcé"), None);
+    }
+
+    #[test]
+    fn parses_comma_separated_page_pseudo_class_lists() {
+        let sheet = parse_sheet(
+            "@page :left, :right { margin-top: 80pt; @top-center { content: \"Running\"; } } \
+             @page :first { margin-top: 120pt; }",
+        );
+        assert_eq!(sheet.page.page_dims(0).margin_top, Some(120.0));
+        assert_eq!(sheet.page.page_dims(1).margin_top, Some(80.0));
+        assert_eq!(sheet.page.page_dims(2).margin_top, Some(80.0));
+        assert_eq!(sheet.page.page_dims(0).size, sheet.page.resolve(0).size);
+        assert_eq!(
+            sheet.page.resolve(1).boxes[MarginBoxPos::TopCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![ContentItem::Text("Running".into())]))
+        );
+        assert_eq!(
+            sheet.page.resolve(2).boxes[MarginBoxPos::TopCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![ContentItem::Text("Running".into())]))
+        );
+    }
+
+    #[test]
+    fn parses_target_counter_strictly() {
+        assert_eq!(
+            parse_content("target-counter(attr(href), page)"),
+            Some(Some(vec![ContentItem::TargetCounterPage]))
+        );
+        assert_eq!(
+            parse_content("target-counter(attr(href url), page)"),
+            Some(Some(vec![ContentItem::TargetCounterPage]))
+        );
+        assert_eq!(
+            parse_content("target-counter( attr( href  url ) , PAGE , decimal )"),
+            Some(Some(vec![ContentItem::TargetCounterPage]))
+        );
+        // Reject substring false positives and unsupported counters/attributes.
+        assert_eq!(parse_content("target-counter(attr(data-href), page)"), None);
+        assert_eq!(parse_content("target-counter(attr(href), pages)"), None);
+        assert_eq!(parse_content("target-counter(attr(href), mypage)"), None);
+        assert_eq!(parse_content("target-counter(foo attr(href), page)"), None);
+        assert_eq!(
+            parse_content("target-counter(attr(href), page, decimal, extra)"),
+            None
+        );
+    }
+
+    #[test]
+    fn caps_generated_content_items_and_text_length_and_flex_factors() {
+        let long_str = format!("\"{}\"", "é".repeat(1000));
+        let Some(Some(items)) = parse_content(&long_str) else {
+            panic!("expected parsed content");
+        };
+        assert_eq!(items.len(), 1);
+        let ContentItem::Text(text) = &items[0] else {
+            panic!("expected text item");
+        };
+        assert!(text.len() <= MAX_CONTENT_TEXT_BYTES);
+
+        let many = "counter(page) ".repeat(MAX_CONTENT_ITEMS + 20);
+        let Some(Some(many_items)) = parse_content(&many) else {
+            panic!("expected parsed items");
+        };
+        assert_eq!(many_items.len(), MAX_CONTENT_ITEMS);
+
+        let sheet = parse_sheet(".huge { flex-grow: 1e300; flex-shrink: 1e300; }");
+        let huge = sheet.resolve_box("div", &Attr::new("", vec!["huge".into()], vec![]), &[]);
+        assert_eq!(huge.flex_grow, Some(MAX_FLEX_FACTOR));
+        assert_eq!(huge.flex_shrink, Some(MAX_FLEX_FACTOR));
     }
 }

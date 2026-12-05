@@ -188,6 +188,10 @@ impl Budget {
     }
 }
 
+/// Cached outcome of compiling and importing one LaTeX fragment: either
+/// `(image_index, natural_size_pt)` or the diagnostic failure reason.
+pub(super) type FragmentCacheEntry = std::result::Result<(usize, (f64, f64)), String>;
+
 /// The images of one document. Each different image loads one time, and
 /// identical image bytes share one PDF object.
 #[derive(Default)]
@@ -195,6 +199,9 @@ pub(super) struct ImageStore {
     images: Vec<Image>,
     by_digest: HashMap<String, usize>,
     by_url: HashMap<String, Option<usize>>,
+    /// Cached LaTeX fragment imports keyed by `(preamble, source)` digest so
+    /// multi-pass layout reuses imported pages without double-counting slots.
+    by_fragment: HashMap<String, FragmentCacheEntry>,
     /// The decoded bytes of the images in `images`.
     decoded: usize,
     /// The decoded bytes of all PNG images that passed the header check,
@@ -390,6 +397,16 @@ impl ImageStore {
         );
         self.images.push(Image::form(form, natural));
         Some(self.images.len() - 1)
+    }
+
+    /// Looks up a previously compiled/imported LaTeX fragment by content key.
+    pub(super) fn fragment_cached(&self, key: &str) -> Option<&FragmentCacheEntry> {
+        self.by_fragment.get(key)
+    }
+
+    /// Stores a compiled/imported LaTeX fragment result under its content key.
+    pub(super) fn cache_fragment(&mut self, key: String, result: FragmentCacheEntry) {
+        self.by_fragment.insert(key, result);
     }
 
     pub(super) fn into_images(self) -> Vec<Image> {

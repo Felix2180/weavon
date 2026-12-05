@@ -733,7 +733,7 @@ fn render(
         options.columns = columns;
     }
 
-    let mut settings = settings(&options)?;
+    let mut settings = settings(&options, &sheet.page.default)?;
     settings.heading_break = preset.map_or(0, PdfPreset::heading_break);
     settings.fallback = fallback;
     settings.pdfa = standards
@@ -908,7 +908,10 @@ fn fallback_title(blocks: &[Block]) -> String {
         .unwrap_or_else(|| "Untitled".to_owned())
 }
 
-fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
+fn settings(
+    options: &EmbeddedPdfOptions,
+    default_page: &css::PageRule,
+) -> Result<layout::Settings> {
     let invalid = |message: &str| Err(Error::Pdf(message.into()));
     let (width, height) = options.page_size.dimensions();
     let in_range =
@@ -917,10 +920,25 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
         return invalid("The page width and height must be from 72 to 14400 points.");
     }
     let margin = options.margin_pt;
-    if !margin.is_finite()
-        || margin < 0.0
-        || width - 2.0 * margin < 72.0
-        || height - 2.0 * margin < 72.0
+    if !margin.is_finite() || margin < 0.0 {
+        return invalid(
+            "The margins must leave at least 72 points of width and height for the content.",
+        );
+    }
+    let top = default_page.margin_top.unwrap_or(margin);
+    let right = default_page.margin_right.unwrap_or(margin);
+    let bottom = default_page.margin_bottom.unwrap_or(margin);
+    let left = default_page.margin_left.unwrap_or(margin);
+    if !top.is_finite()
+        || !right.is_finite()
+        || !bottom.is_finite()
+        || !left.is_finite()
+        || top < 0.0
+        || right < 0.0
+        || bottom < 0.0
+        || left < 0.0
+        || width - left - right < 72.0
+        || height - top - bottom < 72.0
     {
         return invalid(
             "The margins must leave at least 72 points of width and height for the content.",

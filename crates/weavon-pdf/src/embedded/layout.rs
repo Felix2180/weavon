@@ -25,7 +25,7 @@ use weavon_ast::{
     Alignment, Attr, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
     MathType, QuoteType, Row, Table, Target,
 };
-use weavon_core::shared::{stringify, stringify_blocks};
+use weavon_core::shared::{sha256_hex, stringify, stringify_blocks};
 use weavon_core::{Context, Diagnostic, Error, Result};
 use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
 use weavon_math::layout::DisplayList;
@@ -144,8 +144,8 @@ impl Settings {
     pub(super) fn page_geom(&self, page_index: usize) -> PageGeom {
         let mut width = self.width;
         let mut height = self.height;
-        let rule = self.sheet.page.resolve(page_index);
-        if let Some(size) = rule.size {
+        let dims = self.sheet.page.page_dims(page_index);
+        if let Some(size) = dims.size {
             let (rw, rh) = size.dimensions();
             if rw.is_finite()
                 && (72.0..=14_400.0).contains(&rw)
@@ -156,10 +156,10 @@ impl Settings {
                 height = rh;
             }
         }
-        let mut top = rule.margin_top.unwrap_or(self.margin);
-        let mut right = rule.margin_right.unwrap_or(self.margin);
-        let mut bottom = rule.margin_bottom.unwrap_or(self.margin);
-        let mut left = rule.margin_left.unwrap_or(self.margin);
+        let mut top = dims.margin_top.unwrap_or(self.margin);
+        let mut right = dims.margin_right.unwrap_or(self.margin);
+        let mut bottom = dims.margin_bottom.unwrap_or(self.margin);
+        let mut left = dims.margin_left.unwrap_or(self.margin);
         if !left.is_finite()
             || !right.is_finite()
             || left < 0.0
@@ -523,6 +523,11 @@ pub(super) struct Line {
     pub(super) tz: f64,
     /// `true` when spaces were justified across the full line width.
     pub(super) justified: bool,
+    /// `true` when this line ended at an explicit `Piece::Break`.
+    pub(super) hard_break_after: bool,
+    /// `true` when this line wrapped at a non-space break (discretionary hyphen,
+    /// explicit hyphen, soft break, or character break).
+    pub(super) join_without_space: bool,
 }
 
 impl Default for Line {
@@ -534,6 +539,8 @@ impl Default for Line {
             left_protrusion: 0.0,
             tz: 100.0,
             justified: false,
+            hard_break_after: false,
+            join_without_space: false,
         }
     }
 }
@@ -815,7 +822,14 @@ struct LinkInfo {
 }
 
 /// Maximum layout passes when resolving `target-counter(attr(href), page)`.
-const MAX_TARGET_COUNTER_PASSES: usize = 3;
+const MAX_TARGET_COUNTER_PASSES: usize = 4;
+/// Maximum UTF-8 byte length for evaluated generated text (margin boxes,
+/// `string-set`, and link `::before`/`::after` content).
+const MAX_GENERATED_TEXT_BYTES: usize = 512;
+/// Maximum number of distinct `string-set` names tracked per document.
+const MAX_PAGE_STRING_NAMES: usize = 64;
+/// Maximum allowed magnitude for `flex-grow` and `flex-shrink`.
+const MAX_FLEX_FACTOR: f64 = 1.0e6;
 
 /// Lays out a document and returns its pages.
 pub(super) fn render(
@@ -848,9 +862,10 @@ pub(super) fn render(
 
     let mut anchor_pages: HashMap<String, usize> = HashMap::new();
     let mut known_pages: usize = 0;
+    let mut pass = 0usize;
 
-    for pass in 0..MAX_TARGET_COUNTER_PASSES {
-        let is_final_allowed = pass + 1 == MAX_TARGET_COUNTER_PASSES;
+    loop {
+        let is_final_allowed = pass + 1 >= MAX_TARGET_COUNTER_PASSES;
         let dry_run = pass == 0;
         let mut layout = Layout::new(
             settings,
@@ -878,16 +893,23 @@ pub(super) fn render(
                 .iter()
                 .all(|id| anchor_pages.get(id) == new_anchor_pages.get(id));
         if converged || is_final_allowed {
+            if !converged {
+                layout.pending_diagnostics.push(Diagnostic::warning(
+                    "W_PDF_TARGET_COUNTER_UNCONVERGED",
+                    format!(
+                        "CSS target-counter page numbers did not stabilize after {MAX_TARGET_COUNTER_PASSES} layout passes; some page references may be approximate."
+                    ),
+                ));
+            }
             layout.report();
             return layout.finish();
         }
+        pass += 1;
         anchor_pages = new_anchor_pages;
         known_pages = new_pages;
         fonts = layout.ts.fonts;
         images = layout.images;
     }
-
-    Err(Error::Pdf("Target counter layout did not converge.".into()))
 }
 
 struct Layout<'d, 'c> {
@@ -935,6 +957,8 @@ struct Layout<'d, 'c> {
     html_ignored: BTreeSet<String>,
     /// Reference left margin of the page where the current top-level block started.
     x_ref_left: f64,
+    /// Reference content-box width of the page where the current top-level block started.
+    w_ref: f64,
     /// Active ancestor Div classes and ids for CSS selector matching.
     ancestor_classes: Vec<String>,
     ancestor_ids: Vec<String>,
@@ -946,8 +970,10 @@ struct Layout<'d, 'c> {
     known_page_count: usize,
     /// Anchor IDs queried by `target-counter(attr(href), page)` during this pass.
     used_target_anchors: HashSet<String>,
-    /// Suppresses non-fatal diagnostic emission during a discovery dry-run pass.
+    /// True on the initial discovery pass of multi-pass `target-counter` layout.
     dry_run: bool,
+    /// Non-fatal diagnostics collected during this pass; flushed only on the winning pass.
+    pending_diagnostics: Vec<Diagnostic>,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -968,6 +994,7 @@ impl<'d, 'c> Layout<'d, 'c> {
     ) -> Self {
         let geom0 = settings.page_geom(0);
         let top0 = geom0.height - geom0.top;
+        let width0 = geom0.width - geom0.left - geom0.right;
         Layout {
             s: settings,
             ctx: context,
@@ -1006,6 +1033,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             columns_on: false,
             html_ignored: BTreeSet::new(),
             x_ref_left: geom0.left,
+            w_ref: width0,
             ancestor_classes: Vec::new(),
             ancestor_ids: Vec::new(),
             page_strings: HashMap::new(),
@@ -1013,6 +1041,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             known_page_count,
             used_target_anchors: HashSet::new(),
             dry_run,
+            pending_diagnostics: Vec::new(),
         }
     }
 
@@ -1026,6 +1055,7 @@ impl<'d, 'c> Layout<'d, 'c> {
         }
         let (x, w) = self.content_box();
         self.x_ref_left = x;
+        self.w_ref = w;
         self.blocks(&doc.blocks, x, w, 0)?;
         self.endnotes()
     }
@@ -1271,6 +1301,36 @@ impl<'d> Layout<'d, '_> {
         x + (self.page_geom(self.page).left - self.x_ref_left)
     }
 
+    /// Computes the effective available width for a box originally sized to `w`
+    /// at nominal `x`, adapting cleanly when a page break changes page width or
+    /// horizontal margins (`@page :first` / `:left` / `:right`).
+    fn effective_width(&self, x: f64, w: f64) -> f64 {
+        let (cur_x, cur_w) = self.content_box();
+        let dw = cur_w - self.w_ref;
+        if dw.abs() < 0.01 {
+            return w;
+        }
+        let sx = self.shift_x(x);
+        let max_avail = (cur_x + cur_w - sx).max(1.0);
+        if self.frame_z == 0 {
+            (w + dw).clamp(1.0, max_avail)
+        } else {
+            w.min(max_avail).max(1.0)
+        }
+    }
+
+    fn content_box_for(&self, page_index: usize) -> (f64, f64) {
+        let g = self.page_geom(page_index);
+        let full = g.width - g.left - g.right;
+        if self.columns_on {
+            let count = self.s.columns as f64;
+            let gap = (self.s.font_size * 2.0).min(full / 4.0);
+            (g.left, (full - gap * (count - 1.0)) / count)
+        } else {
+            (g.left, full)
+        }
+    }
+
     fn top(&self) -> f64 {
         let g = self.page_geom(self.page);
         g.height - g.top
@@ -1338,6 +1398,10 @@ impl<'d> Layout<'d, '_> {
 
     fn at_top(&self) -> bool {
         self.y >= self.page_top - 0.01
+    }
+
+    fn at_physical_page_top(&self) -> bool {
+        self.col == 0 && self.at_top()
     }
 
     fn bg(&mut self, z: usize) -> &mut String {
@@ -1654,6 +1718,13 @@ impl<'d> Layout<'d, '_> {
         if self.columns_on && self.col + 1 < self.s.columns {
             return self.next_column();
         }
+        self.new_physical_page()
+    }
+
+    /// Advances directly to column 0 of the next physical page, finishing all
+    /// columns on the current page (used by CSS `break-before: page|left|right`).
+    fn new_physical_page(&mut self) -> Result<()> {
+        self.ctx.check_deadline()?;
         let next = self.page + 1;
         if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
             return Err(Error::Pdf(
@@ -1666,20 +1737,20 @@ impl<'d> Layout<'d, '_> {
         }
         self.draw_outgoing_frames();
         let old = self.page;
-        let old_left = self.page_geom(old).left;
+        let (old_box_x, old_box_w) = self.content_box();
         self.tags.set_offset(&mut self.pages[old].fg, 0.0);
         if next >= self.pages.len() {
             self.pages.push(PageBuf::default());
         }
         self.switch_page(next);
         self.check_size()?;
-        let new_left = self.page_geom(next).left;
+        let (new_box_x, new_box_w) = self.content_box();
         self.y = self.top();
         self.col = 0;
         self.col_dx = 0.0;
         self.col_top = self.y;
         self.y -= self.outer_frame_pad.min(self.max_frame_pad());
-        self.reopen_frames(new_left - old_left);
+        self.reopen_frames(old_box_x, old_box_w, new_box_x, new_box_w);
         Ok(())
     }
 
@@ -1690,19 +1761,33 @@ impl<'d> Layout<'d, '_> {
         self.draw_outgoing_frames();
         let index = self.page_index();
         self.col += 1;
-        let (_, w) = self.content_box();
+        let (box_x, w) = self.content_box();
         self.col_dx = self.col as f64 * (w + self.current_column_gap());
         self.tags.set_offset(&mut self.pages[index].fg, self.col_dx);
         self.y = self.col_top - self.outer_frame_pad.min(self.max_frame_pad());
-        self.reopen_frames(0.0);
+        self.reopen_frames(box_x, w, box_x, w);
         Ok(())
     }
 
-    fn reopen_frames(&mut self, dx: f64) {
+    fn reopen_frames(&mut self, old_box_x: f64, old_box_w: f64, new_box_x: f64, new_box_w: f64) {
+        let dx = new_box_x - old_box_x;
+        let dw = new_box_w - old_box_w;
+        let new_right = new_box_x + new_box_w;
         let max_pad = self.max_frame_pad();
         let mut used_pad = self.outer_frame_pad.min(max_pad);
         for frame in &mut self.frames {
             frame.x += dx;
+            if dw.abs() >= 0.01 {
+                if self.frame_z == 0 {
+                    let max_w = (new_right - frame.x).max(1.0);
+                    frame.w = (frame.w + dw).clamp(1.0, max_w);
+                } else {
+                    if frame.x >= new_right - 1.0 {
+                        frame.x = new_box_x;
+                    }
+                    frame.w = frame.w.min((new_right - frame.x).max(1.0)).max(1.0);
+                }
+            }
             frame.top = self.y;
             let next_used = (used_pad + frame.kind.padding()).min(max_pad);
             self.y -= (next_used - used_pad).max(0.0);
@@ -1728,10 +1813,11 @@ impl<'d> Layout<'d, '_> {
         self.ensure(min_height)?;
         let at_top = self.at_top();
         let frame_x = self.shift_x(x);
+        let frame_w = self.effective_width(x, w);
         self.frames.push(Frame {
             kind,
             x: frame_x,
-            w,
+            w: frame_w,
             top: self.y,
             z: self.frame_z + self.frames.len() + 1,
         });
@@ -1988,14 +2074,21 @@ impl<'d> Layout<'d, '_> {
                     Some(LinkTarget::Anchor(id)) => Some(id.clone()),
                     _ => None,
                 };
-                if let Some(target) = parsed_target {
-                    inner.link = Some(self.links.len());
+                let link_idx = if let Some(parsed) = parsed_target {
+                    let idx = self.links.len();
+                    inner.link = Some(idx);
                     inner.color = LINK;
                     let text = stringify(children);
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    self.links.push(LinkInfo { target, text });
-                }
-                self.emit_link_pseudo(
+                    self.links.push(LinkInfo {
+                        target: parsed,
+                        text,
+                    });
+                    Some(idx)
+                } else {
+                    None
+                };
+                let before_text = self.emit_link_pseudo(
                     LinkPseudoPos::Before,
                     link_attr,
                     anchor_id.as_deref(),
@@ -2004,7 +2097,7 @@ impl<'d> Layout<'d, '_> {
                     true,
                 )?;
                 self.inlines(children, &inner, depth + 1, out)?;
-                self.emit_link_pseudo(
+                let after_text = self.emit_link_pseudo(
                     LinkPseudoPos::After,
                     link_attr,
                     anchor_id.as_deref(),
@@ -2012,6 +2105,23 @@ impl<'d> Layout<'d, '_> {
                     out,
                     true,
                 )?;
+                if let Some(idx) = link_idx
+                    && self.links[idx].text.is_empty()
+                {
+                    let generated = format!("{before_text} {after_text}");
+                    let generated = generated.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !generated.is_empty() {
+                        self.links[idx].text = generated;
+                    } else if !target.title.trim().is_empty() {
+                        self.links[idx].text = target
+                            .title
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                    } else if !target.url.trim().is_empty() {
+                        self.links[idx].text = target.url.trim().to_owned();
+                    }
+                }
             }
             Inline::Image(b) => {
                 let (attr, alt, target) = &**b;
@@ -2057,7 +2167,8 @@ impl<'d> Layout<'d, '_> {
     }
 
     /// Appends CSS `::before` / `::after` generated content for a link,
-    /// resolving `target-counter(attr(href), page)` from the anchor page map.
+    /// resolving `target-counter(attr(href), page)` from the anchor page map,
+    /// and returns the emitted text.
     fn emit_link_pseudo(
         &mut self,
         pos: LinkPseudoPos,
@@ -2066,9 +2177,9 @@ impl<'d> Layout<'d, '_> {
         base: &RunStyle,
         out: &mut Vec<Piece>,
         record_use: bool,
-    ) -> Result<()> {
+    ) -> Result<String> {
         if self.s.sheet.link_pseudo.is_empty() {
-            return Ok(());
+            return Ok(String::new());
         }
         let is_internal = anchor_id.is_some();
         let mut matched: Option<usize> = None;
@@ -2084,13 +2195,16 @@ impl<'d> Layout<'d, '_> {
             }
         }
         let Some(idx) = matched else {
-            return Ok(());
+            return Ok(String::new());
         };
         let rule = self.s.sheet.link_pseudo[idx].clone();
         let mut text = String::new();
         for item in &rule.content {
+            if text.len() >= MAX_GENERATED_TEXT_BYTES {
+                break;
+            }
             match item {
-                ContentItem::Text(s) => text.push_str(s),
+                ContentItem::Text(s) => push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES),
                 ContentItem::TargetCounterPage => {
                     if let Some(id) = anchor_id {
                         if record_use {
@@ -2113,12 +2227,13 @@ impl<'d> Layout<'d, '_> {
                     let _ = write!(text, "{total}");
                 }
                 ContentItem::StringRef(name, policy) => {
-                    text.push_str(&self.resolve_string(name, *policy, self.page_index()));
+                    let resolved = self.resolve_string(name, *policy, self.page_index());
+                    push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
                 }
             }
         }
         if text.is_empty() {
-            return Ok(());
+            return Ok(String::new());
         }
         let mut style = base.clone();
         if let Some(color) = rule.color {
@@ -2133,7 +2248,8 @@ impl<'d> Layout<'d, '_> {
         if let Some(size) = rule.font_size {
             style.size = size.resolve(base.size);
         }
-        self.words(out, &text, &style)
+        self.words(out, &text, &style)?;
+        Ok(text)
     }
 
     /// Loads an image and returns it at the size that its attributes ask
@@ -2188,19 +2304,17 @@ impl<'d> Layout<'d, '_> {
             }
             Ok(_) => Ok(None),
             Err(error) => {
-                if !self.dry_run {
-                    self.ctx.emit_diagnostic(
-                        Diagnostic::warning(
-                            "W_PDF_MATH_FALLBACK",
-                            format!(
-                                "The embedded PDF engine cannot typeset the formula {}: {}. The PDF shows its text form.",
-                                short(tex),
-                                error.detail(&expanded)
-                            ),
-                        )
-                        .with_help("Check the TeX syntax of the formula."),
-                    );
-                }
+                self.pending_diagnostics.push(
+                    Diagnostic::warning(
+                        "W_PDF_MATH_FALLBACK",
+                        format!(
+                            "The embedded PDF engine cannot typeset the formula {}: {}. The PDF shows its text form.",
+                            short(tex),
+                            error.detail(&expanded)
+                        ),
+                    )
+                    .with_help("Check the TeX syntax of the formula."),
+                );
                 Ok(None)
             }
         }
@@ -2250,12 +2364,12 @@ impl<'d> Layout<'d, '_> {
                 more = true;
             }
         }
-        if shown.is_empty() || self.dry_run {
+        if shown.is_empty() {
             return;
         }
         let shown: Vec<String> = shown.iter().map(|name| format!("\\{name}")).collect();
         let more = if more { ", ..." } else { "" };
-        self.ctx.emit_diagnostic(
+        self.pending_diagnostics.push(
             Diagnostic::warning(
                 "W_PDF_UNSUPPORTED_RAW_LATEX",
                 format!(
@@ -2738,15 +2852,22 @@ impl<'d> Layout<'d, '_> {
         }
         let frame_pad = self.reserved_bottom_pad();
         let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
-        let (mut iw, mut ih) = fit((piece.width, piece.height), w, page_room);
+        let cur_w = self.effective_width(x, w);
+        let (mut iw, mut ih) = fit((piece.width, piece.height), cur_w, page_room);
         self.ensure(ih)?;
+        let ew = self.effective_width(x, w);
+        let new_page_room =
+            (self.top() - self.bottom() - 2.0 * self.reserved_bottom_pad()).max(1.0);
+        if (ew - cur_w).abs() >= 0.5 || (new_page_room - page_room).abs() >= 0.5 {
+            (iw, ih) = fit((piece.width, piece.height), ew, new_page_room);
+        }
         let sx = self.shift_x(x);
         self.anchor_at(anchor_id, sx, self.y);
         let room = self.y - self.content_bottom();
         if ih > room {
-            (iw, ih) = fit((iw, ih), w, room.max(1.0));
+            (iw, ih) = fit((iw, ih), ew, room.max(1.0));
         }
-        let left = sx + ((w - iw) / 2.0).max(0.0);
+        let left = sx + ((ew - iw) / 2.0).max(0.0);
         let bottom = self.y - ih;
         let link = self.ts.style(piece.style).link;
         let link_elem = link.and_then(|link| self.link_elem(link));
@@ -2918,6 +3039,92 @@ impl<'d> Layout<'d, '_> {
         )
     }
 
+    /// Reconstructs remaining wrapped lines back into inline pieces so a
+    /// paragraph breaking onto a page with a different width (`@page :first`,
+    /// `:left`, `:right`) can re-wrap cleanly without overflowing `/MediaBox`.
+    fn lines_to_pieces(&self, lines: &[Line]) -> Vec<Piece> {
+        let mut out = Vec::new();
+        let mut join_prev_word = false;
+        for (line_idx, line) in lines.iter().enumerate() {
+            for anchor in &line.anchors {
+                out.push(Piece::Anchor(anchor.clone()));
+            }
+            let mut ended_with_disc_hyphen = false;
+            let mut last_style = None;
+            let mut first_seg_of_line = true;
+            for seg in &line.segs {
+                if seg.discretionary_hyphen {
+                    ended_with_disc_hyphen = true;
+                    continue;
+                }
+                last_style = Some(seg.style);
+                match &seg.boxed {
+                    Some(SegBox::Image(im)) => {
+                        join_prev_word = false;
+                        out.push(Piece::Image(ImagePiece {
+                            index: im.index,
+                            width: seg.width,
+                            height: im.height,
+                            alt: im.alt.clone(),
+                            style: seg.style,
+                            size: self.ts.style(seg.style).font_size(),
+                        }));
+                    }
+                    Some(SegBox::Math(m)) => {
+                        join_prev_word = false;
+                        out.push(Piece::Math(*m));
+                    }
+                    Some(SegBox::Checkbox(kind)) => {
+                        join_prev_word = false;
+                        out.push(Piece::Checkbox(*kind, seg.style));
+                    }
+                    None => {
+                        if first_seg_of_line && join_prev_word {
+                            let (first_word, rest) = match seg.text.split_once(' ') {
+                                Some((head, tail)) => (head, Some(tail)),
+                                None => (seg.text.as_str(), None),
+                            };
+                            if let Some(Piece::Text(prev, prev_style)) = out.last_mut()
+                                && *prev_style == seg.style
+                                && !first_word.is_empty()
+                            {
+                                let mut combined = std::mem::take(prev);
+                                combined.push_str(first_word);
+                                out.pop();
+                                push_words(&mut out, &combined, seg.style, false);
+                                if let Some(tail) = rest {
+                                    out.push(Piece::Space(seg.style));
+                                    push_words(&mut out, tail, seg.style, false);
+                                }
+                            } else {
+                                push_words(&mut out, &seg.text, seg.style, false);
+                            }
+                            join_prev_word = false;
+                        } else {
+                            push_words(&mut out, &seg.text, seg.style, false);
+                        }
+                    }
+                }
+                first_seg_of_line = false;
+            }
+            if line.hard_break_after {
+                out.push(Piece::Break);
+                join_prev_word = false;
+            } else if line_idx + 1 < lines.len() {
+                if ended_with_disc_hyphen {
+                    join_prev_word = true;
+                } else if line.join_without_space {
+                    out.push(Piece::Soft);
+                    join_prev_word = false;
+                } else if let Some(style) = last_style {
+                    out.push(Piece::Space(style));
+                    join_prev_word = false;
+                }
+            }
+        }
+        out
+    }
+
     fn text_lines(
         &mut self,
         pieces: &[Piece],
@@ -2927,12 +3134,40 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         align: Align,
     ) -> Result<()> {
-        let lines = self.wrap_prose_at(pieces, x, w, base, align);
+        let mut cur_w = self.effective_width(x, w);
+        let mut lines = self.wrap_prose_at(pieces, x, cur_w, base, align);
         if lines.len() >= 2 {
             self.ensure(2.0 * lh)?;
+            let next_w = self.effective_width(x, w);
+            if (next_w - cur_w).abs() >= 0.5 {
+                cur_w = next_w;
+                lines = self.wrap_prose_at(pieces, x, cur_w, base, align);
+            }
         }
-        for line in &lines {
-            self.emit_line(line, x, w, lh, base, align)?;
+        let mut idx = 0;
+        while idx < lines.len() {
+            let (above, below) = lines[idx].math_extra(base);
+            let (above, below) = (above.max(0.0), below.max(0.0));
+            let page_before = self.page;
+            self.ensure(lh + above + below)?;
+            if self.page != page_before {
+                let next_w = self.effective_width(x, w);
+                if (next_w - cur_w).abs() >= 0.5 {
+                    let remaining = self.lines_to_pieces(&lines[idx..]);
+                    cur_w = next_w;
+                    lines = self.wrap_prose_at(&remaining, x, cur_w, base, align);
+                    idx = 0;
+                    continue;
+                }
+            }
+            let top = self.y - above;
+            let baseline = self.draw_line(&lines[idx], x, cur_w, top, lh, base, align);
+            if let Some(marker) = self.marker.take() {
+                self.draw_marker(&marker, baseline);
+            }
+            self.y -= lh + above + below;
+            self.check_size()?;
+            idx += 1;
         }
         Ok(())
     }
@@ -2996,6 +3231,7 @@ impl<'d> Layout<'d, '_> {
             let (mut bx, mut bw) = if depth == 0 {
                 let (cx, cw) = self.content_box();
                 self.x_ref_left = cx;
+                self.w_ref = cw;
                 (cx, cw)
             } else {
                 (x, w)
@@ -3006,6 +3242,7 @@ impl<'d> Layout<'d, '_> {
                 if depth == 0 {
                     let (cx, cw) = self.content_box();
                     self.x_ref_left = cx;
+                    self.w_ref = cw;
                     bx = cx;
                     bw = cw;
                 }
@@ -3013,22 +3250,28 @@ impl<'d> Layout<'d, '_> {
             let keep_inside = br_inside == Some(BreakInside::Avoid);
             let keep_with_next = br_after == Some(BreakAfter::Avoid) && idx + 1 < blocks.len();
             if keep_inside || keep_with_next {
-                let mut req_h = self.measure_block_height(block, bw, depth)?;
+                let meas_w = self.effective_width(bx, bw);
+                let mut req_h = self.measure_block_height(block, meas_w, depth)?;
                 if keep_with_next && let Some(next_block) = blocks.get(idx + 1) {
-                    let (next_h, _) = self.block_initial_fit_height(next_block, bw, 0.0, depth)?;
+                    let (next_h, _) =
+                        self.block_initial_fit_height(next_block, meas_w, 0.0, depth)?;
                     req_h += next_h;
                 }
                 self.ensure_keep_together(req_h)?;
                 if depth == 0 {
                     let (cx, cw) = self.content_box();
                     self.x_ref_left = cx;
+                    self.w_ref = cw;
                     bx = cx;
                     bw = cw;
                 }
             }
             self.block(block, bx, bw, depth)?;
-            if br_after == Some(BreakAfter::Page) && idx + 1 < blocks.len() && !self.at_top() {
-                self.new_page()?;
+            if br_after == Some(BreakAfter::Page)
+                && idx + 1 < blocks.len()
+                && !self.at_physical_page_top()
+            {
+                self.new_physical_page()?;
                 self.pending_gap = 0.0;
             }
         }
@@ -3167,7 +3410,8 @@ impl<'d> Layout<'d, '_> {
                 self.y -= size * 0.5;
                 let y = self.y;
                 let rx = self.shift_x(x);
-                line_to(self.fg(Mark::Artifact), RULE, 0.6, rx, y, rx + w);
+                let ew = self.effective_width(x, w);
+                line_to(self.fg(Mark::Artifact), RULE, 0.6, rx, y, rx + ew);
                 self.y -= size * 0.5;
                 let gap = self.para_gap();
                 self.gap(gap);
@@ -3264,11 +3508,26 @@ impl<'d> Layout<'d, '_> {
         style.mono = heading.mono;
         let mut pieces = Vec::new();
         self.inlines(inlines, &style, 0, &mut pieces)?;
-        let lines =
-            wrap_with_soft_hyphens(&pieces, w, self.s.hyphens != Hyphens::None, &mut self.ts);
+        let mut cur_w = self.effective_width(x, w);
+        let mut lines = wrap_with_soft_hyphens(
+            &pieces,
+            cur_w,
+            self.s.hyphens != Hyphens::None,
+            &mut self.ts,
+        );
         // Keep the heading with at least two lines of the next block.
         let keep = lines.len() as f64 * lh + 2.5 * self.body_lh();
         self.ensure(keep)?;
+        let next_w = self.effective_width(x, w);
+        if (next_w - cur_w).abs() >= 0.5 {
+            cur_w = next_w;
+            lines = wrap_with_soft_hyphens(
+                &pieces,
+                cur_w,
+                self.s.hyphens != Hyphens::None,
+                &mut self.ts,
+            );
+        }
         let page = self.page_index();
         let top = self.y;
         let sx = self.shift_x(x);
@@ -3295,8 +3554,36 @@ impl<'d> Layout<'d, '_> {
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
         let heading_align = heading.align;
         self.tagged(TAGS[index], |layout| {
-            for line in &lines {
-                layout.emit_line(line, x, w, lh, size, heading_align)?;
+            let mut idx = 0;
+            while idx < lines.len() {
+                let page_before = layout.page;
+                let (above, below) = lines[idx].math_extra(size);
+                let (above, below) = (above.max(0.0), below.max(0.0));
+                layout.ensure(lh + above + below)?;
+                if layout.page != page_before {
+                    let nw = layout.effective_width(x, w);
+                    if (nw - cur_w).abs() >= 0.5 {
+                        let remaining = layout.lines_to_pieces(&lines[idx..]);
+                        cur_w = nw;
+                        lines = wrap_with_soft_hyphens(
+                            &remaining,
+                            cur_w,
+                            layout.s.hyphens != Hyphens::None,
+                            &mut layout.ts,
+                        );
+                        idx = 0;
+                        continue;
+                    }
+                }
+                let line_top = layout.y - above;
+                let baseline =
+                    layout.draw_line(&lines[idx], x, cur_w, line_top, lh, size, heading_align);
+                if let Some(marker) = layout.marker.take() {
+                    layout.draw_marker(&marker, baseline);
+                }
+                layout.y -= lh + above + below;
+                layout.check_size()?;
+                idx += 1;
             }
             Ok(())
         })?;
@@ -3309,19 +3596,20 @@ impl<'d> Layout<'d, '_> {
         let lh = size * 1.38;
         let pad = FrameKind::Code.padding();
         self.begin_frame(FrameKind::Code, x, w, 2.0 * pad + lh)?;
-        let inset = (pad + 2.0).min((w - 1.0).max(0.0) / 2.0);
-        let inner_x = x + inset;
-        let inner_w = (w - 2.0 * inset).max(1.0);
         let mut style = self.style(size);
         style.mono = true;
         if self.mods.is_empty() {
             style.color = CODE_TEXT;
         }
         let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
-        let checkbox_w = char_width.min(inner_w).max(0.01);
         let id = self.ts.intern(&style)?;
         let mut ascii_widths = [None; 128];
         for raw in text.split('\n') {
+            let cur_w = self.effective_width(x, w);
+            let inset = (pad + 2.0).min((cur_w - 1.0).max(0.0) / 2.0);
+            let inner_x = x + inset;
+            let mut inner_w = (cur_w - 2.0 * inset).max(1.0);
+            let mut checkbox_w = char_width.min(inner_w).max(0.01);
             let chars: Vec<char> = raw
                 .trim_end_matches('\r')
                 .replace('\t', "    ")
@@ -3358,6 +3646,10 @@ impl<'d> Layout<'d, '_> {
                         line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
                     }
                     self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
+                    let updated_w = self.effective_width(x, w);
+                    let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
+                    inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
+                    checkbox_w = char_width.min(inner_w).max(0.01);
                     line = Line::default();
                     line_w = 0.0;
                 }
@@ -3407,7 +3699,7 @@ impl<'d> Layout<'d, '_> {
         if unsupported && self.s.fallback == PdfFallbackMode::Fragment {
             match self.fragment(text, x, w)? {
                 None => return Ok(()),
-                Some(reason) if !self.dry_run => self.ctx.emit_diagnostic(
+                Some(reason) => self.pending_diagnostics.push(
                     Diagnostic::warning(
                         "W_PDF_FRAGMENT_FAILED",
                         format!(
@@ -3418,7 +3710,6 @@ impl<'d> Layout<'d, '_> {
                         "Install lualatex, xelatex or pdflatex, or fix the LaTeX of the fragment.",
                     ),
                 ),
-                Some(_) => {}
             }
         }
         let mut unknown = Vec::new();
@@ -3453,8 +3744,8 @@ impl<'d> Layout<'d, '_> {
                     }
                 }
                 Tex::Package { name, .. } => {
-                    if !latex_boundary::is_supported_package(&name) && !self.dry_run {
-                        self.ctx.emit_diagnostic(
+                    if !latex_boundary::is_supported_package(&name) {
+                        self.pending_diagnostics.push(
                             Diagnostic::warning(
                                 "W_PDF_LATEX_PACKAGE_UNSUPPORTED",
                                 format!("The embedded PDF engine does not support the LaTeX package {name} and skips it."),
@@ -3491,19 +3782,43 @@ impl<'d> Layout<'d, '_> {
     fn fragment(&mut self, source: &str, x: f64, w: f64) -> Result<Option<String>> {
         self.ctx.check_deadline()?;
         let preamble = self.s.preamble.clone();
-        let pdf = match latex_boundary::compile_fragment(self.ctx, &preamble, source) {
-            Ok(pdf) => pdf,
-            Err(reason) => return Ok(Some(reason)),
-        };
-        let limit = usize::try_from(self.ctx.limits.max_resource_size).unwrap_or(usize::MAX);
-        let page = match page_import::import_first_page(&pdf, 20_000, limit) {
-            Ok(page) => page,
-            Err(reason) => return Ok(Some(format!("the fragment PDF does not import: {reason}"))),
-        };
-        let [x1, y1, x2, y2] = page.bbox;
-        let natural = (x2 - x1, y2 - y1);
-        let Some(index) = self.images.add_form(Form::Page(page), natural) else {
-            return Ok(Some("the document has too many images".into()));
+        let mut key_bytes = Vec::with_capacity(preamble.len() + 1 + source.len());
+        key_bytes.extend_from_slice(preamble.as_bytes());
+        key_bytes.push(0);
+        key_bytes.extend_from_slice(source.as_bytes());
+        let key = sha256_hex(&key_bytes);
+
+        let (index, natural) = if let Some(cached) = self.images.fragment_cached(&key).cloned() {
+            match cached {
+                Ok(hit) => hit,
+                Err(reason) => return Ok(Some(reason)),
+            }
+        } else {
+            let pdf = match latex_boundary::compile_fragment(self.ctx, &preamble, source) {
+                Ok(pdf) => pdf,
+                Err(reason) => {
+                    self.images.cache_fragment(key, Err(reason.clone()));
+                    return Ok(Some(reason));
+                }
+            };
+            let limit = usize::try_from(self.ctx.limits.max_resource_size).unwrap_or(usize::MAX);
+            let page = match page_import::import_first_page(&pdf, 20_000, limit) {
+                Ok(page) => page,
+                Err(reason) => {
+                    let msg = format!("the fragment PDF does not import: {reason}");
+                    self.images.cache_fragment(key, Err(msg.clone()));
+                    return Ok(Some(msg));
+                }
+            };
+            let [x1, y1, x2, y2] = page.bbox;
+            let natural = (x2 - x1, y2 - y1);
+            let Some(index) = self.images.add_form(Form::Page(page), natural) else {
+                let msg = "the document has too many images".to_owned();
+                self.images.cache_fragment(key, Err(msg.clone()));
+                return Ok(Some(msg));
+            };
+            self.images.cache_fragment(key, Ok((index, natural)));
+            (index, natural)
         };
         let style = self.style(self.s.font_size);
         let alt: String = source.trim().chars().take(1000).collect();
@@ -3731,7 +4046,20 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn record_string_set(&mut self, name: &str, page: usize, value: &str) {
-        let clean = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !self.page_strings.contains_key(name) && self.page_strings.len() >= MAX_PAGE_STRING_NAMES
+        {
+            return;
+        }
+        let mut clean = String::new();
+        for word in value.split_whitespace() {
+            if !clean.is_empty() {
+                push_bounded(&mut clean, " ", MAX_GENERATED_TEXT_BYTES);
+            }
+            push_bounded(&mut clean, word, MAX_GENERATED_TEXT_BYTES);
+            if clean.len() >= MAX_GENERATED_TEXT_BYTES {
+                break;
+            }
+        }
         self.page_strings
             .entry(name.to_owned())
             .or_default()
@@ -3822,30 +4150,30 @@ impl<'d> Layout<'d, '_> {
     fn apply_break_before(&mut self, br: Option<BreakBefore>) -> Result<()> {
         match br {
             Some(BreakBefore::Page) => {
-                if !self.at_top() {
-                    self.new_page()?;
+                if !self.at_physical_page_top() {
+                    self.new_physical_page()?;
                     self.pending_gap = 0.0;
                 }
             }
             Some(BreakBefore::Left) => {
-                // Target an even 1-based page (`page_index % 2 == 1`).
-                if !self.at_top() || self.page_index().is_multiple_of(2) {
-                    self.new_page()?;
+                // Target an even 1-based physical page (`page_index % 2 == 1`).
+                if !self.at_physical_page_top() || self.page_index().is_multiple_of(2) {
+                    self.new_physical_page()?;
                     self.pending_gap = 0.0;
                 }
                 if self.page_index().is_multiple_of(2) {
-                    self.new_page()?;
+                    self.new_physical_page()?;
                     self.pending_gap = 0.0;
                 }
             }
             Some(BreakBefore::Right) => {
-                // Target an odd 1-based page (`page_index % 2 == 0`).
-                if !self.at_top() || !self.page_index().is_multiple_of(2) {
-                    self.new_page()?;
+                // Target an odd 1-based physical page (`page_index % 2 == 0`).
+                if !self.at_physical_page_top() || !self.page_index().is_multiple_of(2) {
+                    self.new_physical_page()?;
                     self.pending_gap = 0.0;
                 }
                 if !self.page_index().is_multiple_of(2) {
-                    self.new_page()?;
+                    self.new_physical_page()?;
                     self.pending_gap = 0.0;
                 }
             }
@@ -4090,8 +4418,8 @@ impl<'d> Layout<'d, '_> {
                     let child_style = layout.flex_item_style(child);
                     let item_w = child_style
                         .width
-                        .or(child_style.flex_basis)
                         .and_then(|b| b.resolve(cw))
+                        .or_else(|| child_style.flex_basis.and_then(|b| b.resolve(cw)))
                         .map_or(cw, |bw| bw.clamp(MIN_COLUMN_WIDTH.min(cw), cw));
                     let item_x = match align {
                         AlignItems::Center => cx + (cw - item_w) * 0.5,
@@ -4107,9 +4435,9 @@ impl<'d> Layout<'d, '_> {
                     layout.block(child, item_x, item_w, depth + 1)?;
                     if br_after == Some(BreakAfter::Page)
                         && idx + 1 < children.len()
-                        && !layout.at_top()
+                        && !layout.at_physical_page_top()
                     {
-                        layout.new_page()?;
+                        layout.new_physical_page()?;
                         layout.pending_gap = 0.0;
                     }
                 }
@@ -4211,7 +4539,10 @@ impl<'d> Layout<'d, '_> {
         for (idx, child) in children.iter().enumerate() {
             self.ctx.check_deadline()?;
             let style = self.flex_item_style(child);
-            let explicit_basis = style.flex_basis.or(style.width).and_then(|b| b.resolve(cw));
+            let explicit_basis = style
+                .flex_basis
+                .and_then(|b| b.resolve(cw))
+                .or_else(|| style.width.and_then(|w| w.resolve(cw)));
             let hyp_w = match explicit_basis {
                 Some(b) if b > 0.0 => b.max(style.min_width.unwrap_or(0.0)).min(cw),
                 Some(_) if style.flex_grow > 0.0 => {
@@ -4278,15 +4609,28 @@ impl<'d> Layout<'d, '_> {
         for &idx in row_indices {
             let child = &children[idx];
             let style = self.flex_item_style(child);
-            let explicit = style.flex_basis.or(style.width).and_then(|b| b.resolve(cw));
+            let explicit = style
+                .flex_basis
+                .and_then(|b| b.resolve(cw))
+                .or_else(|| style.width.and_then(|w| w.resolve(cw)));
+            let grow = if style.flex_grow.is_finite() {
+                style.flex_grow.clamp(0.0, MAX_FLEX_FACTOR)
+            } else {
+                0.0
+            };
+            let shrink = if style.flex_shrink.is_finite() {
+                style.flex_shrink.clamp(0.0, MAX_FLEX_FACTOR)
+            } else {
+                0.0
+            };
             let base = match explicit {
                 Some(b) => b,
-                None if style.flex_grow > 0.0 => 0.0,
+                None if grow > 0.0 => 0.0,
                 None => self.measure_flex_item_natural_width(child, avail, depth)?,
             };
             bases.push(base);
-            grows.push(style.flex_grow.max(0.0));
-            shrinks.push(style.flex_shrink.max(0.0));
+            grows.push(grow);
+            shrinks.push(shrink);
             min_ws.push(style.min_width.unwrap_or(floor).min(avail));
         }
 
@@ -4294,7 +4638,7 @@ impl<'d> Layout<'d, '_> {
         let mut widths = bases.clone();
         if sum_base < avail - 0.01 {
             let total_grow: f64 = grows.iter().sum();
-            if total_grow > 0.0 {
+            if total_grow.is_finite() && total_grow > 0.0 {
                 let free = avail - sum_base;
                 for i in 0..k {
                     widths[i] += free * (grows[i] / total_grow);
@@ -4303,7 +4647,7 @@ impl<'d> Layout<'d, '_> {
         } else if sum_base > avail + 0.01 {
             let overflow = sum_base - avail;
             let weighted_sum: f64 = (0..k).map(|i| shrinks[i] * bases[i].max(floor)).sum();
-            if weighted_sum > 0.0 {
+            if weighted_sum.is_finite() && weighted_sum > 0.0 {
                 for i in 0..k {
                     let share = (shrinks[i] * bases[i].max(floor)) / weighted_sum;
                     widths[i] = (widths[i] - overflow * share).max(floor);
@@ -4412,38 +4756,35 @@ impl<'d> Layout<'d, '_> {
             }
             let child = &children[idx];
             match child {
-                Block::Div(b) if stretch && !b.0.classes.iter().any(|c| c == "columns") => {
+                Block::Div(b)
+                    if stretch
+                        && depth <= self.max_depth
+                        && !b.0.classes.iter().any(|c| c == "columns")
+                        && Callout::from_block(&Block::div(b.0.clone(), Vec::new())).is_none() =>
+                {
                     let (item_attr, item_children) = &**b;
-                    if Callout::from_block(&Block::div(item_attr.clone(), Vec::new())).is_some() {
-                        self.tagged("Div", |layout| {
-                            layout.div(item_attr, item_children, item_x, item_w, depth)
-                        })?;
+                    let item_style = self.resolve_div_style(item_attr);
+                    if item_style.display == Some(Display::Flex) {
+                        self.tagged("Div", |layout| layout.block(child, item_x, item_w, depth))?;
                     } else {
-                        let item_style = self.resolve_div_style(item_attr);
-                        if item_style.display == Some(Display::Flex) {
-                            self.tagged("Div", |layout| {
-                                layout.div(item_attr, item_children, item_x, item_w, depth)
-                            })?;
-                        } else {
-                            let prev = self.push_ancestors(item_attr);
-                            let mut deferred = None;
-                            let res = self.tagged("Div", |layout| {
-                                deferred = layout.styled_div_with(
-                                    item_attr,
-                                    &item_style,
-                                    item_children,
-                                    item_x,
-                                    item_w,
-                                    depth,
-                                    true,
-                                )?;
-                                Ok(())
-                            });
-                            self.pop_ancestors(prev);
-                            res?;
-                            if let Some(frame) = deferred {
-                                deferred_frames.push((frame, self.y));
-                            }
+                        let prev = self.push_ancestors(item_attr);
+                        let mut deferred = None;
+                        let res = self.tagged("Div", |layout| {
+                            deferred = layout.styled_div_with(
+                                item_attr,
+                                &item_style,
+                                item_children,
+                                item_x,
+                                item_w,
+                                depth,
+                                true,
+                            )?;
+                            Ok(())
+                        });
+                        self.pop_ancestors(prev);
+                        res?;
+                        if let Some(frame) = deferred {
+                            deferred_frames.push((frame, self.y));
                         }
                     }
                 }
@@ -4688,8 +5029,8 @@ impl<'d> Layout<'d, '_> {
                                     let cs = self.flex_item_style(child);
                                     let iw = cs
                                         .width
-                                        .or(cs.flex_basis)
                                         .and_then(|b| b.resolve(cw))
+                                        .or_else(|| cs.flex_basis.and_then(|b| b.resolve(cw)))
                                         .map_or(cw, |bw| bw.clamp(MIN_COLUMN_WIDTH.min(cw), cw));
                                     ch += self.measure_block_height(child, iw, depth + 1)?;
                                 }
@@ -4733,8 +5074,9 @@ impl<'d> Layout<'d, '_> {
                     } else {
                         self.measure_blocks_height(children, cw, depth + 1)?
                     };
+                    let mt = style.margin_top.unwrap_or(0.0);
                     let gap = style.margin_bottom.unwrap_or(para_gap);
-                    Ok((2.0 * pad_y + inner_h, gap))
+                    Ok((mt + 2.0 * pad_y + inner_h, gap))
                 })();
                 self.pop_ancestors(prev);
                 self.mods.truncate(self.mods.len().saturating_sub(pushed));
@@ -5786,6 +6128,7 @@ impl<'d> Layout<'d, '_> {
             pad_acc += frame.kind.padding();
         }
         let saved_dx = self.col_dx;
+        let (start_box_x, start_box_w) = self.content_box_for(start_pos.page);
         let start_left = self.page_geom(start_pos.page).left;
         let start_bottom = self.page_geom(start_pos.page).bottom;
         self.switch_page(start_pos.page);
@@ -5815,20 +6158,43 @@ impl<'d> Layout<'d, '_> {
             };
             if (p, c) < (furthest.page, furthest.col) {
                 let g = self.page_geom(p);
+                let (box_x, box_w) = self.content_box_for(p);
                 let frame_dx = g.left - start_left;
+                let frame_dw = box_w - start_box_w;
+                let box_right = box_x + box_w;
                 self.switch_page(p);
                 self.col_dx = dx;
                 for (&frame, &prefix_pad) in outer_frames.iter().zip(&prefix_pads) {
                     let mut shifted = frame;
                     shifted.x += frame_dx;
+                    if frame_dw.abs() >= 0.01 {
+                        if self.frame_z == 0 {
+                            let max_w = (box_right - shifted.x).max(1.0);
+                            shifted.w = (shifted.w + frame_dw).clamp(1.0, max_w);
+                        } else {
+                            shifted.w = shifted.w.min((box_right - shifted.x).max(1.0)).max(1.0);
+                        }
+                    }
                     self.draw_frame(shifted, slot_top - prefix_pad, g.bottom + prefix_pad);
                 }
             }
         }
         self.col_dx = saved_dx;
         let furthest_dx = self.page_geom(furthest.page).left - start_left;
+        let (furthest_box_x, furthest_box_w) = self.content_box_for(furthest.page);
+        let furthest_dw = furthest_box_w - start_box_w;
+        let furthest_right = furthest_box_x + furthest_box_w;
+        let _ = start_box_x;
         for (frame, &prefix_pad) in outer_frames.iter_mut().zip(&prefix_pads) {
             frame.x += furthest_dx;
+            if furthest_dw.abs() >= 0.01 {
+                if self.frame_z == 0 {
+                    let max_w = (furthest_right - frame.x).max(1.0);
+                    frame.w = (frame.w + furthest_dw).clamp(1.0, max_w);
+                } else {
+                    frame.w = frame.w.min((furthest_right - frame.x).max(1.0)).max(1.0);
+                }
+            }
             frame.top = furthest.col_top - prefix_pad;
         }
         outer_frames
@@ -6162,10 +6528,12 @@ impl<'d> Layout<'d, '_> {
         }
         let size = self.s.font_size;
         let lh = self.body_lh();
-        let (x, w) = self.content_box();
         self.gap(size * 1.2);
         self.flush_gap();
         self.ensure(3.0 * lh)?;
+        let (x, w) = self.content_box();
+        self.x_ref_left = x;
+        self.w_ref = w;
         let y = self.y;
         line_to(self.fg(Mark::Artifact), RULE, 0.6, x, y, x + w * 0.3);
         self.y -= size * 0.6;
@@ -6177,17 +6545,22 @@ impl<'d> Layout<'d, '_> {
             layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.4)
         })?;
         let gutter = 22.0;
-        let stacked_marker = w - gutter < MIN_LIST_BODY_WIDTH;
-        let (cx, cw) = if stacked_marker {
-            (x, w)
-        } else {
-            (x + gutter, w - gutter)
-        };
         let mut index = 0;
         while index < self.notes.len() {
             let blocks = self.notes[index];
             self.flush_gap();
-            self.ensure(if stacked_marker { 2.0 * lh } else { lh })?;
+            let (_, cur_w) = self.content_box();
+            let pre_stacked = cur_w - gutter < MIN_LIST_BODY_WIDTH;
+            self.ensure(if pre_stacked { 2.0 * lh } else { lh })?;
+            let (x, w) = self.content_box();
+            self.x_ref_left = x;
+            self.w_ref = w;
+            let stacked_marker = w - gutter < MIN_LIST_BODY_WIDTH;
+            let (cx, cw) = if stacked_marker {
+                (x, w)
+            } else {
+                (x + gutter, w - gutter)
+            };
             if self.note_anchors.len() <= index {
                 self.note_anchors.resize(index + 1, None);
             }
@@ -6227,9 +6600,12 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
-    /// Gives the warnings of the fonts and of the raw HTML.
+    /// Gives the warnings of the fonts, deferred pass diagnostics, and raw HTML.
     fn report(&mut self) {
         self.ts.fonts.report(self.ctx);
+        for diagnostic in std::mem::take(&mut self.pending_diagnostics) {
+            self.ctx.emit_diagnostic(diagnostic);
+        }
         if !self.html_ignored.is_empty() {
             let shown: Vec<String> = self
                 .html_ignored
@@ -6295,12 +6671,22 @@ impl<'d> Layout<'d, '_> {
                 let items = content.as_ref()?;
                 let mut text = String::new();
                 for item in items {
+                    if text.len() >= MAX_GENERATED_TEXT_BYTES {
+                        break;
+                    }
                     match item {
-                        ContentItem::Text(s) => text.push_str(s),
-                        ContentItem::CounterPage => text.push_str(&page_str),
-                        ContentItem::CounterPages => text.push_str(&pages_str),
+                        ContentItem::Text(s) => {
+                            push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
+                        }
+                        ContentItem::CounterPage => {
+                            push_bounded(&mut text, &page_str, MAX_GENERATED_TEXT_BYTES);
+                        }
+                        ContentItem::CounterPages => {
+                            push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
+                        }
                         ContentItem::StringRef(name, policy) => {
-                            text.push_str(&layout.resolve_string(name, *policy, index));
+                            let resolved = layout.resolve_string(name, *policy, index);
+                            push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
                         }
                         ContentItem::TargetCounterPage => {}
                     }
@@ -6440,6 +6826,7 @@ impl<'d> Layout<'d, '_> {
             };
             let _ = writeln!(out, "/Artifact <</Type /Pagination /Subtype /{kind}>> BDC");
             let single = items.len() == 1;
+            let has_center = items.iter().any(|item| item.slot_align == Align::Center);
             for item in items {
                 let width = if item.text.is_empty() {
                     0.0
@@ -6453,6 +6840,12 @@ impl<'d> Layout<'d, '_> {
                 };
                 let (box_x1, box_x2) = if single {
                     (left_x, right_x)
+                } else if !has_center {
+                    match item.slot_align {
+                        Align::Left | Align::Justify => (left_x, left_x + content_w * 0.5),
+                        Align::Right => (left_x + content_w * 0.5, right_x),
+                        Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
+                    }
                 } else {
                     match item.slot_align {
                         Align::Left | Align::Justify => (left_x, left_x + content_w / 3.0),
@@ -6461,11 +6854,25 @@ impl<'d> Layout<'d, '_> {
                     }
                 };
                 if !item.text.is_empty() {
+                    let box_w = (box_x2 - box_x1).max(1.0);
                     let x = match item.text_align {
-                        Align::Left | Align::Justify => left_x,
-                        Align::Center => left_x + (content_w - width) / 2.0,
-                        Align::Right => right_x - width,
+                        Align::Left | Align::Justify => box_x1,
+                        Align::Center => box_x1 + ((box_w - width) * 0.5).max(0.0),
+                        Align::Right => (box_x2 - width).max(box_x1),
                     };
+                    let clip = !single && width > box_w + 0.01;
+                    if clip {
+                        let clip_y = y - item.size * 0.5;
+                        let clip_h = item.size * 2.0;
+                        let _ = writeln!(
+                            out,
+                            "q {} {} {} {} re W n",
+                            Num(box_x1),
+                            Num(clip_y),
+                            Num(box_w),
+                            Num(clip_h)
+                        );
+                    }
                     draw_text_with_checkboxes(
                         &mut self.ts.fonts,
                         &mut out,
@@ -6476,6 +6883,9 @@ impl<'d> Layout<'d, '_> {
                         (x, y),
                         true,
                     );
+                    if clip {
+                        out.push_str("Q\n");
+                    }
                 }
                 if let Some((color, bwidth)) = item.border_bottom {
                     line_to(
@@ -6502,7 +6912,9 @@ impl<'d> Layout<'d, '_> {
         self.check_size()?;
         let count = self.pages.len();
         let mut pages = Vec::with_capacity(count);
+        let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
+            self.ctx.check_deadline()?;
             page.bg.sort_by_key(|(z, _, _)| *z);
             let mut content = String::with_capacity(page.len() + 160);
             if page.bg.iter().any(|(_, _, ops)| !ops.is_empty()) {
@@ -6523,6 +6935,12 @@ impl<'d> Layout<'d, '_> {
             }
             content.push_str(&page.fg);
             content.push_str(&self.decorations(index, count));
+            total_bytes = total_bytes.saturating_add(content.len());
+            if total_bytes > self.output_limit {
+                return Err(Error::Pdf(
+                    format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
+                ));
+            }
             pages.push(content);
         }
         let mut images = std::mem::take(&mut self.images).into_images();
@@ -6601,6 +7019,23 @@ struct TableGeometry<'a> {
     size: f64,
     lh: f64,
     pad: f64,
+}
+
+/// Appends `src` to `dst` without exceeding `max_bytes` UTF-8 bytes.
+fn push_bounded(dst: &mut String, src: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(dst.len());
+    if remaining == 0 || src.is_empty() {
+        return;
+    }
+    if src.len() <= remaining {
+        dst.push_str(src);
+        return;
+    }
+    let mut cut = remaining;
+    while cut > 0 && !src.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    dst.push_str(&src[..cut]);
 }
 
 /// Returns the alt text of an image, or its title when the alt text is
@@ -6939,6 +7374,7 @@ pub(super) fn wrap_with_soft_hyphens(
             Piece::Soft => place_word(&mut word, &mut space, &mut line, &mut lines, width, ts),
             Piece::Break => {
                 place_word(&mut word, &mut space, &mut line, &mut lines, width, ts);
+                line.hard_break_after = true;
                 lines.push(std::mem::take(&mut line));
                 space = None;
             }
@@ -6963,6 +7399,7 @@ fn push_char_broken_segs(
         if seg.boxed.is_some() {
             seg.width = seg.width.min(width.max(0.01));
             if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
+                line.join_without_space = true;
                 lines.push(std::mem::take(line));
             }
             line.push(seg);
@@ -6972,6 +7409,7 @@ fn push_char_broken_segs(
             let text = c.to_string();
             let char_width = ts.measure(&text, seg.style);
             if !line.segs.is_empty() && line.width + char_width > width + 0.01 {
+                line.join_without_space = true;
                 lines.push(std::mem::take(line));
             }
             line.push(Seg {
@@ -7012,6 +7450,7 @@ fn place_word(
     };
     if word.len() == 1 || line.width + space_width + word_width <= width + 0.01 {
         if !line.segs.is_empty() && line.width + space_width + word_width > width + 0.01 {
+            line.join_without_space = space.is_none();
             lines.push(std::mem::take(line));
             *space = None;
         }
@@ -7092,6 +7531,7 @@ fn place_word(
                 }
             }
             line.push(Seg::discretionary_hyphen(hyph_style, ts));
+            line.join_without_space = true;
             lines.push(std::mem::take(line));
             *space = None;
             idx = k + 1;
@@ -7099,6 +7539,7 @@ fn place_word(
         }
 
         if !line.segs.is_empty() {
+            line.join_without_space = space.is_none();
             lines.push(std::mem::take(line));
             *space = None;
             continue;

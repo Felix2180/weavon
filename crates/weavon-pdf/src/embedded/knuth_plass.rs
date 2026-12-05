@@ -288,6 +288,9 @@ pub(super) fn break_paragraph(
             if sub_lines.is_empty() {
                 sub_lines.push(Line::default());
             }
+            if let Some(last) = sub_lines.last_mut() {
+                last.hard_break_after = true;
+            }
             out.extend(sub_lines);
             start = idx + 1;
         }
@@ -1049,6 +1052,8 @@ fn build_lines(
             }) => Some(*style),
             _ => None,
         };
+        line.join_without_space =
+            !is_final && matches!(items.get(brk), Some(KpItem::Penalty { .. }));
 
         let left_prot = line_left_protrusion(items, start, config);
         let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);

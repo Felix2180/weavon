@@ -306,11 +306,15 @@ pub(super) fn assemble(
             Action::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
             Action::Dest { page, x, y } => format!("/Dest {}", dest(*page, *x, *y)),
         };
-        let contents = if annot.contents.is_empty() {
-            String::new()
+        let contents_text = if annot.contents.is_empty() {
+            match &annot.action {
+                Action::Uri(uri) if !uri.is_empty() => uri.as_str(),
+                _ => "Link",
+            }
         } else {
-            format!(" /Contents {}", text_string(&annot.contents))
+            annot.contents.as_str()
         };
+        let contents = format!(" /Contents {}", text_string(contents_text));
         let parent = tagged.as_ref().map_or(String::new(), |tagged| {
             format!(" /StructParent {}", tagged.key)
         });
