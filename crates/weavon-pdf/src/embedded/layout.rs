@@ -2879,7 +2879,8 @@ impl<'d> Layout<'d, '_> {
         style.mono = heading.mono;
         let mut pieces = Vec::new();
         self.inlines(inlines, &style, 0, &mut pieces)?;
-        let lines = wrap(&pieces, w, &mut self.ts);
+        let lines =
+            wrap_with_soft_hyphens(&pieces, w, self.s.hyphens != Hyphens::None, &mut self.ts);
         // Keep the heading with at least two lines of the next block.
         let keep = lines.len() as f64 * lh + 2.5 * self.body_lh();
         self.ensure(keep)?;
@@ -3873,7 +3874,14 @@ impl<'d> Layout<'d, '_> {
                 style.mono = heading.mono;
                 let mut pieces = Vec::new();
                 self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
-                let line_count = wrap(&pieces, w, &mut self.ts).len().max(1);
+                let line_count = wrap_with_soft_hyphens(
+                    &pieces,
+                    w,
+                    self.s.hyphens != Hyphens::None,
+                    &mut self.ts,
+                )
+                .len()
+                .max(1);
                 let keep = line_count as f64 * heading_lh + 2.5 * lh;
                 let before = if self.at_top() && extra_pad == 0.0 {
                     0.0
@@ -5363,6 +5371,10 @@ fn place_word(
     // Multi-syllable word (with explicit soft hyphens) that does not fit whole
     // on the current line: greedily pack syllables + discretionary hyphen.
     let mut pending = std::mem::take(word);
+    let mut suffix_w = vec![0.0f64; pending.len() + 1];
+    for i in (0..pending.len()).rev() {
+        suffix_w[i] = suffix_w[i + 1] + pending[i].width;
+    }
     let mut idx = 0usize;
     while idx < pending.len() {
         let lead_space_w = if line.segs.is_empty() {
@@ -5370,7 +5382,7 @@ fn place_word(
         } else {
             space.as_ref().map_or(0.0, |seg| seg.width)
         };
-        let rem_w: f64 = pending[idx..].iter().map(|s| s.width).sum();
+        let rem_w = suffix_w[idx];
         if line.width + lead_space_w + rem_w <= width + 0.01 {
             if let Some(seg) = space.take()
                 && !line.segs.is_empty()
@@ -5434,7 +5446,7 @@ fn place_word(
         if idx < pending.len()
             && let Some(hs) = hyph_style
         {
-            let next_rem_w: f64 = pending[idx..].iter().map(|s| s.width).sum();
+            let next_rem_w = suffix_w[idx];
             let next_fits = line.width + next_rem_w <= width + 0.01
                 || pending[idx].soft_hyphen_style.is_some_and(|nhs| {
                     line.width + pending[idx].width + ts.measure("-", nhs) <= width + 0.01
