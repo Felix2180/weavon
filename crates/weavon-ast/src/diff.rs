@@ -56,8 +56,8 @@ use std::mem::discriminant;
 
 use crate::walk::{Visitor, Walkable};
 use crate::{
-    Attr, Block, Caption, Cell, Inline, Pandoc, QuoteType, Row, Table, TableBody, TableFoot,
-    TableHead, Text,
+    Alignment, Attr, Block, Caption, Cell, Inline, Pandoc, QuoteType, Row, Table, TableBody,
+    TableFoot, TableHead, Text,
 };
 
 /// The class of an inserted `Span` or `Div`.
@@ -899,7 +899,8 @@ fn absorb_spaces<'a>(steps: Vec<Step<'a, Inline>>) -> Vec<Step<'a, Inline>> {
 /// An insertion is `{++text++}`, a deletion is `{--text--}`, and a deletion
 /// directly before an insertion is `{~~old~>new~~}`. The text form of the
 /// blocks is simple: `#` before a heading, `- ` or `1. ` before a list item,
-/// `> ` before a quoted line, code in a fence and table rows as `| a | b |`.
+/// `> ` before a quoted line, code in a fence and a pipe table (`| a | b |`
+/// rows, with the separator row after the header).
 /// Use the result to inspect or test a diff. It is not the output of a
 /// Markdown writer.
 pub fn render_criticmarkup_diff(diff: &Pandoc) -> String {
@@ -1015,22 +1016,12 @@ fn wrap(text: &str, added: bool) -> String {
 }
 
 fn table_text(table: &Table) -> String {
-    let rows = table
-        .head
-        .rows
+    let body_rows = table
+        .bodies
         .iter()
-        .chain(
-            table
-                .bodies
-                .iter()
-                .flat_map(|body| body.head.iter().chain(&body.body)),
-        )
+        .flat_map(|body| body.head.iter().chain(&body.body))
         .chain(&table.foot.rows);
-    let mut lines: Vec<String> = Vec::new();
-    if !table.caption.long.is_empty() {
-        lines.push(blocks_text(&table.caption.long).replace('\n', " "));
-    }
-    for row in rows {
+    let row_text = |row: &Row| {
         let cells: Vec<String> = row
             .cells
             .iter()
@@ -1040,7 +1031,46 @@ fn table_text(table: &Table) -> String {
                     .replace('\n', " ")
             })
             .collect();
-        lines.push(format!("| {} |", cells.join(" | ")));
+        format!("| {} |", cells.join(" | "))
+    };
+    let columns = table
+        .col_specs
+        .len()
+        .max(
+            table
+                .head
+                .rows
+                .iter()
+                .chain(body_rows.clone())
+                .map(|row| row.cells.len())
+                .max()
+                .unwrap_or(0),
+        )
+        .max(1);
+    let mut lines: Vec<String> = table.head.rows.iter().map(row_text).collect();
+    // A pipe table needs a header row and a separator row. A table without
+    // a header gets an empty header row.
+    if lines.is_empty() {
+        lines.push(format!("|{}", "   |".repeat(columns)));
+    }
+    let separator: String = (0..columns)
+        .map(
+            |index| match table.col_specs.get(index).map(|spec| &spec.align) {
+                Some(Alignment::AlignLeft) => ":---|",
+                Some(Alignment::AlignRight) => "---:|",
+                Some(Alignment::AlignCenter) => ":---:|",
+                _ => "---|",
+            },
+        )
+        .collect();
+    lines.push(format!("|{separator}"));
+    lines.extend(body_rows.map(row_text));
+    if !table.caption.long.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            ": {}",
+            blocks_text(&table.caption.long).replace('\n', " ")
+        ));
     }
     lines.join("\n")
 }

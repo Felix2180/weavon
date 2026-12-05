@@ -2604,3 +2604,40 @@ fn chunkedhtml_output_without_zip_extension_is_a_folder() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(work.read("site.ZIP").starts_with(b"PK\x03\x04"));
 }
+
+/// Regression: the CriticMarkup diff of a table had no separator row, so a
+/// Markdown reader read the rows as text.
+#[test]
+fn diff_of_a_table_is_a_pipe_table() {
+    let work = Work::new("diff-table");
+    work.write("old.md", "| H |\n|---|\n| old |\n");
+    work.write("new.md", "| H |\n|---|\n| new |\n");
+    let run = work.run(&["diff", "old.md", "new.md"], "");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "| H |\n|---|\n| {~~old~>new~~} |\n");
+    let native = work.run(&["-f", "markdown", "-t", "native"], &run.stdout);
+    assert!(native.stdout.starts_with("[ Table"), "{}", native.stdout);
+}
+
+/// Regression: `weavon chunk` took `--max-tokens=0` and an overlap that is
+/// not smaller than the chunk.
+#[test]
+fn chunk_rejects_a_zero_limit_and_a_large_overlap() {
+    let work = Work::new("chunk-options");
+    for args in [
+        &["chunk", "--max-tokens=0"][..],
+        &["chunk", "--max-tokens=10", "--overlap=10"],
+        &["chunk", "--max-tokens=10", "--overlap=20"],
+    ] {
+        let run = work.run(args, "Some text.\n");
+        assert_eq!(run.code, 6, "{args:?}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("weavon chunk: --"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+    let run = work.run(&["chunk", "--max-tokens=10", "--overlap=4"], "Some text.\n");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+}

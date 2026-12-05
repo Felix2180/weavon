@@ -386,3 +386,61 @@ fn chunking_stops_at_the_output_limit_with_large_metadata() {
         Error::App(format!("The chunks exceed the output limit of {} bytes.", 4 << 20).into())
     );
 }
+
+/// Regression: a word or a code line larger than `max_tokens` stayed whole.
+#[test]
+fn a_word_or_code_line_larger_than_the_limit_splits() {
+    let long_word = "x".repeat(400);
+    let long_line = format!("let value = \"{}\";", "y".repeat(400));
+    let doc = read(&format!("{long_word}\n\n```\n{long_line}\n```\n"));
+    let options = ChunkOptions {
+        max_tokens: 20,
+        overlap_tokens: 0,
+        ..ChunkOptions::default()
+    };
+    let chunks = chunk_document(&doc, &options, &mut native()).unwrap();
+    assert!(chunks.len() > 4);
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= 20,
+            "{}: {}",
+            chunk.token_estimate,
+            chunk.markdown
+        );
+    }
+    let text: String = chunks
+        .iter()
+        .filter(|chunk| !chunk.markdown.starts_with("```"))
+        .map(|chunk| chunk.markdown.as_str())
+        .collect();
+    assert_eq!(text, long_word);
+    assert_eq!(estimate_tokens("a"), MIN_TOKENS);
+    for parts in [split_chars(&long_word, 1), split_chars("ab cd", 1)] {
+        assert!(
+            parts.iter().all(|part| part.chars().count() == 1),
+            "{parts:?}"
+        );
+    }
+}
+
+/// Regression: the overlap was lost between the parts of one long paragraph,
+/// because each part filled the whole chunk.
+#[test]
+fn overlap_repeats_the_end_of_the_previous_part_of_one_paragraph() {
+    let text: Vec<String> = (0..200).map(|n| format!("w{n}")).collect();
+    let doc = read(&format!("{}\n", text.join(" ")));
+    let options = ChunkOptions {
+        max_tokens: 60,
+        overlap_tokens: 15,
+        ..ChunkOptions::default()
+    };
+    let chunks = chunk_document(&doc, &options, &mut native()).unwrap();
+    assert!(chunks.len() > 3);
+    for pair in chunks.windows(2) {
+        assert!(pair[0].token_estimate <= 60 && pair[1].token_estimate <= 60);
+        let last = pair[0].markdown.split_whitespace().last().unwrap();
+        let next: Vec<&str> = pair[1].markdown.split_whitespace().collect();
+        assert!(next.contains(&last), "{last} not in {}", pair[1].markdown);
+        assert_ne!(next[0], last, "the overlap has more than one word");
+    }
+}

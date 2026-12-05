@@ -495,6 +495,10 @@ fn pieces(
             split_code(attr, code, limit, context)?
         }
         Block::Table(table) if !table.bodies.is_empty() => split_table(table, limit, context)?,
+        // Each part leaves room for the overlap that the next chunk takes
+        // from the part before it, so the overlap also works inside one
+        // long paragraph.
+        _ if textual => split_words(&markdown, limit - overlap_limit(options, max_tokens)),
         _ => split_words(&markdown, limit),
     };
     Ok(parts
@@ -508,6 +512,47 @@ fn pieces(
         .collect())
 }
 
+/// The smallest token estimate of a text that is not empty
+/// (`estimate_tokens("a")`). A smaller limit cannot make smaller parts.
+const MIN_TOKENS: usize = 2;
+
+/// Returns the largest overlap of a chunk: at most half of `max_tokens`.
+fn overlap_limit(options: &ChunkOptions, max_tokens: usize) -> usize {
+    options.overlap_tokens.min(max_tokens / 2)
+}
+
+/// Splits `text` between characters into parts with at most `max_tokens`
+/// each, for a word or a code line that is larger than `max_tokens`. Each
+/// part has at least one character, so a limit below the estimate of one
+/// character gives parts of one character.
+fn split_chars(text: &str, max_tokens: usize) -> Vec<String> {
+    let estimate =
+        |chars: usize, words: usize| (chars.div_ceil(4) + (words * 4).div_ceil(3)).div_ceil(2);
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let (mut chars, mut words) = (0, 0);
+    let mut previous_space = true;
+    for ch in text.chars() {
+        let space = ch.is_whitespace();
+        let new_word = !space && previous_space;
+        let next_words = words + usize::from(new_word);
+        if chars > 0 && estimate(chars + 1, next_words) > max_tokens {
+            parts.push(std::mem::take(&mut current));
+            chars = 0;
+            words = usize::from(!space);
+        } else {
+            words = next_words;
+        }
+        current.push(ch);
+        chars += 1;
+        previous_space = space;
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
 fn split_code(
     attr: &Attr,
     code: &str,
@@ -519,6 +564,22 @@ fn split_code(
     // The fence lines use some tokens of each part.
     let budget = max_tokens.saturating_sub(4).max(1);
     for line in code.lines() {
+        if estimate_tokens(line) > budget {
+            if !lines.is_empty() {
+                parts.push(render(
+                    vec![Block::code_block(attr.clone(), lines.join("\n").into())],
+                    context,
+                )?);
+                lines.clear();
+            }
+            for part in split_chars(line, budget.max(MIN_TOKENS)) {
+                parts.push(render(
+                    vec![Block::code_block(attr.clone(), part.into())],
+                    context,
+                )?);
+            }
+            continue;
+        }
         let mut candidate = lines.join("\n");
         candidate.push('\n');
         candidate.push_str(line);
@@ -576,9 +637,18 @@ fn split_table(table: &Table, max_tokens: usize, context: &mut Context) -> Resul
 }
 
 fn split_words(text: &str, max_tokens: usize) -> Vec<String> {
+    let max_tokens = max_tokens.max(MIN_TOKENS);
     let mut parts = Vec::new();
     let mut current = String::new();
-    for word in text.split_whitespace() {
+    let words = text.split_whitespace().flat_map(|word| {
+        if estimate_tokens(word) > max_tokens {
+            split_chars(word, max_tokens)
+        } else {
+            vec![word.to_owned()]
+        }
+    });
+    for word in words {
+        let word = word.as_str();
         let candidate = if current.is_empty() {
             word.to_owned()
         } else {

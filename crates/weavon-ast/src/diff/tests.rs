@@ -234,7 +234,7 @@ fn table_cell_and_row_edits() {
     );
     assert_eq!(
         text,
-        "| Fruit | Count |\n| Apple | {~~1~>3~~} |\n| Pear | 2 |"
+        "| Fruit | Count |\n|---|---|\n| Apple | {~~1~>3~~} |\n| Pear | 2 |"
     );
     assert_eq!(stats.blocks_modified, 1);
 
@@ -244,7 +244,7 @@ fn table_cell_and_row_edits() {
     );
     assert_eq!(
         text,
-        "| Fruit | Count |\n| Apple | 1 |\n| {++Kiwi++} | {++4++} |"
+        "| Fruit | Count |\n|---|---|\n| Apple | 1 |\n| {++Kiwi++} | {++4++} |"
     );
 }
 
@@ -492,4 +492,17 @@ fn myers_finds_a_shortest_edit_script() {
         }
         assert_eq!(same, table[0][0], "{a:?} {b:?}");
     }
+}
+
+#[test]
+fn a_table_without_a_header_gets_an_empty_header_and_aligned_separator() {
+    let Block::Table(mut table) = table(&[["Apple", "1"]]) else {
+        unreachable!()
+    };
+    table.head.rows.clear();
+    table.col_specs[0].align = Alignment::AlignLeft;
+    table.col_specs[1].align = Alignment::AlignRight;
+    table.caption.long = vec![plain("Fruit")];
+    let text = render_criticmarkup_diff(&doc(vec![Block::Table(table)]));
+    assert_eq!(text, "|   |   |\n|:---|---:|\n| Apple | 1 |\n\n: Fruit");
 }

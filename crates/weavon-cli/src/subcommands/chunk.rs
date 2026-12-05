@@ -1,7 +1,7 @@
 //! `weavon chunk`: JSON Lines chunks for retrieval (ADR 34 item 6).
 
-use weavon::Result;
 use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
+use weavon::{Error, Result};
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, write_output};
@@ -63,6 +63,20 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             Arg::Positional(path) if input.is_none() => input = Some(path),
             Arg::Positional(path) => return Err(args.extra(&path)),
         }
+    }
+    if chunk_options.max_tokens == 0 {
+        return Err(Error::Option(
+            "weavon chunk: --max-tokens must be 1 or more.".into(),
+        ));
+    }
+    if chunk_options.overlap_tokens >= chunk_options.max_tokens {
+        return Err(Error::Option(
+            format!(
+                "weavon chunk: --overlap ({}) must be less than --max-tokens ({}).",
+                chunk_options.overlap_tokens, chunk_options.max_tokens
+            )
+            .into(),
+        ));
     }
     let mut context = native_context();
     let loaded = load(input.as_deref(), &load_options, &mut context)?;
