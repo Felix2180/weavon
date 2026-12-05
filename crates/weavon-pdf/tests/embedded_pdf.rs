@@ -6446,3 +6446,270 @@ fn justified_knuth_plass_preserves_links_footnotes_math_bidi_columns_and_round_t
     assert!(plain.contains("Right column prose"));
     Ok(())
 }
+
+#[test]
+fn discretionary_hyphens_emit_soft_hyphen_actual_text_while_hard_hyphens_stay_literal()
+-> weavon_core::Result<()> {
+    let narrow = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 230.0,
+            height_pt: 600.0,
+        },
+        margin_pt: 40.0, // content width = 150pt
+        ..EmbeddedPdfOptions::default()
+    };
+
+    // Paragraph with both a hard hyphen (`well-known`) and long words that
+    // trigger automatic discretionary hyphenation at line breaks.
+    let mixed_doc = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![para(
+            "This well-known internationalization algorithm prevents extraordinarily loose spacing rivers across narrow columns.",
+        )],
+    );
+    let pdf = write_embedded_pdf(&mixed_doc, &narrow, &mut Context::pure())?;
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+
+    let raw_inflated = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    assert!(
+        raw_inflated.contains("/Span << /ActualText <FEFF00AD> >> BDC "),
+        "discretionary line-break hyphens must emit ActualText <FEFF00AD> per ISO 32000-1 §14.8.2.2.3"
+    );
+
+    let decoded = content_streams(&pdf).join("\n");
+    // Every ActualText <FEFF00AD> span must wrap only the discretionary hyphen glyph.
+    let actual_lines: Vec<&str> = decoded
+        .lines()
+        .filter(|line| line.contains("/Span << /ActualText <FEFF00AD> >> BDC "))
+        .collect();
+    assert!(!actual_lines.is_empty());
+    for line in &actual_lines {
+        assert!(
+            line.contains("(-) Tj EMC"),
+            "ActualText <FEFF00AD> span must wrap only the discretionary hyphen glyph: {line}"
+        );
+    }
+    // Source hard hyphen in `well-known` must remain a normal literal hyphen.
+    let hard_hyphen_line = decoded
+        .lines()
+        .find(|line| line.contains("well-known"))
+        .expect("hard-hyphenated word `well-known` present");
+    assert!(
+        !hard_hyphen_line.contains("/ActualText <FEFF00AD>"),
+        "hard hyphen in source text must not be wrapped in ActualText <FEFF00AD>: {hard_hyphen_line}"
+    );
+
+    // Document with only hard hyphens and hyphenation disabled emits zero <FEFF00AD>.
+    let hard_only = doc(
+        &[
+            ("lang", MetaValue::MetaString("en-US".into())),
+            ("hyphenate", MetaValue::MetaBool(false)),
+        ],
+        vec![para("A well-known state-of-the-art layout.")],
+    );
+    let hard_pdf = write_embedded_pdf(&hard_only, &narrow, &mut Context::pure())?;
+    check_structure(&hard_pdf);
+    let hard_raw = String::from_utf8_lossy(&inflate_streams(&hard_pdf)).into_owned();
+    assert!(
+        !hard_raw.contains("<FEFF00AD>"),
+        "hard hyphens alone must never emit ActualText <FEFF00AD>"
+    );
+    Ok(())
+}
+
+#[test]
+fn zero_margin_page_prevents_final_line_overflow_and_clamps_protrusion() -> weavon_core::Result<()>
+{
+    // 1. 72pt zero-margin page: `abcdefghijklmn` (~73.36pt at 11pt) must not
+    //    be accepted unshrunk on the final line and overflow 72pt.
+    let tiny_zero_margin = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 72.0,
+            height_pt: 200.0,
+        },
+        margin_pt: 0.0,
+        font_size_pt: 11.0,
+        ..EmbeddedPdfOptions::default()
+    };
+    let overflow_doc = doc(
+        &[
+            ("lang", MetaValue::MetaString("en-US".into())),
+            ("hyphenate", MetaValue::MetaBool(false)),
+        ],
+        vec![para("abcdefghijklmn"), para("Go abcdefghijklmn")],
+    );
+    let pdf1 = write_embedded_pdf(&overflow_doc, &tiny_zero_margin, &mut Context::pure())?;
+    check_structure(&pdf1);
+    check_pdfa2u_pdfua1(&pdf1);
+    let stream1 = content_streams(&pdf1).join("\n");
+    assert!(
+        !stream1.contains("(abcdefghijklmn) Tj"),
+        "73.36pt final line must break instead of overflowing 72pt zero-margin page: {stream1}"
+    );
+
+    // 2. 200pt zero-margin page: opening quote and right punctuation/hyphens
+    //    must clamp protrusion to 0pt so no glyph bleeds outside [0, 200].
+    let zero_margin = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 200.0,
+            height_pt: 400.0,
+        },
+        margin_pt: 0.0,
+        font_size_pt: 11.0,
+        ..EmbeddedPdfOptions::default()
+    };
+    let prot_doc = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![para(
+            "\u{201C}Typography exists to honor content,\u{201D} wrote Bringhurst in his celebrated guide to proportion, rhythm, and internationalization across narrow zero-margin pages.",
+        )],
+    );
+    let pdf2 = write_embedded_pdf(&prot_doc, &zero_margin, &mut Context::pure())?;
+    check_structure(&pdf2);
+    check_pdfa2u_pdfua1(&pdf2);
+    let streams2 = content_streams(&pdf2);
+    assert!(!streams2.is_empty());
+
+    let mut found_quote = false;
+    let mut found_hyphen = false;
+    for line in streams2[0].lines() {
+        if let Some(td_idx) = line.find(" Td ") {
+            let tokens: Vec<&str> = line[..td_idx].split_whitespace().collect();
+            if tokens.len() >= 2
+                && let Ok(tx) = tokens[tokens.len() - 2].parse::<f64>()
+            {
+                assert!(
+                    tx >= -1e-6,
+                    "zero-margin page must clamp left protrusion so x >= 0 (got {tx}): {line}"
+                );
+                assert!(
+                    tx < 200.0,
+                    "text origin must stay inside 200pt page width (got {tx}): {line}"
+                );
+                if line.contains("\u{201C}Typography") {
+                    found_quote = true;
+                    assert!(
+                        tx.abs() < 1e-3,
+                        "opening quote on zero-margin page must start at x=0, got {tx}: {line}"
+                    );
+                }
+                if line.contains("/ActualText <FEFF00AD>") {
+                    found_hyphen = true;
+                    // 11pt Arimo hyphen advance is ~3.66pt; without right-protrusion
+                    // clamping it would hang ~2.4pt past 200pt (starting at ~198.7pt).
+                    assert!(
+                        tx <= 197.5,
+                        "discretionary hyphen on zero-margin page must clamp right protrusion so glyph stays <= 200pt, got x={tx}: {line}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        found_quote,
+        "expected opening-quote line in zero-margin PDF"
+    );
+    assert!(
+        found_hyphen,
+        "expected discretionary hyphen line in zero-margin PDF to verify right protrusion clamping"
+    );
+    Ok(())
+}
+
+#[test]
+fn greedy_fallback_preserves_explicit_soft_hyphens_with_actual_text() -> weavon_core::Result<()> {
+    let narrow = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 190.0,
+            height_pt: 600.0,
+        },
+        margin_pt: 40.0, // content width = 110pt
+        css: Some("body { hyphens: manual; }".into()),
+        ..EmbeddedPdfOptions::default()
+    };
+    // The overlong unbreakable URL forces Knuth–Plass to fall back to greedy
+    // wrapping; explicit U+00AD in the same paragraph must still be honored.
+    let doc_fallback = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![para(
+            "Explicit super\u{00AD}cali\u{00AD}fragilistic\u{00AD}expialidocious breaks survive alongside https://example.org/overlong/unbreakable/token/exceeding/width and re\u{00AD}use cleanly.",
+        )],
+    );
+    let pdf = write_embedded_pdf(&doc_fallback, &narrow, &mut Context::pure())?;
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+
+    let raw_inflated = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    assert!(
+        raw_inflated.contains("/Span << /ActualText <FEFF00AD> >> BDC "),
+        "greedy fallback under hyphens: manual must emit ActualText <FEFF00AD> for U+00AD breaks"
+    );
+    let decoded = content_streams(&pdf).join("\n");
+    assert!(
+        !decoded.contains('\u{00AD}'),
+        "unused U+00AD must never leak into rendered glyphs"
+    );
+    assert!(
+        decoded.contains("reuse"),
+        "unbroken soft hyphen in `re\\u{{00AD}}use` must be stripped cleanly: {decoded}"
+    );
+    Ok(())
+}
+
+#[test]
+fn column_preflight_matches_greedy_heading_wrapping() -> weavon_core::Result<()> {
+    // Sweep vertical filler near the bottom of page 1 so we exercise the exact
+    // height boundary where Knuth–Plass with auto-hyphenation would pack the
+    // narrow-column heading into fewer lines than greedy `wrap()`.
+    let mut saw_page0 = false;
+    let mut saw_page1 = false;
+    for filler_count in 20..=28 {
+        let mut blocks = vec![Block::Para(vec![link("#row", "Jump")])];
+        blocks.extend((0..filler_count).map(|i| para(&format!("Lead{i}"))));
+        blocks.push(Block::div(
+            Attr::new("row", vec!["columns".into()], vec![]),
+            vec![
+                column_div(
+                    &[("width", "35%")],
+                    vec![header(
+                        3,
+                        "narrow-heading",
+                        "Optimal internationalization algorithms overview",
+                    )],
+                ),
+                column_div(&[("width", "65%")], vec![para("RightSiblingColumn")]),
+            ],
+        ));
+        let document = doc(&[("lang", MetaValue::MetaString("en-US".into()))], blocks);
+        let pdf = write_embedded_pdf(
+            &document,
+            &EmbeddedPdfOptions::default(),
+            &mut Context::pure(),
+        )?;
+        check_structure(&pdf);
+        let streams = content_streams(&pdf);
+        let left_page = streams
+            .iter()
+            .position(|s| s.contains("Optimal") || s.contains("overview"))
+            .expect("left column heading present");
+        let right_page = streams
+            .iter()
+            .position(|s| s.contains("RightSiblingColumn"))
+            .expect("RightSiblingColumn present");
+        assert_eq!(
+            left_page, right_page,
+            "filler={filler_count}: left heading (page {left_page}) and right sibling (page {right_page}) must start on the same page"
+        );
+        if left_page == 0 {
+            saw_page0 = true;
+        } else if left_page == 1 {
+            saw_page1 = true;
+        }
+    }
+    assert!(
+        saw_page0 && saw_page1,
+        "sweep must straddle the page-1/page-2 boundary (saw_page0={saw_page0}, saw_page1={saw_page1})"
+    );
+    Ok(())
+}

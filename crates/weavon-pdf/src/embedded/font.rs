@@ -555,6 +555,48 @@ impl Fonts {
         font: Font,
         size: f64,
         color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+        stretch: f64,
+    ) {
+        self.show_inner(out, text, None, font, size, color, at, dir, stretch);
+    }
+
+    /// Writes a text object that renders `text` visually while wrapping each
+    /// glyph run in `/Span << /ActualText ... >> BDC ... EMC` with `actual`
+    /// (for example `U+00AD` on discretionary line-break hyphens per ISO
+    /// 32000-1 §14.8.2.2.3).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    pub(super) fn show_with_actual(
+        &mut self,
+        out: &mut String,
+        text: &str,
+        actual: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+        stretch: f64,
+    ) {
+        self.show_inner(out, text, Some(actual), font, size, color, at, dir, stretch);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    fn show_inner(
+        &mut self,
+        out: &mut String,
+        text: &str,
+        actual_override: Option<&str>,
+        font: Font,
+        size: f64,
+        color: Rgb,
         (x, y): (f64, f64),
         dir: Direction,
         stretch: f64,
@@ -604,12 +646,13 @@ impl Fonts {
                 let _ = write!(out, "{want} Tr ");
                 mode = want;
             }
-            if let Some(actual) = &run.actual {
+            let actual = actual_override.or(run.actual.as_deref());
+            if let Some(actual) = actual {
                 let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
             }
             let _ = write!(out, "/{} {} Tf ", variant.name, Num(size));
             push_glyphs(out, &run.glyphs);
-            if run.actual.is_some() {
+            if actual.is_some() {
                 out.push_str("EMC ");
             }
         }

@@ -14,7 +14,8 @@
 use super::hyphen::{self, HyphenLang, Hyphens};
 use super::image::fit;
 use super::layout::{
-    Align, Checkbox, Line, Piece, Seg, SegBox, SegImage, StyleId, Typeset, is_rtl, wrap,
+    Align, Checkbox, Line, Piece, Seg, SegBox, SegImage, StyleId, Typeset, is_rtl,
+    wrap_with_soft_hyphens,
 };
 
 /// Penalty representing an impossible break (`+infinity`).
@@ -46,6 +47,9 @@ pub(super) const MAX_TZ: f64 = 102.0;
 /// Hard cap on item stream length for Knuth–Plass before falling back to greedy
 /// wrapping, ensuring adversarial paragraphs stay strictly linear.
 const MAX_KP_ITEMS: usize = 16_384;
+/// Hard cap on active-node inner-loop evaluations across all passes of one
+/// paragraph before aborting and falling back to greedy wrapping.
+const MAX_KP_WORK_BUDGET: usize = 250_000;
 
 /// Configuration for breaking a prose paragraph into lines.
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +68,10 @@ pub(super) struct BreakConfig {
     pub(super) protrusion: bool,
     /// Enable bounded horizontal glyph expansion (`Tz` in `98.0..=102.0`).
     pub(super) expansion: bool,
+    /// Maximum left protrusion permitted by available physical left page margin.
+    pub(super) max_left_protrusion: f64,
+    /// Maximum right protrusion permitted by available physical right page margin.
+    pub(super) max_right_protrusion: f64,
 }
 
 /// Returns the right-margin protrusion factor (fraction of the character's
@@ -138,12 +146,16 @@ enum KpItem {
     },
 }
 
-/// Prefix sums up to (excluding) each item index.
+/// Prefix sums up to (excluding) each item index, plus O(1) box navigation.
 struct Prefix {
     w: Vec<f64>,
     y: Vec<f64>,
     z: Vec<f64>,
     exp: Vec<f64>,
+    /// Index of the first `KpItem::Box` at or after index `i` (or `items.len()`).
+    next_box: Vec<usize>,
+    /// Index of the last `KpItem::Box` strictly before index `i` (or `None`).
+    prev_box: Vec<Option<usize>>,
 }
 
 impl Prefix {
@@ -153,12 +165,15 @@ impl Prefix {
         let mut y = Vec::with_capacity(n + 1);
         let mut z = Vec::with_capacity(n + 1);
         let mut exp = Vec::with_capacity(n + 1);
+        let mut prev_box = Vec::with_capacity(n + 1);
         let (mut cw, mut cy, mut cz, mut ce) = (0.0, 0.0, 0.0, 0.0);
+        let mut last_box: Option<usize> = None;
         w.push(0.0);
         y.push(0.0);
         z.push(0.0);
         exp.push(0.0);
-        for item in items {
+        prev_box.push(None);
+        for (idx, item) in items.iter().enumerate() {
             match *item {
                 KpItem::Box {
                     width,
@@ -167,6 +182,7 @@ impl Prefix {
                 } => {
                     cw += width;
                     ce += expandable_width;
+                    last_box = Some(idx);
                 }
                 KpItem::Glue {
                     width,
@@ -184,8 +200,24 @@ impl Prefix {
             y.push(cy);
             z.push(cz);
             exp.push(ce);
+            prev_box.push(last_box);
         }
-        Self { w, y, z, exp }
+        let mut next_box = vec![n; n + 1];
+        let mut next = n;
+        for idx in (0..n).rev() {
+            if matches!(items[idx], KpItem::Box { .. }) {
+                next = idx;
+            }
+            next_box[idx] = next;
+        }
+        Self {
+            w,
+            y,
+            z,
+            exp,
+            next_box,
+            prev_box,
+        }
     }
 }
 
@@ -219,8 +251,9 @@ pub(super) fn break_paragraph(
     config: BreakConfig,
     ts: &mut Typeset,
 ) -> Vec<Line> {
+    let allow_soft_hyphens = config.hyphens != Hyphens::None;
     if !config.width.is_finite() || config.width <= 0.0 {
-        return wrap(pieces, config.width, ts);
+        return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     }
 
     // In degenerate ultra-narrow columns (< 6 em, e.g. 36pt clamped columns),
@@ -245,12 +278,13 @@ pub(super) fn break_paragraph(
         config
     };
 
+    let mut work_budget = MAX_KP_WORK_BUDGET;
     let mut out = Vec::new();
     let mut start = 0usize;
     for (idx, piece) in pieces.iter().enumerate() {
         if matches!(piece, Piece::Break) {
             let sub = &pieces[start..idx];
-            let mut sub_lines = break_subparagraph(sub, config, ts);
+            let mut sub_lines = break_subparagraph(sub, config, &mut work_budget, ts);
             if sub_lines.is_empty() {
                 sub_lines.push(Line::default());
             }
@@ -260,23 +294,39 @@ pub(super) fn break_paragraph(
     }
     let tail = &pieces[start..];
     if !tail.is_empty() {
-        out.extend(break_subparagraph(tail, config, ts));
+        out.extend(break_subparagraph(tail, config, &mut work_budget, ts));
     }
     out
 }
 
 /// Breaks one `Piece::Break`-free sub-paragraph via Knuth–Plass multi-pass DP,
-/// falling back to `wrap()` when infeasible.
-fn break_subparagraph(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Vec<Line> {
+/// falling back to `wrap_with_soft_hyphens()` when infeasible or over budget.
+fn break_subparagraph(
+    pieces: &[Piece],
+    config: BreakConfig,
+    work_budget: &mut usize,
+    ts: &mut Typeset,
+) -> Vec<Line> {
+    let allow_soft_hyphens = config.hyphens != Hyphens::None;
     // Empty or single display math stays untouched.
     if pieces.is_empty() {
         return Vec::new();
     }
     if matches!(pieces, [Piece::Math(m)] if m.display) {
-        return wrap(pieces, config.width, ts);
+        return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
+    }
+    if *work_budget == 0 {
+        return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     }
 
-    let (items, anchors, has_rtl) = build_items(pieces, config, ts);
+    let Some(BuiltItems {
+        items,
+        anchors,
+        has_rtl,
+    }) = build_items(pieces, config, ts)
+    else {
+        return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
+    };
     if items.is_empty() {
         if anchors.is_empty() {
             return Vec::new();
@@ -284,9 +334,6 @@ fn break_subparagraph(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -
         let mut line = Line::default();
         line.anchors.extend(anchors.into_iter().map(|(_, id)| id));
         return vec![line];
-    }
-    if items.len() > MAX_KP_ITEMS {
-        return wrap(pieces, config.width, ts);
     }
 
     // Disable optical protrusion on RTL/bidi paragraphs to avoid shifting
@@ -328,54 +375,95 @@ fn break_subparagraph(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -
     };
 
     let breaks = passes.iter().find_map(|&(allow_auto, max_r, emergency)| {
-        solve_dp(&items, &prefix, eff_config, allow_auto, max_r, emergency)
+        if *work_budget == 0 {
+            return None;
+        }
+        solve_dp(
+            &items,
+            &prefix,
+            eff_config,
+            allow_auto,
+            max_r,
+            emergency,
+            work_budget,
+        )
     });
 
     let Some(breaks) = breaks else {
-        return wrap(pieces, config.width, ts);
+        return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     };
 
-    build_lines(&items, &breaks, &anchors, eff_config, has_rtl, ts)
+    build_lines(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
 }
 
-/// Returns `true` when any text fragment inside the whitespace-delimited token
-/// starting at `piece_idx` looks like a URL, file path, email, or code
-/// identifier (so none of its UAX #14 sub-segments should be auto-hyphenated).
-fn token_forbids_auto_hyphen(pieces: &[Piece], piece_idx: usize) -> bool {
-    let mut start = piece_idx;
-    while start > 0 && !matches!(pieces[start - 1], Piece::Space(_) | Piece::Break) {
-        start -= 1;
-    }
-    let mut end = piece_idx + 1;
+/// Scans forward from `start` through the current whitespace-delimited token
+/// once (O(token length)), returning `Some((token_end, forbids_auto_hyphen))`,
+/// or `None` if the token is already guaranteed to push `items` past
+/// [`MAX_KP_ITEMS`].
+fn scan_token_forbids_auto_hyphen(
+    pieces: &[Piece],
+    start: usize,
+    current_items: usize,
+) -> Option<(usize, bool)> {
+    let mut end = start;
+    let mut forbids = false;
+    let mut min_new_boxes = 0usize;
     while end < pieces.len() && !matches!(pieces[end], Piece::Space(_) | Piece::Break) {
+        match &pieces[end] {
+            Piece::Text(text, _) => {
+                if !forbids
+                    && (text.contains("://")
+                        || text.contains("www.")
+                        || text.contains(['@', '/', '\\', '_']))
+                {
+                    forbids = true;
+                }
+                if text.chars().any(|c| c != '\u{00AD}') {
+                    min_new_boxes += 1;
+                }
+            }
+            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) => {
+                min_new_boxes += 1;
+            }
+            Piece::Soft | Piece::Anchor(_) | Piece::Space(_) | Piece::Break => {}
+        }
+        if current_items + min_new_boxes > MAX_KP_ITEMS {
+            return None;
+        }
         end += 1;
     }
-    for p in &pieces[start..end] {
-        if let Piece::Text(text, _) = p
-            && (text.contains("://")
-                || text.contains("www.")
-                || text.contains(['@', '/', '\\', '_']))
-        {
-            return true;
-        }
-    }
-    false
+    Some((end, forbids))
+}
+
+/// Output of [`build_items`]: the Knuth–Plass item stream, anchor attachment
+/// points, and whether any box contains RTL text.
+struct BuiltItems {
+    items: Vec<KpItem>,
+    anchors: Vec<(usize, String)>,
+    has_rtl: bool,
 }
 
 /// Converts a `Piece::Break`-free slice into a Knuth–Plass item stream plus
-/// anchor attachment points and an RTL flag.
-fn build_items(
-    pieces: &[Piece],
-    config: BreakConfig,
-    ts: &mut Typeset,
-) -> (Vec<KpItem>, Vec<(usize, String)>, bool) {
-    let mut items: Vec<KpItem> = Vec::with_capacity(pieces.len() * 2 + 2);
+/// anchor attachment points and an RTL flag, returning `None` immediately when
+/// the item stream exceeds [`MAX_KP_ITEMS`].
+fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Option<BuiltItems> {
+    let cap = pieces
+        .len()
+        .saturating_mul(2)
+        .saturating_add(2)
+        .min(MAX_KP_ITEMS + 2);
+    let mut items: Vec<KpItem> = Vec::with_capacity(cap);
     let mut anchors: Vec<(usize, String)> = Vec::new();
     let mut has_rtl = false;
     let mut has_box = false;
     let mut pending_space: Option<StyleId> = None;
+    let mut token_end = 0usize;
+    let mut token_forbids_auto = false;
 
     for (piece_idx, piece) in pieces.iter().enumerate() {
+        if items.len() > MAX_KP_ITEMS {
+            return None;
+        }
         match piece {
             Piece::Anchor(id) => {
                 anchors.push((items.len(), id.clone()));
@@ -387,29 +475,44 @@ fn build_items(
             }
             Piece::Soft => {
                 if has_box && pending_space.is_none() {
-                    let after_hyphen = matches!(
+                    let after_non_hyphen_penalty = matches!(
                         items.last(),
-                        Some(KpItem::Box {
-                            payload: BoxPayload::Text { text, .. },
+                        Some(KpItem::Penalty {
+                            insert_hyphen: None,
                             ..
-                        }) if text.ends_with(['-', '\u{2010}'])
+                        })
                     );
-                    items.push(KpItem::Penalty {
-                        width: 0.0,
-                        penalty: if after_hyphen {
-                            EXPLICIT_HYPHEN_PENALTY
-                        } else {
-                            SOFT_PENALTY
-                        },
-                        flagged: after_hyphen,
-                        auto_hyphen: false,
-                        insert_hyphen: None,
-                        hyphen_right_prot: 0.0,
-                    });
+                    if !after_non_hyphen_penalty {
+                        let after_hyphen = matches!(
+                            items.last(),
+                            Some(KpItem::Box {
+                                payload: BoxPayload::Text { text, .. },
+                                ..
+                            }) if text.ends_with(['-', '\u{2010}'])
+                        );
+                        items.push(KpItem::Penalty {
+                            width: 0.0,
+                            penalty: if after_hyphen {
+                                EXPLICIT_HYPHEN_PENALTY
+                            } else {
+                                SOFT_PENALTY
+                            },
+                            flagged: after_hyphen,
+                            auto_hyphen: false,
+                            insert_hyphen: None,
+                            hyphen_right_prot: 0.0,
+                        });
+                    }
                 }
             }
             Piece::Break => {}
             Piece::Text(raw_text, style_id) => {
+                if config.hyphens == Hyphens::Auto && piece_idx >= token_end {
+                    let (end, forbids) =
+                        scan_token_forbids_auto_hyphen(pieces, piece_idx, items.len())?;
+                    token_end = end;
+                    token_forbids_auto = forbids;
+                }
                 if let Some(space_style) = pending_space.take() {
                     push_space_glue(&mut items, space_style, ts);
                 }
@@ -427,7 +530,7 @@ fn build_items(
                     && !style.caps
                     && style.scale >= 0.85
                     && soft_offsets.is_empty()
-                    && !token_forbids_auto_hyphen(pieces, piece_idx);
+                    && !token_forbids_auto;
 
                 let (breaks, is_auto) = if !soft_offsets.is_empty() {
                     if config.hyphens == Hyphens::None {
@@ -465,6 +568,9 @@ fn build_items(
                         insert_hyphen: Some(*style_id),
                         hyphen_right_prot: hyphen_rp,
                     });
+                    if items.len() > MAX_KP_ITEMS {
+                        return None;
+                    }
                     prev = offset;
                 }
                 push_text_box(&mut items, &clean[prev..], *style_id, expandable, ts);
@@ -515,6 +621,9 @@ fn build_items(
                 has_box = true;
             }
         }
+        if items.len() > MAX_KP_ITEMS {
+            return None;
+        }
     }
 
     // Trim any trailing non-box items before adding the finishing glue/penalty.
@@ -525,7 +634,11 @@ fn build_items(
         items.pop();
     }
     if items.is_empty() {
-        return (items, anchors, has_rtl);
+        return Some(BuiltItems {
+            items,
+            anchors,
+            has_rtl,
+        });
     }
 
     // Classic Knuth–Plass paragraph finishing glue (0 + inf - 0) and forced break.
@@ -543,8 +656,15 @@ fn build_items(
         insert_hyphen: None,
         hyphen_right_prot: 0.0,
     });
+    if items.len() > MAX_KP_ITEMS {
+        return None;
+    }
 
-    (items, anchors, has_rtl)
+    Some(BuiltItems {
+        items,
+        anchors,
+        has_rtl,
+    })
 }
 
 fn push_space_glue(items: &mut Vec<KpItem>, style: StyleId, ts: &mut Typeset) {
@@ -596,36 +716,30 @@ fn push_text_box(
     });
 }
 
-/// Finds the first non-discardable (`Box`) item index strictly after break `pos`,
-/// or `items.len()` if none remains.
-fn first_box_after(items: &[KpItem], pos: usize) -> usize {
-    let mut i = pos;
-    while i < items.len() {
-        if matches!(items[i], KpItem::Box { .. }) {
-            return i;
-        }
-        i += 1;
-    }
-    items.len()
-}
-
-/// Returns the left protrusion in points of the line beginning at `start`.
+/// Returns the left protrusion in points of the line beginning at `start`,
+/// clamped to the available physical left margin.
 fn line_left_protrusion(items: &[KpItem], start: usize, config: BreakConfig) -> f64 {
     if !config.protrusion || !matches!(config.align, Align::Left | Align::Justify) {
+        return 0.0;
+    }
+    let max_left = config.max_left_protrusion.max(0.0);
+    if max_left <= 0.0 {
         return 0.0;
     }
     match items.get(start) {
         Some(KpItem::Box {
             payload: BoxPayload::Text { left_prot, .. },
             ..
-        }) => *left_prot,
+        }) => left_prot.min(max_left),
         _ => 0.0,
     }
 }
 
-/// Returns the right protrusion in points of a line ending at break index `b`.
+/// Returns the right protrusion in points of a line ending at break index `b`,
+/// clamped to the available physical right margin.
 fn line_right_protrusion(
     items: &[KpItem],
+    prefix: &Prefix,
     start: usize,
     b: usize,
     is_final: bool,
@@ -634,23 +748,25 @@ fn line_right_protrusion(
     if !config.protrusion || is_final || !matches!(config.align, Align::Justify | Align::Right) {
         return 0.0;
     }
+    let max_right = config.max_right_protrusion.max(0.0);
+    if max_right <= 0.0 {
+        return 0.0;
+    }
     if let Some(KpItem::Penalty {
         insert_hyphen: Some(_),
         hyphen_right_prot,
         ..
     }) = items.get(b)
     {
-        return *hyphen_right_prot;
+        return hyphen_right_prot.min(max_right);
     }
-    let mut idx = b;
-    while idx > start {
-        idx -= 1;
-        if let KpItem::Box { payload, .. } = &items[idx] {
-            return match payload {
-                BoxPayload::Text { right_prot, .. } => *right_prot,
-                _ => 0.0,
-            };
-        }
+    if let Some(idx) = prefix.prev_box[b.min(items.len())].filter(|&idx| idx >= start)
+        && let KpItem::Box {
+            payload: BoxPayload::Text { right_prot, .. },
+            ..
+        } = &items[idx]
+    {
+        return right_prot.min(max_right);
     }
     0.0
 }
@@ -672,7 +788,8 @@ fn fitness_class(r: f64) -> u8 {
 ///
 /// Returns the ordered list of break indices in `items` (ending with the
 /// finishing forced break `items.len() - 1`), or `None` if no feasible break
-/// sequence exists under `(allow_auto, max_r, emergency_stretch)`.
+/// sequence exists under `(allow_auto, max_r, emergency_stretch)` or if
+/// `work_budget` is exhausted.
 fn solve_dp(
     items: &[KpItem],
     prefix: &Prefix,
@@ -680,8 +797,9 @@ fn solve_dp(
     allow_auto: bool,
     max_r: f64,
     emergency_stretch: f64,
+    work_budget: &mut usize,
 ) -> Option<Vec<usize>> {
-    let first_start = first_box_after(items, 0);
+    let first_start = prefix.next_box[0];
     if first_start >= items.len() {
         return None;
     }
@@ -700,7 +818,7 @@ fn solve_dp(
     let mut active: Vec<usize> = vec![0];
     let mut next_active: Vec<usize> = Vec::new();
     let max_right_prot_slack = if config.protrusion {
-        config.base_size
+        config.base_size.min(config.max_right_protrusion.max(0.0))
     } else {
         0.0
     };
@@ -736,6 +854,11 @@ fn solve_dp(
         next_active.clear();
 
         for &a_idx in &active {
+            if *work_budget == 0 {
+                return None;
+            }
+            *work_budget -= 1;
+
             let a = nodes[a_idx];
             let start = a.next_start;
             if start >= items.len() || b < start {
@@ -746,7 +869,7 @@ fn solve_dp(
             let y = prefix.y[b] - prefix.y[start];
             let z = prefix.z[b] - prefix.z[start];
             let exp_w = prefix.exp[b] - prefix.exp[start];
-            let right_prot = line_right_protrusion(items, start, b, is_final, config);
+            let right_prot = line_right_protrusion(items, prefix, start, b, is_final, config);
             let target_w = config.width + a.next_left_prot + right_prot;
 
             let exp_budget = if config.expansion && config.align == Align::Justify {
@@ -756,15 +879,12 @@ fn solve_dp(
             };
 
             let r = if is_final {
+                // Final un-justified line is always rendered unshrunk/flush-left;
+                // never accept a line wider than `target_w`.
                 if actual_w <= target_w + 0.01 {
                     0.0
                 } else {
-                    let avail_shrink = z + exp_budget;
-                    if avail_shrink > 1e-6 {
-                        (target_w - actual_w) / avail_shrink
-                    } else {
-                        -INF_RATIO
-                    }
+                    -INF_RATIO
                 }
             } else if config.align == Align::Justify {
                 if actual_w < target_w {
@@ -799,7 +919,12 @@ fn solve_dp(
             // Keep active node alive unless it is irreversibly overfull (even
             // allowing for right-margin protrusion at a future break) or we
             // hit a forced break.
-            let overfull_beyond_slack = actual_w - (z + exp_budget)
+            let shrink_allowance = if config.align == Align::Justify {
+                z + exp_budget
+            } else {
+                0.0
+            };
+            let overfull_beyond_slack = actual_w - shrink_allowance
                 > config.width + a.next_left_prot + max_right_prot_slack + 0.01;
             if !is_final && !overfull_beyond_slack {
                 next_active.push(a_idx);
@@ -831,7 +956,7 @@ fn solve_dp(
         }
 
         // Insert up to 4 best nodes (one per fitness class) at break `b`.
-        let next_start = first_box_after(items, b + 1);
+        let next_start = prefix.next_box[(b + 1).min(items.len())];
         let next_left_prot = line_left_protrusion(items, next_start, config);
         for (class, candidate) in best.into_iter().enumerate() {
             if let Some((prev_idx, total_demerits)) = candidate {
@@ -881,6 +1006,7 @@ fn solve_dp(
 /// exact interword justification, optical margin alignment, and bounded `Tz`.
 fn build_lines(
     items: &[KpItem],
+    prefix: &Prefix,
     breaks: &[usize],
     anchors: &[(usize, String)],
     config: BreakConfig,
@@ -893,7 +1019,7 @@ fn build_lines(
 
     for (line_idx, &brk) in breaks.iter().enumerate() {
         let is_final = line_idx + 1 == breaks.len();
-        let start = first_box_after(items, line_start_search);
+        let start = prefix.next_box[line_start_search.min(items.len())];
         line_start_search = brk + 1;
 
         let mut line = Line::default();
@@ -925,7 +1051,7 @@ fn build_lines(
         };
 
         let left_prot = line_left_protrusion(items, start, config);
-        let right_prot = line_right_protrusion(items, start, brk, is_final, config);
+        let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);
         let justify = config.align == Align::Justify && !is_final;
 
         if !justify {
@@ -949,7 +1075,7 @@ fn build_lines(
                 }
             }
             if let Some(style) = insert_hyphen {
-                line.push(Seg::text("-".to_owned(), style, ts));
+                line.push(Seg::discretionary_hyphen(style, ts));
             }
             // Re-measure merged text segments for exact width accounting.
             recompute_line_width(&mut line, ts);
@@ -982,6 +1108,7 @@ fn build_lines(
                             extra_advance: 0.0,
                             expandable: !ts.style(*style).mono,
                             boxed: None,
+                            discretionary_hyphen: false,
                         },
                         true,
                     ));
@@ -993,25 +1120,7 @@ fn build_lines(
             }
         }
         if let Some(style) = insert_hyphen {
-            let expandable = !ts.style(style).mono;
-            if let Some((last, false)) = raw_segs.last_mut()
-                && last.style == style
-                && last.boxed.is_none()
-            {
-                last.text.push('-');
-            } else {
-                raw_segs.push((
-                    Seg {
-                        text: "-".to_owned(),
-                        style,
-                        width: 0.0,
-                        extra_advance: 0.0,
-                        expandable,
-                        boxed: None,
-                    },
-                    false,
-                ));
-            }
+            raw_segs.push((Seg::discretionary_hyphen(style, ts), false));
         }
 
         // Optionally fold each space onto the end of its preceding same-style
@@ -1139,6 +1248,7 @@ fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Type
                 extra_advance: 0.0,
                 expandable: *expandable,
                 boxed: None,
+                discretionary_hyphen: false,
             });
         }
         BoxPayload::Image {
@@ -1158,6 +1268,7 @@ fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Type
                     height: *height,
                     alt: alt.clone(),
                 })),
+                discretionary_hyphen: false,
             });
         }
         BoxPayload::Math(math) => {
@@ -1168,6 +1279,7 @@ fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Type
                 extra_advance: 0.0,
                 expandable: false,
                 boxed: Some(SegBox::Math(*math)),
+                discretionary_hyphen: false,
             });
         }
         BoxPayload::Checkbox(kind, style) => {
@@ -1186,6 +1298,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
         } => {
             if let Some((last, false)) = out.last_mut()
                 && last.boxed.is_none()
+                && !last.discretionary_hyphen
                 && last.style == *style
                 && last.expandable == *expandable
             {
@@ -1201,6 +1314,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     extra_advance: 0.0,
                     expandable: *expandable,
                     boxed: None,
+                    discretionary_hyphen: false,
                 },
                 false,
             ));
@@ -1223,6 +1337,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                         height: *height,
                         alt: alt.clone(),
                     })),
+                    discretionary_hyphen: false,
                 },
                 false,
             ));
@@ -1236,6 +1351,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     extra_advance: 0.0,
                     expandable: false,
                     boxed: Some(SegBox::Math(*math)),
+                    discretionary_hyphen: false,
                 },
                 false,
             ));
@@ -1261,7 +1377,8 @@ fn recompute_line_width(line: &mut Line, ts: &mut Typeset) {
 mod tests {
     use super::*;
     use crate::embedded::font::Fonts;
-    use crate::embedded::layout::{RunStyle, TEXT, push_words};
+    use crate::embedded::layout::{RunStyle, TEXT, push_words, wrap};
+    use std::time::Instant;
     use weavon_core::{Context, Result};
 
     fn test_typeset() -> Result<(Typeset, StyleId)> {
@@ -1327,6 +1444,8 @@ mod tests {
                 lang: Some(HyphenLang::EnUs),
                 protrusion: false,
                 expansion: false,
+                max_left_protrusion: 40.0,
+                max_right_protrusion: 40.0,
             },
             &mut ts,
         );
@@ -1360,6 +1479,8 @@ mod tests {
                 lang: Some(HyphenLang::EnUs),
                 protrusion: true,
                 expansion: true,
+                max_left_protrusion: 40.0,
+                max_right_protrusion: 40.0,
             },
             &mut ts,
         );
@@ -1373,13 +1494,17 @@ mod tests {
                 lang: Some(HyphenLang::EnUs),
                 protrusion: true,
                 expansion: true,
+                max_left_protrusion: 40.0,
+                max_right_protrusion: 40.0,
             },
             &mut ts,
         );
 
         assert!(
-            with_hyph.iter().any(|l| line_text(l).ends_with('-')),
-            "expected at least one hyphenated line: {:?}",
+            with_hyph
+                .iter()
+                .any(|l| l.segs.last().is_some_and(|s| s.discretionary_hyphen)),
+            "expected at least one line ending in a discretionary hyphen: {:?}",
             with_hyph.iter().map(line_text).collect::<Vec<_>>()
         );
         assert!(
@@ -1407,6 +1532,8 @@ mod tests {
                 lang: Some(HyphenLang::EnUs),
                 protrusion: true,
                 expansion: true,
+                max_left_protrusion: 40.0,
+                max_right_protrusion: 40.0,
             },
             &mut ts,
         );
@@ -1468,6 +1595,8 @@ mod tests {
                 lang: Some(HyphenLang::EnUs),
                 protrusion: true,
                 expansion: true,
+                max_left_protrusion: 40.0,
+                max_right_protrusion: 40.0,
             },
             &mut ts,
         );
@@ -1475,6 +1604,160 @@ mod tests {
         let joined: String = lines.iter().map(line_text).collect();
         assert!(joined.contains("https://example.org"));
         assert!(joined.contains("now."));
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_item_construction_and_solver_budget_on_adversarial_inputs() -> Result<()> {
+        let (mut ts, id) = test_typeset()?;
+
+        // 1. Single whitespace-free token with 20,000 fragments must abort early
+        //    during `build_items` in linear time (no O(N^2) token rescanning).
+        let mut huge_token = Vec::with_capacity(40_000);
+        for _ in 0..20_000 {
+            huge_token.push(Piece::Text("a".to_owned(), id));
+            huge_token.push(Piece::Soft);
+        }
+        let cfg = BreakConfig {
+            width: 200.0,
+            base_size: 11.0,
+            align: Align::Justify,
+            hyphens: Hyphens::Auto,
+            lang: Some(HyphenLang::EnUs),
+            protrusion: true,
+            expansion: true,
+            max_left_protrusion: 40.0,
+            max_right_protrusion: 40.0,
+        };
+        let t0 = Instant::now();
+        assert!(
+            build_items(&huge_token, cfg, &mut ts).is_none(),
+            "oversized token must abort incrementally during build_items"
+        );
+        let lines = break_paragraph(&huge_token, cfg, &mut ts);
+        assert!(!lines.is_empty());
+        assert!(
+            t0.elapsed().as_secs_f64() < 2.0,
+            "oversized token took too long: {:?}",
+            t0.elapsed()
+        );
+
+        // 2. Wide line with thousands of tiny 1-char space-separated tokens
+        //    creates a large active set; the solver work budget must cap work
+        //    and cleanly fall back to greedy wrapping.
+        let mut dense_active = Vec::with_capacity(12_000);
+        for i in 0..6_000 {
+            if i > 0 {
+                dense_active.push(Piece::Space(id));
+            }
+            dense_active.push(Piece::Text("i".to_owned(), id));
+        }
+        let wide_cfg = BreakConfig {
+            width: 2_000.0,
+            ..cfg
+        };
+        let t1 = Instant::now();
+        let BuiltItems { items, .. } = build_items(&dense_active, wide_cfg, &mut ts)
+            .expect("6000 1-char words fit under MAX_KP_ITEMS");
+        let prefix = Prefix::build(&items);
+        let mut budget = MAX_KP_WORK_BUDGET;
+        let solved = solve_dp(&items, &prefix, wide_cfg, false, 10.0, 0.0, &mut budget);
+        assert!(
+            solved.is_none() && budget == 0,
+            "pathological active-node fan-out must exhaust work budget and return None"
+        );
+        let fallback_lines = break_paragraph(&dense_active, wide_cfg, &mut ts);
+        assert!(!fallback_lines.is_empty());
+        assert!(
+            t1.elapsed().as_secs_f64() < 2.0,
+            "pathological active-node paragraph took too long: {:?}",
+            t1.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn final_line_never_overflows_by_relying_on_unapplied_shrink() -> Result<()> {
+        let (mut ts, id) = test_typeset()?;
+        // `abcdefghijklmn` at 11pt Arimo is ~73.36pt — slightly wider than 72pt,
+        // within 2% expansion tolerance, so a solver that allowed shrinking on
+        // the un-justified final line would accept it and overflow 72pt.
+        let mut pieces = Vec::new();
+        push_words(&mut pieces, "abcdefghijklmn", id, false);
+        let width = 72.0;
+        let lines = break_paragraph(
+            &pieces,
+            BreakConfig {
+                width,
+                base_size: 11.0,
+                align: Align::Justify,
+                hyphens: Hyphens::None,
+                lang: Some(HyphenLang::EnUs),
+                protrusion: true,
+                expansion: true,
+                max_left_protrusion: 0.0,
+                max_right_protrusion: 0.0,
+            },
+            &mut ts,
+        );
+        assert!(
+            lines.len() >= 2,
+            "73.36pt unhyphenated word on 72pt width must break across lines"
+        );
+        for line in &lines {
+            assert!(
+                line.width <= width + 0.02,
+                "line {:?} overflowed 72pt width: {:.2}pt",
+                line_text(line),
+                line.width
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn greedy_fallback_preserves_explicit_soft_hyphens() -> Result<()> {
+        let (mut ts, id) = test_typeset()?;
+        // Overlong unbreakable token forces fallback from Knuth–Plass to greedy
+        // `wrap_with_soft_hyphens`; explicit U+00AD in the neighboring word must
+        // still produce a discretionary hyphen break, and unused U+00AD must be stripped.
+        let sample = "super\u{00AD}cali\u{00AD}fragilistic\u{00AD}expialidocious https://example.org/unbreakable/overlong/segment/exceeding/width re\u{00AD}use";
+        let mut pieces = Vec::new();
+        push_words(&mut pieces, sample, id, false);
+
+        let lines = break_paragraph(
+            &pieces,
+            BreakConfig {
+                width: 90.0,
+                base_size: 11.0,
+                align: Align::Justify,
+                hyphens: Hyphens::Manual,
+                lang: Some(HyphenLang::EnUs),
+                protrusion: false,
+                expansion: false,
+                max_left_protrusion: 0.0,
+                max_right_protrusion: 0.0,
+            },
+            &mut ts,
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.segs.last().is_some_and(|s| s.discretionary_hyphen)),
+            "greedy fallback under hyphens: manual must break at U+00AD with a discretionary hyphen: {:?}",
+            lines.iter().map(line_text).collect::<Vec<_>>()
+        );
+        for line in &lines {
+            assert!(
+                !line_text(line).contains('\u{00AD}'),
+                "unused U+00AD must be stripped from rendered text"
+            );
+        }
+        let joined: String = lines.iter().map(line_text).collect();
+        assert!(
+            joined.contains("reuse"),
+            "unbroken soft hyphen in `re\\u{{00AD}}use` must render cleanly as `reuse`: {joined:?}"
+        );
         Ok(())
     }
 }

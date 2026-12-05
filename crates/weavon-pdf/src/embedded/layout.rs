@@ -387,6 +387,10 @@ pub(super) struct Seg {
     /// Whether bounded horizontal glyph scaling (`Tz`) applies to this segment.
     pub(super) expandable: bool,
     pub(super) boxed: Option<SegBox>,
+    /// `true` when this segment is a discretionary line-break hyphen that draws
+    /// `-` visually while mapping to `U+00AD` via `/ActualText` (ISO 32000-1
+    /// §14.8.2.2.3).
+    pub(super) discretionary_hyphen: bool,
 }
 
 impl Seg {
@@ -399,6 +403,20 @@ impl Seg {
             extra_advance: 0.0,
             expandable,
             boxed: None,
+            discretionary_hyphen: false,
+        }
+    }
+
+    pub(super) fn discretionary_hyphen(style: StyleId, ts: &mut Typeset) -> Self {
+        let expandable = !ts.style(style).mono;
+        Seg {
+            width: ts.measure("-", style),
+            text: "-".to_owned(),
+            style,
+            extra_advance: 0.0,
+            expandable,
+            boxed: None,
+            discretionary_hyphen: true,
         }
     }
 
@@ -415,6 +433,7 @@ impl Seg {
             extra_advance: 0.0,
             expandable: false,
             boxed: Some(SegBox::Checkbox(kind)),
+            discretionary_hyphen: false,
         }
     }
 }
@@ -451,6 +470,8 @@ impl Line {
             && last.style == seg.style
             && last.boxed.is_none()
             && seg.boxed.is_none()
+            && !last.discretionary_hyphen
+            && !seg.discretionary_hyphen
             && last.extra_advance == 0.0
             && seg.extra_advance == 0.0
             && last.expandable == seg.expandable
@@ -1132,6 +1153,47 @@ impl<'d> Layout<'d, '_> {
         self.ts
             .fonts
             .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
+    }
+
+    /// Writes a text object into the foreground of the current page, wrapping
+    /// its glyph run in `/Span << /ActualText ... >> BDC ... EMC` when outside
+    /// artifact content.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    fn show_text_with_actual(
+        &mut self,
+        mark: Mark,
+        text: &str,
+        actual: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+    ) {
+        let artifact = self.tags.is_artifact() || mark == Mark::Artifact;
+        let index = self.page;
+        let page = &mut self.pages[index];
+        self.tags.mark(&mut page.fg, index, mark);
+        if artifact {
+            self.ts
+                .fonts
+                .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
+        } else {
+            self.ts.fonts.show_with_actual(
+                &mut page.fg,
+                text,
+                actual,
+                font,
+                size,
+                color,
+                at,
+                dir,
+                1.0,
+            );
+        }
     }
 
     /// Writes a sequence of same-style LTR justified pieces `(text, x, extra_advance)`
@@ -1909,8 +1971,10 @@ impl<'d> Layout<'d, '_> {
     ) -> f64 {
         let baseline = top - (lh - base) / 2.0 - 0.78 * base;
         let align = if line.display() { Align::Center } else { align };
+        let avail_left = (x + self.col_dx).max(0.0);
+        let left_prot = line.left_protrusion.clamp(0.0, avail_left);
         let mut cursor = x + match align {
-            Align::Left | Align::Justify => -line.left_protrusion,
+            Align::Left | Align::Justify => -left_prot,
             Align::Center => ((w - line.width) / 2.0).max(0.0),
             Align::Right => (w - line.width).max(0.0),
         };
@@ -1939,6 +2003,7 @@ impl<'d> Layout<'d, '_> {
             // text object (compact streams and seamless text extraction).
             if line.justified
                 && seg.boxed.is_none()
+                && !seg.discretionary_hyphen
                 && dir == Direction::Ltr
                 && pos + 1 < ordered.len()
             {
@@ -1947,6 +2012,7 @@ impl<'d> Layout<'d, '_> {
                     let (n_idx, _, n_dir) = ordered[end_pos];
                     let n_seg = &line.segs[n_idx];
                     if n_seg.boxed.is_some()
+                        || n_seg.discretionary_hyphen
                         || n_dir != Direction::Ltr
                         || n_seg.style != seg.style
                         || n_seg.expandable != seg.expandable
@@ -2125,15 +2191,28 @@ impl<'d> Layout<'d, '_> {
                     }
                 }
                 None => {
-                    self.show_text(
-                        mark,
-                        part,
-                        style.font(),
-                        size,
-                        style.color,
-                        (cursor, y),
-                        dir,
-                    );
+                    if seg.discretionary_hyphen {
+                        self.show_text_with_actual(
+                            mark,
+                            part,
+                            "\u{00AD}",
+                            style.font(),
+                            size,
+                            style.color,
+                            (cursor, y),
+                            dir,
+                        );
+                    } else {
+                        self.show_text(
+                            mark,
+                            part,
+                            style.font(),
+                            size,
+                            style.color,
+                            (cursor, y),
+                            dir,
+                        );
+                    }
                     let thickness = (size * 0.06).max(0.5);
                     if style.underline {
                         let fg = self.fg(mark);
@@ -2463,6 +2542,19 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn wrap_prose(&mut self, pieces: &[Piece], w: f64, base: f64, align: Align) -> Vec<Line> {
+        self.wrap_prose_at(pieces, self.s.margin, w, base, align)
+    }
+
+    fn wrap_prose_at(
+        &mut self,
+        pieces: &[Piece],
+        x: f64,
+        w: f64,
+        base: f64,
+        align: Align,
+    ) -> Vec<Line> {
+        let max_left_protrusion = (x + self.col_dx).max(0.0);
+        let max_right_protrusion = (self.s.width - (x + self.col_dx + w)).max(0.0);
         knuth_plass::break_paragraph(
             pieces,
             BreakConfig {
@@ -2473,6 +2565,8 @@ impl<'d> Layout<'d, '_> {
                 lang: self.s.lang,
                 protrusion: self.s.protrusion,
                 expansion: self.s.expansion,
+                max_left_protrusion,
+                max_right_protrusion,
             },
             &mut self.ts,
         )
@@ -2487,7 +2581,7 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         align: Align,
     ) -> Result<()> {
-        let lines = self.wrap_prose(pieces, w, base, align);
+        let lines = self.wrap_prose_at(pieces, x, w, base, align);
         if lines.len() >= 2 {
             self.ensure(2.0 * lh)?;
         }
@@ -3777,7 +3871,9 @@ impl<'d> Layout<'d, '_> {
                 style.bold = true;
                 style.color = heading.color;
                 style.mono = heading.mono;
-                let line_count = self.measure_inlines_lines(inlines, &style, w, 0)?.max(1);
+                let mut pieces = Vec::new();
+                self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
+                let line_count = wrap(&pieces, w, &mut self.ts).len().max(1);
                 let keep = line_count as f64 * heading_lh + 2.5 * lh;
                 let before = if self.at_top() && extra_pad == 0.0 {
                     0.0
@@ -5022,44 +5118,144 @@ fn link_target(url: &str) -> Option<LinkTarget> {
         .then(|| LinkTarget::Uri(url.to_owned()))
 }
 
-/// Wraps pieces greedily into lines of at most `width` points.
+/// One soft-hyphen-delimited chunk inside a greedy-wrapped word.
+struct GreedySyllable {
+    segs: Vec<Seg>,
+    width: f64,
+    /// Style for the discretionary hyphen inserted when breaking immediately
+    /// after this syllable, or `None` for the final syllable of the word.
+    soft_hyphen_style: Option<StyleId>,
+}
+
+impl GreedySyllable {
+    fn new() -> Self {
+        Self {
+            segs: Vec::new(),
+            width: 0.0,
+            soft_hyphen_style: None,
+        }
+    }
+
+    fn push(&mut self, seg: Seg) {
+        self.width += seg.width;
+        self.segs.push(seg);
+    }
+}
+
+/// Wraps pieces greedily into lines of at most `width` points, honoring
+/// explicit soft hyphens (`U+00AD`) as discretionary break opportunities.
 pub(super) fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> {
+    wrap_with_soft_hyphens(pieces, width, true, ts)
+}
+
+/// Wraps pieces greedily into lines of at most `width` points. When
+/// `allow_soft_hyphens` is `true`, explicit soft hyphens (`U+00AD`) act as
+/// break opportunities (emitting a discretionary hyphen with `/ActualText`
+/// `<FEFF00AD>` when broken) and unused soft hyphens are stripped.
+pub(super) fn wrap_with_soft_hyphens(
+    pieces: &[Piece],
+    width: f64,
+    allow_soft_hyphens: bool,
+    ts: &mut Typeset,
+) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut line = Line::default();
-    let mut word: Vec<Seg> = Vec::new();
+    let mut word: Vec<GreedySyllable> = Vec::new();
     let mut space: Option<Seg> = None;
+
+    let push_to_cur = |word: &mut Vec<GreedySyllable>, seg: Seg| {
+        if word.is_empty() {
+            word.push(GreedySyllable::new());
+        }
+        if let Some(last) = word.last_mut() {
+            last.push(seg);
+        }
+    };
+
     for piece in pieces {
         match piece {
             Piece::Text(text, style) => {
-                let (clean, _) = hyphen::strip_soft_hyphens(text);
+                let starts_shy = allow_soft_hyphens && text.starts_with('\u{00AD}');
+                let ends_shy = allow_soft_hyphens && text.ends_with('\u{00AD}');
+                if starts_shy
+                    && let Some(last) = word.last_mut()
+                    && !last.segs.is_empty()
+                    && last.soft_hyphen_style.is_none()
+                {
+                    last.soft_hyphen_style = Some(*style);
+                    word.push(GreedySyllable::new());
+                }
+                let (clean, soft_offsets) = hyphen::strip_soft_hyphens(text);
                 if !clean.is_empty() {
-                    word.push(Seg::text(clean, *style, ts));
+                    if !allow_soft_hyphens || soft_offsets.is_empty() {
+                        push_to_cur(&mut word, Seg::text(clean, *style, ts));
+                    } else {
+                        let mut prev = 0usize;
+                        for offset in soft_offsets {
+                            if offset <= prev
+                                || offset >= clean.len()
+                                || !clean.is_char_boundary(offset)
+                            {
+                                continue;
+                            }
+                            push_to_cur(
+                                &mut word,
+                                Seg::text(clean[prev..offset].to_owned(), *style, ts),
+                            );
+                            if let Some(last) = word.last_mut() {
+                                last.soft_hyphen_style = Some(*style);
+                            }
+                            word.push(GreedySyllable::new());
+                            prev = offset;
+                        }
+                        if prev < clean.len() {
+                            push_to_cur(&mut word, Seg::text(clean[prev..].to_owned(), *style, ts));
+                        }
+                    }
+                }
+                if ends_shy
+                    && let Some(last) = word.last_mut()
+                    && !last.segs.is_empty()
+                    && last.soft_hyphen_style.is_none()
+                {
+                    last.soft_hyphen_style = Some(*style);
+                    word.push(GreedySyllable::new());
                 }
             }
             Piece::Image(image) => {
                 let (w, h) = fit((image.width, image.height), width, image.inline_cap());
-                word.push(Seg {
+                push_to_cur(
+                    &mut word,
+                    Seg {
+                        text: String::new(),
+                        style: image.style,
+                        width: w,
+                        extra_advance: 0.0,
+                        expandable: false,
+                        boxed: Some(SegBox::Image(SegImage {
+                            index: image.index,
+                            height: h,
+                            alt: image.alt.clone(),
+                        })),
+                        discretionary_hyphen: false,
+                    },
+                );
+            }
+            Piece::Math(math) => push_to_cur(
+                &mut word,
+                Seg {
                     text: String::new(),
-                    style: image.style,
-                    width: w,
+                    style: math.style,
+                    width: math.width,
                     extra_advance: 0.0,
                     expandable: false,
-                    boxed: Some(SegBox::Image(SegImage {
-                        index: image.index,
-                        height: h,
-                        alt: image.alt.clone(),
-                    })),
-                });
+                    boxed: Some(SegBox::Math(*math)),
+                    discretionary_hyphen: false,
+                },
+            ),
+            Piece::Checkbox(kind, style) => {
+                push_to_cur(&mut word, Seg::checkbox(*kind, *style, ts));
             }
-            Piece::Math(math) => word.push(Seg {
-                text: String::new(),
-                style: math.style,
-                width: math.width,
-                extra_advance: 0.0,
-                expandable: false,
-                boxed: Some(SegBox::Math(*math)),
-            }),
-            Piece::Checkbox(kind, style) => word.push(Seg::checkbox(*kind, *style, ts)),
             Piece::Space(style) => {
                 place_word(&mut word, &mut space, &mut line, &mut lines, width, ts);
                 if !line.segs.is_empty() && space.is_none() {
@@ -5082,59 +5278,175 @@ pub(super) fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> 
     lines
 }
 
+fn push_char_broken_segs(
+    segs: Vec<Seg>,
+    line: &mut Line,
+    lines: &mut Vec<Line>,
+    width: f64,
+    ts: &mut Typeset,
+) {
+    for mut seg in segs {
+        if seg.boxed.is_some() {
+            seg.width = seg.width.min(width.max(0.01));
+            if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
+                lines.push(std::mem::take(line));
+            }
+            line.push(seg);
+            continue;
+        }
+        for c in seg.text.chars() {
+            let text = c.to_string();
+            let char_width = ts.measure(&text, seg.style);
+            if !line.segs.is_empty() && line.width + char_width > width + 0.01 {
+                lines.push(std::mem::take(line));
+            }
+            line.push(Seg {
+                text,
+                style: seg.style,
+                width: char_width,
+                extra_advance: 0.0,
+                expandable: seg.expandable,
+                boxed: None,
+                discretionary_hyphen: false,
+            });
+        }
+    }
+}
+
 fn place_word(
-    word: &mut Vec<Seg>,
+    word: &mut Vec<GreedySyllable>,
     space: &mut Option<Seg>,
     line: &mut Line,
     lines: &mut Vec<Line>,
     width: f64,
     ts: &mut Typeset,
 ) {
+    while word.last().is_some_and(|s| s.segs.is_empty()) {
+        word.pop();
+    }
+    if let Some(last) = word.last_mut() {
+        last.soft_hyphen_style = None;
+    }
     if word.is_empty() {
         return;
     }
-    let word_width: f64 = word.iter().map(|seg| seg.width).sum();
-    let space_width = space.as_ref().map_or(0.0, |seg| seg.width);
-    if !line.segs.is_empty() && line.width + space_width + word_width > width + 0.01 {
-        lines.push(std::mem::take(line));
-        *space = None;
-    }
-    if let Some(seg) = space.take()
-        && !line.segs.is_empty()
-    {
-        line.push(seg);
-    }
-    if line.segs.is_empty() && word_width > width + 0.01 {
-        // A word wider than the line breaks between characters.
-        for mut seg in word.drain(..) {
-            if seg.boxed.is_some() {
-                seg.width = seg.width.min(width.max(0.01));
-                if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
-                    lines.push(std::mem::take(line));
-                }
-                line.push(seg);
-                continue;
+    let word_width: f64 = word.iter().map(|s| s.width).sum();
+    let space_width = if line.segs.is_empty() {
+        0.0
+    } else {
+        space.as_ref().map_or(0.0, |seg| seg.width)
+    };
+    if word.len() == 1 || line.width + space_width + word_width <= width + 0.01 {
+        if !line.segs.is_empty() && line.width + space_width + word_width > width + 0.01 {
+            lines.push(std::mem::take(line));
+            *space = None;
+        }
+        if let Some(seg) = space.take()
+            && !line.segs.is_empty()
+        {
+            line.push(seg);
+        }
+        if line.segs.is_empty() && word_width > width + 0.01 {
+            for syl in word.drain(..) {
+                push_char_broken_segs(syl.segs, line, lines, width, ts);
             }
-            for c in seg.text.chars() {
-                let text = c.to_string();
-                let char_width = ts.measure(&text, seg.style);
-                if !line.segs.is_empty() && line.width + char_width > width + 0.01 {
-                    lines.push(std::mem::take(line));
-                }
-                line.push(Seg {
-                    text,
-                    style: seg.style,
-                    width: char_width,
-                    extra_advance: 0.0,
-                    expandable: seg.expandable,
-                    boxed: None,
-                });
+            return;
+        }
+        for syl in word.drain(..) {
+            for seg in syl.segs {
+                line.push(seg);
             }
         }
         return;
     }
-    for seg in word.drain(..) {
-        line.push(seg);
+
+    // Multi-syllable word (with explicit soft hyphens) that does not fit whole
+    // on the current line: greedily pack syllables + discretionary hyphen.
+    let mut pending = std::mem::take(word);
+    let mut idx = 0usize;
+    while idx < pending.len() {
+        let lead_space_w = if line.segs.is_empty() {
+            0.0
+        } else {
+            space.as_ref().map_or(0.0, |seg| seg.width)
+        };
+        let rem_w: f64 = pending[idx..].iter().map(|s| s.width).sum();
+        if line.width + lead_space_w + rem_w <= width + 0.01 {
+            if let Some(seg) = space.take()
+                && !line.segs.is_empty()
+            {
+                line.push(seg);
+            }
+            for syl in pending.drain(idx..) {
+                for seg in syl.segs {
+                    line.push(seg);
+                }
+            }
+            return;
+        }
+
+        let mut best_k: Option<(usize, StyleId)> = None;
+        let mut acc_w = line.width + lead_space_w;
+        for (k, syl) in pending.iter().enumerate().skip(idx) {
+            if k + 1 >= pending.len() {
+                break;
+            }
+            acc_w += syl.width;
+            if let Some(hyph_style) = syl.soft_hyphen_style {
+                let hyph_w = ts.measure("-", hyph_style);
+                if acc_w + hyph_w <= width + 0.01 {
+                    best_k = Some((k, hyph_style));
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if let Some((k, hyph_style)) = best_k {
+            if let Some(seg) = space.take()
+                && !line.segs.is_empty()
+            {
+                line.push(seg);
+            }
+            for syl in &mut pending[idx..=k] {
+                for seg in syl.segs.drain(..) {
+                    line.push(seg);
+                }
+            }
+            line.push(Seg::discretionary_hyphen(hyph_style, ts));
+            lines.push(std::mem::take(line));
+            *space = None;
+            idx = k + 1;
+            continue;
+        }
+
+        if !line.segs.is_empty() {
+            lines.push(std::mem::take(line));
+            *space = None;
+            continue;
+        }
+
+        // Single syllable (plus any hyphen) exceeds `width` on an empty line.
+        let hyph_style = pending[idx].soft_hyphen_style;
+        let segs = std::mem::take(&mut pending[idx].segs);
+        push_char_broken_segs(segs, line, lines, width, ts);
+        idx += 1;
+        if idx < pending.len()
+            && let Some(hs) = hyph_style
+        {
+            let next_rem_w: f64 = pending[idx..].iter().map(|s| s.width).sum();
+            let next_fits = line.width + next_rem_w <= width + 0.01
+                || pending[idx].soft_hyphen_style.is_some_and(|nhs| {
+                    line.width + pending[idx].width + ts.measure("-", nhs) <= width + 0.01
+                });
+            if !next_fits {
+                let hyph_w = ts.measure("-", hs);
+                if line.width + hyph_w <= width + 0.01 {
+                    line.push(Seg::discretionary_hyphen(hs, ts));
+                }
+                lines.push(std::mem::take(line));
+            }
+        }
     }
 }
 
