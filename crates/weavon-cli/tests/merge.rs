@@ -707,6 +707,28 @@ fn merge_custom_pandoc_template_receives_row_variables() {
     let flat = html.replace('\n', " ");
     assert!(flat.contains("data-dept=\"Engineering\""), "{html}");
     assert!(flat.contains("Hello Clara."), "{html}");
+
+    // Wrapper defaults must also feed layout template variables without being cloned per row.
+    w.put(
+        "wrapper.json",
+        r#"{"department":"Platform","rows":[{"id":"1","name":"Clara"},{"id":"2","name":"Devon","department":"Security"}]}"#,
+    );
+    w.run(&[
+        "merge",
+        "body.md",
+        "--data",
+        "wrapper.json",
+        "--output-dir",
+        "out-tpl-wrap",
+        "--filename",
+        "{{id}}.html",
+        "--template",
+        "layout.html",
+    ]);
+    let w1 = w.read_string("out-tpl-wrap/1.html").replace('\n', " ");
+    assert!(w1.contains("data-dept=\"Platform\""), "{w1}");
+    let w2 = w.read_string("out-tpl-wrap/2.html").replace('\n', " ");
+    assert!(w2.contains("data-dept=\"Security\""), "{w2}");
 }
 
 #[test]
@@ -736,4 +758,293 @@ fn compat_mode_treats_merge_as_input_filename() {
         let text = String::from_utf8(out.stdout).expect("utf-8");
         assert!(text.contains("Plain input file named merge"), "{text}");
     }
+}
+
+#[test]
+fn merge_rejects_unicode_case_collisions_file_dir_conflicts_and_protects_template_and_css() {
+    let w = Work::new();
+    w.put("tpl.md", "# Hi {{id}}\n");
+
+    // 1a. File-vs-directory prefix conflict (`a` vs `a/b.html`, both orders).
+    w.put("prefix1.csv", "path\na\na/b.html\n");
+    let out = w.command(&[
+        "merge",
+        "tpl.md",
+        "--data",
+        "prefix1.csv",
+        "--output-dir",
+        "out-prefix1",
+        "--filename",
+        "{{path}}",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("conflicts with"), "{stderr}");
+    assert!(!w.0.join("out-prefix1").exists());
+
+    w.put("prefix2.csv", "path\na/b.html\na\n");
+    let out = w.command(&[
+        "merge",
+        "tpl.md",
+        "--data",
+        "prefix2.csv",
+        "--output-dir",
+        "out-prefix2",
+        "--filename",
+        "{{path}}",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("conflicts with"), "{stderr}");
+    assert!(!w.0.join("out-prefix2").exists());
+
+    // 1b. Unicode case-folding collision (`É.html` vs `é.html`) on case-insensitive OSes.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        w.put("unicode_ci.csv", "name\nÉ\né\n");
+        let out = w.command(&[
+            "merge",
+            "tpl.md",
+            "--data",
+            "unicode_ci.csv",
+            "--output-dir",
+            "out-uci",
+            "--filename",
+            "{{name}}.html",
+        ]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("case-insensitive"), "{stderr}");
+        assert!(!w.0.join("out-uci").exists());
+    }
+
+    // 2. Protect `--template` and `--css` from being overwritten by a row.
+    w.put(
+        "out-protect/layout.html",
+        "<!DOCTYPE html><html><body>$body$</body></html>\n",
+    );
+    w.put("out-protect/site.css", "body { color: navy; }\n");
+    w.put("hit_tpl.csv", "id\nlayout.html\n");
+    let out = w.command(&[
+        "merge",
+        "tpl.md",
+        "--data",
+        "hit_tpl.csv",
+        "--output-dir",
+        "out-protect",
+        "--filename",
+        "{{id}}",
+        "--template",
+        "out-protect/layout.html",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("overwrite an input file"), "{stderr}");
+    assert_eq!(
+        w.read_string("out-protect/layout.html"),
+        "<!DOCTYPE html><html><body>$body$</body></html>\n"
+    );
+
+    w.put("hit_css.csv", "id\nsite.css\n");
+    let out = w.command(&[
+        "merge",
+        "tpl.md",
+        "--data",
+        "hit_css.csv",
+        "--output-dir",
+        "out-protect",
+        "--filename",
+        "{{id}}",
+        "--css",
+        "out-protect/site.css",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("overwrite an input file"), "{stderr}");
+    assert_eq!(
+        w.read_string("out-protect/site.css"),
+        "body { color: navy; }\n"
+    );
+}
+
+#[test]
+fn merge_filters_in_conditionals_csv_col_collision_step_budget_xlsx_booleans_and_sandbox_iframe() {
+    let w = Work::new();
+
+    // 6. Filters applied in `#if` and `#unless` conditions.
+    w.put(
+        "cond.md",
+        "{{#if note | trim}}HAS_NOTE:{{note | trim}}{{else}}NO_NOTE{{/if}} \
+         {{#unless note | trim}}EMPTY_MARKER{{/unless}}\n",
+    );
+    w.put("cond.csv", "id,note\n1,\"   \"\n2,\"  Hello  \"\n");
+    w.run(&[
+        "merge",
+        "cond.md",
+        "--data",
+        "cond.csv",
+        "--output-dir",
+        "out-cond",
+        "--filename",
+        "{{id}}.html",
+    ]);
+    let c1 = w.read_string("out-cond/1.html");
+    assert!(
+        c1.contains("NO_NOTE") && c1.contains("EMPTY_MARKER"),
+        "{c1}"
+    );
+    assert!(!c1.contains("HAS_NOTE"), "{c1}");
+    let c2 = w.read_string("out-cond/2.html");
+    assert!(
+        c2.contains("HAS_NOTE:Hello") && !c2.contains("EMPTY_MARKER"),
+        "{c2}"
+    );
+
+    // 7. CSV extra unnamed column must not overwrite explicit `col_3` header.
+    w.put("cols.md", "orig={{col_3}} extra={{col_4}}\n");
+    w.put("cols.csv", "col_3,name\nPRESERVED,Alice,EXTRA_VAL\n");
+    w.run(&[
+        "merge",
+        "cols.md",
+        "--data",
+        "cols.csv",
+        "--output-dir",
+        "out-cols",
+        "--filename",
+        "row.html",
+    ]);
+    let cols_html = w.read_string("out-cols/row.html");
+    assert!(cols_html.contains("orig=PRESERVED"), "{cols_html}");
+    assert!(cols_html.contains("extra=EXTRA_VAL"), "{cols_html}");
+
+    // 4. Nested empty `#each` loops fail fast on render step budget.
+    w.put(
+        "bomb.md",
+        "{{#each items}}{{#each ../items}}{{#each ../../items}}{{/each}}{{/each}}{{/each}}\n",
+    );
+    let items_list = (0..100)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    w.put("bomb.json", format!(r#"[{{"items":[{items_list}]}}]"#));
+    let out = w.command(&[
+        "merge",
+        "bomb.md",
+        "--data",
+        "bomb.json",
+        "--output-dir",
+        "out-bomb",
+        "--dry-run",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("step budget"), "{stderr}");
+
+    // 5. XLSX native boolean cells (`t="b"`) evaluate cleanly in `{{#if}}` (FALSE is falsy, not 0.0).
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Flags" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+    let bool_sheet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>id</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>active</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>yes</t></is></c>
+      <c r="B2" t="b"><v>1</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>no</t></is></c>
+      <c r="B3" t="b"><v>0</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+    let bool_xlsx = build_stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", bool_sheet.as_bytes()),
+    ]);
+    w.put("bools.xlsx", bool_xlsx);
+    w.put(
+        "flag.md",
+        "{{#if active}}ACTIVE:{{active}}{{else}}INACTIVE:{{active}}{{/if}}\n",
+    );
+    w.run(&[
+        "merge",
+        "flag.md",
+        "--data",
+        "bools.xlsx",
+        "--output-dir",
+        "out-bools",
+        "--filename",
+        "{{id}}.html",
+    ]);
+    let yes_html = w.read_string("out-bools/yes.html");
+    assert!(yes_html.contains("ACTIVE:true"), "{yes_html}");
+    let no_html = w.read_string("out-bools/no.html");
+    assert!(no_html.contains("INACTIVE:false"), "{no_html}");
+    assert!(!no_html.contains("0.0"), "{no_html}");
+
+    // 8. `weavon merge --sandbox` sets `is_sandboxed() == true`, blocking data-URI iframe expansion.
+    w.put(
+        "frame.html",
+        "<p>Row {{id}}</p><iframe src=\"data:text/html,%3Cp%3ESECRET_IFRAME%3C%2Fp%3E\"></iframe>\n",
+    );
+    w.put("one.csv", "id\n1\n");
+    w.run(&[
+        "merge",
+        "frame.html",
+        "--from",
+        "html",
+        "--to",
+        "markdown",
+        "--data",
+        "one.csv",
+        "--output-dir",
+        "out-frame-open",
+        "--filename",
+        "{{id}}.md",
+    ]);
+    let open_md = w.read_string("out-frame-open/1.md");
+    assert!(open_md.contains("SECRET_IFRAME"), "{open_md}");
+
+    w.run(&[
+        "merge",
+        "frame.html",
+        "--from",
+        "html",
+        "--to",
+        "markdown",
+        "--data",
+        "one.csv",
+        "--output-dir",
+        "out-frame-sbx",
+        "--filename",
+        "{{id}}.md",
+        "--sandbox",
+    ]);
+    let sbx_md = w.read_string("out-frame-sbx/1.md");
+    assert!(sbx_md.contains("Row 1"), "{sbx_md}");
+    assert!(!sbx_md.contains("SECRET_IFRAME"), "{sbx_md}");
 }

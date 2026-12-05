@@ -6,7 +6,7 @@ mod package;
 mod pptx;
 mod xlsx;
 
-pub use xlsx::extract_sheet_rows;
+pub use xlsx::{SheetTable, SheetValue, extract_sheet_rows, extract_sheet_values};
 
 use weavon_core::{Reader, Writer};
 

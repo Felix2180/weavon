@@ -14,16 +14,21 @@
 //!   intact inside loops and conditionals.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use weavon::{Error, Result};
 
-use super::data::{MergeRow, MergeValue};
+use super::data::{MergeRow, MergeValue, lookup_field};
 
 /// Maximum nesting depth of template blocks (`#if`, `#unless`, `#each`).
 const MAX_TEMPLATE_DEPTH: usize = 64;
 /// Maximum rendered output size per document (64 MiB) to guard against
 /// exponential expansion bombs.
 pub(super) const MAX_RENDERED_BYTES: usize = 64 << 20;
+/// Maximum number of AST node evaluations / loop iterations allowed while
+/// rendering a single document or filename, preventing CPU-exhaustion DoS
+/// from deeply nested empty `#each` loops.
+pub(super) const MAX_RENDER_STEPS: usize = 500_000;
 
 /// Built-in text filters applicable to interpolated expressions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +104,8 @@ pub(super) struct CompiledTemplate {
 pub(super) struct RowContext<'a> {
     /// The row's fields.
     pub(super) row: &'a MergeRow,
+    /// Optional shared wrapper defaults consulted when `row` lacks a key.
+    pub(super) defaults: Option<&'a MergeRow>,
     /// Zero-based index of this row in the dataset.
     pub(super) index: usize,
     /// Total number of rows in the dataset.
@@ -128,17 +135,28 @@ impl CompiledTemplate {
         Ok(Self { nodes })
     }
 
-    /// Renders this template against one dataset row within `max_bytes`.
+    /// Renders this template against one dataset row within `max_bytes` and
+    /// `MAX_RENDER_STEPS`.
     pub(super) fn render(&self, ctx: RowContext<'_>, max_bytes: usize) -> Result<String> {
-        let root_val = MergeValue::Map(ctx.row.clone());
         let mut frames = vec![Frame {
-            value: &root_val,
+            value: FrameValue::Root {
+                row: ctx.row,
+                defaults: ctx.defaults,
+            },
             index: ctx.index,
             total: ctx.total,
             key: None,
         }];
         let mut out = String::new();
-        render_nodes(&self.nodes, &mut frames, ctx, &mut out, max_bytes)?;
+        let mut remaining_steps = MAX_RENDER_STEPS;
+        render_nodes(
+            &self.nodes,
+            &mut frames,
+            ctx,
+            &mut out,
+            max_bytes,
+            &mut remaining_steps,
+        )?;
         Ok(out)
     }
 }
@@ -680,21 +698,93 @@ fn parse_expr(raw: &str, line: usize, name: &str) -> Result<Expr> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum FrameValue<'a> {
+    Root {
+        row: &'a MergeRow,
+        defaults: Option<&'a MergeRow>,
+    },
+    Value(&'a MergeValue),
+}
+
+impl<'a> FrameValue<'a> {
+    fn get(&self, segment: &str) -> Option<&'a MergeValue> {
+        match self {
+            Self::Root { row, defaults } => lookup_field(row, *defaults, segment),
+            Self::Value(val) => val.get(segment),
+        }
+    }
+}
+
 struct Frame<'a> {
-    value: &'a MergeValue,
+    value: FrameValue<'a>,
     index: usize,
     total: usize,
     key: Option<&'a str>,
 }
 
-fn render_nodes(
+enum Resolved<'a> {
+    Value(Cow<'a, MergeValue>),
+    Root {
+        row: &'a MergeRow,
+        defaults: Option<&'a MergeRow>,
+    },
+}
+
+impl Resolved<'_> {
+    fn is_truthy(&self) -> bool {
+        match self {
+            Self::Value(val) => val.is_truthy(),
+            Self::Root { row, defaults } => {
+                !row.is_empty() || defaults.is_some_and(|d| !d.is_empty())
+            }
+        }
+    }
+
+    fn to_display_string(&self) -> String {
+        match self {
+            Self::Value(val) => val.to_display_string(),
+            Self::Root { .. } => String::new(),
+        }
+    }
+}
+
+fn consume_step(remaining_steps: &mut usize) -> Result<()> {
+    *remaining_steps = remaining_steps.checked_sub(1).ok_or_else(|| {
+        Error::App(
+            format!(
+                "weavon merge: template rendering exceeded the maximum step budget of {MAX_RENDER_STEPS} operations."
+            )
+            .into(),
+        )
+    })?;
+    Ok(())
+}
+
+fn eval_condition(cond: &Expr, frames: &[Frame<'_>], row_ctx: RowContext<'_>) -> bool {
+    let Some(val) = resolve_expr(cond, frames, row_ctx) else {
+        return false;
+    };
+    if cond.filters.is_empty() {
+        return val.is_truthy();
+    }
+    let mut text = val.to_display_string();
+    for &filter in &cond.filters {
+        text = filter.apply(&text);
+    }
+    !text.is_empty()
+}
+
+fn render_nodes<'a>(
     nodes: &[Node],
-    frames: &mut Vec<Frame<'_>>,
-    row_ctx: RowContext<'_>,
+    frames: &mut Vec<Frame<'a>>,
+    row_ctx: RowContext<'a>,
     out: &mut String,
     max_bytes: usize,
+    remaining_steps: &mut usize,
 ) -> Result<()> {
     for node in nodes {
+        consume_step(remaining_steps)?;
         match node {
             Node::Text(text) => push_bounded(out, text, max_bytes)?,
             Node::Var(expr) => {
@@ -711,11 +801,24 @@ fn render_nodes(
                 then_branch,
                 else_branch,
             } => {
-                let truthy = resolve_expr(cond, frames, row_ctx).is_some_and(|v| v.is_truthy());
-                if truthy {
-                    render_nodes(then_branch, frames, row_ctx, out, max_bytes)?;
+                if eval_condition(cond, frames, row_ctx) {
+                    render_nodes(
+                        then_branch,
+                        frames,
+                        row_ctx,
+                        out,
+                        max_bytes,
+                        remaining_steps,
+                    )?;
                 } else {
-                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                    render_nodes(
+                        else_branch,
+                        frames,
+                        row_ctx,
+                        out,
+                        max_bytes,
+                        remaining_steps,
+                    )?;
                 }
             }
             Node::Unless {
@@ -723,11 +826,24 @@ fn render_nodes(
                 then_branch,
                 else_branch,
             } => {
-                let truthy = resolve_expr(cond, frames, row_ctx).is_some_and(|v| v.is_truthy());
-                if !truthy {
-                    render_nodes(then_branch, frames, row_ctx, out, max_bytes)?;
+                if !eval_condition(cond, frames, row_ctx) {
+                    render_nodes(
+                        then_branch,
+                        frames,
+                        row_ctx,
+                        out,
+                        max_bytes,
+                        remaining_steps,
+                    )?;
                 } else {
-                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                    render_nodes(
+                        else_branch,
+                        frames,
+                        row_ctx,
+                        out,
+                        max_bytes,
+                        remaining_steps,
+                    )?;
                 }
             }
             Node::Each {
@@ -735,36 +851,93 @@ fn render_nodes(
                 body,
                 else_branch,
             } => match resolve_expr(expr, frames, row_ctx) {
-                Some(Cow::Borrowed(MergeValue::List(items))) if !items.is_empty() => {
+                Some(Resolved::Value(Cow::Borrowed(MergeValue::List(items))))
+                    if !items.is_empty() =>
+                {
                     let total = items.len();
                     for (idx, item) in items.iter().enumerate() {
+                        consume_step(remaining_steps)?;
                         frames.push(Frame {
-                            value: item,
+                            value: FrameValue::Value(item),
                             index: idx,
                             total,
                             key: None,
                         });
-                        let res = render_nodes(body, frames, row_ctx, out, max_bytes);
+                        let res =
+                            render_nodes(body, frames, row_ctx, out, max_bytes, remaining_steps);
                         frames.pop();
                         res?;
                     }
                 }
-                Some(Cow::Borrowed(MergeValue::Map(entries))) if !entries.is_empty() => {
+                Some(Resolved::Value(Cow::Borrowed(MergeValue::Map(entries))))
+                    if !entries.is_empty() =>
+                {
                     let total = entries.len();
                     for (idx, (k, v)) in entries.iter().enumerate() {
+                        consume_step(remaining_steps)?;
                         frames.push(Frame {
-                            value: v,
+                            value: FrameValue::Value(v),
                             index: idx,
                             total,
                             key: Some(k.as_str()),
                         });
-                        let res = render_nodes(body, frames, row_ctx, out, max_bytes);
+                        let res =
+                            render_nodes(body, frames, row_ctx, out, max_bytes, remaining_steps);
                         frames.pop();
                         res?;
                     }
                 }
+                Some(Resolved::Root { row, defaults }) => {
+                    let mut merged: BTreeMap<&'a str, &'a MergeValue> = BTreeMap::new();
+                    if let Some(defs) = defaults {
+                        for (k, v) in defs {
+                            merged.insert(k.as_str(), v);
+                        }
+                    }
+                    for (k, v) in row {
+                        merged.insert(k.as_str(), v);
+                    }
+                    if merged.is_empty() {
+                        render_nodes(
+                            else_branch,
+                            frames,
+                            row_ctx,
+                            out,
+                            max_bytes,
+                            remaining_steps,
+                        )?;
+                    } else {
+                        let total = merged.len();
+                        for (idx, (k, v)) in merged.into_iter().enumerate() {
+                            consume_step(remaining_steps)?;
+                            frames.push(Frame {
+                                value: FrameValue::Value(v),
+                                index: idx,
+                                total,
+                                key: Some(k),
+                            });
+                            let res = render_nodes(
+                                body,
+                                frames,
+                                row_ctx,
+                                out,
+                                max_bytes,
+                                remaining_steps,
+                            );
+                            frames.pop();
+                            res?;
+                        }
+                    }
+                }
                 _ => {
-                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                    render_nodes(
+                        else_branch,
+                        frames,
+                        row_ctx,
+                        out,
+                        max_bytes,
+                        remaining_steps,
+                    )?;
                 }
             },
         }
@@ -791,7 +964,7 @@ fn resolve_expr<'a>(
     expr: &Expr,
     frames: &[Frame<'a>],
     row_ctx: RowContext<'_>,
-) -> Option<Cow<'a, MergeValue>> {
+) -> Option<Resolved<'a>> {
     if frames.is_empty() {
         return None;
     }
@@ -802,13 +975,18 @@ fn resolve_expr<'a>(
     }
 
     if expr.segments.is_empty() {
-        return frames.last().map(|f| Cow::Borrowed(f.value));
+        return frames.last().map(|f| match f.value {
+            FrameValue::Root { row, defaults } => Resolved::Root { row, defaults },
+            FrameValue::Value(val) => Resolved::Value(Cow::Borrowed(val)),
+        });
     }
 
     let first = expr.segments[0].as_str();
     if first.starts_with('@') && expr.segments.len() == 1 {
         let frame = frames.last()?;
-        return resolve_meta_var(first, frame).map(Cow::Owned);
+        return resolve_meta_var(first, frame)
+            .map(Cow::Owned)
+            .map(Resolved::Value);
     }
 
     for frame in frames.iter().rev() {
@@ -819,27 +997,33 @@ fn resolve_expr<'a>(
 
     // Built-in `{{slug}}` fallback when the dataset has no explicit `slug` field.
     if expr.segments.len() == 1 && first == "slug" {
-        return Some(Cow::Owned(MergeValue::String(auto_slug(
+        return Some(Resolved::Value(Cow::Owned(MergeValue::String(auto_slug(
             row_ctx.row,
+            row_ctx.defaults,
             row_ctx.index,
-        ))));
+        )))));
     }
 
     None
 }
 
-fn resolve_in_frame<'a>(frame: &Frame<'a>, segments: &[String]) -> Option<Cow<'a, MergeValue>> {
+fn resolve_in_frame<'a>(frame: &Frame<'a>, segments: &[String]) -> Option<Resolved<'a>> {
     if segments.is_empty() {
-        return Some(Cow::Borrowed(frame.value));
+        return Some(match frame.value {
+            FrameValue::Root { row, defaults } => Resolved::Root { row, defaults },
+            FrameValue::Value(val) => Resolved::Value(Cow::Borrowed(val)),
+        });
     }
     if segments.len() == 1 && segments[0].starts_with('@') {
-        return resolve_meta_var(&segments[0], frame).map(Cow::Owned);
+        return resolve_meta_var(&segments[0], frame)
+            .map(Cow::Owned)
+            .map(Resolved::Value);
     }
     let mut current = frame.value.get(&segments[0])?;
     for seg in &segments[1..] {
         current = current.get(seg)?;
     }
-    Some(Cow::Borrowed(current))
+    Some(Resolved::Value(Cow::Borrowed(current)))
 }
 
 fn resolve_meta_var(name: &str, frame: &Frame<'_>) -> Option<MergeValue> {
@@ -871,9 +1055,9 @@ pub(super) fn slugify_text(text: &str) -> String {
 }
 
 /// Computes a fallback slug from common title/name/id fields of a row.
-fn auto_slug(row: &MergeRow, index: usize) -> String {
+fn auto_slug(row: &MergeRow, defaults: Option<&MergeRow>, index: usize) -> String {
     for key in ["title", "name", "label", "subject", "id"] {
-        if let Some(val) = row.get(key).and_then(MergeValue::as_scalar_text) {
+        if let Some(val) = lookup_field(row, defaults, key).and_then(MergeValue::as_scalar_text) {
             let slug = slugify_text(&val);
             if !slug.is_empty() {
                 return slug;
@@ -951,6 +1135,7 @@ Escaped: \\{{literal}}
             .render(
                 RowContext {
                     row: &row,
+                    defaults: None,
                     index: 0,
                     total: 1,
                 },
@@ -966,6 +1151,109 @@ Escaped: \\{{literal}}
         ));
         assert!(rendered.contains("Tags: rush, eu"));
         assert!(rendered.contains("Escaped: {{literal}}"));
+    }
+
+    #[test]
+    fn applies_filters_in_if_and_unless_conditions() {
+        let mut row = MergeRow::new();
+        row.insert("blank".into(), MergeValue::String("   \t\n ".into()));
+        row.insert("padded".into(), MergeValue::String("  Alice  ".into()));
+        row.insert("punct".into(), MergeValue::String("!!!".into()));
+
+        let tpl = CompiledTemplate::compile(
+            "{{#if blank | trim}}BAD1{{else}}OK1{{/if}}|\
+             {{#unless blank | trim}}OK2{{else}}BAD2{{/unless}}|\
+             {{#if padded | trim}}OK3{{else}}BAD3{{/if}}|\
+             {{#unless padded | trim}}BAD4{{else}}OK4{{/unless}}|\
+             {{#if punct | slug}}BAD5{{else}}OK5{{/if}}",
+            "cond_filters.md",
+        )
+        .unwrap_or_else(|e| {
+            assert!(e.to_string().is_empty(), "{e}");
+            CompiledTemplate { nodes: Vec::new() }
+        });
+
+        let rendered = tpl
+            .render(
+                RowContext {
+                    row: &row,
+                    defaults: None,
+                    index: 0,
+                    total: 1,
+                },
+                MAX_RENDERED_BYTES,
+            )
+            .unwrap_or_default();
+        assert_eq!(rendered, "OK1|OK2|OK3|OK4|OK5");
+    }
+
+    #[test]
+    fn nested_empty_each_loops_fail_fast_on_step_budget() {
+        let mut row = MergeRow::new();
+        let items: Vec<MergeValue> = (0..100)
+            .map(|i| MergeValue::Number(i.to_string()))
+            .collect();
+        row.insert("items".into(), MergeValue::List(items));
+
+        // 100 * 100 * 100 = 1,000,000 empty iterations > MAX_RENDER_STEPS (500,000),
+        // producing 0 bytes of output so byte-budget alone would never trigger.
+        let tpl = CompiledTemplate::compile(
+            "{{#each items}}{{#each ../items}}{{#each ../../items}}{{/each}}{{/each}}{{/each}}",
+            "bomb.md",
+        )
+        .unwrap_or_else(|e| {
+            assert!(e.to_string().is_empty(), "{e}");
+            CompiledTemplate { nodes: Vec::new() }
+        });
+
+        let err = tpl.render(
+            RowContext {
+                row: &row,
+                defaults: None,
+                index: 0,
+                total: 1,
+            },
+            MAX_RENDERED_BYTES,
+        );
+        assert!(err.is_err());
+        if let Err(e) = err {
+            assert!(e.to_string().contains("step budget"), "{e}");
+        }
+    }
+
+    #[test]
+    fn consults_shared_defaults_without_cloning() {
+        let mut defaults = MergeRow::new();
+        defaults.insert("company".into(), MergeValue::String("Acme".into()));
+        defaults.insert("currency".into(), MergeValue::String("$".into()));
+
+        let mut row = MergeRow::new();
+        row.insert("id".into(), MergeValue::String("1".into()));
+        row.insert(
+            "items".into(),
+            MergeValue::List(vec![MergeValue::String("Widget".into())]),
+        );
+
+        let tpl = CompiledTemplate::compile(
+            "{{company}}:{{#each items}}{{../currency}}{{this}}{{/each}}",
+            "defaults.md",
+        )
+        .unwrap_or_else(|e| {
+            assert!(e.to_string().is_empty(), "{e}");
+            CompiledTemplate { nodes: Vec::new() }
+        });
+        let rendered = tpl
+            .render(
+                RowContext {
+                    row: &row,
+                    defaults: Some(&defaults),
+                    index: 0,
+                    total: 1,
+                },
+                MAX_RENDERED_BYTES,
+            )
+            .unwrap_or_default();
+        assert_eq!(rendered, "Acme:$Widget");
     }
 
     #[test]

@@ -23,9 +23,9 @@ use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::{
-    CompatMode, ConfiguredNativeHost, Context, Error, Extension, FormatSpec, NetworkPolicy, Reader,
-    ReaderOptions, Result, Source, SourceMap, Sources, WriterOptions, default_extensions, formats,
-    sniff_format,
+    CompatMode, ConfiguredNativeHost, Context, Error, Extension, FormatSpec, NetworkPolicy,
+    PureHost, Reader, ReaderOptions, Result, Source, SourceMap, Sources, WriterOptions,
+    default_extensions, formats, sniff_format,
 };
 use weavon_templates::Val;
 
@@ -33,7 +33,7 @@ use super::args::{Arg, Args};
 use super::batch::{output_extension, resolve_real_path, write_bytes_atomic};
 use super::document::{note, write_output};
 use crate::convert::{decode, format_from_extension, native_format_spec};
-use data::{DataLoadOptions, MAX_DATA_FILE_BYTES, MergeRow, MergeValue, load_rows};
+use data::{DataLoadOptions, MAX_DATA_FILE_BYTES, MergeRow, MergeValue, load_dataset};
 use template::{CompiledTemplate, MAX_RENDERED_BYTES, RowContext};
 
 /// Default maximum number of worker threads when `--jobs` is omitted.
@@ -144,6 +144,8 @@ struct RowResult {
 struct RenderShared<'a> {
     template_name: &'a str,
     compiled_doc: &'a CompiledTemplate,
+    defaults: Option<&'a MergeRow>,
+    approved_output_root: &'a Path,
     from: Option<&'a str>,
     pdf_engine: &'a str,
     pdf_preset: Option<&'a str>,
@@ -226,7 +228,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         sheet: cli.sheet.as_deref(),
         range: cli.range.as_deref(),
     };
-    let rows = load_rows(&data_bytes, data_path, &data_opts, &mut load_ctx)?;
+    let dataset = load_dataset(&data_bytes, data_path, &data_opts, &mut load_ctx)?;
+    let rows = &dataset.rows;
+    let defaults = dataset.defaults.as_ref();
 
     // Validate output directory path before any directory creation or file write.
     let out_path_raw = Path::new(output_dir);
@@ -242,8 +246,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .map_err(|err| weavon::error::io_error(output_dir, "canonicalize", &err))?;
 
     let mut protected_inputs = HashSet::new();
-    for src in [template_path, data_path] {
+    let input_sources = [template_path, data_path]
+        .into_iter()
+        .chain(cli.layout_template.as_deref())
+        .chain(cli.css.iter().map(String::as_str));
+    for src in input_sources {
         if src != "-"
+            && !src.starts_with("http://")
+            && !src.starts_with("https://")
             && let Ok(real) = resolve_real_path(Path::new(src))
         {
             protected_inputs.insert(real);
@@ -289,7 +299,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 
     // Plan and strictly validate EVERY output path BEFORE writing anything.
     let plans = plan_rows(
-        &rows,
+        rows,
+        defaults,
         &compiled_filename,
         output_dir,
         &approved_output_root,
@@ -303,10 +314,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     // creating any directories or writing any files.
     if cli.dry_run {
         let mut dry_results = Vec::with_capacity(plans.len());
-        for (plan, row) in plans.iter().zip(&rows) {
+        for (plan, row) in plans.iter().zip(rows) {
             let rendered = compiled_doc.render(
                 RowContext {
                     row,
+                    defaults,
                     index: plan.index,
                     total: rows.len(),
                 },
@@ -375,6 +387,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let shared = RenderShared {
         template_name: template_path,
         compiled_doc: &compiled_doc,
+        defaults,
+        approved_output_root: &approved_output_root,
         from: cli.from.as_deref(),
         pdf_engine,
         pdf_preset: cli.pdf_preset.as_deref(),
@@ -533,16 +547,26 @@ fn parse_args(arguments: &[String]) -> Result<MergeCli> {
     Ok(cli)
 }
 
+fn read_bounded(reader: impl std::io::Read, limit: usize, label: &str) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let cap = (limit as u64).saturating_add(1);
+    let mut bytes = Vec::new();
+    reader
+        .take(cap)
+        .read_to_end(&mut bytes)
+        .map_err(|err| Error::Io(format!("{label}: {err}").into()))?;
+    if bytes.len() > limit {
+        return Err(Error::App(
+            format!("weavon merge: {label} exceeds the maximum size of {limit} bytes.").into(),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn read_local_file(path: &str, limit: usize, context: &mut Context) -> Result<Vec<u8>> {
     if path == "-" {
-        let bytes = crate::convert::read_stdin()?;
-        if bytes.len() > limit {
-            return Err(Error::App(
-                format!("weavon merge: standard input exceeds the maximum size of {limit} bytes.")
-                    .into(),
-            ));
-        }
-        Ok(bytes)
+        read_bounded(std::io::stdin().lock(), limit, "standard input")
     } else {
         context
             .host()
@@ -582,14 +606,86 @@ fn validate_target_format(format_name: &str, pdf_engine: &str, sandbox: bool) ->
     Ok(())
 }
 
+fn is_protected_input(path: &Path, protected_inputs: &HashSet<PathBuf>) -> bool {
+    if protected_inputs.contains(path) {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let folded = path.to_string_lossy().to_lowercase();
+        if protected_inputs
+            .iter()
+            .any(|input| input.to_string_lossy().to_lowercase() == folded)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks for exact or case-folded file-vs-directory prefix conflicts (such as
+/// `a` and `a/b`) and updates `seen_files` and `seen_dirs`.
+fn record_path_and_check_conflicts(
+    key: &str,
+    rel_display: &str,
+    index: usize,
+    seen_files: &mut HashMap<String, usize>,
+    seen_dirs: &mut HashMap<String, usize>,
+    case_insensitive: bool,
+) -> Result<()> {
+    let suffix = if case_insensitive {
+        " on case-insensitive filesystem"
+    } else {
+        ""
+    };
+    if let Some(&prev_idx) = seen_files.get(key) {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: colliding output filename '{rel_display}' for rows {} and {}{suffix}; include a unique field or {{{{@index}}}} in --filename.",
+                prev_idx + 1,
+                index + 1
+            )
+            .into(),
+        ));
+    }
+    if let Some(&prev_idx) = seen_dirs.get(key) {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: output filename '{rel_display}' for row {} conflicts with directory prefix of row {}{suffix}.",
+                index + 1,
+                prev_idx + 1
+            )
+            .into(),
+        ));
+    }
+    for (slash_pos, _) in key.match_indices('/') {
+        let dir_prefix = &key[..slash_pos];
+        if let Some(&prev_idx) = seen_files.get(dir_prefix) {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: output filename '{rel_display}' for row {} conflicts with file path '{dir_prefix}' of row {}{suffix}.",
+                    index + 1,
+                    prev_idx + 1
+                )
+                .into(),
+            ));
+        }
+        seen_dirs.entry(dir_prefix.to_owned()).or_insert(index);
+    }
+    seen_files.insert(key.to_owned(), index);
+    Ok(())
+}
+
 /// Renders and validates all output paths, preventing path traversal, symlink
-/// escapes, input overwrites, and filename collisions across rows.
+/// escapes, input overwrites, file-vs-directory conflicts, and filename
+/// collisions across rows.
 #[expect(
     clippy::too_many_arguments,
-    reason = "row planning validates rows, filename template, root paths, protected inputs, and target options"
+    reason = "row planning validates rows, defaults, filename template, root paths, protected inputs, and target options"
 )]
 fn plan_rows(
     rows: &[MergeRow],
+    defaults: Option<&MergeRow>,
     compiled_filename: &CompiledTemplate,
     output_dir_display: &str,
     approved_output_root: &Path,
@@ -600,37 +696,25 @@ fn plan_rows(
 ) -> Result<Vec<RowPlan>> {
     let mut plans = Vec::with_capacity(rows.len());
     let mut seen_real: HashMap<PathBuf, usize> = HashMap::with_capacity(rows.len());
-    let mut seen_ci: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+    let mut seen_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+    let mut seen_dirs: HashMap<String, usize> = HashMap::new();
+    let mut seen_ci_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+    let mut seen_ci_dirs: HashMap<String, usize> = HashMap::new();
 
     for (index, row) in rows.iter().enumerate() {
         let raw_rel = compiled_filename.render(
             RowContext {
                 row,
+                defaults,
                 index,
                 total: rows.len(),
             },
             MAX_FILENAME_BYTES,
         )?;
         let rel = validate_relative_filename(&raw_rel, index)?;
-        let candidate = approved_output_root.join(&rel);
+        let real = verify_output_confinement(approved_output_root, &rel, index)?;
 
-        // Reject any existing symlink along the target path or directory at the
-        // destination before canonical resolution.
-        reject_symlink_escape(approved_output_root, &rel, index)?;
-
-        let real = resolve_real_path(&candidate)
-            .map_err(|err| weavon::error::io_error(&rel, "canonicalize", &err))?;
-        if !real.starts_with(approved_output_root) || real == approved_output_root {
-            return Err(Error::Option(
-                format!(
-                    "weavon merge: row {}: rendered filename '{rel}' escapes output directory '{}'.",
-                    index + 1,
-                    approved_output_root.display()
-                )
-                .into(),
-            ));
-        }
-        if protected_inputs.contains(&real) {
+        if is_protected_input(&real, protected_inputs) {
             return Err(Error::Option(
                 format!(
                     "weavon merge: row {}: rendered filename '{rel}' would overwrite an input file.",
@@ -651,23 +735,22 @@ fn plan_rows(
         }
         seen_real.insert(real.clone(), index);
 
+        record_path_and_check_conflicts(&rel, &rel, index, &mut seen_files, &mut seen_dirs, false)?;
+
         #[cfg(any(target_os = "macos", windows))]
         {
-            let folded = rel.to_ascii_lowercase();
-            if let Some(&prev_idx) = seen_ci.get(&folded) {
-                return Err(Error::Option(
-                    format!(
-                        "weavon merge: colliding output filename '{rel}' for rows {} and {} on case-insensitive filesystem.",
-                        prev_idx + 1,
-                        index + 1
-                    )
-                    .into(),
-                ));
-            }
-            seen_ci.insert(folded, index);
+            let folded = rel.to_lowercase();
+            record_path_and_check_conflicts(
+                &folded,
+                &rel,
+                index,
+                &mut seen_ci_files,
+                &mut seen_ci_dirs,
+                true,
+            )?;
         }
         #[cfg(not(any(target_os = "macos", windows)))]
-        let _ = &mut seen_ci;
+        let _ = (&mut seen_ci_files, &mut seen_ci_dirs);
 
         let target_format = match explicit_to {
             Some(fmt) => fmt.to_owned(),
@@ -797,12 +880,52 @@ fn reject_symlink_escape(root: &Path, relative: &str, row_index: usize) -> Resul
                         .into(),
                     ));
                 }
+                if !is_last && !meta.is_dir() {
+                    return Err(Error::Option(
+                        format!(
+                            "weavon merge: row {}: output path '{relative}' has non-directory ancestor '{}'.",
+                            row_index + 1,
+                            cursor.display()
+                        )
+                        .into(),
+                    ));
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
             Err(_) => break,
         }
     }
     Ok(())
+}
+
+/// Verifies that `relative` under `approved_output_root` contains no symlinks
+/// or file/directory conflicts and that both the target path and its parent
+/// directory stay strictly confined inside `approved_output_root`.
+fn verify_output_confinement(
+    approved_output_root: &Path,
+    relative: &str,
+    row_index: usize,
+) -> Result<PathBuf> {
+    reject_symlink_escape(approved_output_root, relative, row_index)?;
+    let candidate = approved_output_root.join(relative);
+    let real = resolve_real_path(&candidate)
+        .map_err(|err| weavon::error::io_error(relative, "canonicalize", &err))?;
+    if !real.starts_with(approved_output_root)
+        || real == approved_output_root
+        || real
+            .parent()
+            .is_none_or(|parent| !parent.starts_with(approved_output_root))
+    {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: rendered filename '{relative}' escapes output directory '{}'.",
+                row_index + 1,
+                approved_output_root.display()
+            )
+            .into(),
+        ));
+    }
+    Ok(real)
 }
 
 fn join_display_path(dir: &str, rel: &str) -> String {
@@ -823,6 +946,7 @@ fn render_and_write_row(
     let rendered_source = shared.compiled_doc.render(
         RowContext {
             row,
+            defaults: shared.defaults,
             index: plan.index,
             total,
         },
@@ -888,19 +1012,50 @@ fn render_and_write_row(
         expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
     }
 
-    // Expose top-level row scalar fields as document metadata and template
-    // variables without clobbering explicit document front matter.
+    // Expose top-level row scalar fields (plus shared wrapper defaults) as
+    // document metadata and template variables without clobbering explicit
+    // document front matter.
     let mut row_vars = weavon_templates::Context::new();
-    apply_row_metadata_and_variables(&mut doc, &mut row_vars, row, shared.sandbox);
+    apply_row_metadata_and_variables(
+        &mut doc,
+        &mut row_vars,
+        row,
+        shared.defaults,
+        shared.sandbox,
+    );
 
     let bytes = write_target_document(&doc, &target_spec, &plan.stem, row_vars, shared, &mut ctx)?;
-    write_bytes_atomic(&plan.output_path, &bytes)?;
+
+    // Defense-in-depth: re-verify parent directory and target confinement right
+    // before creating missing subdirectories and writing atomically.
+    let target_path =
+        verify_output_confinement(shared.approved_output_root, &plan.relative, plan.index)?;
+    if let Some(parent) = target_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            weavon::error::io_error(&parent.to_string_lossy(), "createDirectory", &err)
+        })?;
+    }
+    let target_path =
+        verify_output_confinement(shared.approved_output_root, &plan.relative, plan.index)?;
+    if target_path != plan.output_path {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: output path '{}' changed during execution.",
+                plan.index + 1,
+                plan.relative
+            )
+            .into(),
+        ));
+    }
+    write_bytes_atomic(&target_path, &bytes)?;
     Ok(bytes.len())
 }
 
 fn make_worker_context(sandbox: bool, offline: bool, cache: &Arc<BatchCache>) -> Context {
     let mut ctx = if sandbox {
-        Context::pure()
+        Context::new(Box::new(PureHost::sandboxed()))
     } else {
         let network = NetworkPolicy::for_mode(CompatMode::Native, offline);
         let host = CachedHost::new(ConfiguredNativeHost::new(network), Arc::clone(cache));
@@ -911,39 +1066,57 @@ fn make_worker_context(sandbox: bool, offline: bool, cache: &Arc<BatchCache>) ->
     ctx
 }
 
+fn apply_field_metadata_and_variable(
+    doc: &mut Pandoc,
+    variables: &mut weavon_templates::Context,
+    key: &str,
+    value: &MergeValue,
+    sandbox: bool,
+) {
+    if key.is_empty() {
+        return;
+    }
+    if sandbox
+        && SANDBOX_BLOCKED_ROW_KEYS
+            .iter()
+            .any(|blocked| key.eq_ignore_ascii_case(blocked))
+    {
+        return;
+    }
+    // Keep explicit YAML front-matter metadata intact if the rendered
+    // document already defined this key.
+    if doc.meta.get(key).is_some() {
+        return;
+    }
+    match value {
+        MergeValue::Bool(b) => {
+            doc.meta.insert(key, MetaValue::MetaBool(*b));
+            variables.insert(key, Val::Bool(*b));
+        }
+        MergeValue::String(s) | MergeValue::Number(s) if !s.is_empty() => {
+            doc.meta
+                .insert(key, MetaValue::MetaString(s.as_str().into()));
+            variables.insert(key, Val::text(s.as_str()));
+        }
+        _ => {}
+    }
+}
+
 fn apply_row_metadata_and_variables(
     doc: &mut Pandoc,
     variables: &mut weavon_templates::Context,
     row: &MergeRow,
+    defaults: Option<&MergeRow>,
     sandbox: bool,
 ) {
     for (key, value) in row {
-        if key.is_empty() {
-            continue;
-        }
-        if sandbox
-            && SANDBOX_BLOCKED_ROW_KEYS
-                .iter()
-                .any(|blocked| key.eq_ignore_ascii_case(blocked))
-        {
-            continue;
-        }
-        // Keep explicit YAML front-matter metadata intact if the rendered
-        // document already defined this key.
-        if doc.meta.get(key).is_some() {
-            continue;
-        }
-        match value {
-            MergeValue::Bool(b) => {
-                doc.meta.insert(key.as_str(), MetaValue::MetaBool(*b));
-                variables.insert(key.as_str(), Val::Bool(*b));
+        apply_field_metadata_and_variable(doc, variables, key, value, sandbox);
+    }
+    if let Some(defs) = defaults {
+        for (key, value) in defs {
+            if !row.contains_key(key) {
+                apply_field_metadata_and_variable(doc, variables, key, value, sandbox);
             }
-            MergeValue::String(s) | MergeValue::Number(s) if !s.is_empty() => {
-                doc.meta
-                    .insert(key.as_str(), MetaValue::MetaString(s.as_str().into()));
-                variables.insert(key.as_str(), Val::text(s.as_str()));
-            }
-            _ => {}
         }
     }
 }
@@ -1204,5 +1377,99 @@ mod tests {
                 Some(good)
             );
         }
+    }
+
+    #[test]
+    fn read_bounded_stops_at_limit_on_infinite_stream() {
+        let ok = read_bounded(std::io::Cursor::new(b"hello"), 5, "test");
+        assert_eq!(ok.ok().as_deref(), Some(b"hello".as_slice()));
+
+        let err = read_bounded(std::io::repeat(b'a'), 1024, "standard input");
+        assert!(err.is_err());
+        if let Err(e) = err {
+            assert!(e.to_string().contains("1024 bytes"), "{e}");
+        }
+    }
+
+    #[test]
+    fn sandbox_worker_context_reports_is_sandboxed_true() {
+        let cache = BatchCache::new();
+        let mut sandboxed = make_worker_context(true, false, &cache);
+        assert!(sandboxed.host().is_sandboxed());
+
+        let mut unsandboxed = make_worker_context(false, false, &cache);
+        assert!(!unsandboxed.host().is_sandboxed());
+    }
+
+    #[test]
+    fn conflict_checker_detects_unicode_case_and_file_dir_prefixes() {
+        // Exact file-vs-directory conflicts in both orders.
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        assert!(record_path_and_check_conflicts("a", "a", 0, &mut files, &mut dirs, false).is_ok());
+        assert!(
+            record_path_and_check_conflicts("a/b", "a/b", 1, &mut files, &mut dirs, false).is_err()
+        );
+
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        assert!(
+            record_path_and_check_conflicts("x/y/z", "x/y/z", 0, &mut files, &mut dirs, false)
+                .is_ok()
+        );
+        assert!(
+            record_path_and_check_conflicts("x/y", "x/y", 1, &mut files, &mut dirs, false).is_err()
+        );
+
+        // Unicode case-folded collisions (`É.html` vs `é.html`) and prefix conflicts (`É` vs `é/b`).
+        let mut ci_files = HashMap::new();
+        let mut ci_dirs = HashMap::new();
+        assert!(
+            record_path_and_check_conflicts(
+                &"É.html".to_lowercase(),
+                "É.html",
+                0,
+                &mut ci_files,
+                &mut ci_dirs,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            record_path_and_check_conflicts(
+                &"é.html".to_lowercase(),
+                "é.html",
+                1,
+                &mut ci_files,
+                &mut ci_dirs,
+                true
+            )
+            .is_err()
+        );
+
+        let mut ci_files = HashMap::new();
+        let mut ci_dirs = HashMap::new();
+        assert!(
+            record_path_and_check_conflicts(
+                &"É".to_lowercase(),
+                "É",
+                0,
+                &mut ci_files,
+                &mut ci_dirs,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            record_path_and_check_conflicts(
+                &"é/doc.html".to_lowercase(),
+                "é/doc.html",
+                1,
+                &mut ci_files,
+                &mut ci_dirs,
+                true
+            )
+            .is_err()
+        );
     }
 }

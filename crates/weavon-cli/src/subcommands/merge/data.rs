@@ -4,12 +4,12 @@
 //! `weavon::ast::json`, `weavon-yaml`, `weavon-office`) and enforce strict
 //! row, cell, nesting, and file-size budgets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 
 use weavon::ast::json::{JsonKind, JsonTape, JsonValue};
-use weavon::shared::stringify_blocks;
 use weavon::{Context, Error, Result};
+use weavon_office::SheetValue;
 use weavon_yaml::{
     Entrance, Limits as YamlLimits, Node as YamlNode, ResolveOptions, Value as YamlValue,
 };
@@ -179,18 +179,37 @@ impl MergeValue {
 /// One record of the dataset.
 pub(super) type MergeRow = BTreeMap<String, MergeValue>;
 
-/// Loads dataset rows from raw bytes according to `path` and `options`.
+/// Loaded dataset rows plus optional shared wrapper defaults (from top-level
+/// sibling fields of a JSON/YAML wrapper object) stored once instead of cloned
+/// into every row.
+#[derive(Debug, Clone, Default)]
+pub(super) struct MergeDataset {
+    pub(super) rows: Vec<MergeRow>,
+    pub(super) defaults: Option<MergeRow>,
+}
+
+/// Looks up `key` in `row`, falling back to shared wrapper `defaults`.
+pub(super) fn lookup_field<'a>(
+    row: &'a MergeRow,
+    defaults: Option<&'a MergeRow>,
+    key: &str,
+) -> Option<&'a MergeValue> {
+    row.get(key).or_else(|| defaults.and_then(|d| d.get(key)))
+}
+
+/// Loads dataset rows and optional shared defaults from raw bytes according to
+/// `path` and `options`.
 ///
 /// # Errors
 ///
 /// Returns an error if the format is unknown, the file is malformed or empty,
 /// or any row/cell/depth budget is exceeded.
-pub(super) fn load_rows(
+pub(super) fn load_dataset(
     bytes: &[u8],
     path: &str,
     options: &DataLoadOptions<'_>,
     context: &mut Context,
-) -> Result<Vec<MergeRow>> {
+) -> Result<MergeDataset> {
     let format = DataFormat::detect(path, options.format)?;
     if format != DataFormat::Xlsx && (options.sheet.is_some() || options.range.is_some()) {
         return Err(Error::Option(
@@ -202,19 +221,28 @@ pub(super) fn load_rows(
             format!("weavon merge: data file '{path}' is empty.").into(),
         ));
     }
-    let rows = match format {
-        DataFormat::Csv => load_delimited(bytes, b',', Some(b'"'), path)?,
-        DataFormat::Tsv => load_delimited(bytes, b'\t', None, path)?,
+    let dataset = match format {
+        DataFormat::Csv => MergeDataset {
+            rows: load_delimited(bytes, b',', Some(b'"'), path)?,
+            defaults: None,
+        },
+        DataFormat::Tsv => MergeDataset {
+            rows: load_delimited(bytes, b'\t', None, path)?,
+            defaults: None,
+        },
         DataFormat::Json => load_json(bytes, path)?,
         DataFormat::Yaml => load_yaml(bytes, path)?,
-        DataFormat::Xlsx => load_xlsx(bytes, path, options.sheet, options.range, context)?,
+        DataFormat::Xlsx => MergeDataset {
+            rows: load_xlsx(bytes, path, options.sheet, options.range, context)?,
+            defaults: None,
+        },
     };
-    if rows.is_empty() {
+    if dataset.rows.is_empty() {
         return Err(Error::Parse(
             format!("weavon merge: data file '{path}' contains no data rows.").into(),
         ));
     }
-    Ok(rows)
+    Ok(dataset)
 }
 
 /// Decodes text bytes for CSV/TSV/YAML, stripping a UTF-8 BOM and rejecting
@@ -241,28 +269,46 @@ fn cell_to_value(text: &str) -> MergeValue {
     }
 }
 
-/// Normalizes header column names from a tabular dataset.
+/// Allocates the next `col_N` fallback header name starting at `start` that is
+/// not already present in `used`, inserting the chosen name into `used`.
+fn next_fallback_col_name(start: usize, used: &mut HashSet<String>) -> String {
+    let mut n = start.max(1);
+    loop {
+        let candidate = format!("col_{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Normalizes header column names from a tabular dataset without allowing
+/// generated `col_N` placeholders to collide with explicit named headers.
 fn normalize_headers(raw_headers: &[String], path: &str) -> Result<Vec<String>> {
     if raw_headers.is_empty() {
         return Err(Error::Parse(
             format!("weavon merge: data file '{path}' has an empty header row.").into(),
         ));
     }
-    let mut headers = Vec::with_capacity(raw_headers.len());
-    let mut any_named = false;
-    for (idx, raw) in raw_headers.iter().enumerate() {
-        let name = raw.trim();
-        if name.is_empty() {
-            headers.push(format!("col_{}", idx + 1));
-        } else {
-            any_named = true;
-            headers.push(name.to_owned());
-        }
-    }
-    if !any_named {
+    let mut used: HashSet<String> = raw_headers
+        .iter()
+        .map(|raw| raw.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if used.is_empty() {
         return Err(Error::Parse(
             format!("weavon merge: data file '{path}' has no non-empty column headers.").into(),
         ));
+    }
+    let mut headers = Vec::with_capacity(raw_headers.len());
+    for (idx, raw) in raw_headers.iter().enumerate() {
+        let name = raw.trim();
+        if name.is_empty() {
+            headers.push(next_fallback_col_name(idx + 1, &mut used));
+        } else {
+            headers.push(name.to_owned());
+        }
     }
     Ok(headers)
 }
@@ -285,17 +331,19 @@ fn load_delimited(
         quote,
         keep_space: false,
     };
-    let mut headers: Option<Vec<String>> = None;
+    let mut headers: Option<(Vec<String>, HashSet<String>)> = None;
     let mut rows: Vec<MergeRow> = Vec::new();
     let mut total_cells: usize = 0;
 
     weavon_tabular::scan_records(text, options, MAX_FIELDS_PER_ROW, |fields| {
         if headers.is_none() {
             let raw: Vec<String> = fields.iter().map(|f| f.as_ref().to_owned()).collect();
-            headers = Some(normalize_headers(&raw, path)?);
+            let normalized = normalize_headers(&raw, path)?;
+            let header_set: HashSet<String> = normalized.iter().cloned().collect();
+            headers = Some((normalized, header_set));
             return Ok(ControlFlow::Continue(()));
         }
-        let Some(cols) = headers.as_ref() else {
+        let Some((cols, header_set)) = headers.as_ref() else {
             return Ok(ControlFlow::Break(()));
         };
         if rows.len() >= MAX_MERGE_ROWS {
@@ -321,8 +369,18 @@ fn load_delimited(
             let cell = fields.get(idx).map_or("", |c| c.as_ref());
             row.insert(key.clone(), cell_to_value(cell));
         }
-        for (extra_idx, cell) in fields.iter().enumerate().skip(cols.len()) {
-            row.insert(format!("col_{}", extra_idx + 1), cell_to_value(cell));
+        if fields.len() > cols.len() {
+            let mut next_col = cols.len() + 1;
+            for cell in fields.iter().skip(cols.len()) {
+                let key = loop {
+                    let candidate = format!("col_{next_col}");
+                    next_col += 1;
+                    if !header_set.contains(&candidate) && !row.contains_key(&candidate) {
+                        break candidate;
+                    }
+                };
+                row.insert(key, cell_to_value(cell.as_ref()));
+            }
         }
         rows.push(row);
         Ok(ControlFlow::Continue(()))
@@ -336,7 +394,7 @@ fn load_delimited(
 const WRAPPER_KEYS: &[&str] = &["rows", "records", "items", "data"];
 
 /// Loads records from a JSON array of objects or a wrapper JSON object.
-fn load_json(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
+fn load_json(bytes: &[u8], path: &str) -> Result<MergeDataset> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let tape = JsonTape::parse_with_max_values(bytes, MAX_JSON_VALUES).map_err(|err| {
         Error::Parse(format!("weavon merge: invalid JSON in '{path}': {err}").into())
@@ -358,7 +416,10 @@ fn load_json(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
                 }
                 rows.push(json_object_to_row(item, path, idx, &mut node_budget)?);
             }
-            Ok(rows)
+            Ok(MergeDataset {
+                rows,
+                defaults: None,
+            })
         }
         JsonKind::Object => {
             let wrapper_key = select_json_wrapper_key(root, path)?;
@@ -372,7 +433,7 @@ fn load_json(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
                 }
             }
             let Some(array) = root.lookup(wrapper_key) else {
-                return Ok(Vec::new());
+                return Ok(MergeDataset::default());
             };
             let mut rows = Vec::new();
             for (idx, item) in array.items().enumerate() {
@@ -384,13 +445,12 @@ fn load_json(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
                         .into(),
                     ));
                 }
-                let mut row = defaults.clone();
-                for (k, v) in json_object_to_row(item, path, idx, &mut node_budget)? {
-                    row.insert(k, v);
-                }
-                rows.push(row);
+                rows.push(json_object_to_row(item, path, idx, &mut node_budget)?);
             }
-            Ok(rows)
+            Ok(MergeDataset {
+                rows,
+                defaults: (!defaults.is_empty()).then_some(defaults),
+            })
         }
         _ => Err(Error::Parse(
             format!(
@@ -498,7 +558,7 @@ fn json_to_value(
 }
 
 /// Loads records from a YAML sequence of mappings or wrapper mapping.
-fn load_yaml(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
+fn load_yaml(bytes: &[u8], path: &str) -> Result<MergeDataset> {
     let text = decode_utf8_text(bytes, path)?;
     if text.trim().is_empty() {
         return Err(Error::Parse(
@@ -527,7 +587,10 @@ fn load_yaml(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
                 }
                 rows.push(yaml_mapping_to_row(item, path, idx, &mut node_budget)?);
             }
-            Ok(rows)
+            Ok(MergeDataset {
+                rows,
+                defaults: None,
+            })
         }
         YamlValue::Mapping(entries) => {
             let (wrapper_key, items) = select_yaml_wrapper_sequence(entries, path)?;
@@ -548,13 +611,12 @@ fn load_yaml(bytes: &[u8], path: &str) -> Result<Vec<MergeRow>> {
                         .into(),
                     ));
                 }
-                let mut row = defaults.clone();
-                for (k, v) in yaml_mapping_to_row(item, path, idx, &mut node_budget)? {
-                    row.insert(k, v);
-                }
-                rows.push(row);
+                rows.push(yaml_mapping_to_row(item, path, idx, &mut node_budget)?);
             }
-            Ok(rows)
+            Ok(MergeDataset {
+                rows,
+                defaults: (!defaults.is_empty()).then_some(defaults),
+            })
         }
         _ => Err(Error::Parse(
             format!(
@@ -686,6 +748,35 @@ fn load_xlsx(
     range: Option<&str>,
     context: &mut Context,
 ) -> Result<Vec<MergeRow>> {
+    load_xlsx_with_max_rows(bytes, path, sheet, range, MAX_MERGE_ROWS, context)
+}
+
+fn sheet_value_to_header(cell: &SheetValue) -> String {
+    match cell {
+        SheetValue::Empty => String::new(),
+        SheetValue::Bool(true) => "true".to_owned(),
+        SheetValue::Bool(false) => "false".to_owned(),
+        SheetValue::Number(s) | SheetValue::String(s) => s.clone(),
+    }
+}
+
+fn sheet_value_to_merge(cell: &SheetValue) -> MergeValue {
+    match cell {
+        SheetValue::Empty => MergeValue::String(String::new()),
+        SheetValue::Bool(b) => MergeValue::Bool(*b),
+        SheetValue::Number(n) => MergeValue::Number(n.clone()),
+        SheetValue::String(s) => cell_to_value(s),
+    }
+}
+
+fn load_xlsx_with_max_rows(
+    bytes: &[u8],
+    path: &str,
+    sheet: Option<&str>,
+    range: Option<&str>,
+    max_rows: usize,
+    context: &mut Context,
+) -> Result<Vec<MergeRow>> {
     let parsed_range = match range {
         Some(raw) => Some(parse_a1_range(raw).ok_or_else(|| {
             Error::Option(
@@ -700,55 +791,47 @@ fn load_xlsx(
 
     let prev_cells = context.limits.max_table_cells;
     context.limits.max_table_cells = context.limits.max_table_cells.min(MAX_MERGE_CELLS);
-    let extracted = weavon_office::extract_sheet_rows(
+    // Allow 1 header row + max_rows data rows; any non-empty row beyond that
+    // sets `table.truncated = true` instead of silently dropping records.
+    let extracted = weavon_office::extract_sheet_values(
         bytes,
         sheet,
         parsed_range,
-        Some(MAX_MERGE_ROWS.saturating_add(2)),
+        Some(max_rows.saturating_add(1)),
+        Some(MAX_FIELDS_PER_ROW),
         context,
-        |first_row| {
-            if first_row.len() > MAX_FIELDS_PER_ROW {
-                return Err(Error::App(
-                    format!("worksheet exceeds the maximum column limit of {MAX_FIELDS_PER_ROW}")
-                        .into(),
-                ));
-            }
-            Ok((0..first_row.len()).collect())
-        },
     );
     context.limits.max_table_cells = prev_cells;
 
-    let sheet_rows = extracted.map_err(|err| {
+    let table = extracted.map_err(|err| {
         Error::Parse(format!("weavon merge: failed to read '{path}': {err}").into())
     })?;
-    let Some((header_row, data_rows)) = sheet_rows.split_first() else {
-        return Ok(Vec::new());
-    };
-    if data_rows.len() > MAX_MERGE_ROWS {
+    if table.truncated {
         return Err(Error::App(
-            format!(
-                "weavon merge: data file '{path}' exceeds the maximum of {MAX_MERGE_ROWS} rows."
-            )
-            .into(),
+            format!("weavon merge: data file '{path}' exceeds the maximum of {max_rows} rows.")
+                .into(),
         ));
     }
-    let raw_headers: Vec<String> = header_row
-        .cells
-        .iter()
-        .map(|cell| stringify_blocks(&cell.content).into_string())
-        .collect();
+    let Some((header_row, data_rows)) = table.rows.split_first() else {
+        return Ok(Vec::new());
+    };
+    if data_rows.len() > max_rows {
+        return Err(Error::App(
+            format!("weavon merge: data file '{path}' exceeds the maximum of {max_rows} rows.")
+                .into(),
+        ));
+    }
+    let raw_headers: Vec<String> = header_row.iter().map(sheet_value_to_header).collect();
     let headers = normalize_headers(&raw_headers, path)?;
 
     let mut rows = Vec::with_capacity(data_rows.len());
     for sheet_row in data_rows {
         let mut row = MergeRow::new();
         for (idx, key) in headers.iter().enumerate() {
-            let text = sheet_row
-                .cells
+            let value = sheet_row
                 .get(idx)
-                .map(|cell| stringify_blocks(&cell.content).into_string())
-                .unwrap_or_default();
-            row.insert(key.clone(), cell_to_value(&text));
+                .map_or_else(|| MergeValue::String(String::new()), sheet_value_to_merge);
+            row.insert(key.clone(), value);
         }
         rows.push(row);
     }
@@ -787,48 +870,213 @@ fn parse_a1_cell(cell: &str) -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
+    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffffu32;
+            for &byte in data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let offset = u32::try_from(out.len()).unwrap_or(0);
+            let crc = crc32(data);
+            let len = u32::try_from(data.len()).unwrap_or(0);
+            let name_bytes = name.as_bytes();
+            let name_len = u16::try_from(name_bytes.len()).unwrap_or(0);
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = u32::try_from(out.len()).unwrap_or(0);
+        let cd_size = u32::try_from(central.len()).unwrap_or(0);
+        let count = u16::try_from(entries.len()).unwrap_or(0);
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn synthetic_xlsx(sheet_xml: &str) -> Vec<u8> {
+        let content_types = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+        let root_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+        let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+        let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+        build_stored_zip(&[
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet_xml.as_bytes()),
+        ])
+    }
+
     #[test]
     fn parses_csv_and_tsv_with_bom_and_booleans() {
         let mut ctx = Context::pure();
         let csv = b"\xEF\xBB\xBFid,name,vip\r\n1,\"Alice, Jr.\",true\r\n2,Bob,false\r\n";
-        let rows =
-            load_rows(csv, "people.csv", &DataLoadOptions::default(), &mut ctx).unwrap_or_default();
-        assert_eq!(rows.len(), 2);
+        let dataset = load_dataset(csv, "people.csv", &DataLoadOptions::default(), &mut ctx)
+            .unwrap_or_default();
+        assert_eq!(dataset.rows.len(), 2);
         assert_eq!(
-            rows[0].get("name"),
+            dataset.rows[0].get("name"),
             Some(&MergeValue::String("Alice, Jr.".into()))
         );
-        assert_eq!(rows[0].get("vip"), Some(&MergeValue::Bool(true)));
-        assert_eq!(rows[1].get("vip"), Some(&MergeValue::Bool(false)));
+        assert_eq!(dataset.rows[0].get("vip"), Some(&MergeValue::Bool(true)));
+        assert_eq!(dataset.rows[1].get("vip"), Some(&MergeValue::Bool(false)));
 
         let tsv = b"id\tname\n10\tCarol\n";
-        let rows =
-            load_rows(tsv, "people.tsv", &DataLoadOptions::default(), &mut ctx).unwrap_or_default();
-        assert_eq!(rows.len(), 1);
+        let dataset = load_dataset(tsv, "people.tsv", &DataLoadOptions::default(), &mut ctx)
+            .unwrap_or_default();
+        assert_eq!(dataset.rows.len(), 1);
         assert_eq!(
-            rows[0].get("name"),
+            dataset.rows[0].get("name"),
             Some(&MergeValue::String("Carol".into()))
         );
     }
 
     #[test]
-    fn parses_json_array_and_wrapper_object_with_defaults() {
+    fn csv_fallback_col_names_do_not_overwrite_named_headers() {
+        let mut ctx = Context::pure();
+        // Named header `col_3` must NOT be overwritten by a 3rd extra unnamed cell;
+        // unnamed header at position 2 must also skip existing `col_2`.
+        let csv = b"col_3,name\nkeep-me,Alice,extra1,extra2\n";
+        let dataset = load_dataset(csv, "extra.csv", &DataLoadOptions::default(), &mut ctx)
+            .unwrap_or_default();
+        assert_eq!(dataset.rows.len(), 1);
+        assert_eq!(
+            dataset.rows[0].get("col_3"),
+            Some(&MergeValue::String("keep-me".into()))
+        );
+        assert_eq!(
+            dataset.rows[0].get("col_4"),
+            Some(&MergeValue::String("extra1".into()))
+        );
+        assert_eq!(
+            dataset.rows[0].get("col_5"),
+            Some(&MergeValue::String("extra2".into()))
+        );
+
+        let csv_blank_hdr = b"col_2,,name\nexplicit,blank-col,Bob\n";
+        let dataset = load_dataset(
+            csv_blank_hdr,
+            "blank_hdr.csv",
+            &DataLoadOptions::default(),
+            &mut ctx,
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            dataset.rows[0].get("col_2"),
+            Some(&MergeValue::String("explicit".into()))
+        );
+        assert_eq!(
+            dataset.rows[0].get("col_3"),
+            Some(&MergeValue::String("blank-col".into()))
+        );
+    }
+
+    #[test]
+    fn parses_json_and_yaml_wrapper_defaults_without_cloning_into_rows() {
         let mut ctx = Context::pure();
         let raw = br#"{"company":"Acme","rows":[{"id":1,"customer":{"name":"Ada"}},{"id":2,"company":"Beta","customer":{"name":"Linus"}}]}"#;
-        let rows = load_rows(raw, "orders.json", &DataLoadOptions::default(), &mut ctx)
+        let dataset = load_dataset(raw, "orders.json", &DataLoadOptions::default(), &mut ctx)
             .unwrap_or_default();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(dataset.rows.len(), 2);
+        // Defaults are stored once on the dataset, NOT duplicated into row 0.
+        assert!(!dataset.rows[0].contains_key("company"));
         assert_eq!(
-            rows[0].get("company"),
+            dataset.defaults.as_ref().and_then(|d| d.get("company")),
             Some(&MergeValue::String("Acme".into()))
         );
         assert_eq!(
-            rows[1].get("company"),
+            lookup_field(&dataset.rows[0], dataset.defaults.as_ref(), "company"),
+            Some(&MergeValue::String("Acme".into()))
+        );
+        assert_eq!(
+            lookup_field(&dataset.rows[1], dataset.defaults.as_ref(), "company"),
             Some(&MergeValue::String("Beta".into()))
         );
         assert_eq!(
-            rows[0].get("customer").and_then(|v| v.get("name")),
+            dataset.rows[0].get("customer").and_then(|v| v.get("name")),
             Some(&MergeValue::String("Ada".into()))
+        );
+
+        let yaml_raw = b"company: Acme\nrows:\n  - id: 1\n  - id: 2\n    company: Beta\n";
+        let yaml_ds = load_dataset(
+            yaml_raw,
+            "orders.yaml",
+            &DataLoadOptions::default(),
+            &mut ctx,
+        )
+        .unwrap_or_default();
+        assert!(!yaml_ds.rows[0].contains_key("company"));
+        assert_eq!(
+            lookup_field(&yaml_ds.rows[0], yaml_ds.defaults.as_ref(), "company"),
+            Some(&MergeValue::String("Acme".into()))
+        );
+        assert_eq!(
+            lookup_field(&yaml_ds.rows[1], yaml_ds.defaults.as_ref(), "company"),
+            Some(&MergeValue::String("Beta".into()))
         );
     }
 
@@ -836,24 +1084,75 @@ mod tests {
     fn parses_yaml_sequence_and_preserves_lexemes() {
         let mut ctx = Context::pure();
         let raw = b"- id: 001\n  version: 3.10\n  vip: true\n- id: 002\n  vip: false\n";
-        let rows = load_rows(raw, "records.yaml", &DataLoadOptions::default(), &mut ctx)
+        let dataset = load_dataset(raw, "records.yaml", &DataLoadOptions::default(), &mut ctx)
             .unwrap_or_default();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].get("id"), Some(&MergeValue::String("001".into())));
+        assert_eq!(dataset.rows.len(), 2);
         assert_eq!(
-            rows[0].get("version"),
+            dataset.rows[0].get("id"),
+            Some(&MergeValue::String("001".into()))
+        );
+        assert_eq!(
+            dataset.rows[0].get("version"),
             Some(&MergeValue::String("3.10".into()))
         );
-        assert_eq!(rows[0].get("vip"), Some(&MergeValue::Bool(true)));
-        assert_eq!(rows[1].get("vip"), Some(&MergeValue::Bool(false)));
+        assert_eq!(dataset.rows[0].get("vip"), Some(&MergeValue::Bool(true)));
+        assert_eq!(dataset.rows[1].get("vip"), Some(&MergeValue::Bool(false)));
+    }
+
+    #[test]
+    fn xlsx_maps_booleans_and_rejects_silent_row_truncation() {
+        let sheet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>name</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>active</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Alice</t></is></c>
+      <c r="B2" t="b"><v>1</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>Bob</t></is></c>
+      <c r="B3" t="b"><v>0</v></c>
+    </row>
+    <row r="5">
+      <c r="A5" t="inlineStr"><is><t>Carol</t></is></c>
+      <c r="B5" t="b"><v>0</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let bytes = synthetic_xlsx(sheet);
+        let mut ctx = Context::pure();
+
+        let dataset = load_dataset(&bytes, "bools.xlsx", &DataLoadOptions::default(), &mut ctx)
+            .unwrap_or_default();
+        assert_eq!(dataset.rows[0].get("active"), Some(&MergeValue::Bool(true)));
+        assert_eq!(
+            dataset.rows[1].get("active"),
+            Some(&MergeValue::Bool(false))
+        );
+        assert!(
+            !dataset.rows[1]
+                .get("active")
+                .is_some_and(MergeValue::is_truthy)
+        );
+
+        // Row 4 is blank and row 5 has data: capping at max_rows=3 (header + 3 rows = row 4)
+        // must fail cleanly instead of silently dropping row 5!
+        let err = load_xlsx_with_max_rows(&bytes, "bools.xlsx", None, None, 3, &mut ctx);
+        assert!(err.is_err());
+        if let Err(e) = err {
+            assert!(e.to_string().contains("exceeds the maximum"), "{e}");
+        }
     }
 
     #[test]
     fn rejects_empty_and_malformed_datasets() {
         let mut ctx = Context::pure();
-        assert!(load_rows(b"", "empty.csv", &DataLoadOptions::default(), &mut ctx).is_err());
+        assert!(load_dataset(b"", "empty.csv", &DataLoadOptions::default(), &mut ctx).is_err());
         assert!(
-            load_rows(
+            load_dataset(
                 b"id,name\n",
                 "header_only.csv",
                 &DataLoadOptions::default(),
@@ -861,10 +1160,12 @@ mod tests {
             )
             .is_err()
         );
-        assert!(load_rows(b"[]", "empty.json", &DataLoadOptions::default(), &mut ctx).is_err());
-        assert!(load_rows(b"[1, 2]", "bad.json", &DataLoadOptions::default(), &mut ctx).is_err());
+        assert!(load_dataset(b"[]", "empty.json", &DataLoadOptions::default(), &mut ctx).is_err());
         assert!(
-            load_rows(
+            load_dataset(b"[1, 2]", "bad.json", &DataLoadOptions::default(), &mut ctx).is_err()
+        );
+        assert!(
+            load_dataset(
                 b"{not valid",
                 "bad.json",
                 &DataLoadOptions::default(),
