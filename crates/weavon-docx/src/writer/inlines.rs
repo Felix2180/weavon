@@ -307,7 +307,7 @@ impl Renderer<'_> {
             Inline::Cite(b) => {
                 let (citations, children) = &**b;
                 if self.live_citations && !citations.is_empty() {
-                    let instruction = self.citation_instruction(citations, children);
+                    let instruction = self.citation_instruction(citations, children)?;
                     return self.field(out, &instruction, children, run, depth);
                 }
                 return self.inlines(out, children, run, depth);
@@ -381,7 +381,11 @@ impl Renderer<'_> {
     /// Returns the instruction of a live Zotero citation field for a `Cite`.
     /// The `citationID` is the same for the same document, so that the
     /// output does not change from one run to the next.
-    fn citation_instruction(&mut self, citations: &[Citation], children: &[Inline]) -> String {
+    fn citation_instruction(
+        &mut self,
+        citations: &[Citation],
+        children: &[Inline],
+    ) -> Result<String> {
         let texts: Vec<_> = citations
             .iter()
             .map(|citation| csl::CitationText {
@@ -399,8 +403,14 @@ impl Renderer<'_> {
         }
         let hash = weavon_archive::media::sha1_hex(seed.as_bytes());
         let citation_id = hash.get(..8).unwrap_or(&hash);
-        let items = &self.citation_items;
-        csl::encode(citation_id, &texts, &display, &|id| items.get(id).cloned())
+        csl::encode(
+            citation_id,
+            &texts,
+            &display,
+            &self.citation_items,
+            self.budget.remaining(),
+        )
+        .ok_or_else(size_error)
     }
 
     /// Returns the live `REF` field of an internal link, with live fields
@@ -414,7 +424,7 @@ impl Renderer<'_> {
         }
         let id = target.url.strip_prefix('#')?;
         let bookmark = match self.cross_refs.get(id)? {
-            CrossRef::Caption => self.bookmark_target(&format!("ref_{id}")),
+            CrossRef::Caption => self.bookmark_target(self.caption_bookmarks.get(id)?),
             CrossRef::Heading(text) if *text == stringify(children) => self.bookmark_target(id),
             CrossRef::Heading(_) => return None,
         };
@@ -423,21 +433,14 @@ impl Renderer<'_> {
 
     /// Returns `instruction` with the bookmark of a `REF` or `PAGEREF`
     /// field as the writer names it, so that the field and its target stay
-    /// together when the writer gives the target a new name.
+    /// together when the writer gives the target a new name. A bookmark
+    /// name in quotes, as in `REF "_Ref1" \h`, loses the quotes.
     fn retarget(&self, instruction: &str) -> String {
-        let mut words = instruction.split_whitespace();
-        let (Some(command), Some(name)) = (words.next(), words.next()) else {
+        let Some((command, name, after)) = ref_target(instruction) else {
             return instruction.to_owned();
         };
-        if !["REF", "PAGEREF"]
-            .iter()
-            .any(|kind| kind.eq_ignore_ascii_case(command))
-            || name.starts_with('\\')
-        {
-            return instruction.to_owned();
-        }
         let mut out = format!("{command} {}", self.bookmark_target(name));
-        for word in words {
+        for word in after.split_whitespace() {
             out.push(' ');
             out.push_str(word);
         }
@@ -468,17 +471,25 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
-        out.raw(r#"<w:r><w:fldChar w:fldCharType="begin" /></w:r><w:r><w:instrText xml:space="preserve"> "#);
-        out.escaped(instruction);
-        out.raw(r#" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate" /></w:r>"#);
+        // In a tracked change, each part of the field is in the change
+        // element, so that Word accepts or rejects the whole field. A
+        // deletion gets `w:delInstrText`.
+        self.tracked(out, |_, out| {
+            out.raw(r#"<w:r><w:fldChar w:fldCharType="begin" /></w:r><w:r><w:instrText xml:space="preserve"> "#);
+            out.escaped(instruction);
+            out.raw(r#" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate" /></w:r>"#);
+            Ok(())
+        })?;
         let children = match children {
             [Inline::Link(link)] => link.1.as_slice(),
             [Inline::Cite(cite)] => cite.1.as_slice(),
             children => children,
         };
         self.inlines(out, children, run, depth)?;
-        out.raw(r#"<w:r><w:fldChar w:fldCharType="end" /></w:r>"#);
-        Ok(())
+        self.tracked(out, |_, out| {
+            out.raw(r#"<w:r><w:fldChar w:fldCharType="end" /></w:r>"#);
+            Ok(())
+        })
     }
 
     /// Writes a span with no comment or tracked change meaning.
@@ -682,4 +693,23 @@ fn is_east_asian(ch: char) -> bool {
             | '\u{FF00}'..='\u{FFEE}'
             | '\u{20000}'..='\u{323AF}'
     )
+}
+
+/// Returns the command, the bookmark name with no quotes and the switches
+/// of a `REF` or `PAGEREF` field instruction: `REF "_Ref1" \h` gives
+/// `REF`, `_Ref1` and ` \h`.
+pub(super) fn ref_target(instruction: &str) -> Option<(&str, &str, &str)> {
+    let (command, rest) = instruction.trim_start().split_once(char::is_whitespace)?;
+    if !["REF", "PAGEREF"]
+        .iter()
+        .any(|kind| kind.eq_ignore_ascii_case(command))
+    {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (name, after) = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
+    };
+    (!name.is_empty() && !name.starts_with('\\')).then_some((command, name, after))
 }

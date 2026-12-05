@@ -358,6 +358,9 @@ pub(crate) struct Tables {
     finds: FastHashMap<Find, (usize, Option<usize>)>,
     /// The same for literal patterns.
     patterns: FastHashMap<Text, (usize, Option<usize>)>,
+    /// The same for the CriticMarkup closers, which skip escaped
+    /// characters and code spans.
+    critic_closers: FastHashMap<&'static str, (usize, Option<usize>)>,
     /// The next closing dollar after the end of each TeX comment.
     math_comments: FastHashMap<usize, Option<MathEnd>>,
     /// The closing brace of each TeX group, if present.
@@ -400,6 +403,7 @@ impl Tables {
         }
         self.finds.clear();
         self.patterns.clear();
+        self.critic_closers.clear();
         self.math_comments.clear();
         self.math_braces.clear();
         self.env_ends = None;

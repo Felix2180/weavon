@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use weavon_ast::json::{JsonWriter, parse_value};
-use weavon_ast::{Attr, Citation, Inline, Text};
+use weavon_ast::{Attr, Citation, Inline, MetaValue, Text};
 use weavon_core::{Error, Result};
 
 use super::Converter;
@@ -64,6 +64,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         instr: String::new(),
                         in_result: false,
                         result: Vec::new(),
+                        too_large: false,
                     });
                 }
                 RawInline::FldSeparate => {
@@ -72,19 +73,31 @@ impl<'a, 'b> Converter<'a, 'b> {
                     }
                 }
                 RawInline::FldInstr(text) => {
-                    // Native mode keeps at most one byte more than the
+                    // Native mode keeps no instruction larger than the
                     // largest citation instruction, so that a very large
-                    // field cannot use much memory and keeps its result.
+                    // field cannot use much memory. Such a field keeps its
+                    // result.
                     if let Some(top) = stack.last_mut()
                         && !top.in_result
-                        && (!native || top.instr.len() <= csl::MAX_INSTRUCTION_BYTES)
+                        && !top.too_large
                     {
-                        top.instr.push_str(&text);
+                        if native
+                            && top.instr.len().saturating_add(text.len())
+                                > csl::MAX_INSTRUCTION_BYTES
+                        {
+                            top.too_large = true;
+                        } else {
+                            top.instr.push_str(&text);
+                        }
                     }
                 }
                 RawInline::FldEnd => {
                     if let Some(field) = stack.pop() {
-                        let produced = self.finish_field(field.instr, field.result, seq);
+                        let produced = if field.too_large {
+                            field.result
+                        } else {
+                            self.finish_field(field.instr, field.result, seq)
+                        };
                         if let Some(parent) = stack.last_mut() {
                             if parent.in_result {
                                 parent.result.extend(produced);
@@ -294,7 +307,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let mut citations = Vec::with_capacity(items.len());
         for item in items {
             if let Some(data) = &item.item_data {
-                self.add_reference(&item.id, data);
+                self.add_reference(&item.id, data, &item.uris);
             }
             let prefix = item
                 .prefix
@@ -319,8 +332,10 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 
     /// Adds the `itemData` reference of a citation item to the `references`
-    /// metadata. Pandoc keys each reference by the `id` of the item.
-    fn add_reference(&mut self, id: &str, data: &str) {
+    /// metadata. Pandoc keys each reference by the `id` of the item. The
+    /// Zotero `uris` of the item (native mode only) go in the reference, so
+    /// that the DOCX writer can write them again.
+    fn add_reference(&mut self, id: &str, data: &str, uris: &[String]) {
         let max_depth = self.context.limits.max_nesting_depth;
         let Ok(tape) = parse_value(data, max_depth) else {
             return;
@@ -344,10 +359,20 @@ impl<'a, 'b> Converter<'a, 'b> {
             weavon_citeproc::csljson::read_references(&writer.into_string(), max_depth)
         {
             for r in refs {
-                self.references.insert(
-                    Text::new(&r.id),
-                    weavon_citeproc::csljson::reference_to_meta(&r),
-                );
+                let mut meta = weavon_citeproc::csljson::reference_to_meta(&r);
+                if let MetaValue::MetaMap(map) = &mut meta
+                    && !uris.is_empty()
+                {
+                    map.insert(
+                        csl::URIS_KEY.into(),
+                        MetaValue::MetaList(
+                            uris.iter()
+                                .map(|uri| MetaValue::MetaString(uri.as_str().into()))
+                                .collect(),
+                        ),
+                    );
+                }
+                self.references.insert(Text::new(&r.id), meta);
             }
         }
     }
@@ -410,6 +435,9 @@ struct ActiveFieldSlot {
     instr: String,
     in_result: bool,
     result: Vec<RawInline>,
+    /// Native mode: the instruction is larger than
+    /// [`csl::MAX_INSTRUCTION_BYTES`], so `instr` has only its start.
+    too_large: bool,
 }
 
 fn push_field_item(stack: &mut [ActiveFieldSlot], out: &mut Vec<RawInline>, item: RawInline) {

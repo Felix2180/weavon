@@ -336,6 +336,82 @@ fn criticmarkup_keeps_overlapping_word_comments_as_spans() {
 }
 
 #[test]
+fn criticmarkup_keeps_the_marks_inside_a_comment_end() {
+    // The DOCX reader puts a bookmark anchor and the end of a comment
+    // that ends at the same point in the end mark: `[[]{end 2}]{end 1}`.
+    let anchor = Inline::span(Attr::new("bm", vec!["anchor".into()], vec![]), vec![]);
+    let mut end = comment_mark("comment-end", "1", "");
+    if let Inline::Span(b) = &mut end {
+        b.1 = vec![comment_mark("comment-end", "2", ""), anchor];
+    }
+    let blocks = vec![para(vec![
+        comment_mark("comment-start", "2", "outer"),
+        str("a"),
+        comment_mark("comment-start", "1", "note"),
+        str("text"),
+        end,
+    ])];
+    let out = write_with(
+        Variant::Markdown,
+        gfm_with(Extension::XCriticmarkup),
+        blocks,
+    );
+    assert!(out.contains("{==text==}{>>note<<}"), "{out}");
+    assert!(out.contains("#bm") || out.contains("\"bm\""), "{out}");
+    assert_eq!(out.matches("comment-end").count(), 1, "{out}");
+    assert!(out.contains("comment-start"), "{out}");
+}
+
+#[test]
+fn criticmarkup_keeps_a_partial_highlight_in_a_comment() {
+    let blocks = vec![para(vec![
+        comment_mark("comment-start", "1", "note"),
+        str("a"),
+        Inline::Space,
+        span("mark", "b"),
+        comment_mark("comment-end", "1", ""),
+    ])];
+    let out = write_with(
+        Variant::Markdown,
+        gfm_with(Extension::XCriticmarkup),
+        blocks,
+    );
+    assert!(out.starts_with("{==a "), "{out}");
+    assert!(out.ends_with("==}{>>note<<}"), "{out}");
+    assert!(out.contains("mark") || out.contains("==b=="), "{out}");
+}
+
+#[test]
+fn criticmarkup_escapes_literal_marks_in_text() {
+    let blocks = || {
+        vec![para(vec![
+            str("{++text++}"),
+            Inline::Space,
+            str("{>>x<<}"),
+            Inline::Space,
+            Inline::span(
+                Attr::new("", vec!["insertion".into()], vec![]),
+                vec![str("a++}b")],
+            ),
+        ])]
+    };
+    let out = write_with(
+        Variant::Markdown,
+        gfm_with(Extension::XCriticmarkup),
+        blocks(),
+    );
+    assert!(out.starts_with(r"\{++text++\} \{"), "{out}");
+    assert!(out.contains(r"{++a++\}b++}"), "{out}");
+    // Without the extension, the text stays as it is.
+    let out = write_with(
+        Variant::Markdown,
+        weavon_core::default_extensions("markdown"),
+        vec![para(vec![str("{++text++}")])],
+    );
+    assert_eq!(out, "{++text++}");
+}
+
+#[test]
 fn llm_markdown_has_no_attributes_raw_html_or_fenced_divs() {
     let id_attr = Attr::new("intro", vec!["lead".into()], vec![("k".into(), "v".into())]);
     let blocks = vec![

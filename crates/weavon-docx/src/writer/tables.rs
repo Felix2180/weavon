@@ -370,10 +370,27 @@ impl Renderer<'_> {
         };
         flow.style = Some(style);
         // Live fields number each caption with a `SEQ` field, as
-        // `native_numbering` does, unless the caption has its own field.
-        let numbered = self.options.extensions.contains(Extension::NativeNumbering)
-            || (self.live_citations && !has_seq_field(&caption.long));
+        // `native_numbering` does. So does native mode for a Word caption
+        // whose label a `REF` field shows: the DOCX reader drops the label,
+        // and its bookmark stays at the start. In native mode, a caption
+        // with its own `SEQ` field keeps it, with the label bookmarks
+        // around the label.
+        let own_seq = self.native && has_seq_field(&caption.long);
+        let shown = self.native
+            && caption_anchors(caption)
+                .iter()
+                .any(|anchor| self.ref_targets.contains(*anchor));
+        let numbered = (self.options.extensions.contains(Extension::NativeNumbering)
+            || self.live_citations
+            || shown)
+            && !own_seq;
         if !numbered || caption.long.is_empty() {
+            if own_seq {
+                let names = self.label_bookmarks(attr, caption, None);
+                if let Some(blocks) = wrap_label(&caption.long, &names) {
+                    return self.blocks(out, &blocks, flow, depth);
+                }
+            }
             return self.blocks(out, &caption.long, flow, depth);
         }
         let (term, field_name, number) = if figure {
@@ -382,24 +399,36 @@ impl Renderer<'_> {
             (Term::Table, "Table", self.table_count)
         };
         let label = self.context.term(term);
-        let id = if attr.id.is_empty() {
-            format!("{}{number}", field_name.to_lowercase())
+        let names = if self.native {
+            let generated = format!("{}{number}", field_name.to_lowercase());
+            self.label_bookmarks(attr, caption, Some(&generated))
+        } else if attr.id.is_empty() {
+            vec![format!("{}{number}", field_name.to_lowercase())]
         } else {
-            format!("ref_{}", attr.id)
+            vec![format!("ref_{}", attr.id)]
         };
         self.open_paragraph(out, &mut flow, None);
-        let bookmark = self.bookmark(out, &id);
+        let bookmarks: Vec<_> = names.iter().map(|name| self.bookmark(out, name)).collect();
         flow.run.text(out, &format!("{label}\u{a0}"));
         let _ = write!(
             out,
             r#"<w:fldSimple w:instr="SEQ {field_name} \* ARABIC "><w:r><w:t>{number}</w:t></w:r></w:fldSimple>"#
         );
-        bookmark_end(out, bookmark);
+        for bookmark in bookmarks.into_iter().rev() {
+            bookmark_end(out, bookmark);
+        }
         let remainder = if let Some((Block::Plain(inlines) | Block::Para(inlines), remainder)) =
             caption.long.split_first()
         {
+            // In native mode, the label bookmarks of the caption are now
+            // around the label.
+            let skip = if self.native {
+                label_anchors(inlines).len()
+            } else {
+                0
+            };
             let mut pieces = vec![Piece::Text(": ")];
-            pieces.extend(inlines.iter().map(Piece::Inline));
+            pieces.extend(inlines[skip..].iter().map(Piece::Inline));
             self.pieces(out, &pieces, flow.run, depth + 1)?;
             remainder
         } else {
@@ -408,23 +437,109 @@ impl Renderer<'_> {
         out.raw("</w:p>");
         self.blocks(out, remainder, flow, depth)
     }
+
+    /// Returns the names of the bookmarks around the label of a caption in
+    /// native mode. A `REF` field shows the text of such a bookmark, so the
+    /// bookmark must contain the label and its number, not only a point.
+    /// The names are those of the anchors at the start of the caption,
+    /// which the DOCX reader keeps from a Word caption. Without an anchor,
+    /// the name is the planned name for the identifier of the figure or
+    /// table, or else a new name from `generated`.
+    fn label_bookmarks(
+        &mut self,
+        attr: &Attr,
+        caption: &Caption,
+        generated: Option<&str>,
+    ) -> Vec<String> {
+        let anchors = caption_anchors(caption);
+        if !anchors.is_empty() {
+            return anchors.into_iter().map(str::to_owned).collect();
+        }
+        if let Some(name) = self.caption_bookmarks.get(attr.id.as_str()) {
+            return vec![name.clone()];
+        }
+        generated
+            .map(|base| vec![self.unique_bookmark(base)])
+            .unwrap_or_default()
+    }
+}
+
+/// Returns the identifiers of the anchors at the start of a caption: empty
+/// spans with an identifier, before any other inline.
+pub(super) fn caption_anchors(caption: &Caption) -> Vec<&str> {
+    match caption.long.first() {
+        Some(Block::Plain(inlines) | Block::Para(inlines)) => label_anchors(inlines),
+        _ => Vec::new(),
+    }
+}
+
+/// Returns the identifiers of the anchors at the start of `inlines`.
+fn label_anchors(inlines: &[Inline]) -> Vec<&str> {
+    inlines
+        .iter()
+        .map_while(|inline| match inline {
+            Inline::Span(b)
+                if !b.0.id.is_empty()
+                    && b.1.is_empty()
+                    && b.0.attributes.is_empty()
+                    && b.0.classes.iter().all(|class| class == "anchor") =>
+            {
+                Some(b.0.id.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Returns the caption blocks with a span for each bookmark of `names`
+/// around the label of the first paragraph: the text from the start up to
+/// and including the `SEQ` field. The anchors of `names` at the start go.
+/// Returns `None` when the first paragraph has no `SEQ` field.
+fn wrap_label(blocks: &[Block], names: &[String]) -> Option<Vec<Block>> {
+    let (first, rest) = blocks.split_first()?;
+    let (Block::Plain(inlines) | Block::Para(inlines)) = first else {
+        return None;
+    };
+    let start = label_anchors(inlines).len();
+    let seq = inlines.iter().position(is_seq_field)?;
+    if names.is_empty() || seq < start {
+        return None;
+    }
+    let mut label = inlines[start..=seq].to_vec();
+    for name in names.iter().rev() {
+        label = vec![Inline::span(
+            Attr::new(name.as_str(), vec![], vec![]),
+            label,
+        )];
+    }
+    label.extend_from_slice(&inlines[seq + 1..]);
+    let mut out = Vec::with_capacity(blocks.len());
+    out.push(match first {
+        Block::Para(_) => Block::Para(label),
+        _ => Block::Plain(label),
+    });
+    out.extend_from_slice(rest);
+    Some(out)
 }
 
 /// Returns `true` when a caption has a `SEQ` field of its own: a
 /// `word-field` span from the native DOCX reader.
 fn has_seq_field(blocks: &[Block]) -> bool {
     blocks.iter().any(|block| match block {
-        Block::Plain(inlines) | Block::Para(inlines) => inlines.iter().any(|inline| {
-            matches!(inline, Inline::Span(b) if b.0.has_class("word-field")
-            && b.0.get("instruction").is_some_and(|instruction| {
-                instruction
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
-            }))
-        }),
+        Block::Plain(inlines) | Block::Para(inlines) => inlines.iter().any(is_seq_field),
         _ => false,
     })
+}
+
+/// Returns `true` for a `word-field` span of a `SEQ` field.
+fn is_seq_field(inline: &Inline) -> bool {
+    matches!(inline, Inline::Span(b) if b.0.has_class("word-field")
+    && b.0.get("instruction").is_some_and(|instruction| {
+        instruction
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
+    }))
 }
 
 fn alignment(align: Alignment) -> Option<&'static str> {

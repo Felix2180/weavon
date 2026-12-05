@@ -600,6 +600,66 @@ fn x_criticmarkup_leaves_unclosed_delimiters_as_text() {
     }
 }
 
+#[test]
+fn x_criticmarkup_closers_skip_escapes_and_code_spans() {
+    let str = |text: &str| Inline::Str(text.into());
+    let cases = [
+        (
+            r"{++a \++} b++}",
+            vec![span(
+                &["insertion"],
+                &[],
+                vec![str("a"), Inline::Space, str("++}"), Inline::Space, str("b")],
+            )],
+        ),
+        (
+            r"{++a ++\} b++}",
+            vec![span(
+                &["insertion"],
+                &[],
+                vec![str("a"), Inline::Space, str("++}"), Inline::Space, str("b")],
+            )],
+        ),
+        (
+            "{--`--}` x--}",
+            vec![span(
+                &["deletion"],
+                &[],
+                vec![
+                    Inline::code(Attr::default(), "--}".into()),
+                    Inline::Space,
+                    str("x"),
+                ],
+            )],
+        ),
+        (
+            r"{~~a \~> b~>c~~}",
+            vec![
+                span(
+                    &["deletion"],
+                    &[],
+                    vec![str("a"), Inline::Space, str("~>"), Inline::Space, str("b")],
+                ),
+                span(&["insertion"], &[], vec![str("c")]),
+            ],
+        ),
+        (r"\{++a++}", vec![str("{++a++}")]),
+        (
+            r"{++a\\++}",
+            vec![span(&["insertion"], &[], vec![str(r"a\")])],
+        ),
+    ];
+    for (source, expected) in cases {
+        let doc = read(source, &[Extension::XCriticmarkup]);
+        assert_eq!(first_para(&doc), expected, "{source}");
+    }
+    // A closer that is escaped or in code leaves the opener unclosed.
+    for source in [r"{++a \++}", "{++`++}`"] {
+        let doc = read(source, &[Extension::XCriticmarkup]);
+        assert!(!has_native_node(&doc), "{source}");
+    }
+}
+
 // The Obsidian preset
 
 #[test]

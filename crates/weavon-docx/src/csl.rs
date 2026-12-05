@@ -4,8 +4,8 @@
 //! `ADDIN ZOTERO_ITEM CSL_CITATION {…}`. Mendeley writes
 //! `ADDIN CSL_CITATION {…}`. The JSON object has a `citationItems` array.
 //! Each item has an `id`, and can have `prefix`, `suffix`, `locator`,
-//! `label`, `suppress-author`, `author-only` and `itemData` (a CSL JSON
-//! reference).
+//! `label`, `suppress-author`, `author-only`, `uris` (the Zotero library
+//! URIs of the reference) and `itemData` (a CSL JSON reference).
 //!
 //! The reader uses [`parse`]. The writer uses [`encode`].
 
@@ -13,12 +13,16 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use weavon_ast::json::{JsonKind, JsonValue, JsonWriter, parse_value, parse_value_prefix};
-use weavon_ast::{Citation, CitationMode, Meta, Pandoc, Text};
+use weavon_ast::{Citation, CitationMode, Meta, MetaValue, Pandoc, Text};
 use weavon_core::{Context, Writer, WriterOptions};
 
 /// The largest field instruction, in bytes, that native mode reads as a
 /// citation. A larger field keeps only its visible result text.
 pub(crate) const MAX_INSTRUCTION_BYTES: usize = 4 << 20;
+
+/// The start of the URI that the writer gives a reference with no Zotero
+/// URI. Zotero then uses the `itemData` of the item.
+const LOCAL_URI: &str = "http://zotero.org/users/local/weavon/items/";
 
 /// The URL of the CSL citation schema that Zotero writes.
 const SCHEMA: &str =
@@ -47,6 +51,8 @@ pub(crate) struct Item {
     pub(crate) mode: CitationMode,
     /// The `itemData` object as compact JSON.
     pub(crate) item_data: Option<String>,
+    /// The strings of the `uris` array. Native mode only.
+    pub(crate) uris: Vec<String>,
 }
 
 /// Returns the JSON text of a citation field instruction, or `None` when
@@ -140,7 +146,7 @@ fn item(value: JsonValue<'_>, max_depth: usize, rules: Rules) -> Option<Item> {
     };
     let id = match value.lookup("id").map(|id| id.kind()) {
         Some(JsonKind::String(text)) => Text::new(text),
-        Some(JsonKind::Number(number)) => number_text(number)?,
+        Some(JsonKind::Number(number)) => number_text(number, rules)?,
         _ if rules == Rules::Native => item_data
             .as_deref()
             .and_then(|json| {
@@ -148,7 +154,7 @@ fn item(value: JsonValue<'_>, max_depth: usize, rules: Rules) -> Option<Item> {
                 let id = tape.root().lookup("id")?;
                 match id.kind() {
                     JsonKind::String(text) => Some(Text::new(text)),
-                    JsonKind::Number(number) => number_text(number),
+                    JsonKind::Number(number) => number_text(number, rules),
                     _ => None,
                 }
             })
@@ -168,7 +174,7 @@ fn item(value: JsonValue<'_>, max_depth: usize, rules: Rules) -> Option<Item> {
         .lookup("locator")
         .and_then(|locator| match locator.kind() {
             JsonKind::String(text) => Some(text.to_owned()),
-            JsonKind::Number(number) => number_text(number).map(Text::into_string),
+            JsonKind::Number(number) => number_text(number, rules).map(Text::into_string),
             _ => None,
         });
     Some(Item {
@@ -179,7 +185,19 @@ fn item(value: JsonValue<'_>, max_depth: usize, rules: Rules) -> Option<Item> {
         label: string(value.lookup("label"), rules)?,
         mode,
         item_data,
+        uris: uris(value.lookup("uris"), rules),
     })
+}
+
+/// Reads the strings of a `uris` array. Pandoc 3.13 does not read it.
+fn uris(value: Option<JsonValue<'_>>, rules: Rules) -> Vec<String> {
+    match value {
+        Some(array) if rules == Rules::Native && array.is_array() => array
+            .items()
+            .filter_map(|uri| uri.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Reads an optional string. The outer `None` rejects the field.
@@ -204,22 +222,130 @@ fn flag(value: Option<JsonValue<'_>>, rules: Rules) -> Option<bool> {
 }
 
 /// Shows a JSON number as text, as Pandoc 3.13 shows an `id` or a
-/// `locator` number: `5.0` and `1e3` as integers (`5`, `1000`) and other
-/// numbers as Haskell shows a `Double` (`0.1`, `1.5`).
-fn number_text(number: &str) -> Option<Text> {
-    let value = number
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())?;
-    if value.fract() == 0.0 && value.abs() < 9.0e15 {
-        let mut out = Text::default();
-        // The value is an integer below 2^53, so the conversion is exact.
-        #[allow(clippy::cast_possible_truncation)]
-        let _ = write!(out, "{}", value as i64);
-        Some(out)
-    } else {
-        Some(Text::new(weavon_ast::json::show_double(value)))
+/// `locator` number. An integer value, such as `5.0` or `1e3`, gives the
+/// integer (`5`, `1000`). Pandoc keeps the integer in a 64-bit `Int`, so a
+/// larger integer wraps (`2^64 + 1` gives `1`). Native mode shows an
+/// integer of up to 39 digits as it is. Another number shows as Haskell
+/// shows a `Double` (`0.1`, `1.5`). An integer does not go through a
+/// `Double`, so that it stays exact.
+fn number_text(number: &str, rules: Rules) -> Option<Text> {
+    let Some(integer) = Integer::parse(number) else {
+        let value = number
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())?;
+        return Some(Text::new(weavon_ast::json::show_double(value)));
+    };
+    let mut out = Text::default();
+    if rules == Rules::Native && integer.digits.len().saturating_add(integer.zeros) <= 39 {
+        if integer.digits.is_empty() {
+            out.push('0');
+            return Some(out);
+        }
+        if integer.negative {
+            out.push('-');
+        }
+        out.push_str(&integer.digits);
+        for _ in 0..integer.zeros {
+            out.push('0');
+        }
+        return Some(out);
     }
+    let _ = write!(out, "{}", integer.wrapped());
+    Some(out)
+}
+
+/// A JSON number with an integer value: `digits` followed by `zeros` zeros.
+struct Integer {
+    negative: bool,
+    /// The significant digits, with no leading or trailing zero. The value
+    /// zero has no digits.
+    digits: String,
+    zeros: usize,
+}
+
+impl Integer {
+    /// Returns the integer value of a JSON number, or `None` when the value
+    /// has a fraction.
+    fn parse(number: &str) -> Option<Self> {
+        let (negative, unsigned) = match number.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, number),
+        };
+        let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+            Some(at) => (&unsigned[..at], &unsigned[at + 1..]),
+            None => (unsigned, ""),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let fraction = fraction.trim_end_matches('0');
+        let mut joined = String::with_capacity(whole.len() + fraction.len());
+        joined.push_str(whole);
+        joined.push_str(fraction);
+        let digits = joined.trim_start_matches('0');
+        let significant = digits.trim_end_matches('0');
+        let trailing = i64::try_from(digits.len() - significant.len()).ok()?;
+        let exponent = exponent_value(exponent)?
+            .saturating_sub(i64::try_from(fraction.len()).ok()?)
+            .saturating_add(trailing);
+        if significant.is_empty() {
+            return Some(Self {
+                negative,
+                digits: String::new(),
+                zeros: 0,
+            });
+        }
+        Some(Self {
+            negative,
+            digits: significant.to_owned(),
+            zeros: usize::try_from(exponent).ok()?,
+        })
+    }
+
+    /// Returns the value modulo 2^64 as a 64-bit signed integer, as
+    /// Haskell's `fromInteger` gives an `Int`.
+    fn wrapped(&self) -> i64 {
+        let mut value = 0u64;
+        for digit in self.digits.bytes() {
+            value = value.wrapping_mul(10).wrapping_add(u64::from(digit - b'0'));
+        }
+        // 10^64 is a multiple of 2^64, so more zeros give 0.
+        for _ in 0..self.zeros.min(64) {
+            value = value.wrapping_mul(10);
+        }
+        if self.negative {
+            value = value.wrapping_neg();
+        }
+        i64::from_ne_bytes(value.to_ne_bytes())
+    }
+}
+
+/// Returns the value of the exponent of a JSON number. A value that does
+/// not fit in an `i64` saturates; the integer is then zero or too large
+/// for an exact value in either case.
+fn exponent_value(text: &str) -> Option<i64> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    let (negative, digits) = match text.as_bytes()[0] {
+        b'-' => (true, &text[1..]),
+        b'+' => (false, &text[1..]),
+        _ => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let limit = i64::MAX / 4;
+    let value = digits
+        .parse::<i64>()
+        .map_or(limit, |value| value.min(limit));
+    Some(if negative { -value } else { value })
 }
 
 /// A CSL locator label: the term name, the short singular form and the
@@ -302,18 +428,36 @@ pub(crate) fn split_locator(suffix: &str) -> Locator<'_> {
         }
         None => return none,
     };
-    let locator = token.trim_end_matches([',', ';']);
-    if locator.is_empty() {
+    let first_part = token.trim_end_matches([',', ';']);
+    if first_part.is_empty() {
         return none;
     }
+    let start = suffix.len() - after.len() - token.len();
+    let mut end = start + first_part.len();
+    // A compound locator, such as `42, 45` or `42–45, 50`, stays together.
     // The punctuation after the locator starts the rest of the suffix.
-    let end = token.len() - locator.len();
-    let rest_start = suffix.len() - after.len() - end;
+    while let Some(next) = suffix[end..].strip_prefix(',') {
+        let next = next.trim_start();
+        let part = split_word(next).0.trim_end_matches([',', ';']);
+        if !is_page_range(part) {
+            break;
+        }
+        end = suffix.len() - next.len() + part.len();
+    }
     Locator {
         label,
-        locator: Some(locator),
-        suffix: &suffix[rest_start..],
+        locator: Some(&suffix[start..end]),
+        suffix: &suffix[end..],
     }
+}
+
+/// Returns `true` for a number or a range of numbers, such as `45` or
+/// `42–45`: a part of a compound locator.
+fn is_page_range(part: &str) -> bool {
+    part.starts_with(|ch: char| ch.is_ascii_digit())
+        && part
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '-' | '\u{2013}'))
 }
 
 /// Splits the first word, up to white space, from `text`.
@@ -329,16 +473,48 @@ pub(crate) struct CitationText<'a> {
     pub(crate) suffix: String,
 }
 
-/// Returns the CSL JSON of each reference in the `references` metadata
-/// field, by `id`, as compact JSON. The writer puts it in the `itemData` of
-/// a citation item, so that Zotero and the DOCX reader get the reference.
-pub(crate) fn item_data(meta: &Meta, context: &mut Context) -> HashMap<String, String> {
+/// The metadata key of the Zotero URIs of a reference. The native DOCX
+/// reader keeps the `uris` of a citation item in its reference, and the
+/// writer puts them back in the field.
+pub(crate) const URIS_KEY: &str = "uris";
+
+/// A reference of the `references` metadata field, for live citation
+/// fields.
+#[derive(Debug, Default)]
+pub(crate) struct Source {
+    /// The CSL JSON of the reference, as compact JSON. The writer puts it
+    /// in the `itemData` of a citation item, so that Zotero and the DOCX
+    /// reader get the reference.
+    pub(crate) item_data: String,
+    /// The Zotero URIs of the reference, from the `uris` key.
+    pub(crate) uris: Vec<String>,
+}
+
+/// Returns each reference in the `references` metadata field, by `id`.
+pub(crate) fn sources(meta: &Meta, context: &mut Context) -> HashMap<String, Source> {
     let mut out = HashMap::new();
     let Some(references) = meta.get("references") else {
         return out;
     };
+    // The URIs are no CSL variable: they go in the item, not in `itemData`.
+    let mut uris: HashMap<String, Vec<String>> = HashMap::new();
+    let mut references = references.clone();
+    if let MetaValue::MetaList(items) = &mut references {
+        for item in items {
+            let MetaValue::MetaMap(map) = item else {
+                continue;
+            };
+            let Some(value) = map.remove(URIS_KEY) else {
+                continue;
+            };
+            if let Some(id) = map.get("id").map(meta_text) {
+                uris.entry(id.into_string())
+                    .or_insert_with(|| uri_list(&value));
+            }
+        }
+    }
     let mut doc = Pandoc::default();
-    doc.meta.insert("references", references.clone());
+    doc.meta.insert("references", references);
     let Some(Writer::Text(writer)) = weavon_citeproc::csljson::writer("csljson") else {
         return out;
     };
@@ -350,23 +526,101 @@ pub(crate) fn item_data(meta: &Meta, context: &mut Context) -> HashMap<String, S
     };
     for item in tape.root().items() {
         if let Some(id) = item.lookup("id").and_then(|id| id.as_str()) {
-            out.entry(id.to_owned())
-                .or_insert_with(|| item.to_compact_json());
+            out.entry(id.to_owned()).or_insert_with(|| Source {
+                item_data: item.to_compact_json(),
+                uris: uris.remove(id).unwrap_or_default(),
+            });
         }
     }
     out
 }
 
+/// Returns the plain text of a metadata value.
+fn meta_text(value: &MetaValue) -> Text {
+    match value {
+        MetaValue::MetaString(text) => text.clone(),
+        MetaValue::MetaInlines(inlines) => weavon_core::shared::stringify(inlines),
+        _ => Text::default(),
+    }
+}
+
+/// Returns the URIs of a `uris` metadata value: a list or one value.
+fn uri_list(value: &MetaValue) -> Vec<String> {
+    let values = match value {
+        MetaValue::MetaList(values) => values.as_slice(),
+        value => std::slice::from_ref(value),
+    };
+    values
+        .iter()
+        .map(|value| meta_text(value).into_string())
+        .filter(|uri| !uri.is_empty())
+        .collect()
+}
+
+/// Returns the URI of a reference with no Zotero URI, from its `id`.
+fn local_uri(id: &str) -> String {
+    let mut out = String::with_capacity(LOCAL_URI.len() + id.len());
+    out.push_str(LOCAL_URI);
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Returns the largest number of bytes that [`encode`] can write. A JSON
+/// string can be six times as long as its text (`\u0001`).
+fn encoded_size(
+    citation_id: &str,
+    citations: &[CitationText<'_>],
+    display: &str,
+    sources: &HashMap<String, Source>,
+) -> usize {
+    let text = |value: &str| value.len().saturating_mul(6);
+    let mut size = 256usize
+        .saturating_add(SCHEMA.len())
+        .saturating_add(text(citation_id))
+        .saturating_add(text(display).saturating_mul(2));
+    for item in citations {
+        let id = item.citation.id.as_str();
+        size = size
+            .saturating_add(128)
+            .saturating_add(text(id))
+            .saturating_add(text(&item.prefix))
+            .saturating_add(text(&item.suffix));
+        size = match sources.get(id) {
+            Some(source) => source
+                .uris
+                .iter()
+                .fold(size.saturating_add(source.item_data.len()), |size, uri| {
+                    size.saturating_add(8).saturating_add(text(uri))
+                }),
+            None => size
+                .saturating_add(LOCAL_URI.len())
+                .saturating_add(id.len().saturating_mul(3)),
+        };
+    }
+    size
+}
+
 /// Returns the instruction of a Zotero citation field:
-/// `ADDIN ZOTERO_ITEM CSL_CITATION {…}`. `item_data` gives the CSL JSON of
-/// a reference, when the document has it. `display` is the visible text of
-/// the citation.
+/// `ADDIN ZOTERO_ITEM CSL_CITATION {…}`. `sources` gives the CSL JSON and
+/// the URIs of a reference, when the document has them. `display` is the
+/// visible text of the citation. Returns `None`, and allocates no
+/// instruction, when the instruction could be larger than `limit` bytes.
 pub(crate) fn encode(
     citation_id: &str,
     citations: &[CitationText<'_>],
     display: &str,
-    item_data: &dyn Fn(&str) -> Option<String>,
-) -> String {
+    sources: &HashMap<String, Source>,
+    limit: usize,
+) -> Option<String> {
+    if encoded_size(citation_id, citations, display, sources) > limit {
+        return None;
+    }
     let mut writer = JsonWriter::new();
     writer.object(|w| {
         w.field_str("citationID", citation_id);
@@ -383,27 +637,44 @@ pub(crate) fn encode(
             w.array(|w| {
                 for text in citations {
                     w.item(|w| {
-                        w.object(|w| citation_item(w, text, item_data));
+                        w.object(|w| citation_item(w, text, sources));
                     });
                 }
             });
         });
         w.field_str("schema", SCHEMA);
     });
-    format!("ADDIN ZOTERO_ITEM CSL_CITATION {}", writer.into_string())
+    Some(format!(
+        "ADDIN ZOTERO_ITEM CSL_CITATION {}",
+        writer.into_string()
+    ))
 }
 
-/// Writes the fields of one item of `citationItems`.
-fn citation_item(
-    w: &mut JsonWriter,
-    text: &CitationText<'_>,
-    item_data: &dyn Fn(&str) -> Option<String>,
-) {
+/// Writes the fields of one item of `citationItems`. Zotero reads
+/// `uris.length` of each item, so each item has a `uris` array.
+fn citation_item(w: &mut JsonWriter, text: &CitationText<'_>, sources: &HashMap<String, Source>) {
     let id = text.citation.id.as_str();
+    let source = sources.get(id);
     w.field_str("id", id);
-    if let Some(data) = item_data(id) {
+    w.field("uris", |w| {
+        w.array(|w| match source.filter(|source| !source.uris.is_empty()) {
+            Some(source) => {
+                for uri in &source.uris {
+                    w.item(|w| {
+                        w.str(uri);
+                    });
+                }
+            }
+            None => {
+                w.item(|w| {
+                    w.str(&local_uri(id));
+                });
+            }
+        });
+    });
+    if let Some(source) = source {
         w.field("itemData", |w| {
-            w.raw(&data);
+            w.raw(&source.item_data);
         });
     }
     let split = split_locator(&text.suffix);
@@ -461,6 +732,14 @@ mod tests {
             (" 42", None, None, " 42"),
             (", p.", None, None, ", p."),
             ("", None, None, ""),
+            (", pp. 42, 45", Some("page"), Some("42, 45"), ""),
+            (
+                ", pp. 42\u{2013}45, 50, and more",
+                Some("page"),
+                Some("42\u{2013}45, 50"),
+                ", and more",
+            ),
+            (", p. 42, 2nd ed.", Some("page"), Some("42"), ", 2nd ed."),
         ];
         for (suffix, label, locator, rest) in cases {
             assert_eq!(
@@ -534,5 +813,116 @@ mod tests {
             "a".repeat(MAX_INSTRUCTION_BYTES)
         );
         assert!(parse(&large, 64, Rules::Native).is_none());
+    }
+
+    #[test]
+    fn integer_ids_stay_exact() {
+        let pandoc = |number: &str| number_text(number, Rules::Pandoc).unwrap().into_string();
+        // The values of Pandoc 3.13 (oracle): an integer wraps in a 64-bit
+        // `Int`, and another number is a `Double`.
+        let cases = [
+            ("9007199254740993", "9007199254740993"),
+            ("12345678901234567890", "-6101065172474983726"),
+            ("1e20", "7766279631452241920"),
+            ("1e400", "0"),
+            ("-9223372036854775809", "9223372036854775807"),
+            ("-3", "-3"),
+            ("-0", "0"),
+            ("5.0", "5"),
+            ("1.5e3", "1500"),
+            ("0.5e1", "5"),
+            ("12.5e-1", "1.25"),
+            ("0.1", "0.1"),
+            ("1e-400", "0.0"),
+            ("1.00000000000000000001", "1.0"),
+            ("12345678901234567.5", "1.2345678901234568e16"),
+        ];
+        for (number, expected) in cases {
+            assert_eq!(pandoc(number), expected, "{number}");
+        }
+        let native = |number: &str| number_text(number, Rules::Native).unwrap().into_string();
+        assert_eq!(native("9007199254740993"), "9007199254740993");
+        assert_eq!(native("12345678901234567890"), "12345678901234567890");
+        assert_eq!(native("-12e2"), "-1200");
+        assert_eq!(native("-0.0"), "0");
+        assert_eq!(native("1e400"), "0");
+        let items = parse(
+            r#"ADDIN CSL_CITATION {"citationItems":[{"id":9007199254740993}]}"#,
+            64,
+            Rules::Pandoc,
+        )
+        .unwrap();
+        assert_eq!(items[0].id.as_str(), "9007199254740993");
+    }
+
+    fn cite(id: &str) -> Citation {
+        Citation {
+            id: id.into(),
+            prefix: Vec::new(),
+            suffix: Vec::new(),
+            mode: CitationMode::NormalCitation,
+            note_num: 0,
+            hash: 0,
+        }
+    }
+
+    fn sources(entries: &[(&str, &str, &[&str])]) -> HashMap<String, Source> {
+        entries
+            .iter()
+            .map(|(id, data, uris)| {
+                (
+                    (*id).to_owned(),
+                    Source {
+                        item_data: (*data).to_owned(),
+                        uris: uris.iter().map(|uri| (*uri).to_owned()).collect(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_written_item_has_uris() {
+        let citations = [cite("a"), cite("b c")];
+        let texts: Vec<_> = citations
+            .iter()
+            .map(|citation| CitationText {
+                citation,
+                prefix: String::new(),
+                suffix: String::new(),
+            })
+            .collect();
+        let known = sources(&[(
+            "a",
+            r#"{"id":"a","type":"book"}"#,
+            &["http://zotero.org/users/1/items/AAA"],
+        )]);
+        let instruction = encode("x", &texts, "(A)", &known, usize::MAX).unwrap();
+        let items = parse(&instruction, 64, Rules::Native).unwrap();
+        assert_eq!(items[0].uris, ["http://zotero.org/users/1/items/AAA"]);
+        assert_eq!(
+            items[1].uris,
+            ["http://zotero.org/users/local/weavon/items/b%20c"]
+        );
+        assert!(items[0].item_data.is_some());
+        // Pandoc 3.13 rules do not read the URIs.
+        let items = parse(&instruction, 64, Rules::Pandoc).unwrap();
+        assert!(items[0].uris.is_empty());
+    }
+
+    #[test]
+    fn encode_checks_the_size_before_it_writes() {
+        let data = format!(r#"{{"id":"a","title":"{}"}}"#, "t".repeat(10_000));
+        let known = sources(&[("a", &data, &[])]);
+        let citation = cite("a");
+        let texts: Vec<_> = (0..100)
+            .map(|_| CitationText {
+                citation: &citation,
+                prefix: String::new(),
+                suffix: String::new(),
+            })
+            .collect();
+        assert!(encode("x", &texts, "(A)", &known, 500_000).is_none());
+        assert!(encode("x", &texts, "(A)", &known, 2_000_000).is_some());
     }
 }

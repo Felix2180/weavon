@@ -65,7 +65,8 @@ impl Inl<'_, '_> {
     /// Parses a CriticMarkup element at the current position
     /// (`x_criticmarkup`): `{++insertion++}`, `{--deletion--}`,
     /// `{~~old~>new~~}`, `{==highlight==}` or `{>>comment<<}`. An element
-    /// with no closer is no element.
+    /// with no closer is no element. A closer with a backslash before it,
+    /// or in a code span, closes nothing.
     pub(super) fn critic(&mut self, out: &mut Vec<Inline>) -> bool {
         let (Some(b1), Some(b2)) = (self.s.byte(self.i + 1), self.s.byte(self.i + 2)) else {
             return false;
@@ -79,11 +80,11 @@ impl Inl<'_, '_> {
             _ => return false,
         };
         let from = self.i + 3;
-        let Some(close) = self.find_pattern(closer, from) else {
+        let Some(close) = self.critic_closer(closer, from) else {
             return false;
         };
         if closer == "~~}" {
-            let Some(arrow) = self.find_pattern("~>", from).filter(|&k| k + 2 <= close) else {
+            let Some(arrow) = self.critic_closer("~>", from).filter(|&k| k + 2 <= close) else {
                 return false;
             };
             let old = self.sub_window(from..arrow, false, Window::Content);
@@ -96,5 +97,60 @@ impl Inl<'_, '_> {
         }
         self.i = close + 3;
         true
+    }
+
+    /// Returns the start of the first `mark` at or after `from` that has no
+    /// backslash before it and is not in a code span. The tables keep the
+    /// last result for each mark, so that an opener with no closer does not
+    /// scan the rest of the text again.
+    fn critic_closer(&mut self, mark: &'static str, from: usize) -> Option<usize> {
+        let end = self.s.hi.checked_sub(mark.len())?;
+        self.widened(|inl| {
+            let tables = Rc::clone(&inl.ix.tables);
+            if let Some(&(start, result)) = tables.borrow().critic_closers.get(mark)
+                && from >= start
+                && result.is_none_or(|r| r >= from)
+            {
+                return result;
+            }
+            let result = inl.scan_critic_closer(mark, from);
+            tables
+                .borrow_mut()
+                .critic_closers
+                .insert(mark, (from, result));
+            result
+        })
+        .filter(|k| *k <= end)
+    }
+
+    /// Scans the whole buffer from `from` for `mark`. A backslash escapes
+    /// the next character, and a code span ends where the code parse ends
+    /// it.
+    fn scan_critic_closer(&mut self, mark: &str, from: usize) -> Option<usize> {
+        let mut k = from;
+        loop {
+            let candidate = self.find_pattern_in_buffer(mark, k)?;
+            let bytes = self.s.bytes();
+            let Some(rel) = bytes[k..candidate]
+                .iter()
+                .position(|&b| b == b'\\' || b == b'`')
+            else {
+                return Some(candidate);
+            };
+            crate::step(rel + 1);
+            let at = k + rel;
+            if bytes[at] == b'\\' {
+                k = self.s.next_pos(at + 1);
+                continue;
+            }
+            let mut n = 0;
+            while bytes.get(at + n) == Some(&b'`') {
+                n += 1;
+            }
+            k = (1..=n)
+                .rev()
+                .find_map(|size| self.code_closer(at + n - 1, size).map(|end| end + size))
+                .unwrap_or(at + n);
+        }
     }
 }

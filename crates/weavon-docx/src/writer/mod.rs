@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
-use weavon_ast::{Block, Pandoc};
+use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::stringify_meta;
 use weavon_core::{
     BinaryWriter, BlockHash, Context, Error, Extension, OfficeFamily, OfficeShadow, Result,
@@ -101,7 +101,7 @@ impl BinaryWriter for DocxWriter {
                         !matches!(value, weavon_ast::MetaValue::MetaBool(false))
                     }));
         let citation_items = if live_citations {
-            crate::csl::item_data(&doc.meta, context)
+            crate::csl::sources(&doc.meta, context)
         } else {
             HashMap::new()
         };
@@ -146,7 +146,13 @@ impl BinaryWriter for DocxWriter {
             } else {
                 HashMap::new()
             },
+            caption_bookmarks: HashMap::new(),
+            used_bookmarks: HashSet::new(),
+            ref_targets: HashSet::new(),
         };
+        if native {
+            renderer.plan_bookmarks(&doc.blocks);
+        }
         let document = renderer.document(doc, &reference.section)?;
         renderer.finish(reference, document, &doc.meta, clock)
     }
@@ -209,20 +215,32 @@ struct Renderer<'a> {
     /// Native mode with `docx-live-fields`: live citation, `REF` and `SEQ`
     /// fields.
     live_citations: bool,
-    /// The CSL JSON of each reference in the metadata, by `id`, for the
-    /// `itemData` of live citation fields.
-    citation_items: HashMap<String, String>,
+    /// The CSL JSON and the Zotero URIs of each reference in the metadata,
+    /// by `id`, for live citation fields.
+    citation_items: HashMap<String, crate::csl::Source>,
     /// The number of live citation fields so far.
     citation_count: usize,
     /// With live fields: the identifiers that an internal link can refer to
     /// with a `REF` field.
     cross_refs: HashMap<String, CrossRef>,
+    /// Native mode: the name of the bookmark around the caption label of
+    /// each figure or table, by identifier. A `REF` field to the figure or
+    /// table uses this bookmark.
+    caption_bookmarks: HashMap<String, String>,
+    /// Native mode: the bookmark names of the identifiers of the document
+    /// and of the caption labels, so that a new name is not one of them.
+    used_bookmarks: HashSet<String>,
+    /// Native mode: the bookmarks of the `REF` and `PAGEREF` fields of the
+    /// document. A caption that starts with such a bookmark gets its label
+    /// again, because the field shows the label.
+    ref_targets: HashSet<String>,
 }
 
 /// The target of a live `REF` field.
 enum CrossRef {
     /// A figure or a table with a numbered caption. The field shows the
-    /// caption label, for example `Figure 1`.
+    /// caption label, for example `Figure 1`, from the bookmark of
+    /// [`Renderer::caption_bookmarks`].
     Caption,
     /// A heading. The field shows the heading text.
     Heading(weavon_ast::Text),
@@ -330,6 +348,91 @@ impl Renderer<'_> {
         }
     }
 
+    /// Native mode: records the bookmark name of each identifier, and
+    /// plans the name of the bookmark around each caption label. A caption
+    /// that starts with anchors uses the first anchor. Another caption gets
+    /// `ref_` and its identifier, with a number when a heading or another
+    /// element has that bookmark name already: `ref_sales_2`.
+    fn plan_bookmarks(&mut self, blocks: &[Block]) {
+        struct Plan {
+            ids: Vec<String>,
+            captions: Vec<(String, Option<String>)>,
+            ref_targets: HashSet<String>,
+        }
+        impl weavon_ast::walk::Visitor for Plan {
+            fn block(&mut self, block: &Block) {
+                let caption = match block {
+                    Block::Figure(b) => Some((&b.0.id, &b.1)),
+                    Block::Table(table) => Some((&table.attr.id, &table.caption)),
+                    _ => None,
+                };
+                if let Some((id, caption)) = caption
+                    && !id.is_empty()
+                    && !caption.long.is_empty()
+                {
+                    let anchor = tables::caption_anchors(caption)
+                        .first()
+                        .map(|a| (*a).to_owned());
+                    self.captions.push((id.to_string(), anchor));
+                }
+                if let Some(id) = block_id(block)
+                    && !id.is_empty()
+                {
+                    self.ids.push(id.to_owned());
+                }
+            }
+            fn inline(&mut self, inline: &Inline) {
+                if let Inline::Span(b) = inline
+                    && b.0.has_class("word-field")
+                    && let Some((_, name, _)) = b.0.get("instruction").and_then(inlines::ref_target)
+                {
+                    self.ref_targets.insert(name.to_owned());
+                }
+                let id = match inline {
+                    Inline::Span(b) => &b.0.id,
+                    Inline::Link(b) | Inline::Image(b) => &b.0.id,
+                    Inline::Code(b) => &b.0.id,
+                    _ => return,
+                };
+                if !id.is_empty() {
+                    self.ids.push(id.to_string());
+                }
+            }
+        }
+        let mut plan = Plan {
+            ids: Vec::new(),
+            captions: Vec::new(),
+            ref_targets: HashSet::new(),
+        };
+        for block in blocks {
+            weavon_ast::walk::Walkable::query(block, &mut plan);
+        }
+        for id in &plan.ids {
+            let name = self.bookmark_target(id);
+            self.used_bookmarks.insert(name);
+        }
+        for (id, anchor) in plan.captions {
+            let name = match anchor {
+                Some(anchor) => anchor,
+                None => self.unique_bookmark(&format!("ref_{id}")),
+            };
+            self.caption_bookmarks.entry(id).or_insert(name);
+        }
+        self.ref_targets = plan.ref_targets;
+    }
+
+    /// Returns `base`, or `base` with a number, so that its bookmark name
+    /// is new in the document, and records the bookmark name.
+    fn unique_bookmark(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut number = 1usize;
+        while !self.used_bookmarks.insert(self.bookmark_target(&name)) {
+            number += 1;
+            name = format!("{base}_{number}");
+        }
+        name
+    }
+
     fn bookmark(&mut self, out: &mut Xml, name: &str) -> Option<u64> {
         if name.is_empty() {
             return None;
@@ -411,6 +514,18 @@ impl Replay {
         let xml = Arc::clone(originals.get(*index)?);
         *index += 1;
         Some(xml)
+    }
+}
+
+/// Returns the identifier of a block with attributes.
+fn block_id(block: &Block) -> Option<&str> {
+    match block {
+        Block::Header(b) => Some(&b.1.id),
+        Block::Div(b) => Some(&b.0.id),
+        Block::Figure(b) => Some(&b.0.id),
+        Block::CodeBlock(b) => Some(&b.0.id),
+        Block::Table(table) => Some(&table.attr.id),
+        _ => None,
     }
 }
 

@@ -23,6 +23,22 @@ fn starts_with_entity(rest: &str) -> bool {
     weavon_core::shared::named_entity(&rest[..=end]).is_some()
 }
 
+/// Returns `true` when the two characters `a` and `b` make a CriticMarkup
+/// mark with a brace: after `{` when `opener` is true (`{++`, `{--`,
+/// `{~~`, `{>>`, `{==`), or before `}` otherwise (`++}`, `--}`, `~~}`,
+/// `<<}`, `==}`).
+fn is_critic_mark(a: Option<char>, b: Option<char>, opener: bool) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) if a == b => match a {
+            '+' | '-' | '~' | '=' => true,
+            '>' => opener,
+            '<' => !opener,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn unsmart(c: char) -> Option<&'static str> {
     Some(match c {
         '‘' | '’' => "'",
@@ -84,6 +100,7 @@ impl W<'_> {
         // MDX reads `{` as the start of an expression and `<` as the start
         // of a component. The text of a `Str` is never a component.
         let mdx_safe = self.has(Extension::XMdxSafe);
+        let critic = self.has(Extension::XCriticmarkup);
         let chars: Vec<char> = text.chars().collect();
         let offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
         let mut out = Text::with_capacity(text.len() + 8);
@@ -122,6 +139,17 @@ impl W<'_> {
                 '{' | '}' | '<' if mdx_safe => {
                     out.push('\\');
                     out.push(c);
+                }
+                // With `x_criticmarkup`, the text `{++` would open an
+                // element, and `++}` would close one.
+                '{' if critic && is_critic_mark(next, chars.get(i + 2).copied(), true) => {
+                    out.push_str("\\{");
+                }
+                '}' if critic
+                    && i >= 2
+                    && is_critic_mark(chars.get(i - 2).copied(), prev, false) =>
+                {
+                    out.push_str("\\}");
                 }
                 '<' if escapable => out.push_str("\\<"),
                 '<' => out.push_str("&lt;"),

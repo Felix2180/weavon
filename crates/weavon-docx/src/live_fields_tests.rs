@@ -1124,3 +1124,368 @@ fn compat_docx_output_has_no_native_fields_or_revisions() {
     let without = write(&plain, &WriterOptions::default(), &mut Context::pure());
     assert_eq!(document_xml(&without), xml);
 }
+
+const CAPTION_STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>"#;
+
+/// Returns the name of each bookmark and the XML between its start and
+/// its end.
+fn bookmark_ranges(xml: &str) -> Vec<(String, String)> {
+    xml.split("<w:bookmarkStart ")
+        .skip(1)
+        .map(|piece| {
+            let id = attribute_values(piece, "w:id").remove(0);
+            let name = attribute_values(piece, "w:name").remove(0);
+            let end = format!("<w:bookmarkEnd w:id=\"{id}\"");
+            let inner = piece.split(end.as_str()).next().unwrap_or_default();
+            (name, inner.to_owned())
+        })
+        .collect()
+}
+
+/// Checks that the bookmark of each `REF` field contains a `SEQ` field
+/// and its label, so that Word shows the label when it updates the field.
+fn assert_refs_show_labels(xml: &str, count: usize) {
+    let ranges = bookmark_ranges(xml);
+    let names: Vec<_> = ranges.iter().map(|(name, _)| name.as_str()).collect();
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+    let refs: Vec<_> = instructions(xml)
+        .into_iter()
+        .filter(|field| field.starts_with("REF "))
+        .collect();
+    assert_eq!(refs.len(), count, "{xml}");
+    for field in refs {
+        let target = field.split_whitespace().nth(1).unwrap().to_owned();
+        let range = ranges
+            .iter()
+            .find(|(name, _)| *name == target)
+            .map(|(_, range)| range.as_str())
+            .unwrap_or_else(|| panic!("{target}: {names:?}"));
+        assert!(range.contains("SEQ "), "{target}: {range}");
+        assert!(range.contains("Table"), "{target}: {range}");
+    }
+}
+
+#[test]
+fn ref_fields_keep_the_word_caption_label_bookmark() {
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let caption = |content: String| {
+        format!(r#"<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>{content}</w:p>"#)
+    };
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let complex = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> SEQ Table \* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let body = [
+        field("see", &[" REF _Ref1 \\h "], "Table 1"),
+        field("and", &[" REF \"_Ref2\" \\h "], "Table 2"),
+        table.to_owned(),
+        caption(format!(
+            r#"<w:bookmarkStart w:id="1" w:name="_Ref1"/>{}<w:fldSimple w:instr=" SEQ Table \* ARABIC "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:bookmarkEnd w:id="1"/>{}"#,
+            run("Table "),
+            run(": First")
+        )),
+        table.to_owned(),
+        caption(format!(
+            r#"<w:bookmarkStart w:id="2" w:name="_Ref2"/>{}{complex}<w:bookmarkEnd w:id="2"/>{}"#,
+            run("Table "),
+            run(": Second")
+        )),
+    ]
+    .concat();
+    let parts = Parts {
+        styles: CAPTION_STYLES,
+        ..Parts::default()
+    };
+    let bytes = docx(&body, &parts);
+    let doc = read_native(&bytes, TrackChanges::AcceptChanges);
+    // With and without live fields, each `REF` field shows a label.
+    for doc in [live(doc.blocks.clone()), doc.clone()] {
+        let xml = document_xml(&write_native(&doc));
+        assert_refs_show_labels(&xml, 2);
+        assert_eq!(xml.matches("SEQ Table").count(), 2, "{xml}");
+        // The second round trip keeps the label bookmarks.
+        let back = read_native(&write_native(&doc), TrackChanges::AcceptChanges);
+        let xml = document_xml(&write_native(&Pandoc {
+            meta: doc.meta.clone(),
+            blocks: back.blocks,
+        }));
+        assert_refs_show_labels(&xml, 2);
+    }
+}
+
+#[test]
+fn caption_bookmarks_do_not_take_the_name_of_another_element() {
+    let caption = |text: &str| Caption {
+        short: None,
+        long: vec![Block::Plain(words(text))],
+    };
+    let doc = live(vec![
+        Block::header(1, Attr::new("ref_sales", vec![], vec![]), words("Sales")),
+        Block::Para(
+            [
+                vec![link("Figure 1", "#sales")],
+                words(" and "),
+                vec![link("Sales", "#ref_sales")],
+            ]
+            .concat(),
+        ),
+        Block::figure(
+            Attr::new("sales", vec![], vec![]),
+            caption("Sales chart"),
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                words("Chart"),
+                Target::new(GIF, Text::default()),
+            )])],
+        ),
+    ]);
+    let xml = document_xml(&write_native(&doc));
+    let ranges = bookmark_ranges(&xml);
+    let names: Vec<_> = ranges.iter().map(|(name, _)| name.clone()).collect();
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+    let refs: Vec<_> = instructions(&xml)
+        .into_iter()
+        .filter(|field| field.starts_with("REF "))
+        .collect();
+    assert_eq!(refs.len(), 2, "{xml}");
+    let range = |target: &str| {
+        ranges
+            .iter()
+            .find(|(name, _)| name == target)
+            .map(|(_, range)| range.clone())
+            .unwrap_or_else(|| panic!("{target}: {names:?}"))
+    };
+    let figure = refs[0].split_whitespace().nth(1).unwrap();
+    assert!(range(figure).contains("SEQ Figure"), "{xml}");
+    let heading = refs[1].split_whitespace().nth(1).unwrap();
+    assert_ne!(figure, heading);
+    assert!(!range(heading).contains("SEQ"), "{xml}");
+    assert!(range(heading).contains("Sales"), "{xml}");
+}
+
+#[test]
+fn native_numbering_does_not_add_a_second_seq_field() {
+    let seq = Inline::span(
+        Attr::new(
+            "",
+            vec!["word-field".into()],
+            vec![("instruction".into(), r"SEQ Figure \* ARABIC".into())],
+        ),
+        vec![Inline::Str("1".into())],
+    );
+    let caption = Caption {
+        short: None,
+        long: vec![Block::Plain(
+            [words("Figure "), vec![seq], words(": Text")].concat(),
+        )],
+    };
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::figure(
+            Attr::new("fig", vec![], vec![]),
+            caption,
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                words("Chart"),
+                Target::new(GIF, Text::default()),
+            )])],
+        )],
+    };
+    let mut options = WriterOptions::default();
+    options.extensions.enable(Extension::NativeNumbering);
+    for doc in [doc.clone(), live(doc.blocks.clone())] {
+        let xml = document_xml(&write(&doc, &options, &mut native()));
+        assert_eq!(xml.matches("SEQ Figure").count(), 1, "{xml}");
+    }
+}
+
+/// Checks that each part of each field is in a `w:ins` or `w:del` element.
+fn assert_fields_in_changes(xml: &str) {
+    let mut depth = 0usize;
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        if rest.starts_with("<w:ins ") || rest.starts_with("<w:del ") {
+            depth += 1;
+        } else if rest.starts_with("</w:ins>") || rest.starts_with("</w:del>") {
+            depth -= 1;
+        } else if rest.starts_with("<w:fldChar") || rest.starts_with("<w:instrText") {
+            assert!(depth > 0, "{xml}");
+        }
+        rest = &rest[1..];
+    }
+}
+
+#[test]
+fn tracked_changes_hold_the_whole_live_field() {
+    let cite = |id: &str| {
+        Inline::cite(
+            vec![citation(id, "", "", CitationMode::NormalCitation)],
+            words("(Smith 2020)"),
+        )
+    };
+    let doc = live(vec![Block::Para(vec![
+        change("insertion", Some("Ada"), vec![cite("smith")]),
+        Inline::Space,
+        change(
+            "deletion",
+            Some("Ada"),
+            vec![Inline::Str("old".into()), Inline::Space, cite("jones")],
+        ),
+    ])]);
+    let xml = document_xml(&write_native(&doc));
+    assert_fields_in_changes(&xml);
+    let deletion = xml.split("<w:del ").nth(1).unwrap();
+    let deletion = deletion.split("</w:del>").next().unwrap();
+    assert!(deletion.contains("<w:delInstrText"), "{deletion}");
+    assert!(!deletion.contains("<w:instrText"), "{deletion}");
+    assert_eq!(deletion.matches("w:fldCharType=").count(), 3, "{deletion}");
+    let insertion = xml.split("<w:ins ").nth(1).unwrap();
+    let insertion = insertion.split("</w:ins>").next().unwrap();
+    assert_eq!(
+        insertion.matches("w:fldCharType=").count(),
+        3,
+        "{insertion}"
+    );
+    // Accepting the changes keeps the inserted citation only.
+    let accepted = read_native(&write_native(&doc), TrackChanges::AcceptChanges);
+    let found = cites(&accepted);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0[0].id.as_str(), "smith");
+    let rejected = read_native(&write_native(&doc), TrackChanges::RejectChanges);
+    let found = cites(&rejected);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0[0].id.as_str(), "jones");
+}
+
+#[test]
+fn zotero_uris_survive_a_round_trip() {
+    let instruction = r#" ADDIN ZOTERO_ITEM CSL_CITATION {"citationID":"x","citationItems":[{"id":3,"uris":["http://zotero.org/users/9/items/ABCD"],"itemData":{"id":3,"type":"book","title":"T"}},{"id":"b","itemData":{"id":"b","type":"book","title":"U"}}]} "#;
+    let bytes = docx(&field("cite", &[instruction], "(A; B)"), &Parts::default());
+    let doc = read_native(&bytes, TrackChanges::AcceptChanges);
+    let xml = document_xml(&write_native(&live(doc.blocks.clone())));
+    // Without the references, each item has a local URI.
+    let uris = |xml: &str| -> Vec<Vec<String>> {
+        let field = instructions(xml).remove(0);
+        crate::csl::parse(&field, 64, crate::csl::Rules::Native)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.uris)
+            .collect()
+    };
+    assert_eq!(
+        uris(&xml),
+        [
+            vec!["http://zotero.org/users/local/weavon/items/3".to_owned()],
+            vec!["http://zotero.org/users/local/weavon/items/b".to_owned()],
+        ]
+    );
+    let mut with_meta = live(doc.blocks);
+    with_meta
+        .meta
+        .insert("references", doc.meta.get("references").unwrap().clone());
+    let xml = document_xml(&write_native(&with_meta));
+    assert_eq!(
+        uris(&xml),
+        [
+            vec!["http://zotero.org/users/9/items/ABCD".to_owned()],
+            vec!["http://zotero.org/users/local/weavon/items/b".to_owned()],
+        ]
+    );
+    // The URIs are not CSL variables: `itemData` has no `uris`.
+    let field = instructions(&xml).remove(0);
+    let items = crate::csl::parse(&field, 64, crate::csl::Rules::Native).unwrap();
+    assert!(!items[0].item_data.as_deref().unwrap().contains("uris"));
+}
+
+#[test]
+fn quoted_ref_targets_match_their_bookmark() {
+    let anchor = Inline::span(Attr::new("_Ref9", vec!["anchor".into()], vec![]), vec![]);
+    let field = Inline::span(
+        Attr::new(
+            "",
+            vec!["word-field".into()],
+            vec![("instruction".into(), r#"PAGEREF "_Ref9" \h"#.into())],
+        ),
+        vec![Inline::Str("3".into())],
+    );
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![anchor, Inline::Str("x".into()), field])],
+    };
+    let xml = document_xml(&write_native(&doc));
+    let bookmarks = attribute_values(&xml, "w:name");
+    let fields = instructions(&xml);
+    assert_eq!(fields.len(), 1, "{xml}");
+    let target = fields[0].split_whitespace().nth(1).unwrap();
+    assert!(!target.contains('"'), "{target}");
+    assert!(
+        bookmarks.iter().any(|name| name == target),
+        "{target}: {bookmarks:?}"
+    );
+}
+
+#[test]
+fn a_too_large_field_instruction_keeps_its_result() {
+    let large = "x".repeat(crate::csl::MAX_INSTRUCTION_BYTES);
+    let body = field("ref", &[" REF _Ref1 \\h ", &large], "Figure 1");
+    let doc = read_native(&docx(&body, &Parts::default()), TrackChanges::AcceptChanges);
+    assert!(spans(&doc, "word-field").is_empty());
+    assert_eq!(paragraph_cites(&doc), [Err("ref Figure 1".into())]);
+}
+
+#[test]
+fn literal_criticmarkup_text_in_word_stays_text() {
+    let body = [
+        r#"<w:p><w:r><w:t>{++text++} and {==x==}</w:t></w:r></w:p>"#,
+        r#"<w:p><w:ins w:id="1" w:author="Ada"><w:r><w:t>a++}b</w:t></w:r></w:ins></w:p>"#,
+    ]
+    .concat();
+    let doc = read_native(&docx(&body, &Parts::default()), TrackChanges::AllChanges);
+    let markdown = write_markdown(&doc);
+    let back = read_markdown(&markdown);
+    assert_eq!(back.blocks[0], doc.blocks[0], "{markdown}");
+    // CriticMarkup has no author, so only the text of the change stays.
+    let inserted: Vec<_> = spans(&back, "insertion")
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect();
+    assert_eq!(inserted, [vec![Inline::Str("a++}b".into())]], "{markdown}");
+}
+
+#[test]
+fn compound_page_locators_round_trip() {
+    let source = "---\ndocx-live-fields: true\n---\n\nSee [@smith, pp. 42, 45] and [@lee, pp. 42\u{2013}45, 50, and more].\n";
+    let bytes = write_native(&read_markdown(source));
+    let fields = instructions(&document_xml(&bytes));
+    let locators: Vec<_> = fields
+        .iter()
+        .map(|field| {
+            let items = crate::csl::parse(field, 64, crate::csl::Rules::Native).unwrap();
+            (items[0].locator.clone(), items[0].suffix.clone())
+        })
+        .collect();
+    assert_eq!(
+        locators,
+        [
+            (Some("42, 45".to_owned()), None),
+            (
+                Some("42\u{2013}45, 50".to_owned()),
+                Some(", and more".to_owned())
+            ),
+        ]
+    );
+    let back = read_native(&bytes, TrackChanges::AcceptChanges);
+    let markdown = write_markdown(&Pandoc {
+        meta: Meta::default(),
+        blocks: back.blocks,
+    });
+    assert_eq!(
+        markdown,
+        "See [@smith, pp. 42, 45] and [@lee, pp. 42--45, 50, and more].\n"
+    );
+}

@@ -235,6 +235,13 @@ impl W<'_> {
                 skip = end + 1;
                 at_start = false;
                 out += self.critic_note(range, note)?;
+                // The end mark can hold other marks, such as the end of
+                // another comment or a bookmark anchor. They stay.
+                if let Some(Inline::Span(mark)) = inlines.get(end)
+                    && !mark.1.is_empty()
+                {
+                    out += self.inline_list(&mark.1, false)?;
+                }
                 continue;
             }
             let doc = match inline {
@@ -1350,28 +1357,24 @@ impl W<'_> {
 
     /// Renders a comment as CriticMarkup: `{==range==}{>>note<<}`, or
     /// `{>>note<<}` when the range is empty. A highlight that covers the
-    /// whole range is the `{==…==}` form itself.
+    /// whole range is the `{==…==}` form itself. A highlight of a part of
+    /// the range stays a highlight in the range.
     fn critic_note(&mut self, range: &[Inline], note: &[Inline]) -> Result<Doc> {
         let note = literal("{>>") + self.inline_list(note, false)? + literal("<<}");
         if range.is_empty() {
             return Ok(note);
         }
-        // The `{==…==}` form is the highlight, so a highlight span in the
-        // range gives only its content.
-        let range: Vec<Inline> = range
-            .iter()
-            .flat_map(|inline| match inline {
-                Inline::Span(b)
-                    if b.0.id.is_empty()
-                        && b.0.attributes.is_empty()
-                        && b.0.classes.as_slice() == ["mark"] =>
-                {
-                    b.1.clone()
-                }
-                inline => vec![inline.clone()],
-            })
-            .collect();
-        let range = self.inline_list(&range, false)?;
+        let range = match range {
+            [Inline::Span(b)]
+                if b.0.id.is_empty()
+                    && b.0.attributes.is_empty()
+                    && b.0.classes.as_slice() == ["mark"] =>
+            {
+                b.1.as_slice()
+            }
+            range => range,
+        };
+        let range = self.inline_list(range, false)?;
         Ok(literal("{==") + range + literal("==}") + note)
     }
 

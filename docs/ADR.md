@@ -1124,8 +1124,15 @@ and the [local licence](../third_party/licences/typst-codex.txt).
       a numbered table, or a heading with the same text. The native reader
       reads Zotero and Mendeley citation fields back into citations, and
       keeps `REF`, `PAGEREF` and `SEQ` fields as `word-field` spans that the
-      writer writes again. Compat mode reads citation fields with the rules
-      of Pandoc 3.13.
+      writer writes again. Each citation item has a `uris` array: the
+      Zotero URIs that the reader keeps in the reference, or a local URI.
+      The bookmark of a caption label contains the label and its `SEQ`
+      field, so that a `REF` field shows the label after Word updates it.
+      In a tracked change, the whole field is in the change element. With
+      `x_criticmarkup`, the Markdown writer escapes literal CriticMarkup
+      marks, and the reader skips escaped closers and closers in code.
+      Compat mode reads citation fields with the rules of Pandoc 3.13,
+      also for integer `id` values larger than 2^53.
   13. **Embedding controls and determinism.** `CancelToken` is an atomic flag
       that the pipeline checks at each `Context::check_deadline()` point.
       `ProgressSink` gets stage events (read, filter, citeproc, write) and the
