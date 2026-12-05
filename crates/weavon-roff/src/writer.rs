@@ -471,21 +471,20 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 self.blocks(value, &mut text, Lead::Bare, level + 1)?;
                 Val::text(text.trim_end_matches('\n'))
             }
-            MetaValue::MetaList(value) => Val::List(
-                value
-                    .iter()
-                    .map(|value| self.meta(value, level + 1))
-                    .collect::<Result<_>>()?,
-            ),
-            MetaValue::MetaMap(value) => Val::Map(Vars(
-                value
-                    .iter()
-                    .map(|(key, value)| {
-                        self.meta(value, level + 1)
-                            .map(|value| (key.to_string(), value))
-                    })
-                    .collect::<Result<_>>()?,
-            )),
+            MetaValue::MetaList(value) => {
+                let mut out = Vec::with_capacity(value.len());
+                for item in value {
+                    out.push(self.meta(item, level + 1)?);
+                }
+                Val::List(out)
+            }
+            MetaValue::MetaMap(value) => {
+                let mut out = Vars::new();
+                for (key, item) in value {
+                    out.0.insert(key.to_string(), self.meta(item, level + 1)?);
+                }
+                Val::Map(out)
+            }
         })
     }
 

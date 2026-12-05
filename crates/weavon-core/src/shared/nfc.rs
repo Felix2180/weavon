@@ -9,6 +9,8 @@
 //! marks, then canonical composition. Hangul syllables use the arithmetic
 //! rule of the Unicode Standard (section 3.12).
 
+use weavon_ast::sort::SortCold;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -239,7 +241,7 @@ fn decompose(tables: &Tables, c: char, out: &mut Vec<(char, u8)>) {
 /// Sorts each run of characters with a combining class that is not zero, by class.
 fn order(chars: &mut [(char, u8)]) {
     for run in chars.split_mut(|&(_, class)| class == 0) {
-        run.sort_by_key(|&(_, class)| class);
+        run.sort_cold_by_key(|&(_, class)| class);
     }
 }
 

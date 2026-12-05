@@ -768,11 +768,11 @@ pub(crate) fn scan_whitespace_table(
 
     // Inspect a bounded lookahead window from `anchor` to discover the column
     // tracks cleanly in O(1).
-    let look_end = (anchor + 16).min(lines.len());
     let mut window_end = anchor + 1;
-    while window_end < look_end {
-        let line = &lines[window_end];
-        let prev = &lines[window_end - 1];
+    let Some(lookahead) = lines.get(anchor..(anchor + 16).min(lines.len())) else {
+        return TableScan::None;
+    };
+    for [prev, line] in lookahead.array_windows::<2>() {
         if prev.y - line.y > 2.5 * line.size.max(prev.size)
             || line.size >= 1.18 * body
             || is_caption_text(&line.text())
@@ -782,23 +782,22 @@ pub(crate) fn scan_whitespace_table(
         window_end += 1;
     }
 
-    let max_spans = lines[anchor..window_end]
-        .iter()
-        .map(|l| l.spans.len())
-        .max()
-        .unwrap_or(0);
+    let Some(window) = lines.get(anchor..window_end) else {
+        return TableScan::None;
+    };
+    let max_spans = window.iter().map(|l| l.spans.len()).max().unwrap_or(0);
     if max_spans < 2 {
         return TableScan::None;
     }
 
     // Prefer the highest span count that appears on at least 2 aligned lines,
     // falling back to `lines[anchor].spans.len()`.
-    let mut target_cols = lines[anchor].spans.len();
+    let Some(anchor_line) = window.first() else {
+        return TableScan::None;
+    };
+    let mut target_cols = anchor_line.spans.len();
     for cand in (2..=max_spans).rev() {
-        let matching: Vec<&Line<'_>> = lines[anchor..window_end]
-            .iter()
-            .filter(|l| l.spans.len() == cand)
-            .collect();
+        let matching: Vec<&Line<'_>> = window.iter().filter(|l| l.spans.len() == cand).collect();
         if matching.len() >= 2 {
             target_cols = cand;
             break;
@@ -806,7 +805,7 @@ pub(crate) fn scan_whitespace_table(
     }
 
     // Build column tracks from lines in the window with `target_cols` spans.
-    let template_lines: Vec<&Line<'_>> = lines[anchor..window_end]
+    let template_lines: Vec<&Line<'_>> = window
         .iter()
         .filter(|l| l.spans.len() == target_cols)
         .collect();
@@ -817,9 +816,9 @@ pub(crate) fn scan_whitespace_table(
         .map(|c| (seed.span_start(c), seed.span_end(c)))
         .collect();
     for line in template_lines.iter().skip(1) {
-        let aligned = (0..target_cols).all(|c| {
-            let start_near = (line.span_start(c) - tracks[c].0).abs() <= 2.0 * line.size;
-            let overlaps = line.span_start(c) < tracks[c].1 && line.span_end(c) > tracks[c].0;
+        let aligned = tracks.iter().enumerate().all(|(c, &(left, right))| {
+            let start_near = (line.span_start(c) - left).abs() <= 2.0 * line.size;
+            let overlaps = line.span_start(c) < right && line.span_end(c) > left;
             start_near || overlaps
         });
         if aligned {
@@ -845,27 +844,28 @@ pub(crate) fn scan_whitespace_table(
 
     let k = tracks.len();
     let mut bounds = Vec::with_capacity(k + 1);
-    bounds.push(tracks[0].0);
-    for pair in tracks.windows(2) {
-        bounds.push((pair[0].1 + pair[1].0) * 0.5);
+    let (Some(&(left, _)), Some(&(_, right))) = (tracks.first(), tracks.last()) else {
+        return TableScan::None;
+    };
+    bounds.push(left);
+    for &[(_, prev_right), (next_left, _)] in tracks.array_windows::<2>() {
+        bounds.push((prev_right + next_left) * 0.5);
     }
-    bounds.push(tracks[k - 1].1);
+    bounds.push(right);
 
     type SpanPlacement = (usize, usize, usize);
     // Scan rows from `start` forward using track mapping.
     let mut mapped_rows: Vec<(usize, Vec<SpanPlacement>)> = Vec::new();
-    let mut end = start;
-    while end < lines.len() {
-        let line = &lines[end];
-        if end > start {
-            let prev = &lines[end - 1];
-            if prev.y - line.y > 2.5 * line.size.max(prev.size)
+    let mut previous: Option<&Line<'_>> = None;
+    for (line_index, line) in lines.iter().enumerate().skip(start) {
+        if previous.is_some_and(|prev| {
+            prev.y - line.y > 2.5 * line.size.max(prev.size)
                 || line.size >= 1.18 * body
                 || is_caption_text(&line.text())
-            {
-                break;
-            }
+        }) {
+            break;
         }
+        previous = Some(line);
         if line.spans.is_empty() || line.spans.len() > k {
             break;
         }
@@ -903,14 +903,13 @@ pub(crate) fn scan_whitespace_table(
         // A 1-span line after `anchor` is only allowed if it stays strictly
         // inside a single track (potential centered rowspan label) or is a
         // bold interior subheader.
-        if line.spans.len() == 1 && end > anchor {
+        if line.spans.len() == 1 && line_index > anchor {
             let (_, c0, c1) = placements[0];
             if c0 != c1 && !line.bold() {
                 break;
             }
         }
-        mapped_rows.push((end, placements));
-        end += 1;
+        mapped_rows.push((line_index, placements));
     }
 
     // Trim trailing 1-span lines so we never absorb body paragraphs after a table.
@@ -1085,9 +1084,9 @@ pub(crate) fn scan_whitespace_table(
             if let Some(cell) = slot {
                 cell.col_span = cell.col_span.clamp(1, k - c);
                 cell.row_span = cell.row_span.clamp(1, section_end - r);
-                for occ_row in &mut occupied[r..r + cell.row_span] {
-                    for occ_slot in &mut occ_row[c..c + cell.col_span] {
-                        *occ_slot = true;
+                for occ_row in occupied.iter_mut().skip(r).take(cell.row_span) {
+                    if let Some(slots) = occ_row.get_mut(c..c + cell.col_span) {
+                        slots.fill(true);
                     }
                 }
             }
@@ -1209,9 +1208,9 @@ pub(crate) fn scan_whitespace_table(
                     {
                         rs += 1;
                     }
-                    for cov_row in &mut covered[ri..ri + rs] {
-                        for slot in &mut cov_row[c..c + cs] {
-                            *slot = true;
+                    for cov_row in covered.iter_mut().skip(ri).take(rs) {
+                        if let Some(slots) = cov_row.get_mut(c..c + cs) {
+                            slots.fill(true);
                         }
                     }
                     let plain_refs: Vec<&TextRun> = cell.runs.iter().map(|&(run, _)| run).collect();
@@ -1246,8 +1245,11 @@ pub(crate) fn scan_whitespace_table(
         out
     };
 
-    let head = build_section(&collapsed[..head_rows], true);
-    let body_rows = build_section(&collapsed[head_rows..], false);
+    let Some((head, body_rows)) = collapsed.split_at_checked(head_rows) else {
+        return TableScan::None;
+    };
+    let head = build_section(head, true);
+    let body_rows = build_section(body_rows, false);
     *cells_left -= budget_cells;
     let table = Table {
         attr: Attr::default(),

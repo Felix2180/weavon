@@ -17,7 +17,7 @@ weavon-data = { workspace = true }
 flate2 = { workspace = true }
 
 [build-dependencies]
-flate2 = { workspace = true }
+weavon-buildutil.workspace = true
 
 # The CPU time of the process for tests/time.rs. `ps` is refused in the
 # build sandbox.

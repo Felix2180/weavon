@@ -125,6 +125,10 @@ jobs:
             # 16 KiB ELF LOAD alignment also allows direct execution on Android arm64-v8a.
             export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384"
           fi
+          if [[ "$TARGET" == aarch64-* ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/="
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
           if [[ "$TARGET" == *-apple-darwin ]]; then
             [[ "$(otool -l "target/$TARGET/dist/weavon")" == *LC_DYLD_CHAINED_FIXUPS* ]] \
@@ -244,6 +248,10 @@ jobs:
             echo "unsupported C ABI target: $TARGET"
             exit 1
           fi
+          if [[ "$TARGET" == aarch64-* ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/="
           cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
           cname="weavon-c-${GITHUB_REF_NAME}-$TARGET"
           mkdir -p "$cname/include" "$cname/lib" "$cname/third_party/licences" artifacts

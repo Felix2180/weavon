@@ -13,7 +13,7 @@ use flate2::read::ZlibDecoder;
 
 /// The indexed compressed pattern archive built by
 /// `crates/weavon-pdf/tools/build_hyphen_patterns.py`.
-const PATTERNS: &[u8] = include_bytes!("hyphen_data/patterns.bin");
+const PATTERNS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
 /// The magic prefix of [`PATTERNS`].
 const MAGIC: &[u8; 4] = b"WVHY";
@@ -444,7 +444,7 @@ fn load_table(code: &str) -> Option<HyphenTable> {
     let mut edges = Vec::new();
     let mut values = Vec::new();
     for mut node in builder {
-        node.children.sort_unstable_by_key(|&(ch, _)| ch);
+        weavon_ast::sort::SortCold::sort_cold_by_key(node.children.as_mut_slice(), |&(ch, _)| ch);
         let edges_start = u32::try_from(edges.len()).ok()?;
         let edges_len = u16::try_from(node.children.len()).ok()?;
         for (ch, target) in node.children {

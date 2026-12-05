@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
-flate2.workspace = true
+weavon-buildutil.workspace = true
 
 [lints]
 workspace = true

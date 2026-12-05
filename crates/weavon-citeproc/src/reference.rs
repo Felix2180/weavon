@@ -2,6 +2,8 @@
 //! `Name`, `Date`, `DateParts` and `Variable` of `Citeproc.Types`
 //! (`citeproc` 0.14.1.1), with their `FromJSON` and `ToJSON` instances.
 
+use weavon_ast::sort::SortCold;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -268,10 +270,12 @@ pub fn read_reference(value: &Json, max_depth: usize) -> Result<Reference<Vec<Ma
         return Err(DecodeError::mismatch_in("Map", "Object", value).into());
     };
     // `M.Map Variable Value`: of two keys that differ only in case, the first in code point order wins.
-    let mut raw: BTreeMap<Variable, &Json> = BTreeMap::new();
+    let mut raw: Vec<(Variable, &Json)> = Vec::with_capacity(object.len());
     for (key, value) in object {
-        raw.entry(Variable::new(key)).or_insert(value);
+        raw.push((Variable::new(key), value));
     }
+    raw.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    raw.dedup_by(|a, b| a.0 == b.0);
     let mut reference = Reference::default();
     for (variable, value) in raw {
         add_field(&mut reference, variable, value, max_depth)?;
@@ -495,8 +499,8 @@ fn consolidate_names<'a>(text: &str, fields: Vec<(&'a str, NoteRange)>) -> Vec<N
         if variable.folded == "note" {
             out.push(NoteField::Note(range));
         } else if variable.kind() == VariableType::Name {
-            if let Some(index) = name_index.get(&variable) {
-                if let Some(NoteField::Other(_, Json::Array(items))) = out.get_mut(*index) {
+            if let Some(&index) = name_index.get(&variable) {
+                if let Some(NoteField::Other(_, Json::Array(items))) = out.get_mut(index) {
                     items.push(value());
                 }
             } else {
@@ -511,11 +515,12 @@ fn consolidate_names<'a>(text: &str, fields: Vec<(&'a str, NoteRange)>) -> Vec<N
 }
 
 fn read_names(value: &Json) -> Result<Vec<Name>, DecodeError> {
-    json::array(value)?
-        .iter()
-        .enumerate()
-        .map(|(index, item)| read_name(item).map_err(|error| error.at_index(index)))
-        .collect()
+    let items = json::array(value)?;
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        out.push(read_name(item).map_err(|error| error.at_index(index))?);
+    }
+    Ok(out)
 }
 
 fn read_name(value: &Json) -> Result<Name, DecodeError> {
@@ -872,16 +877,23 @@ fn raw_date_old(raw: &str) -> Option<Date> {
     })
 }
 
+fn json_object(mut fields: Vec<(String, JsonOut)>) -> JsonOut {
+    fields.reverse();
+    fields.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    fields.dedup_by(|a, b| a.0 == b.0);
+    JsonOut::Object(fields)
+}
+
 /// Writes a reference as a CSL JSON object value (`toJSON`), with markup
 /// rendered by `render`.
 pub fn reference_to_json<T>(reference: &Reference<T>, render: &dyn Fn(&T) -> String) -> JsonOut {
-    let mut fields: BTreeMap<String, JsonOut> = BTreeMap::new();
+    let mut fields: Vec<(String, JsonOut)> = Vec::new();
     for (variable, value) in &reference.variables {
-        fields.insert(variable.as_str().to_owned(), val_to_json(value, render));
+        fields.push((variable.as_str().to_owned(), val_to_json(value, render)));
     }
-    fields.insert("id".into(), JsonOut::String(reference.id.clone()));
-    fields.insert("type".into(), JsonOut::String(reference.kind.clone()));
-    JsonOut::Object(fields)
+    fields.push(("id".into(), JsonOut::String(reference.id.clone())));
+    fields.push(("type".into(), JsonOut::String(reference.kind.clone())));
+    json_object(fields)
 }
 
 fn val_to_json<T>(value: &Val<T>, render: &dyn Fn(&T) -> String) -> JsonOut {
@@ -895,10 +907,10 @@ fn val_to_json<T>(value: &Val<T>, render: &dyn Fn(&T) -> String) -> JsonOut {
 }
 
 fn name_to_json(name: &Name) -> JsonOut {
-    let mut fields = BTreeMap::new();
+    let mut fields = Vec::new();
     let mut text = |key: &str, value: &Option<String>| {
         if let Some(value) = value {
-            fields.insert(key.to_owned(), JsonOut::String(value.clone()));
+            fields.push((key.to_owned(), JsonOut::String(value.clone())));
         }
     };
     text("family", &name.family);
@@ -908,32 +920,32 @@ fn name_to_json(name: &Name) -> JsonOut {
     text("suffix", &name.suffix);
     text("literal", &name.literal);
     if name.comma_suffix {
-        fields.insert("comma-suffix".into(), JsonOut::Bool(true));
+        fields.push(("comma-suffix".into(), JsonOut::Bool(true)));
     }
     if name.static_ordering {
-        fields.insert("static-ordering".into(), JsonOut::Bool(true));
+        fields.push(("static-ordering".into(), JsonOut::Bool(true)));
     }
-    JsonOut::Object(fields)
+    json_object(fields)
 }
 
 fn date_to_json(date: &Date) -> JsonOut {
-    let mut fields = BTreeMap::new();
+    let mut fields = Vec::new();
     if date.circa {
-        fields.insert("circa".into(), JsonOut::Bool(true));
+        fields.push(("circa".into(), JsonOut::Bool(true)));
     }
     if let Some(season) = date.season {
-        fields.insert("season".into(), JsonOut::Int(season));
+        fields.push(("season".into(), JsonOut::Int(season)));
     }
     if let Some(literal) = &date.literal {
-        fields.insert("literal".into(), JsonOut::String(literal.clone()));
+        fields.push(("literal".into(), JsonOut::String(literal.clone())));
     }
     let parts = date
         .parts
         .iter()
         .map(|parts| JsonOut::Array(parts.0.iter().map(|n| JsonOut::Int(*n)).collect()))
         .collect();
-    fields.insert("date-parts".into(), JsonOut::Array(parts));
-    JsonOut::Object(fields)
+    fields.push(("date-parts".into(), JsonOut::Array(parts)));
+    json_object(fields)
 }
 
 /// A JSON value to write. Object keys are in code point order.
@@ -947,8 +959,8 @@ pub enum JsonOut {
     String(String),
     /// An array.
     Array(Vec<JsonOut>),
-    /// An object.
-    Object(BTreeMap<String, JsonOut>),
+    /// An object with keys in sorted order.
+    Object(Vec<(String, JsonOut)>),
 }
 
 /// Drops the children on the heap: the derived drop recurses once for each level.
@@ -964,7 +976,7 @@ impl Drop for JsonOut {
 fn take_children(value: &mut JsonOut) -> Vec<JsonOut> {
     match value {
         JsonOut::Array(items) => std::mem::take(items),
-        JsonOut::Object(fields) => std::mem::take(fields).into_values().collect(),
+        JsonOut::Object(fields) => std::mem::take(fields).into_iter().map(|(_, v)| v).collect(),
         JsonOut::Bool(_) | JsonOut::Int(_) | JsonOut::String(_) => Vec::new(),
     }
 }
@@ -1265,6 +1277,23 @@ mod tests {
     }
 
     #[test]
+    fn reference_keys_that_differ_only_in_case_use_code_point_order() {
+        let reference = read(r#"{"title":"lower","Title":"upper","id":"a"}"#).unwrap();
+        let title = reference.variables.get(&Variable::new("title"));
+        assert_eq!(title, Some(&Val::Fancy(vec![Markup::Text("upper".into())])));
+    }
+
+    #[test]
+    fn output_object_sorts_keys_and_keeps_the_last_value() {
+        let object = json_object(vec![
+            ("z".into(), JsonOut::Int(1)),
+            ("a".into(), JsonOut::Int(2)),
+            ("z".into(), JsonOut::Int(3)),
+        ]);
+        assert_eq!(write_pretty(&object), "{\n  \"a\": 2,\n  \"z\": 3\n}");
+    }
+
+    #[test]
     fn writing_gives_sorted_keys_and_two_space_indent() {
         let mut reference: Reference<String> = Reference {
             id: "a".into(),
@@ -1299,7 +1328,7 @@ mod tests {
             out,
             "{\n  \"DOI\": 5,\n  \"author\": [\n    {\n      \"comma-suffix\": true,\n      \"family\": \"F\",\n      \"static-ordering\": true\n    }\n  ],\n  \"id\": \"a\",\n  \"issued\": {\n    \"circa\": true,\n    \"date-parts\": [],\n    \"literal\": \"L\",\n    \"season\": 1\n  },\n  \"title\": \"T\",\n  \"type\": \"\"\n}"
         );
-        assert_eq!(write_pretty(&JsonOut::Object(BTreeMap::new())), "{}");
+        assert_eq!(write_pretty(&JsonOut::Object(Vec::new())), "{}");
         assert_eq!(write_pretty(&JsonOut::Bool(false)), "false");
     }
 }

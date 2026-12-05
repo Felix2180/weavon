@@ -25,5 +25,9 @@ flate2 = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 
+[build-dependencies]
+weavon-buildutil.workspace = true
+flate2.workspace = true
+
 [lints]
 workspace = true

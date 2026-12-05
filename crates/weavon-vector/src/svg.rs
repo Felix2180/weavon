@@ -1,5 +1,7 @@
 //! Pure-Rust SVG subset parser built on `weavon-tagsoup`.
 
+use weavon_ast::sort::SortCold;
+
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -778,7 +780,7 @@ impl<'a> SvgParser<'a> {
             .filter(|(_, rule)| rule.selector.matches(node))
             .map(|(idx, rule)| (rule.selector.specificity(), idx, &*rule.decls))
             .collect();
-        matched.sort_by_key(|&(spec, idx, _)| (spec, idx));
+        matched.sort_cold_by_key(|&(spec, idx, _)| (spec, idx));
         for (_, _, decls) in matched {
             for (k, v) in decls {
                 map.insert(k.clone(), v.clone());

@@ -129,6 +129,8 @@ fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result
 
 #[cfg(test)]
 mod tests {
+    use weavon_ast::sort::SortCold;
+
     use super::*;
     use weavon_ast::{Format, MetaValue, json};
     use weavon_core::WrapOption;
@@ -671,7 +673,7 @@ mod tests {
         );
         let mut trees = 0;
         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_cold_by_key(|entry| entry.file_name());
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("._") || !name.ends_with(".json") {

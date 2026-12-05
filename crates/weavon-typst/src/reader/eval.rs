@@ -56,7 +56,8 @@ impl<'a> Bindings<'a> {
             .map(|map| map.len())
             .sum();
         *fuel = fuel.checked_sub(merge_cost)?;
-        let mut pending = Scope::from([(Rc::from(name), value)]);
+        let mut pending = Scope::new();
+        pending.insert(Rc::from(name), value);
         for level in &mut self.levels {
             let Some(older) = level.take() else {
                 *level = Some(Rc::new(pending));

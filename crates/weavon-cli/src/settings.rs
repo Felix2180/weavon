@@ -47,7 +47,7 @@ pub enum VarJson {
     /// An array of values.
     Array(Vec<VarJson>),
     /// An object with keys in sorted order.
-    Object(std::collections::BTreeMap<String, VarJson>),
+    Object(Vec<(String, VarJson)>),
 }
 
 impl Drop for VarJson {
@@ -55,13 +55,13 @@ impl Drop for VarJson {
         let mut stack = Vec::new();
         match self {
             Self::Array(items) => stack.append(items),
-            Self::Object(map) => stack.extend(std::mem::take(map).into_values()),
+            Self::Object(map) => stack.extend(std::mem::take(map).into_iter().map(|(_, v)| v)),
             _ => return,
         }
         while let Some(mut value) = stack.pop() {
             match &mut value {
                 Self::Array(items) => stack.append(items),
-                Self::Object(map) => stack.extend(std::mem::take(map).into_values()),
+                Self::Object(map) => stack.extend(std::mem::take(map).into_iter().map(|(_, v)| v)),
                 _ => {}
             }
         }

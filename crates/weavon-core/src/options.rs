@@ -100,7 +100,11 @@ impl From<BTreeSet<Text>> for Abbreviations {
 
 impl FromIterator<Text> for Abbreviations {
     fn from_iter<T: IntoIterator<Item = Text>>(items: T) -> Self {
-        Self::from(items.into_iter().collect::<BTreeSet<_>>())
+        let mut custom = BTreeSet::new();
+        for item in items {
+            custom.insert(item);
+        }
+        Self::from(custom)
     }
 }
 

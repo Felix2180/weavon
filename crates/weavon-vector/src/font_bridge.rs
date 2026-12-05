@@ -255,6 +255,8 @@ mod tests {
 
     use weavon_font::{Face, FaceData, FontLimits, FontStack};
 
+    use weavon_ast::sort::SortCold;
+
     use super::*;
     use crate::scene::path_bounds;
     use crate::{Color, Fill, SvgLimits, parse_svg, render, svg_to_png_with_outliner};
@@ -295,7 +297,7 @@ mod tests {
     }
 
     fn build_sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
-        tables.sort_by_key(|(tag, _)| *tag);
+        tables.sort_cold_by_key(|(tag, _)| *tag);
         let n = u16::try_from(tables.len()).unwrap();
         let mut entry_sel = 0u16;
         let mut sr = 1u16;

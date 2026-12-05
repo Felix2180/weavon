@@ -82,11 +82,12 @@ impl TextRef {
     fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
         let start = self.start as usize;
         let len = (self.len_and_src & !DECODED_TAG) as usize;
-        if (self.len_and_src & DECODED_TAG) == 0 {
-            &source[start..start + len]
+        let text = if self.len_and_src & DECODED_TAG == 0 {
+            source
         } else {
-            &decoded[start..start + len]
-        }
+            decoded
+        };
+        text.get(start..start + len).unwrap_or_default()
     }
 
     #[inline(always)]
@@ -105,7 +106,8 @@ impl TextRef {
         } else {
             decoded.as_bytes()
         };
-        bytes_eq_inline(&buf[start..start + target.len()], target)
+        buf.get(start..start + target.len())
+            .is_some_and(|value| bytes_eq_inline(value, target))
     }
 }
 
@@ -151,10 +153,13 @@ impl StringPool {
 
     #[inline]
     fn get(&self, id: SymId) -> &str {
-        let (start, len) = self.spans[id as usize];
-        let s = start as usize;
-        let l = len as usize;
-        &self.buf[s..s + l]
+        self.spans
+            .get(id as usize)
+            .and_then(|&(start, len)| {
+                let start = start as usize;
+                self.buf.get(start..start + len as usize)
+            })
+            .unwrap_or_default()
     }
 
     fn intern(&mut self, text: &str) -> (SymId, bool) {
@@ -578,13 +583,7 @@ impl<'a> ElemRef<'a> {
         if ns_id == 0 {
             return None;
         }
-        let d = self.data();
-        if d.attr_len == 0 {
-            return None;
-        }
-        let start = d.attr_start as usize;
-        let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs.as_slice()[start..end] {
+        for a in self.attribute_data() {
             if a.ns == ns_id && a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
@@ -596,14 +595,8 @@ impl<'a> ElemRef<'a> {
     /// falling back to the first unqualified attribute with `local`.
     #[inline]
     pub fn attr_ns_or_unqualified(self, ns_id: SymId, local: &str) -> Option<&'a str> {
-        let d = self.data();
-        if d.attr_len == 0 {
-            return None;
-        }
-        let start = d.attr_start as usize;
-        let end = start + d.attr_len as usize;
         let mut fallback: Option<TextRef> = None;
-        for a in &self.arena.attrs.as_slice()[start..end] {
+        for a in self.attribute_data() {
             if a.ns == ns_id && ns_id != 0 {
                 if a.local.eq_str(self.source, &self.arena.decoded, local) {
                     return Some(a.val.resolve(self.source, &self.arena.decoded));
@@ -621,13 +614,7 @@ impl<'a> ElemRef<'a> {
     /// Returns the value of the first attribute with matching local name and no namespace.
     #[inline]
     pub fn attr_unqualified(self, local: &str) -> Option<&'a str> {
-        let d = self.data();
-        if d.attr_len == 0 {
-            return None;
-        }
-        let start = d.attr_start as usize;
-        let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs.as_slice()[start..end] {
+        for a in self.attribute_data() {
             if a.ns == 0 && a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
@@ -638,13 +625,7 @@ impl<'a> ElemRef<'a> {
     /// Returns the value of the first attribute with matching local name (ignoring namespace).
     #[inline]
     pub fn attr_local(self, local: &str) -> Option<&'a str> {
-        let d = self.data();
-        if d.attr_len == 0 {
-            return None;
-        }
-        let start = d.attr_start as usize;
-        let end = start + d.attr_len as usize;
-        for a in &self.arena.attrs.as_slice()[start..end] {
+        for a in self.attribute_data() {
             if a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
             }
@@ -652,15 +633,21 @@ impl<'a> ElemRef<'a> {
         None
     }
 
+    fn attribute_data(self) -> &'a [AttrEntry] {
+        let d = self.data();
+        let start = d.attr_start as usize;
+        self.arena
+            .attrs
+            .get(start..start + d.attr_len as usize)
+            .unwrap_or_default()
+    }
+
     /// Iterates `(local_name, value)` pairs for all attributes on this element.
     #[inline(always)]
     pub fn attrs_local(self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        let d = self.data();
-        let start = d.attr_start as usize;
-        let end = start + d.attr_len as usize;
         let source = self.source;
         let decoded = self.arena.decoded.as_str();
-        self.arena.attrs[start..end].iter().map(move |a| {
+        self.attribute_data().iter().map(move |a| {
             (
                 a.local.resolve(source, decoded),
                 a.val.resolve(source, decoded),
@@ -915,19 +902,22 @@ impl ParserState {
         start: usize,
         end: usize,
     ) -> Result<(SymId, SymId), XmlError> {
-        let plen = end - start;
-        if plen == 0 {
-            return Err(self.syntax(source, tag_start, end, "empty namespace prefix"));
-        }
         let bytes = source.as_bytes();
+        let Some(prefix) = bytes.get(start..end).filter(|p| !p.is_empty()) else {
+            return Err(self.syntax(source, tag_start, end, "empty namespace prefix"));
+        };
         // Fast path for built-in `xml:` prefix (e.g. `xml:space="preserve"` on every `<w:t>`)
         // without evicting the active element prefix (`w:`) from `prefix_cache`.
-        if plen == 3 && bytes[start] == b'x' && bytes[start + 1] == b'm' && bytes[start + 2] == b'l'
-        {
+        if prefix == b"xml" {
             return Ok((XML_PREFIX_ID, XML_NS_ID));
         }
         let (cs, ce, cp, cu) = self.prefix_cache;
-        if cp != 0 && (ce - cs) == plen && bytes_eq_inline(&bytes[cs..ce], &bytes[start..end]) {
+        if cp != 0
+            && (ce - cs) == prefix.len()
+            && bytes
+                .get(cs..ce)
+                .is_some_and(|cached| bytes_eq_inline(cached, prefix))
+        {
             return Ok((cp, cu));
         }
         self.resolve_prefix_slow(source, arena, tag_start, start, end)
@@ -943,7 +933,9 @@ impl ParserState {
         start: usize,
         end: usize,
     ) -> Result<(SymId, SymId), XmlError> {
-        let prefix = &source[start..end];
+        let prefix = source
+            .get(start..end)
+            .ok_or_else(|| self.syntax(source, tag_start, end, "invalid namespace prefix"))?;
         let p_id = self.intern_charged(arena, prefix)?;
         let mut uri = 0;
         for &(p, u) in self.ns_bindings.iter().rev() {
@@ -1182,8 +1174,7 @@ impl ParserState {
 
     fn parse_pi(&mut self, source: &str, tag_start: usize) -> Result<(), XmlError> {
         self.pos += 1; // skip '?'
-        let rest = &source[self.pos..];
-        let Some(rel) = rest.find("?>") else {
+        let Some(rel) = source.get(self.pos..).and_then(|rest| rest.find("?>")) else {
             return Err(self.syntax(
                 source,
                 tag_start,
@@ -1202,15 +1193,14 @@ impl ParserState {
         tag_start: usize,
         materialize: bool,
     ) -> Result<Option<ParseOutcome>, XmlError> {
-        let rest = &source.as_bytes()[self.pos..];
-        if rest.starts_with(b"!--") {
+        let rest = source.get(self.pos..).unwrap_or_default();
+        if let Some(body_rest) = rest.strip_prefix("!--") {
             self.pos += 3;
             let body_start = self.pos;
-            let body_rest = &source[body_start..];
-            let Some(rel_end) = body_rest.find("-->") else {
+            let Some((body, _)) = body_rest.split_once("-->") else {
                 return Err(self.syntax(source, tag_start, source.len(), "unclosed comment"));
             };
-            let body = &body_rest[..rel_end];
+            let rel_end = body.len();
             if body.contains("--") || body.ends_with('-') {
                 return Err(self.syntax(
                     source,
@@ -1222,17 +1212,16 @@ impl ParserState {
             self.pos = body_start + rel_end + 3;
             return Ok(None);
         }
-        if rest.starts_with(b"![CDATA[") {
+        if let Some(data_rest) = rest.strip_prefix("![CDATA[") {
             self.pos += 8;
             let data_start = self.pos;
-            let data_rest = &source[data_start..];
-            let Some(rel_end) = data_rest.find("]]>") else {
+            let Some((data, _)) = data_rest.split_once("]]>") else {
                 return Err(self.syntax(source, tag_start, source.len(), "unclosed CDATA section"));
             };
-            let data_len = rel_end;
-            self.pos = data_start + rel_end + 3;
+            let data_len = data.len();
+            self.pos = data_start + data_len + 3;
             if self.stack.is_empty() {
-                if !is_xml_whitespace(&source[data_start..data_start + data_len]) {
+                if !is_xml_whitespace(data) {
                     return Err(self.syntax(
                         source,
                         tag_start,
@@ -1252,7 +1241,7 @@ impl ParserState {
             }
             return Ok(None);
         }
-        if rest.starts_with(b"!DOCTYPE") {
+        if rest.starts_with("!DOCTYPE") {
             return Ok(Some(ParseOutcome::HasDoctype));
         }
         Err(self.syntax(

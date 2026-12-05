@@ -202,10 +202,11 @@ impl<'a> Read<'a, '_> {
         let mut refs = Vec::new();
         for reference in el.children_local("ref") {
             let id = attr(reference, "id");
-            let mut map = BTreeMap::from([(
+            let mut map = BTreeMap::new();
+            map.insert(
                 "id".into(),
                 MetaValue::MetaString(id.strip_prefix("ref-").unwrap_or(id).into()),
-            )]);
+            );
             if let Some(citation) = reference
                 .elements()
                 .find(|el| matches!(name(el), "element-citation" | "nlm-citation"))
@@ -244,13 +245,12 @@ impl<'a> Read<'a, '_> {
                         .into_iter()
                         .map(|part| MetaValue::MetaString(part.to_string().into()))
                         .collect();
-                    map.insert(
-                        "issued".into(),
-                        MetaValue::MetaMap(BTreeMap::from([(
-                            "date-parts".into(),
-                            MetaValue::MetaList(vec![MetaValue::MetaList(parts)]),
-                        )])),
+                    let mut issued = BTreeMap::new();
+                    issued.insert(
+                        "date-parts".into(),
+                        MetaValue::MetaList(vec![MetaValue::MetaList(parts)]),
                     );
+                    map.insert("issued".into(), MetaValue::MetaMap(issued));
                 }
                 let mut authors = Vec::new();
                 for group in citation
@@ -258,19 +258,16 @@ impl<'a> Read<'a, '_> {
                     .filter(|el| matches!(attr(el, "person-group-type"), "" | "author"))
                 {
                     for name in group.children_local("name") {
-                        let fields = [
+                        let mut fields = BTreeMap::new();
+                        for (tag, key) in [
                             ("surname", "family"),
                             ("given-names", "given"),
                             ("suffix", "suffix"),
-                        ]
-                        .into_iter()
-                        .filter_map(|(tag, key)| {
-                            Some((
-                                key.into(),
-                                MetaValue::MetaString(name.child_local(tag)?.all_text()),
-                            ))
-                        })
-                        .collect();
+                        ] {
+                            if let Some(child) = name.child_local(tag) {
+                                fields.insert(key.into(), MetaValue::MetaString(child.all_text()));
+                            }
+                        }
                         authors.push(MetaValue::MetaMap(fields));
                     }
                 }

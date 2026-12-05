@@ -106,6 +106,8 @@ sr-Cyrl sr-Latn sr sv ta te th tk tr ua ug uk ur vi zh-Hans zh-Hant";
 
 #[cfg(test)]
 mod tests {
+    use weavon::ast::sort::SortCold;
+
     use super::*;
 
     fn all_paths() -> Vec<String> {
@@ -147,7 +149,7 @@ mod tests {
         for tag in TRANSLATION_TAGS.split(' ') {
             paths.push(format!("translations/{tag}.yaml"));
         }
-        paths.sort();
+        paths.sort_cold();
         paths
     }
 

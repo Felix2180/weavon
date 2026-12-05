@@ -2,6 +2,8 @@
 //! defaults file or a metadata file through Aeson, and a JSON reader that
 //! gives the same nodes.
 
+use weavon::ast::sort::SortCold;
+
 use std::collections::BTreeMap;
 
 use weavon::ast::json::JsonWriter;
@@ -105,12 +107,18 @@ impl NodeExt for Node {
             Value::Sequence(items) => {
                 VarJson::Array(items.iter().map(NodeExt::to_variable_json).collect())
             }
-            Value::Mapping(entries) => VarJson::Object(
-                entries
-                    .iter()
-                    .map(|(k, v)| (k.text_form().unwrap_or_default(), v.to_variable_json()))
-                    .collect(),
-            ),
+            Value::Mapping(entries) => {
+                let mut fields = Vec::with_capacity(entries.len());
+                for (key, value) in entries.iter().rev() {
+                    fields.push((
+                        key.text_form().unwrap_or_default(),
+                        value.to_variable_json(),
+                    ));
+                }
+                fields.sort_cold_by(|a, b| a.0.cmp(&b.0));
+                fields.dedup_by(|a, b| a.0 == b.0);
+                VarJson::Object(fields)
+            }
         }
     }
 }
@@ -330,5 +338,27 @@ mod tests {
         assert_eq!(yaml("1.0e20\n").text_form().as_deref(), Some("1.0e20"));
         assert_eq!(yaml("null\n").text_form().as_deref(), Some(""));
         assert_eq!(yaml("[a]\n").text_form(), None);
+    }
+
+    #[test]
+    fn variable_json_keeps_the_last_value_when_yaml_keys_have_the_same_text() {
+        let node = Node {
+            mark: Mark::default(),
+            tag: None,
+            kind: Kind::Mapping(vec![
+                (yaml("z"), yaml("last")),
+                (yaml("1"), yaml("number key")),
+                (yaml("'1'"), yaml("string key")),
+                (yaml("a"), yaml("first")),
+            ]),
+        };
+        assert_eq!(
+            node.to_variable_json(),
+            VarJson::Object(vec![
+                ("1".into(), VarJson::String("string key".into())),
+                ("a".into(), VarJson::String("first".into())),
+                ("z".into(), VarJson::String("last".into())),
+            ])
+        );
     }
 }

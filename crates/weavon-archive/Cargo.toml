@@ -15,7 +15,7 @@ weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 
 [build-dependencies]
-flate2 = { workspace = true }
+weavon-buildutil.workspace = true
 
 [lints]
 workspace = true

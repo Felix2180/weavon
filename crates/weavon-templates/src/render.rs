@@ -180,9 +180,13 @@ fn rendered_text(doc: &Doc) -> String {
 fn map_doc(val: Val, f: &dyn Fn(Doc) -> Doc) -> Val {
     match val {
         Val::Simple(d) => Val::Simple(f(d)),
-        Val::Map(Context(m)) => Val::Map(Context(
-            m.into_iter().map(|(k, v)| (k, map_doc(v, f))).collect(),
-        )),
+        Val::Map(Context(m)) => {
+            let mut out = std::collections::BTreeMap::new();
+            for (k, v) in m {
+                out.insert(k, map_doc(v, f));
+            }
+            Val::Map(Context(out))
+        }
         Val::List(xs) => Val::List(xs.into_iter().map(|v| map_doc(v, f)).collect()),
         other => other,
     }

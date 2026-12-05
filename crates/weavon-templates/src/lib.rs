@@ -85,11 +85,13 @@ impl Val {
         inlines: &mut dyn FnMut(&[Inline]) -> Doc,
     ) -> Val {
         match value {
-            MetaValue::MetaMap(map) => Val::Map(Context(
-                map.iter()
-                    .map(|(k, v)| (k.to_string(), Val::from_meta_value(v, blocks, inlines)))
-                    .collect(),
-            )),
+            MetaValue::MetaMap(map) => {
+                let mut out = BTreeMap::new();
+                for (k, v) in map {
+                    out.insert(k.to_string(), Val::from_meta_value(v, blocks, inlines));
+                }
+                Val::Map(Context(out))
+            }
             MetaValue::MetaList(items) => Val::List(
                 items
                     .iter()

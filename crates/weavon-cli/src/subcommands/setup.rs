@@ -976,6 +976,7 @@ pub(super) fn quote(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weavon::ast::sort::SortCold;
 
     /// A private folder that `Drop` removes.
     struct Dir(PathBuf);
@@ -1008,7 +1009,7 @@ mod tests {
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .filter(|name| !name.starts_with("._"))
                 .collect();
-            names.sort();
+            names.sort_cold();
             names
         }
     }

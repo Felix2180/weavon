@@ -6,11 +6,8 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 
 /// The packed spans of the generated tables.
 mod packed {
@@ -173,12 +170,6 @@ fn pack_entities() -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-fn compress(raw: &[u8]) -> io::Result<Vec<u8>> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(raw)?;
-    encoder.finish()
-}
-
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=data/nfc_tables.rs");
@@ -187,8 +178,17 @@ fn main() -> io::Result<()> {
     let out_dir = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
-    fs::write(out_dir.join("nfc.zlib"), compress(&pack_nfc()?)?)?;
-    fs::write(out_dir.join("emoji.zlib"), compress(&pack_emoji()?)?)?;
-    fs::write(out_dir.join("entities.zlib"), compress(&pack_entities()?)?)?;
+    fs::write(
+        out_dir.join("nfc.zlib"),
+        weavon_buildutil::zlib(&pack_nfc()?)?,
+    )?;
+    fs::write(
+        out_dir.join("emoji.zlib"),
+        weavon_buildutil::zlib(&pack_emoji()?)?,
+    )?;
+    fs::write(
+        out_dir.join("entities.zlib"),
+        weavon_buildutil::zlib(&pack_entities()?)?,
+    )?;
     Ok(())
 }

@@ -1,6 +1,5 @@
 //! Document labels and LaTeX language aliases.
 
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use crate::blob::{TAG_COUNT, TERM_NAMES, TERM_TAGS, index_text};
@@ -12,7 +11,7 @@ fn babel_aliases() -> &'static str {
     crate::blob::text(crate::blob::BABEL_ALIASES)
 }
 
-static ALIASES: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
+static ALIASES: OnceLock<Vec<Pair>> = OnceLock::new();
 
 /// Returns the label table for an exact BCP 47 tag. ASCII case does not matter.
 ///
@@ -29,7 +28,7 @@ pub fn term_table(tag: &str) -> Option<&'static [Pair]> {
         TERM_NAMES
             .iter()
             .map(|&span| index_text(span))
-            .zip(crate::blob::text(slot).split('\n'))
+            .zip(crate::blob::text(usize::from(slot)).split('\n'))
             .collect()
     });
     Some(table.as_slice())
@@ -45,7 +44,11 @@ pub fn babel_language_tag(name: &str) -> Option<&'static str> {
             .filter_map(|row| row.split_once('\t'))
             .collect()
     });
-    aliases.get(name.to_ascii_lowercase().as_str()).copied()
+    let key = name.to_ascii_lowercase();
+    let idx = aliases
+        .binary_search_by(|&(k, _)| k.cmp(key.as_str()))
+        .ok()?;
+    Some(aliases[idx].1)
 }
 
 #[cfg(test)]

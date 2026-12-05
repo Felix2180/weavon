@@ -1,5 +1,7 @@
 //! The TrueType subsetter, the PDF `/ToUnicode` CMap and the PDF `/W` array.
 
+use weavon_ast::sort::SortCold;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -406,7 +408,7 @@ pub(crate) fn build_sfnt_version(
     version: u32,
     mut tables: Vec<([u8; 4], Vec<u8>)>,
 ) -> Result<Vec<u8>, FontError> {
-    tables.sort_by_key(|t| t.0);
+    tables.sort_cold_by_key(|t| t.0);
     // The `head` checksum and the file checksum count
     // `checkSumAdjustment` (bytes 8..12 of `head`) as 0.
     for (t, data) in &mut tables {
@@ -545,9 +547,9 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
         };
         texts.push((new, text));
     }
-    entries.sort_unstable();
+    entries.sort_cold();
     entries.dedup_by_key(|e| e.0);
-    texts.sort();
+    texts.sort_cold();
     let cmap = build_cmap(&entries)?;
 
     let head_src = face.table(face.idx.head);

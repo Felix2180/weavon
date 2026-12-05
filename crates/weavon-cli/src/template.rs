@@ -915,10 +915,7 @@ mod tests {
         let mut value = VarJson::String("x".to_owned());
         for _ in 0..depth {
             value = if map {
-                VarJson::Object(std::collections::BTreeMap::from_iter([(
-                    "k".to_owned(),
-                    value,
-                )]))
+                VarJson::Object(vec![("k".to_owned(), value)])
             } else {
                 VarJson::Array(vec![value])
             };

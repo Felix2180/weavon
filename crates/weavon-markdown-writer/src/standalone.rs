@@ -7,6 +7,8 @@
 //! from the converted values, and sets `body` and `titleblock` only where a
 //! variable does not already give them.
 
+use weavon_ast::sort::SortCold;
+
 use weavon_ast::{Attr, Block, Inline, Pandoc, Text};
 use weavon_core::{Context, Extension, ReferenceLocation, Result};
 use weavon_layout::{
@@ -504,9 +506,13 @@ fn pandoc_title_block(meta: &TemplateContext) -> Doc {
 /// line.
 fn yaml_map(map: &TemplateContext) -> Doc {
     let mut lines = Vec::new();
-    let mut entries: Vec<_> = map.0.iter().collect();
-    entries.sort_by_cached_key(|(key, _)| key.to_lowercase());
-    for (key, value) in entries {
+    let mut entries: Vec<_> = map
+        .0
+        .iter()
+        .map(|(key, value)| (key.to_lowercase(), key, value))
+        .collect();
+    entries.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    for (_, key, value) in entries {
         lines.push(match value {
             Val::List(items) if items.is_empty() => continue,
             Val::List(items) => literal(format!("{key}:")) + cr() + yaml_list(items),

@@ -1178,15 +1178,15 @@ fn measure_text_with_checkboxes(fonts: &mut Fonts, text: &str, font: Font, size:
     let mut start = 0;
     for (offset, c) in text.char_indices() {
         if Checkbox::from_char(c).is_some() {
-            if offset > start {
-                total += fonts.measure(&text[start..offset], font) * size;
+            if let Some(before) = text.get(start..offset).filter(|s| !s.is_empty()) {
+                total += fonts.measure(before, font) * size;
             }
             total += Checkbox::advance(size);
             start = offset + c.len_utf8();
         }
     }
-    if start < text.len() {
-        total += fonts.measure(&text[start..], font) * size;
+    if let Some(tail) = text.get(start..).filter(|s| !s.is_empty()) {
+        total += fonts.measure(tail, font) * size;
     }
     total
 }
@@ -1231,20 +1231,22 @@ fn draw_text_with_checkboxes(
     };
     let mut cursor = x;
     for (range, dir) in runs {
-        let slice = &text[range];
+        let Some(slice) = text.get(range) else {
+            continue;
+        };
         let mut parts = Vec::new();
         let mut start = 0;
         for (offset, c) in slice.char_indices() {
             if let Some(kind) = Checkbox::from_char(c) {
-                if offset > start {
-                    parts.push(SvgPart::Text(&slice[start..offset]));
+                if let Some(before) = slice.get(start..offset).filter(|s| !s.is_empty()) {
+                    parts.push(SvgPart::Text(before));
                 }
                 parts.push(SvgPart::Box(kind));
                 start = offset + c.len_utf8();
             }
         }
-        if start < slice.len() {
-            parts.push(SvgPart::Text(&slice[start..]));
+        if let Some(tail) = slice.get(start..).filter(|s| !s.is_empty()) {
+            parts.push(SvgPart::Text(tail));
         }
         if dir == Direction::Rtl {
             parts.reverse();
@@ -1291,16 +1293,14 @@ fn parse_simple_show(raw: &str) -> Option<(&str, &str, &str)> {
     if body.contains("/Span") || body.contains(" Tr ") {
         return None;
     }
-    let tf_idx = body.find(" Tf ")?;
-    let after_tf = &body[tf_idx + 4..];
+    let (before_tf, after_tf) = body.split_once(" Tf ")?;
     if after_tf.contains(" Tf ") {
         return None;
     }
-    let before_tf = &body[..tf_idx];
-    let font_start = before_tf.rfind('/')?;
-    let font_spec = &before_tf[font_start..];
-    // Include `"BT "` (3 bytes) plus everything through `" Tf "` (4 bytes).
-    let prefix = &raw[..3 + tf_idx + 4];
+    let (font_start, _) = before_tf.rmatch_indices('/').next()?;
+    let font_spec = before_tf.get(font_start..)?;
+    // Include "BT " and everything through " Tf ".
+    let prefix = raw.get(..3 + before_tf.len() + 4)?;
     let glyphs = if let Some(hex) = after_tf.strip_suffix(" Tj") {
         hex
     } else {
@@ -5399,17 +5399,21 @@ impl<'d> Layout<'d, '_> {
             let total_grow: f64 = grows.iter().sum();
             if total_grow.is_finite() && total_grow > 0.0 {
                 let free = avail - sum_base;
-                for i in 0..k {
-                    widths[i] += free * (grows[i] / total_grow);
+                for (width, grow) in widths.iter_mut().zip(grows) {
+                    *width += free * (grow / total_grow);
                 }
             }
         } else if sum_base > avail + 0.01 {
             let overflow = sum_base - avail;
-            let weighted_sum: f64 = (0..k).map(|i| shrinks[i] * bases[i].max(floor)).sum();
+            let weights = shrinks
+                .iter()
+                .zip(&bases)
+                .map(|(shrink, base)| shrink * base.max(floor));
+            let weighted_sum: f64 = weights.clone().sum();
             if weighted_sum.is_finite() && weighted_sum > 0.0 {
-                for i in 0..k {
-                    let share = (shrinks[i] * bases[i].max(floor)) / weighted_sum;
-                    widths[i] = (widths[i] - overflow * share).max(floor);
+                for (width, weight) in widths.iter_mut().zip(weights) {
+                    let share = weight / weighted_sum;
+                    *width = (*width - overflow * share).max(floor);
                 }
             }
             // Final proportional clamp if floor clamping still leaves sum > avail.
@@ -5421,8 +5425,8 @@ impl<'d> Layout<'d, '_> {
                 }
             }
         }
-        for i in 0..k {
-            widths[i] = widths[i].max(min_ws[i].min(avail)).min(avail);
+        for (width, min_width) in widths.iter_mut().zip(min_ws) {
+            *width = width.max(min_width.min(avail)).min(avail);
         }
         let total_w: f64 = widths.iter().sum();
         if total_w > avail + 0.01 && total_w > 0.0 {

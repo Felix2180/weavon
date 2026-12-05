@@ -5,11 +5,8 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::PathBuf;
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 
 /// The files that only the crate reads, with the name of the constant that
 /// holds their slot.
@@ -20,8 +17,7 @@ const PRIVATE: &[(&str, &str)] = &[
     ("csl/weavon-author-date.csl", "CSL_STYLE"),
 ];
 
-/// The binary files that `fonts.rs` embeds. Each file is one zlib stream
-/// named after the file.
+/// The binary files in the compressed bundle that `fonts.rs` embeds.
 const BINARIES: &[&str] = &[
     "fonts/arimo-regular.ttf",
     "fonts/arimo-bold.ttf",
@@ -30,7 +26,7 @@ const BINARIES: &[&str] = &[
 ];
 
 /// The limit for the compressed size of all binary files together.
-const MAX_BINARY_BYTES: usize = 170_000;
+const MAX_BINARY_BYTES: usize = 80_000;
 
 /// The label table: a header row, then tag, term and value.
 const TERMS: &str = "terms.tsv";
@@ -96,9 +92,8 @@ fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
     let mut group = 0;
     while let Some((text, standalone)) = texts.next() {
         let start = blob.len();
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-        let mut end = text.len();
-        encoder.write_all(text.as_bytes())?;
+        let mut raw = text.as_bytes().to_vec();
+        let mut end = raw.len();
         writeln!(slots, "    ({group}, 0, {end}),").map_err(io::Error::other)?;
         for _ in 1..MAX_ITEMS {
             let Some((next, _)) = texts.next_if(|(next, separate)| {
@@ -108,31 +103,275 @@ fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
             };
             let offset = end;
             end += next.len();
-            encoder.write_all(next.as_bytes())?;
+            raw.extend_from_slice(next.as_bytes());
             writeln!(slots, "    ({group}, {offset}, {end}),").map_err(io::Error::other)?;
         }
-        blob.extend(encoder.finish()?);
+        blob.extend(weavon_buildutil::zlib(&raw)?);
         writeln!(groups, "    ({start}, {}, {end}),", blob.len()).map_err(io::Error::other)?;
         group += 1;
     }
     Ok((blob, groups, slots))
 }
 
+/// Splits the `glyf` and `loca` tables of a TrueType font into homogeneous
+/// streams (similar to WOFF2) so solid zlib shares dictionary matches across
+/// the three bundled Croscore fonts. The decoder in `fonts.rs` reconstructs
+/// every byte identically, including `loca` and simple-glyph bounding boxes.
+struct FontStreams {
+    headers: Vec<u8>,
+    other: Vec<u8>,
+    nconts: Vec<u8>,
+    endpts: Vec<u8>,
+    flags: Vec<u8>,
+    xs1: Vec<u8>,
+    xs2: Vec<u8>,
+    ys1: Vec<u8>,
+    ys2: Vec<u8>,
+    comp_bbox: Vec<u8>,
+    comp_data: Vec<u8>,
+}
+
+fn read_u16_be(bytes: &[u8], off: usize) -> io::Result<u16> {
+    let s = bytes
+        .get(off..off + 2)
+        .ok_or_else(|| io::Error::other("truncated u16"))?;
+    Ok(u16::from_be_bytes([s[0], s[1]]))
+}
+
+fn read_i16_be(bytes: &[u8], off: usize) -> io::Result<i16> {
+    Ok(read_u16_be(bytes, off)? as i16)
+}
+
+fn read_u32_be(bytes: &[u8], off: usize) -> io::Result<u32> {
+    let s = bytes
+        .get(off..off + 4)
+        .ok_or_else(|| io::Error::other("truncated u32"))?;
+    Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
+    let ntables = usize::from(read_u16_be(bytes, 4)?);
+    let dir_end = 12 + ntables * 16;
+    let file_len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    s.headers.extend_from_slice(&file_len.to_le_bytes());
+    s.headers.extend_from_slice(
+        bytes
+            .get(..dir_end)
+            .ok_or_else(|| io::Error::other("truncated font directory"))?,
+    );
+
+    let mut head_off = 0usize;
+    let mut maxp_off = 0usize;
+    let mut loca_off = 0usize;
+    let mut glyf_off = 0usize;
+    let mut glyf_len = 0usize;
+    for i in 0..ntables {
+        let rec = 12 + i * 16;
+        let tag = &bytes[rec..rec + 4];
+        let off = read_u32_be(bytes, rec + 8)? as usize;
+        let len = read_u32_be(bytes, rec + 12)? as usize;
+        match tag {
+            b"head" => {
+                head_off = off;
+                s.other.extend_from_slice(&bytes[off..off + len]);
+            }
+            b"maxp" => {
+                maxp_off = off;
+                s.other.extend_from_slice(&bytes[off..off + len]);
+            }
+            b"loca" => loca_off = off,
+            b"glyf" => {
+                glyf_off = off;
+                glyf_len = len;
+            }
+            _ => s.other.extend_from_slice(&bytes[off..off + len]),
+        }
+    }
+    let loc_fmt = read_i16_be(bytes, head_off + 50)?;
+    if loc_fmt != 0 {
+        return Err(io::Error::other(format!(
+            "unsupported loca format {loc_fmt}"
+        )));
+    }
+    let num_glyphs = usize::from(read_u16_be(bytes, maxp_off + 4)?);
+    let glyf = bytes
+        .get(glyf_off..glyf_off + glyf_len)
+        .ok_or_else(|| io::Error::other("bad glyf range"))?;
+
+    for g in 0..num_glyphs {
+        let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
+        let end = usize::from(read_u16_be(bytes, loca_off + (g + 1) * 2)?) * 2;
+        let gd = glyf
+            .get(start..end)
+            .ok_or_else(|| io::Error::other("bad glyph slice"))?;
+        if gd.is_empty() {
+            s.nconts.extend_from_slice(&0i16.to_be_bytes());
+            continue;
+        }
+        let nc = read_i16_be(gd, 0)?;
+        s.nconts.extend_from_slice(&nc.to_be_bytes());
+        if nc < 0 {
+            s.comp_bbox.extend_from_slice(&gd[2..10]);
+            let rest = &gd[10..];
+            let rlen = u16::try_from(rest.len()).map_err(io::Error::other)?;
+            s.comp_data.extend_from_slice(&rlen.to_le_bytes());
+            s.comp_data.extend_from_slice(rest);
+            continue;
+        }
+        let nc_u = usize::try_from(nc).map_err(io::Error::other)?;
+        let xmin = read_i16_be(gd, 2)?;
+        let ymin = read_i16_be(gd, 4)?;
+        let xmax = read_i16_be(gd, 6)?;
+        let ymax = read_i16_be(gd, 8)?;
+        let mut pos = 10usize;
+        let mut prev_ep = -1i32;
+        for _ in 0..nc_u {
+            let ep = i32::from(read_u16_be(gd, pos)?);
+            pos += 2;
+            let delta = u16::try_from(ep - prev_ep).map_err(io::Error::other)?;
+            if delta < 128 {
+                s.endpts.push(delta as u8);
+            } else {
+                s.endpts.push((delta as u8 & 0x7F) | 0x80);
+                s.endpts.push((delta >> 7) as u8);
+            }
+            prev_ep = ep;
+        }
+        let npts = usize::try_from(prev_ep + 1).map_err(io::Error::other)?;
+        let ilen = read_u16_be(gd, pos)?;
+        if ilen != 0 {
+            return Err(io::Error::other("non-empty glyph instructions"));
+        }
+        pos += 2;
+        let f_start = pos;
+        let mut fl_list = Vec::with_capacity(npts);
+        while fl_list.len() < npts {
+            let fl = gd[pos];
+            pos += 1;
+            fl_list.push(fl);
+            if fl & 0x08 != 0 {
+                let rep = usize::from(gd[pos]);
+                pos += 1;
+                fl_list.resize(fl_list.len() + rep, fl);
+            }
+        }
+        s.flags.extend_from_slice(&gd[f_start..pos]);
+        let (mut x, mut cxmin, mut cxmax) = (0i32, i32::MAX, i32::MIN);
+        for &fl in &fl_list {
+            let dx = if fl & 0x02 != 0 {
+                let v = gd[pos];
+                pos += 1;
+                s.xs1.push(v);
+                if fl & 0x10 != 0 {
+                    i32::from(v)
+                } else {
+                    -i32::from(v)
+                }
+            } else if fl & 0x10 != 0 {
+                0
+            } else {
+                let v = read_i16_be(gd, pos)?;
+                s.xs2.extend_from_slice(&gd[pos..pos + 2]);
+                pos += 2;
+                i32::from(v)
+            };
+            x += dx;
+            cxmin = cxmin.min(x);
+            cxmax = cxmax.max(x);
+        }
+        let (mut y, mut cymin, mut cymax) = (0i32, i32::MAX, i32::MIN);
+        for &fl in &fl_list {
+            let dy = if fl & 0x04 != 0 {
+                let v = gd[pos];
+                pos += 1;
+                s.ys1.push(v);
+                if fl & 0x20 != 0 {
+                    i32::from(v)
+                } else {
+                    -i32::from(v)
+                }
+            } else if fl & 0x20 != 0 {
+                0
+            } else {
+                let v = read_i16_be(gd, pos)?;
+                s.ys2.extend_from_slice(&gd[pos..pos + 2]);
+                pos += 2;
+                i32::from(v)
+            };
+            y += dy;
+            cymin = cymin.min(y);
+            cymax = cymax.max(y);
+        }
+        let pad = (4 - (pos & 3)) & 3;
+        if pos + pad != gd.len() || gd[pos..].iter().any(|&b| b != 0) {
+            return Err(io::Error::other(format!(
+                "unexpected glyph {g} tail padding"
+            )));
+        }
+        if (cxmin, cymin, cxmax, cymax)
+            != (
+                i32::from(xmin),
+                i32::from(ymin),
+                i32::from(xmax),
+                i32::from(ymax),
+            )
+        {
+            return Err(io::Error::other(format!("glyph {g} bbox mismatch")));
+        }
+    }
+    Ok(())
+}
+
 /// Compresses the embedded fonts and ICC profile into one solid zlib stream
-/// so the Arimo regular/bold and Cousine TrueType tables share dictionary hits.
+/// using split TrueType outline streams so the Arimo regular/bold and Cousine
+/// tables share dictionary hits.
 /// The build stops if the compressed size is above `MAX_BINARY_BYTES`.
 fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
-    let mut bundle = Vec::new();
-    for path in BINARIES {
+    let mut streams = FontStreams {
+        headers: Vec::new(),
+        other: Vec::new(),
+        nconts: Vec::new(),
+        endpts: Vec::new(),
+        flags: Vec::new(),
+        xs1: Vec::new(),
+        xs2: Vec::new(),
+        ys1: Vec::new(),
+        ys2: Vec::new(),
+        comp_bbox: Vec::new(),
+        comp_data: Vec::new(),
+    };
+    for path in &BINARIES[..3] {
         println!("cargo:rerun-if-changed=data/{path}");
         let bytes = fs::read(data.join(path))?;
-        let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-        bundle.extend_from_slice(&len.to_le_bytes());
-        bundle.extend_from_slice(&bytes);
+        encode_ttf(&bytes, &mut streams)?;
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&bundle)?;
-    let stream = encoder.finish()?;
+    let icc_path = BINARIES[3];
+    println!("cargo:rerun-if-changed=data/{icc_path}");
+    let icc = fs::read(data.join(icc_path))?;
+
+    let parts: [&[u8]; 12] = [
+        &streams.headers,
+        &streams.other,
+        &streams.nconts,
+        &streams.endpts,
+        &streams.flags,
+        &streams.xs1,
+        &streams.xs2,
+        &streams.ys1,
+        &streams.ys2,
+        &streams.comp_bbox,
+        &streams.comp_data,
+        &icc,
+    ];
+    let mut bundle = Vec::new();
+    for part in parts {
+        let len = u32::try_from(part.len()).map_err(io::Error::other)?;
+        bundle.extend_from_slice(&len.to_le_bytes());
+    }
+    for part in parts {
+        bundle.extend_from_slice(part);
+    }
+    let stream = weavon_buildutil::zlib(&bundle)?;
     let total = stream.len();
     if total > MAX_BINARY_BYTES {
         return Err(io::Error::other(format!(
@@ -162,6 +401,14 @@ fn main() -> io::Result<()> {
     public.sort();
     let private = PRIVATE.iter().map(|(path, _)| (*path).to_string());
     let paths: Vec<String> = public.iter().cloned().chain(private).collect();
+    let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
+    let keys = aliases
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split_once('\t').map(|(key, _)| key));
+    if !keys.is_sorted() {
+        return Err(io::Error::other("Babel aliases are out of order"));
+    }
     let mut texts = Vec::new();
     for path in &paths {
         println!("cargo:rerun-if-changed=data/{path}");
@@ -245,7 +492,7 @@ fn main() -> io::Result<()> {
     .map_err(fmt)?;
     writeln!(
         index,
-        "pub(crate) static TERM_TAGS: [((u16, u16), usize); TAG_COUNT] = ["
+        "pub(crate) static TERM_TAGS: [((u16, u16), u16); TAG_COUNT] = ["
     )
     .map_err(fmt)?;
     for ((start, end), slot) in &tag_spans {
@@ -259,7 +506,7 @@ fn main() -> io::Result<()> {
     .map_err(fmt)?;
     writeln!(
         index,
-        "pub(crate) static FILES: [((u16, u16), usize); {}] = [",
+        "pub(crate) static FILES: [((u16, u16), u16); {}] = [",
         file_spans.len()
     )
     .map_err(fmt)?;
@@ -279,7 +526,7 @@ fn main() -> io::Result<()> {
     writeln!(index, "/// The group and the start and end of each text.").map_err(fmt)?;
     writeln!(
         index,
-        "static SLOTS: [(usize, usize, usize); COUNT] = [\n{slots}];"
+        "static SLOTS: [(u8, u32, u32); COUNT] = [\n{slots}];"
     )
     .map_err(fmt)?;
     writeln!(
@@ -287,11 +534,7 @@ fn main() -> io::Result<()> {
         "/// The compressed start and end of each group and its uncompressed length."
     )
     .map_err(fmt)?;
-    writeln!(
-        index,
-        "static GROUPS: &[(usize, usize, usize)] = &[\n{groups}];"
-    )
-    .map_err(fmt)?;
+    writeln!(index, "static GROUPS: &[(u32, u32, u32)] = &[\n{groups}];").map_err(fmt)?;
     let out = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );

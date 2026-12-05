@@ -1,11 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashSet, btree_map},
+    collections::{BTreeMap, HashSet},
     path::Path,
 };
 
 use weavon_archive::media::{
     base64_encode, decode_data_uri, decode_percent_bytes, mime_from_extension,
 };
+use weavon_ast::sort::SortCold;
 use weavon_ast::{
     Attr, Block, Inline, Meta, MetaValue, Pandoc, Text,
     json::{parse_value, write_escaped_str},
@@ -18,7 +19,14 @@ use weavon_core::{
 
 use crate::schema::{NumberFormat, budget_error, charge, encode};
 
-type Map = BTreeMap<String, Json>;
+type Map = Vec<(String, Json)>;
+
+fn finish_map(mut fields: Map) -> Map {
+    fields.reverse();
+    fields.sort_cold_by(|a, b| a.0.cmp(&b.0));
+    fields.dedup_by(|a, b| a.0 == b.0);
+    fields
+}
 
 enum Json {
     Object(Map),
@@ -123,19 +131,17 @@ pub(crate) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
             blocks = rest;
         }
     }
-    let metadata = match doc.meta.get("jupyter") {
-        Some(MetaValue::MetaMap(map)) => map
-            .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "nbformat" | "nbformat_minor"))
-            .map(|(key, value)| {
-                Ok((
+    let mut metadata = Map::new();
+    if let Some(MetaValue::MetaMap(map)) = doc.meta.get("jupyter") {
+        for (key, value) in map {
+            if !matches!(key.as_str(), "nbformat" | "nbformat_minor") {
+                metadata.push((
                     key.to_string(),
                     meta_json(value, 0, writer.context.limits.max_nesting_depth)?,
-                ))
-            })
-            .collect::<Result<_>>()?,
-        _ => Map::new(),
-    };
+                ));
+            }
+        }
+    }
     let notebook = Notebook {
         cells,
         nbformat: 4,
@@ -413,7 +419,7 @@ impl BoundedWriter {
     fn write_map(&mut self, map: &Map) -> Result<()> {
         enum Frame<'a> {
             Object {
-                iter: btree_map::Iter<'a, String, Json>,
+                iter: std::slice::Iter<'a, (String, Json)>,
                 had_items: bool,
             },
             Array {
@@ -625,7 +631,7 @@ impl NotebookWriter<'_> {
                 }
                 Cell::Code {
                     execution_count: count(attr),
-                    metadata: self.attrs(attr, true)?,
+                    metadata: finish_map(self.attrs(attr, true)?),
                     outputs,
                     source: lines(source),
                     id: self.id(&attr.id),
@@ -639,10 +645,10 @@ impl NotebookWriter<'_> {
                 charge(&mut self.budget, source.len())?;
                 let mut metadata = Map::new();
                 if format.0 != "ipynb" {
-                    metadata.insert(
+                    metadata.push((
                         "raw_mimetype".into(),
                         Json::String(mime_for_format(&format.0).unwrap_or(&format.0).into()),
-                    );
+                    ));
                 }
                 Cell::Raw {
                     metadata,
@@ -698,7 +704,7 @@ impl NotebookWriter<'_> {
                 let (_, _, target) = &mut **b;
                 if !attachments.contains_key(target.url.as_str()) {
                     status = self.image(&target.url).map(|(mime, data)| {
-                        attachments.insert(target.url.to_string(), [(mime, data)].into());
+                        attachments.insert(target.url.to_string(), vec![(mime, data)]);
                     });
                 }
                 target.url.insert_str(0, "attachment:");
@@ -713,7 +719,7 @@ impl NotebookWriter<'_> {
         charge(&mut self.budget, bytes.len())?;
         let source = String::from_utf8(bytes).map_err(|_| budget_error())?;
         Ok(Cell::Markdown {
-            metadata: self.attrs(attr, false)?,
+            metadata: finish_map(self.attrs(attr, false)?),
             source: lines(source.trim_end_matches(is_haskell_space)),
             attachments,
             id: self.id(&attr.id),
@@ -769,32 +775,34 @@ impl NotebookWriter<'_> {
                 Block::CodeBlock(b) if b.0.has_class("json") => {
                     let (_, source) = &**b;
                     if let Some(json) = self.parse_json(source)? {
-                        data.insert("application/json".into(), json);
+                        data.push(("application/json".into(), json));
                     }
                 }
                 Block::CodeBlock(b) => {
                     let (_, source) = &**b;
                     charge(&mut self.budget, source.len())?;
-                    data.insert("text/plain".into(), json_lines(source));
+                    data.push(("text/plain".into(), json_lines(source)));
                 }
                 Block::RawBlock(b) => {
                     let (format, source) = &**b;
                     if let Some(mime) = mime_for_format(&format.0) {
                         charge(&mut self.budget, source.len())?;
-                        data.insert(mime.into(), json_lines(source));
+                        data.push((mime.into(), json_lines(source)));
                     }
                 }
                 Block::Para(inlines) | Block::Plain(inlines) => {
                     if let [Inline::Image(b)] = inlines.as_slice() {
                         let (attr, _, target) = &**b;
                         let (mime, value) = self.image(&target.url)?;
-                        data.insert(mime, value);
+                        data.push((mime, value));
                         metadata.extend(self.attrs(attr, false)?);
                     }
                 }
                 _ => {}
             }
         }
+        let metadata = finish_map(metadata);
+        let data = finish_map(data);
         Ok(Some(if execute {
             CellOutput::ExecuteResult {
                 execution_count: count(attr).unwrap_or_default(),
@@ -895,11 +903,13 @@ fn meta_json(value: &MetaValue, depth: usize, max_depth: usize) -> Result<Json> 
         return Err(depth_error());
     }
     Ok(match value {
-        MetaValue::MetaMap(map) => Json::Object(
-            map.iter()
-                .map(|(key, value)| Ok((key.to_string(), meta_json(value, depth + 1, max_depth)?)))
-                .collect::<Result<_>>()?,
-        ),
+        MetaValue::MetaMap(map) => {
+            let mut fields = Vec::with_capacity(map.len());
+            for (key, value) in map {
+                fields.push((key.to_string(), meta_json(value, depth + 1, max_depth)?));
+            }
+            Json::Object(fields)
+        }
         MetaValue::MetaList(values) => Json::Array(
             values
                 .iter()
@@ -1030,4 +1040,22 @@ fn check_depth(doc: &Pandoc, limit: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notebook_writer_sorts_keys_and_keeps_the_last_value() {
+        let fields = finish_map(vec![
+            ("z".into(), Json::Bool(false)),
+            ("a".into(), Json::Bool(true)),
+            ("z".into(), Json::Bool(true)),
+        ]);
+        assert!(matches!(
+            fields.as_slice(),
+            [(a, Json::Bool(true)), (z, Json::Bool(true))] if a == "a" && z == "z"
+        ));
+    }
 }

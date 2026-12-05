@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use weavon::ast::sort::SortCold;
 
 use weavon::ast::{
     MetaValue,
@@ -242,7 +242,7 @@ fn tape_to_var_json(root: JsonValue<'_>) -> VarJson {
     }
     enum Container {
         Array(Vec<VarJson>),
-        Object(BTreeMap<String, VarJson>),
+        Object(Vec<(String, VarJson)>),
     }
     fn next_child<'a>(children: &mut Children<'a>) -> Option<(Option<String>, JsonValue<'a>)> {
         match children {
@@ -277,7 +277,7 @@ fn tape_to_var_json(root: JsonValue<'_>) -> VarJson {
                     frames.push((
                         key,
                         Children::Object(value.entries()),
-                        Container::Object(BTreeMap::new()),
+                        Container::Object(Vec::new()),
                     ));
                     next = frames
                         .last_mut()
@@ -289,7 +289,11 @@ fn tape_to_var_json(root: JsonValue<'_>) -> VarJson {
         } else if let Some((key, _, container)) = frames.pop() {
             let built = match container {
                 Container::Array(items) => VarJson::Array(items),
-                Container::Object(map) => VarJson::Object(map),
+                Container::Object(mut map) => {
+                    map.sort_cold_by(|a, b| a.0.cmp(&b.0));
+                    map.dedup_by(|a, b| a.0 == b.0);
+                    VarJson::Object(map)
+                }
             };
             (key, built)
         } else {
@@ -302,7 +306,7 @@ fn tape_to_var_json(root: JsonValue<'_>) -> VarJson {
             Container::Array(values) => values.push(built),
             Container::Object(map) => {
                 if let Some(key) = key {
-                    map.entry(key).or_insert(built);
+                    map.push((key, built));
                 }
             }
         }

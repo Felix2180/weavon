@@ -13,7 +13,7 @@ authors.workspace = true
 flate2.workspace = true
 
 [build-dependencies]
-flate2.workspace = true
+weavon-buildutil.workspace = true
 
 [features]
 default = []

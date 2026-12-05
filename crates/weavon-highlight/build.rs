@@ -4,11 +4,8 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::PathBuf;
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 
 #[expect(
     dead_code,
@@ -158,9 +155,7 @@ impl Blob {
 
     fn flush(&mut self) -> io::Result<()> {
         if self.items != 0 {
-            let mut encoder = ZlibEncoder::new(&mut self.compressed, Compression::best());
-            encoder.write_all(&self.raw)?;
-            encoder.finish()?;
+            self.compressed.extend(weavon_buildutil::zlib(&self.raw)?);
             self.ends
                 .push(u32::try_from(self.compressed.len()).map_err(io::Error::other)?);
             self.raw.clear();

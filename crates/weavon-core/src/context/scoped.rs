@@ -456,6 +456,8 @@ fn timed_out(program: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use weavon_ast::sort::SortCold;
+
     use super::*;
 
     /// A new empty directory for one test, in canonical form.
@@ -524,7 +526,7 @@ mod tests {
         let mut names = host.list_directory("sub").unwrap();
         // exFAT on macOS adds `._` files.
         names.retain(|name| !name.starts_with("._"));
-        names.sort();
+        names.sort_cold();
         assert_eq!(names, ["a.txt", "deep"]);
         host.set_working_directory("sub").unwrap();
         assert_eq!(host.read_file("a.txt").unwrap(), b"a");

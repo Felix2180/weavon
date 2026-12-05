@@ -9,11 +9,7 @@
 //! The build also compresses the Lua sources of the crate with zlib. The
 //! crate decompresses each source once, when a Lua state first needs it.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 
 /// The Lua sources that the crate embeds compressed in one solid zlib stream.
 const LUA_SOURCES: [&str; 5] = [
@@ -37,9 +33,7 @@ fn compress_lua_sources() -> std::io::Result<()> {
         bundle.extend_from_slice(&len.to_le_bytes());
         bundle.extend_from_slice(&source);
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&bundle)?;
-    std::fs::write(out.join("chunks.zlib"), encoder.finish()?)?;
+    std::fs::write(out.join("chunks.zlib"), weavon_buildutil::zlib(&bundle)?)?;
     Ok(())
 }
 

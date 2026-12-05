@@ -33,8 +33,8 @@ mlua-sys = { workspace = true }
 weavon = { workspace = true }
 
 [build-dependencies]
+weavon-buildutil.workspace = true
 cc = { workspace = true }
-flate2 = { workspace = true }
 
 # The same lints as the workspace, but `unsafe_code` is `deny` in place of
 # `forbid`: ADR 11 and ADR 19 permit two `unsafe` calls, and `forbid` cannot have an

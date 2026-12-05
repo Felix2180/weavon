@@ -6,6 +6,7 @@ members = [
     "crates/weavon-layout",
     "crates/weavon-templates",
     "crates/weavon-data",
+    "crates/weavon-buildutil",
     "crates/weavon-core",
     "crates/weavon",
     "crates/weavon-cli",
@@ -141,6 +142,8 @@ weavon-wasm-filter = { path = "crates/weavon-wasm-filter", version = "0.2.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
+weavon-buildutil = { path = "crates/weavon-buildutil", version = "0.2.0" }
+zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 zip = { version = "=9.5.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 weavon-lua = { path = "crates/weavon-lua", version = "0.2.0" }
@@ -168,11 +171,17 @@ dbg_macro = "warn"
 [profile.dev]
 debug = false
 
+[profile.dev.package.zopfli]
+opt-level = 3
+
 [profile.test]
 debug = false
 
 [profile.release]
 debug = false
+
+[profile.release.package.zopfli]
+opt-level = 3
 
 # Release binaries for distribution. `release` stays fast for local benchmarks.
 # Most crates are compiled with `opt-level = "z"` for size. The 10 crates on

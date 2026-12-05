@@ -19,7 +19,7 @@ weavon-math = { workspace = true }
 weavon-templates = { workspace = true }
 
 [build-dependencies]
-flate2 = { workspace = true }
+weavon-buildutil.workspace = true
 
 [dev-dependencies]
 serde_json = { workspace = true }

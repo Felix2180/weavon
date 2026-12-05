@@ -1430,10 +1430,27 @@ fn ast_cache_key(
     raw: &[(String, Vec<u8>)],
     build_dep_hash: Option<&str>,
 ) -> String {
+    let mut exts = String::new();
+    for ext in reader_options.extensions.iter() {
+        if !exts.is_empty() {
+            exts.push(',');
+        }
+        exts.push_str(ext.name());
+    }
+    let track_changes = match reader_options.track_changes {
+        weavon::TrackChanges::AcceptChanges => "accept",
+        weavon::TrackChanges::RejectChanges => "reject",
+        weavon::TrackChanges::AllChanges => "all",
+    };
+    let ipynb_output = match reader_options.ipynb_output {
+        weavon::IpynbOutput::Best => "best",
+        weavon::IpynbOutput::All => "all",
+        weavon::IpynbOutput::None => "none",
+    };
     let mut builder = weavon::cache::CacheKeyBuilder::new("ast")
         .field_str("from", from_name)
         .field_str("data_dir", data_dir)
-        .field_str("extensions", &format!("{:?}", reader_options.extensions))
+        .field_str("extensions", &exts)
         .field_bool("standalone", reader_options.standalone)
         .field("columns", &reader_options.columns.to_le_bytes())
         .field("tab_stop", &reader_options.tab_stop.to_le_bytes())
@@ -1444,14 +1461,8 @@ fn ast_cache_key(
         .field_bool("preserve_yaml_types", reader_options.preserve_yaml_types)
         .field_bool("main_content", settings.native.main_content)
         .field_bool("apply_east_asian", apply_east_asian)
-        .field_str(
-            "track_changes",
-            &format!("{:?}", reader_options.track_changes),
-        )
-        .field_str(
-            "ipynb_output",
-            &format!("{:?}", reader_options.ipynb_output),
-        )
+        .field_str("track_changes", track_changes)
+        .field_str("ipynb_output", ipynb_output)
         .field_str(
             "default_image_extension",
             &reader_options.default_image_extension,

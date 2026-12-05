@@ -430,42 +430,118 @@ fn render_machine(
 /// type, for example `W_DUPLICATE_LINK_REFERENCE`.
 fn log_diagnostic(message: &LogMessage) -> Diagnostic {
     let (prefix, severity) = match message.level() {
-        Verbosity::Error => ("E", Severity::Error),
-        Verbosity::Warning => ("W", Severity::Warning),
-        Verbosity::Info => ("I", Severity::Info),
+        Verbosity::Error => ("E_", Severity::Error),
+        Verbosity::Warning => ("W_", Severity::Warning),
+        Verbosity::Info => ("I_", Severity::Info),
     };
-    Diagnostic::new(
-        variant_code(prefix, &format!("{message:?}")),
-        severity,
-        message.text().to_string(),
-    )
+    let suffix = match message {
+        LogMessage::SkippedContent(..) => "SKIPPED_CONTENT",
+        LogMessage::IgnoredElement(..) => "IGNORED_ELEMENT",
+        LogMessage::DuplicateLinkReference(..) => "DUPLICATE_LINK_REFERENCE",
+        LogMessage::DuplicateNoteReference(..) => "DUPLICATE_NOTE_REFERENCE",
+        LogMessage::NoteDefinedButNotUsed(..) => "NOTE_DEFINED_BUT_NOT_USED",
+        LogMessage::DuplicateIdentifier(..) => "DUPLICATE_IDENTIFIER",
+        LogMessage::ReferenceNotFound(..) => "REFERENCE_NOT_FOUND",
+        LogMessage::CircularReference(..) => "CIRCULAR_REFERENCE",
+        LogMessage::UndefinedToggle(..) => "UNDEFINED_TOGGLE",
+        LogMessage::ParsingUnescaped(..) => "PARSING_UNESCAPED",
+        LogMessage::CouldNotLoadIncludeFile(..) => "COULD_NOT_LOAD_INCLUDE_FILE",
+        LogMessage::CouldNotParseIncludeFile(..) => "COULD_NOT_PARSE_INCLUDE_FILE",
+        LogMessage::MacroAlreadyDefined(..) => "MACRO_ALREADY_DEFINED",
+        LogMessage::InlineNotRendered(..) => "INLINE_NOT_RENDERED",
+        LogMessage::BlockNotRendered(..) => "BLOCK_NOT_RENDERED",
+        LogMessage::DocxParserWarning(..) => "DOCX_PARSER_WARNING",
+        LogMessage::PowerpointTemplateWarning(..) => "POWERPOINT_TEMPLATE_WARNING",
+        LogMessage::IgnoredIoError(..) => "IGNORED_IO_ERROR",
+        LogMessage::CouldNotFetchResource(..) => "COULD_NOT_FETCH_RESOURCE",
+        LogMessage::CouldNotDetermineImageSize(..) => "COULD_NOT_DETERMINE_IMAGE_SIZE",
+        LogMessage::CouldNotConvertImage(..) => "COULD_NOT_CONVERT_IMAGE",
+        LogMessage::CouldNotDetermineMimeType(..) => "COULD_NOT_DETERMINE_MIME_TYPE",
+        LogMessage::CouldNotConvertTexMath(..) => "COULD_NOT_CONVERT_TEX_MATH",
+        LogMessage::CouldNotParseCss(..) => "COULD_NOT_PARSE_CSS",
+        LogMessage::Fetching(..) => "FETCHING",
+        LogMessage::Extracting(..) => "EXTRACTING",
+        LogMessage::LoadedResource(..) => "LOADED_RESOURCE",
+        LogMessage::ScriptingInfo(..) => "SCRIPTING_INFO",
+        LogMessage::ScriptingWarning(..) => "SCRIPTING_WARNING",
+        LogMessage::NoTitleElement(..) => "NO_TITLE_ELEMENT",
+        LogMessage::NoLangSpecified => "NO_LANG_SPECIFIED",
+        LogMessage::InvalidLang(..) => "INVALID_LANG",
+        LogMessage::CouldNotHighlight(..) => "COULD_NOT_HIGHLIGHT",
+        LogMessage::MissingCharacter(..) => "MISSING_CHARACTER",
+        LogMessage::Deprecated(..) => "DEPRECATED",
+        LogMessage::NoTranslation(..) => "NO_TRANSLATION",
+        LogMessage::CouldNotLoadTranslations(..) => "COULD_NOT_LOAD_TRANSLATIONS",
+        LogMessage::UnusualConversion(..) => "UNUSUAL_CONVERSION",
+        LogMessage::UnexpectedXmlElement(..) => "UNEXPECTED_XML_ELEMENT",
+        LogMessage::UnknownOrgExportOption(..) => "UNKNOWN_ORG_EXPORT_OPTION",
+        LogMessage::CouldNotDeduceFormat(..) => "COULD_NOT_DEDUCE_FORMAT",
+        LogMessage::RunningFilter(..) => "RUNNING_FILTER",
+        LogMessage::FilterCompleted(..) => "FILTER_COMPLETED",
+        LogMessage::CiteprocWarning(..) => "CITEPROC_WARNING",
+        LogMessage::AtxHeadingInLhs(..) => "ATX_HEADING_IN_LHS",
+        LogMessage::EnvironmentVariableUndefined(..) => "ENVIRONMENT_VARIABLE_UNDEFINED",
+        LogMessage::DuplicateAttribute(..) => "DUPLICATE_ATTRIBUTE",
+        LogMessage::NotUtf8Encoded(..) => "NOT_UTF8_ENCODED",
+        LogMessage::MakePdfInfo(..) => "MAKE_PDF_INFO",
+        LogMessage::MakePdfWarning(..) => "MAKE_PDF_WARNING",
+        LogMessage::UnclosedDiv(..) => "UNCLOSED_DIV",
+        LogMessage::UnsupportedCodePage(..) => "UNSUPPORTED_CODE_PAGE",
+        LogMessage::YamlWarning(..) => "YAML_WARNING",
+    };
+    let mut code = String::with_capacity(prefix.len() + suffix.len());
+    code.push_str(prefix);
+    code.push_str(suffix);
+    Diagnostic::new(code, severity, message.text().to_string())
 }
 
 /// Returns the error of a run as a diagnostic, for example `E_IO` for a
 /// missing input file. A missing PDF program gets the hint of
 /// [`crate::native::hints::PDF_ENGINE_HINT`] when `help` is `None`.
 fn error_diagnostic(error: &Error, help: Option<String>) -> Diagnostic {
-    let mut diagnostic =
-        Diagnostic::error(variant_code("E", &format!("{error:?}")), error.to_string());
+    let code = match error {
+        Error::Io(_) => "E_IO",
+        Error::FailOnWarning => "E_FAIL_ON_WARNING",
+        Error::App(_) => "E_APP",
+        Error::Template(_) => "E_TEMPLATE",
+        Error::Option(_) => "E_OPTION",
+        Error::Format(_) => "E_FORMAT",
+        Error::UnknownReader(_) => "E_UNKNOWN_READER",
+        Error::UnknownWriter(_) => "E_UNKNOWN_WRITER",
+        Error::UnsupportedExtension { .. } => "E_UNSUPPORTED_EXTENSION",
+        Error::Citeproc(_) => "E_CITEPROC",
+        Error::Bibliography { .. } => "E_BIBLIOGRAPHY",
+        Error::EpubSubdirectory(_) => "E_EPUB_SUBDIRECTORY",
+        Error::Pdf(_) => "E_PDF",
+        Error::Xml { .. } => "E_XML",
+        Error::PdfProgramNotFound(_) => "E_PDF_PROGRAM_NOT_FOUND",
+        Error::Http { .. } => "E_HTTP",
+        Error::ShouldNeverHappen(_) => "E_SHOULD_NEVER_HAPPEN",
+        Error::Some(_) => "E_SOME",
+        Error::Parse(_) => "E_PARSE",
+        Error::MakePdf(_) => "E_MAKE_PDF",
+        Error::SyntaxMap(_) => "E_SYNTAX_MAP",
+        Error::Filter { .. } => "E_FILTER",
+        Error::Lua(_) => "E_LUA",
+        Error::NoScriptingEngine => "E_NO_SCRIPTING_ENGINE",
+        Error::MacroLoop(_) => "E_MACRO_LOOP",
+        Error::Utf8Decoding { .. } => "E_UTF8_DECODING",
+        Error::IpynbDecoding(_) => "E_IPYNB_DECODING",
+        Error::UnsupportedCharset(_) => "E_UNSUPPORTED_CHARSET",
+        Error::InputNotText(_) => "E_INPUT_NOT_TEXT",
+        Error::CouldNotFindDataFile(_) => "E_COULD_NOT_FIND_DATA_FILE",
+        Error::CouldNotFindMetadataFile(_) => "E_COULD_NOT_FIND_METADATA_FILE",
+        Error::ResourceNotFound(_) => "E_RESOURCE_NOT_FOUND",
+        Error::NoTemplate(_) => "E_NO_TEMPLATE",
+        Error::Fatal(_) => "E_FATAL",
+        Error::Cancelled => "E_CANCELLED",
+    };
+    let mut diagnostic = Diagnostic::error(code, error.to_string());
     diagnostic.help = help.or_else(|| {
         matches!(error, Error::PdfProgramNotFound(_))
             .then(|| crate::native::hints::PDF_ENGINE_HINT.to_owned())
     });
     diagnostic
-}
-
-/// Returns `PREFIX_NAME` for the debug text of an enumeration value, with
-/// the variant name in upper snake case. For example, `E` and
-/// `UnknownReader("x")` give `E_UNKNOWN_READER`.
-fn variant_code(prefix: &str, debug: &str) -> String {
-    let mut code = prefix.to_owned();
-    for ch in debug.chars().take_while(char::is_ascii_alphanumeric) {
-        if ch.is_ascii_uppercase() {
-            code.push('_');
-        }
-        code.push(ch.to_ascii_uppercase());
-    }
-    code
 }
 
 /// Returns the diagnostics that a conversion without `--diagnostics` shows
@@ -490,10 +566,13 @@ mod tests {
     #[test]
     fn log_messages_and_errors_get_stable_codes() {
         assert_eq!(
-            variant_code("E", "UnknownReader(\"x\")"),
+            error_diagnostic(&Error::UnknownReader("x".into()), None).code,
             "E_UNKNOWN_READER"
         );
-        assert_eq!(variant_code("E", "FailOnWarning"), "E_FAIL_ON_WARNING");
+        assert_eq!(
+            error_diagnostic(&Error::FailOnWarning, None).code,
+            "E_FAIL_ON_WARNING"
+        );
         let message =
             LogMessage::DuplicateLinkReference("[x]".into(), weavon::SourcePos::new("", 2, 1));
         let diagnostic = log_diagnostic(&message);

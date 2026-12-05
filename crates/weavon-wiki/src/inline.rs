@@ -42,23 +42,26 @@ impl Parser<'_> {
         let mut result = Vec::new();
         let mut plain_start = start;
         let mut at = start;
-        while at < end {
+        while at < end
+            && let Some(tail) = scan.text.get(at..end)
+        {
             let delimiter = delimiters
                 .pairs
                 .get(&at)
                 .map(|&(mark, close)| close + mark.len());
             let region = scan.region(at, end);
             if let Some(next) = delimiter.or(region.map(|region| region.end)) {
-                append_code(&mut result, &scan.text[plain_start..at]);
+                if let Some(plain) = scan.text.get(plain_start..at) {
+                    append_code(&mut result, plain);
+                }
                 if let Some(region) = region
                     && scan
                         .tags
                         .get(&at)
                         .is_some_and(|tag| tag.name.eq_ignore_ascii_case("nowiki"))
+                    && let Some(body) = scan.text.get(region.body..region.close)
                 {
-                    for (index, line) in
-                        scan.text[region.body..region.close].split('\n').enumerate()
-                    {
+                    for (index, line) in body.split('\n').enumerate() {
                         if index > 0 {
                             result.push(Inline::LineBreak);
                         }
@@ -71,10 +74,12 @@ impl Parser<'_> {
                 at = next;
                 plain_start = next;
             } else {
-                at += char_len(&scan.text[at..end]);
+                at += char_len(tail);
             }
         }
-        append_code(&mut result, &scan.text[plain_start..end]);
+        if let Some(plain) = scan.text.get(plain_start..end) {
+            append_code(&mut result, plain);
+        }
         Ok(result)
     }
 
@@ -89,8 +94,17 @@ impl Parser<'_> {
         self.depth(depth)?;
         let mut result = InlineBuffer::default();
         let mut at = start;
-        while at < end {
-            let tail = &scan.text[at..end];
+        while at < end
+            && let Some(tail) = scan.text.get(at..end)
+        {
+            let after_escape = tail.strip_prefix('\\');
+            let starts_word = || {
+                at == start
+                    || scan
+                        .text
+                        .get(..at)
+                        .is_none_or(|prefix| !prefix.ends_with(char::is_alphanumeric))
+            };
             if self.wiki == Wiki::Media
                 && tail.starts_with('<')
                 && let Some(tag) = scan.tags.get(&at).filter(|tag| {
@@ -189,11 +203,10 @@ impl Parser<'_> {
                 result.push(item);
                 at = close_end;
             } else if self.wiki == Wiki::Creole
-                && tail.starts_with('~')
-                && tail.len() > 1
-                && !tail[1..].starts_with(char::is_whitespace)
+                && let Some(escaped) = tail.strip_prefix('~')
+                && !escaped.is_empty()
+                && !escaped.starts_with(char::is_whitespace)
             {
-                let escaped = &tail[1..];
                 let len = if url_start(escaped) {
                     url_end(escaped)
                 } else {
@@ -202,22 +215,23 @@ impl Parser<'_> {
                 result.word.push_str(&escaped[..len]);
                 at += 1 + len;
             } else if self.wiki == Wiki::Jira
-                && (at == start || !scan.text[..at].ends_with(char::is_alphanumeric))
+                && starts_word()
                 && let Some((len, glyph)) = jira_emoticon(tail)
             {
                 result.word.push(glyph);
                 at += len;
             } else if self.wiki == Wiki::Jira
-                && tail.starts_with('\\')
-                && let Some((len, _)) = jira_emoticon(&tail[1..])
+                && let Some(escaped) = after_escape
+                && let Some((len, _)) = jira_emoticon(escaped)
+                && let Some(emoticon) = escaped.get(..len)
             {
-                result.word.push_str(&tail[1..1 + len]);
+                result.word.push_str(emoticon);
                 at += len + 1;
             } else if self.wiki == Wiki::Jira
-                && tail.starts_with('\\')
-                && tail[1..].starts_with(['[', ']', '_', '*', '{', '}', '!', '+', '^', '~', '-'])
+                && let Some(ch) = after_escape.and_then(|escaped| escaped.chars().next())
+                && "[]_*{}!+^~-".contains(ch)
             {
-                result.word.push(tail.as_bytes()[1] as char);
+                result.word.push(ch);
                 at += 2;
             } else if tail.starts_with('&')
                 && self.wiki != Wiki::Creole
@@ -225,9 +239,7 @@ impl Parser<'_> {
             {
                 result.word.push_str(&value);
                 at += len;
-            } else if wiki_url_start(self.wiki, tail)
-                && (at == start || !scan.text[..at].ends_with(char::is_alphanumeric))
-            {
+            } else if wiki_url_start(self.wiki, tail) && starts_word() {
                 let len = url_end_with_pipe(tail, self.wiki == Wiki::Media);
                 let url = &tail[..len];
                 let target = url.replace('|', "%7C");
@@ -253,8 +265,12 @@ impl Parser<'_> {
                     '\n' if self.wiki == Wiki::Jira => result.space(Inline::LineBreak),
                     '\n' if self.wiki != Wiki::Creole => {
                         let east_asian = self.enabled(Extension::EastAsianLineBreaks)
-                            && scan.text[..at].chars().next_back().is_some_and(wide)
-                            && tail[1..].chars().next().is_some_and(wide);
+                            && scan
+                                .text
+                                .get(..at)
+                                .and_then(|prefix| prefix.chars().next_back())
+                                .is_some_and(wide)
+                            && tail.chars().nth(1).is_some_and(wide);
                         if !east_asian {
                             result.space(Inline::SoftBreak);
                         }
@@ -1067,12 +1083,11 @@ pub(crate) fn url_start(text: &str) -> bool {
 
 fn matches_scheme(text: &str, schemes: &[&str]) -> bool {
     schemes.iter().any(|prefix| {
-        text.get(..prefix.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
-            && text[prefix.len()..]
-                .chars()
-                .next()
-                .is_some_and(|ch| !ch.is_whitespace())
+        text.split_at_checked(prefix.len())
+            .is_some_and(|(start, tail)| {
+                start.eq_ignore_ascii_case(prefix)
+                    && tail.chars().next().is_some_and(|ch| !ch.is_whitespace())
+            })
     })
 }
 
@@ -1275,7 +1290,11 @@ impl Delimiters {
                 continue;
             }
             if wiki_url_start(wiki, tail)
-                && (at == start || !scan.text[..at].ends_with(char::is_alphanumeric))
+                && (at == start
+                    || scan
+                        .text
+                        .get(..at)
+                        .is_none_or(|prefix| !prefix.ends_with(char::is_alphanumeric)))
             {
                 at += url_end(tail);
                 continue;
@@ -1338,21 +1357,20 @@ impl Delimiters {
         const STRONG: &str = "'''";
         let mut runs = Vec::new();
         let mut at = start;
-        while at < end {
+        while at < end
+            && let Some(tail) = scan.text.get(at..end)
+        {
             if let Some(region) = scan.region(at, end) {
                 at = region.end;
-            } else if scan.text[at..end].starts_with('\'') {
-                let run = scan.text[at..end]
-                    .bytes()
-                    .take_while(|&b| b == b'\'')
-                    .count();
+            } else if tail.starts_with('\'') {
+                let run = tail.bytes().take_while(|&b| b == b'\'').count();
                 if run >= 2 {
                     let width = if run == 4 { 3 } else { run.min(5) };
                     runs.push((at + run - width, width));
                 }
                 at += run;
             } else {
-                at += char_len(&scan.text[at..end]);
+                at += char_len(tail);
             }
         }
         let mut open_emph = None;

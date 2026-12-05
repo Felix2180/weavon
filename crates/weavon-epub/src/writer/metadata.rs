@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use weavon_archive::xml::{self, XmlElement, XmlLimits, XmlNode, XmlOptions};
-use weavon_ast::{Inline, Meta, MetaValue};
+use weavon_ast::{Inline, Meta, MetaValue, sort::SortCold};
 use weavon_core::{
     Context, Error, Result, WriterOptions,
     shared::{civil_date, meta_context::normalize_date, stringify_meta},
@@ -33,7 +32,11 @@ impl Metadata {
         let fixed = context.source_date_epoch();
         let timestamp = fixed.unwrap_or_else(|| compat_timestamp(context));
         let extra = extra_metadata(options, context)?;
-        let extra = |key: &str| extra.get(key).into_iter().flatten();
+        let extra = |key: &str| {
+            let start = extra.partition_point(|element| element.name.local.as_str() < key);
+            let end = extra.partition_point(|element| element.name.local.as_str() <= key);
+            extra.get(start..end).into_iter().flatten()
+        };
         let entries = |key, fields: &[&'static str]| {
             let mut entries: Vec<_> = extra(key)
                 .map(|element| Entry::from_xml(element, fields))
@@ -421,11 +424,8 @@ fn dc(
     }
 }
 
-fn extra_metadata(
-    options: &WriterOptions,
-    context: &Context,
-) -> Result<BTreeMap<String, Vec<XmlElement>>> {
-    let mut entries = BTreeMap::<_, Vec<_>>::new();
+fn extra_metadata(options: &WriterOptions, context: &Context) -> Result<Vec<XmlElement>> {
+    let mut entries = Vec::new();
     let Some(text) = &options.epub_metadata else {
         return Ok(entries);
     };
@@ -445,12 +445,10 @@ fn extra_metadata(
         if let XmlNode::Element(element) = node
             && element.name.prefix.as_deref() == Some("dc")
         {
-            entries
-                .entry(element.name.local.to_string())
-                .or_default()
-                .push(element);
+            entries.push(element);
         }
     }
+    entries.sort_cold_by(|a, b| a.name.local.cmp(&b.name.local));
     Ok(entries)
 }
 

@@ -242,12 +242,13 @@ fn template_value(value: JsonValue<'_>) -> Val {
         JsonKind::String(value) => Val::text(value),
         JsonKind::Number(value) => Val::text(value),
         JsonKind::Array => Val::List(value.items().map(template_value).collect()),
-        JsonKind::Object => Val::Map(weavon::templates::Context(
-            value
-                .entries()
-                .map(|(key, value)| (key.to_owned(), template_value(value)))
-                .collect(),
-        )),
+        JsonKind::Object => {
+            let mut out = weavon::templates::Context::new();
+            for (key, value) in value.entries() {
+                out.0.insert(key.to_owned(), template_value(value));
+            }
+            Val::Map(out)
+        }
         JsonKind::Null => Val::Null,
     }
 }

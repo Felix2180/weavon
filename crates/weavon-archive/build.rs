@@ -2,14 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{
-    env,
-    fs::File,
-    io::{self, Write},
-    path::PathBuf,
-};
-
-use flate2::{Compression, write::ZlibEncoder};
+use std::{env, fs, io, path::PathBuf};
 
 #[path = "data/mime.rs"]
 mod table;
@@ -18,7 +11,6 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=data/mime.rs");
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("Missing OUT_DIR"))?);
-    let mut encoder = ZlibEncoder::new(File::create(out.join("mime.zlib"))?, Compression::best());
     let text = table::MIME_TEXT;
     let mut out_text = String::new();
     for &((a, b), (c, d)) in &table::MIME_TYPES {
@@ -37,7 +29,8 @@ fn main() -> io::Result<()> {
         out_text.push('\n');
     }
     let _ = u16::try_from(out_text.len()).map_err(io::Error::other)?;
-    encoder.write_all(out_text.as_bytes())?;
-    encoder.finish()?;
-    Ok(())
+    fs::write(
+        out.join("mime.zlib"),
+        weavon_buildutil::zlib(out_text.as_bytes())?,
+    )
 }

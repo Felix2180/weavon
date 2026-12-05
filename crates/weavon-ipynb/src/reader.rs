@@ -129,10 +129,10 @@ pub(crate) fn read(
         }
         cells
     };
-    let mut meta = fields
-        .into_iter()
-        .map(|(key, value)| Ok((key.into(), metadata(value, &mut notebook.budget)?)))
-        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    let mut meta = std::collections::BTreeMap::new();
+    for (key, value) in fields {
+        meta.insert(key.into(), metadata(value, &mut notebook.budget)?);
+    }
     meta.insert(
         "nbformat".into(),
         MetaValue::MetaString(version.to_string().into()),
@@ -141,12 +141,14 @@ pub(crate) fn read(
         "nbformat_minor".into(),
         MetaValue::MetaString(minor.to_string().into()),
     );
-    let blocks = cells
-        .into_iter()
-        .map(|cell| notebook.cell(&object(cell)?, language, version < 4))
-        .collect::<Result<_>>()?;
+    let mut blocks = Vec::with_capacity(cells.len());
+    for cell in cells {
+        blocks.push(notebook.cell(&object(cell)?, language, version < 4)?);
+    }
+    let mut doc_meta = std::collections::BTreeMap::new();
+    doc_meta.insert("jupyter".into(), MetaValue::MetaMap(meta));
     Ok(Pandoc {
-        meta: Meta([("jupyter".into(), MetaValue::MetaMap(meta))].into()),
+        meta: Meta(doc_meta),
         blocks,
     })
 }

@@ -304,9 +304,10 @@ impl Scrubber<'_> {
                     Category::Pattern
                 },
             );
-            let prefix = &text[..start];
+            let Some((prefix, tail)) = text.split_at_checked(start) else {
+                continue;
+            };
             let prev = prefix.chars().next_back().unwrap_or(' ');
-            let tail = &text[start..];
             if (secrets || pii) && !word(prev) {
                 // A URI user and password go before the e-mail rule, so that
                 // `scheme://user:pass@host` is one secret and not an e-mail.
@@ -714,13 +715,16 @@ impl Scrubber<'_> {
 /// from the `#` to the end of the fragment.
 fn raw_fragments(text: &str) -> Vec<(usize, usize)> {
     text.match_indices('#')
-        .filter(|&(start, _)| text[..start].trim_end().ends_with(['=', '"', '\'']))
-        .map(|(start, _)| {
-            let tail = &text[start + 1..];
+        .filter_map(|(start, _)| {
+            let (prefix, rest) = text.split_at_checked(start)?;
+            if !prefix.trim_end().ends_with(['=', '"', '\'']) {
+                return None;
+            }
+            let tail = rest.strip_prefix('#')?;
             let length = tail
                 .find(|ch: char| ch.is_whitespace() || "#\"'<>".contains(ch))
                 .unwrap_or(tail.len());
-            (start, start + 1 + length)
+            Some((start, start + 1 + length))
         })
         .collect()
 }
@@ -1037,12 +1041,10 @@ fn uri_credentials(s: &str, prefix: &str) -> usize {
     let Some(before) = prefix.strip_suffix("://") else {
         return 0;
     };
-    let scheme_length = before
-        .bytes()
-        .rev()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        .count();
-    let scheme = before[before.len() - scheme_length..]
+    let scheme = before
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+        .next()
+        .unwrap_or_default()
         .trim_start_matches(|c: char| !c.is_ascii_alphabetic());
     if scheme.is_empty() {
         return 0;
@@ -1054,7 +1056,7 @@ fn uri_credentials(s: &str, prefix: &str) -> usize {
     if s.as_bytes().get(length) != Some(&b'@') {
         return 0;
     }
-    match s[..length].split_once(':') {
+    match s.get(..length).and_then(|value| value.split_once(':')) {
         Some((_, password)) if !password.is_empty() => length,
         _ => 0,
     }
@@ -1686,12 +1688,13 @@ fn pem_start(s: &str) -> Option<(&str, &str)> {
 fn pem_end(body: &str, label: &str) -> Option<usize> {
     body.match_indices("END ")
         .filter(|&(start, _)| {
-            ARMOR_FENCES
-                .iter()
-                .any(|fence| body[..start].ends_with(fence))
+            ARMOR_FENCES.iter().any(|fence| {
+                body.get(..start)
+                    .is_some_and(|prefix| prefix.ends_with(fence))
+            })
         })
         .find_map(|(start, _)| {
-            let tail = body[start + 4..].strip_prefix(label)?;
+            let tail = body.get(start + 4..)?.strip_prefix(label)?;
             let rest = ARMOR_FENCES
                 .iter()
                 .find_map(|fence| tail.strip_prefix(fence))?;

@@ -34,16 +34,20 @@ impl Parser<'_> {
         let mut cursor = 0;
         let mut seen_pre = false;
         let mut script_end = None;
-        while let Some(c) = next(text, cursor) {
+        while let Some((prefix, tail)) = text.split_at_checked(cursor)
+            && let Some(c) = tail.chars().next()
+        {
             let after = cursor + c.len_utf8();
-            let previous = text[..cursor].chars().next_back();
+            let previous = prefix.chars().next_back();
             let pre = previous.is_none_or(pre_char);
             let recognized = if c.is_whitespace() {
                 let mut end = after;
                 while next(text, end).is_some_and(char::is_whitespace) {
                     end += next(text, end).map_or(0, char::len_utf8);
                 }
-                let newline = text[cursor..end].contains('\n');
+                let newline = text
+                    .get(cursor..end)
+                    .is_some_and(|space| space.contains('\n'));
                 let before = previous.is_some_and(east_asian);
                 let after = next(text, end).is_some_and(east_asian);
                 let item = if newline && self.setting("\\n", "nil") == "t" {
@@ -115,7 +119,9 @@ impl Parser<'_> {
                         }
                     }
                 }
-                seen_pre |= text[cursor..end].chars().any(pre_char);
+                seen_pre |= text
+                    .get(cursor..end)
+                    .is_some_and(|span| span.chars().any(pre_char));
                 cursor = end;
                 continue;
             }
@@ -141,7 +147,9 @@ impl Parser<'_> {
         script_allowed: bool,
         depth: usize,
     ) -> Result<Token> {
-        let tail = &text[pos..];
+        let Some(tail) = text.get(pos..) else {
+            return Ok(None);
+        };
         let Some(c) = tail.chars().next() else {
             return Ok(None);
         };
@@ -697,37 +705,41 @@ impl Parser<'_> {
     }
 
     fn backslash(&self, text: &str, index: &Index, pos: usize) -> Token {
-        let tail = &text[pos..];
+        let tail = text.get(pos..)?;
         if let Some(rest) = tail.strip_prefix("\\\\") {
-            let leading = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-            if rest[leading..].starts_with('\n') || rest[leading..].is_empty() {
-                return token((pos + 3 + leading).min(text.len()), Inline::LineBreak);
+            let trimmed = rest.trim_start_matches([' ', '\t']);
+            if trimmed.starts_with('\n') || trimmed.is_empty() {
+                return token(
+                    (text.len() - trimmed.len() + 1).min(text.len()),
+                    Inline::LineBreak,
+                );
             }
         }
         if let Some((end, body, kind)) = latex_math(text, index, pos) {
             return token(end, Inline::Math(kind, body.into()));
         }
-        let command = tail[1..].trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        let end = text.len() - command.len();
-        if end == pos + 1 {
+        let command = tail.strip_prefix('\\')?;
+        let name_len = command.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let (name, command) = command.split_at_checked(name_len)?;
+        if name.is_empty() {
             return None;
         }
-        let name = &text[pos + 1..end];
+        let end = text.len() - command.len();
         if matches!(name, "begin" | "end") && self.setting("tex", "t") != "verbatim" {
             return self.math_environment(text, index, pos);
         }
         let digits = command.bytes().take_while(u8::is_ascii_digit).count();
-        let digit_boundary = digits > 0 && !command[digits..].starts_with(char::is_alphabetic);
+        let digit_boundary = digits > 0 && !command.get(digits..)?.starts_with(char::is_alphabetic);
         let exact = (1..=4)
             .contains(&digits)
-            .then(|| entities::get(&text[pos + 1..end + digits]))
+            .then(|| entities::get(text.get(pos + 1..end + digits)?))
             .flatten()
             .map(|value| (end + digits, value));
         let fallback = || entities::get(name).map(|value| (end, value));
         if let Some((end, entity)) = exact.or_else(|| (!digit_boundary).then(fallback).flatten()) {
-            let close = end + usize::from(text[end..].starts_with("{}")) * 2;
+            let close = end + usize::from(text.get(end..)?.starts_with("{}")) * 2;
             let content = if self.setting("e", "t") == "nil" {
-                &text[pos..close]
+                text.get(pos..close)?
             } else {
                 entity
             };
@@ -735,14 +747,14 @@ impl Parser<'_> {
         }
         let arg = command.starts_with('{').then(|| index.group(end)).flatten();
         let close = arg.map_or(end, |end| end + 1) + if digit_boundary { digits } else { 0 };
-        let raw = &text[pos..close];
+        let raw = text.get(pos..close)?;
         if self.setting("tex", "t") == "nil" {
             return Some((close, TokenItem::Skip));
         }
         if self.setting("tex", "t") == "verbatim" {
             return token(close, Inline::Str(raw.into()));
         }
-        let argument = arg.map(|last| &text[end + 1..last]);
+        let argument = arg.and_then(|last| text.get(end + 1..last));
         if entities::latex_function(name) {
             let mut atoms = vec![Inline::Str(name.into())];
             let suffix = latex_argument(&mut atoms, "\u{2006}", argument, digit_boundary);
@@ -786,7 +798,7 @@ impl Parser<'_> {
             {
                 return token(end, Inline::Str(value.into()));
             }
-            let number = Inline::Str(command[..digits].into());
+            let number = Inline::Str(command.get(..digits)?.into());
             let item = match name {
                 "textbf" => Inline::Strong(vec![number]),
                 "textit" => Inline::Emph(vec![number]),

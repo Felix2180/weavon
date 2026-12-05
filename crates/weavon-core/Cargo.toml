@@ -20,7 +20,7 @@ weavon-templates = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["fs", "time"] }
 
 [build-dependencies]
-flate2 = { workspace = true }
+weavon-buildutil.workspace = true
 
 [dev-dependencies]
 # The replay tests read their data files with a general JSON parser.

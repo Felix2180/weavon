@@ -78,17 +78,20 @@ struct Matches {
 impl Matches {
     fn new(input: &str, format: Format) -> Self {
         let mut matches = Self::default();
-        for (offset, ch) in input.char_indices() {
-            if ch == '=' && input[offset..].starts_with("==") {
+        let mut chars = input.char_indices();
+        let mut previous = None;
+        while let Some((offset, ch)) = chars.next() {
+            let tail = chars.as_str();
+            if ch == '=' && tail.starts_with('=') {
                 matches.equals.0.push(offset);
             }
-            if ch == '_' && input[offset..].starts_with("__") {
+            if ch == '_' && tail.starts_with('_') {
                 matches.underscores.0.push(offset);
             }
             if "<({[\n)}]>!@;'`\"#=\u{7e}".contains(ch) {
                 matches.positions.entry(ch).or_default().0.push(offset);
             }
-            if format == Format::Muse && ch == '<' && input[offset..].starts_with("</literal>") {
+            if format == Format::Muse && ch == '<' && tail.starts_with("/literal>") {
                 matches.muse_literal_closers.0.push(offset);
             }
             if format == Format::Haddock && ch == '\\' {
@@ -98,23 +101,18 @@ impl Matches {
                     _ => {}
                 }
             }
-            if format == Format::T2t && matches!(ch, '`' | '\'' | '"') {
-                let previous = input[..offset].chars().next_back();
-                if previous != Some(ch) {
-                    let length = input[offset..]
-                        .bytes()
-                        .take_while(|&byte| byte == ch as u8)
-                        .count();
-                    if length > 2 || length == 2 && previous.is_some_and(|c| !markup_space(c)) {
-                        matches
-                            .raw_closers
-                            .entry(ch)
-                            .or_default()
-                            .0
-                            .push(offset + length - 2);
-                    }
+            if format == Format::T2t && matches!(ch, '`' | '\'' | '"') && previous != Some(ch) {
+                let length = 1 + tail.bytes().take_while(|&byte| byte == ch as u8).count();
+                if length > 2 || length == 2 && previous.is_some_and(|c| !markup_space(c)) {
+                    matches
+                        .raw_closers
+                        .entry(ch)
+                        .or_default()
+                        .0
+                        .push(offset + length - 2);
                 }
             }
+            previous = Some(ch);
         }
         matches
     }
@@ -169,16 +167,15 @@ pub(crate) struct T2tMacros {
 pub(crate) fn t2t_macro(text: &str) -> Option<(&str, usize)> {
     let body = text.strip_prefix("%%")?;
     for name in ["infile", "outfile", "date", "mtime"] {
-        if let Some(spelling) = body.get(..name.len())
+        if let Some((spelling, tail)) = body.split_at_checked(name.len())
             && spelling.eq_ignore_ascii_case(name)
         {
-            let tail = &body[name.len()..];
             let rest = if let Some(format) = tail.strip_prefix('(') {
                 let end = format.find(['(', ')', '\n'])?;
-                if end == 0 || !format[end..].starts_with(')') {
+                if end == 0 {
                     return None;
                 }
-                &format[end + 1..]
+                format.get(end..)?.strip_prefix(')')?
             } else {
                 tail
             };
@@ -360,8 +357,9 @@ impl Parser<'_> {
         let mut bottom = [None; KIND_COUNT];
         let mut pos = 0;
         let mut prev = None;
-        while let Some(ch) = text[pos..].chars().next() {
-            let rest = &text[pos..];
+        while let Some((prefix, rest)) = text.split_at_checked(pos)
+            && let Some(ch) = rest.chars().next()
+        {
             if self.format == Format::T2t
                 && let Some((name, len)) = t2t_macro(rest)
                 && name.bytes().any(|byte| byte.is_ascii_uppercase())
@@ -401,14 +399,14 @@ impl Parser<'_> {
                 }
                 None => {
                     let bracket = self.format == Format::Textile && rest.starts_with('[');
-                    let inner = if bracket {
-                        rest[1..].trim_start_matches([' ', '\t'])
-                    } else {
-                        rest
-                    };
+                    let inner = rest
+                        .strip_prefix('[')
+                        .filter(|_| bracket)
+                        .map_or(rest, |tail| tail.trim_start_matches([' ', '\t']));
                     let bracket_size = rest.len() - inner.len();
-                    if let Some((mark, kind, size)) = self.marker(inner) {
-                        let after = &inner[size..];
+                    if let Some((mark, kind, size)) = self.marker(inner)
+                        && let Some(after) = inner.get(size..)
+                    {
                         let bracket_close =
                             self.format == Format::Textile && after.starts_with(']');
                         let next = after.chars().next();
@@ -536,8 +534,7 @@ impl Parser<'_> {
                             || prev.is_some_and(|c| "|-+:*".contains(c)))
                     {
                         let end = rest.find(|c: char| !markup_space(c)).unwrap_or(rest.len());
-                        let spaces = &rest[..end];
-                        let x = if spaces.contains('\n') {
+                        let x = if rest.get(..end).is_some_and(|spaces| spaces.contains('\n')) {
                             if self.format == Format::Textile {
                                 Inline::LineBreak
                             } else {
@@ -547,9 +544,9 @@ impl Parser<'_> {
                             Inline::Space
                         };
                         let x = if self.smart() && matches!(x, Inline::Space) && prev == Some('.') {
-                            let word = text[..pos]
+                            let word = prefix
                                 .rsplit_once(char::is_whitespace)
-                                .map_or(&text[..pos], |(_, word)| word);
+                                .map_or(prefix, |(_, word)| word);
                             if word.ends_with('.')
                                 && super::read::is_abbreviation(word, self.options)
                             {
@@ -573,7 +570,9 @@ impl Parser<'_> {
                     }
                 }
             }
-            prev = text[..pos].chars().next_back();
+            prev = text
+                .get(..pos)
+                .and_then(|prefix| prefix.chars().next_back());
         }
         let mut frames: Vec<(Mark, Attr, usize, Vec<Inline>)> = Vec::new();
         let mut out = Vec::new();
@@ -786,8 +785,13 @@ impl Parser<'_> {
         depth: usize,
         top_level: bool,
     ) -> Result<Option<(usize, Inline)>> {
-        let rest = &text[pos..];
+        let Some((prefix, rest)) = text.split_at_checked(pos) else {
+            return Ok(None);
+        };
         let Some(ch) = rest.chars().next() else {
+            return Ok(None);
+        };
+        let Some(after_char) = rest.get(ch.len_utf8()..) else {
             return Ok(None);
         };
         let textile = self.format == Format::Textile;
@@ -795,11 +799,13 @@ impl Parser<'_> {
         let muse = self.format == Format::Muse;
         let t2t = self.format == Format::T2t;
         if muse && depth == 0 && ch == '#' && (pos == 0 || prev == Some('\n')) {
-            let suffix = &rest[1..];
-            let end = suffix.find(char::is_whitespace).unwrap_or(suffix.len());
-            let id = &suffix[..end];
-            if !id.is_empty() {
-                let tail = suffix[end..].trim_start_matches([' ', '\t']);
+            let end = after_char
+                .find(char::is_whitespace)
+                .unwrap_or(after_char.len());
+            if let Some((id, tail)) = after_char.split_at_checked(end)
+                && !id.is_empty()
+            {
+                let tail = tail.trim_start_matches([' ', '\t']);
                 return Ok(Some((
                     pos + rest.len() - tail.len(),
                     Inline::span(Attr::new(id, vec![], vec![]), vec![]),
@@ -816,16 +822,16 @@ impl Parser<'_> {
             && self.smart()
             && ch == '\''
             && prev.is_some_and(char::is_alphanumeric)
-            && rest[1..].starts_with(char::is_alphanumeric)
+            && after_char.starts_with(char::is_alphanumeric)
         {
             return Ok(Some((pos + 1, Inline::Str("’".into()))));
         }
         if muse && rest.starts_with("~~") {
             return Ok(Some((pos + 2, Inline::Str("\u{a0}".into()))));
         }
-        if muse && rest.starts_with("<br>") {
+        if muse && let Some(after) = rest.strip_prefix("<br>") {
             let end = pos + 4;
-            let after = text[end..].trim_start_matches([' ', '\t', '\r']);
+            let after = after.trim_start_matches([' ', '\t', '\r']);
             let end = after
                 .strip_prefix('\n')
                 .map_or(end, |tail| text.len() - tail.len());
@@ -849,7 +855,7 @@ impl Parser<'_> {
                     )));
                 }
             }
-            return Ok(rest[1..].chars().next().map(|next| {
+            return Ok(after_char.chars().next().map(|next| {
                 let mut buf = [0u8; 4];
                 (
                     pos + 1 + next.len_utf8(),
@@ -911,7 +917,7 @@ impl Parser<'_> {
             }
             if self.smart() {
                 if ch == '-'
-                    && text[..pos].ends_with('.')
+                    && prefix.ends_with('.')
                     && rest[1..].starts_with(|c: char| c.is_ascii_digit())
                 {
                     return Ok(Some((pos + 1, Inline::Str("–".into()))));
@@ -931,7 +937,7 @@ impl Parser<'_> {
                 }
                 if ch == '\''
                     && (prev.is_some_and(char::is_alphanumeric)
-                        && rest[1..].starts_with(char::is_alphanumeric)
+                        && after_char.starts_with(char::is_alphanumeric)
                         || rest.starts_with("'("))
                 {
                     return Ok(Some((pos + 1, Inline::Str("’".into()))));

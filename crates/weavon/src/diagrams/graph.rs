@@ -388,8 +388,12 @@ pub(crate) fn compute_layout(
         }
     }
     let mut rank = vec![0usize; count];
-    let mut ready: std::collections::BTreeSet<usize> =
-        (0..count).filter(|&node| indegree[node] == 0).collect();
+    let mut ready = std::collections::BTreeSet::new();
+    for (node, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            ready.insert(node);
+        }
+    }
     while let Some(node) = ready.pop_first() {
         for &next in &forward[node] {
             rank[next] = rank[next].max(rank[node] + 1);
@@ -425,19 +429,22 @@ pub(crate) fn compute_layout(
     let horizontal = direction.horizontal();
     let rank_count = rank.iter().copied().max().map_or(0, |max| max + 1);
     let mut layers: Vec<Vec<Item>> = vec![Vec::new(); rank_count];
-    for node in 0..count {
-        let (width, height) = sizes[node];
+    for (node, ((&(width, height), &rank), &group)) in
+        sizes.iter().zip(&rank).zip(&group_of).enumerate()
+    {
         let (along, across) = if horizontal {
             (height, width)
         } else {
             (width, height)
         };
-        layers[rank[node]].push(Item {
-            node: Some(node),
-            along,
-            across,
-            group: group_of[node],
-        });
+        if let Some(layer) = layers.get_mut(rank) {
+            layer.push(Item {
+                node: Some(node),
+                along,
+                across,
+                group,
+            });
+        }
     }
     let mut chains: Vec<Vec<(usize, usize)>> = Vec::with_capacity(edges.len());
     let mut position: Vec<(usize, usize)> = vec![(0, 0); count];
@@ -496,14 +503,18 @@ pub(crate) fn compute_layout(
                    other: &[f64],
                    place: &mut [f64],
                    layers: &[Vec<Item>]| {
-        let layer = &layers[layer_index];
-        let mut keys: Vec<(f64, usize)> = (0..layer.len())
-            .map(|slot| {
-                let list = &neighbours[slot];
+        let Some(layer) = layers.get(layer_index) else {
+            return;
+        };
+        let mut keys: Vec<(f64, usize)> = neighbours
+            .iter()
+            .zip(place.iter())
+            .enumerate()
+            .map(|(slot, (list, &current))| {
                 let key = if list.is_empty() {
-                    place[slot]
+                    current
                 } else {
-                    list.iter().map(|&n| other[n]).sum::<f64>() / list.len() as f64
+                    list.iter().filter_map(|&n| other.get(n)).sum::<f64>() / list.len() as f64
                 };
                 (key, slot)
             })
@@ -514,16 +525,13 @@ pub(crate) fn compute_layout(
             place[slot] = new_place as f64;
         }
     };
-    for layer_index in 0..layers.len() {
-        let mut current = std::mem::take(&mut place[layer_index]);
-        let order: Vec<usize> = (0..layers[layer_index].len()).collect();
-        for (new_place, slot) in group_together(order, &layers[layer_index])
-            .into_iter()
-            .enumerate()
-        {
-            current[slot] = new_place as f64;
+    for (layer, current) in layers.iter().zip(&mut place) {
+        let order: Vec<usize> = (0..layer.len()).collect();
+        for (new_place, slot) in group_together(order, layer).into_iter().enumerate() {
+            if let Some(value) = current.get_mut(slot) {
+                *value = new_place as f64;
+            }
         }
-        place[layer_index] = current;
     }
     for _ in 0..SWEEPS {
         for layer_index in 1..layers.len() {
@@ -653,14 +661,18 @@ pub(crate) fn compute_layout(
         });
     }
 
-    let edge_middle: Vec<Vec<(f64, f64)>> = (0..edges.len())
-        .map(|index| {
-            let chain = &chains[index];
-            let mut middle: Vec<(f64, f64)> = chain[1..chain.len().saturating_sub(1)]
+    let edge_middle: Vec<Vec<(f64, f64)>> = chains
+        .iter()
+        .zip(&reversed)
+        .map(|(chain, &backward)| {
+            let mut middle: Vec<(f64, f64)> = chain
                 .iter()
-                .map(|&(layer_index, slot)| to_xy(centers[layer_index][slot]))
+                .skip(1)
+                .take(chain.len().saturating_sub(2))
+                .filter_map(|&(layer, slot)| centers.get(layer)?.get(slot).copied())
+                .map(to_xy)
                 .collect();
-            if reversed[index] {
+            if backward {
                 middle.reverse();
             }
             middle
@@ -668,9 +680,7 @@ pub(crate) fn compute_layout(
         .collect();
 
     let mut overall: Option<(f64, f64, f64, f64)> = None;
-    for node in 0..count {
-        let (x, y) = node_center[node];
-        let (w, h) = sizes[node];
+    for (&(x, y), &(w, h)) in node_center.iter().zip(sizes) {
         overall = Some(merge(
             overall,
             (x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0),
@@ -859,7 +869,7 @@ fn group_together(order: Vec<usize>, layer: &[Item]) -> Vec<usize> {
         done[slot] = true;
         out.push(slot);
         if let Some(group) = layer[slot].group {
-            for &other in &order[position + 1..] {
+            for &other in order.iter().skip(position + 1) {
                 if !done[other] && layer[other].group == Some(group) {
                     done[other] = true;
                     out.push(other);

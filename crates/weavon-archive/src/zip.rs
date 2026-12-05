@@ -6,6 +6,8 @@
 //! ZIP64 sizes, offsets, and entry counts. The reader rejects encrypted
 //! entries and all other compression methods.
 
+use weavon_ast::sort::SortCold;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -491,7 +493,7 @@ fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
 /// entries cannot reuse compressed bytes.
 fn set_entry_ends(entries: &mut [Entry<'_>], directory_start: u64) {
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_unstable_by_key(|&idx| entries[idx].header_start);
+    order.sort_cold_by_key(|&idx| entries[idx].header_start);
     let starts: Vec<u64> = order.iter().map(|&idx| entries[idx].header_start).collect();
     for (pos, &idx) in order.iter().enumerate() {
         let start = starts[pos];

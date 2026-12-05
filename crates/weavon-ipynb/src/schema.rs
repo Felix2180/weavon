@@ -1,12 +1,62 @@
-use std::collections::{BTreeMap, btree_map};
+use std::collections::BTreeMap;
 
+use weavon_ast::sort::SortCold;
 use weavon_ast::{
     MetaValue,
     json::{JsonItems, JsonKind, JsonValue},
 };
 use weavon_core::{Error, Result};
 
-pub(crate) type Object<'a> = BTreeMap<&'a str, JsonValue<'a>>;
+/// JSON object fields in key order.
+#[derive(Default)]
+pub(crate) struct Object<'a>(Vec<(&'a str, JsonValue<'a>)>);
+
+impl<'a> Object<'a> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonValue<'a>> {
+        let idx = self.0.binary_search_by(|(k, _)| (*k).cmp(key)).ok()?;
+        Some(&self.0[idx].1)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &&'a str> {
+        self.0.iter().map(|(k, _)| k)
+    }
+
+    pub(crate) fn retain(&mut self, mut f: impl FnMut(&&'a str, &mut JsonValue<'a>) -> bool) {
+        self.0.retain_mut(|(k, v)| f(&*k, v));
+    }
+}
+
+impl<'a> FromIterator<(&'a str, JsonValue<'a>)> for Object<'a> {
+    fn from_iter<T: IntoIterator<Item = (&'a str, JsonValue<'a>)>>(iter: T) -> Self {
+        let mut out: Vec<_> = iter.into_iter().collect();
+        out.reverse();
+        out.sort_cold_by_key(|&(key, _)| key);
+        out.dedup_by_key(|pair| pair.0);
+        Self(out)
+    }
+}
+
+impl<'b, 'a> IntoIterator for &'b Object<'a> {
+    type Item = &'b (&'a str, JsonValue<'a>);
+    type IntoIter = std::slice::Iter<'b, (&'a str, JsonValue<'a>)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for Object<'a> {
+    type Item = (&'a str, JsonValue<'a>);
+    type IntoIter = std::vec::IntoIter<(&'a str, JsonValue<'a>)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
 
 pub(crate) fn decoding(message: &str) -> Error {
     Error::IpynbDecoding(message.into())
@@ -33,11 +83,10 @@ pub(crate) fn object(value: JsonValue<'_>) -> Result<Object<'_>> {
 }
 
 fn fields(value: JsonValue<'_>) -> Object<'_> {
-    let mut fields = BTreeMap::new();
-    for (key, value) in value.entries() {
-        fields.entry(key).or_insert(value);
-    }
-    fields
+    let mut fields: Vec<_> = value.entries().collect();
+    fields.sort_cold_by_key(|&(key, _)| key);
+    fields.dedup_by_key(|pair| pair.0);
+    Object(fields)
 }
 
 pub(crate) fn array(value: JsonValue<'_>) -> Result<JsonItems<'_>> {
@@ -78,7 +127,7 @@ pub(crate) fn validate_text(value: JsonValue<'_>) -> Result<()> {
 
 // These iterators visit only one level of the tape at a time.
 enum Children<'a> {
-    Object(btree_map::IntoIter<&'a str, JsonValue<'a>>),
+    Object(std::vec::IntoIter<(&'a str, JsonValue<'a>)>),
     Array(JsonItems<'a>),
 }
 
@@ -283,5 +332,25 @@ fn number(source: &str, mode: NumberFormat, budget: &mut usize) -> Result<String
             "{sign}{first}.{rest}e{}",
             point.checked_sub(1).ok_or_else(budget_error)?
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weavon_ast::json::parse_value;
+
+    #[test]
+    fn notebook_objects_sort_keys_and_keep_the_first_value() {
+        let tape = parse_value(r#"{"z":"first","a":"other","z":"last"}"#, 8).unwrap();
+        let fields = object(tape.root()).unwrap();
+        let keys: Vec<_> = fields.keys().copied().collect();
+        assert_eq!(keys, ["a", "z"]);
+        assert_eq!(fields.get("z").and_then(|v| v.as_str()), Some("first"));
+
+        let fields: Object<'_> = tape.root().entries().collect();
+        let keys: Vec<_> = fields.keys().copied().collect();
+        assert_eq!(keys, ["a", "z"]);
+        assert_eq!(fields.get("z").and_then(|v| v.as_str()), Some("last"));
     }
 }

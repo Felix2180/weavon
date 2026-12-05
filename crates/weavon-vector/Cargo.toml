@@ -10,6 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+weavon-ast.workspace = true
 flate2 = { workspace = true }
 weavon-font = { workspace = true }
 weavon-tagsoup = { workspace = true }

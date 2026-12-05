@@ -268,7 +268,7 @@ fn nested_json(levels: usize) -> weavon_citeproc::reference::JsonOut {
         value = if level % 2 == 0 {
             JsonOut::Array(vec![value])
         } else {
-            JsonOut::Object([("k".to_owned(), value)].into_iter().collect())
+            JsonOut::Object(vec![("k".to_owned(), value)])
         };
     }
     value

@@ -26,11 +26,12 @@ pub(crate) fn text(slot: usize) -> &'static str {
     };
     let cache = CACHE.get_or_init(|| (0..GROUPS.len()).map(|_| OnceLock::new()).collect());
     let load = || {
+        let group = usize::from(group);
         let &(first, last, len) = GROUPS.get(group)?;
         let cell = cache.get(group)?;
         let text = cell.get_or_init(|| {
-            let mut text = String::with_capacity(len);
-            if let Some(stream) = BLOB.get(first..last)
+            let mut text = String::with_capacity(len as usize);
+            if let Some(stream) = BLOB.get(first as usize..last as usize)
                 && flate2::read::ZlibDecoder::new(stream)
                     .read_to_string(&mut text)
                     .is_ok()
@@ -39,7 +40,7 @@ pub(crate) fn text(slot: usize) -> &'static str {
             }
             String::new()
         });
-        text.get(start..end)
+        text.get(start as usize..end as usize)
     };
     load().unwrap_or_default()
 }
@@ -59,7 +60,7 @@ mod tests {
         ];
         let files = FILES
             .iter()
-            .map(|&(span, slot)| (index_text(span), slot))
+            .map(|&(span, slot)| (index_text(span), usize::from(slot)))
             .chain(private);
         let mut count = 0;
         for (path, slot) in files {
@@ -73,7 +74,7 @@ mod tests {
         assert!(
             TERM_TAGS
                 .iter()
-                .all(|&(_, slot)| slot >= count && slot < COUNT)
+                .all(|&(_, slot)| usize::from(slot) >= count && usize::from(slot) < COUNT)
         );
         assert_eq!(text(COUNT), "");
     }

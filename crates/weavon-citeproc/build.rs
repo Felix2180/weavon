@@ -2,11 +2,8 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 
 #[path = "src/collate/legacy.rs"]
 mod legacy;
@@ -117,8 +114,9 @@ fn main() -> io::Result<()> {
     let packed = legacy::read(&data)
         .and_then(pack)
         .ok_or_else(|| io::Error::other("Cannot pack the DUCET table"))?;
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&packed)?;
     let out = env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?;
-    fs::write(PathBuf::from(out).join("ducet.zlib"), encoder.finish()?)
+    fs::write(
+        PathBuf::from(out).join("ducet.zlib"),
+        weavon_buildutil::zlib(&packed)?,
+    )
 }

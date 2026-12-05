@@ -135,7 +135,9 @@ fn file(name: &str) -> Option<&'static str> {
     let index = FILES
         .binary_search_by(|&(path, _)| index_text(path).cmp(name))
         .ok()?;
-    FILES.get(index).map(|&(_, slot)| blob::text(slot))
+    FILES
+        .get(index)
+        .map(|&(_, slot)| blob::text(usize::from(slot)))
 }
 
 /// Returns the default template for the output format `format`, as

@@ -568,3 +568,21 @@ fn lua_filters_are_known_by_the_extension() {
     assert_eq!(filter_for("a.lua"), Filter::Lua("a.lua".to_owned()));
     assert_eq!(filter_for("a.py"), Filter::Json("a.py".to_owned()));
 }
+
+#[test]
+fn variable_json_sorts_keys_and_keeps_the_first_value() {
+    let value = parse_json(r#"{"z":0,"a":{"z":true,"b":"first","b":"second"},"z":1}"#).unwrap();
+    assert_eq!(
+        value,
+        VarJson::Object(vec![
+            (
+                "a".into(),
+                VarJson::Object(vec![
+                    ("b".into(), VarJson::String("first".into())),
+                    ("z".into(), VarJson::Bool(true)),
+                ])
+            ),
+            ("z".into(), VarJson::Number("0".into()))
+        ])
+    );
+}

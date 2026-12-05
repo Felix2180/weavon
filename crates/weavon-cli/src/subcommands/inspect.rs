@@ -297,13 +297,23 @@ fn headings(doc: &Pandoc) -> Vec<(i64, String)> {
 }
 
 /// Returns the name of the kind of a block.
-fn block_kind(block: &Block) -> String {
-    let debug = format!("{block:?}");
-    debug
-        .split(['(', ' ', '{'])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+fn block_kind(block: &Block) -> &'static str {
+    match block {
+        Block::Plain(_) => "Plain",
+        Block::Para(_) => "Para",
+        Block::LineBlock(_) => "LineBlock",
+        Block::CodeBlock(_) => "CodeBlock",
+        Block::RawBlock(_) => "RawBlock",
+        Block::BlockQuote(_) => "BlockQuote",
+        Block::OrderedList(_) => "OrderedList",
+        Block::BulletList(_) => "BulletList",
+        Block::DefinitionList(_) => "DefinitionList",
+        Block::Header(_) => "Header",
+        Block::HorizontalRule => "HorizontalRule",
+        Block::Table(_) => "Table",
+        Block::Figure(_) => "Figure",
+        Block::Div(_) => "Div",
+    }
 }
 
 /// Returns the blocks inside a block.
@@ -350,6 +360,6 @@ fn write_block_json(block: &Block, writer: &mut JsonWriter) {
                 });
             });
         }
-        w.field_str("type", &block_kind(block));
+        w.field_str("type", block_kind(block));
     });
 }
