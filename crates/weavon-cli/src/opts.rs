@@ -379,6 +379,9 @@ pub struct NativeDef {
     pub short: Option<char>,
     /// The name of the argument, or `None` for a flag.
     pub value: Option<&'static str>,
+    /// `true` when the argument is optional. It then comes only after `=`,
+    /// for example `--loss-report=json`, as for an optional Pandoc argument.
+    pub optional: bool,
 }
 
 /// One native option of the command line.
@@ -458,6 +461,7 @@ fn parse_long<'a>(
             }
             (None, None) => None,
             (Some(_), Some(value)) => Some(value),
+            (Some(_), None) if def.optional => None,
             (Some(placeholder), None) => match rest.next() {
                 Some(value) => Some(value.clone()),
                 None => {

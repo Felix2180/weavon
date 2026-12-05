@@ -207,10 +207,14 @@ fn model() -> Model {
             .into_iter()
             .chain(std::iter::once(format!("--{}", def.long)))
             .collect();
-        flags.push(Flag {
-            names,
-            value: value_of(def.long, def.value),
-        });
+        // An optional argument comes only after `=`, so the next word is
+        // not its value.
+        let value = if def.optional {
+            Value::None
+        } else {
+            value_of(def.long, def.value)
+        };
+        flags.push(Flag { names, value });
     }
     Model { commands, flags }
 }

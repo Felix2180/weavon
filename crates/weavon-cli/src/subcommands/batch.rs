@@ -2486,6 +2486,7 @@ fn convert_one(
             Arc::clone(cache),
         ))),
         process_exits: false,
+        loss_report: None,
     };
     if let Err(error) = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks) {
         return Done {

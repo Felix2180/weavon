@@ -42,6 +42,12 @@ pub struct NativeSettings {
     pub mode: CompatMode,
     /// `--diagnostics=human|json|sarif`.
     pub diagnostics: Option<DiagnosticFormat>,
+    /// `--loss-report[=human|json|sarif]`: the form of the conversion loss
+    /// report. `--loss-report-file` alone also sets it.
+    pub loss_report: Option<DiagnosticFormat>,
+    /// `--loss-report-file=PATH`: the file of the loss report. `None`
+    /// writes the report to standard error.
+    pub loss_report_file: Option<String>,
     /// `--clean`.
     pub clean: bool,
     /// `--main-content`.
@@ -113,126 +119,163 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         long: "diagnostics",
         short: None,
         value: Some("human|json|sarif"),
+        optional: false,
+    },
+    NativeDef {
+        long: "loss-report",
+        short: None,
+        value: Some("human|json|sarif"),
+        optional: true,
+    },
+    NativeDef {
+        long: "loss-report-file",
+        short: None,
+        value: Some("PATH"),
+        optional: false,
     },
     NativeDef {
         long: "clean",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "main-content",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "base-url",
         short: None,
         value: Some("URL"),
+        optional: false,
     },
     NativeDef {
         long: "profile",
         short: None,
         value: Some("NAME"),
+        optional: false,
     },
     NativeDef {
         long: "print-config",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "no-config",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "output-dir",
         short: None,
         value: Some("DIR"),
+        optional: false,
     },
     NativeDef {
         long: "jobs",
         short: Some('j'),
         value: Some("N"),
+        optional: false,
     },
     NativeDef {
         long: "keep-going",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "emit-llms-txt",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "config",
         short: None,
         value: Some("PATH"),
+        optional: false,
     },
     NativeDef {
         long: "trust-config",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "include-root",
         short: None,
         value: Some("DIR"),
+        optional: false,
     },
     NativeDef {
         long: "allow-include-outside",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "preserve-yaml-types",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "resolve-citations",
         short: None,
         value: Some("off|lockfile|update"),
+        optional: false,
     },
     NativeDef {
         long: "citations-lockfile",
         short: None,
         value: Some("PATH"),
+        optional: false,
     },
     NativeDef {
         long: "diagram-cache",
         short: None,
         value: Some("DIR"),
+        optional: false,
     },
     NativeDef {
         long: "math-svg",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "offline",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "docx-live-fields",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "pdf-preset",
         short: None,
         value: Some("PRESET"),
+        optional: false,
     },
     NativeDef {
         long: "pdf-standard",
         short: None,
         value: Some("STANDARD"),
+        optional: false,
     },
     NativeDef {
         long: "pdf-fallback",
         short: None,
         value: Some("MODE"),
+        optional: false,
     },
     NativeDef {
         long: "optimize-assets",
@@ -312,6 +355,30 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
                     "Unknown --diagnostics value '{value}'. The values are human, json and sarif."
                 ).into())
             })?);
+        }
+        "loss-report" => {
+            native.loss_report = Some(match action.value.as_deref() {
+                None => DiagnosticFormat::Human,
+                Some(value) => DiagnosticFormat::parse(value).ok_or_else(|| {
+                    Error::Option(format!(
+                        "Unknown --loss-report value '{value}'. The values are human, json and sarif."
+                    ).into())
+                })?,
+            });
+        }
+        "loss-report-file" => {
+            // The file name gives the form when `--loss-report` gives none:
+            // `.json` gives JSON and `.sarif` gives SARIF.
+            let lower = value.to_ascii_lowercase();
+            let format = if lower.ends_with(".sarif") || lower.ends_with(".sarif.json") {
+                DiagnosticFormat::Sarif
+            } else if lower.ends_with(".json") {
+                DiagnosticFormat::Json
+            } else {
+                DiagnosticFormat::Human
+            };
+            native.loss_report.get_or_insert(format);
+            native.loss_report_file = Some(value);
         }
         "clean" => native.clean = true,
         "main-content" => native.main_content = true,
@@ -567,6 +634,33 @@ mod tests {
     }
 
     #[test]
+    fn loss_report_takes_an_optional_form_and_a_file() {
+        let native_of = |list: &[&str]| {
+            let parsed = crate::opts::parse_with_native(&args(list), NATIVE_OPTIONS);
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            let mut native = NativeSettings::default();
+            for action in &parsed.native {
+                apply(&mut native, action).unwrap();
+            }
+            (native, parsed.positional)
+        };
+        // Without `=`, the next word is an input, not the form.
+        let (native, positional) = native_of(&["--loss-report", "json"]);
+        assert_eq!(native.loss_report, Some(DiagnosticFormat::Human));
+        assert_eq!(positional, ["json"]);
+        let (native, _) = native_of(&["--loss-report=sarif"]);
+        assert_eq!(native.loss_report, Some(DiagnosticFormat::Sarif));
+        let (native, _) = native_of(&["--loss-report-file", "out/loss.json"]);
+        assert_eq!(native.loss_report, Some(DiagnosticFormat::Json));
+        assert_eq!(native.loss_report_file.as_deref(), Some("out/loss.json"));
+        let (native, _) = native_of(&["--loss-report=human", "--loss-report-file=a.sarif"]);
+        assert_eq!(native.loss_report, Some(DiagnosticFormat::Human));
+        let parsed = crate::opts::parse_with_native(&args(&["--loss-report=xml"]), NATIVE_OPTIONS);
+        let mut native = NativeSettings::default();
+        assert!(apply(&mut native, &parsed.native[0]).is_err());
+    }
+
+    #[test]
     fn compat_parsing_does_not_know_native_options() {
         let parsed = crate::opts::parse(&args(&[
             "--clean",
@@ -579,6 +673,8 @@ mod tests {
             "--pdf-preset=article",
             "--pdf-standard=a-2u",
             "--pdf-fallback=fragment",
+            "--loss-report=json",
+            "--loss-report-file=x.json",
         ]));
         assert_eq!(
             parsed.unknown,
@@ -592,6 +688,8 @@ mod tests {
                 "--pdf-preset",
                 "--pdf-standard",
                 "--pdf-fallback",
+                "--loss-report",
+                "--loss-report-file",
             ]
         );
         assert!(parsed.native.is_empty());

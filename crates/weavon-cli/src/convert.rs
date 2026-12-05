@@ -553,6 +553,26 @@ pub fn log_text(messages: &[LogMessage]) -> String {
     writer.into_string()
 }
 
+/// Returns the folders of the image check of `--loss-report`: the resource
+/// path, then the folder of the first input file.
+fn media_dirs(settings: &Settings, inputs: &[String]) -> Vec<String> {
+    let mut dirs: Vec<String> = settings.resource_path.iter().cloned().collect();
+    if let Some(input) = inputs
+        .first()
+        .filter(|input| *input != "-" && !is_http_url(input))
+    {
+        let parent = Path::new(input)
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .filter(|parent| !parent.is_empty())
+            .unwrap_or_else(|| ".".to_owned());
+        if !dirs.contains(&parent) {
+            dirs.push(parent);
+        }
+    }
+    dirs
+}
+
 fn supports_embed_resources(name: &str) -> bool {
     matches!(
         name,
@@ -638,6 +658,27 @@ pub(crate) struct RunHooks<'a> {
     /// `true` when the process ends after the run. The run then does not
     /// free the document, because the system frees the memory faster.
     pub process_exits: bool,
+    /// Gets the loss report of `--loss-report` (`weavon audit`). The run
+    /// then writes no report.
+    pub loss_report: Option<&'a mut Option<weavon::audit::LossReport>>,
+}
+
+/// What [`convert`] collects for the caller besides the output.
+#[derive(Default)]
+struct Captures<'a> {
+    /// Gets the document as the writer gets it.
+    doc: Option<&'a mut Option<Pandoc>>,
+    /// Gets the loss events of the reader and the document tree, and the
+    /// names of the formats. `None` turns the loss analysis off.
+    loss: Option<&'a mut LossCapture>,
+}
+
+/// The loss events that [`convert`] finds before the writer runs.
+#[derive(Default)]
+struct LossCapture {
+    source: String,
+    target: String,
+    events: Vec<weavon::audit::LossEvent>,
 }
 
 /// Runs the conversion as [`run_on_this_thread`] does, with the hooks.
@@ -652,6 +693,7 @@ pub(crate) fn run_with(
         output,
         host,
         process_exits,
+        loss_report,
     } = hooks;
     let data_dir = settings
         .data_dir
@@ -703,16 +745,35 @@ pub(crate) fn run_with(
     context.set_compat_mode(settings.native.mode);
 
     let can_stream_json = output.is_none();
+    // `--loss-report` is a native option, so compat mode never sets it.
+    let loss_format = settings
+        .native
+        .loss_report
+        .filter(|_| settings.native.mode.is_native());
+    let mut loss = LossCapture::default();
+    let captures = Captures {
+        doc: capture,
+        loss: loss_format.map(|_| &mut loss),
+    };
     let result = convert(
         &settings,
         &inputs,
         &data_dir,
         &mut context,
-        capture,
+        captures,
         post_process,
         process_exits,
         can_stream_json,
     );
+    if result.is_ok()
+        && let Some(format) = loss_format
+    {
+        let report = loss_report_of(loss, &context);
+        match loss_report {
+            Some(slot) => *slot = Some(report),
+            None => emit_loss_report(&report, format, &settings.native)?,
+        }
+    }
     match result {
         Ok(Converted::Streamed) => Ok(()),
         Ok(Converted::Bytes(bytes)) => {
@@ -734,6 +795,47 @@ pub(crate) fn run_with(
                 native_steps::print_diagnostics(&settings.native, &context, Some(&error));
             }
             Err(error)
+        }
+    }
+}
+
+/// Makes the loss report of a conversion: the events of the reader and the
+/// document tree, then the events of the log and the diagnostics.
+fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossReport {
+    let LossCapture {
+        source,
+        target,
+        mut events,
+    } = loss;
+    events.extend(weavon::audit::fold_conversion_messages(
+        context.log(),
+        context.diagnostics(),
+        context.source_map(),
+    ));
+    weavon::audit::LossReport::new(source, target, events)
+}
+
+/// Writes the loss report to the file of `--loss-report-file`, else to
+/// standard error.
+fn emit_loss_report(
+    report: &weavon::audit::LossReport,
+    format: weavon::DiagnosticFormat,
+    native: &crate::native::NativeSettings,
+) -> Result<()> {
+    match &native.loss_report_file {
+        Some(path) => {
+            let text = report.render(format, false, weavon::WEAVON_VERSION);
+            create_parent_dirs(path)?;
+            std::fs::write(path, text).map_err(|error| write_error(path, "withFile", &error))
+        }
+        None => {
+            let text = report.render(
+                format,
+                std::io::stderr().is_terminal(),
+                weavon::WEAVON_VERSION,
+            );
+            let _ = std::io::stderr().write_all(text.as_bytes());
+            Ok(())
         }
     }
 }
@@ -916,11 +1018,13 @@ fn convert(
     inputs: &[String],
     data_dir: &str,
     context: &mut Context,
-    capture: Option<&mut Option<Pandoc>>,
+    captures: Captures<'_>,
     post_process: Option<PostProcessHook<'_>>,
     process_exits: bool,
     can_stream_json: bool,
 ) -> Result<Converted> {
+    let Captures { doc: capture, loss } = captures;
+    let mut loss = loss;
     let output = settings.output_file.as_deref().filter(|path| *path != "-");
     let pdf_output = settings.to.as_deref() == Some("pdf")
         || output.and_then(format_from_extension) == Some("pdf");
@@ -1129,6 +1233,17 @@ fn convert(
     {
         context.set_trusted_pdf_fallback(Some(fallback.as_str().into()));
     }
+    if let Some(loss) = loss.as_deref_mut() {
+        // The readers record the source span of each node, so that each
+        // loss event has the exact range of its node.
+        context.set_track_source_spans(true);
+        loss.source = from_spec.name.to_string();
+        loss.target = if pdf_output {
+            "pdf".to_owned()
+        } else {
+            to_spec.name.to_string()
+        };
+    }
     let mut doc = if let Some(page) = clipped_page {
         read_sandbox_named_files(settings, context)?;
         load_translations(
@@ -1145,6 +1260,16 @@ fn convert(
         }
     } else {
         let raw = read_inputs(inputs, stdin_bytes, context)?;
+        if let Some(loss) = loss.as_deref_mut() {
+            for (_, bytes) in &raw {
+                loss.events.extend(weavon::audit::scan_office_package(
+                    bytes,
+                    &from_spec.name,
+                    &reader_options,
+                    &context.limits,
+                ));
+            }
+        }
         read_sandbox_named_files(settings, context)?;
         load_translations(
             reader_language(settings).as_deref(),
@@ -1325,6 +1450,15 @@ fn convert(
     }
     if let Some(slot) = capture {
         *slot = Some(doc.clone());
+    }
+    if let Some(loss) = loss {
+        let options = weavon::audit::AuditOptions {
+            target: loss.target.clone(),
+            citations_processed: citeproc_enabled,
+            media_dirs: media_dirs(settings, inputs),
+        };
+        loss.events
+            .extend(weavon::audit::analyze_document(&doc, &options, context));
     }
     let latex_media_output =
         mode.is_native() && matches!(to_spec.name.as_str(), "latex" | "beamer");

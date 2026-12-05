@@ -1,0 +1,507 @@
+//! Integration tests of `weavon audit` and `--loss-report`.
+
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a broken fixture stops the test"
+)]
+
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
+
+/// A private work folder. `Drop` removes it.
+struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Work {
+        let dir = std::env::temp_dir().join(format!("weavon-audit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the work folder is made");
+        Work(dir.canonicalize().expect("the work folder has a path"))
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).expect("the file is written");
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.run_with_input(args, "")
+    }
+
+    fn run_with_input(&self, args: &[&str], input: &str) -> Output {
+        use std::io::Write;
+        let mut child = Command::new(WEAVON)
+            .args(args)
+            .current_dir(&self.0)
+            .env_remove("WEAVON_COMPAT")
+            .env_remove("WEAVON_CONFIG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("weavon starts");
+        child
+            .stdin
+            .take()
+            .expect("standard input")
+            .write_all(input.as_bytes())
+            .expect("the input is written");
+        child.wait_with_output().expect("weavon ends")
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn json(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap_or_else(|error| {
+        panic!("not JSON ({error}): {}", text(bytes));
+    })
+}
+
+/// Returns `(code, start_line, start_col, end_line, end_col)` of each event
+/// with a location, and `(code, 0, 0, 0, 0)` for an event without one.
+fn ranges(report: &Value) -> Vec<(String, u64, u64, u64, u64)> {
+    report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|event| {
+            let code = event["code"].as_str().unwrap_or_default().to_owned();
+            let location = &event["location"];
+            let n = |key: &str| location[key].as_u64().unwrap_or(0);
+            (
+                code,
+                n("start_line"),
+                n("start_col"),
+                n("end_line"),
+                n("end_col"),
+            )
+        })
+        .collect()
+}
+
+fn range(code: &str, a: u64, b: u64, c: u64, d: u64) -> (String, u64, u64, u64, u64) {
+    (code.to_owned(), a, b, c, d)
+}
+
+fn audit_json(work: &Work, args: &[&str]) -> (Value, i32) {
+    let mut all = vec!["audit", "--format", "json", "--fail-on", "never"];
+    all.extend_from_slice(args);
+    let out = work.run(&all);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    (json(&out.stdout), out.status.code().unwrap_or(-1))
+}
+
+const MARKDOWN: &str = "\
+# Title
+
+Some $x^2$ math and [word]{.key} here.
+
+```{=latex}
+\\newpage
+```
+
+A <b>bold</b> word.
+
+![A chart](gone.png)
+";
+
+#[test]
+fn markdown_to_plain_pins_each_loss_to_its_source_range() {
+    let work = Work::new("md-plain");
+    work.write("doc.md", MARKDOWN);
+    let (report, _) = audit_json(&work, &["doc.md", "--to", "plain"]);
+    assert_eq!(report["source_format"], "markdown");
+    assert_eq!(report["target_format"], "plain");
+    let found = ranges(&report);
+    for expected in [
+        range("math-degraded", 3, 6, 3, 11),
+        range("attributes-flattened", 3, 21, 3, 33),
+        range("raw-block-dropped", 5, 1, 7, 4),
+        range("raw-inline-dropped", 9, 3, 9, 6),
+        range("raw-inline-dropped", 9, 10, 9, 14),
+    ] {
+        assert!(found.contains(&expected), "{expected:?} in {found:?}");
+    }
+    let media = report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .find(|event| event["code"] == "media-missing")
+        .expect("a missing image");
+    assert_eq!(media["subject"], "gone.png");
+    assert_eq!(media["severity"], "dropped");
+    assert_eq!(media["location"]["start_line"], 11);
+    assert_eq!(report["summary"]["status"], "dropped");
+}
+
+#[test]
+fn markdown_to_html_keeps_raw_html_and_drops_raw_latex() {
+    let work = Work::new("md-html");
+    work.write("doc.md", MARKDOWN);
+    let (report, _) = audit_json(&work, &["doc.md", "-t", "html"]);
+    let codes: Vec<String> = ranges(&report).into_iter().map(|r| r.0).collect();
+    assert_eq!(codes, ["media-missing", "raw-block-dropped"]);
+}
+
+#[test]
+fn latex_input_pins_math_and_tables_and_reports_skipped_macros() {
+    let work = Work::new("latex");
+    work.write(
+        "doc.tex",
+        "\\section{Intro}\n\nText $a+b$ and \\foo{bar} here.\n\n\\begin{tabular}{ll}\n\\multicolumn{2}{c}{Head} \\\\\n1 & 2 \\\\\n\\end{tabular}\n",
+    );
+    let (report, _) = audit_json(&work, &["doc.tex", "--to", "plain"]);
+    let found = ranges(&report);
+    assert!(
+        found.contains(&range("math-degraded", 3, 6, 3, 11)),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|r| r.0 == "table-degraded" && r.1 == 5 && r.2 == 1),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|r| r.0 == "skipped-content" && r.1 == 3),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn typst_input_pins_math() {
+    let work = Work::new("typst");
+    work.write("doc.typ", "= Title\n\nSome $x + 1$ math.\n");
+    let (report, _) = audit_json(&work, &["doc.typ", "--to", "plain"]);
+    assert_eq!(ranges(&report), [range("math-degraded", 3, 6, 3, 13)]);
+}
+
+#[test]
+fn html_input_reports_span_attributes_and_merged_cells() {
+    let work = Work::new("html");
+    work.write(
+        "doc.html",
+        "<p>A <span class=\"x\">b</span> c</p>\n<table><tr><td colspan=\"2\">x</td></tr><tr><td>1</td><td>2</td></tr></table>\n",
+    );
+    let (report, _) = audit_json(&work, &["doc.html", "--to", "plain"]);
+    let found = ranges(&report);
+    let codes: Vec<&str> = found.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(codes, ["attributes-flattened", "table-degraded"]);
+    // Each event of a text input has a line in the HTML file.
+    assert!(found.iter().all(|r| r.1 >= 1), "{found:?}");
+    assert_eq!(found[0].1, 1);
+    assert_eq!(found[1].1, 2);
+}
+
+/// Makes a DOCX file with two tracked changes and one comment.
+fn tracked_docx(work: &Work) {
+    work.write(
+        "src.md",
+        "Hello [new]{.insertion author=\"A\" date=\"2020-01-01T00:00:00Z\"} and [old]{.deletion author=\"B\" date=\"2020-01-01T00:00:00Z\"}.\n\n[Note]{.comment-start id=\"0\" author=\"C\" date=\"2020-01-01T00:00:00Z\"}text[]{.comment-end id=\"0\"}\n",
+    );
+    let out = work.run(&["src.md", "-o", "tracked.docx"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+#[test]
+fn docx_input_reports_stripped_comments_and_tracked_changes() {
+    let work = Work::new("docx");
+    tracked_docx(&work);
+    let (report, _) = audit_json(&work, &["tracked.docx", "--to", "markdown"]);
+    let events = report["events"].as_array().expect("events");
+    let codes: Vec<&str> = events.iter().filter_map(|e| e["code"].as_str()).collect();
+    assert_eq!(
+        codes,
+        ["office-tracked-change-dropped", "office-comment-dropped"]
+    );
+    assert_eq!(events[0]["count"], 2);
+    assert_eq!(events[0]["origin"], "reader");
+    assert_eq!(events[0]["category"], "tracked-change");
+    assert_eq!(events[1]["count"], 1);
+    // A binary input has no source text, so there is no location.
+    assert!(events.iter().all(|event| event["location"].is_null()));
+
+    // --track-changes=all keeps the changes and the comments.
+    let (all, _) = audit_json(
+        &work,
+        &["tracked.docx", "--to", "markdown", "--track-changes=all"],
+    );
+    assert_eq!(all["summary"]["events"], 0);
+    let rejected = work.run(&[
+        "audit",
+        "tracked.docx",
+        "--to",
+        "markdown",
+        "--track-changes",
+        "reject",
+    ]);
+    assert!(text(&rejected.stdout).contains("the old text"));
+}
+
+#[test]
+fn the_three_forms_of_audit() {
+    let work = Work::new("forms");
+    work.write("doc.md", "A <b>x</b> and $y$.\n");
+    let human = work.run(&["audit", "doc.md", "--to", "plain"]);
+    let human_text = text(&human.stdout);
+    assert!(
+        human_text.starts_with("doc.md:1:3: dropped[raw-inline-dropped]: "),
+        "{human_text}"
+    );
+    assert!(human_text.contains("doc.md:1:16: degraded[math-degraded]: "));
+    assert!(
+        human_text.contains(
+            "Loss report markdown -> plain: 3 event(s): 2 dropped, 1 degraded, 0 flattened"
+        )
+    );
+    assert!(human_text.contains("Fidelity: 76/100 (dropped)"));
+
+    let (report, _) = audit_json(&work, &["doc.md", "--to", "plain"]);
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["summary"]["fidelity_score"], 76);
+    let first = &report["events"][0];
+    for key in [
+        "code",
+        "severity",
+        "category",
+        "origin",
+        "message",
+        "subject",
+        "node_path",
+        "node_kind",
+        "location",
+        "count",
+    ] {
+        assert!(first.get(key).is_some(), "the key {key}");
+    }
+    assert_eq!(first["location"]["precision"], "exact");
+
+    let sarif = work.run(&[
+        "audit",
+        "doc.md",
+        "--to",
+        "plain",
+        "--format",
+        "sarif",
+        "--fail-on",
+        "never",
+    ]);
+    let log = json(&sarif.stdout);
+    assert_eq!(log["version"], "2.1.0");
+    assert_eq!(
+        log["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    let run = &log["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "weavon");
+    assert_eq!(run["results"][0]["level"], "error");
+    assert_eq!(
+        run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "doc.md"
+    );
+    assert_eq!(
+        run["results"][0]["locations"][0]["physicalLocation"]["region"]["startColumn"],
+        3
+    );
+    assert_eq!(run["properties"]["summary"]["dropped"], 2);
+}
+
+#[test]
+fn fail_on_gives_the_exit_code() {
+    let work = Work::new("fail-on");
+    work.write("dropped.md", "A <b>x</b>.\n");
+    work.write("degraded.md", "Math $y$.\n");
+    work.write("flattened.md", "A [word]{.key}.\n");
+    let code = |file: &str, fail_on: Option<&str>| {
+        let mut args = vec!["audit", file, "--to", "plain"];
+        if let Some(level) = fail_on {
+            args.extend(["--fail-on", level]);
+        }
+        work.run(&args).status.code().expect("an exit code")
+    };
+    // The default is `dropped`.
+    assert_eq!(code("dropped.md", None), 1);
+    assert_eq!(code("degraded.md", None), 0);
+    assert_eq!(code("degraded.md", Some("degraded")), 1);
+    assert_eq!(code("flattened.md", Some("degraded")), 0);
+    assert_eq!(code("flattened.md", Some("any")), 1);
+    assert_eq!(code("dropped.md", Some("never")), 0);
+}
+
+#[test]
+fn a_clean_conversion_has_no_events() {
+    let work = Work::new("clean");
+    work.write(
+        "doc.md",
+        "# Title\n\nSome *text* and a [link](https://x.test).\n",
+    );
+    let out = work.run(&["audit", "doc.md", "--to", "html", "--fail-on", "any"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("0 event(s)"));
+    assert!(text(&out.stdout).contains("Fidelity: 100/100 (lossless)"));
+    let (report, _) = audit_json(&work, &["doc.md", "--to", "html"]);
+    assert_eq!(report["summary"]["events"], 0);
+    assert_eq!(report["summary"]["status"], "lossless");
+    assert_eq!(report["events"], Value::Array(Vec::new()));
+}
+
+#[test]
+fn audit_reads_standard_input_and_needs_a_target() {
+    let work = Work::new("stdin");
+    let out = work.run_with_input(
+        &[
+            "audit", "-f", "markdown", "--to", "plain", "--format", "json",
+        ],
+        "Math $y$.\n",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json(&out.stdout)["summary"]["degraded"], 1);
+    let missing = work.run(&["audit", "doc.md"]);
+    assert_eq!(missing.status.code(), Some(6));
+    assert!(text(&missing.stderr).contains("--to FORMAT"));
+    let bad = work.run(&["audit", "doc.md", "--to", "plain", "--fail-on", "warning"]);
+    assert!(text(&bad.stderr).contains("unknown --fail-on value"));
+}
+
+#[test]
+fn loss_report_writes_the_output_and_the_report_to_standard_error() {
+    let work = Work::new("loss-report");
+    work.write("doc.md", "A <b>x</b> and $y$.\n");
+    let out = work.run(&["doc.md", "-t", "plain", "--loss-report"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "A x and y.\n");
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("doc.md:1:3: dropped[raw-inline-dropped]"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Fidelity: 76/100 (dropped)"));
+
+    let out = work.run(&[
+        "doc.md",
+        "-t",
+        "plain",
+        "--loss-report=json",
+        "-o",
+        "out.txt",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        std::fs::read_to_string(work.0.join("out.txt")).expect("the output"),
+        "A x and y.\n"
+    );
+    let report = json(&out.stderr);
+    assert_eq!(report["target_format"], "plain");
+    assert_eq!(ranges(&report)[0], range("raw-inline-dropped", 1, 3, 1, 6));
+
+    let out = work.run(&["doc.md", "-t", "plain", "--loss-report=sarif"]);
+    let log = json(&out.stderr);
+    assert_eq!(log["version"], "2.1.0");
+    assert_eq!(log["runs"][0]["results"].as_array().map(Vec::len), Some(3));
+
+    let bad = work.run(&["doc.md", "-t", "plain", "--loss-report=xml"]);
+    assert!(!bad.status.success());
+    assert!(text(&bad.stderr).contains("Unknown --loss-report value 'xml'"));
+}
+
+#[test]
+fn loss_report_file_takes_its_form_from_the_name() {
+    let work = Work::new("loss-file");
+    work.write("doc.md", "A <b>x</b>.\n");
+    let out = work.run(&[
+        "doc.md",
+        "-t",
+        "plain",
+        "--loss-report-file",
+        "reports/loss.json",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "A x.\n");
+    assert!(text(&out.stderr).is_empty(), "{}", text(&out.stderr));
+    let report = json(&std::fs::read(work.0.join("reports/loss.json")).expect("the report"));
+    assert_eq!(report["summary"]["dropped"], 2);
+
+    let out = work.run(&["doc.md", "-t", "plain", "--loss-report-file=loss.sarif"]);
+    assert!(out.status.success());
+    let log = json(&std::fs::read(work.0.join("loss.sarif")).expect("the report"));
+    assert_eq!(log["version"], "2.1.0");
+
+    // An explicit form wins over the name.
+    let out = work.run(&[
+        "doc.md",
+        "-t",
+        "plain",
+        "--loss-report=human",
+        "--loss-report-file=loss.txt.json",
+    ]);
+    assert!(out.status.success());
+    let human = std::fs::read_to_string(work.0.join("loss.txt.json")).expect("the report");
+    assert!(human.contains("Loss report markdown -> plain"));
+}
+
+#[test]
+fn loss_report_folds_writer_warnings_once() {
+    let work = Work::new("writer");
+    work.write("doc.md", "![A chart](gone.png)\n");
+    let out = work.run(&["doc.md", "-o", "out.docx", "--loss-report=json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = json(
+        text(&out.stderr)
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .expect("the report line")
+            .as_bytes(),
+    );
+    let codes: Vec<&str> = report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter_map(|event| event["code"].as_str())
+        .collect();
+    // The reader check and the writer warning are about the same image.
+    assert_eq!(codes, ["media-missing"]);
+}
+
+#[test]
+fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
+    let work = Work::new("compat");
+    work.write("doc.md", "Text.\n");
+    let out = work.run(&[
+        "--compat=pandoc-3.13",
+        "doc.md",
+        "-t",
+        "plain",
+        "--loss-report",
+    ]);
+    assert_eq!(out.status.code(), Some(6));
+    assert!(text(&out.stderr).contains("Unknown option --loss-report."));
+    let out = work.run(&[
+        "--compat=pandoc-3.13",
+        "doc.md",
+        "--loss-report-file=x.json",
+    ]);
+    assert_eq!(out.status.code(), Some(6));
+    assert!(text(&out.stderr).contains("Unknown option --loss-report-file."));
+
+    // `audit` is an input file name in compat mode.
+    let missing = work.run(&["--compat=pandoc-3.13", "audit", "-t", "plain"]);
+    assert!(!missing.status.success());
+    assert!(text(&missing.stderr).contains("audit: withBinaryFile: does not exist"));
+    work.write("audit", "*Audit* file.\n");
+    let out = work.run(&["--compat=pandoc-3.13", "audit", "-t", "html"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "<p><em>Audit</em> file.</p>\n");
+}

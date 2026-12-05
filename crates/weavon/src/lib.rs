@@ -43,6 +43,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 pub mod cache;
 pub mod charts;
 pub mod citations_lock;

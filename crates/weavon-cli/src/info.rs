@@ -427,6 +427,8 @@ Use weavon COMMAND --help for the options of a command.
 Native options:
   --compat=native|pandoc-3.13
   --diagnostics=human|json|sarif
+  --loss-report[=human|json|sarif]
+  --loss-report-file=PATH
   --clean
   --main-content
   --base-url=URL

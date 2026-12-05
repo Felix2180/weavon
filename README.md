@@ -382,7 +382,9 @@ gives the design.
   `--resolve-citations=lockfile` resolves `doi:`, `arxiv:`, `pmid:` and
   `isbn:` keys from `weavon-citations.lock.json` with no network request.
   `weavon lint` checks 10 accessibility and DocOps rules in each input format
-  and writes SARIF 2.1.0. `weavon fmt` formats Markdown and refuses output
+  and writes SARIF 2.1.0. `weavon audit` and `--loss-report` show the content
+  that a conversion drops, degrades or flattens, with the source line and
+  column of each element, as text, JSON or SARIF 2.1.0. `weavon fmt` formats Markdown and refuses output
   whose document tree differs from the input. `weavon inspect` prints the
   format, the extensions and the tree, and `weavon doctor` checks the
   environment. `--preserve-yaml-types` keeps `3.10` as `3.10`. With
@@ -455,6 +457,7 @@ weavon -f markdown+x_diagrams+x_crossref paper.md --citeproc \
 
 # Check documents in CI and format Markdown in place.
 weavon lint docs/*.md --diagnostics=sarif > lint.sarif
+weavon audit paper.md --to docx --format sarif --fail-on degraded > loss.sarif
 weavon fmt --check docs/*.md
 ```
 

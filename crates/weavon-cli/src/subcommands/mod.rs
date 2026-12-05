@@ -5,6 +5,7 @@
 
 mod args;
 mod assets;
+mod audit;
 pub mod batch;
 mod chunk;
 mod completions;
@@ -66,6 +67,8 @@ pub enum Subcommand {
     GitSetup,
     /// `weavon merge`: data-driven batch document generation and mail merge.
     Merge,
+    /// `weavon audit`: the conversion loss and fidelity report.
+    Audit,
 }
 
 /// The `server` command. The program dispatches it before the other
@@ -74,7 +77,7 @@ pub(crate) const SERVER: (&str, &str) = ("server", "Run the HTTP conversion serv
 
 impl Subcommand {
     /// Each subcommand.
-    pub const ALL: [Subcommand; 18] = [
+    pub const ALL: [Subcommand; 19] = [
         Subcommand::Init,
         Subcommand::Build,
         Subcommand::Watch,
@@ -93,6 +96,7 @@ impl Subcommand {
         Subcommand::Redact,
         Subcommand::GitSetup,
         Subcommand::Merge,
+        Subcommand::Audit,
     ];
 
     /// Returns the word of the subcommand.
@@ -116,6 +120,7 @@ impl Subcommand {
             Subcommand::Redact => "redact",
             Subcommand::GitSetup => "git-setup",
             Subcommand::Merge => "merge",
+            Subcommand::Audit => "audit",
         }
     }
 
@@ -141,6 +146,7 @@ impl Subcommand {
             Subcommand::Redact => "Redact PII, secrets and metadata deterministically",
             Subcommand::GitSetup => "Configure Git textconv diffs for Office and PDF files",
             Subcommand::Merge => "Generate documents in parallel from a template and dataset",
+            Subcommand::Audit => "Report what a conversion drops, degrades or flattens",
         }
     }
 
@@ -169,6 +175,7 @@ impl Subcommand {
             Subcommand::Redact => redact::USAGE,
             Subcommand::GitSetup => git_setup::USAGE,
             Subcommand::Merge => merge::USAGE,
+            Subcommand::Audit => audit::USAGE,
         }
     }
 }
@@ -208,5 +215,6 @@ pub fn run(command: Subcommand, arguments: &[String]) -> Result<i32> {
         Subcommand::Redact => redact::run(arguments),
         Subcommand::GitSetup => git_setup::run(arguments),
         Subcommand::Merge => merge::run(arguments),
+        Subcommand::Audit => audit::run(arguments),
     }
 }

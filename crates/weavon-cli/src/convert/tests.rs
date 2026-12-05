@@ -7,8 +7,8 @@ use super::input::{
 };
 use super::metadata::{apply_metadata, group_by_key};
 use super::{
-    clean_template, convert, decode, expand_tabs, format_from_extension, is_binary_format,
-    is_html_format, log_text, remove_east_asian_line_breaks, run, shift_headings,
+    Captures, clean_template, convert, decode, expand_tabs, format_from_extension,
+    is_binary_format, is_html_format, log_text, remove_east_asian_line_breaks, run, shift_headings,
     supports_embed_resources, write_log,
 };
 use crate::settings::{Eol, Filter, Settings};
@@ -378,7 +378,7 @@ pub(super) fn convert_files(
         &inputs,
         "/u",
         &mut context,
-        None,
+        Captures::default(),
         None,
         false,
         false,

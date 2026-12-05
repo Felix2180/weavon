@@ -396,6 +396,7 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
         output: Some(&mut bytes),
         host: Some(Box::new(host)),
         process_exits: false,
+        loss_report: None,
     };
     let mut error = crate::convert::run_with(settings, positional, hooks).err();
     let snapshot = tracked(&inputs, Some(&output), error.is_some());

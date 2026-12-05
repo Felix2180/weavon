@@ -12,6 +12,7 @@ keywords.workspace = true
 categories = ["text-processing"]
 
 [dependencies]
+weavon-archive = { workspace = true, optional = true }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 weavon-latex = { workspace = true, optional = true }
@@ -47,6 +48,9 @@ weavon-office = { workspace = true, optional = true }
 weavon-yaml = { workspace = true, optional = true }
 weavon-pdf = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default = ["all-formats"]
 all-formats = [
@@ -75,6 +79,7 @@ format-html = [
 ]
 format-latex = ["dep:weavon-latex", "dep:weavon-latex-reader"]
 format-office = [
+    "dep:weavon-archive",
     "dep:weavon-docx",
     "dep:weavon-odt",
     "dep:weavon-office",

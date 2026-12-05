@@ -1,0 +1,567 @@
+//! Conversion loss and fidelity reports (`--loss-report` and `weavon audit`).
+//!
+//! A conversion can lose content that the target format cannot hold. This
+//! module finds these losses and puts them in a [`LossReport`]:
+//!
+//! - [`analyze_document`] walks the document tree for one target format.
+//!   It finds raw content that the target drops, attributes, tables, math,
+//!   notes, citations, figures, images and text styles that the target
+//!   flattens or degrades, and local images that are missing. Each event of
+//!   a node has the exact source range of the node when the reader recorded
+//!   node spans (see [`weavon_core::Context::set_track_source_spans`]).
+//! - [`scan_office_package`] finds the parts of a DOCX, PPTX or ODT package
+//!   that the reader drops or flattens: text boxes, SmartArt, shapes,
+//!   charts, comments, tracked changes and custom styles.
+//! - [`fold_conversion_messages`] changes the reader and writer warnings
+//!   (log messages and structured diagnostics, for example
+//!   `W_PDF_GLYPH_MISSING`) into events.
+//!
+//! [`LossReport::render`] writes a report as text, JSON or SARIF 2.1.0.
+//!
+//! The rules of the target formats are a model of the writers. They tell
+//! the author where to look. They do not replace a check of the output.
+
+mod office;
+mod render;
+mod target;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+
+use weavon_ast::source::{NodeKind, NodePath};
+use weavon_core::{
+    Diagnostic, DiagnosticFormat, Limits, LogMessage, ReaderOptions, Severity, SourceMap,
+};
+
+pub use target::analyze_document;
+
+/// How much of the source content a conversion loses. The order is from
+/// the smallest loss to the largest loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LossSeverity {
+    /// The content stays, but its structure or style goes. For example, a
+    /// `Div` with classes becomes its plain blocks.
+    Flattened,
+    /// The content stays in a weaker form. For example, a table cell that
+    /// spans two columns becomes one cell.
+    Degraded,
+    /// The content is not in the output.
+    Dropped,
+}
+
+impl LossSeverity {
+    /// Each severity, from the smallest loss to the largest loss.
+    pub const ALL: [LossSeverity; 3] = [
+        LossSeverity::Flattened,
+        LossSeverity::Degraded,
+        LossSeverity::Dropped,
+    ];
+
+    /// Returns the lowercase name: `flattened`, `degraded` or `dropped`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LossSeverity::Flattened => "flattened",
+            LossSeverity::Degraded => "degraded",
+            LossSeverity::Dropped => "dropped",
+        }
+    }
+
+    /// Returns the SARIF 2.1.0 `level`: `error` for a drop, `warning` for
+    /// a degradation and `note` for a flattened structure.
+    pub fn sarif_level(self) -> &'static str {
+        match self {
+            LossSeverity::Dropped => "error",
+            LossSeverity::Degraded => "warning",
+            LossSeverity::Flattened => "note",
+        }
+    }
+
+    /// Returns the points that one event of this severity removes from the
+    /// fidelity score.
+    fn penalty(self) -> u32 {
+        match self {
+            LossSeverity::Dropped => 10,
+            LossSeverity::Degraded => 4,
+            LossSeverity::Flattened => 1,
+        }
+    }
+}
+
+/// The kind of content that a loss event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LossCategory {
+    /// Raw content of an other format: `RawBlock`, `RawInline` or skipped
+    /// source text.
+    RawContent,
+    /// Identifiers, classes and key-value attributes of `Div` and `Span`.
+    Attributes,
+    /// Table structure: merged cells, head rows and cells with blocks.
+    Table,
+    /// TeX math.
+    Math,
+    /// Footnotes.
+    Note,
+    /// Citations.
+    Citation,
+    /// Figures and their captions.
+    Figure,
+    /// Images.
+    Image,
+    /// Text styles: strikeout, underline, small caps, subscript and
+    /// superscript.
+    Formatting,
+    /// Missing or broken media files and resources.
+    Media,
+    /// Office drawing elements: text boxes, SmartArt, shapes and charts.
+    OfficeElement,
+    /// Tracked changes of an Office document.
+    TrackedChange,
+    /// Comments of an Office document.
+    Comment,
+    /// Custom paragraph and character styles.
+    Style,
+    /// Missing glyphs and font problems.
+    Font,
+    /// Source elements that the reader ignores.
+    Element,
+    /// Other warnings of the reader or the writer.
+    Other,
+}
+
+impl LossCategory {
+    /// Returns the kebab-case name, for example `raw-content`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LossCategory::RawContent => "raw-content",
+            LossCategory::Attributes => "attributes",
+            LossCategory::Table => "table",
+            LossCategory::Math => "math",
+            LossCategory::Note => "note",
+            LossCategory::Citation => "citation",
+            LossCategory::Figure => "figure",
+            LossCategory::Image => "image",
+            LossCategory::Formatting => "formatting",
+            LossCategory::Media => "media",
+            LossCategory::OfficeElement => "office-element",
+            LossCategory::TrackedChange => "tracked-change",
+            LossCategory::Comment => "comment",
+            LossCategory::Style => "style",
+            LossCategory::Font => "font",
+            LossCategory::Element => "element",
+            LossCategory::Other => "other",
+        }
+    }
+}
+
+/// The step of the conversion that loses the content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LossOrigin {
+    /// The reader drops or flattens source content.
+    Reader,
+    /// The target format cannot hold a node of the document tree.
+    Target,
+    /// The writer reports a problem.
+    Writer,
+}
+
+impl LossOrigin {
+    /// Returns the lowercase name: `reader`, `target` or `writer`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LossOrigin::Reader => "reader",
+            LossOrigin::Target => "target",
+            LossOrigin::Writer => "writer",
+        }
+    }
+}
+
+/// A range of source text. Lines and columns start at 1, and columns count
+/// characters. The end is the position after the last character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LossLocation {
+    /// The file name. An empty name means standard input.
+    pub file: String,
+    /// The line of the first character.
+    pub start_line: u32,
+    /// The column of the first character.
+    pub start_col: u32,
+    /// The line of the end position.
+    pub end_line: u32,
+    /// The column of the end position.
+    pub end_col: u32,
+    /// `true` when the range comes from the source span of the node or from
+    /// the reader. `false` when a text search found the range.
+    pub exact: bool,
+}
+
+/// One loss of a conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LossEvent {
+    /// The stable code, for example `raw-block-dropped`.
+    pub code: String,
+    /// How much content goes.
+    pub severity: LossSeverity,
+    /// The kind of content.
+    pub category: LossCategory,
+    /// The step that loses the content.
+    pub origin: LossOrigin,
+    /// The message.
+    pub message: String,
+    /// The thing that the event is about: a raw format, a URL, a style
+    /// name or an Office part.
+    pub subject: Option<String>,
+    /// The path of the node in the document tree.
+    pub node_path: Option<NodePath>,
+    /// The kind of the node.
+    pub node_kind: Option<NodeKind>,
+    /// The source range.
+    pub location: Option<LossLocation>,
+    /// The number of source elements of the event. An Office scan gives
+    /// one event for all the elements of one kind.
+    pub count: u32,
+}
+
+impl LossEvent {
+    /// Makes an event with no node, no location and a count of 1.
+    pub fn new(
+        code: impl Into<String>,
+        severity: LossSeverity,
+        category: LossCategory,
+        origin: LossOrigin,
+        message: impl Into<String>,
+    ) -> Self {
+        LossEvent {
+            code: code.into(),
+            severity,
+            category,
+            origin,
+            message: message.into(),
+            subject: None,
+            node_path: None,
+            node_kind: None,
+            location: None,
+            count: 1,
+        }
+    }
+
+    /// Sets the subject.
+    #[must_use]
+    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// Sets the location.
+    #[must_use]
+    pub fn with_location(mut self, location: Option<LossLocation>) -> Self {
+        self.location = location;
+        self
+    }
+
+    /// Sets the count.
+    #[must_use]
+    pub fn with_count(mut self, count: u32) -> Self {
+        self.count = count;
+        self
+    }
+}
+
+/// The totals of a [`LossReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LossSummary {
+    /// The number of events.
+    pub events: usize,
+    /// The number of events with [`LossSeverity::Dropped`].
+    pub dropped: usize,
+    /// The number of events with [`LossSeverity::Degraded`].
+    pub degraded: usize,
+    /// The number of events with [`LossSeverity::Flattened`].
+    pub flattened: usize,
+    /// The number of events of each category.
+    pub categories: BTreeMap<LossCategory, usize>,
+    /// The fidelity score from 0 to 100: 100 minus 10 points for each drop,
+    /// 4 points for each degradation and 1 point for each flattened
+    /// structure, and not less than 0.
+    pub fidelity_score: u32,
+    /// `lossless` when there is no event, else the name of the largest
+    /// severity.
+    pub status: &'static str,
+}
+
+/// The loss events of one conversion, with the source and target formats.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LossReport {
+    /// The input format, for example `markdown`.
+    pub source_format: String,
+    /// The output format, for example `plain`.
+    pub target_format: String,
+    /// The events: reader events, then events of the document tree in
+    /// document order, then writer events.
+    pub events: Vec<LossEvent>,
+}
+
+impl LossReport {
+    /// Makes a report. A writer event about a resource that a reader event
+    /// already reports as missing goes, so that one missing image gives one
+    /// event.
+    pub fn new(
+        source_format: impl Into<String>,
+        target_format: impl Into<String>,
+        events: Vec<LossEvent>,
+    ) -> Self {
+        let missing: Vec<String> = events
+            .iter()
+            .filter(|event| {
+                event.category == LossCategory::Media && event.origin != LossOrigin::Writer
+            })
+            .filter_map(|event| event.subject.clone())
+            .collect();
+        let events = events
+            .into_iter()
+            .filter(|event| {
+                event.origin != LossOrigin::Writer
+                    || event.category != LossCategory::Media
+                    || event
+                        .subject
+                        .as_ref()
+                        .is_none_or(|subject| !missing.contains(subject))
+            })
+            .collect();
+        LossReport {
+            source_format: source_format.into(),
+            target_format: target_format.into(),
+            events,
+        }
+    }
+
+    /// Returns the largest severity, or `None` for a report with no event.
+    pub fn worst(&self) -> Option<LossSeverity> {
+        self.events.iter().map(|event| event.severity).max()
+    }
+
+    /// Returns the totals.
+    pub fn summary(&self) -> LossSummary {
+        let count = |severity| {
+            self.events
+                .iter()
+                .filter(|event| event.severity == severity)
+                .count()
+        };
+        let mut categories = BTreeMap::new();
+        for event in &self.events {
+            *categories.entry(event.category).or_insert(0) += 1;
+        }
+        let penalty: u32 = self
+            .events
+            .iter()
+            .map(|event| event.severity.penalty())
+            .fold(0, u32::saturating_add);
+        LossSummary {
+            events: self.events.len(),
+            dropped: count(LossSeverity::Dropped),
+            degraded: count(LossSeverity::Degraded),
+            flattened: count(LossSeverity::Flattened),
+            categories,
+            fidelity_score: 100u32.saturating_sub(penalty),
+            status: self.worst().map_or("lossless", LossSeverity::as_str),
+        }
+    }
+
+    /// Writes the report in one of the three forms. `color` adds terminal
+    /// colors to the text form.
+    pub fn render(&self, format: DiagnosticFormat, color: bool, tool_version: &str) -> String {
+        match format {
+            DiagnosticFormat::Human => render::human(self, color),
+            DiagnosticFormat::Json => render::json(self),
+            DiagnosticFormat::Sarif => render::sarif(self, tool_version),
+        }
+    }
+}
+
+/// The smallest loss that makes `weavon audit` fail (`--fail-on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FailOn {
+    /// A dropped element fails.
+    #[default]
+    Dropped,
+    /// A degraded or dropped element fails.
+    Degraded,
+    /// Each event fails.
+    Any,
+    /// No event fails.
+    Never,
+}
+
+impl FailOn {
+    /// Returns the threshold for a `--fail-on` value: `dropped`, `degraded`,
+    /// `any` or `never`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "dropped" => Some(FailOn::Dropped),
+            "degraded" => Some(FailOn::Degraded),
+            "any" => Some(FailOn::Any),
+            "never" => Some(FailOn::Never),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when the report has an event at the threshold or
+    /// above it.
+    pub fn fails(self, report: &LossReport) -> bool {
+        let Some(worst) = report.worst() else {
+            return false;
+        };
+        match self {
+            FailOn::Dropped => worst >= LossSeverity::Dropped,
+            FailOn::Degraded => worst >= LossSeverity::Degraded,
+            FailOn::Any => true,
+            FailOn::Never => false,
+        }
+    }
+}
+
+/// The settings of [`analyze_document`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditOptions {
+    /// The output format, for example `plain`, `docx` or `pdf`. Extension
+    /// changes such as `+raw_html` are ignored.
+    pub target: String,
+    /// `true` when a citation processor (`--citeproc`) made the text of
+    /// the citations, so that each target can show them.
+    pub citations_processed: bool,
+    /// The folders for relative image paths. An image that is in none of
+    /// them is missing. An empty list turns the check off.
+    pub media_dirs: Vec<String>,
+}
+
+/// Returns the events of the parts of an Office package that the reader
+/// drops or flattens. `format` is `docx`, `pptx` or `odt`; another format,
+/// or bytes that are not a package, give no event.
+///
+/// The tracked changes and comments of a DOCX file stay in the document
+/// only with `--track-changes=all`. Custom styles stay only with the
+/// `styles` extension.
+pub fn scan_office_package(
+    bytes: &[u8],
+    format: &str,
+    reader_options: &ReaderOptions,
+    limits: &Limits,
+) -> Vec<LossEvent> {
+    office::scan(bytes, format, reader_options, limits)
+}
+
+/// Returns the events of the reader and writer warnings of a conversion.
+///
+/// The log messages that tell of a loss (for example a resource that the
+/// writer cannot fetch, TeX math that it cannot convert, or skipped source
+/// text) and each structured warning or error (for example
+/// `W_PDF_GLYPH_MISSING`) give one event each. A raw block that the writer
+/// does not render is not folded: [`analyze_document`] reports it with its
+/// source range.
+pub fn fold_conversion_messages(
+    log: &[LogMessage],
+    diagnostics: &[Diagnostic],
+    sources: &SourceMap,
+) -> Vec<LossEvent> {
+    let mut events: Vec<LossEvent> = log.iter().filter_map(fold_log_message).collect();
+    events.extend(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error | Severity::Warning))
+            .map(|diagnostic| fold_diagnostic(diagnostic, sources)),
+    );
+    events
+}
+
+fn fold_log_message(message: &LogMessage) -> Option<LossEvent> {
+    use LossCategory as C;
+    use LossOrigin::{Reader, Writer};
+    use LossSeverity::{Degraded, Dropped};
+    let text = message.text().to_string();
+    let event = match message {
+        LogMessage::SkippedContent(skipped, pos) => {
+            LossEvent::new("skipped-content", Dropped, C::RawContent, Reader, text)
+                .with_subject(skipped.to_string())
+                .with_location(Some(LossLocation {
+                    file: pos.source.to_string(),
+                    start_line: pos.line,
+                    start_col: pos.column,
+                    end_line: pos.line,
+                    end_col: pos.column,
+                    exact: false,
+                }))
+        }
+        LogMessage::IgnoredElement(name) => {
+            LossEvent::new("ignored-element", Dropped, C::Element, Reader, text)
+                .with_subject(name.to_string())
+        }
+        LogMessage::UnexpectedXmlElement(name, _) => {
+            LossEvent::new("unexpected-element", Dropped, C::Element, Reader, text)
+                .with_subject(name.to_string())
+        }
+        LogMessage::DocxParserWarning(_) => LossEvent::new(
+            "docx-parser-warning",
+            Degraded,
+            C::OfficeElement,
+            Reader,
+            text,
+        ),
+        LogMessage::CouldNotFetchResource(url, _) => {
+            LossEvent::new("resource-not-fetched", Dropped, C::Media, Writer, text)
+                .with_subject(url.to_string())
+        }
+        LogMessage::CouldNotDetermineImageSize(url, _)
+        | LogMessage::CouldNotConvertImage(url, _) => {
+            LossEvent::new("image-not-converted", Degraded, C::Media, Writer, text)
+                .with_subject(url.to_string())
+        }
+        LogMessage::CouldNotConvertTexMath(tex, _) => {
+            LossEvent::new("tex-math-not-converted", Degraded, C::Math, Writer, text)
+                .with_subject(tex.to_string())
+        }
+        LogMessage::MissingCharacter(character) => {
+            LossEvent::new("missing-character", Degraded, C::Font, Writer, text)
+                .with_subject(character.to_string())
+        }
+        _ => return None,
+    };
+    Some(event)
+}
+
+fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
+    let code = diagnostic.code.to_ascii_uppercase();
+    let (severity, category) = if code.contains("GLYPH") || code.contains("FONT") {
+        (LossSeverity::Degraded, LossCategory::Font)
+    } else if code.contains("RAW") {
+        (LossSeverity::Dropped, LossCategory::RawContent)
+    } else if ["IMAGE", "MEDIA", "RESOURCE"]
+        .iter()
+        .any(|word| code.contains(word))
+    {
+        (LossSeverity::Dropped, LossCategory::Media)
+    } else if diagnostic.severity == Severity::Error {
+        (LossSeverity::Dropped, LossCategory::Other)
+    } else {
+        (LossSeverity::Degraded, LossCategory::Other)
+    };
+    let location = diagnostic
+        .primary
+        .and_then(|span| sources.lookup_range(span))
+        .map(|range| LossLocation {
+            file: range.file_name,
+            start_line: range.start.line,
+            start_col: range.start.col,
+            end_line: range.end.line,
+            end_col: range.end.col,
+            exact: true,
+        });
+    LossEvent::new(
+        diagnostic.code.clone(),
+        severity,
+        category,
+        LossOrigin::Writer,
+        diagnostic.message.clone(),
+    )
+    .with_location(location)
+}

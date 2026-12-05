@@ -4,7 +4,6 @@ use weavon::ast::{Block, Inline, Meta, MetaValue, Pandoc};
 use weavon::error::io_error;
 use weavon::{Context, Error, LogMessage, ReaderOptions, Text};
 
-use super::convert;
 use super::metadata::{
     Phase, add_citation_metadata, load_translations, metadata_language, read_metadata_file,
     run_citeproc,
@@ -14,6 +13,7 @@ use super::resources::{
     read_sandbox_named_files, read_syntax_definitions, resource_candidates,
 };
 use super::tests::{EMPTY, convert_files, out_path};
+use super::{Captures, convert};
 use crate::settings::Settings;
 use crate::template::{TemplateFiles, find_template};
 
@@ -1022,7 +1022,7 @@ fn theme_file_is_read_only_once_across_validation_and_html_write() {
         &["in.md".to_owned()],
         "",
         &mut ctx,
-        None,
+        Captures::default(),
         None,
         false,
         false,
