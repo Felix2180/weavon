@@ -146,48 +146,44 @@ weavon report.docx -t json --sandbox
 weavon notes.md -t plain --columns="${COLUMNS:-80}" --sandbox
 
 # Extract clean Markdown from HTML or born-digital PDF for a terminal Markdown viewer.
-weavon extract paper.pdf -t markdown
+weavon extract paper.pdf --format markdown
 ```
 
-For interactive scrolling or multi-file browsing where even 3 ms of subprocess startup matters, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-docx`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.
+For interactive scrolling or multi-file browsing where even 3 ms of subprocess startup matters, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-office`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.
 
 ## Sandboxed Electron and desktop apps
 
 Desktop apps built on Electron or Tauri (such as `montree`) often export user documents to PDF inside a restricted renderer or utility process with no TeX Live installation, no shell access, and untrusted Markdown input.
 
-Run Weavon in a single process with `--pdf-engine=embedded` and `--sandbox`, and pass an empty `PATH` so the child process cannot launch external tools.
+Run Weavon by absolute executable path with `--pdf-engine=embedded` and `--sandbox`, and pass an empty `PATH` so the child process cannot launch external tools.
 
 ```sh
-PATH="" weavon document.md \
+PATH="" /path/to/weavon document.md \
   --pdf-engine=embedded \
   --sandbox \
-  -V pdf-font=/System/Library/Fonts/PingFang.ttc \
   -o output.pdf
 ```
 
 Key integration details for sandboxed desktop exports.
 
 - **Zero subprocesses and offline execution.** `--pdf-engine=embedded` renders PDF 1.7, `PDF/A-2u`, and `PDF/UA-1` in pure Rust inside the `weavon` process. It does not invoke TeX, Chromium, or network fetches.
-- **Caller-specified fonts and `.ttc` TrueType Collections.** Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. For CJK or system typography such as macOS `PingFang.ttc`, pass explicit font files via caller CLI variables (`-V pdf-font=/path/to/PingFang.ttc`) or an explicit caller font allowlist rather than shipping multi-megabyte font packs inside your app bundle. TrueType Collection (`.ttc`) containers are parsed directly alongside `.ttf` and `.otf` files. Verify the final caller font allowlist CLI flag name against the upcoming sandbox-font CLI update once merged.
-- **Trust boundary between document metadata and caller CLI flags.** Treat YAML front matter inside the user's document as untrusted. Under `--sandbox`, document metadata fields such as `pdf-font` or `pdf-css` must not be allowed to read arbitrary paths from the user's filesystem, while font paths explicitly passed or allowlisted on the command line by the host Electron process remain trusted. Never forward unsanitized user text into `-V` arguments or shell strings. Spawn `weavon` with an argument array (`child_process.execFile`).
-- **Deterministic exports.** Pin `SOURCE_DATE_EPOCH` in the child environment when you want identical PDF bytes across repeated exports for caching or snapshot tests.
+- **Bundled fonts and upcoming `.ttc` and sandbox font allowlist.** Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. Under `--sandbox` on `v0.2.0`, Weavon blocks host font reads from `-V pdf-font` and reads `.ttf` and `.otf` files only. Support for `.ttc` TrueType Collections (such as macOS `PingFang.ttc`) and explicit caller-supplied font allowlisting under `--sandbox` is being wired alongside this guide.
+- **Trust boundary between document metadata and caller CLI flags.** Treat YAML front matter inside the user's document as untrusted. Under `--sandbox`, document metadata fields such as `pdf-font` or `pdf-css` cannot read arbitrary paths from the user's filesystem, and environment variables (including `SOURCE_DATE_EPOCH`) are hidden from the document run. Never forward unsanitized user text into `-V` arguments or shell strings. Spawn `weavon` with an argument array (`child_process.execFile`).
 
 ```js
 // Electron main or utility process (no shell, empty PATH, explicit argument array).
 import { execFile } from "node:child_process";
 
-export function exportPdf(weavonBin, inputPath, outputPath, fontPath) {
+export function exportPdf(weavonBin, inputPath, outputPath) {
   const args = [
     inputPath,
     "--pdf-engine=embedded",
     "--sandbox",
-    "-V",
-    `pdf-font=${fontPath}`,
     "-o",
     outputPath,
   ];
   return new Promise((resolve, reject) => {
-    execFile(weavonBin, args, { env: { PATH: "", SOURCE_DATE_EPOCH: "1700000000" } }, (err) =>
+    execFile(weavonBin, args, { env: { PATH: "" } }, (err) =>
       err ? reject(err) : resolve(outputPath),
     );
   });

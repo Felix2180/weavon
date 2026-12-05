@@ -124,8 +124,7 @@ use Weavon with no other change.
     as-pandoc: true
 ```
 
-The container image `ghcr.io/weavon/weavon` has no shell and no TeX, and it
-still writes PDF with the built-in engine.
+The container image is published on GitHub Container Registry at `ghcr.io/weavon/weavon` (not Docker Hub, where the `weavon/` namespace is unrelated). It has no shell and no TeX, and it still writes PDF with the built-in engine.
 
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.html
@@ -133,8 +132,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon
 
 ### Use Weavon as `pandoc`
 
-After a Homebrew, Scoop or Cargo install, or after you unpack a release
-archive, one command turns on drop-in mode.
+Pandoc compatibility mode activates when the binary runs as `pandoc` or with `--compat=pandoc-3.13`. The `weavon setup --as-pandoc` command only installs that `pandoc` symlink. After a Homebrew, Scoop or Cargo install, or after you unpack a release archive, one command installs the link.
 
 ```sh
 weavon setup --as-pandoc

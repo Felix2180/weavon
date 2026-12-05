@@ -1809,7 +1809,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="pdf-engines" aria-labelledby="pdf-engines-title">
 <h2 id="pdf-engines-title">Embedded PDF vs Typst and Tectonic</h2>
-<p class="prose">On an 8-section Markdown report, embedded PDF finishes in 32.59 ms (10.1 MiB RSS), compared with 261.98 ms in Pandoc with Typst and 1,474.02 ms in Pandoc with Tectonic. Native Typst takes 132.93 ms and native Tectonic takes 283.04 ms.</p>
+<p class="prose">On an 8-section Markdown report, embedded PDF takes 32.59 ms (10.1 MiB RSS), vs 261.98 ms in Pandoc with Typst and 1,474.02 ms with Tectonic. Native Typst (<code>.typ</code>) takes 132.93 ms and native Tectonic (<code>.tex</code>) takes 283.04 ms.</p>
 {table("bench-pdf-runtime", f"Median wall time, p95 wall time, and max single-process RSS on {escape(pdf_m['date'])}.", [("Workload", False), ("Engine", False), ("Median wall", True), ("p95 wall", True), ("Max RSS", True), ("Output", True)], pdf_runtime_rows)}
 <details class="fold"><summary>Footprint and method</summary>
 {table("bench-pdf-footprint", "Measured binary sizes and external dependencies for all five PDF engines.", [("Engine", False), ("Version", False), ("Input", False), ("Binary size", True), ("External dependencies", False)], pdf_footprint_rows)}

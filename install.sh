@@ -166,8 +166,12 @@ latest_tag() {
 }
 
 is_musl_linux() {
-  if (ldd --version 2>&1 || true) | grep -qi musl; then
+  ldd_out=$(ldd --version 2>&1 || true)
+  if printf '%s\n' "$ldd_out" | grep -qi musl; then
     return 0
+  fi
+  if printf '%s\n' "$ldd_out" | grep -qiE 'glibc|gnu libc'; then
+    return 1
   fi
   for loader in /lib/ld-musl-*.so.1; do
     [ -e "$loader" ] && return 0
@@ -333,8 +337,16 @@ esac
 archive="weavon-$tag-$target.tar.gz"
 url="$base_url/$tag/$archive"
 say "installing ${bold}weavon $tag${reset} for $target"
-download "$url" "$work/$archive" ||
-  fail "could not download $url. Check the version with --version, or see $REPO_URL/releases."
+if ! download "$url" "$work/$archive"; then
+  case "$target" in
+    *-unknown-linux-musl)
+      fail "could not download $url. Static Linux musl archives are published for releases after v0.2.0; install a newer release with --version TAG, or run 'cargo install weavon-cli'."
+      ;;
+    *)
+      fail "could not download $url. Check the version with --version, or see $REPO_URL/releases."
+      ;;
+  esac
+fi
 download "$url.sha256" "$work/$archive.sha256" ||
   fail "could not download $url.sha256."
 

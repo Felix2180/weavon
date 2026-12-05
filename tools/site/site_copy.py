@@ -1058,7 +1058,7 @@ INSTALL = {
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 <p class="prose">Every installer checks the SHA-256 checksum before placing the binary. The benchmarked local macOS ARM64 build is 9.26 MB, and published v{D.WEAVON_VERSION} CI binaries range from 9.32 MB to 13.70 MB.</p>
-<p class="prose small muted">Linux GNU archives and PyPI wheels target <code>GLIBC_2.35</code> (Ubuntu 22.04 or newer, Debian 12 or newer). Static <code>musl</code> archives (<code>x86_64</code> and <code>aarch64</code>) cover Alpine and older Linux distributions.</p>
+<p class="prose small muted">Linux GNU archives and 64-bit PyPI wheels require <code>GLIBC_2.35</code> (Ubuntu 22.04 or Debian 12 and newer). Static <code>musl</code> archives for <code>x86_64</code> and <code>aarch64</code> arrive after v0.2.0 for Alpine and older Linux.</p>
 <div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Exact stripped binary and compressed archive sizes for all five Weavon v{D.WEAVON_VERSION} release targets.</caption>
 <thead><tr><th scope="col">Platform</th><th scope="col">Target</th><th scope="col" class="num">Stripped binary</th><th scope="col" class="num">Archive download</th></tr></thead>
 <tbody>{_RELEASE_ROWS}</tbody></table></div>
@@ -1087,7 +1087,7 @@ cargo build --release -p weavon-cli</code></pre>
         ],
     },
     "faqs": [
-        ("Which platforms have prebuilt Weavon binaries?", f"The v{D.WEAVON_VERSION} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), and Windows x86_64 binaries (9.32 MB to 13.70 MB). Static Linux `musl` archives (`x86_64` and `aarch64`) cover Alpine and older distributions."),
+        ("Which platforms have prebuilt Weavon binaries?", f"The v{D.WEAVON_VERSION} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), and Windows x86_64 binaries (9.32 MB to 13.70 MB). Static Linux `musl` archives (`x86_64` and `aarch64`) are added for releases after v0.2.0 to cover Alpine and older distributions."),
         ("What do I need to build Weavon from source?", "You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
         ("How do I install the Python package?", "Run `pip install weavon`. Prebuilt wheels bundle `libweavon_c` via `ctypes` for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from `bindings/python/native`."),
         ("How do I install the Node package?", "Run `npm install weavon` on Node.js 22 or later. The package bundles `weavon_wasm.wasm` with TypeScript types, and the optional N-API native addon builds from `bindings/node/native`."),
@@ -1181,7 +1181,7 @@ LLMS_TXT = f"""# Weavon
 - Weavon defaults to MathML for HTML math to match Pandoc 3.11 through 3.13. Pass `--math-method=plain` to Weavon for legacy `<span>` math when comparing against Pandoc 3.10 or earlier.
 - `--pdf-engine=embedded` writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with bundled Croscore Arimo and Cousine font subsets, pure-Rust SVG to PDF vector graphics, 6 YAML and CSS presets, and 2-column layout with zero TeX. CJK, Arabic, and extended math scripts use `weavon setup --fonts`.
 - Native v0.2.0 capabilities include lossless DOCX and PPTX round-trip (`--track-changes=accept|reject|all`), pure-Rust sandboxed `.wasm` filters (`#![forbid(unsafe_code)]`), prebuilt Python `ctypes` wheels (optional PyO3 from source) and Node.js WebAssembly (optional N-API from source), sandboxed Lua 5.4 on `weavon server`, `weavon mcp`, `weavon lsp`, `weavon preview`, `weavon extract`, `weavon redact`, `weavon git-setup`, live CSV, TSV, XLSX, and JSON `x_include`, multi-target book builds, and 6 `weavon init --template` scaffolds.
-- On Apple M1 (`tools/bench/pdf_engines.py`), Weavon embedded PDF compiles an 8-section Markdown report in 32.59 ms (10.1 MiB RSS), compared with 132.93 ms in native Typst 0.15.1, 283.04 ms in native Tectonic 0.17.0, 261.98 ms in Pandoc with Typst, and 1,474.02 ms in Pandoc with Tectonic.
+- On Apple M1 (`tools/bench/pdf_engines.py`), Weavon embedded PDF compiles an 8-section Markdown report in 32.59 ms (10.1 MiB RSS), compared with 261.98 ms in Pandoc with Typst and 1,474.02 ms in Pandoc with Tectonic on the same Markdown input, or 132.93 ms in native Typst 0.15.1 (`.typ`) and 283.04 ms in native Tectonic 0.17.0 (`.tex`).
 - Install on macOS and Linux with `{INSTALL_SH}` (add `sh -s -- --as-pandoc` to link `pandoc`). On Windows run `{INSTALL_PS1}` in PowerShell. Homebrew uses `{BREW_INSTALL}`, Cargo uses `{CARGO_BINSTALL}`.
 
 ## Pages
@@ -1351,7 +1351,7 @@ This table preserves the release 0.1.0 CPU summary measured on {bench["release"]
 | --- | ---: | ---: | ---: |
 {summary}
 
-On Apple M1 (`tools/bench/pdf_engines.py`, measured {bench["pdfEngines"]["method"]["date"]}), Weavon embedded PDF compiles an 8-section Markdown report in 32.59 ms (10.1 MiB RSS), compared with 132.93 ms in native Typst 0.15.1 (57.0 MiB), 283.04 ms in native Tectonic 0.17.0 (229.5 MiB), 261.98 ms in Pandoc with Typst (113.0 MiB), and 1,474.02 ms in Pandoc with Tectonic (252.8 MiB).
+On Apple M1 (`tools/bench/pdf_engines.py`, measured {bench["pdfEngines"]["method"]["date"]}), Weavon embedded PDF compiles an 8-section Markdown report in 32.59 ms (10.1 MiB RSS), compared with 261.98 ms in Pandoc with Typst (113.0 MiB) and 1,474.02 ms in Pandoc with Tectonic (252.8 MiB) on the same Markdown input, or 132.93 ms in native Typst 0.15.1 (`.typ`, 57.0 MiB) and 283.04 ms in native Tectonic 0.17.0 (`.tex`, 229.5 MiB).
 
 ## Safety
 
