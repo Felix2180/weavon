@@ -83,7 +83,7 @@ pub(super) enum JsonOutcome {
 /// Decodes raw bytes of a CSV/TSV file, handling UTF-8 (with or without BOM),
 /// UTF-16LE/BE (with BOM or NUL-interleaved ASCII without BOM), and rejecting
 /// UTF-32 or invalid NUL-containing binary data cleanly.
-pub(super) fn decode_delimited_bytes<'a>(
+pub(crate) fn decode_delimited_bytes<'a>(
     bytes: &'a [u8],
     path: &str,
     context: &mut Context,
@@ -810,7 +810,7 @@ fn parse_rfc6901_index(token: &str) -> Option<usize> {
 }
 
 /// Formats a [`JsonValue`] cleanly as cell text.
-fn format_json_cell(value: JsonValue<'_>) -> String {
+pub(crate) fn format_json_cell(value: JsonValue<'_>) -> String {
     match value.kind() {
         JsonKind::Null => String::new(),
         JsonKind::Bool(true) => "true".to_owned(),
@@ -824,7 +824,7 @@ fn format_json_cell(value: JsonValue<'_>) -> String {
 /// Parses an Excel A1 cell range (`"A1:D20"` or `"B2"`) into 1-based inclusive
 /// `(start_row, start_col, end_row, end_col)`.
 #[cfg(feature = "format-office")]
-fn parse_a1_range(range: &str) -> Option<(usize, usize, usize, usize)> {
+pub(crate) fn parse_a1_range(range: &str) -> Option<(usize, usize, usize, usize)> {
     let trimmed = range.trim();
     let (start_str, end_str) = match trimmed.split_once(':') {
         Some((a, b)) => (a.trim(), b.trim()),

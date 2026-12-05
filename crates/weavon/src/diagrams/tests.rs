@@ -331,11 +331,11 @@ fn the_output_is_deterministic() {
 
 #[test]
 fn unsupported_diagrams_warn_and_keep_the_code_block() {
-    let gantt = code_block("mermaid", "gantt\n  title Plan\n  task :a1, 2024-01-01, 3d");
+    let mindmap = code_block("mermaid", "mindmap\n  root((Plan))\n    Child");
     let pikchr = code_block("pikchr", "box \"x\"");
     let mut doc = Pandoc {
         meta: Default::default(),
-        blocks: vec![gantt.clone(), pikchr.clone()],
+        blocks: vec![mindmap.clone(), pikchr.clone()],
     };
     let mut context = Context::pure();
     let stats = expand_diagrams(&mut doc, &DiagramOptions::default(), &mut context).unwrap();
@@ -347,14 +347,14 @@ fn unsupported_diagrams_warn_and_keep_the_code_block() {
             unsupported: 2
         }
     );
-    assert_eq!(doc.blocks, vec![gantt, pikchr]);
+    assert_eq!(doc.blocks, vec![mindmap, pikchr]);
     let codes: Vec<&str> = context
         .diagnostics()
         .iter()
         .map(|d| d.code.as_str())
         .collect();
     assert_eq!(codes, ["W_DIAGRAM_UNSUPPORTED", "W_DIAGRAM_UNSUPPORTED"]);
-    assert!(context.diagnostics()[0].message.contains("'gantt'"));
+    assert!(context.diagnostics()[0].message.contains("'mindmap'"));
 }
 
 #[test]
@@ -880,4 +880,209 @@ fn media_bag_output_stores_the_drawing_and_refers_to_it() {
         },
     )]);
     assert_eq!(doc.blocks, vec![expected.clone(), expected]);
+}
+
+#[test]
+fn er_diagram_draws_entities_attributes_and_crows_foot_markers() {
+    let source = "\
+erDiagram
+    CUSTOMER {
+        int id PK
+        string name
+        string email UK
+    }
+    ORDER {
+        int id PK
+        int customer_id FK
+        decimal total
+    }
+    LINE_ITEM {
+        int id PK
+        int order_id FK
+        int qty
+    }
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ LINE_ITEM : contains
+    CUSTOMER }o..o{ ADDRESS : \"ships to\"
+";
+    let svg = render("mermaid", source);
+    assert_svg(&svg);
+    let key = cache_key("mermaid", source, &DiagramOptions::default());
+    assert!(
+        is_safe_svg(&svg, &key[..8]),
+        "ER SVG must pass cache validator"
+    );
+    for expected in [
+        ">CUSTOMER<",
+        ">ORDER<",
+        ">LINE_ITEM<",
+        ">ADDRESS<",
+        ">PK<",
+        ">FK<",
+        ">UK<",
+        ">places<",
+        ">contains<",
+        ">ships to<",
+        "-er-one\"",
+        "-er-zero-many\"",
+        "-er-one-many\"",
+        "stroke-dasharray=\"5 4\"",
+    ] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+    // Unclosed entity block gives clean error.
+    let err = render_diagram_svg(
+        "mermaid",
+        "erDiagram\nUSER {\n  int id PK\n",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("closing '}'"), "{err}");
+}
+
+#[test]
+fn class_diagram_draws_compartments_annotations_and_uml_relations() {
+    let source = "\
+classDiagram
+    class Animal {
+        <<abstract>>
+        +String name
+        -int age
+        #eat(food) void
+        +speak()* String
+    }
+    class Dog {
+        +String breed
+        +speak() String
+    }
+    <<interface>> Walkable
+    class Owner {
+        +List~Dog~ pets
+    }
+    Animal <|-- Dog : extends
+    Walkable <|.. Dog : implements
+    Owner *-- Dog : owns
+    Owner o-- Collar : keeps
+    Dog --> Treat : likes
+    Owner ..> VetService : calls
+";
+    let svg = render("mermaid", source);
+    assert_svg(&svg);
+    let key = cache_key("mermaid", source, &DiagramOptions::default());
+    assert!(
+        is_safe_svg(&svg, &key[..8]),
+        "Class SVG must pass cache validator"
+    );
+    for expected in [
+        ">Animal<",
+        ">Dog<",
+        ">Walkable<",
+        ">Owner<",
+        "\u{00AB}abstract\u{00BB}",
+        "\u{00AB}interface\u{00BB}",
+        "+String name",
+        "+speak() String",
+        "+List&lt;Dog&gt; pets",
+        ">extends<",
+        ">owns<",
+        "-inherit\"",
+        "-compose\"",
+        "-agg\"",
+        "-arrow-open\"",
+    ] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+}
+
+#[test]
+fn state_diagram_draws_pseudo_states_descriptions_and_composite_boxes() {
+    let source = "\
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Active : start
+    Active : Handling traffic
+    state Active {
+        [*] --> Running
+        Running --> Paused : pause
+        Paused --> Running : resume
+        Running --> [*]
+    }
+    Active --> Stopped : shutdown
+    Stopped --> [*]
+";
+    let svg = render("mermaid", source);
+    assert_svg(&svg);
+    let key = cache_key("mermaid", source, &DiagramOptions::default());
+    assert!(
+        is_safe_svg(&svg, &key[..8]),
+        "State SVG must pass cache validator"
+    );
+    for expected in [
+        ">Idle<",
+        ">Active<",
+        ">Running<",
+        ">Paused<",
+        ">Stopped<",
+        ">start<",
+        ">pause<",
+        ">resume<",
+        ">shutdown<",
+        "<circle ",
+    ] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+    // Unclosed composite state returns clean error.
+    let err = render_diagram_svg(
+        "mermaid",
+        "stateDiagram-v2\nstate Open {\n  A --> B\n",
+        &DiagramOptions::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("closing '}'"), "{err}");
+}
+
+#[test]
+fn gantt_chart_draws_sections_bars_dependencies_and_milestones() {
+    let source = "\
+gantt
+    title Release Schedule
+    dateFormat YYYY-MM-DD
+    section Design
+    Spec review :done, spec1, 2026-01-01, 5d
+    Architecture :active, arch1, after spec1, 1w
+    section Build
+    Core engine :crit, dev1, after arch1, 10d
+    v0.3.0 Launch :milestone, m1, after dev1, 0d
+";
+    let svg = render("mermaid", source);
+    assert_svg(&svg);
+    let key = cache_key("mermaid", source, &DiagramOptions::default());
+    assert!(
+        is_safe_svg(&svg, &key[..8]),
+        "Gantt SVG must pass cache validator"
+    );
+    for expected in [
+        "Release Schedule",
+        ">Design<",
+        ">Build<",
+        ">Spec review<",
+        ">Architecture<",
+        ">Core engine<",
+        ">v0.3.0 Launch<",
+        "#94a3b8",
+        "#2563eb",
+        "#dc2626",
+        "<polygon ",
+    ] {
+        assert!(svg.contains(expected), "{expected}: {svg}");
+    }
+    // Empty Gantt chart fails cleanly.
+    assert!(
+        render_diagram_svg(
+            "mermaid",
+            "gantt\n  title Empty\n",
+            &DiagramOptions::default()
+        )
+        .is_err()
+    );
 }

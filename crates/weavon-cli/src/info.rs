@@ -673,6 +673,7 @@ mod tests {
         let native = text(InfoCommand::ListExtensions(None), CompatMode::Native);
         assert!(native.starts_with(&compat));
         assert!(native.lines().any(|line| line == "-x_include"), "{native}");
+        assert!(native.lines().any(|line| line == "-x_charts"), "{native}");
         assert!(!compat.lines().any(|line| line[1..].starts_with("x_")));
     }
 

@@ -24,6 +24,7 @@ pub const NATIVE_EXTENSIONS: &[Extension] = &[
     Extension::XAlerts,
     Extension::XBlockRefs,
     Extension::XCallouts,
+    Extension::XCharts,
     Extension::XCriticmarkup,
     Extension::XCrossref,
     Extension::XDiagrams,
@@ -51,7 +52,11 @@ fn is_markdown_format(format: &str) -> bool {
 
 /// The native extensions that work on the document tree. In native mode
 /// each format accepts them.
-const TREE_NATIVE_EXTENSIONS: &[Extension] = &[Extension::XCrossref, Extension::XDiagrams];
+const TREE_NATIVE_EXTENSIONS: &[Extension] = &[
+    Extension::XCharts,
+    Extension::XCrossref,
+    Extension::XDiagrams,
+];
 
 impl Extension {
     /// Returns the name of the extension, for example `smart` or `x_include`.
@@ -75,6 +80,7 @@ impl Extension {
             Extension::XTags => "x_tags",
             Extension::XCrossref => "x_crossref",
             Extension::XDiagrams => "x_diagrams",
+            Extension::XCharts => "x_charts",
             Extension::XCriticmarkup => "x_criticmarkup",
             Extension::XMdxSafe => "x_mdx_safe",
             _ => return None,
@@ -211,8 +217,8 @@ pub fn supported_extensions(format: &str) -> Extensions {
 /// Returns the extensions that a format accepts in a mode.
 ///
 /// Compat mode gives [`supported_extensions`]. Native mode adds
-/// [`Extension::XCrossref`] and [`Extension::XDiagrams`] for each known
-/// format, each native extension for a Markdown format, and
+/// [`Extension::XCharts`], [`Extension::XCrossref`] and [`Extension::XDiagrams`]
+/// for each known format, each native extension for a Markdown format, and
 /// [`Extension::XCriticmarkup`] for `docx`. The result is empty for a format
 /// that Pandoc does not know.
 pub fn supported_extensions_for_mode(format: &str, mode: CompatMode) -> Extensions {
@@ -226,6 +232,7 @@ pub fn supported_extensions_for_mode(format: &str, mode: CompatMode) -> Extensio
         NATIVE_EXTENSIONS
     } else if format == "docx" {
         &[
+            Extension::XCharts,
             Extension::XCrossref,
             Extension::XDiagrams,
             Extension::XCriticmarkup,
@@ -560,7 +567,7 @@ mod tests {
 
     #[test]
     fn native_extensions_have_x_names_and_own_bits() {
-        assert_eq!(NATIVE_EXTENSIONS.len(), 10);
+        assert_eq!(NATIVE_EXTENSIONS.len(), 11);
         let names: Vec<&str> = NATIVE_EXTENSIONS.iter().map(|ext| ext.name()).collect();
         assert_eq!(
             names,
@@ -568,6 +575,7 @@ mod tests {
                 "x_alerts",
                 "x_block_refs",
                 "x_callouts",
+                "x_charts",
                 "x_criticmarkup",
                 "x_crossref",
                 "x_diagrams",
@@ -592,7 +600,7 @@ mod tests {
                 Some(*extension)
             );
         }
-        assert_eq!(all.iter().count(), 100);
+        assert_eq!(all.iter().count(), 101);
         assert_eq!(
             Extension::from_name_with_mode("smart", CompatMode::Pandoc3_13),
             Some(Extension::Smart)
@@ -650,6 +658,7 @@ mod tests {
         let markdown = supported_extensions_for_mode("gfm", CompatMode::Native);
         assert!(NATIVE_EXTENSIONS.iter().all(|ext| markdown.contains(*ext)));
         let html = supported_extensions_for_mode("html", CompatMode::Native);
+        assert!(html.contains(Extension::XCharts));
         assert!(html.contains(Extension::XCrossref));
         assert!(html.contains(Extension::XDiagrams));
         assert!(!html.contains(Extension::XInclude));

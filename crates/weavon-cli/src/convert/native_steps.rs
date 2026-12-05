@@ -8,6 +8,7 @@ use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
 use weavon::ast::Pandoc;
+use weavon::charts::{ChartOptions, expand_charts};
 use weavon::citations_lock::{
     CitationLockOptions, DEFAULT_LOCKFILE, ResolveCitationsMode, resolve_document_citations,
 };
@@ -60,6 +61,18 @@ pub(super) fn expand(
             ..DiagramOptions::default()
         };
         expand_diagrams(doc, &diagrams, context)?;
+    }
+    if extensions.contains(Extension::XCharts)
+        && let Some(output) = diagram_output
+    {
+        let charts = ChartOptions {
+            output,
+            source_file: inputs.first().filter(|input| *input != "-").cloned(),
+            root: settings.native.include_root.clone(),
+            allow_outside_root: settings.native.allow_include_outside,
+            ..ChartOptions::default()
+        };
+        expand_charts(doc, &charts, context)?;
     }
     if extensions.contains(Extension::XCrossref) {
         let crossref = CrossrefOptions {

@@ -15,6 +15,7 @@
 //! The native engines of ADR 34 run only in [`CompatMode::Native`]:
 //! [`pipeline`] (one conversion path), [`include`](mod@include) (`x_include`),
 //! [`crossref`] (`x_crossref`), [`diagrams`] (`x_diagrams`),
+//! [`charts`] (`x_charts`),
 //! [`citations_lock`] (`--resolve-citations`), [`rag`] (clean Markdown,
 //! chunks and `llms.txt`), [`lint`], `fmt` and `config` (`weavon.yaml`).
 //! [`cache`] shares parsed files across the workers of a batch build.
@@ -43,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod charts;
 pub mod citations_lock;
 #[cfg(feature = "format-markdown")]
 pub mod config;

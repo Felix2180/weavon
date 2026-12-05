@@ -1,0 +1,627 @@
+//! Mermaid Gantt charts (`gantt`): parser and SVG timeline renderer.
+//!
+//! Supports `title`, `dateFormat`, `axisFormat`, `section`, task status flags
+//! (`done`, `active`, `crit`, `milestone`), explicit start/end dates,
+//! `after <id>` dependencies, durations (`5d`, `2w`, `12h`, etc.), timeline
+//! header ticks, gridlines, and horizontal task bars / milestone diamonds.
+
+use std::collections::BTreeMap;
+
+use super::graph::{Limits, MAX_GROUPS, check_label};
+use super::svg::{Anchor, FONT_SIZE, STROKE, Svg, text_width};
+
+const ROW_H: f64 = 28.0;
+const SECTION_H: f64 = 26.0;
+const HEADER_H: f64 = 30.0;
+const TITLE_H: f64 = 32.0;
+const BAR_H: f64 = 18.0;
+const BAR_FONT: f64 = 11.5;
+const AXIS_FONT: f64 = 11.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TaskFlags {
+    done: bool,
+    active: bool,
+    crit: bool,
+    milestone: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Task {
+    label: String,
+    section: Option<usize>,
+    flags: TaskFlags,
+    start_day: f64,
+    end_day: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DateOrder {
+    Ymd,
+    Dmy,
+    Mdy,
+}
+
+/// Parses a Mermaid `gantt` chart and renders it to SVG.
+pub(crate) fn render_gantt(
+    body: &[(usize, &str)],
+    limits: Limits,
+    ids: &str,
+) -> Result<String, String> {
+    let mut title: Option<String> = None;
+    let mut date_order = DateOrder::Ymd;
+    let mut axis_format: Option<String> = None;
+    let mut sections: Vec<String> = Vec::new();
+    let mut current_section: Option<usize> = None;
+    let mut tasks: Vec<Task> = Vec::new();
+    let mut task_ends: BTreeMap<String, f64> = BTreeMap::new();
+    let mut last_end: Option<f64> = None;
+    let mut has_calendar_dates = false;
+
+    for &(line_number, raw_line) in body {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fail = |msg: String| format!("line {line_number}: {msg}");
+        let (first, rest) = match line.split_once(char::is_whitespace) {
+            Some((f, r)) => (f, r.trim()),
+            None => (line, ""),
+        };
+
+        match first {
+            "title" => {
+                if !rest.is_empty() {
+                    check_label(rest).map_err(fail)?;
+                    title = Some(rest.to_owned());
+                }
+                continue;
+            }
+            "dateFormat" => {
+                date_order = parse_date_format(rest);
+                continue;
+            }
+            "axisFormat" => {
+                if !rest.is_empty() {
+                    axis_format = Some(rest.to_owned());
+                }
+                continue;
+            }
+            "section" => {
+                if sections.len() >= MAX_GROUPS {
+                    return Err(fail(format!(
+                        "the Gantt chart has more than {MAX_GROUPS} sections (the group limit)"
+                    )));
+                }
+                check_label(rest).map_err(fail)?;
+                sections.push(rest.to_owned());
+                current_section = Some(sections.len() - 1);
+                continue;
+            }
+            "excludes" | "todayMarker" | "tickInterval" | "weekday" | "weekend" | "accTitle"
+            | "accDescr" | "click" => continue,
+            _ => {}
+        }
+
+        // Task line: `Task Name : meta...`
+        let Some((name, meta)) = line.split_once(':') else {
+            let shown: String = line.chars().take(28).collect();
+            return Err(fail(format!("cannot read Gantt statement '{shown}'")));
+        };
+        if tasks.len() >= limits.max_nodes {
+            return Err(format!(
+                "the Gantt chart has more than {} tasks (the node limit)",
+                limits.max_nodes
+            ));
+        }
+        let label = name.trim();
+        if label.is_empty() {
+            return Err(fail("a Gantt task has no name".to_owned()));
+        }
+        check_label(label).map_err(fail)?;
+
+        let task = parse_task(
+            label,
+            meta,
+            current_section,
+            date_order,
+            &task_ends,
+            last_end,
+            &mut has_calendar_dates,
+        )
+        .map_err(fail)?;
+
+        if let Some(id) = task.0 {
+            task_ends.insert(id, task.1.end_day);
+        }
+        last_end = Some(task.1.end_day);
+        tasks.push(task.1);
+    }
+
+    if tasks.is_empty() {
+        return Err("the Gantt chart has no tasks".to_owned());
+    }
+
+    draw_gantt(
+        title.as_deref(),
+        &sections,
+        &tasks,
+        has_calendar_dates,
+        axis_format.as_deref(),
+        ids,
+    )
+}
+
+fn strip_comment(line: &str) -> &str {
+    match line.find("%%") {
+        Some(pos) => &line[..pos],
+        None => line,
+    }
+}
+
+fn parse_date_format(fmt: &str) -> DateOrder {
+    let upper = fmt.trim().to_ascii_uppercase();
+    if upper.starts_with("DD") {
+        DateOrder::Dmy
+    } else if upper.starts_with("MM") {
+        DateOrder::Mdy
+    } else {
+        DateOrder::Ymd
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_task(
+    label: &str,
+    meta: &str,
+    section: Option<usize>,
+    date_order: DateOrder,
+    task_ends: &BTreeMap<String, f64>,
+    last_end: Option<f64>,
+    has_calendar_dates: &mut bool,
+) -> Result<(Option<String>, Task), String> {
+    let mut flags = TaskFlags::default();
+    let mut tokens: Vec<&str> = Vec::new();
+    for raw in meta.split(',') {
+        let tok = raw.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok {
+            "done" => flags.done = true,
+            "active" => flags.active = true,
+            "crit" => flags.crit = true,
+            "milestone" => flags.milestone = true,
+            "vert" => {}
+            _ => tokens.push(tok),
+        }
+    }
+
+    let mut id: Option<String> = None;
+    let mut start: Option<f64> = None;
+    let mut end: Option<f64> = None;
+    let mut duration: Option<f64> = None;
+
+    for tok in tokens {
+        if let Some(after_rest) = tok.strip_prefix("after ") {
+            let mut max_end: Option<f64> = None;
+            for dep in after_rest.split_whitespace() {
+                let dep_end = task_ends
+                    .get(dep)
+                    .copied()
+                    .ok_or_else(|| format!("unknown task dependency '{dep}'"))?;
+                max_end = Some(max_end.map_or(dep_end, |cur| cur.max(dep_end)));
+            }
+            if let Some(val) = max_end {
+                start = Some(val);
+            }
+        } else if let Some(day) = parse_date(tok, date_order) {
+            *has_calendar_dates = true;
+            if start.is_none() {
+                start = Some(day);
+            } else if end.is_none() {
+                end = Some(day);
+            }
+        } else if let Some(dur) = parse_duration(tok) {
+            if duration.is_none() {
+                duration = Some(dur);
+            }
+        } else if id.is_none() {
+            id = Some(tok.to_owned());
+        }
+    }
+
+    let start_day = start.or(last_end).unwrap_or(0.0);
+    let end_day = if flags.milestone {
+        start_day
+    } else if let Some(e) = end {
+        e.max(start_day + 0.5)
+    } else if let Some(d) = duration {
+        start_day + d.max(0.25)
+    } else {
+        start_day + 1.0
+    };
+
+    Ok((
+        id,
+        Task {
+            label: label.to_owned(),
+            section,
+            flags,
+            start_day,
+            end_day,
+        },
+    ))
+}
+
+/// Parses a duration such as `5d`, `2w`, `12h`, `30m`, `1M` into days.
+fn parse_duration(tok: &str) -> Option<f64> {
+    let tok = tok.trim();
+    if tok.len() < 2 {
+        return None;
+    }
+    let unit = tok.as_bytes()[tok.len() - 1];
+    let num_str = &tok[..tok.len() - 1];
+    let val: f64 = num_str.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    let days = match unit {
+        b'd' | b'D' => val,
+        b'w' | b'W' => val * 7.0,
+        b'h' | b'H' => val / 24.0,
+        b'm' => val / (24.0 * 60.0),
+        b'M' => val * 30.0,
+        b'y' | b'Y' => val * 365.0,
+        _ => return None,
+    };
+    Some(days)
+}
+
+/// Parses a date string (`YYYY-MM-DD`, `YYYY/MM/DD`, `DD-MM-YYYY`, `MM-DD-YYYY`,
+/// with optional `HH:mm` suffix) into civil day number (days since 1970-01-01).
+fn parse_date(tok: &str, order: DateOrder) -> Option<f64> {
+    let trimmed = tok.trim();
+    let (date_part, time_part) = trimmed
+        .split_once([' ', 'T'])
+        .map_or((trimmed, None), |(d, t)| (d, Some(t)));
+    let sep = if date_part.contains('-') {
+        '-'
+    } else if date_part.contains('/') {
+        '/'
+    } else {
+        return None;
+    };
+    let mut parts = date_part.split(sep);
+    let a: i64 = parts.next()?.parse().ok()?;
+    let b: i64 = parts.next()?.parse().ok()?;
+    let c: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (year, month, day) = match order {
+        DateOrder::Ymd => (a, b, c),
+        DateOrder::Dmy => (c, b, a),
+        DateOrder::Mdy => (c, a, b),
+    };
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut days = days_from_civil(year, month as u32, day as u32) as f64;
+    if let Some(t) = time_part
+        && let Some((hh, mm)) = t.split_once(':')
+        && let (Ok(h), Ok(m)) = (
+            hh.parse::<f64>(),
+            mm.split(':').next().unwrap_or("0").parse::<f64>(),
+        )
+        && (0.0..=24.0).contains(&h)
+        && (0.0..=59.0).contains(&m)
+    {
+        days += (h + m / 60.0) / 24.0;
+    }
+    Some(days)
+}
+
+/// Howard Hinnant's Gregorian calendar algorithm: days since 1970-01-01.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Inverse of [`days_from_civil`]: returns `(year, month, day)`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+const MONTH_ABBR: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn format_tick_day(day: f64, is_calendar: bool, axis_format: Option<&str>) -> String {
+    if !is_calendar {
+        return format!("Day {}", day.round() as i64);
+    }
+    let (year, month, d) = civil_from_days(day.round() as i64);
+    let mon_name = MONTH_ABBR
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("Jan");
+    if let Some(fmt) = axis_format {
+        return fmt
+            .replace("%Y", &format!("{year:04}"))
+            .replace("%m", &format!("{month:02}"))
+            .replace("%d", &format!("{d:02}"))
+            .replace("%b", mon_name);
+    }
+    format!("{mon_name} {d:02}")
+}
+
+fn pick_tick_step(span: f64) -> f64 {
+    const STEPS: &[f64] = &[
+        1.0, 2.0, 3.0, 5.0, 7.0, 14.0, 30.0, 60.0, 90.0, 180.0, 365.0,
+    ];
+    let target = (span / 6.0).max(1.0);
+    for &s in STEPS {
+        if s >= target {
+            return s;
+        }
+    }
+    (target / 365.0).ceil() * 365.0
+}
+
+fn draw_gantt(
+    title: Option<&str>,
+    sections: &[String],
+    tasks: &[Task],
+    is_calendar: bool,
+    axis_format: Option<&str>,
+    ids: &str,
+) -> Result<String, String> {
+    let mut min_day = f64::INFINITY;
+    let mut max_day = f64::NEG_INFINITY;
+    for t in tasks {
+        min_day = min_day.min(t.start_day);
+        max_day = max_day.max(t.end_day);
+    }
+    let mut span = (max_day - min_day).max(1.0);
+    // Add slight right breathing room for milestones / labels at the end.
+    let pad_days = (span * 0.06).max(0.5);
+    max_day += pad_days;
+    span = max_day - min_day;
+
+    // Build visual rows (section headers interleaved with tasks).
+    enum Row<'a> {
+        Section(&'a str),
+        Task(&'a Task),
+    }
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    let mut last_sec: Option<usize> = None;
+    for task in tasks {
+        if task.section != last_sec {
+            if let Some(sec_idx) = task.section
+                && let Some(sec_name) = sections.get(sec_idx)
+            {
+                rows.push(Row::Section(sec_name.as_str()));
+            }
+            last_sec = task.section;
+        }
+        rows.push(Row::Task(task));
+    }
+
+    // Measure label column width.
+    let bar_scale = BAR_FONT / FONT_SIZE;
+    let mut label_col_w = 130.0_f64;
+    for row in &rows {
+        let w = match row {
+            Row::Section(s) => text_width(s) + 24.0,
+            Row::Task(t) => text_width(&t.label) * bar_scale + 30.0,
+        };
+        label_col_w = label_col_w.max(w);
+    }
+    label_col_w = label_col_w.min(260.0);
+
+    let timeline_w = 520.0_f64;
+    let total_w = label_col_w + timeline_w + 24.0;
+    let top_y = if title.is_some() { TITLE_H } else { 0.0 };
+    let grid_top = top_y + HEADER_H;
+    let rows_h: f64 = rows
+        .iter()
+        .map(|r| match r {
+            Row::Section(_) => SECTION_H,
+            Row::Task(_) => ROW_H,
+        })
+        .sum();
+    let grid_bottom = grid_top + rows_h;
+
+    let mut svg = Svg::new(ids);
+
+    // Clean white backdrop.
+    svg.rect_styled(
+        0.0,
+        0.0,
+        total_w,
+        grid_bottom + 8.0,
+        0.0,
+        "#ffffff",
+        "none",
+        false,
+    );
+
+    // Title.
+    if let Some(t) = title {
+        svg.text_styled(
+            total_w / 2.0,
+            TITLE_H / 2.0,
+            t,
+            Anchor::Middle,
+            16.0,
+            "#0f172a",
+            true,
+            false,
+        );
+    }
+
+    // Timeline header bar.
+    svg.rect_styled(
+        0.0, top_y, total_w, HEADER_H, 0.0, "#f1f5f9", "#cbd5e1", false,
+    );
+
+    let day_to_x = |day: f64| label_col_w + ((day - min_day) / span) * timeline_w;
+
+    // Alternating row and section backgrounds.
+    let mut y = grid_top;
+    let mut task_row_idx = 0usize;
+    for row in &rows {
+        match row {
+            Row::Section(_) => {
+                svg.rect_styled(0.0, y, total_w, SECTION_H, 0.0, "#eef2ff", "none", false);
+                svg.line_styled((0.0, y), (total_w, y), "#cbd5e1", false);
+                y += SECTION_H;
+            }
+            Row::Task(_) => {
+                if task_row_idx % 2 == 1 {
+                    svg.rect_styled(0.0, y, total_w, ROW_H, 0.0, "#f8fafc", "none", false);
+                }
+                task_row_idx += 1;
+                y += ROW_H;
+            }
+        }
+    }
+
+    // Vertical timeline gridlines & header tick labels.
+    let step = pick_tick_step(span);
+    let first_tick = (min_day / step).ceil() * step;
+    let mut tick = first_tick;
+    let mut tick_count = 0usize;
+    while tick <= max_day + 1e-6 && tick_count < 32 {
+        let x = day_to_x(tick);
+        svg.line_styled((x, grid_top), (x, grid_bottom), "#e2e8f0", false);
+        let text = format_tick_day(tick, is_calendar, axis_format);
+        svg.text_styled(
+            x,
+            top_y + HEADER_H / 2.0,
+            &text,
+            Anchor::Middle,
+            AXIS_FONT,
+            "#475569",
+            false,
+            false,
+        );
+        tick += step;
+        tick_count += 1;
+    }
+
+    // Left sidebar divider & outer border.
+    svg.line_styled(
+        (label_col_w, top_y),
+        (label_col_w, grid_bottom),
+        "#cbd5e1",
+        false,
+    );
+    svg.rect_styled(
+        0.0,
+        top_y,
+        total_w,
+        grid_bottom - top_y,
+        0.0,
+        "none",
+        "#cbd5e1",
+        false,
+    );
+
+    // Draw section titles, task labels, and bars/milestones.
+    let mut y = grid_top;
+    for row in &rows {
+        match row {
+            Row::Section(name) => {
+                svg.text_styled(
+                    10.0,
+                    y + SECTION_H / 2.0,
+                    name,
+                    Anchor::Start,
+                    12.5,
+                    "#1e293b",
+                    true,
+                    false,
+                );
+                y += SECTION_H;
+            }
+            Row::Task(task) => {
+                let mid_y = y + ROW_H / 2.0;
+                svg.text_styled(
+                    label_col_w - 10.0,
+                    mid_y,
+                    &task.label,
+                    Anchor::End,
+                    BAR_FONT,
+                    STROKE,
+                    false,
+                    false,
+                );
+
+                let x0 = day_to_x(task.start_day);
+                if task.flags.milestone {
+                    let r = 7.5;
+                    svg.polygon_styled(
+                        &[
+                            (x0, mid_y - r),
+                            (x0 + r, mid_y),
+                            (x0, mid_y + r),
+                            (x0 - r, mid_y),
+                        ],
+                        "#f59e0b",
+                        "#92400e",
+                    );
+                } else {
+                    let x1 = day_to_x(task.end_day);
+                    let bar_w = (x1 - x0).max(6.0);
+                    let (fill, stroke) = task_colors(task.flags);
+                    svg.rect_styled(
+                        x0,
+                        mid_y - BAR_H / 2.0,
+                        bar_w,
+                        BAR_H,
+                        3.0,
+                        fill,
+                        stroke,
+                        false,
+                    );
+                }
+                y += ROW_H;
+            }
+        }
+    }
+
+    let aria = title.unwrap_or("Gantt chart");
+    svg.finish(aria)
+}
+
+fn task_colors(flags: TaskFlags) -> (&'static str, &'static str) {
+    if flags.crit && flags.done {
+        ("#fca5a5", "#b91c1c")
+    } else if flags.crit {
+        ("#dc2626", "#991b1b")
+    } else if flags.done {
+        ("#94a3b8", "#64748b")
+    } else if flags.active {
+        ("#2563eb", "#1d4ed8")
+    } else {
+        ("#4f81bd", "#2c5282")
+    }
+}

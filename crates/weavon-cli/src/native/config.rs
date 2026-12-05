@@ -13,7 +13,7 @@ use std::io::Write;
 
 use weavon::config::{
     ConfigOrigin, ResolvedConfig, UNSAFE_KEYS, discover_config_path, format_resolved_config,
-    load_project_config, strip_include,
+    load_project_config, strip_charts, strip_include,
 };
 use weavon::{DiagnosticFormat, Error, Host, Result, WrapOption};
 use weavon_yaml::{Kind, Limits, Node, Value};
@@ -271,7 +271,12 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
     config.reference_doc = None;
     config.csl = None;
     config.bibliography.clear();
-    config.from = config.from.as_deref().map(strip_include);
+    config.from = config
+        .from
+        .as_deref()
+        .map(strip_include)
+        .as_deref()
+        .map(strip_charts);
     for key in UNSAFE_KEYS {
         config.origins.remove(*key);
     }

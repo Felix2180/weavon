@@ -394,6 +394,44 @@ fn diagrams_become_svg_in_native_mode_only() {
     assert!(out.contains("class=\"sourceCode mermaid\""), "{out}");
 }
 
+const CHART: &str = "```chart\ntype: bar\ntitle: Sales\nlabels: [Q1, Q2]\nseries:\n  - name: Rev\n    values: [10, 20]\n```\n";
+
+#[test]
+fn charts_become_svg_in_native_mode_only() {
+    let mut options = PipelineOptions::new(CompatMode::Native, "html");
+    options.from = Some("markdown+x_charts".into());
+    let mut ctx = context(&[]);
+    let result = convert_bytes(CHART.as_bytes(), None, &options, &mut ctx).unwrap();
+    assert!(ctx.diagnostics().is_empty(), "{:?}", ctx.diagnostics());
+    let out = text(result.output);
+    assert_eq!(
+        out.matches("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+            .count(),
+        1,
+        "{out}"
+    );
+    assert!(out.contains("Sales") && out.contains(">Q1<"), "{out}");
+
+    // DOCX gets a media bag entry.
+    let mut docx = PipelineOptions::new(CompatMode::Native, "docx");
+    docx.enable_charts = true;
+    let mut docx_context = context(&[]);
+    let result = convert_bytes(CHART.as_bytes(), None, &docx, &mut docx_context).unwrap();
+    let url = first_image_url(&result.document);
+    assert!(url.starts_with("media/chart-"), "{url}");
+    let item = docx_context.media.get(&url).unwrap();
+    assert_eq!(item.mime_type, "image/svg+xml");
+    assert!(item.contents.starts_with(b"<svg "));
+
+    // Compat mode ignores enable_charts and leaves the chart block untouched.
+    let mut compat = PipelineOptions::new(CompatMode::Pandoc3_13, "html");
+    compat.enable_charts = true;
+    let result = convert_bytes(CHART.as_bytes(), None, &compat, &mut context(&[])).unwrap();
+    let out = text(result.output);
+    assert!(!out.contains("<svg"), "{out}");
+    assert!(out.contains("Sales"), "{out}");
+}
+
 /// Returns the URL of the image in the first paragraph of `document`.
 fn first_image_url(document: &Pandoc) -> String {
     let Block::Para(inlines) = &document.blocks[0] else {

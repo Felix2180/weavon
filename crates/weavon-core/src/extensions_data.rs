@@ -204,6 +204,8 @@ pub enum Extension {
     XCrossref,
     /// The native `x_diagrams` extension: diagram code blocks to SVG.
     XDiagrams,
+    /// The native `x_charts` extension: data chart code blocks to SVG.
+    XCharts,
     /// The native `x_criticmarkup` extension: CriticMarkup changes.
     XCriticmarkup,
     /// The native `x_mdx_safe` extension: MDX-safe escapes.

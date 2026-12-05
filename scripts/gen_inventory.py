@@ -84,6 +84,7 @@ NATIVE_EXTENSIONS = [
     ("x_tags", "inline tags"),
     ("x_crossref", "numbered cross-references"),
     ("x_diagrams", "diagram code blocks to SVG"),
+    ("x_charts", "data chart code blocks to SVG"),
     ("x_criticmarkup", "CriticMarkup changes"),
     ("x_mdx_safe", "MDX-safe escapes"),
 ]

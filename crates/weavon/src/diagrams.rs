@@ -5,13 +5,13 @@
 //! Rust: no browser, no Node.js and no Graphviz program. The supported
 //! languages are:
 //!
-//! | Class               | Diagram                                       |
-//! |---------------------|-----------------------------------------------|
-//! | `mermaid`           | `flowchart` and `graph`, and `sequenceDiagram` |
-//! | `dot`, `graphviz`   | `graph` and `digraph`                         |
-//! | `d2`                | nodes, connections, labels and containers     |
+//! | Class               | Diagram                                                              |
+//! |---------------------|----------------------------------------------------------------------|
+//! | `mermaid`           | `flowchart`, `graph`, `sequenceDiagram`, `erDiagram`, `classDiagram`, `stateDiagram`, `stateDiagram-v2`, `gantt` |
+//! | `dot`, `graphviz`   | `graph` and `digraph`                                                |
+//! | `d2`                | nodes, connections, labels and containers                            |
 //!
-//! Another diagram type (for example a Mermaid `gantt` chart, or the class
+//! Another diagram type (for example a Mermaid `mindmap` chart, or the class
 //! `pikchr`) and text that the parser cannot read give the warning
 //! `W_DIAGRAM_UNSUPPORTED`. The code block then stays as it is.
 //!
@@ -21,12 +21,16 @@
 //! text. The marker identifiers of a drawing start with the first eight
 //! digits of that key, so two drawings on one HTML page do not share one.
 
+mod class;
 mod d2;
 mod dot;
+mod er;
+mod gantt;
 mod graph;
 mod mermaid;
 mod sequence;
-mod svg;
+mod state;
+pub(crate) mod svg;
 #[cfg(test)]
 mod tests;
 
@@ -39,7 +43,7 @@ use weavon_core::{ByteSpan, Context, Diagnostic, FileId, MediaItem, Result};
 
 /// The version of the renderers. A change of the output changes this value,
 /// so old cache files do not match.
-pub const RENDERER_VERSION: &str = "weavon-diagrams-2";
+pub const RENDERER_VERSION: &str = "weavon-diagrams-3";
 
 /// The code block classes that name a diagram language.
 const CLASSES: &[&str] = &["mermaid", "dot", "graphviz", "d2", "pikchr"];
@@ -198,7 +202,7 @@ pub fn render_diagram_svg(
     }
 }
 
-/// Renders a Mermaid diagram: a flowchart or a sequence diagram.
+/// Renders a Mermaid diagram: flowchart, sequence, ER, class, state, or Gantt.
 fn render_mermaid(
     source: &str,
     limits: graph::Limits,
@@ -235,6 +239,10 @@ fn render_mermaid(
             graph::render(&graph, "Flowchart", ids)
         }
         "sequenceDiagram" => sequence::render_sequence(&lines[1..], limits, ids),
+        "erDiagram" => er::render_er(&lines[1..], limits, ids),
+        "classDiagram" | "classDiagram-v2" => class::render_class(&lines[1..], limits, ids),
+        "stateDiagram" | "stateDiagram-v2" => state::render_state(&lines[1..], limits, ids),
+        "gantt" => gantt::render_gantt(&lines[1..], limits, ids),
         other => Err(format!(
             "the Mermaid diagram type '{other}' is not supported"
         )),
@@ -242,7 +250,7 @@ fn render_mermaid(
 }
 
 /// Returns the SHA-256 of the parts, as 64 hexadecimal digits.
-fn content_hash(parts: &[&[u8]]) -> String {
+pub(crate) fn content_hash(parts: &[&[u8]]) -> String {
     let mut message = Vec::new();
     for part in parts {
         // The length keeps `("ab", "c")` and `("a", "bc")` apart.
@@ -264,7 +272,7 @@ fn cache_key(kind: &str, source: &str, options: &DiagramOptions) -> String {
 }
 
 /// Encodes bytes as standard base64 with padding.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -343,7 +351,8 @@ fn safe_cache_dir(dir: &str) -> bool {
 
 /// The elements of a drawing.
 const SVG_ELEMENTS: &[&str] = &[
-    "svg", "defs", "marker", "path", "rect", "ellipse", "polygon", "line", "text", "tspan",
+    "svg", "defs", "marker", "path", "rect", "circle", "ellipse", "polygon", "line", "text",
+    "tspan",
 ];
 
 /// The attributes of a drawing.
@@ -357,6 +366,7 @@ const SVG_ATTRIBUTES: &[&str] = &[
     "font-family",
     "font-size",
     "font-weight",
+    "font-style",
     "id",
     "refX",
     "refY",
@@ -365,7 +375,9 @@ const SVG_ATTRIBUTES: &[&str] = &[
     "orient",
     "d",
     "fill",
+    "fill-opacity",
     "stroke",
+    "stroke-opacity",
     "stroke-width",
     "stroke-dasharray",
     "x",
@@ -374,6 +386,7 @@ const SVG_ATTRIBUTES: &[&str] = &[
     "ry",
     "cx",
     "cy",
+    "r",
     "points",
     "x1",
     "y1",
@@ -529,7 +542,7 @@ pub fn expand_diagrams(
 }
 
 /// Returns the span of the first occurrence of `text` in the source.
-fn find_span(source: &str, text: &str) -> Option<ByteSpan> {
+pub(crate) fn find_span(source: &str, text: &str) -> Option<ByteSpan> {
     let needle = text.lines().find(|line| !line.trim().is_empty())?;
     let start = source.find(needle)?;
     Some(ByteSpan::new(
@@ -540,7 +553,7 @@ fn find_span(source: &str, text: &str) -> Option<ByteSpan> {
 }
 
 /// Returns text as `Str` and `Space` inlines.
-fn words(text: &str) -> Vec<Inline> {
+pub(crate) fn words(text: &str) -> Vec<Inline> {
     let mut out = Vec::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {

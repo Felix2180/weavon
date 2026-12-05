@@ -35,7 +35,7 @@
 //! total size of the included text have a budget (`E_INCLUDE_BUDGET`), and
 //! each file selection is read and parsed one time only.
 
-mod data;
+pub(crate) mod data;
 
 use std::collections::HashMap;
 
@@ -827,7 +827,7 @@ impl State<'_> {
 
 /// Returns `true` when `path` is `root` or a path below it. Both paths are
 /// normalized.
-fn is_within(path: &str, root: &str) -> bool {
+pub(crate) fn is_within(path: &str, root: &str) -> bool {
     if root == "/" {
         return path.starts_with('/');
     }

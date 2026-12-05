@@ -1,0 +1,680 @@
+//! Pure-Rust vector SVG renderer for native data charts (`bar`, `line`, `scatter`, `area`).
+//!
+//! Emits clean, deterministic, self-contained `<svg>` documents with nice
+//! 1/2/5×10^k tick scaling, a colorblind-friendly palette, legends, axis labels,
+//! gridlines, and negative-value baselines that render identically in HTML and
+//! in embedded PDF via `weavon-vector`.
+
+use std::fmt::Write as _;
+
+use super::{ChartKind, ResolvedChart};
+use crate::diagrams::svg::{FONT_SIZE, escape, num, text_width};
+
+/// Colorblind-friendly Okabe-Ito-inspired palette.
+const PALETTE: &[&str] = &[
+    "#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#8C564B", "#332288",
+];
+
+const TICK_FONT: f64 = 11.5;
+const AXIS_TITLE_FONT: f64 = 12.5;
+const LEGEND_FONT: f64 = 12.0;
+const TITLE_FONT: f64 = 16.0;
+
+struct AxisScale {
+    min: f64,
+    max: f64,
+    step: f64,
+    ticks: Vec<f64>,
+}
+
+/// Computes auto-scaled "nice" tick values with step in `{1, 2, 5} * 10^k`.
+fn compute_nice_scale(
+    raw_min: f64,
+    raw_max: f64,
+    target_ticks: usize,
+    anchor_zero: bool,
+) -> AxisScale {
+    let mut lo = raw_min;
+    let mut hi = raw_max;
+    if anchor_zero {
+        lo = lo.min(0.0);
+        hi = hi.max(0.0);
+    }
+    if (hi - lo).abs() < 1e-12 {
+        let delta = if lo.abs() < 1e-9 { 1.0 } else { lo.abs() * 0.2 };
+        if anchor_zero && lo >= 0.0 {
+            lo = 0.0;
+            hi = (raw_max + delta).max(1.0);
+        } else if anchor_zero && hi <= 0.0 {
+            lo = (raw_min - delta).min(-1.0);
+            hi = 0.0;
+        } else {
+            lo -= delta;
+            hi += delta;
+        }
+    } else if !anchor_zero {
+        let pad = (hi - lo) * 0.05;
+        lo -= pad;
+        hi += pad;
+    }
+
+    let range = (hi - lo).max(1e-12);
+    let step = nice_step(range / target_ticks.max(2) as f64);
+    let tick_min = (lo / step).floor() * step;
+    let tick_max = (hi / step).ceil() * step;
+
+    let mut ticks = Vec::new();
+    let mut cur = tick_min;
+    let mut guard = 0usize;
+    while cur <= tick_max + step * 0.25 && guard < 16 {
+        let cleaned = if cur.abs() < step * 1e-6 { 0.0 } else { cur };
+        ticks.push(cleaned);
+        cur += step;
+        guard += 1;
+    }
+    if ticks.len() < 2 {
+        ticks = vec![tick_min, tick_max];
+    }
+    AxisScale {
+        min: tick_min,
+        max: tick_max,
+        step,
+        ticks,
+    }
+}
+
+/// Rounds `rough` up to a nice interval in `{1, 2, 5} * 10^k`.
+pub(crate) fn nice_step(rough: f64) -> f64 {
+    if !rough.is_finite() || rough <= 0.0 {
+        return 1.0;
+    }
+    let exp = rough.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    let frac = rough / base;
+    let nice = if frac <= 1.0 {
+        1.0
+    } else if frac <= 2.0 {
+        2.0
+    } else if frac <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * base
+}
+
+fn format_tick(val: f64, step: f64) -> String {
+    if val.abs() < step * 1e-6 {
+        return "0".to_owned();
+    }
+    let abs = val.abs();
+    if abs >= 1_000_000_000.0 {
+        return format_suffix(val / 1_000_000_000.0, "B");
+    }
+    if abs >= 1_000_000.0 {
+        return format_suffix(val / 1_000_000.0, "M");
+    }
+    if abs >= 10_000.0 {
+        return format_suffix(val / 1_000.0, "k");
+    }
+    let decimals = if step >= 1.0 {
+        0usize
+    } else {
+        ((-step.log10()).ceil().max(0.0) as usize).min(4)
+    };
+    let s = format!("{val:.decimals$}");
+    if decimals > 0 {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
+}
+
+fn format_suffix(scaled: f64, suffix: &str) -> String {
+    let s = format!("{scaled:.1}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}{suffix}")
+}
+
+fn series_color(idx: usize, custom: Option<&str>) -> &str {
+    custom.unwrap_or_else(|| PALETTE[idx % PALETTE.len()])
+}
+
+/// Renders a [`ResolvedChart`] into a standalone, deterministic SVG string.
+pub(crate) fn render_chart(chart: &ResolvedChart) -> std::result::Result<String, String> {
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for s in &chart.series {
+        for &(x, y) in &s.points {
+            if x.is_finite() && y.is_finite() {
+                x_min = x_min.min(x);
+                x_max = x_max.max(x);
+                y_min = y_min.min(y);
+                y_max = y_max.max(y);
+            }
+        }
+    }
+    if !y_min.is_finite() || !y_max.is_finite() {
+        return Err("the chart has no finite numeric values".to_owned());
+    }
+
+    let anchor_zero = matches!(chart.kind, ChartKind::Bar | ChartKind::Area);
+    let y_scale = compute_nice_scale(y_min, y_max, 5, anchor_zero);
+    let categorical_x = chart.kind == ChartKind::Bar || !chart.labels.is_empty();
+    let x_scale = if categorical_x {
+        None
+    } else {
+        Some(compute_nice_scale(x_min, x_max, 6, false))
+    };
+
+    let width = chart.width;
+    let height = chart.height;
+    let tick_scale = TICK_FONT / FONT_SIZE;
+
+    // Measure widest Y tick label for left margin.
+    let y_tick_labels: Vec<String> = y_scale
+        .ticks
+        .iter()
+        .map(|&v| format_tick(v, y_scale.step))
+        .collect();
+    let max_y_tick_w = y_tick_labels
+        .iter()
+        .map(|s| text_width(s) * tick_scale)
+        .fold(28.0_f64, f64::max);
+
+    let show_legend = chart.show_legend.unwrap_or(chart.series.len() >= 2);
+
+    // Lay out legend items into wrapped rows.
+    let legend_rows = if show_legend && !chart.series.is_empty() {
+        layout_legend_rows(&chart.series, (width - 48.0).max(160.0))
+    } else {
+        Vec::new()
+    };
+
+    let title_h = if chart.title.is_some() { 30.0 } else { 0.0 };
+    let legend_h = if legend_rows.is_empty() {
+        0.0
+    } else {
+        legend_rows.len() as f64 * 22.0 + 8.0
+    };
+    let margin_top = 18.0 + title_h + legend_h;
+    let y_title_w = if chart.y_label.is_some() { 22.0 } else { 0.0 };
+    let margin_left = (16.0 + y_title_w + max_y_tick_w + 10.0).min(width * 0.35);
+    let margin_right = 24.0;
+    let x_title_h = if chart.x_label.is_some() { 22.0 } else { 0.0 };
+    let margin_bottom = 16.0 + 22.0 + x_title_h;
+
+    let plot_x = margin_left;
+    let plot_y = margin_top;
+    let plot_w = (width - margin_left - margin_right).max(80.0);
+    let plot_h = (height - margin_top - margin_bottom).max(60.0);
+
+    let y_span = (y_scale.max - y_scale.min).max(1e-12);
+    let map_y = |v: f64| plot_y + plot_h - ((v - y_scale.min) / y_span) * plot_h;
+    let zero_y = map_y(0.0_f64.clamp(y_scale.min, y_scale.max));
+
+    let aria = chart.title.as_deref().unwrap_or(match chart.kind {
+        ChartKind::Bar => "Bar chart",
+        ChartKind::Line => "Line chart",
+        ChartKind::Scatter => "Scatter plot",
+        ChartKind::Area => "Area chart",
+    });
+
+    let mut out = String::with_capacity(4096);
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" role=\"img\" aria-label=\"{}\" font-family=\"sans-serif\" font-size=\"{}\">",
+        num(width),
+        num(height),
+        num(width),
+        num(height),
+        escape(aria),
+        num(FONT_SIZE),
+    );
+    // Clean white backdrop.
+    let _ = writeln!(
+        out,
+        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
+        num(width),
+        num(height),
+    );
+
+    // Title.
+    if let Some(title) = &chart.title {
+        let _ = writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>",
+            num(width / 2.0),
+            num(18.0 + 11.0),
+            num(TITLE_FONT),
+            escape(title),
+        );
+    }
+
+    // Legend.
+    if !legend_rows.is_empty() {
+        let legend_top = 18.0 + title_h + 4.0;
+        for (row_idx, row) in legend_rows.iter().enumerate() {
+            let row_w: f64 = row.iter().map(|item| item.width).sum::<f64>()
+                + row.len().saturating_sub(1) as f64 * 16.0;
+            let mut cur_x = (width - row_w) / 2.0;
+            let cy = legend_top + row_idx as f64 * 22.0 + 9.0;
+            for item in row {
+                let color = series_color(
+                    item.series_idx,
+                    chart.series[item.series_idx].color.as_deref(),
+                );
+                match chart.kind {
+                    ChartKind::Line => {
+                        let _ = writeln!(
+                            out,
+                            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{color}\" stroke-width=\"2.4\"/>",
+                            num(cur_x),
+                            num(cy),
+                            num(cur_x + 14.0),
+                            num(cy),
+                        );
+                        let _ = writeln!(
+                            out,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{color}\"/>",
+                            num(cur_x + 7.0),
+                            num(cy),
+                        );
+                    }
+                    ChartKind::Scatter => {
+                        let _ = writeln!(
+                            out,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{color}\" fill-opacity=\"0.8\" stroke=\"{color}\" stroke-width=\"1\"/>",
+                            num(cur_x + 6.0),
+                            num(cy),
+                        );
+                    }
+                    ChartKind::Bar | ChartKind::Area => {
+                        let _ = writeln!(
+                            out,
+                            "<rect x=\"{}\" y=\"{}\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{color}\"/>",
+                            num(cur_x),
+                            num(cy - 6.0),
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    out,
+                    "<text x=\"{}\" y=\"{}\" text-anchor=\"start\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#334155\">{}</text>",
+                    num(cur_x + 18.0),
+                    num(cy),
+                    num(LEGEND_FONT),
+                    escape(&chart.series[item.series_idx].name),
+                );
+                cur_x += item.width + 16.0;
+            }
+        }
+    }
+
+    // Horizontal gridlines & Y ticks.
+    for (idx, &tick_val) in y_scale.ticks.iter().enumerate() {
+        let py = map_y(tick_val);
+        if chart.show_grid {
+            let is_zero = tick_val.abs() < y_scale.step * 1e-6;
+            let stroke = if is_zero && y_scale.min < 0.0 && y_scale.max > 0.0 {
+                "#64748b"
+            } else {
+                "#e2e8f0"
+            };
+            let sw = if is_zero && y_scale.min < 0.0 && y_scale.max > 0.0 {
+                "1.2"
+            } else {
+                "1"
+            };
+            let _ = writeln!(
+                out,
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>",
+                num(plot_x),
+                num(py),
+                num(plot_x + plot_w),
+                num(py),
+            );
+        }
+        let _ = writeln!(
+            out,
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
+            num(plot_x - 4.0),
+            num(py),
+            num(plot_x),
+            num(py),
+        );
+        let _ = writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"end\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
+            num(plot_x - 8.0),
+            num(py),
+            num(TICK_FONT),
+            escape(&y_tick_labels[idx]),
+        );
+    }
+
+    // Vertical gridlines & X ticks.
+    if let Some(xs) = &x_scale {
+        let x_span = (xs.max - xs.min).max(1e-12);
+        let map_x = |v: f64| plot_x + ((v - xs.min) / x_span) * plot_w;
+        for &tick_val in &xs.ticks {
+            let px = map_x(tick_val);
+            if chart.show_grid {
+                let _ = writeln!(
+                    out,
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>",
+                    num(px),
+                    num(plot_y),
+                    num(px),
+                    num(plot_y + plot_h),
+                );
+            }
+            let _ = writeln!(
+                out,
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
+                num(px),
+                num(plot_y + plot_h),
+                num(px),
+                num(plot_y + plot_h + 4.0),
+            );
+            let lbl = format_tick(tick_val, xs.step);
+            let _ = writeln!(
+                out,
+                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
+                num(px),
+                num(plot_y + plot_h + 14.0),
+                num(TICK_FONT),
+                escape(&lbl),
+            );
+        }
+    } else {
+        let cat_count = chart.labels.len().max(
+            chart
+                .series
+                .iter()
+                .map(|s| s.points.len())
+                .max()
+                .unwrap_or(1),
+        );
+        let max_lbl_w = chart
+            .labels
+            .iter()
+            .map(|l| text_width(l) * tick_scale)
+            .fold(24.0_f64, f64::max);
+        let max_fit = ((plot_w / (max_lbl_w + 10.0)).floor() as usize).max(1);
+        let stride = cat_count.div_ceil(max_fit).max(1);
+        for i in (0..cat_count).step_by(stride) {
+            let px = cat_x(chart.kind, i, cat_count, plot_x, plot_w);
+            let _ = writeln!(
+                out,
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#64748b\" stroke-width=\"1\"/>",
+                num(px),
+                num(plot_y + plot_h),
+                num(px),
+                num(plot_y + plot_h + 4.0),
+            );
+            let lbl = chart
+                .labels
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| (i + 1).to_string());
+            let _ = writeln!(
+                out,
+                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"#475569\">{}</text>",
+                num(px),
+                num(plot_y + plot_h + 14.0),
+                num(TICK_FONT),
+                escape(&lbl),
+            );
+        }
+    }
+
+    // Plot data series.
+    match chart.kind {
+        ChartKind::Bar => {
+            let cat_count = chart
+                .labels
+                .len()
+                .max(
+                    chart
+                        .series
+                        .iter()
+                        .map(|s| s.points.len())
+                        .max()
+                        .unwrap_or(1),
+                )
+                .max(1);
+            let s_count = chart.series.len().max(1);
+            let slot_w = plot_w / cat_count as f64;
+            let group_w = slot_w * 0.72;
+            let gap = if s_count > 1 {
+                (group_w * 0.08 / (s_count - 1) as f64).min(4.0)
+            } else {
+                0.0
+            };
+            let bar_w = ((group_w - gap * (s_count - 1) as f64) / s_count as f64).max(2.0);
+            for (s_idx, s) in chart.series.iter().enumerate() {
+                let color = series_color(s_idx, s.color.as_deref());
+                for &(cat_f, y_val) in &s.points {
+                    let cat_i = cat_f.round().max(0.0) as usize;
+                    let group_left = plot_x + (cat_i as f64 + 0.5) * slot_w - group_w / 2.0;
+                    let bx = group_left + s_idx as f64 * (bar_w + gap);
+                    let py = map_y(y_val);
+                    let (by, bh) = if py <= zero_y {
+                        (py, (zero_y - py).max(1.0))
+                    } else {
+                        (zero_y, (py - zero_y).max(1.0))
+                    };
+                    let rx = if bar_w >= 6.0 && bh >= 4.0 {
+                        " rx=\"2\""
+                    } else {
+                        ""
+                    };
+                    let _ = writeln!(
+                        out,
+                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx} fill=\"{color}\"/>",
+                        num(bx),
+                        num(by),
+                        num(bar_w),
+                        num(bh),
+                    );
+                }
+            }
+        }
+        ChartKind::Line | ChartKind::Area => {
+            let cat_count = chart
+                .labels
+                .len()
+                .max(
+                    chart
+                        .series
+                        .iter()
+                        .map(|s| s.points.len())
+                        .max()
+                        .unwrap_or(1),
+                )
+                .max(1);
+            let map_point = |(x, y): (f64, f64)| -> (f64, f64) {
+                let px = if let Some(xs) = &x_scale {
+                    let x_span = (xs.max - xs.min).max(1e-12);
+                    plot_x + ((x - xs.min) / x_span) * plot_w
+                } else {
+                    cat_x(
+                        chart.kind,
+                        x.round().max(0.0) as usize,
+                        cat_count,
+                        plot_x,
+                        plot_w,
+                    )
+                };
+                (px, map_y(y))
+            };
+            for (s_idx, s) in chart.series.iter().enumerate() {
+                let color = series_color(s_idx, s.color.as_deref());
+                let pts: Vec<(f64, f64)> = s.points.iter().map(|&p| map_point(p)).collect();
+                if pts.is_empty() {
+                    continue;
+                }
+                if chart.kind == ChartKind::Area && pts.len() >= 2 {
+                    let mut area_d = String::new();
+                    let first = pts[0];
+                    let last = pts[pts.len() - 1];
+                    let _ = write!(area_d, "M{} {}", num(first.0), num(zero_y));
+                    for &(px, py) in &pts {
+                        let _ = write!(area_d, " L{} {}", num(px), num(py));
+                    }
+                    let _ = write!(area_d, " L{} {} Z", num(last.0), num(zero_y));
+                    let _ = writeln!(
+                        out,
+                        "<path d=\"{area_d}\" fill=\"{color}\" fill-opacity=\"0.22\" stroke=\"none\"/>"
+                    );
+                }
+                if pts.len() >= 2 {
+                    let mut d = String::new();
+                    for (i, &(px, py)) in pts.iter().enumerate() {
+                        let cmd = if i == 0 { 'M' } else { 'L' };
+                        if i > 0 {
+                            d.push(' ');
+                        }
+                        let _ = write!(d, "{cmd}{} {}", num(px), num(py));
+                    }
+                    let _ = writeln!(
+                        out,
+                        "<path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2.2\"/>"
+                    );
+                }
+                let marker_cap = if chart.kind == ChartKind::Area {
+                    40
+                } else {
+                    60
+                };
+                if pts.len() <= marker_cap {
+                    for &(px, py) in &pts {
+                        let _ = writeln!(
+                            out,
+                            "<circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"{color}\" stroke=\"#ffffff\" stroke-width=\"1.2\"/>",
+                            num(px),
+                            num(py),
+                        );
+                    }
+                }
+            }
+        }
+        ChartKind::Scatter => {
+            let Some(xs) = &x_scale else {
+                return Err("scatter chart requires numeric x axis".to_owned());
+            };
+            let x_span = (xs.max - xs.min).max(1e-12);
+            for (s_idx, s) in chart.series.iter().enumerate() {
+                let color = series_color(s_idx, s.color.as_deref());
+                for &(x, y) in &s.points {
+                    let px = plot_x + ((x - xs.min) / x_span) * plot_w;
+                    let py = map_y(y);
+                    let _ = writeln!(
+                        out,
+                        "<circle cx=\"{}\" cy=\"{}\" r=\"4.5\" fill=\"{color}\" fill-opacity=\"0.78\" stroke=\"{color}\" stroke-width=\"1.2\"/>",
+                        num(px),
+                        num(py),
+                    );
+                }
+            }
+        }
+    }
+
+    // Axes lines on top of gridlines and bars.
+    let _ = writeln!(
+        out,
+        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#334155\" stroke-width=\"1.2\"/>",
+        num(plot_x),
+        num(plot_y),
+        num(plot_x),
+        num(plot_y + plot_h),
+    );
+    let _ = writeln!(
+        out,
+        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#334155\" stroke-width=\"1.2\"/>",
+        num(plot_x),
+        num(plot_y + plot_h),
+        num(plot_x + plot_w),
+        num(plot_y + plot_h),
+    );
+
+    // Axis titles.
+    if let Some(xl) = &chart.x_label {
+        let _ = writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#334155\">{}</text>",
+            num(plot_x + plot_w / 2.0),
+            num(height - 14.0),
+            num(AXIS_TITLE_FONT),
+            escape(xl),
+        );
+    }
+    if let Some(yl) = &chart.y_label {
+        let cx = 16.0;
+        let cy = plot_y + plot_h / 2.0;
+        let _ = writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-weight=\"bold\" fill=\"#334155\" transform=\"rotate(-90 {} {})\">{}</text>",
+            num(cx),
+            num(cy),
+            num(AXIS_TITLE_FONT),
+            num(cx),
+            num(cy),
+            escape(yl),
+        );
+    }
+
+    out.push_str("</svg>");
+    Ok(out)
+}
+
+fn cat_x(kind: ChartKind, idx: usize, count: usize, plot_x: f64, plot_w: f64) -> f64 {
+    if kind == ChartKind::Bar || count <= 1 {
+        let slot_w = plot_w / count.max(1) as f64;
+        plot_x + (idx as f64 + 0.5) * slot_w
+    } else {
+        plot_x + (idx as f64 / (count - 1) as f64) * plot_w
+    }
+}
+
+struct LegendItem {
+    series_idx: usize,
+    width: f64,
+}
+
+fn layout_legend_rows(series: &[super::Series], max_row_w: f64) -> Vec<Vec<LegendItem>> {
+    let scale = LEGEND_FONT / FONT_SIZE;
+    let mut rows: Vec<Vec<LegendItem>> = Vec::new();
+    let mut cur_row: Vec<LegendItem> = Vec::new();
+    let mut cur_w = 0.0_f64;
+
+    for (idx, s) in series.iter().enumerate() {
+        let item_w = 18.0 + text_width(&s.name) * scale;
+        let next_w = if cur_row.is_empty() {
+            item_w
+        } else {
+            cur_w + 16.0 + item_w
+        };
+        if !cur_row.is_empty() && next_w > max_row_w {
+            rows.push(cur_row);
+            cur_row = Vec::new();
+            cur_w = 0.0;
+        }
+        cur_w = if cur_row.is_empty() {
+            item_w
+        } else {
+            cur_w + 16.0 + item_w
+        };
+        cur_row.push(LegendItem {
+            series_idx: idx,
+            width: item_w,
+        });
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+    rows
+}

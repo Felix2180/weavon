@@ -25,6 +25,7 @@ use weavon_core::{
     ReaderOptions, Result, Source, SourceMap, Sources, Stage, WriterOptions, sniff_format,
 };
 
+use crate::charts::{ChartOptions, expand_charts};
 use crate::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use crate::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use crate::formats;
@@ -68,6 +69,8 @@ pub struct PipelineOptions {
     pub allow_include_outside: bool,
     /// Runs `x_diagrams` without the reader extension.
     pub enable_diagrams: bool,
+    /// Runs `x_charts` without the reader extension.
+    pub enable_charts: bool,
     /// The folder of the diagram cache files. `None` keeps the cache in
     /// memory only.
     pub diagram_cache: Option<String>,
@@ -92,6 +95,7 @@ impl PipelineOptions {
             include_root: None,
             allow_include_outside: false,
             enable_diagrams: false,
+            enable_charts: false,
             diagram_cache: None,
         }
     }
@@ -226,6 +230,20 @@ fn convert_with_formats(
                     ..DiagramOptions::default()
                 };
                 expand_diagrams(&mut doc, &diagrams, context)?;
+            }
+            if (options.enable_charts || extensions.contains(Extension::XCharts))
+                && let Some(output) = DiagramOutput::for_writer(&to_spec.name)
+            {
+                context.check_deadline()?;
+                let charts = ChartOptions {
+                    output,
+                    base_dir: options.base_dir.clone(),
+                    source_file: source_name.map(str::to_owned),
+                    root: options.include_root.clone(),
+                    allow_outside_root: options.allow_include_outside,
+                    ..ChartOptions::default()
+                };
+                expand_charts(&mut doc, &charts, context)?;
             }
             if options.enable_crossref || extensions.contains(Extension::XCrossref) {
                 context.check_deadline()?;

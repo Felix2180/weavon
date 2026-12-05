@@ -306,6 +306,13 @@ fn unsafe_keys_are_reported() {
     assert!(!enables_include("markdown+x_include-x_include"));
     assert_eq!(strip_include("markdown+x_include+smart"), "markdown+smart");
     assert_eq!(strip_include("gfm-smart+X_INCLUDE"), "gfm-smart");
+    let chart_cfg = ResolvedConfig {
+        from: Some("markdown+x_charts".into()),
+        ..ResolvedConfig::default()
+    };
+    assert_eq!(chart_cfg.unsafe_keys_present(), ["from (x_charts)"]);
+    assert!(!enables_charts("markdown+x_charts-x_charts"));
+    assert_eq!(strip_charts("markdown+x_charts+smart"), "markdown+smart");
     assert!(ResolvedConfig::default().unsafe_keys_present().is_empty());
 }
 

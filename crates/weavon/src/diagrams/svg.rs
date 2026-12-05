@@ -99,6 +99,7 @@ pub(crate) fn label_lines(label: &str) -> Vec<String> {
 pub(crate) enum Anchor {
     Start,
     Middle,
+    End,
 }
 
 /// The line style of a path.
@@ -121,14 +122,37 @@ pub(crate) enum Marker {
     Open,
     /// A cross (`rd-{ids}-cross`).
     Cross,
+    /// A hollow inheritance triangle (`rd-{ids}-inherit`).
+    HollowTriangle,
+    /// A filled composition diamond (`rd-{ids}-compose`).
+    FilledDiamond,
+    /// A hollow aggregation diamond (`rd-{ids}-agg`).
+    HollowDiamond,
+    /// ER cardinality: exactly one (`||`).
+    ErOnlyOne,
+    /// ER cardinality: zero or one (`o|` / `|o`).
+    ErZeroOrOne,
+    /// ER cardinality: one or many (`|{` / `}|`).
+    ErOneOrMany,
+    /// ER cardinality: zero or many (`o{` / `}o`).
+    ErZeroOrMany,
 }
 
 impl Marker {
+    const COUNT: usize = 10;
+
     fn name(self) -> &'static str {
         match self {
             Marker::Arrow => "arrow",
             Marker::Open => "arrow-open",
             Marker::Cross => "cross",
+            Marker::HollowTriangle => "inherit",
+            Marker::FilledDiamond => "compose",
+            Marker::HollowDiamond => "agg",
+            Marker::ErOnlyOne => "er-one",
+            Marker::ErZeroOrOne => "er-zero-one",
+            Marker::ErOneOrMany => "er-one-many",
+            Marker::ErZeroOrMany => "er-zero-many",
         }
     }
 }
@@ -138,7 +162,7 @@ pub(crate) struct Svg {
     body: String,
     min: (f64, f64),
     max: (f64, f64),
-    markers: [bool; 3],
+    markers: [bool; Marker::COUNT],
     /// The identifier prefix of the drawing.
     ids: String,
 }
@@ -150,7 +174,7 @@ impl Svg {
             body: String::new(),
             min: (f64::INFINITY, f64::INFINITY),
             max: (f64::NEG_INFINITY, f64::NEG_INFINITY),
-            markers: [false; 3],
+            markers: [false; Marker::COUNT],
             ids: ids.to_owned(),
         }
     }
@@ -200,6 +224,50 @@ impl Svg {
         self.body.push_str("/>\n");
     }
 
+    /// Adds a rectangle with custom stroke and fill.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rect_styled(
+        &mut self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+        fill: &str,
+        stroke: &str,
+        dashed: bool,
+    ) {
+        self.include_box(x, y, width, height);
+        let _ = write!(
+            self.body,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+            num(x),
+            num(y),
+            num(width),
+            num(height)
+        );
+        if radius > 0.0 {
+            let _ = write!(self.body, " rx=\"{}\"", num(radius));
+        }
+        let _ = write!(self.body, " fill=\"{fill}\" stroke=\"{stroke}\"");
+        if dashed {
+            self.body.push_str(" stroke-dasharray=\"4 3\"");
+        }
+        self.body.push_str("/>\n");
+    }
+
+    /// Adds a circle with center `(cx, cy)` and radius `r`.
+    pub(crate) fn circle(&mut self, cx: f64, cy: f64, r: f64, fill: &str, stroke: &str) {
+        self.include_box(cx - r, cy - r, 2.0 * r, 2.0 * r);
+        let _ = writeln!(
+            self.body,
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{fill}\" stroke=\"{stroke}\"/>",
+            num(cx),
+            num(cy),
+            num(r)
+        );
+    }
+
     /// Adds an ellipse with center `(cx, cy)`.
     pub(crate) fn ellipse(&mut self, cx: f64, cy: f64, rx: f64, ry: f64, fill: &str) {
         self.include_box(cx - rx, cy - ry, 2.0 * rx, 2.0 * ry);
@@ -221,6 +289,18 @@ impl Svg {
         let _ = writeln!(
             self.body,
             "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"{STROKE}\"/>",
+            point_list(points)
+        );
+    }
+
+    /// Adds a closed polygon with custom stroke color.
+    pub(crate) fn polygon_styled(&mut self, points: &[(f64, f64)], fill: &str, stroke: &str) {
+        for &(x, y) in points {
+            self.include(x, y);
+        }
+        let _ = writeln!(
+            self.body,
+            "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"{stroke}\"/>",
             point_list(points)
         );
     }
@@ -296,6 +376,30 @@ impl Svg {
         self.body.push_str("/>\n");
     }
 
+    /// Adds a line with a custom stroke color.
+    pub(crate) fn line_styled(
+        &mut self,
+        from: (f64, f64),
+        to: (f64, f64),
+        stroke: &str,
+        dashed: bool,
+    ) {
+        self.include(from.0, from.1);
+        self.include(to.0, to.1);
+        let _ = write!(
+            self.body,
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\"",
+            num(from.0),
+            num(from.1),
+            num(to.0),
+            num(to.1)
+        );
+        if dashed {
+            self.body.push_str(" stroke-dasharray=\"4 4\"");
+        }
+        self.body.push_str("/>\n");
+    }
+
     /// Adds text. The lines are centered vertically on `y`. `anchor` tells
     /// whether `x` is the left edge or the middle of each line.
     pub(crate) fn text(&mut self, x: f64, y: f64, lines: &[String], anchor: Anchor, bold: bool) {
@@ -303,12 +407,14 @@ impl Svg {
         let left = match anchor {
             Anchor::Start => x,
             Anchor::Middle => x - width / 2.0,
+            Anchor::End => x - width,
         };
         self.include_box(left, y - height / 2.0, width, height);
         let first = y - height / 2.0 + LINE_HEIGHT / 2.0;
         let anchor = match anchor {
             Anchor::Start => "start",
             Anchor::Middle => "middle",
+            Anchor::End => "end",
         };
         let _ = write!(
             self.body,
@@ -336,6 +442,49 @@ impl Svg {
             }
         }
         self.body.push_str("</text>\n");
+    }
+
+    /// Adds a single line of text with custom font size, fill and weight/italic.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn text_styled(
+        &mut self,
+        x: f64,
+        y: f64,
+        text: &str,
+        anchor: Anchor,
+        font_size: f64,
+        fill: &str,
+        bold: bool,
+        italic: bool,
+    ) {
+        let scale = font_size / FONT_SIZE;
+        let width = text_width(text) * scale;
+        let height = LINE_HEIGHT * scale;
+        let left = match anchor {
+            Anchor::Start => x,
+            Anchor::Middle => x - width / 2.0,
+            Anchor::End => x - width,
+        };
+        self.include_box(left, y - height / 2.0, width, height);
+        let anchor = match anchor {
+            Anchor::Start => "start",
+            Anchor::Middle => "middle",
+            Anchor::End => "end",
+        };
+        let _ = write!(
+            self.body,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\" font-size=\"{}\" fill=\"{fill}\"",
+            num(x),
+            num(y),
+            num(font_size)
+        );
+        if bold {
+            self.body.push_str(" font-weight=\"bold\"");
+        }
+        if italic {
+            self.body.push_str(" font-style=\"italic\"");
+        }
+        let _ = writeln!(self.body, ">{}</text>", escape(text));
     }
 
     /// Adds the shapes of another drawing after the shapes of this one.
@@ -403,6 +552,55 @@ impl Svg {
                     out,
                     "<marker id=\"{}\" viewBox=\"0 0 10 10\" refX=\"5\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0 L10 10 M10 0 L0 10\" stroke=\"{STROKE}\" stroke-width=\"2\"/></marker>",
                     self.marker_id(Marker::Cross),
+                );
+            }
+            if self.markers[Marker::HollowTriangle as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 12 12\" refX=\"11\" refY=\"6\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto-start-reverse\"><path d=\"M1 1 L11 6 L1 11 z\" fill=\"#ffffff\" stroke=\"{STROKE}\" stroke-width=\"1.3\"/></marker>",
+                    self.marker_id(Marker::HollowTriangle),
+                );
+            }
+            if self.markers[Marker::FilledDiamond as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"{STROKE}\" stroke=\"{STROKE}\" stroke-width=\"1\"/></marker>",
+                    self.marker_id(Marker::FilledDiamond),
+                );
+            }
+            if self.markers[Marker::HollowDiamond as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 14 10\" refX=\"13\" refY=\"5\" markerWidth=\"12\" markerHeight=\"9\" orient=\"auto-start-reverse\"><path d=\"M1 5 L7 1 L13 5 L7 9 z\" fill=\"#ffffff\" stroke=\"{STROKE}\" stroke-width=\"1.2\"/></marker>",
+                    self.marker_id(Marker::HollowDiamond),
+                );
+            }
+            if self.markers[Marker::ErOnlyOne as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M10 2 L10 12 M14 2 L14 12\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/></marker>",
+                    self.marker_id(Marker::ErOnlyOne),
+                );
+            }
+            if self.markers[Marker::ErZeroOrOne as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"6\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/><path d=\"M13 2 L13 12\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/></marker>",
+                    self.marker_id(Marker::ErZeroOrOne),
+                );
+            }
+            if self.markers[Marker::ErOneOrMany as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><path d=\"M6 2 L6 12 M8 7 L18 2 M8 7 L18 7 M8 7 L18 12\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/></marker>",
+                    self.marker_id(Marker::ErOneOrMany),
+                );
+            }
+            if self.markers[Marker::ErZeroOrMany as usize] {
+                let _ = writeln!(
+                    out,
+                    "<marker id=\"{}\" viewBox=\"0 0 18 14\" refX=\"18\" refY=\"7\" markerWidth=\"14\" markerHeight=\"11\" orient=\"auto-start-reverse\"><circle cx=\"4.5\" cy=\"7\" r=\"3.2\" fill=\"#ffffff\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/><path d=\"M8.5 7 L18 2 M8.5 7 L18 7 M8.5 7 L18 12\" fill=\"none\" stroke=\"{STROKE}\" stroke-width=\"1.4\"/></marker>",
+                    self.marker_id(Marker::ErZeroOrMany),
                 );
             }
             out.push_str("</defs>\n");

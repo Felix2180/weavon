@@ -1,0 +1,719 @@
+//! Mermaid class diagrams (`classDiagram` / `classDiagram-v2`): parser and SVG layout.
+//!
+//! Supports class blocks with field and method compartments, visibility symbols
+//! (`+`, `-`, `#`, `~`), annotations (`<<interface>>`, `<<abstract>>`, etc.),
+//! generic names (`List~T~`), `namespace` groupings, and UML relationships:
+//! inheritance (`<|--`), realization (`<|..`), composition (`*--`),
+//! aggregation (`o--`), association (`-->`), dependency (`..>`), and labels.
+
+use std::collections::BTreeMap;
+
+use super::graph::{
+    Direction, Group, Limits, MAX_GROUPS, check_label, compute_layout, draw_edge_label, midpoint,
+    one_line, rect_boundary, self_loop_points,
+};
+use super::svg::{
+    Anchor, FONT_SIZE, GROUP_FILL, LINE_HEIGHT, Marker, NODE_FILL, STROKE, Stroke, Svg, text_width,
+};
+
+/// Maximum fields or methods allowed on a single class box.
+const MAX_MEMBERS_PER_CLASS: usize = 64;
+
+const MEMBER_FONT: f64 = 12.5;
+const ANN_FONT: f64 = 11.5;
+const ROW_H: f64 = 20.0;
+const PAD_X: f64 = 14.0;
+const PAD_Y: f64 = 8.0;
+
+#[derive(Debug, Clone)]
+struct ClassBox {
+    label: String,
+    annotation: Option<String>,
+    fields: Vec<String>,
+    methods: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ClassEdge {
+    from: usize,
+    to: usize,
+    stroke: Stroke,
+    start_marker: Option<Marker>,
+    end_marker: Option<Marker>,
+    label: Option<String>,
+}
+
+struct ClassDiagram {
+    direction: Direction,
+    classes: Vec<ClassBox>,
+    ids: BTreeMap<String, usize>,
+    edges: Vec<ClassEdge>,
+    groups: Vec<Group>,
+    limits: Limits,
+}
+
+impl ClassDiagram {
+    fn new(limits: Limits) -> Self {
+        Self {
+            direction: Direction::TopBottom,
+            classes: Vec::new(),
+            ids: BTreeMap::new(),
+            edges: Vec::new(),
+            groups: Vec::new(),
+            limits,
+        }
+    }
+
+    fn class_idx(&mut self, raw_id: &str, display: Option<&str>) -> Result<usize, String> {
+        let key = normalize_class_id(raw_id);
+        if key.is_empty() {
+            return Err("a class has no name".to_owned());
+        }
+        if let Some(&idx) = self.ids.get(&key) {
+            if let Some(label) = display {
+                let clean = unquote(label);
+                if !clean.is_empty() {
+                    self.classes[idx].label = clean;
+                }
+            }
+            return Ok(idx);
+        }
+        if self.classes.len() >= self.limits.max_nodes {
+            return Err(format!(
+                "the diagram has more than {} classes (the node limit)",
+                self.limits.max_nodes
+            ));
+        }
+        let label = display
+            .map(unquote)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format_generics(&key));
+        let idx = self.classes.len();
+        self.classes.push(ClassBox {
+            label,
+            annotation: None,
+            fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        self.ids.insert(key, idx);
+        Ok(idx)
+    }
+
+    fn add_member(&mut self, idx: usize, raw: &str) -> Result<(), String> {
+        let text = raw.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        if let Some(ann) = parse_annotation(text) {
+            self.classes[idx].annotation = Some(ann.to_owned());
+            return Ok(());
+        }
+        let cls = &mut self.classes[idx];
+        let total = cls.fields.len() + cls.methods.len();
+        if total >= MAX_MEMBERS_PER_CLASS {
+            return Err(format!(
+                "class '{}' has more than {MAX_MEMBERS_PER_CLASS} members (the member limit)",
+                cls.label
+            ));
+        }
+        let formatted = format_generics(text);
+        if formatted.contains('(') {
+            cls.methods.push(formatted);
+        } else {
+            cls.fields.push(formatted);
+        }
+        Ok(())
+    }
+}
+
+/// Parses a Mermaid `classDiagram` and renders it to SVG.
+pub(crate) fn render_class(
+    body: &[(usize, &str)],
+    limits: Limits,
+    ids: &str,
+) -> Result<String, String> {
+    let mut diagram = ClassDiagram::new(limits);
+    let mut open_class: Option<usize> = None;
+    let mut open_namespace: Option<usize> = None;
+
+    for &(line_number, raw_line) in body {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fail = |msg: String| format!("line {line_number}: {msg}");
+
+        if let Some(cls_idx) = open_class {
+            if line == "}" {
+                open_class = None;
+                continue;
+            }
+            if let Some(before) = line.strip_suffix('}') {
+                let inner = before.trim();
+                if !inner.is_empty() {
+                    diagram.add_member(cls_idx, inner).map_err(fail)?;
+                }
+                open_class = None;
+                continue;
+            }
+            diagram.add_member(cls_idx, line).map_err(fail)?;
+            continue;
+        }
+
+        if line == "}" {
+            if open_namespace.take().is_some() {
+                continue;
+            }
+            return Err(fail("unexpected '}'".to_owned()));
+        }
+
+        let first_word = line.split_whitespace().next().unwrap_or_default();
+        match first_word {
+            "direction" => {
+                let token = line
+                    .split_whitespace()
+                    .nth(1)
+                    .ok_or_else(|| fail("missing direction after 'direction'".to_owned()))?;
+                diagram.direction = Direction::parse(token)
+                    .ok_or_else(|| fail(format!("unknown direction '{token}'")))?;
+                continue;
+            }
+            "title" | "accTitle" | "accDescr" | "classDef" | "cssClass" | "style" | "link"
+            | "click" | "callback" | "note" => continue,
+            "namespace" => {
+                if diagram.groups.len() >= MAX_GROUPS {
+                    return Err(fail(format!(
+                        "the diagram has more than {MAX_GROUPS} namespaces (the group limit)"
+                    )));
+                }
+                let rest = line["namespace".len()..].trim();
+                let name = rest.trim_end_matches('{').trim();
+                diagram.groups.push(Group {
+                    title: unquote(name),
+                    members: Vec::new(),
+                    depth: 0,
+                });
+                if line.ends_with('{') {
+                    open_namespace = Some(diagram.groups.len() - 1);
+                }
+                continue;
+            }
+            "class" => {
+                let rest = line["class".len()..].trim();
+                let (head, tail_opt) = match rest.split_once('{') {
+                    Some((h, t)) => (h.trim(), Some(t.trim())),
+                    None => (rest, None),
+                };
+                let (id, alias) = split_class_alias(head);
+                let idx = diagram.class_idx(id, alias).map_err(fail)?;
+                if let Some(ns) = open_namespace
+                    && !diagram.groups[ns].members.contains(&idx)
+                {
+                    diagram.groups[ns].members.push(idx);
+                }
+                if let Some(tail) = tail_opt {
+                    if let Some(inner) = tail.strip_suffix('}') {
+                        let inner = inner.trim();
+                        if !inner.is_empty() {
+                            diagram.add_member(idx, inner).map_err(fail)?;
+                        }
+                    } else {
+                        if !tail.is_empty() {
+                            diagram.add_member(idx, tail).map_err(fail)?;
+                        }
+                        open_class = Some(idx);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        // Standalone annotation: `<<interface>> Serializable`
+        if let Some(rest) = line.strip_prefix("<<")
+            && let Some((ann, after)) = rest.split_once(">>")
+        {
+            let target = after.trim();
+            if !target.is_empty() {
+                let idx = diagram.class_idx(target, None).map_err(fail)?;
+                diagram.classes[idx].annotation = Some(ann.trim().to_owned());
+                if let Some(ns) = open_namespace
+                    && !diagram.groups[ns].members.contains(&idx)
+                {
+                    diagram.groups[ns].members.push(idx);
+                }
+                continue;
+            }
+        }
+
+        // Relationship: `Animal <|-- Dog : extends`
+        if let Some(edge) = parse_relationship(&mut diagram, line, open_namespace).map_err(fail)? {
+            if diagram.edges.len() >= limits.max_edges {
+                return Err(format!(
+                    "the diagram has more than {} relationships (the edge limit)",
+                    limits.max_edges
+                ));
+            }
+            diagram.edges.push(edge);
+            continue;
+        }
+
+        // Inline member: `Animal : +String name`
+        if let Some((lhs, rhs)) = line.split_once(':') {
+            let lhs = lhs.trim();
+            if !lhs.is_empty() && !lhs.contains(char::is_whitespace) {
+                let idx = diagram.class_idx(lhs, None).map_err(fail)?;
+                if let Some(ns) = open_namespace
+                    && !diagram.groups[ns].members.contains(&idx)
+                {
+                    diagram.groups[ns].members.push(idx);
+                }
+                diagram.add_member(idx, rhs).map_err(fail)?;
+                continue;
+            }
+        }
+
+        let shown: String = line.chars().take(28).collect();
+        return Err(fail(format!("cannot read class statement '{shown}'")));
+    }
+
+    if open_class.is_some() {
+        return Err("a class block has no closing '}'".to_owned());
+    }
+    if diagram.classes.is_empty() {
+        return Err("the class diagram has no classes".to_owned());
+    }
+
+    for cls in &diagram.classes {
+        check_label(&cls.label)?;
+        if let Some(ann) = &cls.annotation {
+            check_label(ann)?;
+        }
+        for m in cls.fields.iter().chain(&cls.methods) {
+            check_label(m)?;
+        }
+    }
+    for edge in &diagram.edges {
+        if let Some(label) = &edge.label {
+            check_label(label)?;
+        }
+    }
+
+    layout_and_draw(&diagram, ids)
+}
+
+fn strip_comment(line: &str) -> &str {
+    match line.find("%%") {
+        Some(pos) => &line[..pos],
+        None => line,
+    }
+}
+
+fn unquote(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('`') && trimmed.ends_with('`')))
+    {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn normalize_class_id(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('`');
+    if let Some((base, _)) = trimmed.split_once(":::") {
+        base.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn split_class_alias(head: &str) -> (&str, Option<&str>) {
+    if let Some(open) = head.find('[')
+        && let Some(close) = head.rfind(']')
+        && close > open
+    {
+        return (head[..open].trim(), Some(head[open + 1..close].trim()));
+    }
+    (head.trim(), None)
+}
+
+fn parse_annotation(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix("<<")?.strip_suffix(">>")?;
+    let trimmed = inner.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Converts Mermaid generic syntax `List~T~` to `List<T>`.
+fn format_generics(text: &str) -> String {
+    if !text.contains('~') {
+        return text.to_owned();
+    }
+    // Preserve leading visibility `~` (package-private).
+    let (prefix, rest) = if let Some(after) = text.strip_prefix('~') {
+        ("~", after)
+    } else {
+        ("", text)
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(prefix);
+    let mut open = false;
+    for ch in rest.chars() {
+        if ch == '~' {
+            out.push(if open { '>' } else { '<' });
+            open = !open;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Class relationship operators, longest first:
+/// `(token, stroke, start_marker, end_marker)`.
+const REL_OPS: &[(&str, Stroke, Option<Marker>, Option<Marker>)] = &[
+    ("<|--", Stroke::Solid, Some(Marker::HollowTriangle), None),
+    ("--|>", Stroke::Solid, None, Some(Marker::HollowTriangle)),
+    ("<|..", Stroke::Dashed, Some(Marker::HollowTriangle), None),
+    ("..|>", Stroke::Dashed, None, Some(Marker::HollowTriangle)),
+    (
+        "<-->",
+        Stroke::Solid,
+        Some(Marker::Open),
+        Some(Marker::Open),
+    ),
+    (
+        "<..>",
+        Stroke::Dashed,
+        Some(Marker::Open),
+        Some(Marker::Open),
+    ),
+    ("*--", Stroke::Solid, Some(Marker::FilledDiamond), None),
+    ("--*", Stroke::Solid, None, Some(Marker::FilledDiamond)),
+    ("o--", Stroke::Solid, Some(Marker::HollowDiamond), None),
+    ("--o", Stroke::Solid, None, Some(Marker::HollowDiamond)),
+    ("-->", Stroke::Solid, None, Some(Marker::Open)),
+    ("<--", Stroke::Solid, Some(Marker::Open), None),
+    ("..>", Stroke::Dashed, None, Some(Marker::Open)),
+    ("<..", Stroke::Dashed, Some(Marker::Open), None),
+    ("--", Stroke::Solid, None, None),
+    ("..", Stroke::Dashed, None, None),
+];
+
+fn split_colon_outside_quotes(line: &str) -> (&str, Option<&str>) {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == ':' && !in_quotes {
+            return (line[..idx].trim(), Some(line[idx + 1..].trim()));
+        }
+    }
+    (line.trim(), None)
+}
+
+struct RelMatch {
+    start: usize,
+    end: usize,
+    stroke: Stroke,
+    start_marker: Option<Marker>,
+    end_marker: Option<Marker>,
+}
+
+fn find_rel_op(expr: &str) -> Option<RelMatch> {
+    let mut in_quotes = false;
+    for (idx, ch) in expr.char_indices() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if in_quotes || idx == 0 {
+            continue;
+        }
+        let rest = &expr[idx..];
+        for &(op, stroke, start_marker, end_marker) in REL_OPS {
+            if rest.starts_with(op) {
+                return Some(RelMatch {
+                    start: idx,
+                    end: idx + op.len(),
+                    stroke,
+                    start_marker,
+                    end_marker,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn parse_relationship(
+    diagram: &mut ClassDiagram,
+    line: &str,
+    open_namespace: Option<usize>,
+) -> Result<Option<ClassEdge>, String> {
+    let (expr, label_opt) = split_colon_outside_quotes(line);
+    let Some(m) = find_rel_op(expr) else {
+        return Ok(None);
+    };
+    let lhs_raw = expr[..m.start].trim();
+    let rhs_raw = expr[m.end..].trim();
+    let (lhs_name, lhs_card) = strip_trailing_cardinality(lhs_raw);
+    let (rhs_card, rhs_name) = strip_leading_cardinality(rhs_raw);
+    if lhs_name.is_empty() || rhs_name.is_empty() {
+        return Err("relationship is missing a class name".to_owned());
+    }
+    let from = diagram.class_idx(lhs_name, None)?;
+    let to = diagram.class_idx(rhs_name, None)?;
+    if let Some(ns) = open_namespace {
+        for member in [from, to] {
+            if !diagram.groups[ns].members.contains(&member) {
+                diagram.groups[ns].members.push(member);
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if let Some(c) = lhs_card {
+        parts.push(c);
+    }
+    if let Some(lbl) = label_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(lbl.to_owned());
+    }
+    if let Some(c) = rhs_card {
+        parts.push(c);
+    }
+    let label = (!parts.is_empty()).then(|| parts.join(" "));
+    Ok(Some(ClassEdge {
+        from,
+        to,
+        stroke: m.stroke,
+        start_marker: m.start_marker,
+        end_marker: m.end_marker,
+        label,
+    }))
+}
+
+fn strip_trailing_cardinality(text: &str) -> (&str, Option<String>) {
+    let trimmed = text.trim();
+    if let Some(stripped) = trimmed.strip_suffix('"')
+        && let Some(open) = stripped.rfind('"')
+    {
+        let card = stripped[open + 1..].trim();
+        let name = stripped[..open].trim();
+        if !name.is_empty() {
+            return (name, (!card.is_empty()).then(|| card.to_owned()));
+        }
+    }
+    (trimmed, None)
+}
+
+fn strip_leading_cardinality(text: &str) -> (Option<String>, &str) {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix('"')
+        && let Some(close) = rest.find('"')
+    {
+        let card = rest[..close].trim();
+        let name = rest[close + 1..].trim();
+        if !name.is_empty() {
+            return ((!card.is_empty()).then(|| card.to_owned()), name);
+        }
+    }
+    (None, trimmed)
+}
+
+struct ClassMetrics {
+    width: f64,
+    height: f64,
+    header_h: f64,
+    fields_h: f64,
+}
+
+fn measure_class(cls: &ClassBox) -> ClassMetrics {
+    let mem_scale = MEMBER_FONT / FONT_SIZE;
+    let ann_scale = ANN_FONT / FONT_SIZE;
+    let mut max_w = text_width(&cls.label);
+    if let Some(ann) = &cls.annotation {
+        let ann_text = format!("\u{00AB}{ann}\u{00BB}");
+        max_w = max_w.max(text_width(&ann_text) * ann_scale);
+    }
+    for m in cls.fields.iter().chain(&cls.methods) {
+        max_w = max_w.max(text_width(m) * mem_scale);
+    }
+    let width = (max_w + PAD_X * 2.0).max(110.0);
+    let header_h = if cls.annotation.is_some() {
+        LINE_HEIGHT * 2.0 + PAD_Y
+    } else {
+        LINE_HEIGHT + PAD_Y * 1.5
+    };
+    let fields_h = if cls.fields.is_empty() {
+        0.0
+    } else {
+        cls.fields.len() as f64 * ROW_H + PAD_Y
+    };
+    let methods_h = if cls.methods.is_empty() {
+        0.0
+    } else {
+        cls.methods.len() as f64 * ROW_H + PAD_Y
+    };
+    let height = header_h + fields_h + methods_h;
+    ClassMetrics {
+        width,
+        height,
+        header_h,
+        fields_h,
+    }
+}
+
+fn layout_and_draw(diagram: &ClassDiagram, ids: &str) -> Result<String, String> {
+    let metrics: Vec<ClassMetrics> = diagram.classes.iter().map(measure_class).collect();
+    let sizes: Vec<(f64, f64)> = metrics.iter().map(|m| (m.width, m.height)).collect();
+    let edge_pairs: Vec<(usize, usize)> = diagram.edges.iter().map(|e| (e.from, e.to)).collect();
+    let has_labels = diagram.edges.iter().any(|e| e.label.is_some());
+
+    let layout = compute_layout(
+        diagram.direction,
+        &sizes,
+        &edge_pairs,
+        &diagram.groups,
+        has_labels,
+        diagram.limits,
+    )?;
+
+    let mut svg = Svg::new(ids);
+
+    // Namespace boxes behind classes.
+    for &idx in &layout.group_order {
+        if let Some((x0, y0, x1, y1)) = layout.group_boxes[idx] {
+            svg.rect(x0, y0, x1 - x0, y1 - y0, 6.0, GROUP_FILL, true);
+            let title = one_line(&diagram.groups[idx].title);
+            if !title.is_empty() {
+                svg.text(
+                    x0 + 8.0,
+                    y0 + 4.0 + LINE_HEIGHT / 2.0,
+                    &[title],
+                    Anchor::Start,
+                    true,
+                );
+            }
+        }
+    }
+
+    // Relationships.
+    let mut labels = Vec::new();
+    for (idx, edge) in diagram.edges.iter().enumerate() {
+        let from_center = layout.node_center[edge.from];
+        let to_center = layout.node_center[edge.to];
+        let mut points = if edge.from == edge.to {
+            self_loop_points(from_center, sizes[edge.from])
+        } else {
+            let middle = &layout.edge_middle[idx];
+            let first_toward = middle.first().copied().unwrap_or(to_center);
+            let last_from = middle.last().copied().unwrap_or(from_center);
+            let start = rect_boundary(sizes[edge.from], from_center, first_toward);
+            let end = rect_boundary(sizes[edge.to], to_center, last_from);
+            let mut pts = vec![start];
+            pts.extend_from_slice(middle);
+            pts.push(end);
+            pts
+        };
+        points.dedup_by(|a, b| (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05);
+        svg.polyline(&points, edge.stroke, edge.start_marker, edge.end_marker);
+        if let Some(label) = &edge.label {
+            labels.push((midpoint(&points), label.clone()));
+        }
+    }
+
+    // Class boxes with compartments.
+    for (idx, cls) in diagram.classes.iter().enumerate() {
+        let (cx, cy) = layout.node_center[idx];
+        let m = &metrics[idx];
+        let left = cx - m.width / 2.0;
+        let top = cy - m.height / 2.0;
+
+        svg.rect(left, top, m.width, m.height, 4.0, "#ffffff", false);
+        svg.rect(left, top, m.width, m.header_h, 4.0, NODE_FILL, false);
+        if !cls.fields.is_empty() || !cls.methods.is_empty() {
+            svg.line(
+                (left, top + m.header_h),
+                (left + m.width, top + m.header_h),
+                false,
+            );
+        }
+
+        if let Some(ann) = &cls.annotation {
+            let ann_text = format!("\u{00AB}{ann}\u{00BB}");
+            svg.text_styled(
+                cx,
+                top + PAD_Y / 2.0 + LINE_HEIGHT * 0.45,
+                &ann_text,
+                Anchor::Middle,
+                ANN_FONT,
+                "#475569",
+                false,
+                true,
+            );
+            svg.text(
+                cx,
+                top + PAD_Y / 2.0 + LINE_HEIGHT * 1.4,
+                std::slice::from_ref(&cls.label),
+                Anchor::Middle,
+                true,
+            );
+        } else {
+            svg.text(
+                cx,
+                top + m.header_h / 2.0,
+                std::slice::from_ref(&cls.label),
+                Anchor::Middle,
+                true,
+            );
+        }
+
+        let mut cursor_y = top + m.header_h;
+        if !cls.fields.is_empty() {
+            for (i, field) in cls.fields.iter().enumerate() {
+                let y = cursor_y + PAD_Y / 2.0 + (i as f64 + 0.5) * ROW_H;
+                let italic = field.ends_with('*');
+                let display = field.trim_end_matches(['*', '$']);
+                svg.text_styled(
+                    left + PAD_X,
+                    y,
+                    display,
+                    Anchor::Start,
+                    MEMBER_FONT,
+                    STROKE,
+                    false,
+                    italic,
+                );
+            }
+            cursor_y += m.fields_h;
+            if !cls.methods.is_empty() {
+                svg.line((left, cursor_y), (left + m.width, cursor_y), false);
+            }
+        }
+        if !cls.methods.is_empty() {
+            for (i, method) in cls.methods.iter().enumerate() {
+                let y = cursor_y + PAD_Y / 2.0 + (i as f64 + 0.5) * ROW_H;
+                let italic = method.ends_with('*');
+                let display = method.trim_end_matches(['*', '$']);
+                svg.text_styled(
+                    left + PAD_X,
+                    y,
+                    display,
+                    Anchor::Start,
+                    MEMBER_FONT,
+                    STROKE,
+                    false,
+                    italic,
+                );
+            }
+        }
+    }
+
+    for ((x, y), label) in labels {
+        draw_edge_label(&mut svg, x, y, &label);
+    }
+
+    svg.finish("Class diagram")
+}

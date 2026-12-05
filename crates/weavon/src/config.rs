@@ -338,6 +338,10 @@ impl ResolvedConfig {
                 "from (x_include)",
                 self.from.as_deref().is_some_and(enables_include),
             ),
+            (
+                "from (x_charts)",
+                self.from.as_deref().is_some_and(enables_charts),
+            ),
         ];
         for (key, is_present) in present {
             if is_present {
@@ -379,6 +383,29 @@ pub fn strip_include(spec: &str) -> String {
     let mut out = spec[..start].to_owned();
     for (enable, name) in extension_changes(spec) {
         if !(enable && name.eq_ignore_ascii_case("x_include")) {
+            out.push(if enable { '+' } else { '-' });
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+/// Returns `true` when a format specification turns on `x_charts`, for
+/// example `markdown+x_charts`. The last change of the extension wins.
+pub fn enables_charts(spec: &str) -> bool {
+    extension_changes(spec)
+        .filter(|(_, name)| name.eq_ignore_ascii_case("x_charts"))
+        .last()
+        .is_some_and(|(enable, _)| enable)
+}
+
+/// Removes each `+x_charts` change from a format specification, for
+/// example `markdown+x_charts+smart` gives `markdown+smart`.
+pub fn strip_charts(spec: &str) -> String {
+    let start = spec.find(['+', '-']).unwrap_or(spec.len());
+    let mut out = spec[..start].to_owned();
+    for (enable, name) in extension_changes(spec) {
+        if !(enable && name.eq_ignore_ascii_case("x_charts")) {
             out.push(if enable { '+' } else { '-' });
             out.push_str(name);
         }

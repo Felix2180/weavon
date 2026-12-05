@@ -1401,7 +1401,7 @@ fn fmt_write_replaces_the_file_and_refuses_links() {
 }
 
 const DIAGRAMS: &str = "```mermaid\nflowchart LR\n  A[Start] --> B{Ready?}\n  B -->|yes| C((Done))\n```\n\n\
-```mermaid\nsequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi\n```\n\n```mermaid\ngantt\n  title Plan\n```\n";
+```mermaid\nsequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi\n```\n\n```mermaid\nmindmap\n  root((Plan))\n```\n";
 
 #[test]
 fn x_diagrams_draws_svg_without_external_tools() {
@@ -1432,8 +1432,8 @@ fn x_diagrams_draws_svg_without_external_tools() {
     for text in [">Start<", ">Ready?<", ">yes<", ">Hello<", ">Hi<"] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
     }
-    // The gantt chart stays a code block.
-    assert!(run.stdout.contains("gantt"), "{}", run.stdout);
+    // The unsupported mindmap stays a code block.
+    assert!(run.stdout.contains("mindmap"), "{}", run.stdout);
     // macOS can add `._` files on some file systems; count the SVG files.
     let cache: Vec<String> = std::fs::read_dir(work.path("cache"))
         .expect("the cache folder is made")
@@ -2240,4 +2240,230 @@ fn x_diagrams_embeds_rasterized_png_or_svg_across_docx_pptx_epub_and_latex_witho
         image_size_and_mime(&extracted_png, None).1,
         Some("image/png")
     );
+}
+
+#[test]
+fn x_diagrams_renders_er_class_state_and_gantt_to_html_and_embedded_pdf() {
+    let work = Work::new("expanded-mermaid");
+    let md = "\
+```mermaid
+erDiagram
+    CUSTOMER {
+        int id PK
+        string name
+    }
+    ORDER {
+        int id PK
+        int customer_id FK
+    }
+    CUSTOMER ||--o{ ORDER : places
+```
+
+```mermaid
+classDiagram
+    class Shape {
+        <<abstract>>
+        +area() double
+    }
+    class Circle {
+        -double r
+        +area() double
+    }
+    Shape <|-- Circle : extends
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Active : start
+    state Active {
+        [*] --> Running
+        Running --> Paused : pause
+    }
+    Active --> [*]
+```
+
+```mermaid
+gantt
+    title Roadmap
+    dateFormat YYYY-MM-DD
+    section Core
+    Parser :done, p1, 2026-01-01, 5d
+    Layout :active, p2, after p1, 1w
+    Ship :milestone, m1, after p2, 0d
+```
+";
+
+    let html = work.run(&["-f", "markdown+x_diagrams", "-t", "html"], md);
+    assert_eq!(html.code, 0, "{}", html.stderr);
+    assert_eq!(
+        html.stdout
+            .matches("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+            .count(),
+        4,
+        "{}",
+        html.stdout
+    );
+    for text in [
+        ">CUSTOMER<",
+        ">places<",
+        ">Shape<",
+        ">Circle<",
+        ">Idle<",
+        ">Running<",
+        "Roadmap",
+        ">Parser<",
+    ] {
+        assert!(html.stdout.contains(text), "{text}: {}", html.stdout);
+    }
+
+    // Embedded PDF renders all 4 SVGs as native vector graphics with zero error.
+    let pdf = work.run(
+        &[
+            "-f",
+            "markdown+x_diagrams",
+            "--pdf-engine=embedded",
+            "-o",
+            "diagrams.pdf",
+        ],
+        md,
+    );
+    assert_eq!(pdf.code, 0, "{}", pdf.stderr);
+    let pdf_bytes = work.read("diagrams.pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"), "expected PDF header");
+    assert!(pdf_bytes.len() > 2000, "PDF too small: {}", pdf_bytes.len());
+}
+
+#[test]
+fn x_charts_renders_inline_and_csv_charts_and_respects_sandbox_and_compat() {
+    let work = Work::new("native-charts");
+    work.write(
+        "sales.csv",
+        "Quarter,North,South\nQ1,12,8\nQ2,19,14\nQ3,25,17\n",
+    );
+
+    let md = "\
+```chart
+type: bar
+title: Inline Bar
+labels: [A, B, C]
+series:
+  - name: S1
+    values: [10, -4, 18]
+```
+
+```chart
+type: line
+title: CSV Trend
+source: sales.csv
+```
+
+```weavon-chart
+type: scatter
+title: XY Scatter
+series:
+  - name: Obs
+    points: [[1, 2], [2.5, 4.1], [4, 3.2]]
+```
+
+```chart
+type: area
+title: Growth Area
+labels: [Jan, Feb, Mar]
+series:
+  - name: Users
+    values: [50, 90, 145]
+```
+";
+    work.write("report.md", md);
+
+    // 1. HTML output renders all 4 charts as inline SVG.
+    let html = work.run(&["-f", "markdown+x_charts", "-t", "html", "report.md"], "");
+    assert_eq!(html.code, 0, "{}", html.stderr);
+    assert_eq!(
+        html.stdout
+            .matches("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+            .count(),
+        4,
+        "{}",
+        html.stdout
+    );
+    for text in [
+        "Inline Bar",
+        "CSV Trend",
+        ">North<",
+        ">South<",
+        "XY Scatter",
+        "Growth Area",
+    ] {
+        assert!(html.stdout.contains(text), "{text}: {}", html.stdout);
+    }
+
+    // 2. Embedded PDF renders charts via media bag SVG -> vector PDF paths.
+    let pdf = work.run(
+        &[
+            "-f",
+            "markdown+x_charts",
+            "--pdf-engine=embedded",
+            "-o",
+            "charts.pdf",
+            "report.md",
+        ],
+        "",
+    );
+    assert_eq!(pdf.code, 0, "{}", pdf.stderr);
+    let pdf_bytes = work.read("charts.pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"), "expected PDF header");
+    assert!(pdf_bytes.len() > 2000, "PDF too small: {}", pdf_bytes.len());
+
+    // 3. `--sandbox` blocks external `source: sales.csv` while keeping inline charts working!
+    let sandboxed = work.run(
+        &[
+            "--sandbox",
+            "-f",
+            "markdown+x_charts",
+            "-t",
+            "html",
+            "--diagnostics=json",
+        ],
+        md,
+    );
+    assert_eq!(sandboxed.code, 0, "{}", sandboxed.stderr);
+    assert_eq!(
+        sandboxed
+            .stdout
+            .matches("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+            .count(),
+        3,
+        "3 inline charts rendered, 1 external CSV chart blocked"
+    );
+    assert!(
+        sandboxed.stdout.contains("sales.csv"),
+        "blocked chart stays a code block"
+    );
+    assert!(
+        sandboxed.stderr.contains("W_CHART_UNSUPPORTED") && sandboxed.stderr.contains("sandbox"),
+        "{}",
+        sandboxed.stderr
+    );
+
+    // 4. Without `+x_charts`, chart blocks stay literal code blocks.
+    let plain = work.run(&["-t", "html"], md);
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert!(!plain.stdout.contains("<svg"), "{}", plain.stdout);
+
+    // 5. Pandoc 3.13 compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.
+    for run in compat_runs(&work, &["-f", "markdown+x_charts"], "x") {
+        assert_eq!(run.code, 23);
+        assert_eq!(
+            run.stderr,
+            "The extension 'x_charts' is not supported for markdown.\n\
+             Use --list-extensions=markdown to list supported extensions.\n"
+        );
+    }
+    for run in compat_runs(&work, &["-t", "html"], md) {
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(!run.stdout.contains("<svg"), "{}", run.stdout);
+        assert!(run.stdout.contains("Inline Bar"), "{}", run.stdout);
+    }
 }
