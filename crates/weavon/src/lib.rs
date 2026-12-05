@@ -53,6 +53,8 @@ pub mod diagrams;
 #[cfg(feature = "format-markdown")]
 pub mod fmt;
 pub mod formats;
+#[cfg(feature = "format-html")]
+pub mod importers;
 pub mod include;
 pub mod json_format;
 pub mod lint;

@@ -617,12 +617,19 @@ pub(crate) fn run_once(settings: Settings, positional: Vec<String>) -> Result<()
     run_with(settings, positional, hooks)
 }
 
+/// Callback invoked on the converted document and context before writing.
+pub(crate) type PostProcessHook<'a> = &'a mut dyn FnMut(&mut Pandoc, &mut Context) -> Result<()>;
+
 /// The extra parts of a run for the native subcommands `build` and `watch`.
 #[derive(Default)]
 pub(crate) struct RunHooks<'a> {
     /// Gets the document as the writer gets it, after the filters and the
     /// native steps.
     pub capture: Option<&'a mut Option<Pandoc>>,
+    /// Optional native post-processing hook run on the final document and
+    /// context right before `capture` and the writer (used by `weavon build
+    /// --optimize-assets`).
+    pub post_process: Option<PostProcessHook<'a>>,
     /// Gets the output bytes. The run then writes no output file and
     /// nothing to standard output.
     pub output: Option<&'a mut Option<Vec<u8>>>,
@@ -641,6 +648,7 @@ pub(crate) fn run_with(
 ) -> Result<()> {
     let RunHooks {
         capture,
+        post_process,
         output,
         host,
         process_exits,
@@ -701,6 +709,7 @@ pub(crate) fn run_with(
         &data_dir,
         &mut context,
         capture,
+        post_process,
         process_exits,
         can_stream_json,
     );
@@ -898,12 +907,17 @@ impl OutputWriter {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal conversion runner accepts settings, hooks, and streaming flag"
+)]
 fn convert(
     settings: &Settings,
     inputs: &[String],
     data_dir: &str,
     context: &mut Context,
     capture: Option<&mut Option<Pandoc>>,
+    post_process: Option<PostProcessHook<'_>>,
     process_exits: bool,
     can_stream_json: bool,
 ) -> Result<Converted> {
@@ -1305,6 +1319,9 @@ fn convert(
     shift_headings(&mut doc, settings.shift_heading_level_by);
     if mode.is_native() {
         native_steps::clean(&mut doc, &settings.native, &to_spec.name);
+        if let Some(hook) = post_process {
+            hook(&mut doc, context)?;
+        }
     }
     if let Some(slot) = capture {
         *slot = Some(doc.clone());

@@ -516,6 +516,7 @@ dependencies = [
 name = "weavon"
 version = "0.2.0"
 dependencies = [
+ "weavon-archive",
  "weavon-asciidoc",
  "weavon-ast",
  "weavon-bibtex",
@@ -543,6 +544,7 @@ dependencies = [
  "weavon-rst",
  "weavon-rtf",
  "weavon-tabular",
+ "weavon-tagsoup",
  "weavon-tail-writers",
  "weavon-typst",
  "weavon-wiki",

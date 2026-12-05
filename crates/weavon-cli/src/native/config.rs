@@ -386,6 +386,10 @@ pub fn apply(config: &ResolvedConfig, settings: &mut Settings) {
     native.main_content |= config.main_content.unwrap_or(false);
     native.keep_going |= config.keep_going.unwrap_or(false);
     native.emit_llms_txt |= config.emit_llms_txt.unwrap_or(false);
+    native.optimize_assets |= config.optimize_assets.unwrap_or(false);
+    if let Some(max_w) = config.max_image_width {
+        native.max_image_width = Some(max_w);
+    }
     set(&mut native.base_url, &config.base_url);
     set(&mut native.output_dir, &config.output_dir);
     if let Some(jobs) = config.jobs.filter(|jobs| *jobs > 0) {
@@ -463,6 +467,8 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
         "jobs",
         "keep-going",
         "emit-llms-txt",
+        "optimize-assets",
+        "max-image-width",
     ] {
         if native.contains(key) {
             changed.push(key);
@@ -539,6 +545,8 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     config.main_content = flag(native.main_content, config.main_content);
     config.keep_going = flag(native.keep_going, config.keep_going);
     config.emit_llms_txt = flag(native.emit_llms_txt, config.emit_llms_txt);
+    config.optimize_assets = flag(native.optimize_assets, config.optimize_assets);
+    config.max_image_width = native.max_image_width;
     config.jobs = native.jobs;
     config.diagnostics = native.diagnostics.map(|format| {
         match format {

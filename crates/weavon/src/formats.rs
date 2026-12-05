@@ -148,6 +148,10 @@ pub fn writer(name: &str) -> Option<Writer> {
 /// The readers that only native mode knows (ADR 34 items 6 and 8).
 const NATIVE_READERS: &[&str] = &[
     "obsidian",
+    #[cfg(all(feature = "format-markdown", feature = "format-html"))]
+    "notion",
+    #[cfg(feature = "format-html")]
+    "confluence",
     #[cfg(feature = "reader-pdf")]
     "pdf",
 ];
@@ -287,9 +291,35 @@ fn native_reader(name: &str) -> Option<Reader> {
                 weavon_markdown::read_obsidian(&sources.concat(), &source_name, options, context)
             },
         ))),
+        #[cfg(all(feature = "format-markdown", feature = "format-html"))]
+        "notion" => Some(Reader::Binary(Arc::new(NotionReader))),
+        #[cfg(feature = "format-html")]
+        "confluence" => Some(Reader::Binary(Arc::new(ConfluenceReader))),
         #[cfg(feature = "reader-pdf")]
         "pdf" => Some(Reader::Binary(Arc::new(PdfReader))),
         _ => None,
+    }
+}
+
+/// The native `notion` reader.
+#[cfg(all(feature = "format-markdown", feature = "format-html"))]
+struct NotionReader;
+
+#[cfg(all(feature = "format-markdown", feature = "format-html"))]
+impl weavon_core::BinaryReader for NotionReader {
+    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+        crate::importers::notion::read_notion(bytes, options, context)
+    }
+}
+
+/// The native `confluence` reader.
+#[cfg(feature = "format-html")]
+struct ConfluenceReader;
+
+#[cfg(feature = "format-html")]
+impl weavon_core::BinaryReader for ConfluenceReader {
+    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+        crate::importers::confluence::read_confluence(bytes, options, context)
     }
 }
 

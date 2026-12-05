@@ -42,6 +42,7 @@ use weavon_yaml::{
     Value as YamlValue,
 };
 
+use super::assets::{self, AssetOptimizer};
 use super::document::{native_context, note};
 use crate::node::NodeExt;
 use crate::settings::Settings;
@@ -67,6 +68,8 @@ Options:
                            of processors, up to 8.
       --keep-going         Convert the other files after a failure.
       --emit-llms-txt      Write llms.txt and llms-full.txt in DIR.
+      --optimize-assets    Deduplicate and optimize images into DIR/assets/.
+      --max-image-width N  Max width in pixels for image downscaling (default: 1600).
       --profile NAME       Use a profile of weavon.yaml.
       --clean              Clean previous outputs (book mode) or clean Markdown (batch).
       --main-content       Keep only the main article of HTML input.
@@ -146,6 +149,8 @@ struct BookCli {
     offline: bool,
     pdf_preset: Option<String>,
     pdf_standard: Option<String>,
+    optimize_assets: bool,
+    max_image_width: Option<u32>,
     positionals: Vec<String>,
     has_legacy_flags: bool,
     unknown_option: Option<String>,
@@ -217,6 +222,11 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                 "pdf-standard" => {
                     let raw = next_val("--pdf-standard", inline, &mut iter)?;
                     cli.pdf_standard = Some(crate::native::parse_pdf_standard(&raw)?);
+                }
+                "optimize-assets" => cli.optimize_assets = true,
+                "max-image-width" => {
+                    let raw = next_val("--max-image-width", inline, &mut iter)?;
+                    cli.max_image_width = Some(crate::native::parse_max_image_width(&raw)?);
                 }
                 "from" | "read" | "to" | "write" | "base-url" | "template" | "csl"
                 | "bibliography" | "reference-doc" | "metadata" | "variable" | "css"
@@ -438,7 +448,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         );
     let cache = BatchCache::new();
     let sandboxed = cli.sandbox || !trusted;
-    let (assembled, book_extensions) = assemble_book(
+    let (mut assembled, book_extensions) = assemble_book(
         &config,
         &project_dir,
         &canonical_project_root,
@@ -460,6 +470,31 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             &error,
         )
     })?;
+
+    let optimize_assets = cli.optimize_assets || config.optimize_assets.unwrap_or(false);
+    let mut optimized_media = weavon::MediaBag::default();
+    let mut asset_summary: Option<String> = None;
+    if optimize_assets {
+        let max_w = cli
+            .max_image_width
+            .or(config.max_image_width)
+            .unwrap_or(assets::DEFAULT_MAX_IMAGE_WIDTH);
+        let optimizer = AssetOptimizer::new(
+            approved_output_root.join("assets"),
+            approved_output_root.clone(),
+            vec![canonical_project_root.clone()],
+            max_w,
+        );
+        let mut opt_ctx = book_context(&project_dir, &canonical_project_root, offline, &cache);
+        optimizer.optimize_document(
+            &mut assembled,
+            Path::new(&project_dir),
+            &approved_output_root,
+            &mut opt_ctx,
+        )?;
+        optimized_media = opt_ctx.media;
+        asset_summary = optimizer.stats().summary_line();
+    }
 
     let threads = cli
         .jobs
@@ -497,6 +532,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 sandboxed,
                 offline,
                 &cache,
+                &optimized_media,
             )
             .map_err(|err| err.to_string());
             if outcome.is_err() && !keep_going {
@@ -539,6 +575,9 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
             }
             None => {}
         }
+    }
+    if let Some(summary) = asset_summary {
+        note(&summary);
     }
     note(&format!(
         "Built {built}/{} targets ({failed} failed) into {output_dir} in {} ms",
@@ -1445,7 +1484,7 @@ fn strip_speaker_notes(blocks: &mut Vec<Block>) {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "target emission takes the assembled document, config, plan, roots, and shared cache"
+    reason = "target emission takes the assembled document, config, plan, roots, media, and shared cache"
 )]
 fn emit_book_target(
     assembled: &Pandoc,
@@ -1458,6 +1497,7 @@ fn emit_book_target(
     sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
+    optimized_media: &weavon::MediaBag,
 ) -> Result<String> {
     let target = &plan.target;
     let out_path = &plan.output_path;
@@ -1468,6 +1508,9 @@ fn emit_book_target(
         offline,
         cache,
     );
+    for (k, v) in optimized_media.iter() {
+        ctx.media.insert(k.clone(), v.clone());
+    }
     let mut doc = assembled.clone();
     let format = target.format.as_str();
 
@@ -2127,6 +2170,10 @@ fn escape_html(text: &str) -> String {
     out
 }
 
+pub(super) fn write_bytes_atomic_pub(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_bytes_atomic(path, bytes)
+}
+
 /// Writes `bytes` atomically via a unique sibling temp file and rename so a
 /// failed or cancelled write never leaves a truncated output behind.
 pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -2225,6 +2272,18 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     // The workers share each file that more than one conversion reads,
     // such as a template, a CSL style or a bibliography (ADR 32).
     let cache = BatchCache::new();
+    let optimizer: Option<Arc<AssetOptimizer>> = settings.native.optimize_assets.then(|| {
+        let max_w = settings
+            .native
+            .max_image_width
+            .unwrap_or(assets::DEFAULT_MAX_IMAGE_WIDTH);
+        Arc::new(AssetOptimizer::new(
+            approved_output_root.join("assets"),
+            approved_output_root.clone(),
+            Vec::new(),
+            max_w,
+        ))
+    });
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let results: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
@@ -2237,7 +2296,15 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             let Some(job) = jobs.get(index) else {
                 return;
             };
-            let done = convert_one(&settings, job, &to, &outputs[index], &cache);
+            let done = convert_one(
+                &settings,
+                job,
+                &to,
+                &outputs[index],
+                &approved_output_root,
+                &cache,
+                optimizer.as_deref(),
+            );
             if done.error.is_some() && !settings.native.keep_going {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -2280,6 +2347,9 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
     }
+    if let Some(summary) = optimizer.as_deref().and_then(|o| o.stats().summary_line()) {
+        note(&summary);
+    }
     note(&format!(
         "Converted {converted}/{} files ({failed} failed) in {} ms",
         jobs.len(),
@@ -2293,7 +2363,9 @@ fn convert_one(
     job: &Job,
     to: &str,
     output: &str,
+    approved_output_root: &Path,
     cache: &Arc<BatchCache>,
+    optimizer: Option<&AssetOptimizer>,
 ) -> Done {
     let mut file_settings = settings.clone();
     file_settings.input_files = None;
@@ -2302,8 +2374,29 @@ fn convert_one(
     file_settings.native.output_dir = None;
     let mut document = None;
     let capture = settings.native.emit_llms_txt.then_some(&mut document);
+    let source_dir = Path::new(&job.input)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let out_dir = Path::new(output)
+        .parent()
+        .and_then(|p| resolve_real_path(p).ok())
+        .unwrap_or_else(|| approved_output_root.to_path_buf());
+    let mut optimize_hook = |doc: &mut Pandoc, ctx: &mut Context| -> Result<()> {
+        if let Some(opt) = optimizer {
+            opt.optimize_document(doc, &source_dir, &out_dir, ctx)?;
+        }
+        Ok(())
+    };
+    let post_process: Option<crate::convert::PostProcessHook<'_>> = if optimizer.is_some() {
+        Some(&mut optimize_hook)
+    } else {
+        None
+    };
     let hooks = crate::convert::RunHooks {
         capture,
+        post_process,
         output: None,
         // Each worker has its own working directory and environment, so a
         // filter of one worker does not change the paths of another worker.

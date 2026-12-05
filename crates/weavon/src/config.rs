@@ -78,6 +78,10 @@ const KNOWN_KEYS: &[&str] = &[
     "jobs",
     "keep-going",
     "emit-llms-txt",
+    "optimize-assets",
+    "optimize_assets",
+    "max-image-width",
+    "max_image_width",
     "csl",
     "reference-doc",
     "bibliography",
@@ -264,6 +268,11 @@ pub struct ResolvedConfig {
     pub keep_going: Option<bool>,
     /// A batch writes `llms.txt` (`emit-llms-txt`).
     pub emit_llms_txt: Option<bool>,
+    /// Enables opt-in asset optimization in `weavon build` (`optimize-assets` / `optimize_assets`).
+    pub optimize_assets: Option<bool>,
+    /// Maximum pixel width for downscaling raster images during asset optimization
+    /// (`max-image-width` / `max_image_width`, default `1600`).
+    pub max_image_width: Option<u32>,
     /// The CSL style (`csl`).
     pub csl: Option<String>,
     /// The reference document (`reference-doc`).
@@ -973,6 +982,19 @@ fn apply(
             config.emit_llms_txt = Some(flag(path, key, node)?);
             key
         }
+        "optimize-assets" | "optimize_assets" => {
+            config.optimize_assets = Some(flag(path, key, node)?);
+            "optimize-assets"
+        }
+        "max-image-width" | "max_image_width" => {
+            let px = count(path, key, node)?;
+            let px_u32 = u32::try_from(px)
+                .ok()
+                .filter(|&w| (1..=16_384).contains(&w))
+                .ok_or_else(|| type_error(path, key, node, "a whole number between 1 and 16384"))?;
+            config.max_image_width = Some(px_u32);
+            "max-image-width"
+        }
         "csl" => {
             config.csl = Some(text(path, key, node)?);
             key
@@ -1071,6 +1093,13 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "jobs", number(cfg.jobs), true);
     scalar(&mut out, "keep-going", flag(cfg.keep_going), true);
     scalar(&mut out, "emit-llms-txt", flag(cfg.emit_llms_txt), true);
+    scalar(&mut out, "optimize-assets", flag(cfg.optimize_assets), true);
+    scalar(
+        &mut out,
+        "max-image-width",
+        cfg.max_image_width.map(|v| v.to_string()),
+        true,
+    );
     scalar(&mut out, "csl", cfg.csl.clone(), false);
     scalar(&mut out, "reference-doc", cfg.reference_doc.clone(), false);
     for (key, items) in [

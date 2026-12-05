@@ -99,6 +99,12 @@ pub struct NativeSettings {
     /// `--pdf-fallback=MODE` selects external PDF fallback behavior
     /// (`off|fragment|document`).
     pub pdf_fallback: Option<String>,
+    /// `--optimize-assets` enables content-hash deduplication and oversized
+    /// raster downscaling during `weavon build`.
+    pub optimize_assets: bool,
+    /// `--max-image-width=PX` sets the maximum pixel width for raster image
+    /// downscaling during `--optimize-assets` (default `1600`).
+    pub max_image_width: Option<u32>,
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -228,6 +234,16 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         short: None,
         value: Some("MODE"),
     },
+    NativeDef {
+        long: "optimize-assets",
+        short: None,
+        value: None,
+    },
+    NativeDef {
+        long: "max-image-width",
+        short: None,
+        value: Some("PX"),
+    },
 ];
 
 /// Removes each `--compat` option before `--` and returns the mode with the
@@ -327,6 +343,8 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "pdf-preset" => native.pdf_preset = Some(parse_pdf_preset(&value)?),
         "pdf-standard" => native.pdf_standard = Some(parse_pdf_standard(&value)?),
         "pdf-fallback" => native.pdf_fallback = Some(parse_pdf_fallback(&value)?),
+        "optimize-assets" => native.optimize_assets = true,
+        "max-image-width" => native.max_image_width = Some(parse_max_image_width(&value)?),
         _ => {}
     }
     Ok(())
@@ -422,6 +440,22 @@ pub(crate) fn parse_jobs(value: &str) -> Result<usize> {
         .filter(|jobs| *jobs > 0)
         .ok_or_else(|| {
             Error::Option(format!("--jobs must be a whole number from 1, not '{value}'").into())
+        })
+}
+
+/// Reads the value of `--max-image-width`: a whole pixel width in `1..=16384`.
+pub(crate) fn parse_max_image_width(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|&px| (1..=16_384).contains(&px))
+        .ok_or_else(|| {
+            Error::Option(
+                format!(
+                    "--max-image-width must be a whole number between 1 and 16384, not '{value}'"
+                )
+                .into(),
+            )
         })
 }
 

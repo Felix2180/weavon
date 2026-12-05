@@ -6,6 +6,7 @@
 //! that Pandoc uses. The module `parse` builds the tree from the tokens with
 //! rules that were found with Pandoc as a black box.
 
+mod gdocs;
 mod iframe;
 mod parse;
 mod readability;
@@ -25,6 +26,7 @@ use weavon_core::{
     Context, Error, Extension, LogMessage, Reader, ReaderOptions, Result, SourcePos, Sources,
 };
 
+pub use crate::gdocs::{is_google_docs_html, normalize_google_docs_html, unwrap_google_redirect};
 use crate::parse::{NOTE_REF_FORMAT, Parser, Stop};
 pub use crate::readability::{
     MainContentOptions, extract_main_html, read_html_main_content, read_html_main_content_with,
@@ -63,8 +65,19 @@ fn read_html(
 ) -> Result<Pandoc> {
     let limits = context.limits;
     let track = context.track_source_spans();
+    let native_features = context.compat_mode().is_native() || options.native_features;
+    let normalized = (native_features && gdocs::is_google_docs_html(input))
+        .then(|| gdocs::normalize_google_docs_html(input));
+    let effective = normalized.as_deref().unwrap_or(input);
     let mut iframes = iframe::Iframes::new(context);
-    let (doc, logs, spans) = read_document(input, source, options, limits, &mut iframes, track)?;
+    let (doc, logs, spans) = read_document(
+        effective,
+        source,
+        options,
+        limits,
+        &mut iframes,
+        track && normalized.is_none(),
+    )?;
     for message in logs {
         context.report(message);
     }
@@ -1343,5 +1356,101 @@ mod owner_tests {
                 "{count} {ranges:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod gdocs_integration_tests {
+    use super::*;
+    use weavon_ast::json;
+    use weavon_core::{CompatMode, Extensions};
+
+    #[test]
+    fn google_docs_html_is_normalized_only_in_native_mode() {
+        let gdocs = concat!(
+            r#"<html><head><meta content="text/html; charset=UTF-8" http-equiv="content-type">"#,
+            r#"<style type="text/css">.c0{color:#000}.c1{font-weight:700}.c2{font-style:italic}</style>"#,
+            r#"</head><body class="c0 doc-content">"#,
+            r#"<h1 class="c0" id="h.abc999"><span class="c0">Project Plan</span></h1>"#,
+            r#"<p class="c0"><span class="c1">Important</span> "#,
+            r#"<span class="c2">note</span> "#,
+            r#"<span style="text-decoration:line-through">old</span> "#,
+            r#"<span style="font-family:'Roboto Mono'">cargo test</span>"#,
+            r##"<sup><a href="#cmnt1" id="cmnt_ref1">[a]</a></sup> "##,
+            r#"<a class="c0" href="https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fspec&amp;sa=D&amp;ust=123">Spec</a>"#,
+            r#"</p></body></html>"#,
+        );
+
+        let mut opts = ReaderOptions::default();
+        opts.extensions = Extensions::from_list(&[
+            Extension::AutoIdentifiers,
+            Extension::NativeDivs,
+            Extension::NativeSpans,
+        ]);
+
+        // Native mode: normalizes Google Docs markup cleanly.
+        let mut native_opts = opts.clone();
+        native_opts.native_features = true;
+        let mut native_ctx = Context::pure().with_compat(CompatMode::Native);
+        let native_doc = read_html(gdocs, "", &native_opts, &mut native_ctx)
+            .ok()
+            .unwrap_or_default();
+        let native_json = json::value_to_json(&native_doc.blocks);
+        assert!(native_json.contains(r#""project-plan""#), "{native_json}");
+        assert!(!native_json.contains("h.abc999"), "{native_json}");
+        assert!(
+            native_json.contains(r#"{"t":"Strong","c":[{"t":"Str","c":"Important"}]}"#),
+            "{native_json}"
+        );
+        assert!(
+            native_json.contains(r#"{"t":"Emph","c":[{"t":"Str","c":"note"}]}"#),
+            "{native_json}"
+        );
+        assert!(
+            native_json.contains(r#"{"t":"Strikeout","c":[{"t":"Str","c":"old"}]}"#),
+            "{native_json}"
+        );
+        assert!(
+            native_json.contains(r#"{"t":"Code","c":[["",[],[]],"cargo test"]}"#),
+            "{native_json}"
+        );
+        assert!(
+            native_json.contains(r#""https://example.com/spec""#),
+            "{native_json}"
+        );
+        assert!(!native_json.contains("google.com/url"), "{native_json}");
+        assert!(!native_json.contains("cmnt"), "{native_json}");
+        assert!(!native_json.contains(r#""c0""#), "{native_json}");
+
+        // Pandoc 3.13 compat mode: 100% untouched Pandoc output.
+        let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_13);
+        let compat_doc = read_html(gdocs, "", &opts, &mut compat_ctx)
+            .ok()
+            .unwrap_or_default();
+        let compat_json = json::value_to_json(&compat_doc.blocks);
+        assert!(compat_json.contains("h.abc999"), "{compat_json}");
+        assert!(compat_json.contains("google.com/url"), "{compat_json}");
+        assert!(compat_json.contains(r#""c0""#), "{compat_json}");
+        assert!(compat_json.contains("cmnt1"), "{compat_json}");
+        assert!(!compat_json.contains(r#""t":"Strong""#), "{compat_json}");
+    }
+
+    #[test]
+    fn google_docs_clipboard_guid_wrapper_is_unwrapped_in_native_mode() {
+        let html = r#"<b id="docs-internal-guid-1234" style="font-weight:normal;"><p><span style="font-weight:700">Bold</span> and plain</p></b>"#;
+        let mut opts = ReaderOptions::default();
+        opts.native_features = true;
+        opts.extensions = Extensions::from_list(&[Extension::NativeSpans]);
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_html(html, "", &opts, &mut ctx)
+            .ok()
+            .unwrap_or_default();
+        let out = json::value_to_json(&doc.blocks);
+        assert!(
+            out.contains(r#"{"t":"Strong","c":[{"t":"Str","c":"Bold"}]}"#),
+            "{out}"
+        );
+        assert!(out.contains(r#"{"t":"Str","c":"plain"}"#), "{out}");
+        assert!(!out.contains("docs-internal-guid"), "{out}");
     }
 }

@@ -373,8 +373,17 @@ pub(super) fn convert_files(
     settings.output_file = Some(output.clone());
     change(&mut settings);
     let inputs: Vec<String> = inputs.iter().map(|s| (*s).to_owned()).collect();
-    let result = convert(&settings, &inputs, "/u", &mut context, None, false, false)
-        .map(|converted| String::from_utf8_lossy(&converted.into_bytes()).into_owned());
+    let result = convert(
+        &settings,
+        &inputs,
+        "/u",
+        &mut context,
+        None,
+        None,
+        false,
+        false,
+    )
+    .map(|converted| String::from_utf8_lossy(&converted.into_bytes()).into_owned());
     (result, context)
 }
 

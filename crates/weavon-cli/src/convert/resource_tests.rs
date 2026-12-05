@@ -1023,6 +1023,7 @@ fn theme_file_is_read_only_once_across_validation_and_html_write() {
         "",
         &mut ctx,
         None,
+        None,
         false,
         false,
     )

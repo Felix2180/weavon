@@ -392,6 +392,7 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
     *host.inner_mut() = crate::native_host(&settings);
     let hooks = RunHooks {
         capture: None,
+        post_process: None,
         output: Some(&mut bytes),
         host: Some(Box::new(host)),
         process_exits: false,

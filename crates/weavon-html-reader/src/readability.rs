@@ -62,9 +62,13 @@ pub fn read_html_main_content_with(
     context: &mut Context,
 ) -> Result<Pandoc> {
     let input = sources.concat();
+    let native_features = context.compat_mode().is_native() || options.native_features;
+    let gdocs_cleaned = (native_features && crate::gdocs::is_google_docs_html(&input))
+        .then(|| crate::gdocs::normalize_google_docs_html(&input));
+    let effective = gdocs_cleaned.as_deref().unwrap_or(&input);
     let mut html = {
         let check = || context.check_deadline();
-        extract(&input, main_opts, &check)?
+        extract(effective, main_opts, &check)?
     };
     if !html.is_empty() {
         html.push('\n');

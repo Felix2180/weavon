@@ -4,6 +4,7 @@
 //! is an input file name, as in Pandoc 3.13.
 
 mod args;
+mod assets;
 pub mod batch;
 mod chunk;
 mod completions;

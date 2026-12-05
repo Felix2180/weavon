@@ -33,6 +33,7 @@ lua = ["dep:weavon-lua"]
 server = ["dep:weavon-server"]
 
 [dependencies]
+flate2 = { workspace = true }
 weavon-embed = { workspace = true }
 weavon = { workspace = true, features = ["reader-pdf"] }
 weavon-archive = { workspace = true }
