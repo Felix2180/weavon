@@ -147,18 +147,24 @@ fn open_worksheet<'a>(
     }))
 }
 
-fn cell_has_value(cell: &XmlElement, ns: &str) -> bool {
-    if cell.attr_unqualified("t") == Some("inlineStr") {
-        cell.child(ns, "is")
-            .is_some_and(|item| !shared_text(item, ns, true).is_empty())
-    } else {
-        cell.child(ns, "v").is_some_and(|v| !v.text().is_empty())
+fn cell_has_value(cell: &XmlElement, ns: &str, strings: &[SharedText]) -> bool {
+    match cell.attr_unqualified("t") {
+        Some("inlineStr") => cell
+            .child(ns, "is")
+            .is_some_and(|item| !shared_text(item, ns, true).is_empty()),
+        Some("s") => cell
+            .child(ns, "v")
+            .and_then(|v| v.text().trim().parse::<usize>().ok())
+            .and_then(|idx| strings.get(idx))
+            .is_some_and(|s| !s.text.is_empty()),
+        _ => cell.child(ns, "v").is_some_and(|v| !v.text().is_empty()),
     }
 }
 
 fn collect_sheet_window<'a>(
     data: &'a XmlElement,
     ns: &'a str,
+    strings: &[SharedText],
     range: Option<(usize, usize, usize, usize)>,
     max_rows: Option<usize>,
 ) -> Option<SheetWindow<'a>> {
@@ -174,7 +180,7 @@ fn collect_sheet_window<'a>(
                 {
                     continue;
                 }
-                if cell_has_value(cell, ns) {
+                if cell_has_value(cell, ns, strings) {
                     truncated = true;
                     break;
                 }
@@ -213,7 +219,7 @@ fn collect_sheet_window<'a>(
                 if let Some(effective_r2) = row_cap_upper
                     && r > effective_r2
                 {
-                    if cell_has_value(cell, ns) {
+                    if cell_has_value(cell, ns, strings) {
                         truncated = true;
                     }
                     continue;
@@ -248,7 +254,7 @@ fn collect_sheet_window<'a>(
             if !truncated
                 && occupied
                     .iter()
-                    .any(|(&(r, _), cell)| r > capped_end && cell_has_value(cell, ns))
+                    .any(|(&(r, _), cell)| r > capped_end && cell_has_value(cell, ns, strings))
             {
                 truncated = true;
             }
@@ -312,7 +318,8 @@ where
     let Some(data) = opened.xml.root.child(&opened.ns, "sheetData") else {
         return Ok(Vec::new());
     };
-    let Some(window) = collect_sheet_window(data, &opened.ns, range, max_rows) else {
+    let Some(window) = collect_sheet_window(data, &opened.ns, &opened.strings, range, max_rows)
+    else {
         return Ok(Vec::new());
     };
     if window.start_row > window.end_row || window.start_col > window.end_col {
@@ -430,7 +437,8 @@ pub fn extract_sheet_values(
             truncated: false,
         });
     };
-    let Some(window) = collect_sheet_window(data, &opened.ns, range, max_rows) else {
+    let Some(window) = collect_sheet_window(data, &opened.ns, &opened.strings, range, max_rows)
+    else {
         return Ok(SheetTable {
             rows: Vec::new(),
             truncated: false,
