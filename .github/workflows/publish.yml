@@ -232,8 +232,8 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
           mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
-          cp third_party/licences/tex-hyphen.txt bindings/python/third_party/licences/
-          cp third_party/licences/tex-hyphen.txt bindings/python/weavon/third_party/licences/
+          cp third_party/licences/*.txt bindings/python/third_party/licences/
+          cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
       - name: Verify Linux PEP 600 shared libraries and build platform wheel
         shell: bash
         run: |
@@ -277,7 +277,7 @@ jobs:
           pyproject = Path("bindings/python/pyproject.toml")
           text = pyproject.read_text(encoding="utf-8")
           marker = 'license = "MIT OR Apache-2.0"\n'
-          addition = 'license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/tex-hyphen.txt"]\n'
+          addition = 'license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/*.txt"]\n'
           assert marker in text, "expected license line in pyproject.toml"
           if addition not in text:
               pyproject.write_text(text.replace(marker, marker + addition, 1), encoding="utf-8")
@@ -292,23 +292,28 @@ jobs:
           fi
           python - "$LIB_NAME" <<'PY'
           import glob, sys, zipfile
+          from pathlib import Path
 
           lib_name = sys.argv[1]
           wheels = glob.glob("dist/*.whl")
           assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
           with zipfile.ZipFile(wheels[0]) as zf:
               names = zf.namelist()
-          for required in (
+          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
+          assert licence_files, "expected third_party/licences/*.txt files in repository"
+          required = [
               f"weavon/{lib_name}",
               "LICENSE-MIT",
               "LICENSE-APACHE",
               "THIRD_PARTY_NOTICES.md",
-              "third_party/licences/tex-hyphen.txt",
-              "weavon/third_party/licences/tex-hyphen.txt",
-          ):
-              if not any(name == required or name.endswith(f"/{required}") for name in names):
-                  sys.exit(f"Built wheel {wheels[0]} is missing {required}")
-          print(f"Verified native library and license files inside {wheels[0]}")
+          ]
+          for fname in licence_files:
+              required.append(f"third_party/licences/{fname}")
+              required.append(f"weavon/third_party/licences/{fname}")
+          for req in required:
+              if not any(name == req or name.endswith(f"/{req}") for name in names):
+                  sys.exit(f"Built wheel {wheels[0]} is missing {req}")
+          print(f"Verified native library and {len(licence_files)} third-party license files inside {wheels[0]}")
           PY
           python -m twine check --strict dist/*.whl
       - name: Smoke-test the built wheel in a clean environment
@@ -412,7 +417,7 @@ jobs:
           cp target/wasm32-unknown-unknown/dist/weavon_wasm.wasm bindings/node/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/node/
           mkdir -p bindings/node/third_party/licences
-          cp third_party/licences/tex-hyphen.txt bindings/node/third_party/licences/
+          cp third_party/licences/*.txt bindings/node/third_party/licences/
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -428,10 +433,16 @@ jobs:
       - name: Add the module and licence files to the package
         working-directory: bindings/node
         run: |
-          npm pkg set 'files[]=weavon_wasm.wasm' 'files[]=LICENSE-MIT' 'files[]=LICENSE-APACHE' 'files[]=THIRD_PARTY_NOTICES.md' 'files[]=third_party/licences/tex-hyphen.txt'
+          npm pkg set 'files[]=weavon_wasm.wasm' 'files[]=LICENSE-MIT' 'files[]=LICENSE-APACHE' 'files[]=THIRD_PARTY_NOTICES.md' 'files[]=third_party/licences'
           pack_out="$(npm pack --dry-run 2>&1)"
           printf '%s\n' "$pack_out"
-          for required in weavon_wasm.wasm LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md third_party/licences/tex-hyphen.txt; do
+          shopt -s nullglob
+          licence_files=(third_party/licences/*.txt)
+          if (( ${#licence_files[@]} == 0 )); then
+            echo "Expected third_party/licences/*.txt in bindings/node/"
+            exit 1
+          fi
+          for required in weavon_wasm.wasm LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md "${licence_files[@]}"; do
             if ! grep -Fq "$required" <<<"$pack_out"; then
               echo "npm pack output is missing $required"
               exit 1

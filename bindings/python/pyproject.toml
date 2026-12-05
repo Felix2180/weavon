@@ -62,7 +62,7 @@ Issues = "https://github.com/weavon/weavon/issues"
 packages = ["weavon"]
 
 [tool.setuptools.package-data]
-weavon = ["py.typed", "*.dylib", "*.so", "*.dll", "*.pyd", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/tex-hyphen.txt"]
+weavon = ["py.typed", "*.dylib", "*.so", "*.dll", "*.pyd", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", "third_party/licences/*.txt"]
 
 [tool.maturin]
 manifest-path = "native/Cargo.toml"

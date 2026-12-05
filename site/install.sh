@@ -69,7 +69,8 @@ Environment:
   WEAVON_VERSION, WEAVON_INSTALL_DIR and WEAVON_AS_PANDOC=1 set the same
   values as the options. WEAVON_RELEASE_BASE_URL replaces
   https://github.com/weavon/weavon/releases/download. WEAVON_TARGET
-  replaces the detected target, for example x86_64-apple-darwin. NO_COLOR
+  replaces the detected target, for example x86_64-apple-darwin,
+  x86_64-unknown-linux-musl or aarch64-unknown-linux-musl. NO_COLOR
   turns off the colours.
 EOF
 }
@@ -165,6 +166,12 @@ latest_tag() {
   esac
 }
 
+is_android_linux() {
+  [ "$(uname -o 2>/dev/null || true)" = "Android" ] ||
+    [ -n "${ANDROID_ROOT:-}" ] ||
+    [ -e /system/bin/linker64 ]
+}
+
 is_musl_linux() {
   ldd_out=$(ldd --version 2>&1 || true)
   if printf '%s\n' "$ldd_out" | grep -qi musl; then
@@ -201,7 +208,7 @@ detect_target() {
       fi
       ;;
     Linux)
-      if is_musl_linux || glibc_below_235; then
+      if is_android_linux || is_musl_linux || glibc_below_235; then
         os_part="unknown-linux-musl"
       else
         os_part="unknown-linux-gnu"

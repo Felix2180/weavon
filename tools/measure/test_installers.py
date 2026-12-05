@@ -271,6 +271,29 @@ class InstallShTest(unittest.TestCase):
         archive = f"/{TAG}/weavon-{TAG}-{musl_target}.tar.gz"
         self.assertEqual(self.server.server.paths, [archive, f"{archive}.sha256"])
 
+    def test_android_termux_detects_aarch64_musl(self):
+        musl_target = "aarch64-unknown-linux-musl"
+        write_release(self.release, musl_target)
+        fake_bin = self.temp / "fake-bin"
+        fake_bin.mkdir()
+        fake_uname = fake_bin / "uname"
+        fake_uname.write_text(
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "  -s) echo Linux ;;\n"
+            "  -m) echo aarch64 ;;\n"
+            "  -o) echo Android ;;\n"
+            "  *) echo Linux ;;\n"
+            "esac\n"
+        )
+        fake_uname.chmod(0o755)
+        env = {"PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+        result = self.run_installer(target=None, extra=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_weavon_runs(self.bin / "weavon")
+        archive = f"/{TAG}/weavon-{TAG}-{musl_target}.tar.gz"
+        self.assertEqual(self.server.server.paths, [archive, f"{archive}.sha256"])
+
     def test_fails_when_installed_binary_fails_version_check(self):
         failing = b"#!/bin/sh\ncase \"$0\" in */bin/weavon) exit 1 ;; esac\necho 'weavon 0.1.0'\n"
         write_release(self.release, UNIX_TARGET, binary=failing)

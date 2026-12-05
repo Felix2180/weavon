@@ -45,6 +45,12 @@ jobs:
               "Cargo.toml [workspace.package]": cargo["workspace"]["package"]["version"],
               "bindings/python/pyproject.toml [project]": pyproject["project"]["version"],
               "bindings/node/package.json": node_pkg["version"],
+              "bindings/python/native/Cargo.toml [package]": tomllib.loads(
+                  Path("bindings/python/native/Cargo.toml").read_text(encoding="utf-8")
+              )["package"]["version"],
+              "bindings/node/native/Cargo.toml [package]": tomllib.loads(
+                  Path("bindings/node/native/Cargo.toml").read_text(encoding="utf-8")
+              )["package"]["version"],
               "plugins/vscode/package.json": vscode_pkg["version"],
           }
 
@@ -134,6 +140,24 @@ jobs:
               echo "target/$TARGET/dist/weavon has dynamic shared library dependencies"
               readelf -d "target/$TARGET/dist/weavon"
               exit 1
+            fi
+            if [[ "$TARGET" == aarch64-unknown-linux-musl ]]; then
+              python3 - "target/$TARGET/dist/weavon" <<'PY'
+          import subprocess, sys
+
+          out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
+          seen = 0
+          for line in out.splitlines():
+              fields = line.split()
+              if fields and fields[0] == "LOAD":
+                  seen += 1
+                  align = int(fields[-1], 0)
+                  if align < 16384 or (align % 16384) != 0:
+                      sys.exit(f"LOAD segment alignment {fields[-1]} is not a multiple of 16384")
+          if not seen:
+              sys.exit("No LOAD segments found in readelf -lW output")
+          print(f"Verified 16 KiB PT_LOAD alignment across {seen} segments.")
+          PY
             fi
           fi
       - name: Generate dependency notices
@@ -225,8 +249,42 @@ jobs:
           mkdir -p "$cname/include" "$cname/lib" "$cname/third_party/licences" artifacts
           cp crates/weavon-c/include/weavon.h "$cname/include/"
           cp "target/$TARGET/dist-lib/$lib_file" "$cname/lib/"
-          if [[ "$TARGET" == x86_64-pc-windows-msvc && -f "target/$TARGET/dist-lib/weavon_c.dll.lib" ]]; then
+          required_syms=(
+            weavon_version
+            weavon_list_input_formats
+            weavon_list_output_formats
+            weavon_cancel_token_new
+            weavon_convert_cancellable
+          )
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            test -f "target/$TARGET/dist-lib/libweavon_c.a"
+            cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"
+            exported="$(nm -gU "target/$TARGET/dist-lib/$lib_file")"
+            for sym in "${required_syms[@]}"; do
+              if ! grep -Eq "[[:space:]]_?${sym}$" <<<"$exported"; then
+                echo "target/$TARGET/dist-lib/$lib_file is missing exported symbol $sym"
+                exit 1
+              fi
+            done
+          elif [[ "$TARGET" == *-unknown-linux-gnu ]]; then
+            test -f "target/$TARGET/dist-lib/libweavon_c.a"
+            cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"
+            exported="$(nm -D --defined-only "target/$TARGET/dist-lib/$lib_file")"
+            for sym in "${required_syms[@]}"; do
+              if ! grep -Eq "[[:space:]]${sym}(@|$)" <<<"$exported"; then
+                echo "target/$TARGET/dist-lib/$lib_file is missing exported symbol $sym"
+                exit 1
+              fi
+            done
+          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
+            test -f "target/$TARGET/dist-lib/weavon_c.dll.lib"
             cp "target/$TARGET/dist-lib/weavon_c.dll.lib" "$cname/lib/"
+            for sym in "${required_syms[@]}"; do
+              if ! grep -aFq "$sym" "target/$TARGET/dist-lib/weavon_c.dll.lib"; then
+                echo "target/$TARGET/dist-lib/weavon_c.dll.lib is missing exported symbol $sym"
+                exit 1
+              fi
+            done
           fi
           cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$cname/"

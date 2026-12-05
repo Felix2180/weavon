@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 build = "build.rs"
+exclude = ["tests/", "tools/"]
 
 [dependencies]
 weavon-archive = { workspace = true }
