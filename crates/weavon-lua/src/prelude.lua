@@ -646,14 +646,75 @@ function native.system_functions(system_call)
     if type(name) ~= 'string' and type(name) ~= 'number' then return stock_getenv(...) end
     return getenv_of(name)
   end
-  local function replaced_popen(command, ...)
-    if type(command) ~= 'string' then return stock_popen(command, ...) end
-    return stock_popen(shell_command(command), ...)
+  -- `shell_command` gives nil on Windows: `cmd.exe` reads quotes, `&`, `|`
+  -- and `%NAME%` in the command text, so the environment cannot go there.
+  -- Then `run_shell` gives the environment to the process. `io.popen`
+  -- gives a file of the output in a temporary file, or a file whose
+  -- contents go to the command when the file closes.
+  local run_shell = op('run_shell')
+  local function shell_file(command, mode)
+    local writing = mode == 'w'
+    local name = os.tmpname()
+    local file, status
+    if writing then
+      file = assert(io.open(name, 'w'))
+    else
+      local ok, kind, code, output = run_shell(command, nil, true)
+      status = pack(ok, kind, code)
+      local out = assert(io.open(name, 'wb'))
+      out:write(output)
+      out:close()
+      file = assert(io.open(name, 'r'))
+    end
+    local function finish()
+      if not file then error('attempt to use a closed file', 2) end
+      file:close()
+      file = nil
+      if writing then
+        local saved = assert(io.open(name, 'rb'))
+        local input = saved:read('a')
+        saved:close()
+        local ok, kind, code = run_shell(command, input, false)
+        status = pack(ok, kind, code)
+      end
+      os.remove(name)
+      return unpack(status, 1, status.n)
+    end
+    return setmetatable({}, {
+      __name = 'FILE*',
+      __index = function(_, key)
+        if key == 'close' then return function() return finish() end end
+        if not file then error('attempt to use a closed file', 2) end
+        local method = file[key]
+        if type(method) ~= 'function' then return method end
+        return function(self, ...)
+          local results = pack(method(file, ...))
+          if results[1] == file then results[1] = self end
+          return unpack(results, 1, results.n)
+        end
+      end,
+      __close = function() if file then finish() end end,
+      __gc = function() if file then finish() end end,
+      __tostring = function() return file and tostring(file) or 'file (closed)' end,
+    })
+  end
+  local function replaced_popen(command, mode, ...)
+    if type(command) ~= 'string' then return stock_popen(command, mode, ...) end
+    local wrapped = shell_command(command)
+    if wrapped then return stock_popen(wrapped, mode, ...) end
+    if mode ~= nil and mode ~= 'r' and mode ~= 'w' then
+      -- The error of the library for the mode, before any command runs.
+      return stock_popen(command, mode, ...)
+    end
+    return shell_file(command, mode)
   end
   local function replaced_execute(...)
     local command = ...
     if type(command) ~= 'string' then return stock_execute(...) end
-    return stock_execute(shell_command(command))
+    local wrapped = shell_command(command)
+    if wrapped then return stock_execute(wrapped) end
+    local ok, kind, code = run_shell(command, nil, false)
+    return ok, kind, code
   end
   function system.with_environment(...)
     enter_environment(...)

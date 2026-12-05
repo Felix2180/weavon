@@ -200,7 +200,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if f == Textile
                     && (self.textile_definition
                         || complex_list(&bx.1)
-                        || needs_textile_list_style(bx.0)) =>
+                        || !textile_list_style(bx.0)) =>
             {
                 self.html_list(b)?
             }
@@ -405,7 +405,12 @@ impl<'a, 'd> State<'a, 'd> {
                 .any(|item| matches!(item.first(), Some(Block::Para(_))));
         for (index, blocks) in items.iter().enumerate() {
             let prefix = match self.format {
-                Textile => format!("{} ", self.list.concat()),
+                Textile => match ordered {
+                    Some(attr) if index == 0 && attr.start > 1 => {
+                        format!("{}{} ", self.list.concat(), attr.start)
+                    }
+                    _ => format!("{} ", self.list.concat()),
+                },
                 Muse | Haddock | Vimdoc => {
                     let pad = if self.format == Muse && self.list.len() == 1 {
                         " "
@@ -469,7 +474,13 @@ impl<'a, 'd> State<'a, 'd> {
                 }
             }
             if blocks.is_empty() {
-                item = literal(prefix.trim_end());
+                // Pandoc 3.13 keeps the space after the marker of an empty
+                // Textile item.
+                item = if self.format == Textile {
+                    literal(prefix.as_str())
+                } else {
+                    literal(prefix.trim_end())
+                };
             }
             out = if loose {
                 out.above_blank(item)
@@ -687,10 +698,27 @@ impl<'a, 'd> State<'a, 'd> {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        Ok(literal(
-            out.replace("</ol></li>", "</ol>\n</li>")
-                .replace("</ul></li>", "</ul>\n</li>"),
-        ))
+        let out = out
+            .replace("</ol></li>", "</ol>\n</li>")
+            .replace("</ul></li>", "</ul>\n</li>");
+        // Pandoc 3.13 writes a blank line after a nested list when another
+        // block of the same item follows it.
+        let lines: Vec<&str> = out.split('\n').collect();
+        let mut spaced = String::with_capacity(out.len());
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 {
+                spaced.push('\n');
+            }
+            spaced.push_str(line);
+            if matches!(*line, "</ul>" | "</ol>")
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| !next.is_empty() && *next != "</li>")
+            {
+                spaced.push('\n');
+            }
+        }
+        Ok(literal(spaced))
     }
 }
 
@@ -792,37 +820,36 @@ fn list_marker(attr: weavon_ast::ListAttributes, value: i64, format: Format) -> 
     }
 }
 
-/// Returns true when Textile cannot write the list as list markup: an item
-/// has more than one block that is not a list, or a nested list at any depth
-/// needs HTML. Pandoc 3.13 then writes the whole list as HTML.
+/// Returns true when Pandoc 3.13 writes the list as HTML and not as Textile
+/// list markup. Each item of a Textile list is empty, one paragraph, one
+/// list, or one paragraph and one list, and each nested list at any depth
+/// must be a Textile list too.
 fn complex_list(items: &[Vec<Block>]) -> bool {
     let mut lists = vec![items];
     while let Some(items) = lists.pop() {
         for item in items {
-            let other = item
-                .iter()
-                .filter(|block| !matches!(block, Block::BulletList(_) | Block::OrderedList(..)))
-                .take(2)
-                .count();
-            if other > 1 {
-                return true;
-            }
-            for block in item {
-                match block {
-                    Block::BulletList(nested) => lists.push(nested),
-                    Block::OrderedList(b) if needs_textile_list_style(b.0) => return true,
-                    Block::OrderedList(b) => lists.push(&b.1),
-                    _ => {}
-                }
+            let nested = match item.as_slice() {
+                [] | [Block::Plain(_) | Block::Para(_)] => continue,
+                [list] | [Block::Plain(_) | Block::Para(_), list] => list,
+                _ => return true,
+            };
+            match nested {
+                Block::BulletList(nested) => lists.push(nested),
+                Block::OrderedList(b) if !textile_list_style(b.0) => return true,
+                Block::OrderedList(b) => lists.push(&b.1),
+                _ => return true,
             }
         }
     }
     false
 }
 
-fn needs_textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
+/// Returns true when Textile list markup can show the numbers of the
+/// ordered list: decimal numbers. A start number above 1 follows the
+/// markers of the first item, for example `##2`.
+fn textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
     use weavon_ast::ListNumberStyle as Style;
-    attr.start != 1 || !matches!(attr.style, Style::DefaultStyle | Style::Decimal)
+    matches!(attr.style, Style::DefaultStyle | Style::Decimal)
 }
 
 fn ends_plain(mut block: &Block) -> bool {

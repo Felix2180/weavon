@@ -195,6 +195,8 @@ impl Dimension {
     /// Parses a length as Pandoc 3.13 does: digits, an optional fraction
     /// (`.` and digits), optional spaces and a unit: `px`, `cm`, `mm`, `in`,
     /// `inch`, `pt`, `pc`, `em` or `%`. A number without a unit is in pixels.
+    /// A number too large for an `f64` gives an infinite length, as in
+    /// Pandoc; [`Dimension::parse_finite`] rejects it.
     pub fn parse(text: &str) -> Option<Dimension> {
         let integer_end = text
             .find(|c: char| !c.is_ascii_digit())
@@ -236,6 +238,16 @@ impl Dimension {
             format!("{integer}.{fraction}")
         };
         Some(Dimension::Length(number.parse().ok()?, unit))
+    }
+
+    /// Parses a length as [`Dimension::parse`] does, but a number too large
+    /// for a finite `f64` is no length. Pandoc 3.13 writes `Infinity` for
+    /// it, which is not a valid length in an XML length attribute.
+    pub fn parse_finite(text: &str) -> Option<Dimension> {
+        Dimension::parse(text).filter(|dimension| match dimension {
+            Dimension::Pixel(_) => true,
+            Dimension::Length(value, _) => value.is_finite(),
+        })
     }
 
     /// Returns the CSS form of the length, for example `50.0%` or `2.5in`.
@@ -293,10 +305,15 @@ pub fn show_double(value: f64) -> String {
 /// Pandoc writes a length in a unit (`1.12346`, `2`, `0.0001`).
 pub fn show_fixed(value: f64) -> String {
     // Pandoc rounds the value times 10^5 to an integer, with ties to even.
-    let rounded = (value * 1e5).round_ties_even() / 1e5;
-    if rounded.is_infinite() || rounded.is_nan() {
-        return show_double(rounded);
+    // From 2^52 each `f64` is an integer already, and Pandoc writes all of
+    // its digits: the product could lose precision or overflow.
+    if !value.is_finite() {
+        return show_double(value);
     }
+    if value.abs() >= 4_503_599_627_370_496.0 {
+        return format!("{value}");
+    }
+    let rounded = (value * 1e5).round_ties_even() / 1e5;
     format!("{rounded}")
 }
 

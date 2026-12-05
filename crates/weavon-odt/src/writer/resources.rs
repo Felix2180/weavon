@@ -106,8 +106,13 @@ impl Renderer<'_> {
                 Some((bytes, mime)) => {
                     let (size, detected) = image_size_and_mime(&bytes, Some(&target.url));
                     let svg = image_type(&bytes) == Some(ImageType::Svg);
+                    let dpi = self.options.dpi.max(1);
                     let size = if svg {
-                        odt_svg_size(&bytes, &XmlLimits::from_limits(&self.context.limits))
+                        odt_svg_size(
+                            &bytes,
+                            &XmlLimits::from_limits(&self.context.limits),
+                            u32::try_from(dpi).unwrap_or(u32::MAX),
+                        )
                     } else {
                         size.or_else(|| {
                             image_size(&bytes, 96)
@@ -121,8 +126,9 @@ impl Renderer<'_> {
                         .or_else(|| mime.map(weavon_ast::Text::into_string))
                         .unwrap_or_else(|| "application/octet-stream".into());
                     if let Some((w, h)) = size {
+                        // Pandoc 3.13 measures an SVG image at `--dpi`.
                         let (x_dpi, y_dpi) = if svg {
-                            (96.0, 96.0)
+                            (dpi as f64, dpi as f64)
                         } else {
                             image_density(&bytes).unwrap_or((72.0, 72.0))
                         };
@@ -134,7 +140,8 @@ impl Renderer<'_> {
                             width.as_deref(),
                             height.as_deref(),
                             natural,
-                            self.options.dpi.max(1) as f64,
+                            dpi as f64,
+                            self.resources.text_width.unwrap_or(DEFAULT_TEXT_WIDTH),
                         );
                     } else {
                         let reason = if svg {
@@ -218,9 +225,10 @@ enum Length {
 impl Length {
     /// Parses a length as Pandoc 3.13 does. A number without a unit counts
     /// whole pixels. Returns None for other text, for example `.5in`,
-    /// `1e8in` or `5ex`.
+    /// `1e8in` or `5ex`, and for a length that is not a finite number of
+    /// inches.
     fn parse(text: &str, dpi: f64) -> Option<Length> {
-        Some(match Dimension::parse(text)? {
+        let length = match Dimension::parse_finite(text)? {
             Dimension::Pixel(digits) => Length::Inches(digits.parse::<f64>().ok()? / dpi),
             Dimension::Length(value, unit) => match unit {
                 Unit::Centimeter => Length::Inches(value * 0.393_700_787_4),
@@ -231,16 +239,72 @@ impl Length {
                 Unit::Em => Length::Inches(value * 0.171_875),
                 Unit::Percent => Length::Percent(value),
             },
-        })
+        };
+        let (Length::Inches(number) | Length::Percent(number)) = length;
+        number.is_finite().then_some(length)
     }
 
-    /// Returns the length in inches. A percentage counts against a text width of 6.5 inches.
-    fn inches(self) -> f64 {
+    /// Returns the length in inches. A percentage counts against the text
+    /// width `text_width` in inches.
+    fn inches(self, text_width: f64) -> f64 {
         match self {
             Length::Inches(inches) => inches,
-            Length::Percent(percent) => percent / 100.0 * 6.5,
+            Length::Percent(percent) => percent / 100.0 * text_width,
         }
     }
+}
+
+/// The text width in inches of the default reference document: a letter
+/// page of 8.5 inches with margins of 1 inch.
+const DEFAULT_TEXT_WIDTH: f64 = 6.5;
+
+/// The text width of a reference `styles.xml` without a valid page width:
+/// 420 points, as Pandoc 3.13 gives.
+const FALLBACK_TEXT_WIDTH: f64 = 420.0 / 72.0;
+
+/// The text width in inches of the first page layout of a reference
+/// `styles.xml`, as Pandoc 3.13 computes it: `fo:page-width` less
+/// `fo:margin-left` and `fo:margin-right`. A missing margin counts as 0.
+pub(super) fn text_width(styles: &[u8], context: &Context) -> f64 {
+    let inches = |element: &xml::XmlElement, name: &str| {
+        element
+            .attr_local(name)
+            .and_then(|text| Length::parse(text, 96.0))
+            .and_then(|length| match length {
+                Length::Inches(inches) => Some(inches),
+                Length::Percent(_) => None,
+            })
+    };
+    let Some(doc) = std::str::from_utf8(styles).ok().and_then(|text| {
+        xml::parse(
+            text,
+            &XmlLimits::from_limits(&context.limits),
+            XmlOptions::default(),
+        )
+        .ok()
+    }) else {
+        return FALLBACK_TEXT_WIDTH;
+    };
+    let mut pending = vec![&doc.root];
+    while let Some(element) = pending.pop() {
+        if element.name.local.as_str() == "page-layout-properties" {
+            let Some(page) = inches(element, "page-width") else {
+                return FALLBACK_TEXT_WIDTH;
+            };
+            let margins = inches(element, "margin-left").unwrap_or(0.0)
+                + inches(element, "margin-right").unwrap_or(0.0);
+            let width = page - margins;
+            return if width.is_finite() {
+                width
+            } else {
+                FALLBACK_TEXT_WIDTH
+            };
+        }
+        let start = pending.len();
+        pending.extend(element.elements());
+        pending[start..].reverse();
+    }
+    FALLBACK_TEXT_WIDTH
 }
 
 /// Computes the `svg:width`, `svg:height` and the optional `style:rel-width`
@@ -253,6 +317,7 @@ fn frame_size(
     height: Option<&str>,
     natural: (f64, f64),
     dpi: f64,
+    text_width: f64,
 ) -> (Option<String>, Option<String>, Option<(String, String)>) {
     let width = width.and_then(|text| Length::parse(text, dpi));
     let height = height.and_then(|text| Length::parse(text, dpi));
@@ -260,6 +325,14 @@ fn frame_size(
     let points = |value: f64| Some(format!("{}pt", show_double(value)));
     let given = |inches: f64| Some(format!("{}in", show_fixed(inches)));
     let derived = |inches: f64| Some(format!("{}in", show_double(inches)));
+    // A length that the aspect ratio gives must stay a finite number:
+    // Pandoc writes `Infinity` for an overflow, which is not a valid
+    // length. Such an image keeps its natural size.
+    let scaled = |given_inches: f64, derived_inches: f64| {
+        derived_inches
+            .is_finite()
+            .then_some((given_inches, derived_inches))
+    };
     match (width, height) {
         (None, None) => (points(natural.0), points(natural.1), None),
         (Some(Length::Percent(percent)), None) => (
@@ -273,12 +346,28 @@ fn frame_size(
             Some(("scale".into(), format!("{}%", show_double(percent)))),
         ),
         (Some(Length::Inches(w)), Some(Length::Inches(h))) => (given(w), given(h), None),
-        (Some(w), _) => (given(w.inches()), derived(w.inches() / ratio), None),
-        (None, Some(h)) => (derived(h.inches() * ratio), given(h.inches()), None),
+        (Some(w), _) => {
+            // Pandoc 3.13 writes the height for a percentage width with at
+            // most 5 decimals too.
+            let percent = matches!(w, Length::Percent(_));
+            let w = w.inches(text_width);
+            match scaled(w, w / ratio) {
+                Some((w, h)) if percent => (given(w), given(h), None),
+                Some((w, h)) => (given(w), derived(h), None),
+                None => (points(natural.0), points(natural.1), None),
+            }
+        }
+        (None, Some(h)) => {
+            let h = h.inches(text_width);
+            match scaled(h, h * ratio) {
+                Some((h, w)) => (derived(w), given(h), None),
+                None => (points(natural.0), points(natural.1), None),
+            }
+        }
     }
 }
 
-fn odt_svg_size(bytes: &[u8], limits: &XmlLimits) -> Option<(u32, u32)> {
+fn odt_svg_size(bytes: &[u8], limits: &XmlLimits, dpi: u32) -> Option<(u32, u32)> {
     let xml = xml::parse(
         std::str::from_utf8(bytes).ok()?,
         limits,
@@ -299,7 +388,7 @@ fn odt_svg_size(bytes: &[u8], limits: &XmlLimits) -> Option<(u32, u32)> {
             return None;
         }
     }
-    let size = image_size(bytes, 96).ok()?;
+    let size = image_size(bytes, dpi).ok()?;
     Some((size.width, size.height))
 }
 

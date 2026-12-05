@@ -1034,12 +1034,90 @@ fn wide_grid_tables_grow_linearly() {
     );
 }
 
+/// Returns the degenerate grid table of the review: a wide border, a wide
+/// row, the same border and row again, and a final border of one cell. Each
+/// corner of the middle border passes the next-line check.
+fn degenerate_grid_table(columns: usize) -> String {
+    let border = format!("+{}\n", "-+".repeat(columns));
+    let row = format!("|{}\n", " |".repeat(columns));
+    format!("{border}{row}{border}{row}+-+\n")
+}
+
 #[test]
-fn grid_table_scan_stops_at_an_expired_deadline() {
+fn degenerate_grid_borders_grow_linearly() {
+    // Each corner of the middle border walked the rest of the border.
+    let small = read_steps(&degenerate_grid_table(4000)).max(1);
+    let large = read_steps(&degenerate_grid_table(16000));
+    // 4x input: linear is ~4x, quadratic would be ~16x.
+    assert!(
+        large <= small.saturating_mul(6),
+        "degenerate grid borders grew faster than linear: {small} then {large}"
+    );
+    let start = Instant::now();
+    let _ = read_steps(&degenerate_grid_table(16000));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "a 16,000-column degenerate grid table took {:?}",
+        start.elapsed()
+    );
+}
+
+/// Returns a grid table with one wide row of `columns` cells above `rows`
+/// rows of one narrow cell. Pandoc fills the rest of each narrow row with
+/// empty cells.
+fn wide_over_narrow_grid_table(columns: usize, rows: usize) -> String {
+    let border = format!("+{}\n", "-+".repeat(columns));
+    let row = format!("|{}\n", " |".repeat(columns));
+    format!("{border}{row}{border}{}", "| |\n+-+\n".repeat(rows))
+}
+
+#[test]
+fn grid_table_padding_respects_the_cell_limit() {
     let mut options = ReaderOptions::default();
     options.extensions = default_extensions("markdown");
     let mut context = Context::pure();
-    context.set_deadline(Some(Instant::now() - Duration::from_secs(1)));
+    context.limits.max_table_cells = 10_000;
+    crate::STEPS.with(|s| s.set(0));
+    let result = crate::read_markdown(
+        &wide_over_narrow_grid_table(1000, 1000),
+        "",
+        &options,
+        &mut context,
+    );
+    let steps = crate::STEPS.with(std::cell::Cell::get);
+    match result {
+        Err(weavon_core::Error::App(message)) => {
+            assert!(message.contains("max_table_cells"), "{message}");
+        }
+        other => panic!("expected the cell limit error, got {other:?}"),
+    }
+    // The check comes before the reader makes the 1,000,000 empty cells.
+    assert!(steps < 1_000_000, "{steps} steps");
+    // A small table of the same form stays a table.
+    let doc = crate::read_markdown(
+        &wide_over_narrow_grid_table(3, 2),
+        "",
+        &options,
+        &mut context,
+    );
+    let blocks = doc.map(|doc| doc.blocks).unwrap_or_default();
+    assert!(
+        matches!(blocks.as_slice(), [weavon_ast::Block::Table(_)]),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_cancelled_token_stops_the_markdown_read() {
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("markdown");
+    let mut context = Context::pure();
+    let token = weavon_core::CancelToken::new();
+    token.cancel();
+    context.set_cancel_token(Some(token));
     let result = crate::read_markdown(&wide_grid_table(5000), "", &options, &mut context);
-    assert!(result.is_err(), "expected expired deadline error");
+    assert!(
+        matches!(result, Err(weavon_core::Error::Cancelled)),
+        "{result:?}"
+    );
 }

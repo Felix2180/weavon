@@ -194,6 +194,9 @@ pub(super) fn sym(class: Class, text: &str) -> Exp {
     Exp::Sym(class, Text::new(text))
 }
 
+/// The handler of one command or of a family of commands.
+type Handler = fn(&mut Parser, &str) -> Parsed<Option<Exp>>;
+
 impl Parser {
     pub(super) fn atom(&mut self) -> Parsed<Exp> {
         let Some(c) = self.peek() else {
@@ -245,37 +248,103 @@ impl Parser {
 
     /// The expression of the command `name`. `None`: the oracle does not
     /// know the command.
+    ///
+    /// Each command has its own handler function. The frame of this function
+    /// stays small, and a deep formula has one frame of it for each nested
+    /// command.
     pub(super) fn known_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
-        if let Some(space) = lookup(SPACES, name) {
-            return Ok(Some(Exp::Space(*space)));
+        let handler: Handler = if lookup(SPACES, name).is_some() {
+            Parser::space_command
+        } else if lookup(ACCENTS, name).is_some() {
+            Parser::accent_command
+        } else if lookup(ALPHABETS, name).is_some() {
+            Parser::alphabet_command
+        } else if self.size(name).is_some() {
+            Parser::sized_command
+        } else {
+            match name {
+                "{" | "}" | "|" | "$" | "%" | "#" | "&" | "_" | "^" => Parser::escaped_command,
+                "ensuremath" => Parser::ensuremath_command,
+                "frac" | "dfrac" | "tfrac" | "binom" => Parser::fraction_command,
+                "genfrac" => Parser::genfrac_command,
+                "sqrt" | "surd" => Parser::root_command,
+                "left" => Parser::left_command,
+                "text" | "mbox" | "textrm" | "textbf" | "textit" | "textsf" | "texttt" => {
+                    Parser::text_style_command
+                }
+                "operatorname" => Parser::operatorname_command,
+                "mathop" => Parser::mathop_command,
+                "lVert" => Parser::bars_command,
+                "end" => Parser::end_command,
+                "mathbin" | "mathrel" | "mathord" | "mathpunct" | "mathopen" | "mathclose" => {
+                    Parser::class_name_command
+                }
+                "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
+                    Parser::style_command_argument
+                }
+                "color" => Parser::color_command,
+                "boxed" | "cancel" | "bcancel" | "xcancel" | "phantom" => Parser::enclose_command,
+                "stackrel" | "overset" | "underset" => Parser::stack_command,
+                "xrightarrow" | "xleftarrow" => Parser::arrow_command,
+                "substack" => Parser::substack_command,
+                "bmod" | "mod" | "pmod" | "pod" => Parser::modulo_command,
+                "not" => Parser::not_command,
+                "begin" => Parser::begin_command,
+                _ => Parser::symbol_command,
+            }
+        };
+        handler(self, name)
+    }
+
+    fn space_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(lookup(SPACES, name).map(|space| Exp::Space(*space)))
+    }
+
+    fn accent_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let Some(mark) = lookup(ACCENTS, name) else {
+            return Ok(None);
+        };
+        let body = Box::new(self.argument()?);
+        Ok(Some(Exp::Accent { body, mark }))
+    }
+
+    fn alphabet_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let Some(alphabet) = lookup(ALPHABETS, name) else {
+            return Ok(None);
+        };
+        let arg = self.argument()?;
+        Ok(Some(Exp::Styled(alphabet, flatten(arg))))
+    }
+
+    fn sized_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        match self.size(name) {
+            Some(percent) => self.sized(percent),
+            None => Ok(None),
         }
-        if let Some(mark) = lookup(ACCENTS, name) {
-            let body = Box::new(self.argument()?);
-            return Ok(Some(Exp::Accent { body, mark }));
-        }
-        if let Some(alphabet) = lookup(ALPHABETS, name) {
-            let arg = self.argument()?;
-            return Ok(Some(Exp::Styled(alphabet, flatten(arg))));
-        }
-        if let Some(percent) = self.size(name) {
-            return self.sized(percent);
-        }
-        let exp = match name {
+    }
+
+    fn escaped_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(match name {
             "{" => sym(Class::Open, "{"),
             "}" => sym(Class::Close, "}"),
             "|" => sym(Class::Close, "\u{2225}"),
-            "$" | "%" | "#" | "&" | "_" | "^" => sym(Class::Ord, name),
-            "ensuremath" => {
-                self.skip_space();
-                if self.peek() != Some('{') {
-                    return self.fail(
-                        r#"unexpected control sequence \ensuremath
+            _ => sym(Class::Ord, name),
+        }))
+    }
+
+    fn ensuremath_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.skip_space();
+        if self.peek() != Some('{') {
+            return self.fail(
+                r#"unexpected control sequence \ensuremath
   expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak" or "{""#,
-                    );
-                }
-                self.expression()?
-            }
-            "frac" => self.fraction(true)?,
+            );
+        }
+        Ok(Some(self.expression()?))
+    }
+
+    fn fraction_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(match name {
             "dfrac" => Exp::Display(true, Box::new(self.fraction(true)?)),
             "tfrac" => Exp::Display(false, Box::new(self.fraction(true)?)),
             "binom" => Exp::Fenced {
@@ -283,149 +352,187 @@ impl Parser {
                 body: vec![self.fraction(false)?],
                 close: Some(")".into()),
             },
-            "genfrac" => self.genfrac()?,
-            "sqrt" => {
-                self.skip_space();
-                if self.peek() == Some('[') {
-                    self.pos += 1;
-                    let index = self.list(Stop::Bracket)?;
-                    let body = self.argument()?;
-                    Exp::Root(Box::new(body), Box::new(single(index)))
-                } else if self.peek().is_none() {
-                    sym(Class::Op, "\u{221a}")
-                } else {
-                    Exp::Sqrt(Box::new(self.argument()?))
-                }
-            }
-            "surd" => Exp::Sqrt(Box::new(self.argument()?)),
-            "left" => match self.fenced()? {
+            _ => self.fraction(true)?,
+        }))
+    }
+
+    fn genfrac_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(self.genfrac()?))
+    }
+
+    fn root_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        if name == "surd" {
+            return Ok(Some(Exp::Sqrt(Box::new(self.argument()?))));
+        }
+        self.skip_space();
+        Ok(Some(if self.peek() == Some('[') {
+            self.pos += 1;
+            let index = self.list(Stop::Bracket)?;
+            let body = self.argument()?;
+            Exp::Root(Box::new(body), Box::new(single(index)))
+        } else if self.peek().is_none() {
+            sym(Class::Op, "\u{221a}")
+        } else {
+            Exp::Sqrt(Box::new(self.argument()?))
+        }))
+    }
+
+    fn left_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        match self.fenced()? {
+            Some(exp) => Ok(Some(exp)),
+            None => self.fail(format!(
+                "unexpected control sequence \\left\n  {EXPECTING_DELIMITER}"
+            )),
+        }
+    }
+
+    fn text_style_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let style = match name {
+            "text" | "mbox" | "textrm" => None,
+            _ => lookup(TEXT_STYLES, name),
+        };
+        Ok(Some(self.text_command(style)?))
+    }
+
+    fn operatorname_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        let limits = self.peek() == Some('*');
+        if limits {
+            self.pos += 1;
+        }
+        let class = if limits {
+            Class::FuncLimits
+        } else {
+            Class::Func
+        };
+        Ok(Some(self.operator(class, true)?))
+    }
+
+    fn mathop_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        let (start, depth) = (self.pos, self.depth);
+        let arg = self.argument().ok();
+        Ok(Some(
+            match arg.as_ref().and_then(|arg| classed(Class::Op, arg)) {
                 Some(exp) => exp,
                 None => {
-                    return self.fail(format!(
-                        "unexpected control sequence \\left\n  {EXPECTING_DELIMITER}"
-                    ));
+                    (self.pos, self.depth) = (start, depth);
+                    self.operator(Class::Func, false)?
                 }
             },
-            "text" | "mbox" | "textrm" => self.text_command(None)?,
-            "textbf" | "textit" | "textsf" | "texttt" => {
-                self.text_command(lookup(TEXT_STYLES, name))?
-            }
-            "operatorname" => {
-                let limits = self.peek() == Some('*');
-                if limits {
-                    self.pos += 1;
-                }
-                let class = if limits {
-                    Class::FuncLimits
-                } else {
-                    Class::Func
-                };
-                self.operator(class, true)?
-            }
-            "mathop" => {
-                let (start, depth) = (self.pos, self.depth);
-                let arg = self.argument().ok();
-                match arg.as_ref().and_then(|arg| classed(Class::Op, arg)) {
-                    Some(exp) => exp,
-                    None => {
-                        (self.pos, self.depth) = (start, depth);
-                        self.operator(Class::Func, false)?
-                    }
-                }
-            }
-            "lVert" => {
-                let place = self.pos - 6;
-                let paired = self
-                    .paired_bars
-                    .get_or_insert_with(|| paired_bars(&self.chars))
-                    .binary_search(&place)
-                    .is_ok();
-                if !paired {
-                    return Ok(symbol(name).map(|(class, text)| sym(class, text)));
-                }
-                let body = self.list(Stop::Bars)?;
-                Exp::Fenced {
-                    open: Some("\u{2016}".into()),
-                    body,
-                    close: Some("\u{2016}".into()),
-                }
-            }
-            "end" if self.peek() == Some('{') => {
-                return self.fail(format!("unexpected \"{{\"\n  {EXPECTING_SPACE}"));
-            }
-            "mathbin" | "mathrel" | "mathord" | "mathpunct" | "mathopen" | "mathclose" => {
-                self.class_command(name)?
-            }
-            "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
-                self.expression()?
-            }
-            "color" => {
-                self.skip_plain_space();
-                if self.peek() != Some('{') {
-                    return Ok(None);
-                }
-                self.argument()?;
-                self.argument()?
-            }
-            "boxed" => Exp::Enclose("box", Box::new(self.argument()?)),
-            "cancel" => Exp::Enclose("updiagonalstrike", Box::new(self.argument()?)),
-            "bcancel" => Exp::Enclose("downdiagonalstrike", Box::new(self.argument()?)),
-            "xcancel" => Exp::Enclose(
-                "updiagonalstrike downdiagonalstrike",
-                Box::new(self.argument()?),
-            ),
-            "phantom" => Exp::Phantom(Box::new(self.argument()?)),
-            "stackrel" | "overset" | "underset" => {
-                let script = Some(Box::new(self.argument()?));
-                let base = Box::new(self.argument()?);
-                let (under, over) = if name == "underset" {
-                    (script, None)
-                } else {
-                    (None, script)
-                };
-                Exp::Stack { base, under, over }
-            }
-            "xrightarrow" | "xleftarrow" => {
-                let arrow = if name == "xrightarrow" {
-                    "\u{2192}"
-                } else {
-                    "\u{2190}"
-                };
-                self.skip_space();
-                let mut under = None;
-                if self.peek() == Some('[') {
-                    self.pos += 1;
-                    under = Some(Box::new(single(self.list(Stop::Bracket)?)));
-                }
-                let over = Some(Box::new(self.argument()?));
-                Exp::Stack {
-                    base: Box::new(sym(Class::Op, arrow)),
-                    under,
-                    over,
-                }
-            }
-            "substack" => {
-                self.skip_space();
-                if self.peek() != Some('{') {
-                    return self.unexpected();
-                }
-                self.pos += 1;
-                let rows = self.rows(Stop::Brace, true)?;
-                Exp::Table {
-                    aligns: Aligns::All("center"),
-                    rows,
-                    cells_in_mrow: true,
-                }
-            }
-            "bmod" | "mod" | "pmod" | "pod" => self.modulo(name)?,
-            "not" => return self.negation(),
-            "begin" => return self.begin(),
-            _ => match symbol(name) {
-                Some((class, text)) => sym(class, text),
-                None => return Ok(None),
-            },
+        ))
+    }
+
+    fn bars_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let place = self.pos - 6;
+        let paired = self
+            .paired_bars
+            .get_or_insert_with(|| paired_bars(&self.chars))
+            .binary_search(&place)
+            .is_ok();
+        if !paired {
+            return Ok(symbol(name).map(|(class, text)| sym(class, text)));
+        }
+        let body = self.list(Stop::Bars)?;
+        Ok(Some(Exp::Fenced {
+            open: Some("\u{2016}".into()),
+            body,
+            close: Some("\u{2016}".into()),
+        }))
+    }
+
+    fn end_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        if self.peek() == Some('{') {
+            return self.fail(format!("unexpected \"{{\"\n  {EXPECTING_SPACE}"));
+        }
+        self.symbol_command(name)
+    }
+
+    fn class_name_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(self.class_command(name)?))
+    }
+
+    fn style_command_argument(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(self.expression()?))
+    }
+
+    fn color_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.skip_plain_space();
+        if self.peek() != Some('{') {
+            return Ok(None);
+        }
+        self.argument()?;
+        Ok(Some(self.argument()?))
+    }
+
+    fn enclose_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let body = Box::new(self.argument()?);
+        Ok(Some(match name {
+            "phantom" => Exp::Phantom(body),
+            "boxed" => Exp::Enclose("box", body),
+            "cancel" => Exp::Enclose("updiagonalstrike", body),
+            "bcancel" => Exp::Enclose("downdiagonalstrike", body),
+            _ => Exp::Enclose("updiagonalstrike downdiagonalstrike", body),
+        }))
+    }
+
+    fn stack_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let script = Some(Box::new(self.argument()?));
+        let base = Box::new(self.argument()?);
+        let (under, over) = if name == "underset" {
+            (script, None)
+        } else {
+            (None, script)
         };
-        Ok(Some(exp))
+        Ok(Some(Exp::Stack { base, under, over }))
+    }
+
+    fn arrow_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        let arrow = if name == "xrightarrow" {
+            "\u{2192}"
+        } else {
+            "\u{2190}"
+        };
+        self.skip_space();
+        let mut under = None;
+        if self.peek() == Some('[') {
+            self.pos += 1;
+            under = Some(Box::new(single(self.list(Stop::Bracket)?)));
+        }
+        let over = Some(Box::new(self.argument()?));
+        Ok(Some(Exp::Stack {
+            base: Box::new(sym(Class::Op, arrow)),
+            under,
+            over,
+        }))
+    }
+
+    fn substack_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.skip_space();
+        if self.peek() != Some('{') {
+            return self.unexpected();
+        }
+        self.pos += 1;
+        let rows = self.rows(Stop::Brace, true)?;
+        Ok(Some(Exp::Table {
+            aligns: Aligns::All("center"),
+            rows,
+            cells_in_mrow: true,
+        }))
+    }
+
+    fn modulo_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(Some(self.modulo(name)?))
+    }
+
+    fn not_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.negation()
+    }
+
+    fn begin_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.begin()
+    }
+
+    fn symbol_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        Ok(symbol(name).map(|(class, text)| sym(class, text)))
     }
 
     fn fraction(&mut self, line: bool) -> Parsed<Exp> {

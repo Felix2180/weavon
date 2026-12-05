@@ -54,3 +54,44 @@ fn attaches_following_scripts_to_a_pair_with_an_empty_base() {
         "<msubsup><mi>x</mi><mi>b</mi><mi>a</mi></msubsup><msup><mi></mi><mi>c</mi></msup>"
     ));
 }
+
+#[test]
+fn accent_operands_keep_the_annotation() {
+    // Each expected value is the StarMath annotation of Pandoc 3.13.
+    for (tex, star) in [
+        (r"\acute{\sqrt{x}}", r"\acute{\sqrt{x}}"),
+        (r"\acute{\sqrt[3]{x}}", r"\acute{\sqrt[3]{x}}"),
+        (r"\acute{x}^{\sqrt{2}}", r"{\acute{x}}^{\sqrt{2}}"),
+        (r"\acute{\frac{\sqrt{a}}{b}}", r"\acute{\frac{\sqrt{a}}{b}}"),
+        (r"\cancel{\sqrt{x}}", r"\cancel{\sqrt{x}}"),
+        (r"\overset{\sqrt{a}}{b}", r"\overset{\sqrt{a}}{b}"),
+        (r"\binom{\sqrt{a}}{b}", "left ( binom{sqrt {a}}{b} right )"),
+        (r"\binom{x^2}{b}", "left ( binom{x^2}{b} right )"),
+        (
+            r"\binom{\frac{a}{b}}{c}",
+            "left ( binom{size*0.7 {a over b}}{c} right )",
+        ),
+        (r"\binom{\hat{a}}{c}", "left ( binom{hat a}{c} right )"),
+    ] {
+        let xml = to_mathml_flavor(MathType::InlineMath, tex, 128, MathMlFlavor::Odt).unwrap();
+        assert!(
+            xml.contains(&format!(
+                "<annotation encoding=\"StarMath 5.0\">{star}\n%% TeX: "
+            )),
+            "{tex}: {xml}"
+        );
+    }
+    // An operand that the TeX fragment cannot write falls back to StarMath:
+    // the formula keeps its annotation.
+    for tex in [
+        r"\acute{\left(x\right)}",
+        r"\grave{\hat{x}}",
+        r"\cancel{\mathbf{x}}",
+    ] {
+        let xml = to_mathml_flavor(MathType::InlineMath, tex, 128, MathMlFlavor::Odt).unwrap();
+        assert!(
+            xml.contains("<annotation encoding=\"StarMath 5.0\">"),
+            "{tex}: {xml}"
+        );
+    }
+}

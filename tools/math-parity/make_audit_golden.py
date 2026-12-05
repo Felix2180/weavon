@@ -83,6 +83,31 @@ CASES = [
     ("textile-deep-alpha-list", ["-t", "textile"], "1. one\n\n    - b\n\n        a. deep\n"),
     ("textile-bullet-with-roman", ["-t", "textile"], "- one\n\n    i. nested\n"),
     ("textile-simple-nested-list", ["-t", "textile"], "1. one\n\n    1. nested\n"),
+    ("textile-list-lone-code-block", ["-t", "textile"], "- ```\n  code\n  ```\n- x\n"),
+    ("textile-paragraph-items-with-lists", ["-t", "textile"], "Para\n\n- a\n\n  - b\n\n- c\n\n  - d\n"),
+    (
+        "textile-item-with-two-lists",
+        ["-f", "native", "-t", "textile"],
+        '[BulletList [[Para [Str "a"],BulletList [[Plain [Str "b"]]],BulletList [[Plain [Str "c"]]]]]]\n',
+    ),
+    (
+        "textile-item-list-then-paragraph",
+        ["-f", "native", "-t", "textile"],
+        '[BulletList [[BulletList [[Plain [Str "b"]]],Plain [Str "c"]]]]\n',
+    ),
+    (
+        "textile-nested-decimal-from-two",
+        ["-f", "native", "-t", "textile"],
+        '[OrderedList (1,Decimal,Period) [[Plain [Str "a"],'
+        'OrderedList (2,Decimal,Period) [[Plain [Str "b"]],[Plain [Str "c"]]]]]]\n',
+    ),
+    (
+        "textile-start-numbers",
+        ["-f", "native", "-t", "textile"],
+        '[OrderedList (3,Decimal,OneParen) [[Plain [Str "a"]],[Plain [Str "b"]]],'
+        'OrderedList (0,Decimal,Period) [[Plain [Str "c"]]],'
+        'BulletList [[Plain [Str "d"],OrderedList (2,DefaultStyle,DefaultDelim) [[Plain [Str "e"]]]],[]]]\n',
+    ),
     ("commonmark-caption-notes", ["-t", "commonmark"], CAPTION_NOTES),
     ("markdown-strict-caption-notes", ["-t", "markdown_strict"], CAPTION_NOTES),
     ("gfm-caption-notes", ["-t", "gfm"], CAPTION_NOTES),

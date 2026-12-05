@@ -26,6 +26,66 @@ pub(super) struct Grid {
     edge: usize,
 }
 
+/// The trace work of one grid table per display column of the table, and
+/// the fixed part of the work. The trace of a valid table does work for each
+/// border character; a degenerate border can ask for work that grows with
+/// the square of the line length. Such a table stops as no table.
+const TRACE_WORK_PER_COLUMN: usize = 64;
+const TRACE_WORK_BASE: usize = 1 << 16;
+/// The number of work units between two stop checks of the parser.
+const CHECK_INTERVAL: usize = 64;
+
+/// The scan of a grid table stopped: the trace work ran out, or the
+/// deadline or the cancel token of the parser tripped.
+struct Stop;
+
+/// The work of one grid table and the stop checks of the parser.
+struct Work<'p> {
+    /// The trace work that is left.
+    trace_left: usize,
+    /// The work units since the last stop check.
+    unchecked: usize,
+    parser: &'p mut dyn CellParser,
+}
+
+impl<'p> Work<'p> {
+    fn new(parser: &'p mut dyn CellParser) -> Self {
+        Work {
+            trace_left: TRACE_WORK_BASE,
+            unchecked: 0,
+            parser,
+        }
+    }
+
+    /// Counts `n` units of work that grow linearly with the table, and
+    /// checks the parser after each `CHECK_INTERVAL` units.
+    fn poll(&mut self, n: usize) -> Result<(), Stop> {
+        crate::step(n);
+        self.unchecked = self.unchecked.saturating_add(n);
+        if self.unchecked >= CHECK_INTERVAL {
+            self.unchecked = 0;
+            if !self.parser.can_read() {
+                return Err(Stop);
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts `n` units of trace work against the trace budget.
+    fn trace(&mut self, n: usize) -> Result<(), Stop> {
+        self.trace_left = self.trace_left.checked_sub(n).ok_or(Stop)?;
+        self.poll(n)
+    }
+}
+
+/// The column borders of the bottom border of a cell and the row borders of
+/// its left border.
+type Borders = (Vec<usize>, Vec<usize>);
+
+/// The cells of a grid, and its sorted row border lines and column border
+/// columns.
+type GridCells = (Vec<GridCell>, Vec<usize>, Vec<usize>);
+
 /// A traced cell: its bottom line and right column, and the row and column borders that the trace found.
 struct Trace {
     /// The line of the bottom border.
@@ -40,24 +100,30 @@ struct Trace {
 
 impl Grid {
     /// Builds the grid and its indexes from the lines of display columns.
-    pub(super) fn new(texts: &[String], rules: Vec<bool>) -> Grid {
-        let (rows, zero_width): (Vec<_>, Vec<_>) = texts
-            .iter()
-            .map(|text| {
-                let mut columns = Vec::new();
-                let mut zero_width = Vec::new();
-                for c in text.chars() {
-                    let width = char_width(c);
-                    if width == 0 {
-                        zero_width.push((columns.len(), c));
-                    } else {
-                        columns.push(c);
-                        columns.extend(std::iter::repeat_n(WIDE_FILL, width - 1));
-                    }
+    fn new(texts: &[String], rules: Vec<bool>, work: &mut Work) -> Result<Grid, Stop> {
+        let mut rows = Vec::with_capacity(texts.len());
+        let mut zero_widths = Vec::with_capacity(texts.len());
+        for text in texts {
+            work.poll(text.len() + 1)?;
+            let mut columns = Vec::new();
+            let mut zero_width = Vec::new();
+            for c in text.chars() {
+                let width = char_width(c);
+                if width == 0 {
+                    zero_width.push((columns.len(), c));
+                } else {
+                    columns.push(c);
+                    columns.extend(std::iter::repeat_n(WIDE_FILL, width - 1));
                 }
-                (columns, zero_width)
-            })
-            .unzip();
+            }
+            rows.push(columns);
+            zero_widths.push(zero_width);
+        }
+        let zero_width = zero_widths;
+        let columns: usize = rows.iter().map(Vec::len).sum();
+        work.trace_left = columns
+            .saturating_mul(TRACE_WORK_PER_COLUMN)
+            .saturating_add(TRACE_WORK_BASE);
         let outer = rows
             .iter()
             .filter(|row| row.first() == Some(&'+'))
@@ -88,7 +154,7 @@ impl Grid {
         for (y, row) in grid.rows.iter().enumerate() {
             let mut breaks = Vec::new();
             for (x, c) in row.iter().enumerate() {
-                crate::step(1);
+                work.poll(1)?;
                 if *c != '|'
                     && !(x == outer && shifted_last_border(outer, row))
                     && let Some(list) = grid.marks.get_mut(x)
@@ -106,7 +172,7 @@ impl Grid {
             }
             grid.breaks.push(breaks);
         }
-        grid
+        Ok(grid)
     }
 
     /// Returns the character at a line and a display column, or None past the end of the line.
@@ -124,52 +190,62 @@ impl Grid {
     }
 
     /// Traces the cell with the top-left corner at (`top`, `left`): right along the top border, down the right border, left along the bottom border and up the left border.
-    fn scan_cell(&self, top: usize, left: usize) -> Option<Trace> {
+    fn scan_cell(&self, top: usize, left: usize, work: &mut Work) -> Result<Option<Trace>, Stop> {
         // Every cell needs a left border on the next line: a `|` or the `+`
         // of its bottom border. This rejects each corner of the last border
         // line, and each corner above a broken row, without a walk along the line.
         if self.at(top, left) != Some('+') || !matches!(self.at(top + 1, left), Some('|' | '+')) {
-            return None;
+            return Ok(None);
         }
         let width = self.rows.get(top).map_or(0, Vec::len);
         let mut col_borders = Vec::new();
         for right in left + 1..width {
-            crate::step(1);
+            work.trace(1)?;
             if self.at(top, right) == Some('+') {
                 col_borders.push(right);
-                if let Some(mut trace) = self.scan_down(top, left, right) {
+                if let Some(mut trace) = self.scan_down(top, left, right, work)? {
                     trace.col_borders.extend(col_borders);
-                    return Some(trace);
+                    return Ok(Some(trace));
                 }
             } else if !self.is_horizontal(top, right) {
-                return None;
+                return Ok(None);
             }
         }
-        None
+        Ok(None)
     }
 
     /// Follows the right border down from a corner until a bottom border closes the cell. A position past the end of the line counts as a vertical border.
-    fn scan_down(&self, top: usize, left: usize, right: usize) -> Option<Trace> {
-        let marks = self.marks.get(right)?;
+    fn scan_down(
+        &self,
+        top: usize,
+        left: usize,
+        right: usize,
+        work: &mut Work,
+    ) -> Result<Option<Trace>, Stop> {
+        let Some(marks) = self.marks.get(right) else {
+            return Ok(None);
+        };
         let first = marks.partition_point(|y| *y <= top);
         let mut row_borders = Vec::new();
-        for &bottom in marks.get(first..)? {
-            crate::step(1);
+        for &bottom in marks.get(first..).unwrap_or_default() {
+            work.trace(1)?;
             if self.at(bottom, right) != Some('+') {
-                return None;
+                return Ok(None);
             }
             row_borders.push(bottom);
-            if let Some((col_borders, left_rows)) = self.scan_left(top, left, bottom, right) {
+            if let Some((col_borders, left_rows)) =
+                self.scan_left(top, left, bottom, right, work)?
+            {
                 row_borders.extend(left_rows);
-                return Some(Trace {
+                return Ok(Some(Trace {
                     bottom,
                     right,
                     row_borders,
                     col_borders,
-                });
+                }));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Checks the bottom border and the left border of a cell. Returns the column borders of the bottom border and the row borders of the left border.
@@ -179,40 +255,39 @@ impl Grid {
         left: usize,
         bottom: usize,
         right: usize,
-    ) -> Option<(Vec<usize>, Vec<usize>)> {
-        crate::step(1);
+        work: &mut Work,
+    ) -> Result<Option<Borders>, Stop> {
+        work.trace(1)?;
         if self.at(bottom, left) != Some('+') || self.row_len(bottom) < right {
-            return None;
+            return Ok(None);
         }
-        let breaks = self.breaks.get(bottom)?;
+        let (Some(breaks), Some(verticals)) = (self.breaks.get(bottom), self.verticals.get(left))
+        else {
+            return Ok(None);
+        };
         if breaks
             .get(breaks.partition_point(|x| *x <= left))
             .is_some_and(|x| *x < right)
         {
-            return None;
+            return Ok(None);
         }
-        let verticals = self.verticals.get(left)?;
         let from = verticals.partition_point(|y| *y <= top);
         let to = verticals.partition_point(|y| *y < bottom);
         if to.saturating_sub(from) != bottom.saturating_sub(top + 1) {
-            return None;
+            return Ok(None);
         }
+        work.trace((right - left).saturating_add(to - from))?;
         let col_borders = (left + 1..right)
-            .filter(|x| {
-                crate::step(1);
-                self.at(bottom, *x) == Some('+')
-            })
+            .filter(|x| self.at(bottom, *x) == Some('+'))
             .collect();
         let row_borders = verticals
-            .get(from..to)?
+            .get(from..to)
+            .unwrap_or_default()
             .iter()
             .copied()
-            .filter(|y| {
-                crate::step(1);
-                self.at(*y, left) == Some('+')
-            })
+            .filter(|y| self.at(*y, left) == Some('+'))
             .collect();
-        Some((col_borders, row_borders))
+        Ok(Some((col_borders, row_borders)))
     }
 
     fn row_len(&self, y: usize) -> usize {
@@ -220,7 +295,7 @@ impl Grid {
     }
 
     /// Returns the text inside a cell, one line for each grid line, without trailing spaces.
-    fn cell_text(&self, cell: &GridCell) -> String {
+    fn cell_text(&self, cell: &GridCell, work: &mut Work) -> Result<String, Stop> {
         let lines: Vec<String> = (cell.top + 1..cell.bottom)
             .map(|y| {
                 let row = self.rows.get(y).map_or(&[][..], Vec::as_slice);
@@ -232,7 +307,7 @@ impl Grid {
                 let start = cell.left + 1;
                 let end = right.min(row.len());
                 let inside = row.get(start..end).unwrap_or(&[]);
-                crate::step(inside.len() + 1);
+                work.poll(inside.len() + 1)?;
                 let zero_width = self.zero_width.get(y).map_or(&[][..], Vec::as_slice);
                 let before = zero_width.partition_point(|&(column, _)| column < start);
                 let mut zero_width = zero_width.iter().skip(before).peekable();
@@ -251,9 +326,9 @@ impl Grid {
                 for &(_, c) in zero_width.take_while(|&&(column, _)| column <= end) {
                     text.push(c);
                 }
-                text.trim_end_matches(SPACE).to_string()
+                Ok(text.trim_end_matches(SPACE).to_string())
             })
-            .collect();
+            .collect::<Result<_, Stop>>()?;
         let all_indented = lines
             .iter()
             .all(|line| line.is_empty() || line.starts_with(' '));
@@ -267,7 +342,7 @@ impl Grid {
                 }
             })
             .collect();
-        lines.join("\n")
+        Ok(lines.join("\n"))
     }
 }
 
@@ -348,6 +423,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
         return None;
     }
     let texts = texts.get(..=last_border)?;
+    let mut work = Work::new(parser);
     let grid = Grid::new(
         texts,
         texts
@@ -355,9 +431,22 @@ pub(super) fn grid_table<L: AsRef<str>>(
             .enumerate()
             .map(|(y, text)| y == 0 || is_rule_line(text, '='))
             .collect(),
-    );
-    let (cells, ys, xs) = grid_cells(&grid, parser)?;
+        &mut work,
+    )
+    .ok()?;
+    let (cells, ys, xs) = grid_cells(&grid, &mut work).ok()?;
     if cells.is_empty() {
+        return None;
+    }
+    // Pandoc fills each grid position that no cell covers with an empty
+    // cell. A wide row above many narrow rows asks for many such cells.
+    let height = ys.len().saturating_sub(1);
+    let width = xs.len().saturating_sub(1);
+    let limit = work.parser.max_table_cells();
+    if height.saturating_mul(width) > limit {
+        work.parser.fail(format!(
+            "grid table ({height}x{width}) exceeds max_table_cells limit of {limit}"
+        ));
         return None;
     }
     let position = |list: &[usize], value: usize| list.binary_search(&value).unwrap_or(0);
@@ -396,36 +485,35 @@ pub(super) fn grid_table<L: AsRef<str>>(
         }
     }
 
-    let mut built: Vec<(usize, usize, Cell)> = cells
-        .iter()
-        .map(|cell| {
-            let text = grid.cell_text(cell);
-            let content = if is_blank(&text) {
-                Vec::new()
-            } else {
-                parser.blocks(&text)
-            };
-            let row = position(&ys, cell.top);
-            let left = position(&xs, cell.left);
-            let built = Cell {
+    let mut built: Vec<(usize, usize, Cell)> = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        let text = grid.cell_text(cell, &mut work).ok()?;
+        let content = if is_blank(&text) {
+            Vec::new()
+        } else {
+            work.parser.blocks(&text)
+        };
+        let row = position(&ys, cell.top);
+        let left = position(&xs, cell.left);
+        built.push((
+            row,
+            left,
+            Cell {
                 row_span: span(position(&ys, cell.bottom), row),
                 col_span: span(position(&xs, cell.right), left),
                 content,
                 ..Cell::default()
-            };
-            (row, left, built)
-        })
-        .collect();
-    // Pandoc fills each grid position that no cell covers with an empty
-    // cell. Each row keeps the column ranges of its cells, so that a large
-    // cell costs one range for each row and not one mark for each position.
-    let width = xs.len().saturating_sub(1);
-    let mut ranges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); ys.len().saturating_sub(1)];
+            },
+        ));
+    }
+    // Each row keeps the column ranges of its cells, so that a large cell
+    // costs one range for each row and not one mark for each position.
+    let mut ranges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); height];
     for (row, left, cell) in &built {
         let rows = usize::try_from(cell.row_span).unwrap_or(1);
         let cols = usize::try_from(cell.col_span).unwrap_or(1);
         for list in ranges.iter_mut().skip(*row).take(rows) {
-            crate::step(1);
+            work.poll(1).ok()?;
             list.push((*left, left + cols));
         }
     }
@@ -434,7 +522,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
         let mut x = 0;
         for &(start, end) in list.iter().chain(std::iter::once(&(width, width))) {
             while x < start.min(width) {
-                crate::step(1);
+                work.poll(1).ok()?;
                 built.push((y, x, Cell::default()));
                 x += 1;
             }
@@ -458,9 +546,7 @@ pub(super) fn grid_table<L: AsRef<str>>(
             }
         }
     }
-    let mut rows: Vec<Row> = (0..ys.len().saturating_sub(1))
-        .map(|_| Row::default())
-        .collect();
+    let mut rows: Vec<Row> = (0..height).map(|_| Row::default()).collect();
     for (row, _, cell) in built {
         if let Some(target) = rows.get_mut(row) {
             target.cells.push(cell);
@@ -496,11 +582,8 @@ pub(super) fn span(end: usize, start: usize) -> i64 {
 
 /// Finds all cells of a grid, sorted by top line and then by left column.
 /// Also returns the sorted row border lines and column border columns. These come from each `+` on a traced cell border, also where no cell starts or ends.
-/// Returns None when the parser deadline or an abort condition trips during the scan.
-fn grid_cells(
-    grid: &Grid,
-    parser: &mut dyn CellParser,
-) -> Option<(Vec<GridCell>, Vec<usize>, Vec<usize>)> {
+/// Stops when the trace work runs out or the parser deadline or cancel token trips.
+fn grid_cells(grid: &Grid, work: &mut Work) -> Result<GridCells, Stop> {
     let mut corners: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut row_borders: BTreeSet<usize> = BTreeSet::from([0]);
     let mut col_borders: BTreeSet<usize> = BTreeSet::from([0]);
@@ -511,18 +594,17 @@ fn grid_cells(
     let mut cells = Vec::new();
     corners.insert((0, 0));
     while let Some((top, left)) = corners.pop_first() {
-        if !parser.can_read() {
-            return None;
-        }
+        work.trace(1)?;
         if done.get(left).is_none_or(|covered| top < *covered) || failed.contains(&(top, left)) {
             continue;
         }
-        let Some(trace) = grid.scan_cell(top, left) else {
+        let Some(trace) = grid.scan_cell(top, left, work)? else {
             failed.insert((top, left));
             continue;
         };
         row_borders.extend(trace.row_borders);
         col_borders.extend(trace.col_borders);
+        work.trace(trace.right - left)?;
         for covered in done.iter_mut().take(trace.right).skip(left) {
             *covered = trace.bottom;
         }
@@ -536,7 +618,7 @@ fn grid_cells(
         });
     }
     cells.sort_by_key(|cell| (cell.top, cell.left));
-    Some((
+    Ok((
         cells,
         row_borders.into_iter().collect(),
         col_borders.into_iter().collect(),

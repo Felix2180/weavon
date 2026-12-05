@@ -280,7 +280,7 @@ pub(super) fn dimension_pixels(
             Unit::Percent => return None,
         },
     };
-    Some(format!("{}", pixels.floor()))
+    pixels.is_finite().then(|| format!("{}", pixels.floor()))
 }
 
 pub(super) fn vim_help(input: &str) -> Option<&str> {

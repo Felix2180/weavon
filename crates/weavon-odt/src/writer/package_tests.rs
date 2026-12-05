@@ -600,7 +600,36 @@ fn png_header(width: u32, height: u32, dots_per_metre: Option<(u32, u32)>) -> Ve
 
 /// Writes one ODT package with one image for each case and returns the `draw:frame` start tags.
 fn frames(cases: &[(&str, &[(&str, &str)])], dpi: i64) -> Result<Vec<String>> {
-    let mut context = Context::pure();
+    let mut options = WriterOptions::default();
+    options.dpi = dpi;
+    frames_in(Context::pure(), cases, &options)
+}
+
+/// The size attributes of the image frames, with the test images in the
+/// media of `context`.
+fn frames_in(
+    mut context: Context,
+    cases: &[(&str, &[(&str, &str)])],
+    options: &WriterOptions,
+) -> Result<Vec<String>> {
+    for (name, contents) in [
+        (
+            "px.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"/>"#,
+        ),
+        (
+            "in.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1in" height="0.5in"/>"#,
+        ),
+    ] {
+        context.media.insert(
+            name,
+            MediaItem {
+                contents: contents.as_bytes().to_vec(),
+                mime_type: "image/svg+xml".into(),
+            },
+        );
+    }
     for (name, dots) in [
         ("a.png", None),
         ("b.png", Some((3780, 3780))),
@@ -634,9 +663,7 @@ fn frames(cases: &[(&str, &[(&str, &str)])], dpi: i64) -> Result<Vec<String>> {
         blocks,
         ..Pandoc::default()
     };
-    let mut options = WriterOptions::default();
-    options.dpi = dpi;
-    let odt = write_odt(&doc, &options, &mut context)?;
+    let odt = write_odt(&doc, options, &mut context)?;
     let mut zip = Archive::open(&odt, ArchiveLimits::default()).map_err(zip_error)?;
     let content = xml_part(&mut zip, "content.xml")?;
     Ok(content
@@ -785,6 +812,115 @@ fn image_frame_sizes_match_pandoc() -> Result<()> {
     assert_eq!(
         found,
         [r#"svg:width="1.33333in" svg:height="0.6666666666666666in""#]
+    );
+    Ok(())
+}
+
+#[test]
+fn svg_frames_use_the_writer_dots_per_inch() -> Result<()> {
+    // Pandoc 3.13 measures an SVG image at `--dpi`: a 100px image at 150
+    // dots per inch is 48pt wide, and a 1in image stays 72pt wide.
+    let cases: &[(&str, &[(&str, &str)])] = &[("px.svg", &[]), ("in.svg", &[])];
+    assert_eq!(
+        frames(cases, 96)?,
+        [
+            r#"svg:width="75.0pt" svg:height="37.5pt""#,
+            r#"svg:width="72.0pt" svg:height="36.0pt""#,
+        ]
+    );
+    assert_eq!(
+        frames(cases, 150)?,
+        [
+            r#"svg:width="48.0pt" svg:height="24.0pt""#,
+            r#"svg:width="72.0pt" svg:height="36.0pt""#,
+        ]
+    );
+    Ok(())
+}
+
+/// A context with a reference document whose page layout has the
+/// attributes `layout`.
+fn context_with_reference(layout: &str) -> Result<Context> {
+    let styles = format!(
+        r#"<office:document-styles xmlns:office="{OFFICE}" xmlns:style="{STYLE}" xmlns:fo="{}"><office:automatic-styles><style:page-layout style:name="Mpm1"><style:page-layout-properties {layout} /></style:page-layout></office:automatic-styles></office:document-styles>"#,
+        ns::FO
+    );
+    let mut zip = ArchiveWriter::new();
+    zip.write_stored("styles.xml", styles.as_bytes())
+        .map_err(zip_error)?;
+    let mut host = PureHost::default();
+    host.files
+        .insert("reference.odt".into(), zip.finish().map_err(zip_error)?);
+    Ok(Context::new(Box::new(host)))
+}
+
+#[test]
+fn percentages_use_the_text_width_of_the_reference() -> Result<()> {
+    // Each expected value is the output of Pandoc 3.13 for the same input.
+    let mut options = WriterOptions::default();
+    options.reference_doc = Some("reference.odt".into());
+    let cases: &[(&str, &[(&str, &str)])] = &[("a.png", &[("width", "50%"), ("height", "1in")])];
+    for (layout, expected) in [
+        // 12in less 2cm and 1in.
+        (
+            r#"fo:page-width="12in" fo:margin-left="2cm" fo:margin-right="1in""#,
+            r#"svg:width="5.1063in" svg:height="2.55315in""#,
+        ),
+        // A missing margin counts as 0.
+        (
+            r#"fo:page-width="12in" fo:margin-right="1in""#,
+            r#"svg:width="5.5in" svg:height="2.75in""#,
+        ),
+        (
+            r#"fo:page-width="800pt" fo:margin-left="2cm" fo:margin-right="1in""#,
+            r#"svg:width="4.66185in" svg:height="2.33093in""#,
+        ),
+        // No valid page width: 420pt.
+        (
+            r#"fo:margin-left="2cm""#,
+            r#"svg:width="2.91667in" svg:height="1.45833in""#,
+        ),
+        (
+            r#"fo:page-width="12xx""#,
+            r#"svg:width="2.91667in" svg:height="1.45833in""#,
+        ),
+    ] {
+        let found = frames_in(context_with_reference(layout)?, cases, &options)?;
+        assert_eq!(found, [expected], "{layout}");
+    }
+    // Without a reference document: 6.5in.
+    let found = frames_in(Context::pure(), cases, &WriterOptions::default())?;
+    assert_eq!(found, [r#"svg:width="3.25in" svg:height="1.625in""#]);
+    Ok(())
+}
+
+#[test]
+fn image_frames_never_have_an_infinite_length() -> Result<()> {
+    let digits = "9".repeat(400);
+    let huge_inches = format!("{digits}in");
+    let huge_percent = format!("{digits}%");
+    let large = format!("1{}in", "0".repeat(308));
+    let found = frames(
+        &[
+            ("a.png", &[("width", &huge_inches)]),
+            ("a.png", &[("width", &digits)]),
+            ("a.png", &[("width", &huge_percent)]),
+            // The width that the aspect ratio gives overflows.
+            ("e.png", &[("height", &large)]),
+        ],
+        96,
+    )?;
+    for frame in &found {
+        assert!(!frame.contains("Infinity"), "{frame}");
+    }
+    assert_eq!(
+        found,
+        [
+            r#"svg:width="100.0pt" svg:height="50.0pt""#,
+            r#"svg:width="100.0pt" svg:height="50.0pt""#,
+            r#"svg:width="100.0pt" svg:height="50.0pt""#,
+            r#"svg:width="75.0pt" svg:height="18.75pt""#,
+        ]
     );
     Ok(())
 }

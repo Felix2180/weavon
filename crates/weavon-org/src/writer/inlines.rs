@@ -57,12 +57,14 @@ impl Render<'_> {
             Inline::Superscript(body) => self.delimit("^{", body, "}", depth)?,
             Inline::Subscript(body) => self.delimit("_{", body, "}", depth)?,
             Inline::SmallCaps(body) => self.inlines(body, depth + 1)?,
-            // Pandoc 3.13 writes an anchor only for an empty span with an id and no classes or attributes.
+            // An empty span with an id is an anchor. Pandoc 3.13 writes it
+            // only for a span without classes or attributes; native mode
+            // keeps the anchor of each such span.
             Inline::Span(b)
                 if b.1.is_empty()
                     && !b.0.id.is_empty()
-                    && b.0.classes.is_empty()
-                    && b.0.attributes.is_empty() =>
+                    && (self.options.native_features
+                        || b.0.classes.is_empty() && b.0.attributes.is_empty()) =>
             {
                 literal(format!("<<{}>>", b.0.id))
             }

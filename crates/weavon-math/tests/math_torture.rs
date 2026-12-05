@@ -237,7 +237,7 @@ fn malformed_formulas_give_a_result_or_an_error() {
 #[test]
 fn deep_braces_convert_as_in_pandoc() {
     // Pandoc 3.13 converts 200 nested groups. Each group counts two levels,
-    // so the command line limit converts them on a thread with a larger stack.
+    // so the command line limit converts them on the thread of the caller.
     on_small_stack(|| {
         let tex = format!("{}x{}", "{".repeat(200), "}".repeat(200));
         for kind in [InlineMath, DisplayMath] {
@@ -254,6 +254,90 @@ fn deep_braces_convert_as_in_pandoc() {
                 );
             }
         }
+    });
+}
+
+/// Forms that nest: an opening part and a closing part.
+const NESTING_FORMS: &[(&str, &str)] = &[
+    ("{", "}"),
+    (r"\sqrt{", "}"),
+    (r"\sqrt[3]{", "}"),
+    (r"\frac{", "}{y}"),
+    (r"\frac{y}{", "}"),
+    (r"\binom{", "}{y}"),
+    (r"\left(", r"\right)"),
+    (r"\left|", r"\right|"),
+    ("x^{", "}"),
+    ("x_{", "}"),
+    ("x_{a}^{", "}"),
+    (r"\mathbf{", "}"),
+    (r"\mathrm{", "}"),
+    (r"\operatorname{", "}"),
+    (r"\hat{", "}"),
+    (r"\acute{", "}"),
+    (r"\overline{", "}"),
+    (r"\underbrace{", "}"),
+    (r"\overset{a}{", "}"),
+    (r"\stackrel{a}{", "}"),
+    (r"\boxed{", "}"),
+    (r"\color{red}{", "}"),
+    (r"\text{a $", "$}"),
+    (r"\substack{", "}"),
+    (r"\begin{matrix}", r"\end{matrix}"),
+    (r"\begin{pmatrix}a&", r"\end{pmatrix}"),
+    (r"\begin{array}{c}", r"\end{array}"),
+    (r"\begin{cases}", r"&a\end{cases}"),
+];
+
+/// Tells whether `render` gives the depth error for `tex`.
+fn depth_error(render: Render, tex: &str) -> bool {
+    matches!(
+        render(InlineMath, tex, CLI_DEPTH),
+        Err(MathError::Parse { message, .. }) if message.contains("depth")
+    )
+}
+
+#[test]
+fn the_deepest_formulas_within_the_limit_fit_a_small_stack() {
+    // The renderers run on the thread of the caller and start no thread.
+    // The deepest formula of each form that parses within the command line
+    // limit must convert on a 2 MiB stack with each renderer, and one more
+    // level must give the depth error.
+    on_small_stack(|| {
+        let mut failures = Vec::new();
+        for (open, close) in NESTING_FORMS {
+            let nest = |count: usize| format!("{}x{}", open.repeat(count), close.repeat(count));
+            let (mut fits, mut deep) = (0, 4096);
+            assert!(
+                depth_error(to_mathml, &nest(deep)),
+                "{open}: no depth error"
+            );
+            while deep - fits > 1 {
+                let middle = usize::midpoint(fits, deep);
+                if depth_error(to_mathml, &nest(middle)) {
+                    deep = middle;
+                } else {
+                    fits = middle;
+                }
+            }
+            if fits == 0 {
+                failures.push(format!("{open}: no level converts"));
+            }
+            for kind in [InlineMath, DisplayMath] {
+                for (name, render) in all() {
+                    let output = catch_unwind(|| render(kind, &nest(fits), CLI_DEPTH));
+                    if output.is_err() {
+                        failures.push(format!("{name} {open} {fits}: panic"));
+                    }
+                }
+            }
+            for (name, render) in PARITY {
+                if !depth_error(render, &nest(deep)) {
+                    failures.push(format!("{name} {open} {deep}: no depth error"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     });
 }
 

@@ -100,23 +100,52 @@ impl Os {
     }
 
     /// A shell command that runs `command` with the replaced environment,
-    /// for `io.popen` and `os.execute`. Without a replacement the command
-    /// stays as it is.
-    pub(crate) fn shell_command(&self, command: &str) -> String {
+    /// for `io.popen` and `os.execute` of the Lua library. Without a
+    /// replacement the command stays as it is.
+    ///
+    /// `None`: the shell cannot get the environment in the command text.
+    /// `cmd.exe` reads quotes, `&`, `|` and `%NAME%` in each value, so on
+    /// Windows the prelude runs the command with [`Os::run_shell`], which
+    /// gives the environment to the process and not to the command text.
+    pub(crate) fn shell_command(&self, command: &str) -> Option<String> {
         let Some(variables) = &self.replaced else {
-            return command.to_string();
+            return Some(command.to_string());
         };
-        #[cfg(windows)]
-        {
-            let current: Vec<String> = std::env::vars_os()
-                .map(|(name, _)| os_text(&name))
-                .collect();
-            cmd_command(&current, variables, command)
+        if cfg!(windows) || emulated_shell() {
+            return None;
         }
-        #[cfg(not(windows))]
-        {
-            posix_command(&env_program(), variables, command)
+        Some(posix_command(&env_program(), variables, command))
+    }
+
+    /// Runs `command` with the shell of the system (`cmd.exe /c` on
+    /// Windows, `/bin/sh -c` elsewhere) and the replaced environment, and
+    /// waits for its end. `input` goes to the standard input of the command;
+    /// without it the command reads the standard input of this process.
+    /// With `capture` the result has the standard output of the command;
+    /// else the output goes to the standard output of this process.
+    pub(crate) fn run_shell(
+        &self,
+        command: &str,
+        input: Option<&[u8]>,
+        capture: bool,
+    ) -> io::Result<ProcessOutput> {
+        let mut process = shell_process(command);
+        if let Some(variables) = &self.replaced {
+            process.env_clear().envs(variables);
         }
+        process
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
+            .stdout(if capture {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
+            .stderr(Stdio::inherit());
+        finish(process, input.unwrap_or_default())
     }
 
     /// Runs a program with arguments, writes `input` to its standard input,
@@ -144,24 +173,68 @@ impl Os {
         if let Some(variables) = options.environment.as_ref().or(self.replaced.as_ref()) {
             command.env_clear().envs(variables);
         }
-        let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
-        let output = std::thread::scope(|scope| {
-            // A separate writer, so that a process that writes much output
-            // before it reads all of its input does not block both sides.
-            if let Some(mut stdin) = stdin {
-                scope.spawn(move || {
-                    // The process can end before it reads all of its input.
-                    let _ = stdin.write_all(input);
-                });
-            }
-            child.wait_with_output()
-        })?;
-        Ok(ProcessOutput {
-            exit_code: exit_code(output.status),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        finish(command, input)
+    }
+}
+
+/// Starts `command`, writes `input` to its standard input if it has a pipe
+/// there, and waits for its end.
+fn finish(mut command: Command, input: &[u8]) -> io::Result<ProcessOutput> {
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        // A separate writer, so that a process that writes much output
+        // before it reads all of its input does not block both sides.
+        if let Some(mut stdin) = stdin {
+            scope.spawn(move || {
+                // The process can end before it reads all of its input.
+                let _ = stdin.write_all(input);
+            });
+        }
+        child.wait_with_output()
+    })?;
+    Ok(ProcessOutput {
+        exit_code: exit_code(output.status),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+/// The process of the system shell for `command`. The command text goes to
+/// `cmd.exe` as it is, as the C library gives it for `system` and `popen`.
+#[cfg(windows)]
+fn shell_process(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+    let mut process = Command::new(shell);
+    process.arg("/c").raw_arg(command);
+    process
+}
+
+/// The process of the system shell for `command`.
+#[cfg(not(windows))]
+fn shell_process(command: &str) -> Command {
+    let mut process = Command::new("/bin/sh");
+    process.arg("-c").arg(command);
+    process
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes the tests of this thread use [`Os::run_shell`] as on Windows.
+    pub(crate) static EMULATED_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True when the prelude runs the shell commands of `with_environment`
+/// with [`Os::run_shell`] on a system other than Windows (tests only).
+fn emulated_shell() -> bool {
+    #[cfg(test)]
+    {
+        EMULATED_SHELL.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
     }
 }
 
@@ -237,23 +310,39 @@ fn temporary_file(directory: &str) -> io::Result<(String, std::fs::File)> {
     Err(last_error)
 }
 
-/// A word in single quotes for `/bin/sh`.
-/// Returns the first `env` in a folder of the `PATH` variable of this
-/// process, or `/usr/bin/env`. A Nix build sandbox has no `/usr/bin/env`.
-#[cfg(not(windows))]
+/// Returns the first executable `env` in a folder of the `PATH` variable
+/// of this process, or `/usr/bin/env`. A Nix build sandbox has no
+/// `/usr/bin/env`.
 fn env_program() -> String {
     std::env::var_os("PATH")
         .and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|folder| folder.join("env"))
-                .find(|path| path.is_file())
+                .find(|path| is_executable(path))
         })
         .and_then(|path| path.to_str().map(str::to_owned))
         .unwrap_or_else(|| "/usr/bin/env".to_owned())
 }
 
+/// True when `path` is a regular file that the system can run. On Unix one
+/// of its execute bits must be set, so that a plain file named `env` early
+/// in `PATH` does not hide the program.
+fn is_executable(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
 /// A POSIX shell command that runs `command` with only `variables`.
-#[cfg_attr(windows, allow(dead_code))]
 fn posix_command(env: &str, variables: &Variables, command: &str) -> String {
     let mut text = format!("exec {} -i --", shell_quote(env));
     for (name, value) in variables {
@@ -265,26 +354,7 @@ fn posix_command(env: &str, variables: &Variables, command: &str) -> String {
     text
 }
 
-/// A `cmd.exe` command that runs `command` with only `variables`: it
-/// clears each variable of `current` that `variables` does not set, then
-/// sets `variables`. `cmd.exe` reads `%NAME%` in `command` before the
-/// `set` commands run, so such a reference gives the value of the process.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn cmd_command(current: &[String], variables: &Variables, command: &str) -> String {
-    let mut text = String::new();
-    for name in current {
-        // `cmd.exe` keeps names such as `=C:` for the folder of each drive.
-        if !name.is_empty() && !name.starts_with('=') && !variables.contains_key(name) {
-            text.push_str(&format!("set \"{name}=\" & "));
-        }
-    }
-    for (name, value) in variables {
-        text.push_str(&format!("set \"{name}={value}\" & "));
-    }
-    text.push_str(command);
-    text
-}
-
+/// A word in single quotes for `/bin/sh`.
 fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
@@ -337,21 +407,15 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_windows_command_clears_the_other_variables_and_uses_no_posix_tools() {
-        let current = ["PATH".to_owned(), "A".to_owned(), "=C:".to_owned()];
-        let command = cmd_command(&current, &variables(), "echo %A%");
-        assert_eq!(
-            command,
-            "set \"PATH=\" & set \"A=x y\" & set \"B=it's\" & echo %A%"
-        );
-        assert!(!command.contains("/usr/bin/env") && !command.contains("/bin/sh"));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn the_env_program_is_a_file() {
+    fn the_env_program_is_executable() {
         let env = env_program();
-        assert!(env == "/usr/bin/env" || std::path::Path::new(&env).is_file());
+        assert!(env == "/usr/bin/env" || is_executable(std::path::Path::new(&env)));
+        // A regular file without an execute bit, and a folder, are no
+        // programs.
+        assert!(!is_executable(std::path::Path::new("/etc/hosts")));
+        assert!(!is_executable(std::path::Path::new("/bin")));
+        assert!(is_executable(std::path::Path::new("/bin/sh")));
     }
 }

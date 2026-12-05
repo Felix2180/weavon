@@ -118,6 +118,10 @@ pub(crate) struct Parser {
     pub notes: HashMap<Rc<str>, (NoteBody, u64)>,
     pub expansion_left: u64,
     pub deadline: Option<std::time::Instant>,
+    /// The cancel token of the context. `can_read` checks it with the deadline.
+    pub cancel: Option<weavon_core::CancelToken>,
+    /// The largest number of cells of one grid table (`max_table_cells`).
+    pub max_table_cells: usize,
     read_error: Option<Error>,
     deadline_steps: usize,
     note_pos: Vec<(Rc<str>, SourcePos)>,
@@ -289,6 +293,8 @@ impl Parser {
             notes: HashMap::new(),
             expansion_left: u64::MAX,
             deadline: None,
+            cancel: None,
+            max_table_cells: usize::MAX,
             read_error: None,
             deadline_steps: 0,
             note_pos: Vec::new(),
@@ -483,13 +489,28 @@ impl Parser {
     }
 
     pub(crate) fn can_read(&mut self) -> bool {
-        if self.deadline.is_some() && self.read_error.is_none() {
+        if (self.deadline.is_some() || self.cancel.is_some()) && self.read_error.is_none() {
             if self.deadline_steps.is_multiple_of(256) {
-                self.read_error = weavon_core::Context::check_deadline_at(self.deadline).err();
+                if self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(weavon_core::CancelToken::is_cancelled)
+                {
+                    self.read_error = Some(Error::Cancelled);
+                } else {
+                    self.read_error = weavon_core::Context::check_deadline_at(self.deadline).err();
+                }
             }
             self.deadline_steps = self.deadline_steps.wrapping_add(1);
         }
         self.read_error.is_none()
+    }
+
+    /// Stops the read with an error. `can_read` then returns `false`.
+    pub(crate) fn fail(&mut self, error: Error) {
+        if self.read_error.is_none() {
+            self.read_error = Some(error);
+        }
     }
 
     /// Parses a whole document.

@@ -84,6 +84,7 @@ impl TextWriter for XmlWriter {
             remaining_media,
             remaining_encoded_media: input,
             raw_table: false,
+            fb2_upper: false,
             fb2_indent: 0,
             fb2_layout_left: input,
         };
@@ -186,6 +187,8 @@ struct Write<'a> {
     raw_table: bool,
     fb2_indent: usize,
     fb2_layout_left: usize,
+    /// True inside small capitals of FB2: each `Str` shows in capitals.
+    fb2_upper: bool,
 }
 
 fn escape(value: &str, fb2: bool) -> String {

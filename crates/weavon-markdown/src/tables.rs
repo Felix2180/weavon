@@ -29,6 +29,12 @@ pub(crate) trait CellParser {
     fn can_read(&mut self) -> bool {
         true
     }
+    /// The largest number of cells of one grid table.
+    fn max_table_cells(&self) -> usize {
+        usize::MAX
+    }
+    /// Stops the read with an error: a table is larger than `max_table_cells`.
+    fn fail(&mut self, _message: String) {}
 }
 
 pub(crate) struct TableOptions {
@@ -787,5 +793,13 @@ impl CellParser for Parser {
 
     fn can_read(&mut self) -> bool {
         Parser::can_read(self)
+    }
+
+    fn max_table_cells(&self) -> usize {
+        self.max_table_cells
+    }
+
+    fn fail(&mut self, message: String) {
+        Parser::fail(self, weavon_core::Error::App(message.into()));
     }
 }

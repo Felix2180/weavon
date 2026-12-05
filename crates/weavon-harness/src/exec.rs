@@ -128,34 +128,67 @@ fn stage_fixtures(args: &[String], repo_root: &Path, work_dir: &Path) -> Result<
     Ok(())
 }
 
-/// Returns the first `name` in a folder of the `PATH` variable of this
-/// process, or `fallback`. A Nix build sandbox has no `/usr/bin` tools, but
-/// its `PATH` has them.
+/// Returns the first executable `name` in a folder of the `PATH` variable
+/// of this process, or `fallback`. A Nix build sandbox has no `/usr/bin`
+/// tools, but its `PATH` has them.
 #[cfg(unix)]
 fn system_tool(name: &str, fallback: &str) -> std::path::PathBuf {
     std::env::var_os("PATH")
         .and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|folder| folder.join(name))
-                .find(|path| path.is_file())
+                .find(|path| is_executable(path))
         })
         .unwrap_or_else(|| fallback.into())
 }
 
+/// True when `path` is a regular file with an execute bit, so that a plain
+/// file with the name of a tool early in `PATH` does not hide the tool.
+#[cfg(unix)]
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
 /// Stops the program and each process that it started.
 fn kill_tree(child: &mut Child) {
-    // The program runs in its own process group, and the group identifier is its process identifier.
     #[cfg(unix)]
-    {
-        let group = format!("-{}", child.id());
-        let _ = Command::new(system_tool("kill", "/bin/kill"))
-            .args(["-9", "--", &group])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if !kill_group(child.id()) {
+        // The processes that the program started can stay. The program
+        // itself stops below.
+        eprintln!(
+            "weavon-harness: could not stop the process group {}",
+            child.id()
+        );
     }
+    // The program can have stopped already: then the kill fails, and the
+    // wait collects its status.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Sends `SIGKILL` to the process group `group`. The program runs in its
+/// own process group, and the group identifier is its process identifier.
+/// Returns false when `kill` cannot start or fails. A group with no process
+/// left is a success.
+#[cfg(unix)]
+fn kill_group(group: u32) -> bool {
+    let output = Command::new(system_tool("kill", "/bin/kill"))
+        .args(["-9", "--", &format!("-{group}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => true,
+        // `kill` fails with "No such process" when each process of the
+        // group stopped already.
+        Ok(output) => String::from_utf8_lossy(&output.stderr)
+            .to_ascii_lowercase()
+            .contains("no such process"),
+        Err(_) => false,
+    }
 }
 
 fn read_in_thread<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
@@ -396,6 +429,21 @@ fn parallel_map_keeps_item_order() {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_on_the_path_must_be_executable() {
+        assert!(is_executable(std::path::Path::new("/bin/sh")));
+        // A regular file without an execute bit, and a folder, are no tools.
+        assert!(!is_executable(std::path::Path::new("/etc/hosts")));
+        assert!(!is_executable(std::path::Path::new("/bin")));
+        assert!(is_executable(&system_tool("kill", "/bin/kill")));
+    }
+
+    #[test]
+    fn a_group_with_no_process_counts_as_stopped() {
+        // No process has this group identifier: `kill` says "No such process".
+        assert!(kill_group(999_999));
+    }
 
     fn work_dir(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("weavon-harness-exec-{name}-{}", std::process::id()))

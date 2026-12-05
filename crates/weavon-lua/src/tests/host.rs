@@ -485,6 +485,44 @@ fn with_environment_needs_linear_steps() {
     );
 }
 
+/// `io.popen` and `os.execute` in `with_environment` give the environment
+/// to the process. The Windows form runs the command with the environment
+/// of the process and never puts a value in the command text, so quotes,
+/// `&`, `|`, `%NAME%` and `=` in a value stay data. The test runs both forms
+/// with `/bin/sh` and compares them.
+#[cfg(unix)]
+#[test]
+fn with_environment_gives_the_environment_to_the_shell_process() {
+    let code = r#"(function()
+        local S = pandoc.system
+        local value = 'a "b" & c | %PATH% $HOME = d'
+        local target = os.tmpname()
+        local result = S.with_environment({PATH = os.getenv('PATH'), W = value}, function()
+          local reader = io.popen('printf %s "$W"')
+          local out = reader:read('a')
+          local closed = table.concat({tostring(reader:close())}, ',')
+          local same = os.execute('test "$W" = ' .. "'" .. value .. "'")
+          local failed = table.concat({tostring(os.execute('exit 3'))}, ',')
+          local writer = io.popen('cat > ' .. target, 'w')
+          writer:write('one ', 'two')
+          local written = table.concat({tostring(writer:close())}, ',')
+          return table.concat({out, closed, tostring(same), failed, written}, '|')
+        end)
+        local file = io.open(target, 'rb')
+        local copied = file:read('a')
+        file:close()
+        os.remove(target)
+        return result .. '|' .. copied
+      end)()"#;
+    let expected = r#"a "b" & c | %PATH% $HOME = d|true|true|nil|true|one two"#;
+    let stock = system_probe(Mode::Full, code, &mut Context::pure());
+    crate::os::EMULATED_SHELL.with(|flag| flag.set(true));
+    let emulated = system_probe(Mode::Full, code, &mut Context::pure());
+    crate::os::EMULATED_SHELL.with(|flag| flag.set(false));
+    assert_eq!(stock, expected);
+    assert_eq!(emulated, expected);
+}
+
 /// The wall-time form of `with_environment_needs_linear_steps` (order
 /// 21a: the minimum of 5 runs at two sizes, a factor 10 for a size factor
 /// of 4). It fails on a loaded machine, so the gate does not run it.

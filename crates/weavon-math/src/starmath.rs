@@ -444,140 +444,196 @@ fn paired_fences(items: &[Exp]) -> Vec<Option<Fence<'_>>> {
     matches
 }
 
+/// Writes one item. The large cases are separate functions, so that the
+/// stack frame of this function stays small: a deep formula has one frame
+/// of it for each nesting level.
 fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
-    Ok(match item {
-        Exp::Num(value) => value.to_string(),
-        Exp::Sym(Class::Func | Class::FuncLimits, text) => function(text),
-        Exp::Sym(_, text) => symbol(text),
-        Exp::Group(items) => {
-            // A group that starts with a space, as `\pmod` and `\bmod` give,
-            // keeps a space after its brace.
-            if let [Exp::Space(space), tail @ ..] = items.as_slice()
-                && expression(&items[0], display)?.is_empty()
-                && !matches!(space.width, "-0.167em")
-            {
-                format!("{{ {}}}", group_list(tail, display)?)
-            } else {
-                braced(group_list(items, display)?)
-            }
-        }
-        Exp::PaddedText(items) => {
-            let text: Vec<_> = items
-                .iter()
-                .filter(|item| !matches!(item, Exp::Space(_)))
-                .cloned()
-                .collect();
-            list(&text, display)?
-        }
+    match item {
+        Exp::Num(value) => Ok(value.to_string()),
+        Exp::Sym(Class::Func | Class::FuncLimits, text) => Ok(function(text)),
+        Exp::Sym(_, text) => Ok(symbol(text)),
+        Exp::Group(items) => group(items, display),
+        Exp::PaddedText(items) => padded_text(items, display),
         Exp::Scripts {
             base,
             sub,
             sup,
             limits,
-        } => scripts(base, sub.as_deref(), sup.as_deref(), *limits, display)?,
-        Exp::Frac { num, den, line } => {
-            if *line {
-                let num = expression(num, display)?;
-                let den = expression(den, display)?;
-                let size = if display { "" } else { "size*0.7 " };
-                format!("{size}{{{num} over {den}}}")
-            } else {
-                format!("binom{{{}}}{{{}}}", tex_fragment(num)?, tex_fragment(den)?)
-            }
+        } => scripts(base, sub.as_deref(), sup.as_deref(), *limits, display),
+        Exp::Frac { num, den, line } => fraction(num, den, *line, display),
+        Exp::Sqrt(body) => root(body, None, display),
+        Exp::Root(body, index) => root(body, Some(index), display),
+        Exp::Fenced { open, body, close } => {
+            fenced(open.as_deref(), body, close.as_deref(), display)
         }
-        Exp::Sqrt(body) => format!("sqrt {}", braced(expression(body, display)?)),
-        Exp::Root(body, index) => format!(
-            "nroot {} {}",
-            braced(expression(index, display)?),
-            braced(expression(body, display)?)
-        ),
-        Exp::Fenced { open, body, close } => format!(
-            "left {} {} right {}",
-            delimiter(open.as_deref().unwrap_or_default(), true),
-            list(body, display)?,
-            delimiter(close.as_deref().unwrap_or_default(), false),
-        ),
-        Exp::Middle(text) => format!("mline {}", delimiter(text, true)),
-        Exp::Accent { body, mark } if let Some(command) = tex_accent(mark.mathml) => {
-            format!("\\{command}{{{}}}", tex_fragment(body)?)
-        }
-        Exp::Accent { body, mark } => {
-            let name = accent(mark.mathml).ok_or(Unsupported)?;
-            let body_text = argument(body, display)?;
-            if matches!(name, "underbrace" | "overbrace") {
-                format!("{body_text} {name}")
-            } else {
-                format!("{name} {body_text}")
-            }
-        }
-        Exp::Stack { base, under, over } => {
-            if let Some(over) = over {
-                let over = tex_fragment(over)?;
-                let base = tex_fragment(base)?;
-                let above = format!("\\overset{{{over}}}{{{base}}}");
-                if let Some(under) = under {
-                    format!("\\underset{{{}}}{{{above}}}", tex_fragment(under)?)
-                } else {
-                    above
-                }
-            } else {
-                scripts(base, under.as_deref(), None, Some(false), display)?
-            }
-        }
-        Exp::Space(space) => match space.width {
+        Exp::Middle(text) => Ok(format!("mline {}", delimiter(text, true))),
+        Exp::Accent { body, mark } => accented(body, mark.mathml, display),
+        Exp::Stack { base, under, over } => stack(base, under.as_deref(), over.as_deref(), display),
+        Exp::Space(space) => Ok(match space.width {
             "1.0em" => "~",
             "2.0em" => "~~",
             _ => "",
         }
-        .into(),
-        Exp::Text(style, text) => match style.map(|style| style.wrap) {
-            Some(Wrap::Strong) => format!("bold {}", braced(quote(text))),
-            Some(Wrap::Emph) if text.chars().count() > 1 => format!("ital {{{text}}}"),
-            Some(Wrap::Emph) => format!("ital {text}"),
-            _ => quote(text),
-        },
-        Exp::Styled(style, items) => styled(style, items, display)?,
-        Exp::Limits(body) | Exp::Sized(_, body) => expression(body, display)?,
-        Exp::Display(on, body) => expression(body, *on)?,
-        Exp::Enclose(notation, body) => {
-            let command = match *notation {
-                "box" => "boxed",
-                "updiagonalstrike" => "cancel",
-                "downdiagonalstrike" => "bcancel",
-                "updiagonalstrike downdiagonalstrike" => "xcancel",
-                _ => return Err(Unsupported),
-            };
-            format!("\\{command}{{{}}}", tex_fragment(body)?)
-        }
-        Exp::Phantom(body) => format!("phantom {}", argument(body, display)?),
+        .into()),
+        Exp::Text(style, text) => Ok(text_item(*style, text)),
+        Exp::Styled(style, items) => styled(style, items, display),
+        Exp::Limits(body) | Exp::Sized(_, body) => expression(body, display),
+        Exp::Display(on, body) => expression(body, *on),
+        Exp::Enclose(notation, body) => enclosed(notation, body, display),
+        Exp::Phantom(body) => Ok(format!("phantom {}", argument(body, display)?)),
         Exp::Table {
             aligns,
             rows,
             cells_in_mrow,
-        } => {
-            let mut rendered = Vec::with_capacity(rows.len());
-            for row in rows {
-                let mut cells = Vec::with_capacity(row.len());
-                for (column, cell) in row.iter().enumerate() {
-                    let align = match column_alignment(aligns, column, rows) {
-                        "left" => "alignl ",
-                        "right" => "alignr ",
-                        _ => "",
-                    };
-                    // An empty cell is `{}`. A cell of `\substack` with more
-                    // than one item is a group.
-                    let body = match list(cell, display)? {
-                        body if body.is_empty() => "{}".to_owned(),
-                        body if *cells_in_mrow && cell.len() > 1 => braced(body),
-                        body => body,
-                    };
-                    cells.push(format!("{align}{body}"));
-                }
-                rendered.push(cells.join(" # "));
-            }
-            format!("matrix {{ {} }}", rendered.join(" ## "))
+        } => table(aligns, rows, *cells_in_mrow, display),
+    }
+}
+
+fn group(items: &[Exp], display: bool) -> Result<String, Unsupported> {
+    // A group that starts with a space, as `\pmod` and `\bmod` give, keeps a
+    // space after its brace.
+    if let [Exp::Space(space), tail @ ..] = items
+        && !matches!(space.width, "1.0em" | "2.0em" | "-0.167em")
+    {
+        Ok(format!("{{ {}}}", group_list(tail, display)?))
+    } else {
+        Ok(braced(group_list(items, display)?))
+    }
+}
+
+fn padded_text(items: &[Exp], display: bool) -> Result<String, Unsupported> {
+    let text: Vec<_> = items
+        .iter()
+        .filter(|item| !matches!(item, Exp::Space(_)))
+        .cloned()
+        .collect();
+    list(&text, display)
+}
+
+fn fraction(num: &Exp, den: &Exp, line: bool, display: bool) -> Result<String, Unsupported> {
+    if line {
+        let num = expression(num, display)?;
+        let den = expression(den, display)?;
+        let size = if display { "" } else { "size*0.7 " };
+        Ok(format!("{size}{{{num} over {den}}}"))
+    } else {
+        // Pandoc 3.13 writes the parts of a binomial in StarMath.
+        Ok(format!(
+            "binom{{{}}}{{{}}}",
+            unbraced(num, display)?,
+            unbraced(den, display)?
+        ))
+    }
+}
+
+fn root(body: &Exp, index: Option<&Exp>, display: bool) -> Result<String, Unsupported> {
+    let body = braced(expression(body, display)?);
+    match index {
+        Some(index) => Ok(format!(
+            "nroot {} {body}",
+            braced(expression(index, display)?)
+        )),
+        None => Ok(format!("sqrt {body}")),
+    }
+}
+
+fn fenced(
+    open: Option<&str>,
+    body: &[Exp],
+    close: Option<&str>,
+    display: bool,
+) -> Result<String, Unsupported> {
+    Ok(format!(
+        "left {} {} right {}",
+        delimiter(open.unwrap_or_default(), true),
+        list(body, display)?,
+        delimiter(close.unwrap_or_default(), false),
+    ))
+}
+
+fn accented(body: &Exp, mark: &str, display: bool) -> Result<String, Unsupported> {
+    if let Some(command) = tex_accent(mark) {
+        return Ok(format!("\\{command}{{{}}}", tex_operand(body, display)?));
+    }
+    let name = accent(mark).ok_or(Unsupported)?;
+    let body_text = argument(body, display)?;
+    if matches!(name, "underbrace" | "overbrace") {
+        Ok(format!("{body_text} {name}"))
+    } else {
+        Ok(format!("{name} {body_text}"))
+    }
+}
+
+fn stack(
+    base: &Exp,
+    under: Option<&Exp>,
+    over: Option<&Exp>,
+    display: bool,
+) -> Result<String, Unsupported> {
+    let Some(over) = over else {
+        return scripts(base, under, None, Some(false), display);
+    };
+    let over = tex_fragment(over)?;
+    let base = tex_fragment(base)?;
+    let above = format!("\\overset{{{over}}}{{{base}}}");
+    match under {
+        Some(under) => Ok(format!("\\underset{{{}}}{{{above}}}", tex_fragment(under)?)),
+        None => Ok(above),
+    }
+}
+
+fn text_item(style: Option<&Alphabet>, text: &str) -> String {
+    match style.map(|style| style.wrap) {
+        Some(Wrap::Strong) => format!("bold {}", braced(quote(text))),
+        Some(Wrap::Emph) if text.chars().count() > 1 => format!("ital {{{text}}}"),
+        Some(Wrap::Emph) => format!("ital {text}"),
+        _ => quote(text),
+    }
+}
+
+/// The TeX command of an enclosure that Pandoc 3.13 writes in TeX.
+fn enclose_command(notation: &str) -> Option<&'static str> {
+    match notation {
+        "box" => Some("boxed"),
+        "updiagonalstrike" => Some("cancel"),
+        "downdiagonalstrike" => Some("bcancel"),
+        "updiagonalstrike downdiagonalstrike" => Some("xcancel"),
+        _ => None,
+    }
+}
+
+fn enclosed(notation: &str, body: &Exp, display: bool) -> Result<String, Unsupported> {
+    let command = enclose_command(notation).ok_or(Unsupported)?;
+    Ok(format!("\\{command}{{{}}}", tex_operand(body, display)?))
+}
+
+fn table(
+    aligns: &crate::tree::Aligns,
+    rows: &[crate::tree::Row],
+    cells_in_mrow: bool,
+    display: bool,
+) -> Result<String, Unsupported> {
+    let mut rendered = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(row.len());
+        for (column, cell) in row.iter().enumerate() {
+            let align = match column_alignment(aligns, column, rows) {
+                "left" => "alignl ",
+                "right" => "alignr ",
+                _ => "",
+            };
+            // An empty cell is `{}`. A cell of `\substack` with more than
+            // one item is a group.
+            let body = match list(cell, display)? {
+                body if body.is_empty() => "{}".to_owned(),
+                body if cells_in_mrow && cell.len() > 1 => braced(body),
+                body => body,
+            };
+            cells.push(format!("{align}{body}"));
         }
-    })
+        rendered.push(cells.join(" # "));
+    }
+    Ok(format!("matrix {{ {} }}", rendered.join(" ## ")))
 }
 
 /// The accents that Pandoc 3.13 writes in TeX: StarMath has `acute` and
@@ -691,7 +747,7 @@ fn scripts(
         let mut out = braced(expression(base, display)?);
         for (script, marker) in [(sub, '_'), (sup, '^')] {
             if let Some(script) = script {
-                let _ = write!(out, "{marker}{{{}}}", tex_fragment(script)?);
+                let _ = write!(out, "{marker}{{{}}}", tex_operand(script, display)?);
             }
         }
         return Ok(out);
@@ -842,6 +898,12 @@ fn accent(mark: &str) -> Option<&'static str> {
     })
 }
 
+/// The operand of a TeX accent or a TeX enclosure: TeX as Pandoc 3.13
+/// writes it, or StarMath for an operand that [`tex_fragment`] cannot write.
+fn tex_operand(item: &Exp, display: bool) -> Result<String, Unsupported> {
+    tex_fragment(item).or_else(|Unsupported| unbraced(item, display))
+}
+
 fn tex_fragment(item: &Exp) -> Result<String, Unsupported> {
     match item {
         Exp::Num(value) => Ok(value.to_string()),
@@ -863,6 +925,20 @@ fn tex_fragment(item: &Exp) -> Result<String, Unsupported> {
                 tex_fragment(num)?,
                 tex_fragment(den)?
             ))
+        }
+        Exp::Sqrt(body) => Ok(format!("\\sqrt{{{}}}", tex_fragment(body)?)),
+        Exp::Root(body, index) => Ok(format!(
+            "\\sqrt[{}]{{{}}}",
+            tex_fragment(index)?,
+            tex_fragment(body)?
+        )),
+        Exp::Accent { body, mark } => {
+            let command = tex_accent(mark.mathml).ok_or(Unsupported)?;
+            Ok(format!("\\{command}{{{}}}", tex_fragment(body)?))
+        }
+        Exp::Enclose(notation, body) => {
+            let command = enclose_command(notation).ok_or(Unsupported)?;
+            Ok(format!("\\{command}{{{}}}", tex_fragment(body)?))
         }
         Exp::Scripts { base, sub, sup, .. } => {
             let mut out = tex_fragment(base)?;

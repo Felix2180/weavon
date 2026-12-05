@@ -66,6 +66,7 @@ impl Write<'_> {
 
     fn inline(&mut self, inline: &Inline, allow_break: bool) -> Result<Doc> {
         let (tag, attrs, content) = match inline {
+            Inline::Str(value) if self.fb2_upper => return Ok(self.esc(&value.to_uppercase())),
             Inline::Str(value) => return Ok(self.esc(value)),
             Inline::Space => return Ok(if self.fb() { literal(" ") } else { space() }),
             Inline::SoftBreak => {
@@ -164,13 +165,10 @@ impl Write<'_> {
         };
         let content = if self.fb() && matches!(inline, Inline::SmallCaps(_)) {
             // FB2 has no small capitals: Pandoc 3.13 writes the text in capitals.
-            let mut upper = content.clone();
-            weavon_ast::walk::walk_inlines_mut(&mut upper, |inline| {
-                if let Inline::Str(text) = inline {
-                    *text = text.to_uppercase();
-                }
-            });
-            self.inlines(&upper)?
+            let outer = std::mem::replace(&mut self.fb2_upper, true);
+            let content = self.inlines(content);
+            self.fb2_upper = outer;
+            content?
         } else {
             self.inlines(content)?
         };
@@ -397,6 +395,17 @@ impl Write<'_> {
     ) -> Result<Doc> {
         let text = stringify(alt);
         if self.fb() {
+            let text = if self.fb2_upper {
+                let mut upper = alt.to_vec();
+                weavon_ast::walk::walk_inlines_mut(&mut upper, |inline| {
+                    if let Inline::Str(text) = inline {
+                        *text = text.to_uppercase();
+                    }
+                });
+                stringify(&upper)
+            } else {
+                text
+            };
             return self.fb2_image(target, &text, block);
         }
         if self.dialect.docbook() {
@@ -446,9 +455,10 @@ impl Write<'_> {
         if self.dialect == Dialect::Tei {
             let mut attrs = self.attr("url", &target.url) + &self.id(&a.id);
             // Pandoc 3.13 writes each valid length in CSS form, for example
-            // `50.0%` or `7px`, and drops an invalid length.
+            // `50.0%` or `7px`, and drops an invalid length. Weavon also
+            // drops an infinite length, which Pandoc writes as `Infinity`.
             for key in ["width", "height"] {
-                if let Some(value) = a.get(key).and_then(Dimension::parse) {
+                if let Some(value) = a.get(key).and_then(Dimension::parse_finite) {
                     attrs.push_str(&self.attr(key, &value.css()));
                 }
             }

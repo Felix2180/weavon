@@ -1146,3 +1146,92 @@ fn jats_keeps_nested_references_in_their_section() {
     assert!(output.contains("<title>Sources</title>\n    <ref-list>"));
     assert!(output.contains("<mixed-citation>Entry.</mixed-citation>"));
 }
+
+#[test]
+fn tei_image_lengths_are_never_infinite() {
+    use weavon_ast::{Attr, Block, Inline, Target};
+    let digits = "9".repeat(400);
+    let large = format!("1{}in", "9".repeat(300));
+    let image = |key: &str, value: &str| {
+        Block::Para(vec![Inline::image(
+            Attr::new("", Vec::new(), vec![(key.into(), value.into())]),
+            Vec::new(),
+            Target::new("a.png", ""),
+        )])
+    };
+    let doc = Pandoc {
+        blocks: vec![
+            image("width", &format!("{digits}in")),
+            image("width", &format!("{digits}%")),
+            image("height", &large),
+        ],
+        ..Pandoc::default()
+    };
+    let xml = write("tei", &doc, &mut Context::pure()).unwrap();
+    assert!(!xml.contains("Infinity"), "{xml}");
+    // Pandoc 3.13 writes each digit of a large finite length.
+    assert!(
+        xml.contains(&format!("height=\"2{}in\"", "0".repeat(300))),
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<graphic url=\"a.png\" />").count(), 2, "{xml}");
+}
+
+#[test]
+fn fb2_small_capitals_show_in_capitals() {
+    use weavon_ast::{Attr, Block, Inline, Target};
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::SmallCaps(vec![
+            Inline::Str("ab".into()),
+            Inline::Emph(vec![Inline::SmallCaps(vec![Inline::Str("cd".into())])]),
+            Inline::Str("ef".into()),
+            Inline::Image(Box::new((
+                Attr::default(),
+                vec![Inline::Str("alt".into())],
+                Target::new("missing.png", ""),
+            ))),
+        ])])],
+        ..Pandoc::default()
+    };
+    let xml = write("fb2", &doc, &mut Context::pure()).unwrap();
+    assert!(xml.contains("AB<emphasis>CD</emphasis>EF"), "{xml}");
+    assert!(xml.contains("ALT"), "{xml}");
+    // The flag ends with the small capitals.
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::SmallCaps(vec![Inline::Str("x".into())]),
+            Inline::Str("y".into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let xml = write("fb2", &doc, &mut Context::pure()).unwrap();
+    assert!(xml.contains("Xy"), "{xml}");
+}
+
+#[test]
+fn fb2_nested_small_capitals_take_linear_time() {
+    use std::time::{Duration, Instant};
+    use weavon_ast::{Block, Inline};
+    // Each level copied and walked its whole subtree: quadratic work.
+    let worker = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let mut inline = Inline::Str("z".into());
+            for _ in 0..3000 {
+                inline = Inline::SmallCaps(vec![Inline::Str("a".into()), inline]);
+            }
+            let doc = Pandoc {
+                blocks: vec![Block::Para(vec![inline])],
+                ..Pandoc::default()
+            };
+            let mut context = Context::pure();
+            context.limits.max_nesting_depth = 10_000;
+            let start = Instant::now();
+            let xml = write("fb2", &doc, &mut context).unwrap();
+            assert!(xml.contains(&format!("{}Z", "A".repeat(3000))));
+            start.elapsed()
+        })
+        .unwrap();
+    let elapsed = worker.join().unwrap();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}

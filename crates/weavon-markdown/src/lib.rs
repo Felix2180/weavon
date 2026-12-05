@@ -147,6 +147,8 @@ fn parse(text: &str, mut parser: block::Parser, context: &mut Context) -> Result
             .saturating_add(4 << 20),
     );
     parser.deadline = context.deadline();
+    parser.cancel = context.cancel_token().cloned();
+    parser.max_table_cells = context.limits.max_table_cells;
     parser.track_spans = context.track_source_spans();
     let result = parser.parse_document(text);
     if let Ok(doc) = &result {

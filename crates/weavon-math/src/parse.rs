@@ -369,21 +369,7 @@ impl Parser {
                 None if matches!(stop, Stop::End | Stop::Right) => break,
                 None => {
                     let start = items.is_empty() && over.is_none();
-                    if stop == Stop::Brace && start {
-                        let expected = if starts_with_space {
-                            format!(r#"space, {BRACE_START_TOKENS}, white space or "}}""#)
-                        } else {
-                            format!(r#"white space, {BRACE_START_TOKENS} or "}}""#)
-                        };
-                        return self.fail(format!("unexpected eof\n  expecting {expected}"));
-                    }
-                    let expecting = match stop {
-                        Stop::Brace => EXPECTING_BRACE_AFTER,
-                        Stop::Bracket => EXPECTING_BRACKET,
-                        Stop::Cell => EXPECTING_CELL,
-                        _ => return self.fail("unexpected eof"),
-                    };
-                    return self.fail(format!("unexpected eof\n  {expecting}"));
+                    return self.list_eof(stop, start, starts_with_space);
                 }
                 Some('}') if stop == Stop::Brace => {
                     self.pos += 1;
@@ -400,18 +386,7 @@ impl Parser {
                 Some('&') if stop == Stop::Cell => break,
                 Some(c @ ('}' | '&' | '$' | '#' | '"')) => {
                     let start = items.is_empty() && over.is_none();
-                    return match stop {
-                        Stop::End if start => {
-                            self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_START}"))
-                        }
-                        Stop::End => {
-                            self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_AFTER}"))
-                        }
-                        Stop::Dollar => {
-                            self.fail(format!("unexpected \"{c}\"\n  {EXPECTING_DOLLAR}"))
-                        }
-                        _ => self.unexpected(),
-                    };
+                    return self.list_stray(stop, start, c);
                 }
                 Some('\\') => {
                     if stop == Stop::Cell && (self.peek_at(1) == Some('\\') || self.at_word("end"))
@@ -432,17 +407,7 @@ impl Parser {
                     if stop == Stop::Cell && self.at_word("hline") {
                         self.pos += 6;
                     } else if stop == Stop::Right && self.at_word("middle") {
-                        self.pos += 7;
-                        let after = self.pos;
-                        let delimiter = match self.delimiter(false)? {
-                            Delimiter::Missing => {
-                                self.pos = after;
-                                return self.unknown("middle");
-                            }
-                            Delimiter::Invisible => Text::default(),
-                            Delimiter::Visible(text) => text,
-                        };
-                        items.push(Exp::Middle(delimiter));
+                        items.push(self.middle()?);
                     } else if self.style_switch(stop)? {
                         continue;
                     } else if let Some(infix) = self.infix() {
@@ -459,30 +424,51 @@ impl Parser {
             }
         }
         self.depth -= 1;
-        let Some((num, infix)) = over else {
-            // A list of one group is the list of the group.
-            return Ok(match items.pop() {
-                Some(Exp::Group(inner)) if items.is_empty() => inner,
-                Some(other) => {
-                    items.push(other);
-                    items
-                }
-                None => items,
-            });
+        Ok(finish_list(items, over))
+    }
+
+    /// The error at the end of the input inside a list.
+    fn list_eof<T>(&self, stop: Stop, start: bool, starts_with_space: bool) -> Parsed<T> {
+        if stop == Stop::Brace && start {
+            let expected = if starts_with_space {
+                format!(r#"space, {BRACE_START_TOKENS}, white space or "}}""#)
+            } else {
+                format!(r#"white space, {BRACE_START_TOKENS} or "}}""#)
+            };
+            return self.fail(format!("unexpected eof\n  expecting {expected}"));
+        }
+        let expecting = match stop {
+            Stop::Brace => EXPECTING_BRACE_AFTER,
+            Stop::Bracket => EXPECTING_BRACKET,
+            Stop::Cell => EXPECTING_CELL,
+            _ => return self.fail("unexpected eof"),
         };
-        let frac = Exp::Frac {
-            num: Box::new(single(num)),
-            den: Box::new(single(items)),
-            line: infix.line,
+        self.fail(format!("unexpected eof\n  {expecting}"))
+    }
+
+    /// The error of a character `c` that cannot stand in a list.
+    fn list_stray<T>(&self, stop: Stop, start: bool, c: char) -> Parsed<T> {
+        match stop {
+            Stop::End if start => self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_START}")),
+            Stop::End => self.fail(format!("unexpected '{c}'\n  {EXPECTING_END_AFTER}")),
+            Stop::Dollar => self.fail(format!("unexpected \"{c}\"\n  {EXPECTING_DOLLAR}")),
+            _ => self.unexpected(),
+        }
+    }
+
+    /// A `\middle` delimiter, after the backslash.
+    fn middle(&mut self) -> Parsed<Exp> {
+        self.pos += 7;
+        let after = self.pos;
+        let delimiter = match self.delimiter(false)? {
+            Delimiter::Missing => {
+                self.pos = after;
+                return self.unknown("middle");
+            }
+            Delimiter::Invisible => Text::default(),
+            Delimiter::Visible(text) => text,
         };
-        Ok(vec![match infix.fence {
-            None => frac,
-            Some((open, close)) => Exp::Fenced {
-                open: Some(Text::const_new(open)),
-                body: vec![frac],
-                close: Some(Text::const_new(close)),
-            },
-        }])
+        Ok(Exp::Middle(delimiter))
     }
 
     fn scripted(&mut self) -> Parsed<Exp> {
@@ -510,10 +496,25 @@ impl Parser {
         let Some(marker) = self.script_marker() else {
             return Ok(base);
         };
-        let side = marker.side();
         let arg = self.read_script(marker)?;
         self.skip_space();
-        let other = self.other_script(side)?;
+        let other = self.other_script(marker.side())?;
+        self.attach_scripts(base, empty, limits, marker, (arg, other))
+    }
+
+    /// Attaches the first script and the script on the other side to `base`,
+    /// and reads the scripts after them.
+    /// It is separate from [`Parser::scripts_on`], which is on the stack
+    /// once for each nested script.
+    fn attach_scripts(
+        &mut self,
+        base: Exp,
+        empty: bool,
+        limits: Option<bool>,
+        marker: ScriptMarker,
+        (arg, other): (Exp, Option<Exp>),
+    ) -> Parsed<Exp> {
+        let side = marker.side();
         let pair = other.is_some();
         let arg = if !pair && matches!(marker, ScriptMarker::Argument(_)) {
             self.nested_script(arg, side)?
@@ -771,6 +772,35 @@ impl Parser {
             Err(failure) => Err(failure),
         }
     }
+}
+
+/// The items of a list, with the fraction of an infix command such as
+/// `\over` when the list has one.
+fn finish_list(mut items: Vec<Exp>, over: Option<(Vec<Exp>, &'static Infix)>) -> Vec<Exp> {
+    let Some((num, infix)) = over else {
+        // A list of one group is the list of the group.
+        return match items.pop() {
+            Some(Exp::Group(inner)) if items.is_empty() => inner,
+            Some(other) => {
+                items.push(other);
+                items
+            }
+            None => items,
+        };
+    };
+    let frac = Exp::Frac {
+        num: Box::new(single(num)),
+        den: Box::new(single(items)),
+        line: infix.line,
+    };
+    vec![match infix.fence {
+        None => frac,
+        Some((open, close)) => Exp::Fenced {
+            open: Some(Text::const_new(open)),
+            body: vec![frac],
+            close: Some(Text::const_new(close)),
+        },
+    }]
 }
 
 /// The class of a character that is not ASCII. `None`: the crate has no

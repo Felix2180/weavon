@@ -168,7 +168,30 @@ pub(crate) fn call(
                 None => Value::Nil,
             }])
         }
-        "shell_command" => text(&os.shell_command(&path(0, "command")?)),
+        "shell_command" => match os.shell_command(&path(0, "command")?) {
+            Some(command) => text(&command),
+            None => Ok(vec![Value::Nil]),
+        },
+        "run_shell" => {
+            // The `os.execute` and `io.popen` of a `with_environment` call on
+            // Windows: the result of `os.execute` and the output.
+            let command = path(0, "command")?;
+            let input = call.optional(1, "input", |v| bytes(cx, v))?;
+            let output = os
+                .run_shell(&command, input.as_deref(), truthy(2))
+                .map_err(|e| PeekError::Thrown(e.to_string()))?;
+            let (ok, kind, code) = match output.exit_code {
+                0 => (Value::Boolean(true), "exit", 0),
+                code if code < 0 => (Value::Nil, "signal", -code),
+                code => (Value::Nil, "exit", code),
+            };
+            Ok(vec![
+                ok,
+                push::text(lua, kind)?,
+                Value::Integer(i64::from(code)),
+                Value::String(lua.create_string(&output.stdout)?),
+            ])
+        }
         "with_working_directory" => {
             let directory = path(0, "directory")?;
             callback(&call, 1)?;

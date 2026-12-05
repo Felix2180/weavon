@@ -31,6 +31,10 @@ pub(super) struct Resources {
     layout: Vec<String>,
     pub(super) next_index: usize,
     added_bytes: u64,
+    /// The text width in inches of the page layout of the reference
+    /// `styles.xml`. `None`: the conversion has no reference styles, and the
+    /// default reference gives 6.5 inches.
+    pub(super) text_width: Option<f64>,
 }
 
 /// The entries of the reference document when the conversion has none.
@@ -198,6 +202,9 @@ fn reference(
             Error::Parse(format!("Could not parse reference-doc {path:?}: {error}").into())
         })?;
         let styles = archive.read("styles.xml").map_err(zip_error)?;
+        resources.text_width = styles
+            .as_deref()
+            .map(|styles| super::resources::text_width(styles, context));
         resources.layout = archive
             .entry_names()
             .into_iter()
@@ -224,7 +231,9 @@ fn reference(
     if let Some(dir) = data_dir {
         let path = format!("{dir}/odt/styles.xml");
         if is_file(context, &path) {
-            styles = Some(context.read_file_limited(&path, limit)?);
+            let bytes = context.read_file_limited(&path, limit)?;
+            resources.text_width = Some(super::resources::text_width(&bytes, context));
+            styles = Some(bytes);
         }
         if copy_parts {
             for name in ["manifest.rdf", "settings.xml"] {

@@ -1364,3 +1364,88 @@ fn pipe_table_inner_scans_abort_immediately_on_expired_deadline() {
     assert!(pipe_table(&pi_table_lines, &opts, &mut parser).is_none());
     assert_eq!(parser.checks, 8);
 }
+
+#[test]
+fn grid_table_scan_stops_inside_the_trace() {
+    /// Counts the stop checks and the cell parses. After `allowed` checks,
+    /// each check fails.
+    struct StopParser {
+        allowed: usize,
+        checks: usize,
+        cell_parses: usize,
+    }
+    impl CellParser for StopParser {
+        fn inlines(&mut self, _: &str) -> Vec<Inline> {
+            Vec::new()
+        }
+        fn blocks(&mut self, _: &str) -> Vec<Block> {
+            self.cell_parses += 1;
+            Vec::new()
+        }
+        fn attributes(&mut self, _: &str) -> Option<Attr> {
+            None
+        }
+        fn can_read(&mut self) -> bool {
+            self.checks += 1;
+            self.checks <= self.allowed
+        }
+    }
+
+    let columns = 5000;
+    let border = format!("+{}", "-+".repeat(columns));
+    let row = format!("|{}", "a|".repeat(columns));
+    let rule = format!("+{}", "=+".repeat(columns));
+    let lines = [&border, &row, &rule, &row, &border];
+    let characters: usize = lines.iter().map(|line| line.len() + 1).sum();
+
+    // The index reads each character twice, one check for each 64 units.
+    let index_checks = 2 * characters / 64 + 2;
+    let mut probe = StopParser {
+        allowed: usize::MAX,
+        checks: 0,
+        cell_parses: 0,
+    };
+    // A full parse: the checks before the first cell parse are the checks
+    // of the index and of the trace.
+    let trace_checks = {
+        struct Until<'a>(&'a mut StopParser, Option<usize>);
+        impl CellParser for Until<'_> {
+            fn inlines(&mut self, text: &str) -> Vec<Inline> {
+                self.0.inlines(text)
+            }
+            fn blocks(&mut self, text: &str) -> Vec<Block> {
+                self.1.get_or_insert(self.0.checks);
+                self.0.blocks(text)
+            }
+            fn attributes(&mut self, text: &str) -> Option<Attr> {
+                self.0.attributes(text)
+            }
+            fn can_read(&mut self) -> bool {
+                self.0.can_read()
+            }
+        }
+        let mut until = Until(&mut probe, None);
+        assert!(grid_table(&lines, &options(), &mut until).is_some());
+        until.1.unwrap_or(0)
+    };
+    assert!(
+        trace_checks > index_checks + 100,
+        "the trace makes too few checks: {trace_checks} after {index_checks}"
+    );
+
+    // Stop in the middle of the trace: after the index, before the first
+    // cell parse.
+    let allowed = (index_checks + trace_checks) / 2;
+    let mut stopped = StopParser {
+        allowed,
+        checks: 0,
+        cell_parses: 0,
+    };
+    assert!(grid_table(&lines, &options(), &mut stopped).is_none());
+    assert_eq!(
+        stopped.checks,
+        allowed + 1,
+        "the scan continued after the stop"
+    );
+    assert_eq!(stopped.cell_parses, 0, "the stop came after the trace");
+}

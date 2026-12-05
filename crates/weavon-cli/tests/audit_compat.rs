@@ -94,4 +94,10 @@ fn native_mode_keeps_the_span_anchors() {
         "a \u{200b}y<x> b\n"
     );
     assert_eq!(native(&["-t", "asciidoc"], "c []{#e} d\n"), "c [[e]] d\n");
+    // Native mode keeps the Org anchor of an empty span with classes or
+    // attributes; Pandoc 3.13 drops it.
+    assert_eq!(
+        native(&["-t", "org"], "a []{#e .c} b []{#f k=v} c\n"),
+        "a <<e>> b <<f>> c\n"
+    );
 }
