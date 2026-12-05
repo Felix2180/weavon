@@ -102,10 +102,14 @@ impl FromIterator<char> for CharSet {
 pub(crate) struct WordSet {
     /// The words, one after another.
     text: Box<str>,
-    /// The byte range of a word in `text` for each used slot, and
-    /// [`EMPTY_SLOT`] for each other slot. The length is a power of two,
-    /// and at least half of the slots are empty.
+    /// The byte range of a word in `text`. When `hashed` is true, this is a
+    /// power-of-two open-addressing table with [`EMPTY_SLOT`] for unused slots
+    /// and a bounded probe length; otherwise it holds the sorted ranges for
+    /// binary search.
     slots: Box<[(u32, u32)]>,
+    /// True when `slots` is an open-addressing hash table; false when a long
+    /// probe chain fell back to a sorted slice.
+    hashed: bool,
     /// True when the words are stored case-folded and a test folds the
     /// word first.
     folded: bool,
@@ -142,6 +146,11 @@ fn word_hash(word: &[u8]) -> u64 {
     h ^ h >> 32
 }
 
+/// Maximum probe length allowed in [`WordSet::slots`] before falling back to
+/// sorted binary search so adversarial keyword collisions stay O(n) to build
+/// and O(log n) to query.
+const MAX_WORD_PROBES: usize = 16;
+
 impl WordSet {
     /// A set that compares words as they are. `words` are sorted and
     /// distinct, so equal sets get equal tables.
@@ -160,6 +169,8 @@ impl WordSet {
         let mut text = String::with_capacity(words.iter().map(|w| w.as_ref().len()).sum());
         let mut slots = vec![EMPTY_SLOT; (words.len() * 2).next_power_of_two()];
         let mask = slots.len() - 1;
+        let mut hashed = true;
+        let mut ordered = Vec::new();
         for word in words.iter().map(AsRef::as_ref) {
             lengths |= length_bit(word);
             firsts |= first_bit(word);
@@ -171,17 +182,47 @@ impl WordSet {
                 break;
             };
             text.push_str(word);
-            let mut i = word_hash(word.as_bytes()) as usize & mask;
-            while slots.get(i).is_some_and(|slot| *slot != EMPTY_SLOT) {
-                i = (i + 1) & mask;
-            }
-            if let Some(slot) = slots.get_mut(i) {
-                *slot = (start, end);
+            if hashed {
+                let mut i = word_hash(word.as_bytes()) as usize & mask;
+                let mut probes = 0usize;
+                while slots.get(i).is_some_and(|slot| *slot != EMPTY_SLOT) {
+                    probes += 1;
+                    if probes >= MAX_WORD_PROBES {
+                        hashed = false;
+                        break;
+                    }
+                    i = (i + 1) & mask;
+                }
+                if hashed {
+                    if let Some(slot) = slots.get_mut(i) {
+                        *slot = (start, end);
+                    }
+                    continue;
+                }
+                // Rebuild the sorted range list from the already-written words.
+                ordered.reserve(words.len());
+                let mut pos = 0u32;
+                for prev in words.iter().map(AsRef::as_ref) {
+                    let next = pos + prev.len() as u32;
+                    ordered.push((pos, next));
+                    pos = next;
+                    if pos == end {
+                        break;
+                    }
+                }
+            } else {
+                ordered.push((start, end));
             }
         }
+        let table = if hashed {
+            slots.into_boxed_slice()
+        } else {
+            ordered.into_boxed_slice()
+        };
         WordSet {
             text: text.into_boxed_str(),
-            slots: slots.into_boxed_slice(),
+            slots: table,
+            hashed,
             folded,
             lengths,
             firsts,
@@ -191,17 +232,32 @@ impl WordSet {
     /// The number of words.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| **slot != EMPTY_SLOT)
-            .count()
+        if self.hashed {
+            self.slots
+                .iter()
+                .filter(|slot| **slot != EMPTY_SLOT)
+                .count()
+        } else {
+            self.slots.len()
+        }
     }
 
     /// Tests whether the set holds `word`, as it is.
     fn holds(&self, word: &str) -> bool {
+        if !self.hashed {
+            return self
+                .slots
+                .binary_search_by(|&(start, end)| {
+                    self.text
+                        .get(start as usize..end as usize)
+                        .unwrap_or("")
+                        .cmp(word)
+                })
+                .is_ok();
+        }
         let mask = self.slots.len() - 1;
         let mut i = word_hash(word.as_bytes()) as usize & mask;
-        // At least one slot is empty, so the search ends.
+        // At least one slot is empty, so the search ends within MAX_WORD_PROBES.
         while let Some(&(start, end)) = self.slots.get(i) {
             if (start, end) == EMPTY_SLOT {
                 return false;
