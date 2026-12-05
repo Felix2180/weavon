@@ -1,0 +1,979 @@
+//! Mustache-style template compiler and renderer for `weavon merge`.
+//!
+//! Supports:
+//! - Variable interpolation: `{{field}}`, `{{customer.name}}`, `{{this}}`,
+//!   `{{../field}}`, `{{@index}}`, `{{@row}}`, `{{@first}}`, `{{@last}}`,
+//!   `{{@count}}`, `{{@key}}`, and built-in `{{slug}}` fallback.
+//! - Filters / helpers: `{{name | slug}}`, `{{name | upper}}`, `{{name | lower}}`,
+//!   `{{name | trim}}` (and helper syntax `{{slug name}}`).
+//! - Conditionals: `{{#if field}}...{{else}}...{{/if}}` and
+//!   `{{#unless field}}...{{else}}...{{/unless}}`.
+//! - Repeating sections: `{{#each items}}...{{else}}...{{/each}}`.
+//! - Comments: `{{! comment }}`, escaped braces: `\{{`, and Mustache
+//!   standalone block-tag line stripping so Markdown tables and lists stay
+//!   intact inside loops and conditionals.
+
+use std::borrow::Cow;
+
+use weavon::{Error, Result};
+
+use super::data::{MergeRow, MergeValue};
+
+/// Maximum nesting depth of template blocks (`#if`, `#unless`, `#each`).
+const MAX_TEMPLATE_DEPTH: usize = 64;
+/// Maximum rendered output size per document (64 MiB) to guard against
+/// exponential expansion bombs.
+pub(super) const MAX_RENDERED_BYTES: usize = 64 << 20;
+
+/// Built-in text filters applicable to interpolated expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Slug,
+    Upper,
+    Lower,
+    Trim,
+}
+
+impl Filter {
+    fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "slug" => Some(Self::Slug),
+            "upper" | "uppercase" => Some(Self::Upper),
+            "lower" | "lowercase" => Some(Self::Lower),
+            "trim" => Some(Self::Trim),
+            _ => None,
+        }
+    }
+
+    fn apply(self, text: &str) -> String {
+        match self {
+            Self::Slug => slugify_text(text),
+            Self::Upper => text.to_uppercase(),
+            Self::Lower => text.to_lowercase(),
+            Self::Trim => text.trim().to_owned(),
+        }
+    }
+}
+
+/// A parsed path expression with optional pipe filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Expr {
+    /// Number of `../` parent-scope hops.
+    parent_hops: usize,
+    /// Path segments (e.g. `["customer", "name"]`, `["@index"]`, or empty for `this`/`.`).
+    segments: Vec<String>,
+    /// Filters applied left-to-right to the rendered text.
+    filters: Vec<Filter>,
+}
+
+/// A compiled template AST node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Node {
+    Text(String),
+    Var(Expr),
+    If {
+        cond: Expr,
+        then_branch: Vec<Node>,
+        else_branch: Vec<Node>,
+    },
+    Unless {
+        cond: Expr,
+        then_branch: Vec<Node>,
+        else_branch: Vec<Node>,
+    },
+    Each {
+        expr: Expr,
+        body: Vec<Node>,
+        else_branch: Vec<Node>,
+    },
+}
+
+/// A compiled Mustache-style template reusable across worker threads.
+#[derive(Debug, Clone)]
+pub(super) struct CompiledTemplate {
+    nodes: Vec<Node>,
+}
+
+/// Context metadata for a single row render.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RowContext<'a> {
+    /// The row's fields.
+    pub(super) row: &'a MergeRow,
+    /// Zero-based index of this row in the dataset.
+    pub(super) index: usize,
+    /// Total number of rows in the dataset.
+    pub(super) total: usize,
+}
+
+impl CompiledTemplate {
+    /// Parses and validates `source` into a compiled template AST.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Parse`] on unclosed tags, mismatched closing blocks,
+    /// invalid expressions/filters, or excessive nesting depth.
+    pub(super) fn compile(source: &str, name: &str) -> Result<Self> {
+        let tokens = tokenize(source, name)?;
+        let mut cursor = 0usize;
+        let nodes = parse_nodes(&tokens, &mut cursor, None, 0, name)?;
+        if let Some(extra) = tokens.get(cursor) {
+            return Err(Error::Parse(
+                format!(
+                    "weavon merge: template '{name}' line {}: unexpected tag '{}'.",
+                    extra.line, extra.raw
+                )
+                .into(),
+            ));
+        }
+        Ok(Self { nodes })
+    }
+
+    /// Renders this template against one dataset row within `max_bytes`.
+    pub(super) fn render(&self, ctx: RowContext<'_>, max_bytes: usize) -> Result<String> {
+        let root_val = MergeValue::Map(ctx.row.clone());
+        let mut frames = vec![Frame {
+            value: &root_val,
+            index: ctx.index,
+            total: ctx.total,
+            key: None,
+        }];
+        let mut out = String::new();
+        render_nodes(&self.nodes, &mut frames, ctx, &mut out, max_bytes)?;
+        Ok(out)
+    }
+}
+
+#[derive(Debug)]
+struct Token {
+    kind: TokenKind,
+    line: usize,
+    raw: String,
+}
+
+#[derive(Debug)]
+enum TokenKind {
+    Text(String),
+    Var(String),
+    OpenIf(String),
+    OpenUnless(String),
+    OpenEach(String),
+    Else,
+    Close(String),
+    Comment,
+}
+
+impl TokenKind {
+    fn is_block_or_comment(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenIf(_)
+                | Self::OpenUnless(_)
+                | Self::OpenEach(_)
+                | Self::Else
+                | Self::Close(_)
+                | Self::Comment
+        )
+    }
+}
+
+/// Tokenizes `source` into text and mustache tags, applying Mustache
+/// standalone block-tag line stripping.
+fn tokenize(source: &str, name: &str) -> Result<Vec<Token>> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let bytes = source.as_bytes();
+    let mut pos = 0usize;
+    let mut line = 1usize;
+
+    while pos < bytes.len() {
+        // Escaped opening braces `\{{` render as literal `{{`.
+        if bytes[pos] == b'\\' && bytes.get(pos + 1..pos + 3) == Some(b"{{") {
+            push_text(&mut tokens, "{{", line);
+            pos += 3;
+            continue;
+        }
+        if bytes.get(pos..pos + 2) != Some(b"{{") {
+            let start = pos;
+            while pos < bytes.len() {
+                if bytes[pos] == b'\\' && bytes.get(pos + 1..pos + 3) == Some(b"{{") {
+                    break;
+                }
+                if bytes.get(pos..pos + 2) == Some(b"{{") {
+                    break;
+                }
+                if bytes[pos] == b'\n' {
+                    line += 1;
+                }
+                pos += 1;
+            }
+            push_text(&mut tokens, &source[start..pos], line);
+            continue;
+        }
+
+        let tag_line = line;
+        let triple = bytes.get(pos..pos + 3) == Some(b"{{{");
+        let open_len = if triple { 3 } else { 2 };
+        let close_pat = if triple { "}}}" } else { "}}" };
+        let search_start = pos + open_len;
+        let Some(rel_end) = source[search_start..].find(close_pat) else {
+            return Err(Error::Parse(
+                format!("weavon merge: template '{name}' line {tag_line}: unclosed '{{{{' tag.")
+                    .into(),
+            ));
+        };
+        let inner_raw = &source[search_start..search_start + rel_end];
+        let after_tag = search_start + rel_end + close_pat.len();
+        line += inner_raw.bytes().filter(|&b| b == b'\n').count();
+
+        let trim_left = inner_raw.starts_with('~');
+        let trim_right = inner_raw.ends_with('~');
+        let inner = inner_raw
+            .strip_prefix('~')
+            .unwrap_or(inner_raw)
+            .strip_suffix('~')
+            .unwrap_or_else(|| inner_raw.strip_prefix('~').unwrap_or(inner_raw))
+            .trim();
+
+        let kind = classify_tag(inner, tag_line, name)?;
+        let raw_display = format!("{{{{{inner}}}}}");
+
+        if trim_left {
+            trim_trailing_whitespace(&mut tokens);
+        }
+
+        // Check Mustache standalone line rules for block tags and comments.
+        let standalone = !trim_left
+            && !trim_right
+            && kind.is_block_or_comment()
+            && is_line_start_spaces(&tokens)
+            && standalone_line_tail(&source[after_tag..]).is_some();
+
+        if standalone {
+            strip_trailing_line_spaces(&mut tokens);
+            if let Some(consume) = standalone_line_tail(&source[after_tag..]) {
+                line += source[after_tag..after_tag + consume]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count();
+                pos = after_tag + consume;
+            } else {
+                pos = after_tag;
+            }
+        } else {
+            pos = after_tag;
+            if trim_right {
+                while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                    if bytes[pos] == b'\n' {
+                        line += 1;
+                    }
+                    pos += 1;
+                }
+            }
+        }
+
+        if !matches!(kind, TokenKind::Comment) {
+            tokens.push(Token {
+                kind,
+                line: tag_line,
+                raw: raw_display,
+            });
+        }
+    }
+
+    Ok(tokens)
+}
+
+fn classify_tag(inner: &str, line: usize, name: &str) -> Result<TokenKind> {
+    if inner.is_empty() {
+        return Err(Error::Parse(
+            format!("weavon merge: template '{name}' line {line}: empty '{{{{}}}}' tag.").into(),
+        ));
+    }
+    if inner.starts_with('!') {
+        return Ok(TokenKind::Comment);
+    }
+    if inner == "else" {
+        return Ok(TokenKind::Else);
+    }
+    if let Some(rest) = inner.strip_prefix('#') {
+        let rest = rest.trim();
+        let (kw, arg) = split_keyword(rest);
+        let arg = arg.trim();
+        return match kw {
+            "if" => {
+                if arg.is_empty() {
+                    return Err(Error::Parse(
+                        format!(
+                            "weavon merge: template '{name}' line {line}: '#if' requires an expression."
+                        )
+                        .into(),
+                    ));
+                }
+                Ok(TokenKind::OpenIf(arg.to_owned()))
+            }
+            "unless" => {
+                if arg.is_empty() {
+                    return Err(Error::Parse(
+                        format!(
+                            "weavon merge: template '{name}' line {line}: '#unless' requires an expression."
+                        )
+                        .into(),
+                    ));
+                }
+                Ok(TokenKind::OpenUnless(arg.to_owned()))
+            }
+            "each" => {
+                if arg.is_empty() {
+                    return Err(Error::Parse(
+                        format!(
+                            "weavon merge: template '{name}' line {line}: '#each' requires a collection expression."
+                        )
+                        .into(),
+                    ));
+                }
+                Ok(TokenKind::OpenEach(arg.to_owned()))
+            }
+            other => Err(Error::Parse(
+                format!(
+                    "weavon merge: template '{name}' line {line}: unknown block helper '#{other}'. Supported: #if, #unless, #each."
+                )
+                .into(),
+            )),
+        };
+    }
+    if let Some(rest) = inner.strip_prefix('/') {
+        let kw = rest.trim();
+        if !matches!(kw, "if" | "unless" | "each") {
+            return Err(Error::Parse(
+                format!(
+                    "weavon merge: template '{name}' line {line}: unknown closing tag '/{kw}'."
+                )
+                .into(),
+            ));
+        }
+        return Ok(TokenKind::Close(kw.to_owned()));
+    }
+    Ok(TokenKind::Var(inner.to_owned()))
+}
+
+fn split_keyword(input: &str) -> (&str, &str) {
+    match input.find(char::is_whitespace) {
+        Some(idx) => (&input[..idx], &input[idx..]),
+        None => (input, ""),
+    }
+}
+
+fn push_text(tokens: &mut Vec<Token>, text: &str, line: usize) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Token {
+        kind: TokenKind::Text(existing),
+        ..
+    }) = tokens.last_mut()
+    {
+        existing.push_str(text);
+    } else {
+        tokens.push(Token {
+            kind: TokenKind::Text(text.to_owned()),
+            line,
+            raw: String::new(),
+        });
+    }
+}
+
+fn trim_trailing_whitespace(tokens: &mut [Token]) {
+    if let Some(Token {
+        kind: TokenKind::Text(text),
+        ..
+    }) = tokens.last_mut()
+    {
+        let trimmed_len = text.trim_end().len();
+        text.truncate(trimmed_len);
+    }
+}
+
+/// Returns `true` if there is nothing other than horizontal spaces/tabs since
+/// the start of the current line (or start of template).
+fn is_line_start_spaces(tokens: &[Token]) -> bool {
+    for token in tokens.iter().rev() {
+        match &token.kind {
+            TokenKind::Text(text) => {
+                if let Some(nl) = text.rfind('\n') {
+                    return text[nl + 1..].bytes().all(|b| b == b' ' || b == b'\t');
+                }
+                if !text.bytes().all(|b| b == b' ' || b == b'\t') {
+                    return false;
+                }
+            }
+            // A previous standalone block tag already consumed its own newline,
+            // so we are at the start of a fresh line.
+            TokenKind::OpenIf(_)
+            | TokenKind::OpenUnless(_)
+            | TokenKind::OpenEach(_)
+            | TokenKind::Else
+            | TokenKind::Close(_)
+            | TokenKind::Comment => return true,
+            TokenKind::Var(_) => return false,
+        }
+    }
+    true
+}
+
+/// Strips trailing horizontal spaces/tabs after the last `\n` in the previous
+/// text token.
+fn strip_trailing_line_spaces(tokens: &mut [Token]) {
+    if let Some(Token {
+        kind: TokenKind::Text(text),
+        ..
+    }) = tokens.last_mut()
+    {
+        let keep = match text.rfind('\n') {
+            Some(nl) => nl + 1,
+            None => 0,
+        };
+        if text[keep..].bytes().all(|b| b == b' ' || b == b'\t') {
+            text.truncate(keep);
+        }
+    }
+}
+
+/// If `rest` consists solely of optional spaces/tabs followed by `\r\n`, `\n`,
+/// or end-of-input, returns how many bytes to consume.
+fn standalone_line_tail(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i == bytes.len() {
+        Some(i)
+    } else if bytes[i] == b'\n' {
+        Some(i + 1)
+    } else if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+        Some(i + 2)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    If,
+    Unless,
+    Each,
+}
+
+impl BlockKind {
+    fn tag_name(self) -> &'static str {
+        match self {
+            Self::If => "if",
+            Self::Unless => "unless",
+            Self::Each => "each",
+        }
+    }
+}
+
+fn parse_nodes(
+    tokens: &[Token],
+    cursor: &mut usize,
+    stop_block: Option<BlockKind>,
+    depth: usize,
+    name: &str,
+) -> Result<Vec<Node>> {
+    if depth > MAX_TEMPLATE_DEPTH {
+        return Err(Error::Parse(
+            format!(
+                "weavon merge: template '{name}' exceeds maximum block nesting depth of {MAX_TEMPLATE_DEPTH}."
+            )
+            .into(),
+        ));
+    }
+    let mut nodes = Vec::new();
+    while let Some(token) = tokens.get(*cursor) {
+        match &token.kind {
+            TokenKind::Text(text) => {
+                if !text.is_empty() {
+                    nodes.push(Node::Text(text.clone()));
+                }
+                *cursor += 1;
+            }
+            TokenKind::Var(raw_expr) => {
+                let expr = parse_expr(raw_expr, token.line, name)?;
+                nodes.push(Node::Var(expr));
+                *cursor += 1;
+            }
+            TokenKind::OpenIf(raw_expr) => {
+                let open_line = token.line;
+                let cond = parse_expr(raw_expr, open_line, name)?;
+                *cursor += 1;
+                let (then_branch, else_branch) =
+                    parse_block_body(tokens, cursor, BlockKind::If, open_line, depth + 1, name)?;
+                nodes.push(Node::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                });
+            }
+            TokenKind::OpenUnless(raw_expr) => {
+                let open_line = token.line;
+                let cond = parse_expr(raw_expr, open_line, name)?;
+                *cursor += 1;
+                let (then_branch, else_branch) = parse_block_body(
+                    tokens,
+                    cursor,
+                    BlockKind::Unless,
+                    open_line,
+                    depth + 1,
+                    name,
+                )?;
+                nodes.push(Node::Unless {
+                    cond,
+                    then_branch,
+                    else_branch,
+                });
+            }
+            TokenKind::OpenEach(raw_expr) => {
+                let open_line = token.line;
+                let expr = parse_expr(raw_expr, open_line, name)?;
+                *cursor += 1;
+                let (body, else_branch) =
+                    parse_block_body(tokens, cursor, BlockKind::Each, open_line, depth + 1, name)?;
+                nodes.push(Node::Each {
+                    expr,
+                    body,
+                    else_branch,
+                });
+            }
+            TokenKind::Else | TokenKind::Close(_) => {
+                if stop_block.is_some() {
+                    return Ok(nodes);
+                }
+                return Err(Error::Parse(
+                    format!(
+                        "weavon merge: template '{name}' line {}: unexpected '{}'.",
+                        token.line, token.raw
+                    )
+                    .into(),
+                ));
+            }
+            TokenKind::Comment => {
+                *cursor += 1;
+            }
+        }
+    }
+    Ok(nodes)
+}
+
+fn parse_block_body(
+    tokens: &[Token],
+    cursor: &mut usize,
+    kind: BlockKind,
+    open_line: usize,
+    depth: usize,
+    name: &str,
+) -> Result<(Vec<Node>, Vec<Node>)> {
+    let primary = parse_nodes(tokens, cursor, Some(kind), depth, name)?;
+    let else_branch = if matches!(tokens.get(*cursor).map(|t| &t.kind), Some(TokenKind::Else)) {
+        *cursor += 1;
+        parse_nodes(tokens, cursor, Some(kind), depth, name)?
+    } else {
+        Vec::new()
+    };
+    match tokens.get(*cursor) {
+        Some(Token {
+            kind: TokenKind::Close(close_name),
+            line,
+            ..
+        }) if close_name == kind.tag_name() => {
+            *cursor += 1;
+            let _ = line;
+            Ok((primary, else_branch))
+        }
+        Some(Token { line, raw, .. }) => Err(Error::Parse(
+            format!(
+                "weavon merge: template '{name}' line {line}: expected '{{{{/{}}}}}' to close block opened on line {open_line}, found '{raw}'.",
+                kind.tag_name()
+            )
+            .into(),
+        )),
+        None => Err(Error::Parse(
+            format!(
+                "weavon merge: template '{name}' line {open_line}: unclosed '{{{{#{}}}}}' block.",
+                kind.tag_name()
+            )
+            .into(),
+        )),
+    }
+}
+
+fn parse_expr(raw: &str, line: usize, name: &str) -> Result<Expr> {
+    let mut parts = raw.split('|');
+    let head = parts.next().unwrap_or_default().trim();
+    if head.is_empty() {
+        return Err(Error::Parse(
+            format!("weavon merge: template '{name}' line {line}: empty expression.").into(),
+        ));
+    }
+
+    let mut filters = Vec::new();
+    // Support helper prefix syntax like `{{slug customer.name}}` or `{{upper name}}`.
+    let path_str = match head.split_once(char::is_whitespace) {
+        Some((first, rest)) => {
+            let rest = rest.trim();
+            if let Some(helper) = Filter::parse(first)
+                && !rest.is_empty()
+            {
+                filters.push(helper);
+                rest
+            } else {
+                return Err(Error::Parse(
+                    format!(
+                        "weavon merge: template '{name}' line {line}: invalid expression '{raw}'."
+                    )
+                    .into(),
+                ));
+            }
+        }
+        None => head,
+    };
+
+    for pipe in parts {
+        let filter_name = pipe.trim();
+        let filter = Filter::parse(filter_name).ok_or_else(|| {
+            Error::Parse(
+                format!(
+                    "weavon merge: template '{name}' line {line}: unknown filter '{filter_name}'. Supported: slug, upper, lower, trim."
+                )
+                .into(),
+            )
+        })?;
+        filters.push(filter);
+    }
+
+    let mut parent_hops = 0usize;
+    let mut rem = path_str;
+    while let Some(next) = rem.strip_prefix("../") {
+        parent_hops += 1;
+        rem = next;
+    }
+
+    let segments = if rem == "." || rem == "this" || rem.is_empty() {
+        Vec::new()
+    } else {
+        let rem = rem.strip_prefix("this.").unwrap_or(rem);
+        let segs: Vec<String> = rem.split('.').map(str::to_owned).collect();
+        if segs.iter().any(String::is_empty) {
+            return Err(Error::Parse(
+                format!(
+                    "weavon merge: template '{name}' line {line}: invalid field path '{path_str}'."
+                )
+                .into(),
+            ));
+        }
+        segs
+    };
+
+    Ok(Expr {
+        parent_hops,
+        segments,
+        filters,
+    })
+}
+
+struct Frame<'a> {
+    value: &'a MergeValue,
+    index: usize,
+    total: usize,
+    key: Option<&'a str>,
+}
+
+fn render_nodes(
+    nodes: &[Node],
+    frames: &mut Vec<Frame<'_>>,
+    row_ctx: RowContext<'_>,
+    out: &mut String,
+    max_bytes: usize,
+) -> Result<()> {
+    for node in nodes {
+        match node {
+            Node::Text(text) => push_bounded(out, text, max_bytes)?,
+            Node::Var(expr) => {
+                if let Some(val) = resolve_expr(expr, frames, row_ctx) {
+                    let mut text = val.to_display_string();
+                    for &filter in &expr.filters {
+                        text = filter.apply(&text);
+                    }
+                    push_bounded(out, &text, max_bytes)?;
+                }
+            }
+            Node::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let truthy = resolve_expr(cond, frames, row_ctx).is_some_and(|v| v.is_truthy());
+                if truthy {
+                    render_nodes(then_branch, frames, row_ctx, out, max_bytes)?;
+                } else {
+                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                }
+            }
+            Node::Unless {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let truthy = resolve_expr(cond, frames, row_ctx).is_some_and(|v| v.is_truthy());
+                if !truthy {
+                    render_nodes(then_branch, frames, row_ctx, out, max_bytes)?;
+                } else {
+                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                }
+            }
+            Node::Each {
+                expr,
+                body,
+                else_branch,
+            } => match resolve_expr(expr, frames, row_ctx) {
+                Some(Cow::Borrowed(MergeValue::List(items))) if !items.is_empty() => {
+                    let total = items.len();
+                    for (idx, item) in items.iter().enumerate() {
+                        frames.push(Frame {
+                            value: item,
+                            index: idx,
+                            total,
+                            key: None,
+                        });
+                        let res = render_nodes(body, frames, row_ctx, out, max_bytes);
+                        frames.pop();
+                        res?;
+                    }
+                }
+                Some(Cow::Borrowed(MergeValue::Map(entries))) if !entries.is_empty() => {
+                    let total = entries.len();
+                    for (idx, (k, v)) in entries.iter().enumerate() {
+                        frames.push(Frame {
+                            value: v,
+                            index: idx,
+                            total,
+                            key: Some(k.as_str()),
+                        });
+                        let res = render_nodes(body, frames, row_ctx, out, max_bytes);
+                        frames.pop();
+                        res?;
+                    }
+                }
+                _ => {
+                    render_nodes(else_branch, frames, row_ctx, out, max_bytes)?;
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+fn push_bounded(out: &mut String, piece: &str, max_bytes: usize) -> Result<()> {
+    if out
+        .len()
+        .checked_add(piece.len())
+        .is_none_or(|n| n > max_bytes)
+    {
+        return Err(Error::App(
+            format!("weavon merge: rendered document exceeds size budget of {max_bytes} bytes.")
+                .into(),
+        ));
+    }
+    out.push_str(piece);
+    Ok(())
+}
+
+fn resolve_expr<'a>(
+    expr: &Expr,
+    frames: &[Frame<'a>],
+    row_ctx: RowContext<'_>,
+) -> Option<Cow<'a, MergeValue>> {
+    if frames.is_empty() {
+        return None;
+    }
+    if expr.parent_hops > 0 {
+        let target_idx = frames.len().checked_sub(1 + expr.parent_hops)?;
+        let frame = frames.get(target_idx)?;
+        return resolve_in_frame(frame, &expr.segments);
+    }
+
+    if expr.segments.is_empty() {
+        return frames.last().map(|f| Cow::Borrowed(f.value));
+    }
+
+    let first = expr.segments[0].as_str();
+    if first.starts_with('@') && expr.segments.len() == 1 {
+        let frame = frames.last()?;
+        return resolve_meta_var(first, frame).map(Cow::Owned);
+    }
+
+    for frame in frames.iter().rev() {
+        if let Some(found) = resolve_in_frame(frame, &expr.segments) {
+            return Some(found);
+        }
+    }
+
+    // Built-in `{{slug}}` fallback when the dataset has no explicit `slug` field.
+    if expr.segments.len() == 1 && first == "slug" {
+        return Some(Cow::Owned(MergeValue::String(auto_slug(
+            row_ctx.row,
+            row_ctx.index,
+        ))));
+    }
+
+    None
+}
+
+fn resolve_in_frame<'a>(frame: &Frame<'a>, segments: &[String]) -> Option<Cow<'a, MergeValue>> {
+    if segments.is_empty() {
+        return Some(Cow::Borrowed(frame.value));
+    }
+    if segments.len() == 1 && segments[0].starts_with('@') {
+        return resolve_meta_var(&segments[0], frame).map(Cow::Owned);
+    }
+    let mut current = frame.value.get(&segments[0])?;
+    for seg in &segments[1..] {
+        current = current.get(seg)?;
+    }
+    Some(Cow::Borrowed(current))
+}
+
+fn resolve_meta_var(name: &str, frame: &Frame<'_>) -> Option<MergeValue> {
+    match name {
+        "@index" => Some(MergeValue::Number(frame.index.to_string())),
+        "@row" | "@number" => Some(MergeValue::Number((frame.index + 1).to_string())),
+        "@first" => Some(MergeValue::Bool(frame.index == 0)),
+        "@last" => Some(MergeValue::Bool(frame.index + 1 == frame.total)),
+        "@count" => Some(MergeValue::Number(frame.total.to_string())),
+        "@key" => frame.key.map(|k| MergeValue::String(k.to_owned())),
+        _ => None,
+    }
+}
+
+/// Converts arbitrary text into a lowercase ASCII URL/filename slug.
+pub(super) fn slugify_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+/// Computes a fallback slug from common title/name/id fields of a row.
+fn auto_slug(row: &MergeRow, index: usize) -> String {
+    for key in ["title", "name", "label", "subject", "id"] {
+        if let Some(val) = row.get(key).and_then(MergeValue::as_scalar_text) {
+            let slug = slugify_text(&val);
+            if !slug.is_empty() {
+                return slug;
+            }
+        }
+    }
+    format!("row-{index}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn sample_row() -> MergeRow {
+        let mut customer = BTreeMap::new();
+        customer.insert("name".into(), MergeValue::String("Acme Corp!".into()));
+        let mut item1 = BTreeMap::new();
+        item1.insert("name".into(), MergeValue::String("Widget".into()));
+        item1.insert("qty".into(), MergeValue::Number("2".into()));
+        let mut item2 = BTreeMap::new();
+        item2.insert("name".into(), MergeValue::String("Gadget".into()));
+        item2.insert("qty".into(), MergeValue::Number("5".into()));
+
+        let mut row = MergeRow::new();
+        row.insert("id".into(), MergeValue::String("INV-42".into()));
+        row.insert("name".into(), MergeValue::String("Ada Lovelace".into()));
+        row.insert("vip".into(), MergeValue::Bool(true));
+        row.insert("discount".into(), MergeValue::String(String::new()));
+        row.insert("customer".into(), MergeValue::Map(customer));
+        row.insert(
+            "items".into(),
+            MergeValue::List(vec![MergeValue::Map(item1), MergeValue::Map(item2)]),
+        );
+        row.insert(
+            "tags".into(),
+            MergeValue::List(vec![
+                MergeValue::String("rush".into()),
+                MergeValue::String("eu".into()),
+            ]),
+        );
+        row
+    }
+
+    #[test]
+    fn renders_nested_conditionals_loops_filters_and_markdown_table() {
+        let row = sample_row();
+        let src = "\
+# Invoice {{id}} for {{customer.name}} ({{slug}})
+
+{{#if vip}}
+**VIP** ({{name | upper}})
+{{else}}
+Standard
+{{/if}}
+{{#unless discount}}
+No discount applied.
+{{/unless}}
+
+| # | Item | Qty |
+|---|------|-----|
+{{#each items}}
+| {{@index}} | {{name}} | {{qty}} ({{../id}}) |
+{{/each}}
+
+Tags: {{#each tags}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+Escaped: \\{{literal}}
+";
+        let tpl = CompiledTemplate::compile(src, "invoice.md").unwrap_or_else(|e| {
+            assert!(e.to_string().is_empty(), "{e}");
+            CompiledTemplate { nodes: Vec::new() }
+        });
+        let rendered = tpl
+            .render(
+                RowContext {
+                    row: &row,
+                    index: 0,
+                    total: 1,
+                },
+                MAX_RENDERED_BYTES,
+            )
+            .unwrap_or_default();
+        assert!(rendered.contains("# Invoice INV-42 for Acme Corp! (ada-lovelace)"));
+        assert!(rendered.contains("**VIP** (ADA LOVELACE)"));
+        assert!(!rendered.contains("Standard"));
+        assert!(rendered.contains("No discount applied."));
+        assert!(rendered.contains(
+            "|---|------|-----|\n| 0 | Widget | 2 (INV-42) |\n| 1 | Gadget | 5 (INV-42) |\n"
+        ));
+        assert!(rendered.contains("Tags: rush, eu"));
+        assert!(rendered.contains("Escaped: {{literal}}"));
+    }
+
+    #[test]
+    fn rejects_unclosed_and_mismatched_blocks() {
+        assert!(CompiledTemplate::compile("{{#if x}}hi", "a.md").is_err());
+        assert!(CompiledTemplate::compile("{{#if x}}hi{{/each}}", "a.md").is_err());
+        assert!(CompiledTemplate::compile("{{else}}", "a.md").is_err());
+        assert!(CompiledTemplate::compile("{{unclosed", "a.md").is_err());
+        assert!(CompiledTemplate::compile("{{name | bogus}}", "a.md").is_err());
+    }
+}

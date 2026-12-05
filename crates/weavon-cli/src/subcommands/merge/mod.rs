@@ -1,0 +1,1208 @@
+//! `weavon merge`: data-driven batch document generation and mail merge.
+//!
+//! Renders one document per dataset row (CSV, TSV, JSON, YAML, or XLSX) from a
+//! Mustache-style template, converts each rendered document in parallel using
+//! `std::thread::scope`, and writes outputs atomically inside `--output-dir`.
+
+#![forbid(unsafe_code)]
+
+mod data;
+mod template;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use weavon::ast::json::JsonWriter;
+use weavon::ast::{MetaValue, Pandoc};
+use weavon::cache::{BatchCache, CachedHost};
+use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
+use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
+use weavon::include::{IncludeOptions, expand_includes};
+use weavon::{
+    CompatMode, ConfiguredNativeHost, Context, Error, Extension, FormatSpec, NetworkPolicy, Reader,
+    ReaderOptions, Result, Source, SourceMap, Sources, WriterOptions, default_extensions, formats,
+    sniff_format,
+};
+use weavon_templates::Val;
+
+use super::args::{Arg, Args};
+use super::batch::{output_extension, resolve_real_path, write_bytes_atomic};
+use super::document::{note, write_output};
+use crate::convert::{decode, format_from_extension, native_format_spec};
+use data::{DataLoadOptions, MAX_DATA_FILE_BYTES, MergeRow, MergeValue, load_rows};
+use template::{CompiledTemplate, MAX_RENDERED_BYTES, RowContext};
+
+/// Default maximum number of worker threads when `--jobs` is omitted.
+const MAX_DEFAULT_JOBS: usize = 8;
+/// Maximum byte length of a rendered `--filename` relative path.
+const MAX_FILENAME_BYTES: usize = 4_096;
+
+/// Usage text printed for `weavon merge --help`.
+pub(super) const USAGE: &str = "\
+Usage: weavon merge TEMPLATE --data DATA_FILE --output-dir DIR [OPTIONS]
+
+Generates one output document per row of DATA_FILE (CSV, TSV, JSON, YAML or
+XLSX) by rendering Mustache-style placeholders ({{field}}, {{customer.name}},
+{{#if ...}}...{{else}}...{{/if}}, {{#unless ...}}...{{/unless}},
+{{#each items}}...{{/each}}) in TEMPLATE and converting each row in parallel.
+
+Options:
+  -d, --data FILE          Dataset file (.csv, .tsv, .json, .yaml, .yml, .xlsx).
+      --data-format FMT    Override data format (csv, tsv, json, yaml, xlsx).
+      --sheet NAME         XLSX worksheet name or 1-based sheet index.
+      --range A1:Z99       XLSX cell range (for example A1:D50).
+      --output-dir DIR     Directory to write generated files into.
+      --filename PATTERN   Output filename template (default: row-{{@index}}.EXT).
+  -f, --from FORMAT        Input format of TEMPLATE (default: extension or sniff).
+  -t, --to FORMAT          Output format (default: inferred from filename or html).
+      --pdf-engine ENGINE  PDF engine for .pdf output (default: embedded).
+      --pdf-preset PRESET  Embedded PDF preset (article|report|book|letter|resume|slides).
+      --pdf-standard STD   Embedded PDF standard (none|a-2b|a-2u|ua-1).
+      --template PATH      Custom Pandoc/Weavon output layout template.
+      --css PATH           Stylesheet for HTML or embedded PDF output.
+  -s, --standalone         Write complete standalone documents.
+  -j, --jobs N             Worker threads (default: CPUs up to 8).
+      --keep-going         Continue rendering remaining rows after a row error.
+      --dry-run            Validate data, template and paths without writing files.
+      --sandbox            Disable external processes, network and filesystem reads.
+      --json               Write a machine-readable JSON summary to standard output.
+  -h, --help               Show this text.
+";
+
+const OPTIONS: &[&str] = &[
+    "data",
+    "data-format",
+    "sheet",
+    "range",
+    "output-dir",
+    "filename",
+    "from",
+    "to",
+    "pdf-engine",
+    "pdf-preset",
+    "pdf-standard",
+    "template",
+    "css",
+    "standalone",
+    "jobs",
+    "keep-going",
+    "dry-run",
+    "sandbox",
+    "json",
+];
+
+/// Parsed CLI options for `weavon merge`.
+#[derive(Debug, Default)]
+struct MergeCli {
+    template_path: Option<String>,
+    data_path: Option<String>,
+    data_format: Option<String>,
+    sheet: Option<String>,
+    range: Option<String>,
+    output_dir: Option<String>,
+    filename: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    pdf_engine: Option<String>,
+    pdf_preset: Option<String>,
+    pdf_standard: Option<String>,
+    layout_template: Option<String>,
+    css: Vec<String>,
+    standalone: bool,
+    jobs: Option<usize>,
+    keep_going: bool,
+    dry_run: bool,
+    sandbox: bool,
+    json: bool,
+}
+
+/// Pre-validated execution plan for one dataset row.
+struct RowPlan {
+    index: usize,
+    relative: String,
+    display_path: String,
+    output_path: PathBuf,
+    target_format: String,
+    stem: String,
+}
+
+/// Outcome of rendering one dataset row.
+struct RowResult {
+    index: usize,
+    display_path: String,
+    relative: String,
+    format: String,
+    bytes: usize,
+    error: Option<String>,
+}
+
+/// Shared immutable inputs passed to worker threads.
+struct RenderShared<'a> {
+    template_name: &'a str,
+    compiled_doc: &'a CompiledTemplate,
+    from: Option<&'a str>,
+    pdf_engine: &'a str,
+    pdf_preset: Option<&'a str>,
+    pdf_standard: Option<&'a str>,
+    custom_layout_template: Option<&'a weavon_templates::Template>,
+    css: &'a [String],
+    standalone: bool,
+    sandbox: bool,
+    offline: bool,
+    cache: &'a Arc<BatchCache>,
+}
+
+/// Sensitive metadata/variable keys that are never auto-populated from untrusted
+/// dataset rows when `--sandbox` is active.
+const SANDBOX_BLOCKED_ROW_KEYS: &[&str] = &[
+    "bibliography",
+    "cjkmainfont",
+    "csl",
+    "css",
+    "header-includes",
+    "include-after-body",
+    "include-before-body",
+    "include-in-header",
+    "mainfont",
+    "monofont",
+    "pdf-css",
+    "reference-doc",
+    "sansfont",
+];
+
+pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    let started = Instant::now();
+    let cli = parse_args(arguments)?;
+
+    let template_path = cli.template_path.as_deref().ok_or_else(|| {
+        Error::Option(
+            "weavon merge: specify a TEMPLATE input file.\nTry weavon merge --help for more information."
+                .into(),
+        )
+    })?;
+    let data_path = cli.data_path.as_deref().ok_or_else(|| {
+        Error::Option(
+            "weavon merge: specify a dataset with --data FILE.\nTry weavon merge --help for more information."
+                .into(),
+        )
+    })?;
+    let output_dir = cli.output_dir.as_deref().ok_or_else(|| {
+        Error::Option(
+            "weavon merge: specify an output directory with --output-dir DIR.\nTry weavon merge --help for more information."
+                .into(),
+        )
+    })?;
+
+    let pdf_engine = cli
+        .pdf_engine
+        .as_deref()
+        .unwrap_or(weavon_pdf::EMBEDDED_ENGINE);
+
+    // Load template and data upfront using bounded local reads.
+    let mut load_ctx = Context::new(Box::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled)));
+    load_ctx.set_compat_mode(CompatMode::Native);
+    load_ctx.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+
+    let template_bytes = read_local_file(
+        template_path,
+        usize::try_from(load_ctx.limits.max_input_size).unwrap_or(usize::MAX),
+        &mut load_ctx,
+    )?;
+    if template_bytes.contains(&0) {
+        return Err(Error::Parse(
+            format!("weavon merge: template '{template_path}' appears to be binary (contains NUL bytes).").into(),
+        ));
+    }
+    let template_source = decode(template_path, &template_bytes, &mut load_ctx);
+    let compiled_doc = CompiledTemplate::compile(&template_source, template_path)?;
+
+    let data_bytes = read_local_file(data_path, MAX_DATA_FILE_BYTES, &mut load_ctx)?;
+    let data_opts = DataLoadOptions {
+        format: cli.data_format.as_deref(),
+        sheet: cli.sheet.as_deref(),
+        range: cli.range.as_deref(),
+    };
+    let rows = load_rows(&data_bytes, data_path, &data_opts, &mut load_ctx)?;
+
+    // Validate output directory path before any directory creation or file write.
+    let out_path_raw = Path::new(output_dir);
+    if let Ok(meta) = std::fs::metadata(out_path_raw)
+        && !meta.is_dir()
+    {
+        return Err(Error::Option(
+            format!("weavon merge: --output-dir '{output_dir}' exists and is not a directory.")
+                .into(),
+        ));
+    }
+    let approved_output_root = resolve_real_path(out_path_raw)
+        .map_err(|err| weavon::error::io_error(output_dir, "canonicalize", &err))?;
+
+    let mut protected_inputs = HashSet::new();
+    for src in [template_path, data_path] {
+        if src != "-"
+            && let Ok(real) = resolve_real_path(Path::new(src))
+        {
+            protected_inputs.insert(real);
+        }
+    }
+
+    // Validate explicit `--to` format early.
+    let explicit_to = match cli.to.as_deref() {
+        Some(raw) => {
+            let spec = parse_format_spec(raw)?;
+            validate_target_format(&spec.name, pdf_engine, cli.sandbox)?;
+            Some(raw.to_owned())
+        }
+        None => None,
+    };
+
+    // Determine and compile the filename pattern.
+    let filename_pattern = match cli.filename.as_deref() {
+        Some(pattern) => {
+            if pattern.trim().is_empty() {
+                return Err(Error::Option(
+                    "weavon merge: --filename pattern must not be empty.".into(),
+                ));
+            }
+            pattern.to_owned()
+        }
+        None => {
+            let ext = match explicit_to.as_deref() {
+                Some(raw) => {
+                    let spec = parse_format_spec(raw)?;
+                    if spec.name == "pdf" {
+                        "pdf".to_owned()
+                    } else {
+                        output_extension(&spec.name).to_owned()
+                    }
+                }
+                None => "html".to_owned(),
+            };
+            format!("row-{{{{@index}}}}.{ext}")
+        }
+    };
+    let compiled_filename = CompiledTemplate::compile(&filename_pattern, "--filename")?;
+
+    // Plan and strictly validate EVERY output path BEFORE writing anything.
+    let plans = plan_rows(
+        &rows,
+        &compiled_filename,
+        output_dir,
+        &approved_output_root,
+        &protected_inputs,
+        explicit_to.as_deref(),
+        pdf_engine,
+        cli.sandbox,
+    )?;
+
+    // In dry-run mode, also verify template rendering for every row without
+    // creating any directories or writing any files.
+    if cli.dry_run {
+        let mut dry_results = Vec::with_capacity(plans.len());
+        for (plan, row) in plans.iter().zip(&rows) {
+            let rendered = compiled_doc.render(
+                RowContext {
+                    row,
+                    index: plan.index,
+                    total: rows.len(),
+                },
+                MAX_RENDERED_BYTES,
+            )?;
+            dry_results.push(RowResult {
+                index: plan.index,
+                display_path: plan.display_path.clone(),
+                relative: plan.relative.clone(),
+                format: plan.target_format.clone(),
+                bytes: rendered.len(),
+                error: None,
+            });
+        }
+        return emit_summary(&dry_results, output_dir, true, cli.json, started);
+    }
+
+    // Pre-compile optional custom layout template once for all workers.
+    let custom_layout_template = match cli.layout_template.as_deref() {
+        Some(path) => {
+            let bytes = read_local_file(
+                path,
+                usize::try_from(load_ctx.limits.max_input_size).unwrap_or(usize::MAX),
+                &mut load_ctx,
+            )?;
+            crate::convert::check_utf8(path, &bytes)?;
+            let text = String::from_utf8_lossy(&crate::convert::clean_template(bytes)).into_owned();
+            let mut no_partials = |partial: &str| -> Result<String> {
+                let data_key = format!(
+                    "templates/{}",
+                    partial.rsplit('/').next().unwrap_or(partial)
+                );
+                weavon_data::data_file(&data_key)
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .ok_or_else(|| Error::CouldNotFindDataFile(data_key.into()))
+            };
+            let compiled = weavon_templates::Template::compile(
+                path,
+                &text,
+                crate::CLI_MAX_NESTING_DEPTH,
+                &mut no_partials,
+            )
+            .map_err(|err| match err {
+                weavon_templates::CompileError::Partial(inner) => inner,
+                other => Error::Parse(format!("weavon merge: template '{path}': {other}").into()),
+            })?;
+            Some(compiled)
+        }
+        None => None,
+    };
+
+    std::fs::create_dir_all(&approved_output_root).map_err(|err| {
+        weavon::error::io_error(
+            &approved_output_root.to_string_lossy(),
+            "createDirectory",
+            &err,
+        )
+    })?;
+
+    let offline = crate::native::offline_env_enabled(
+        std::env::var(crate::native::OFFLINE_VARIABLE)
+            .ok()
+            .as_deref(),
+    );
+    let cache = BatchCache::new();
+    let shared = RenderShared {
+        template_name: template_path,
+        compiled_doc: &compiled_doc,
+        from: cli.from.as_deref(),
+        pdf_engine,
+        pdf_preset: cli.pdf_preset.as_deref(),
+        pdf_standard: cli.pdf_standard.as_deref(),
+        custom_layout_template: custom_layout_template.as_ref(),
+        css: &cli.css,
+        standalone: cli.standalone,
+        sandbox: cli.sandbox,
+        offline,
+        cache: &cache,
+    };
+
+    let worker_count = cli
+        .jobs
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get)
+                .min(MAX_DEFAULT_JOBS)
+        })
+        .clamp(1, plans.len().max(1));
+
+    let next_index = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<RowResult>>> = plans.iter().map(|_| Mutex::new(None)).collect();
+
+    let run_worker = || {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let idx = next_index.fetch_add(1, Ordering::Relaxed);
+            let Some(plan) = plans.get(idx) else {
+                return;
+            };
+            let Some(row) = rows.get(idx) else {
+                return;
+            };
+            let outcome = render_and_write_row(plan, row, rows.len(), &shared);
+            let row_result = match outcome {
+                Ok(written_bytes) => RowResult {
+                    index: plan.index,
+                    display_path: plan.display_path.clone(),
+                    relative: plan.relative.clone(),
+                    format: plan.target_format.clone(),
+                    bytes: written_bytes,
+                    error: None,
+                },
+                Err(err) => {
+                    if !cli.keep_going {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    RowResult {
+                        index: plan.index,
+                        display_path: plan.display_path.clone(),
+                        relative: plan.relative.clone(),
+                        format: plan.target_format.clone(),
+                        bytes: 0,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            if let Ok(mut guard) = slots[idx].lock() {
+                *guard = Some(row_result);
+            }
+        }
+    };
+
+    if worker_count == 1 {
+        run_worker();
+    } else {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                if let Ok(handle) = std::thread::Builder::new()
+                    .stack_size(crate::CONVERSION_STACK_BYTES)
+                    .spawn_scoped(scope, run_worker)
+                {
+                    handles.push(handle);
+                }
+            }
+            if handles.is_empty() {
+                run_worker();
+            } else {
+                for handle in handles {
+                    let _ = handle.join();
+                }
+            }
+        });
+    }
+
+    let results: Vec<RowResult> = slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().ok().flatten())
+        .collect();
+
+    emit_summary(&results, output_dir, false, cli.json, started)
+}
+
+fn parse_args(arguments: &[String]) -> Result<MergeCli> {
+    let mut args = Args::new("merge", OPTIONS, arguments);
+    let mut cli = MergeCli::default();
+    while let Some(arg) = args.next_arg() {
+        match arg {
+            Arg::Positional(path) if cli.template_path.is_none() => {
+                cli.template_path = Some(path);
+            }
+            Arg::Positional(path) => return Err(args.extra(&path)),
+            Arg::Option(name, value) => match name.as_str() {
+                "-d" | "--data" => cli.data_path = Some(args.value(&name, value)?),
+                "--data-format" => cli.data_format = Some(args.value(&name, value)?),
+                "--sheet" => cli.sheet = Some(args.value(&name, value)?),
+                "--range" => cli.range = Some(args.value(&name, value)?),
+                "--output-dir" => cli.output_dir = Some(args.value(&name, value)?),
+                "--filename" => cli.filename = Some(args.value(&name, value)?),
+                "-f" | "--from" => cli.from = Some(args.value(&name, value)?),
+                "-t" | "--to" => cli.to = Some(args.value(&name, value)?),
+                "--pdf-engine" => cli.pdf_engine = Some(args.value(&name, value)?),
+                "--pdf-preset" => {
+                    let raw = args.value(&name, value)?;
+                    cli.pdf_preset = Some(crate::native::parse_pdf_preset(&raw)?);
+                }
+                "--pdf-standard" => {
+                    let raw = args.value(&name, value)?;
+                    cli.pdf_standard = Some(crate::native::parse_pdf_standard(&raw)?);
+                }
+                "--template" => cli.layout_template = Some(args.value(&name, value)?),
+                "--css" => cli.css.push(args.value(&name, value)?),
+                "-j" | "--jobs" => {
+                    let raw = args.value(&name, value)?;
+                    cli.jobs = Some(crate::native::parse_jobs(&raw)?);
+                }
+                "-s" | "--standalone" => {
+                    args.flag(&name, value)?;
+                    cli.standalone = true;
+                }
+                "--keep-going" => {
+                    args.flag(&name, value)?;
+                    cli.keep_going = true;
+                }
+                "--dry-run" => {
+                    args.flag(&name, value)?;
+                    cli.dry_run = true;
+                }
+                "--sandbox" => {
+                    args.flag(&name, value)?;
+                    cli.sandbox = true;
+                }
+                "--json" => {
+                    args.flag(&name, value)?;
+                    cli.json = true;
+                }
+                _ => return Err(args.unknown(&name)),
+            },
+        }
+    }
+    Ok(cli)
+}
+
+fn read_local_file(path: &str, limit: usize, context: &mut Context) -> Result<Vec<u8>> {
+    if path == "-" {
+        let bytes = crate::convert::read_stdin()?;
+        if bytes.len() > limit {
+            return Err(Error::App(
+                format!("weavon merge: standard input exceeds the maximum size of {limit} bytes.")
+                    .into(),
+            ));
+        }
+        Ok(bytes)
+    } else {
+        context
+            .host()
+            .read_file_limited(path, limit)
+            .map_err(|err| weavon::error::io_error(path, "withBinaryFile", &err))
+    }
+}
+
+fn parse_format_spec(spec: &str) -> Result<FormatSpec> {
+    if spec.is_empty() || spec.starts_with(['+', '-']) {
+        return Err(Error::Format(
+            format!("weavon merge: invalid format specification '{spec}'.").into(),
+        ));
+    }
+    Ok(native_format_spec(spec).unwrap_or_else(|| FormatSpec::parse(spec)))
+}
+
+fn validate_target_format(format_name: &str, pdf_engine: &str, sandbox: bool) -> Result<()> {
+    if format_name == "pdf" {
+        if pdf_engine == weavon_pdf::EMBEDDED_ENGINE {
+            return Ok(());
+        }
+        if sandbox {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: external --pdf-engine={pdf_engine} is not allowed in --sandbox mode; use --pdf-engine=embedded."
+                )
+                .into(),
+            ));
+        }
+        weavon_pdf::resolve_pdf_plan(Some("pdf"), Some(pdf_engine))?;
+        return Ok(());
+    }
+    if formats::writer_with_mode(format_name, CompatMode::Native).is_none() {
+        return Err(Error::UnknownWriter(format_name.into()));
+    }
+    Ok(())
+}
+
+/// Renders and validates all output paths, preventing path traversal, symlink
+/// escapes, input overwrites, and filename collisions across rows.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "row planning validates rows, filename template, root paths, protected inputs, and target options"
+)]
+fn plan_rows(
+    rows: &[MergeRow],
+    compiled_filename: &CompiledTemplate,
+    output_dir_display: &str,
+    approved_output_root: &Path,
+    protected_inputs: &HashSet<PathBuf>,
+    explicit_to: Option<&str>,
+    pdf_engine: &str,
+    sandbox: bool,
+) -> Result<Vec<RowPlan>> {
+    let mut plans = Vec::with_capacity(rows.len());
+    let mut seen_real: HashMap<PathBuf, usize> = HashMap::with_capacity(rows.len());
+    let mut seen_ci: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+
+    for (index, row) in rows.iter().enumerate() {
+        let raw_rel = compiled_filename.render(
+            RowContext {
+                row,
+                index,
+                total: rows.len(),
+            },
+            MAX_FILENAME_BYTES,
+        )?;
+        let rel = validate_relative_filename(&raw_rel, index)?;
+        let candidate = approved_output_root.join(&rel);
+
+        // Reject any existing symlink along the target path or directory at the
+        // destination before canonical resolution.
+        reject_symlink_escape(approved_output_root, &rel, index)?;
+
+        let real = resolve_real_path(&candidate)
+            .map_err(|err| weavon::error::io_error(&rel, "canonicalize", &err))?;
+        if !real.starts_with(approved_output_root) || real == approved_output_root {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: row {}: rendered filename '{rel}' escapes output directory '{}'.",
+                    index + 1,
+                    approved_output_root.display()
+                )
+                .into(),
+            ));
+        }
+        if protected_inputs.contains(&real) {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: row {}: rendered filename '{rel}' would overwrite an input file.",
+                    index + 1
+                )
+                .into(),
+            ));
+        }
+        if let Some(&prev_idx) = seen_real.get(&real) {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: duplicate output filename '{rel}' for rows {} and {}; include a unique field or {{{{@index}}}} in --filename.",
+                    prev_idx + 1,
+                    index + 1
+                )
+                .into(),
+            ));
+        }
+        seen_real.insert(real.clone(), index);
+
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let folded = rel.to_ascii_lowercase();
+            if let Some(&prev_idx) = seen_ci.get(&folded) {
+                return Err(Error::Option(
+                    format!(
+                        "weavon merge: colliding output filename '{rel}' for rows {} and {} on case-insensitive filesystem.",
+                        prev_idx + 1,
+                        index + 1
+                    )
+                    .into(),
+                ));
+            }
+            seen_ci.insert(folded, index);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = &mut seen_ci;
+
+        let target_format = match explicit_to {
+            Some(fmt) => fmt.to_owned(),
+            None => format_from_extension(&rel).unwrap_or("html").to_owned(),
+        };
+        let target_spec = parse_format_spec(&target_format)?;
+        validate_target_format(&target_spec.name, pdf_engine, sandbox)?;
+
+        let display_path = join_display_path(output_dir_display, &rel);
+        let stem = Path::new(&rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("document")
+            .to_owned();
+
+        plans.push(RowPlan {
+            index,
+            relative: rel,
+            display_path,
+            output_path: real,
+            target_format,
+            stem,
+        });
+    }
+
+    Ok(plans)
+}
+
+/// Strictly validates a rendered relative filename to prevent path traversal,
+/// absolute paths, drive prefixes, backslashes, NUL bytes, and control chars.
+pub(super) fn validate_relative_filename(raw: &str, row_index: usize) -> Result<String> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: rendered --filename is empty.",
+                row_index + 1
+            )
+            .into(),
+        ));
+    }
+    if raw.bytes().any(|b| b == 0) || raw.chars().any(char::is_control) {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: rendered filename contains NUL or control characters.",
+                row_index + 1
+            )
+            .into(),
+        ));
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') || raw.contains('\\') {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: rendered filename '{raw}' must be a relative path inside --output-dir without leading '/' or '\\'.",
+                row_index + 1
+            )
+            .into(),
+        ));
+    }
+
+    let mut segments = Vec::new();
+    for (seg_idx, segment) in raw.split('/').enumerate() {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: row {}: rendered filename '{raw}' contains disallowed path segment '{segment}'.",
+                    row_index + 1
+                )
+                .into(),
+            ));
+        }
+        if seg_idx == 0 && segment.contains(':') {
+            return Err(Error::Option(
+                format!(
+                    "weavon merge: row {}: rendered filename '{raw}' contains a drive or colon prefix.",
+                    row_index + 1
+                )
+                .into(),
+            ));
+        }
+        segments.push(segment);
+    }
+
+    let normalized = segments.join("/");
+    let path = Path::new(&normalized);
+    if path.is_absolute()
+        || !path
+            .components()
+            .all(|comp| matches!(comp, Component::Normal(_)))
+    {
+        return Err(Error::Option(
+            format!(
+                "weavon merge: row {}: rendered filename '{raw}' escapes --output-dir.",
+                row_index + 1
+            )
+            .into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Checks every path component under `root` for symlinks or directory conflicts.
+fn reject_symlink_escape(root: &Path, relative: &str, row_index: usize) -> Result<()> {
+    let mut cursor = root.to_path_buf();
+    let parts: Vec<&str> = relative.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        cursor.push(part);
+        let is_last = idx + 1 == parts.len();
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(Error::Option(
+                        format!(
+                            "weavon merge: row {}: output path '{relative}' traverses or targets symbolic link '{}'.",
+                            row_index + 1,
+                            cursor.display()
+                        )
+                        .into(),
+                    ));
+                }
+                if is_last && meta.is_dir() {
+                    return Err(Error::Option(
+                        format!(
+                            "weavon merge: row {}: output path '{relative}' targets an existing directory.",
+                            row_index + 1
+                        )
+                        .into(),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
+fn join_display_path(dir: &str, rel: &str) -> String {
+    let trimmed = dir.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed == "." {
+        rel.to_owned()
+    } else {
+        format!("{trimmed}/{rel}")
+    }
+}
+
+fn render_and_write_row(
+    plan: &RowPlan,
+    row: &MergeRow,
+    total: usize,
+    shared: &RenderShared<'_>,
+) -> Result<usize> {
+    let rendered_source = shared.compiled_doc.render(
+        RowContext {
+            row,
+            index: plan.index,
+            total,
+        },
+        MAX_RENDERED_BYTES,
+    )?;
+
+    let mut ctx = make_worker_context(shared.sandbox, shared.offline, shared.cache);
+
+    // Determine and run input reader.
+    let from_raw = match shared.from {
+        Some(spec) => spec.to_owned(),
+        None => format_from_extension(shared.template_name)
+            .unwrap_or_else(|| sniff_format(rendered_source.as_bytes()).format)
+            .to_owned(),
+    };
+    let from_spec = parse_format_spec(&from_raw)?;
+    let reader_extensions = from_spec.extensions_with_mode(CompatMode::Native)?;
+    let reader = formats::reader_with_mode(&from_spec.name, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownReader(from_spec.name.clone()))?;
+    let mut reader_options = ReaderOptions::default();
+    reader_options.extensions = reader_extensions;
+    reader_options.native_features = true;
+    if shared.sandbox {
+        reader_options.extensions.disable(Extension::XInclude);
+    }
+
+    let mut doc = match reader {
+        Reader::Text(text_reader) => {
+            let sources = Sources(vec![Source {
+                name: shared.template_name.into(),
+                text: rendered_source.as_str().into(),
+            }]);
+            *ctx.source_map_mut() = SourceMap::from_sources(&sources);
+            text_reader.read(&sources, &reader_options, &mut ctx)?
+        }
+        Reader::Binary(bin_reader) => {
+            bin_reader.read(rendered_source.as_bytes(), &reader_options, &mut ctx)?
+        }
+    };
+
+    if !shared.sandbox && reader_options.extensions.contains(Extension::XInclude) {
+        let include = IncludeOptions {
+            source_file: (shared.template_name != "-").then(|| shared.template_name.to_owned()),
+            reader_options: reader_options.clone(),
+            ..IncludeOptions::default()
+        };
+        expand_includes(&mut doc, &include, &mut ctx)?;
+    }
+    if reader_options.extensions.contains(Extension::XCrossref) {
+        let crossref = CrossrefOptions {
+            chapters: chapters_from_meta(&doc.meta),
+            ..CrossrefOptions::default()
+        };
+        resolve_crossrefs(&mut doc, &crossref, &mut ctx)?;
+    }
+
+    let target_spec = parse_format_spec(&plan.target_format)?;
+    if let Some(diag_out) = DiagramOutput::for_writer(&target_spec.name) {
+        let diag_opts = DiagramOptions {
+            output: diag_out,
+            ..DiagramOptions::default()
+        };
+        expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
+    }
+
+    // Expose top-level row scalar fields as document metadata and template
+    // variables without clobbering explicit document front matter.
+    let mut row_vars = weavon_templates::Context::new();
+    apply_row_metadata_and_variables(&mut doc, &mut row_vars, row, shared.sandbox);
+
+    let bytes = write_target_document(&doc, &target_spec, &plan.stem, row_vars, shared, &mut ctx)?;
+    write_bytes_atomic(&plan.output_path, &bytes)?;
+    Ok(bytes.len())
+}
+
+fn make_worker_context(sandbox: bool, offline: bool, cache: &Arc<BatchCache>) -> Context {
+    let mut ctx = if sandbox {
+        Context::pure()
+    } else {
+        let network = NetworkPolicy::for_mode(CompatMode::Native, offline);
+        let host = CachedHost::new(ConfiguredNativeHost::new(network), Arc::clone(cache));
+        Context::new(Box::new(host))
+    };
+    ctx.set_compat_mode(CompatMode::Native);
+    ctx.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+    ctx
+}
+
+fn apply_row_metadata_and_variables(
+    doc: &mut Pandoc,
+    variables: &mut weavon_templates::Context,
+    row: &MergeRow,
+    sandbox: bool,
+) {
+    for (key, value) in row {
+        if key.is_empty() {
+            continue;
+        }
+        if sandbox
+            && SANDBOX_BLOCKED_ROW_KEYS
+                .iter()
+                .any(|blocked| key.eq_ignore_ascii_case(blocked))
+        {
+            continue;
+        }
+        // Keep explicit YAML front-matter metadata intact if the rendered
+        // document already defined this key.
+        if doc.meta.get(key).is_some() {
+            continue;
+        }
+        match value {
+            MergeValue::Bool(b) => {
+                doc.meta.insert(key.as_str(), MetaValue::MetaBool(*b));
+                variables.insert(key.as_str(), Val::Bool(*b));
+            }
+            MergeValue::String(s) | MergeValue::Number(s) if !s.is_empty() => {
+                doc.meta
+                    .insert(key.as_str(), MetaValue::MetaString(s.as_str().into()));
+                variables.insert(key.as_str(), Val::text(s.as_str()));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn write_target_document(
+    doc: &Pandoc,
+    target_spec: &FormatSpec,
+    stem: &str,
+    row_vars: weavon_templates::Context,
+    shared: &RenderShared<'_>,
+    ctx: &mut Context,
+) -> Result<Vec<u8>> {
+    if target_spec.name == "pdf" {
+        return write_pdf_document(doc, row_vars, shared, ctx);
+    }
+
+    let writer = formats::writer_with_mode(&target_spec.name, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownWriter(target_spec.name.clone()))?;
+    let mut opts = WriterOptions::default();
+    opts.native_features = true;
+    opts.extensions = target_spec.extensions_with_mode(CompatMode::Native)?;
+    opts.variables = row_vars;
+
+    let is_html = matches!(target_spec.name.as_str(), "html" | "html5" | "html4");
+    let is_epub = matches!(target_spec.name.as_str(), "epub" | "epub2" | "epub3");
+    let wants_standalone =
+        shared.standalone || shared.custom_layout_template.is_some() || is_html || is_epub;
+
+    if let Some(custom) = shared.custom_layout_template {
+        opts.template = Some(custom.clone());
+    } else if wants_standalone && writer.renders_template() {
+        let tpl_fmt = crate::template::default_template_format(&target_spec.name);
+        if weavon_data::default_template(tpl_fmt).is_some() {
+            opts.template = Some(load_cached_default_template(
+                tpl_fmt,
+                shared.cache,
+                ctx.limits.max_nesting_depth,
+            )?);
+        }
+    }
+
+    if is_html
+        && opts.template.is_some()
+        && doc.meta.get("title").is_none()
+        && doc.meta.get("pagetitle").is_none()
+        && opts.variables.get("pagetitle").is_none()
+    {
+        opts.variables.insert("pagetitle", Val::text(stem));
+    }
+
+    if !shared.css.is_empty() {
+        let list = shared.css.iter().map(|c| Val::text(c.as_str())).collect();
+        opts.variables.insert("css", Val::List(list));
+    }
+
+    Ok(writer.write(doc, &opts, ctx)?.into_bytes())
+}
+
+fn write_pdf_document(
+    doc: &Pandoc,
+    mut row_vars: weavon_templates::Context,
+    shared: &RenderShared<'_>,
+    ctx: &mut Context,
+) -> Result<Vec<u8>> {
+    if let Some(preset) = shared.pdf_preset {
+        row_vars.insert("pdf-preset", Val::text(preset));
+    }
+    if let Some(standard) = shared.pdf_standard {
+        row_vars.insert("pdf-standard", Val::text(standard));
+    }
+    if let Some(first_css) = shared.css.first() {
+        row_vars.insert("pdf-css", Val::text(first_css.as_str()));
+    }
+
+    if shared.pdf_engine == weavon_pdf::EMBEDDED_ENGINE {
+        let mut opts = WriterOptions::default();
+        opts.native_features = true;
+        opts.extensions = default_extensions("latex");
+        opts.variables = row_vars;
+        return weavon_pdf::write_embedded_pdf_from_writer_options(doc, &opts, ctx);
+    }
+
+    let plan = weavon_pdf::resolve_pdf_plan(Some("pdf"), Some(shared.pdf_engine))?;
+    let writer_name = plan.writer();
+    let writer = formats::writer_with_mode(writer_name, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownWriter(writer_name.into()))?;
+    let mut opts = WriterOptions::default();
+    opts.native_features = true;
+    opts.extensions = default_extensions(writer_name);
+    opts.variables = row_vars;
+    opts.template = match shared.custom_layout_template {
+        Some(tpl) => Some(tpl.clone()),
+        None if writer.renders_template() => Some(load_cached_default_template(
+            writer_name,
+            shared.cache,
+            ctx.limits.max_nesting_depth,
+        )?),
+        None => None,
+    };
+
+    let variables = opts
+        .variables
+        .0
+        .iter()
+        .filter_map(|(name, value)| match value {
+            Val::Simple(text) => Some((name.as_str().into(), text.render(None).into())),
+            _ => None,
+        })
+        .collect();
+    weavon_pdf::make_pdf(
+        &plan,
+        doc,
+        &opts,
+        ctx,
+        &mut weavon::NativeHost,
+        weavon_pdf::PdfOptions {
+            engine_arguments: &[],
+            variables,
+            stderr: Some(&mut std::io::stderr()),
+        },
+        |doc, options, context| writer.write(doc, options, context),
+    )
+}
+
+fn load_cached_default_template(
+    format: &str,
+    cache: &Arc<BatchCache>,
+    max_depth: usize,
+) -> Result<weavon_templates::Template> {
+    let data_key = crate::info::template_name(format);
+    let source = weavon_data::data_file(&data_key)
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .ok_or_else(|| Error::CouldNotFindDataFile(data_key.clone().into()))?;
+    let mut load_partial = |name: &str| -> Result<String> {
+        let partial_key = format!("templates/{}", name.rsplit('/').next().unwrap_or(name));
+        weavon_data::data_file(&partial_key)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .ok_or_else(|| Error::CouldNotFindDataFile(partial_key.into()))
+    };
+    let compiled =
+        cache.get_or_compile_template_source(&data_key, &source, max_depth, &mut load_partial)?;
+    Ok((*compiled).clone())
+}
+
+fn emit_summary(
+    results: &[RowResult],
+    output_dir: &str,
+    dry_run: bool,
+    json: bool,
+    started: Instant,
+) -> Result<i32> {
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let total = results.len();
+    let rendered = results.iter().filter(|r| r.error.is_none()).count();
+    let failed = total - rendered;
+
+    if json {
+        let mut out = JsonWriter::pretty(2);
+        out.object(|w| {
+            w.field_usize("rendered", rendered)
+                .field_usize("failed", failed)
+                .field_usize("total", total)
+                .field_bool("dry_run", dry_run)
+                .field_str("output_dir", output_dir)
+                .field_u64("elapsed_ms", elapsed_ms)
+                .field("files", |w| {
+                    w.array(|w| {
+                        for item in results.iter().filter(|r| r.error.is_none()) {
+                            w.item(|w| {
+                                w.object(|w| {
+                                    w.field_usize("index", item.index)
+                                        .field_str("path", &item.display_path)
+                                        .field_str("relative", &item.relative)
+                                        .field_str("format", &item.format)
+                                        .field_usize("bytes", item.bytes);
+                                });
+                            });
+                        }
+                    });
+                });
+            if failed > 0 {
+                w.field("errors", |w| {
+                    w.array(|w| {
+                        for item in results.iter().filter(|r| r.error.is_some()) {
+                            w.item(|w| {
+                                w.object(|w| {
+                                    w.field_usize("index", item.index)
+                                        .field_str("path", &item.display_path)
+                                        .field_str("error", item.error.as_deref().unwrap_or(""));
+                                });
+                            });
+                        }
+                    });
+                });
+            }
+        });
+        let mut text = out.into_string();
+        text.push('\n');
+        write_output(None, text.as_bytes())?;
+    } else if dry_run {
+        let mut text = String::new();
+        for item in results {
+            let _ = writeln!(text, "{}", item.display_path);
+        }
+        write_output(None, text.as_bytes())?;
+        note(&format!(
+            "Dry run: planned {rendered}/{total} documents into {output_dir} in {elapsed_ms} ms"
+        ));
+    } else {
+        for item in results {
+            if let Some(err) = &item.error {
+                note(&format!(
+                    "row {} ({}): {}",
+                    item.index + 1,
+                    item.relative,
+                    err.trim_end()
+                ));
+            }
+        }
+        note(&format!(
+            "Merged {rendered}/{total} documents ({failed} failed) into {output_dir} in {elapsed_ms} ms"
+        ));
+    }
+
+    Ok(i32::from(failed > 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filename_validator_rejects_traversal_and_unsafe_paths() {
+        for bad in [
+            "",
+            "   ",
+            "../escape.pdf",
+            "../../etc/evil.pdf",
+            "sub/../escape.pdf",
+            "/etc/passwd",
+            "\\windows\\evil.pdf",
+            "sub\\evil.pdf",
+            "C:evil.pdf",
+            "a//b.pdf",
+            "trailing/",
+            "./foo.pdf",
+            "bad\0name.pdf",
+            "bad\nname.pdf",
+        ] {
+            assert!(
+                validate_relative_filename(bad, 0).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        for good in ["invoice-1.pdf", "2026/q1/inv-001.html", "report.docx"] {
+            assert_eq!(
+                validate_relative_filename(good, 0).ok().as_deref(),
+                Some(good)
+            );
+        }
+    }
+}

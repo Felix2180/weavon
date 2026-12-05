@@ -640,6 +640,7 @@ mod tests {
             "  extract      Extract documents or URLs to Markdown, JSON or chunks",
             "  redact       Redact PII, secrets and metadata deterministically",
             "  git-setup    Configure Git textconv diffs for Office and PDF files",
+            "  merge        Generate documents in parallel from a template and dataset",
             "weavon COMMAND --help",
             "--trust-config",
             "--preserve-yaml-types",

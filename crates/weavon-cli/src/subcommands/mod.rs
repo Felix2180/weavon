@@ -18,6 +18,7 @@ mod inspect;
 mod lint;
 mod lsp;
 mod mcp;
+mod merge;
 mod preview;
 mod redact;
 mod setup;
@@ -62,6 +63,8 @@ pub enum Subcommand {
     Redact,
     /// `weavon git-setup`: configure Git textconv diffs for binary documents.
     GitSetup,
+    /// `weavon merge`: data-driven batch document generation and mail merge.
+    Merge,
 }
 
 /// The `server` command. The program dispatches it before the other
@@ -70,7 +73,7 @@ pub(crate) const SERVER: (&str, &str) = ("server", "Run the HTTP conversion serv
 
 impl Subcommand {
     /// Each subcommand.
-    pub const ALL: [Subcommand; 17] = [
+    pub const ALL: [Subcommand; 18] = [
         Subcommand::Init,
         Subcommand::Build,
         Subcommand::Watch,
@@ -88,6 +91,7 @@ impl Subcommand {
         Subcommand::Extract,
         Subcommand::Redact,
         Subcommand::GitSetup,
+        Subcommand::Merge,
     ];
 
     /// Returns the word of the subcommand.
@@ -110,6 +114,7 @@ impl Subcommand {
             Subcommand::Extract => "extract",
             Subcommand::Redact => "redact",
             Subcommand::GitSetup => "git-setup",
+            Subcommand::Merge => "merge",
         }
     }
 
@@ -134,6 +139,7 @@ impl Subcommand {
             Subcommand::Extract => "Extract documents or URLs to Markdown, JSON or chunks",
             Subcommand::Redact => "Redact PII, secrets and metadata deterministically",
             Subcommand::GitSetup => "Configure Git textconv diffs for Office and PDF files",
+            Subcommand::Merge => "Generate documents in parallel from a template and dataset",
         }
     }
 
@@ -161,6 +167,7 @@ impl Subcommand {
             Subcommand::Extract => extract::USAGE,
             Subcommand::Redact => redact::USAGE,
             Subcommand::GitSetup => git_setup::USAGE,
+            Subcommand::Merge => merge::USAGE,
         }
     }
 }
@@ -199,5 +206,6 @@ pub fn run(command: Subcommand, arguments: &[String]) -> Result<i32> {
         Subcommand::Extract => extract::run(arguments),
         Subcommand::Redact => redact::run(arguments),
         Subcommand::GitSetup => git_setup::run(arguments),
+        Subcommand::Merge => merge::run(arguments),
     }
 }

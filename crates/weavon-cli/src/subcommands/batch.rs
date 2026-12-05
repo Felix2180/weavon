@@ -636,7 +636,7 @@ fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetC
 /// Resolves `path` to a real canonical path even when trailing directories or
 /// files do not exist yet, expanding symlinks (including dangling symlinks and
 /// symlinked parent directories) left-to-right with a loop limit.
-fn resolve_real_path(path: &Path) -> std::io::Result<PathBuf> {
+pub(super) fn resolve_real_path(path: &Path) -> std::io::Result<PathBuf> {
     const MAX_SYMLINKS: usize = 40;
     enum OwnedComp {
         Root,
@@ -2088,7 +2088,7 @@ fn escape_html(text: &str) -> String {
 
 /// Writes `bytes` atomically via a unique sibling temp file and rename so a
 /// failed or cancelled write never leaves a truncated output behind.
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -2389,7 +2389,7 @@ fn output_path(output_dir: &str, relative: &str, extension: &str) -> String {
 }
 
 /// Returns the file extension for an output format.
-fn output_extension(format: &str) -> &str {
+pub(super) fn output_extension(format: &str) -> &str {
     match format {
         "html" | "html4" | "html5" | "revealjs" | "s5" | "slidy" | "slideous" | "dzslides"
         | "chunkedhtml" => "html",
