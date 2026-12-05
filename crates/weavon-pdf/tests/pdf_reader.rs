@@ -2296,3 +2296,233 @@ fn figure_block_does_not_duplicate_caption_in_image_alt() {
         "caption text must appear once, not duplicated: {flat:?}"
     );
 }
+
+#[test]
+fn round_trip_preserves_spaces_around_inline_links_and_internal_dest_targets() {
+    let input = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::Para(vec![
+                Inline::Str("See".into()),
+                Inline::Space,
+                Inline::link(
+                    Attr::default(),
+                    words("the report"),
+                    Target::new("https://example.com", ""),
+                ),
+                Inline::Space,
+                Inline::Str("now.".into()),
+            ]),
+            Block::Para(vec![Inline::link(
+                Attr::default(),
+                words("Jump"),
+                Target::new("#dest", ""),
+            )]),
+            Block::header(
+                1,
+                Attr::new("dest", Vec::new(), Vec::new()),
+                words("Destination"),
+            ),
+        ],
+    };
+    let mut write_ctx = Context::pure();
+    let pdf = write_embedded_pdf(&input, &EmbeddedPdfOptions::default(), &mut write_ctx).unwrap();
+    let (round_tripped, read_ctx) = read(&pdf);
+    assert!(
+        read_ctx.diagnostics().is_empty(),
+        "{:?}",
+        read_ctx.diagnostics()
+    );
+    assert_eq!(
+        round_tripped.blocks[0],
+        Block::Para(vec![
+            Inline::Str("See".into()),
+            Inline::Space,
+            Inline::link(
+                Attr::default(),
+                words("the report"),
+                Target::new("https://example.com", ""),
+            ),
+            Inline::Space,
+            Inline::Str("now.".into()),
+        ]),
+        "spaces before and after inline link must be preserved: {:?}",
+        round_tripped.blocks
+    );
+    assert_eq!(
+        round_tripped.blocks[1],
+        Block::Para(vec![Inline::link(
+            Attr::default(),
+            words("Jump"),
+            Target::new("#dest", ""),
+        )]),
+        "internal /Dest link must resolve to #dest: {:?}",
+        round_tripped.blocks
+    );
+    assert_eq!(
+        round_tripped.blocks[2],
+        Block::header(
+            1,
+            Attr::new("dest", Vec::new(), Vec::new()),
+            words("Destination"),
+        ),
+        "target heading must preserve #dest anchor: {:?}",
+        round_tripped.blocks
+    );
+
+    // Also verify third-party PDFs with `/A << /S /GoTo /D [page /XYZ ...] >>` and
+    // named `/Dest (named-target)` without `/Names /Dests`.
+    let content = b"/P <</MCID 0>> BDC BT /F1 11 Tf 72 720 Td (Go ) Tj ET EMC \
+                    /Link <</MCID 1>> BDC BT /F1 11 Tf 90 720 Td (there) Tj ET EMC \
+                    /P <</MCID 2>> BDC BT /F1 11 Tf 125 720 Td ( or ) Tj ET EMC \
+                    /Link <</MCID 3>> BDC BT /F1 11 Tf 145 720 Td (named) Tj ET EMC \
+                    /H1 <</MCID 4>> BDC BT /F1 18 Tf 72 640 Td (Target Heading) Tj ET EMC";
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R 14 0 R] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream("", content),
+        b"<< /Type /Annot /Subtype /Link /Rect [90 715 125 732] /A << /S /GoTo /D [3 0 R /XYZ 72 652 null] >> >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K [8 0 R 13 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /P /Pg 3 0 R /K [0 9 0 R 2 11 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /Link /Pg 3 0 R /K [1 10 0 R] >>".to_vec(),
+        b"<< /Type /OBJR /Pg 3 0 R /Obj 6 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /Link /Pg 3 0 R /K [3 12 0 R] >>".to_vec(),
+        b"<< /Type /OBJR /Pg 3 0 R /Obj 14 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /H1 /Pg 3 0 R /K [4] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [145 715 180 732] /Dest (named-target) >>".to_vec(),
+    ];
+    let (ext_doc, _) = read(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert_eq!(
+        ext_doc.blocks[0],
+        Block::Para(vec![
+            Inline::Str("Go".into()),
+            Inline::Space,
+            Inline::link(
+                Attr::default(),
+                words("there"),
+                Target::new("#target-heading", ""),
+            ),
+            Inline::Space,
+            Inline::Str("or".into()),
+            Inline::Space,
+            Inline::link(
+                Attr::default(),
+                words("named"),
+                Target::new("#named-target", ""),
+            ),
+        ]),
+        "third-party /GoTo and named /Dest links must resolve cleanly: {:?}",
+        ext_doc.blocks
+    );
+}
+
+#[test]
+fn round_trip_preserves_rtl_hebrew_and_arabic_logical_order_without_code_wrapping() {
+    // 1. Embedded PDF Hebrew round-trip (Arimo embeds Hebrew glyphs natively).
+    let heb_doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("עברית".into())])],
+    };
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&heb_doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let (parsed, _) = read(&pdf);
+    assert_eq!(
+        parsed.blocks,
+        vec![Block::Para(vec![Inline::Str("עברית".into())])],
+        "Hebrew round-trip must return logical order, not reversed: {:?}",
+        parsed.blocks
+    );
+
+    // 2. Synthetic PDF with visual-order Arabic using a proportional Unicode font (`ArialUnicodeMS`).
+    // Visual order of "مرحبا بالعالم": ملاعلاب ابحرم
+    let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+        1 begincodespacerange <0001> <0020> endcodespacerange \
+        9 beginbfchar \
+        <0001> <0645> \
+        <0002> <0644> \
+        <0003> <0627> \
+        <0004> <0639> \
+        <0005> <0628> \
+        <0006> <0020> \
+        <0007> <062D> \
+        <0008> <0631> \
+        endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    // Visual glyphs: م ل ا ع ل ا ب ' ' ا ب ح ر م
+    let arabic_stream =
+        b"BT /F1 12 Tf 72 700 Td <0001000200030004000200030005000600030005000700080001> Tj ET";
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+ArialUnicodeMS /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+ArialUnicodeMS /DW 600 >>"
+            .to_vec(),
+        stream("", to_unicode),
+        stream("", arabic_stream),
+    ];
+    let (arabic_doc, _) = read(&classic_pdf(&objects, "/Root 1 0 R"));
+    assert_eq!(
+        arabic_doc.blocks,
+        vec![Block::Para(vec![
+            Inline::Str("مرحبا".into()),
+            Inline::Space,
+            Inline::Str("بالعالم".into()),
+        ])],
+        "Arabic in proportional ArialUnicodeMS must be logical Unicode text, never Inline::Code: {:?}",
+        arabic_doc.blocks
+    );
+}
+
+#[test]
+fn rejects_truncated_pdf_with_missing_pages_tree() {
+    let corrupt = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF";
+    let mut context = Context::pure();
+    let err = read_pdf(corrupt, &ReaderOptions::default(), &mut context).unwrap_err();
+    assert!(
+        matches!(err, weavon_core::Error::Parse(_)),
+        "expected Error::Parse on truncated PDF with missing /Pages, got: {err:?}"
+    );
+}
+
+#[test]
+fn round_trip_preserves_definition_list_terms() {
+    let input = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::DefinitionList(vec![
+            (
+                words("Term 1"),
+                vec![vec![Block::Plain(words("Definition A"))]],
+            ),
+            (
+                words("Term 2"),
+                vec![vec![Block::Plain(words("Definition B"))]],
+            ),
+        ])],
+    };
+    let mut write_ctx = Context::pure();
+    let pdf = write_embedded_pdf(&input, &EmbeddedPdfOptions::default(), &mut write_ctx).unwrap();
+    let (parsed, read_ctx) = read(&pdf);
+    assert!(
+        read_ctx.diagnostics().is_empty(),
+        "{:?}",
+        read_ctx.diagnostics()
+    );
+    assert_eq!(
+        parsed.blocks,
+        vec![Block::DefinitionList(vec![
+            (
+                words("Term 1"),
+                vec![vec![Block::Plain(words("Definition A"))]],
+            ),
+            (
+                words("Term 2"),
+                vec![vec![Block::Plain(words("Definition B"))]],
+            ),
+        ])],
+        "DefinitionList terms must survive embedded PDF -> PDF reader round-trip: {:?}",
+        parsed.blocks
+    );
+}

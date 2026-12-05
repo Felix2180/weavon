@@ -169,7 +169,7 @@ pub fn read_pdf_with_fallback(
                     ),
                 ));
             }
-            let built = tags::build(&tree.nodes, &contents, cells_left);
+            let built = tags::build(&tree, &contents, cells_left);
             (!built.blocks.is_empty()).then_some(built)
         }
         Some(Err(message)) => {

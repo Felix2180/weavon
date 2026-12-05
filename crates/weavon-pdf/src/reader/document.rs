@@ -895,6 +895,8 @@ impl<'a> Document<'a> {
         let mut visited = HashSet::new();
         let mut stack = vec![(root, Rc::new(Inherited::default()), 0usize)];
         let mut nodes = 0usize;
+        let mut saw_valid_root = false;
+        let mut declared_count: i64 = 0;
         while let Some((node, inherited, depth)) = stack.pop() {
             self.check_deadline()?;
             nodes += 1;
@@ -910,6 +912,11 @@ impl<'a> Document<'a> {
                 return Err(parse_error("the /Pages tree has a cycle"));
             }
             let Some(dict) = self.resolve(&node)?.shared_dict().cloned() else {
+                if depth == 0 {
+                    return Err(parse_error(
+                        "the /Pages root object is missing or not a dictionary",
+                    ));
+                }
                 continue;
             };
             let mut inherited = inherited;
@@ -921,12 +928,34 @@ impl<'a> Document<'a> {
             }
             let kind = dict.get("Type").and_then(Object::as_name);
             let kids = dict.get("Kids").cloned();
+            if depth == 0 {
+                if kind != Some("Pages") && kind != Some("Page") && kids.is_none() {
+                    return Err(parse_error(
+                        "the /Pages root is not a valid page tree dictionary",
+                    ));
+                }
+                saw_valid_root = true;
+                declared_count = dict.get("Count").and_then(Object::as_i64).unwrap_or(0);
+            }
             if kind == Some("Pages") || (kind != Some("Page") && kids.is_some()) {
                 let kids = match kids {
                     Some(kids) => self.resolve(&kids)?,
-                    None => Object::Null,
+                    None => {
+                        if depth == 0 && declared_count > 0 {
+                            return Err(parse_error(
+                                "the /Pages root declares pages but has no /Kids array",
+                            ));
+                        }
+                        Object::Null
+                    }
                 };
-                let kids = kids.as_array().unwrap_or_default();
+                let kids = match kids.as_array() {
+                    Some(arr) => arr,
+                    None if kids.is_null() => &[],
+                    None => {
+                        return Err(parse_error("the /Pages /Kids entry is not an array"));
+                    }
+                };
                 if nodes + stack.len() + kids.len() > MAX_PAGE_NODES {
                     return Err(parse_error(format!(
                         "the page tree has more than {MAX_PAGE_NODES} nodes"
@@ -960,6 +989,9 @@ impl<'a> Document<'a> {
                 resources,
                 media_box,
             });
+        }
+        if !saw_valid_root {
+            return Err(parse_error("the /Pages tree is missing or invalid"));
         }
         Ok(pages)
     }

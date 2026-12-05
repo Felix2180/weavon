@@ -260,6 +260,7 @@ pub(crate) fn interpret(
         }
     }
     interpreter.run(&data, &page.resources, 0)?;
+    normalize_rtl_runs(&mut interpreter.out.runs);
     Ok(interpreter.out)
 }
 
@@ -1010,6 +1011,289 @@ fn matrix_of(operands: &[Object]) -> Option<Matrix> {
     Some(matrix)
 }
 
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{05BF}'
+            | '\u{05C1}'..='\u{05C2}'
+            | '\u{05C4}'..='\u{05C5}'
+            | '\u{05C7}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06DC}'
+            | '\u{06DF}'..='\u{06E4}'
+            | '\u{06E7}'..='\u{06E8}'
+            | '\u{06EA}'..='\u{06ED}'
+    )
+}
+
+fn is_strong_rtl(c: char) -> bool {
+    if is_combining_mark(c) || matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}') {
+        return false;
+    }
+    matches!(
+        c,
+        '\u{0590}'..='\u{05FF}'
+            | '\u{0600}'..='\u{06FF}'
+            | '\u{0700}'..='\u{074F}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{0780}'..='\u{07BF}'
+            | '\u{07C0}'..='\u{07FF}'
+            | '\u{0800}'..='\u{085F}'
+            | '\u{08A0}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+    )
+}
+
+fn is_digit_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}')
+}
+
+fn is_strong_ltr(c: char) -> bool {
+    c.is_alphabetic() && !is_strong_rtl(c) && !is_combining_mark(c)
+}
+
+fn mirror_bidi_char(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        _ => c,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BidiClass {
+    Rtl,
+    Ltr,
+    Digit,
+    Neutral,
+}
+
+/// Converts visual left-to-right RTL text extracted from a PDF content stream
+/// back into logical Unicode order while keeping combining marks attached to
+/// their base characters and preserving embedded LTR words and numbers.
+fn visual_rtl_to_logical(text: &str) -> String {
+    if !text.chars().any(is_strong_rtl) {
+        return text.to_owned();
+    }
+    // Split into base character + trailing combining marks clusters.
+    let mut clusters: Vec<(&str, BidiClass)> = Vec::new();
+    let mut indices = text.char_indices().peekable();
+    while let Some((start, base)) = indices.next() {
+        let mut end = start + base.len_utf8();
+        while let Some(&(_, next_c)) = indices.peek() {
+            if is_combining_mark(next_c) {
+                let (ns, nc) = indices.next().unwrap_or((end, next_c));
+                end = ns + nc.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let class = if is_strong_rtl(base) {
+            BidiClass::Rtl
+        } else if is_strong_ltr(base) {
+            BidiClass::Ltr
+        } else if is_digit_char(base) {
+            BidiClass::Digit
+        } else {
+            BidiClass::Neutral
+        };
+        clusters.push((&text[start..end], class));
+    }
+
+    // Group adjacent clusters of the same BidiClass into tokens.
+    let mut tokens: Vec<(BidiClass, Vec<&str>)> = Vec::new();
+    for (cluster, class) in clusters {
+        if let Some((last_class, list)) = tokens.last_mut()
+            && *last_class == class
+        {
+            list.push(cluster);
+            continue;
+        }
+        tokens.push((class, vec![cluster]));
+    }
+
+    let has_ltr = tokens.iter().any(|(c, _)| *c == BidiClass::Ltr);
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < tokens.len() {
+        // Pure-RTL run (no strong LTR anywhere): keep outer whitespace in place
+        // and reverse the full interior span (including outer punctuation like `.`).
+        if !has_ltr && i == 0 {
+            let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+            let trailing_ws = text[leading_ws..]
+                .bytes()
+                .rev()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            let core_end = text.len() - trailing_ws;
+            if leading_ws > 0 || trailing_ws > 0 {
+                out.push_str(&text[..leading_ws]);
+                if leading_ws < core_end {
+                    out.push_str(&visual_rtl_to_logical(&text[leading_ws..core_end]));
+                }
+                out.push_str(&text[core_end..]);
+                return out;
+            }
+            emit_reversed_rtl_span(&tokens, &mut out);
+            return out;
+        }
+        if tokens[i].0 == BidiClass::Rtl {
+            // Extend through neutral/digit tokens as long as another Rtl token follows
+            // without any intervening Ltr token.
+            let mut end = i + 1;
+            let mut scan = i + 1;
+            while scan < tokens.len() && tokens[scan].0 != BidiClass::Ltr {
+                if tokens[scan].0 == BidiClass::Rtl {
+                    end = scan + 1;
+                }
+                scan += 1;
+            }
+            emit_reversed_rtl_span(&tokens[i..end], &mut out);
+            i = end;
+        } else {
+            for cluster in &tokens[i].1 {
+                out.push_str(cluster);
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn emit_reversed_rtl_span(tokens: &[(BidiClass, Vec<&str>)], out: &mut String) {
+    for (class, list) in tokens.iter().rev() {
+        match class {
+            BidiClass::Rtl => {
+                for cluster in list.iter().rev() {
+                    out.push_str(cluster);
+                }
+            }
+            BidiClass::Neutral => {
+                for cluster in list.iter().rev() {
+                    for c in cluster.chars() {
+                        out.push(mirror_bidi_char(c));
+                    }
+                }
+            }
+            BidiClass::Digit | BidiClass::Ltr => {
+                for cluster in list {
+                    out.push_str(cluster);
+                }
+            }
+        }
+    }
+}
+
+/// Reorders visual-order RTL text runs extracted from PDF content streams back
+/// into logical Unicode order (both within each run and across adjacent RTL
+/// runs on the same baseline with the same marked-content context).
+fn normalize_rtl_runs(runs: &mut [TextRun]) {
+    if !runs.iter().any(|run| run.text.chars().any(is_strong_rtl)) {
+        return;
+    }
+    let mut line_start = 0usize;
+    while line_start < runs.len() {
+        let mut line_end = line_start + 1;
+        while line_end < runs.len() {
+            let prev = &runs[line_end - 1];
+            let curr = &runs[line_end];
+            let size = prev.font_size.max(curr.font_size).max(0.1);
+            if prev.mcid == curr.mcid
+                && prev.is_artifact == curr.is_artifact
+                && (prev.y - curr.y).abs() <= 0.4 * size
+            {
+                line_end += 1;
+            } else {
+                break;
+            }
+        }
+        let line = &mut runs[line_start..line_end];
+        let mut idx = 0usize;
+        while idx < line.len() {
+            if !line[idx].text.chars().any(is_strong_rtl) {
+                idx += 1;
+                continue;
+            }
+            // Find maximal contiguous slice of RTL runs (with optional whitespace-only
+            // separator runs between them) in non-decreasing visual x order.
+            let mut end = idx + 1;
+            let mut scan = idx + 1;
+            while scan < line.len() && line[scan].x + 0.5 >= line[scan - 1].x {
+                let has_rtl = line[scan].text.chars().any(is_strong_rtl);
+                let has_ltr = line[scan].text.chars().any(is_strong_ltr);
+                let is_ws = line[scan].text.trim().is_empty();
+                if has_rtl && !has_ltr {
+                    end = scan + 1;
+                    scan += 1;
+                } else if is_ws {
+                    scan += 1;
+                } else {
+                    break;
+                }
+            }
+            if end - idx >= 2 && !line[idx].text.chars().any(is_strong_ltr) {
+                // Capture original visual widths and inter-run gaps so logical
+                // ordering preserves the bounding box and exact run spacing.
+                let slice = &mut line[idx..end];
+                let start_x = slice[0].x;
+                let widths: Vec<f64> = slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
+                let gaps: Vec<f64> = slice
+                    .windows(2)
+                    .map(|pair| (pair[1].x - pair[0].end_x).max(0.0))
+                    .collect();
+                for run in slice.iter_mut() {
+                    let lead = run.text.starts_with(char::is_whitespace);
+                    let trail = run.text.ends_with(char::is_whitespace);
+                    let core = visual_rtl_to_logical(run.text.trim());
+                    let mut rebuilt = String::with_capacity(run.text.len());
+                    if trail && !core.is_empty() {
+                        rebuilt.push(' ');
+                    }
+                    rebuilt.push_str(&core);
+                    if lead && !core.is_empty() {
+                        rebuilt.push(' ');
+                    }
+                    if core.is_empty() && (lead || trail) {
+                        rebuilt.push(' ');
+                    }
+                    run.text = rebuilt;
+                }
+                slice.reverse();
+                let mut cursor = start_x;
+                for (k, run) in slice.iter_mut().enumerate() {
+                    let orig_idx = widths.len() - 1 - k;
+                    let w = widths[orig_idx];
+                    run.x = cursor;
+                    run.end_x = cursor + w;
+                    cursor = run.end_x;
+                    if k < gaps.len() {
+                        cursor += gaps[gaps.len() - 1 - k];
+                    }
+                }
+            } else {
+                for run in &mut line[idx..end] {
+                    run.text = visual_rtl_to_logical(&run.text);
+                }
+            }
+            idx = end;
+        }
+        line_start = line_end;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,5 +1405,63 @@ mod tests {
         );
         assert_eq!(stroked.rules.len(), 6, "{:?}", stroked.rules);
         assert!(stroked.rules.iter().all(|r| r.horizontal));
+    }
+
+    #[test]
+    fn reverses_visual_rtl_runs_back_to_logical_unicode_order() {
+        // Pure Hebrew word in visual LTR order -> logical order.
+        assert_eq!(visual_rtl_to_logical("תירבע"), "עברית");
+        // Multi-word Arabic sentence in visual LTR order -> logical order.
+        assert_eq!(visual_rtl_to_logical("ملاعلاب ابحرم"), "مرحبا بالعالم");
+        // Mixed LTR + RTL keeps LTR words forward and reverses RTL segment.
+        assert_eq!(
+            visual_rtl_to_logical("Hello תירבע world"),
+            "Hello עברית world"
+        );
+        assert_eq!(
+            visual_rtl_to_logical("Hello ملاعلاب ابحرم world"),
+            "Hello مرحبا بالعالم world"
+        );
+        // Embedded digits inside an RTL sentence remain forward.
+        assert_eq!(
+            visual_rtl_to_logical("ملاعلاب 123 ابحرم"),
+            "مرحبا 123 بالعالم"
+        );
+        // Leading visual punctuation on a pure-RTL run moves to logical end.
+        assert_eq!(visual_rtl_to_logical(".ملاعلاب ابحرم"), "مرحبا بالعالم.");
+        // Multi-run RTL line reorders runs from visual left-to-right to logical order.
+        let mut runs = vec![
+            TextRun {
+                text: "ملاعلاب".into(),
+                x: 72.0,
+                y: 700.0,
+                end_x: 112.0,
+                font_size: 11.0,
+                bold: false,
+                italic: false,
+                monospace: false,
+                mcid: Some(0),
+                is_artifact: false,
+            },
+            TextRun {
+                text: "ابحرم".into(),
+                x: 118.0,
+                y: 700.0,
+                end_x: 150.0,
+                font_size: 11.0,
+                bold: true,
+                italic: false,
+                monospace: false,
+                mcid: Some(0),
+                is_artifact: false,
+            },
+        ];
+        normalize_rtl_runs(&mut runs);
+        assert_eq!(runs[0].text, "مرحبا");
+        assert!(runs[0].bold);
+        assert_eq!(runs[1].text, "بالعالم");
+        assert!(!runs[1].bold);
+        assert!((runs[0].x - 72.0).abs() < 0.01);
+        assert!((runs[1].end_x - 150.0).abs() < 0.01);
     }
 }

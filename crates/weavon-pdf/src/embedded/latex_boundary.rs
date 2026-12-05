@@ -534,6 +534,7 @@ pub(super) struct Preamble {
     pub(super) macros: Macros,
     pub(super) margin: Option<f64>,
     pub(super) page_size: Option<PageSize>,
+    pub(super) landscape: bool,
     /// The packages that the engine does not support, each once.
     pub(super) unsupported: Vec<String>,
     /// The header includes as LaTeX, for fragments.
@@ -560,6 +561,10 @@ pub(super) fn preamble(header: &[String], doc: &Pandoc, font_size: f64) -> Pream
                             if let Some(value) = option.strip_prefix("margin=") {
                                 out.margin =
                                     parse_points(value).filter(|m| *m >= 0.0).or(out.margin);
+                            } else if option.eq_ignore_ascii_case("landscape") {
+                                out.landscape = true;
+                            } else if option.eq_ignore_ascii_case("portrait") {
+                                out.landscape = false;
                             } else if let Some(size) = PageSize::parse(option) {
                                 out.page_size = Some(size);
                             }

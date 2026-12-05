@@ -34,7 +34,7 @@ use std::fmt::Write as _;
 use weavon_ast::{Block, Meta, MetaValue, Pandoc};
 use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::templates::Val;
-use weavon_core::{Context, Diagnostic, Error, Result, WriterOptions};
+use weavon_core::{CaptionPosition, Context, Diagnostic, Error, Result, WriterOptions};
 use weavon_font::{Direction, reorder_bidi};
 
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
@@ -161,6 +161,19 @@ impl PageSize {
             } => (width_pt, height_pt),
         }
     }
+
+    /// Returns a landscape orientation of this page size (width >= height).
+    pub fn landscape(self) -> Self {
+        let (w, h) = self.dimensions();
+        if w < h {
+            PageSize::Custom {
+                width_pt: h,
+                height_pt: w,
+            }
+        } else {
+            self
+        }
+    }
 }
 
 fn custom(width_pt: f64, height_pt: f64) -> PageSize {
@@ -253,6 +266,22 @@ pub struct EmbeddedPdfOptions {
     pub watermark: Option<String>,
     /// Legal Bates numbering specification (e.g. `"CASE-000001"`).
     pub bates: Option<String>,
+    /// Whether to render a Table of Contents block. The default is `false`.
+    pub table_of_contents: bool,
+    /// Maximum heading depth included in the Table of Contents (1..=6). The default is 3.
+    pub toc_depth: usize,
+    /// Whether to prefix headings with section numbers. The default is `false`.
+    pub number_sections: bool,
+    /// Starting offsets for section numbering levels (e.g. `[2, 1]`).
+    pub number_offset: Vec<i64>,
+    /// Position of table captions (`CaptionAbove` or `CaptionBelow`).
+    pub table_caption_position: CaptionPosition,
+    /// Position of figure captions (`CaptionAbove` or `CaptionBelow`).
+    pub figure_caption_position: CaptionPosition,
+    /// Whether to render a List of Figures when figures exist. The default is `false`.
+    pub list_of_figures: bool,
+    /// Whether to render a List of Tables when captioned tables exist. The default is `false`.
+    pub list_of_tables: bool,
 }
 
 impl Default for EmbeddedPdfOptions {
@@ -277,6 +306,14 @@ impl Default for EmbeddedPdfOptions {
             append_pdfs: Vec::new(),
             watermark: None,
             bates: None,
+            table_of_contents: false,
+            toc_depth: 3,
+            number_sections: false,
+            number_offset: Vec::new(),
+            table_caption_position: CaptionPosition::CaptionAbove,
+            figure_caption_position: CaptionPosition::CaptionBelow,
+            list_of_figures: false,
+            list_of_tables: false,
         }
     }
 }
@@ -312,7 +349,15 @@ impl EmbeddedPdfOptions {
             prepend_pdfs,
             append_pdfs,
             watermark,
-            bates
+            bates,
+            table_of_contents,
+            toc_depth,
+            number_sections,
+            number_offset,
+            table_caption_position,
+            figure_caption_position,
+            list_of_figures,
+            list_of_tables
         );
         out
     }
@@ -326,6 +371,9 @@ struct DocInfo {
     authors: Vec<String>,
     date: Option<String>,
     lang: String,
+    abstract_override: Option<String>,
+    abstract_title: Option<String>,
+    toc_title: Option<String>,
 }
 
 impl DocInfo {
@@ -337,6 +385,9 @@ impl DocInfo {
             authors: meta_texts(meta, "author"),
             date: first("date"),
             lang: first("lang").unwrap_or_else(|| "en".to_owned()),
+            abstract_override: None,
+            abstract_title: first("abstract-title"),
+            toc_title: first("toc-title"),
         }
     }
 }
@@ -535,19 +586,60 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     let mut options = preset.map_or_else(EmbeddedPdfOptions::default, PdfPreset::options);
     options.prepend_pdfs = prepend_pdfs;
     options.append_pdfs = append_pdfs;
-    if let Some(size) = first("papersize").and_then(|text| PageSize::parse(&text)) {
-        options.page_size = size;
+    options.table_of_contents = writer_options.table_of_contents;
+    options.toc_depth = usize::try_from(writer_options.toc_depth.clamp(1, 6)).unwrap_or(3);
+    options.number_sections = writer_options.number_sections;
+    options.number_offset = writer_options.number_offset.clone();
+    options.table_caption_position = writer_options.table_caption_position;
+    options.figure_caption_position = writer_options.figure_caption_position;
+    options.list_of_figures = writer_options.list_of_figures;
+    options.list_of_tables = writer_options.list_of_tables;
+    let mut explicit_papersize = false;
+    if let Some(size_text) = first("papersize") {
+        if let Some(size) = PageSize::parse(&size_text) {
+            options.page_size = size;
+            explicit_papersize = true;
+        } else {
+            context.emit_diagnostic(
+                Diagnostic::warning(
+                    "W_PDF_PAPERSIZE_INVALID",
+                    format!(
+                        "The embedded PDF engine does not recognize the papersize '{size_text}' and falls back to Letter."
+                    ),
+                )
+                .with_help(
+                    "Use letter, a4, a3, a5, legal, or two dimensions such as 210mm x 297mm.",
+                ),
+            );
+        }
     }
-    let geometry_margin = || {
-        all("geometry").into_iter().find_map(|entry| {
-            entry
-                .split(',')
-                .find_map(|part| part.trim().strip_prefix("margin=").and_then(parse_margin))
-        })
-    };
+    let mut geometry_margin = None;
+    let mut geometry_landscape = false;
+    for entry in all("geometry") {
+        for part in entry.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some(margin) = part.strip_prefix("margin=").and_then(parse_margin) {
+                if geometry_margin.is_none() {
+                    geometry_margin = Some(margin);
+                }
+            } else if part.eq_ignore_ascii_case("landscape") {
+                geometry_landscape = true;
+            } else if part.eq_ignore_ascii_case("portrait") {
+                geometry_landscape = false;
+            } else if !explicit_papersize && let Some(size) = PageSize::parse(part) {
+                options.page_size = size;
+            }
+        }
+    }
+    if geometry_landscape {
+        options.page_size = options.page_size.landscape();
+    }
     if let Some(margin) = first("margin")
         .and_then(|text| parse_margin(&text))
-        .or_else(geometry_margin)
+        .or(geometry_margin)
     {
         options.margin_pt = margin;
     }
@@ -569,10 +661,18 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
         ("title", &mut info.title),
         ("subtitle", &mut info.subtitle),
         ("date", &mut info.date),
+        ("abstract-title", &mut info.abstract_title),
+        ("toc-title", &mut info.toc_title),
     ] {
         if let Some(text) = variable_texts(writer_options, name).into_iter().next() {
             *field = Some(text);
         }
+    }
+    if let Some(abs) = variable_texts(writer_options, "abstract")
+        .into_iter()
+        .next()
+    {
+        info.abstract_override = Some(abs);
     }
     let authors = variable_texts(writer_options, "author");
     if !authors.is_empty() {
@@ -736,6 +836,15 @@ fn render(
             // Do not emit an invalid PDF/UA-1 claim when external pages are assembled.
             standards.retain(|std| *std != PdfStandard::Ua1);
         }
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_ASSEMBLY_UNTAGGED",
+                "PDF/UA-1 structure tags are omitted on assembled PDFs (--pdf-prepend/--pdf-append) because imported pages do not preserve full /StructTreeRoot remapping.",
+            )
+            .with_help(
+                "Remove --pdf-prepend/--pdf-append when a tagged PDF/UA-1 document is required.",
+            ),
+        );
     }
     let fallback = options
         .fallback
@@ -790,6 +899,9 @@ fn render(
         && let Some(size) = preamble.page_size
     {
         options.page_size = size;
+    }
+    if preamble.landscape {
+        options.page_size = options.page_size.landscape();
     }
 
     let mut css = options
@@ -1050,10 +1162,21 @@ fn render(
         }
     }
 
+    let explicit_suppress = flag("weavon-suppress-title")
+        .as_deref()
+        .and_then(css::parse_bool_flag)
+        == Some(true);
+    let explicit_empty_title = doc.meta.0.contains_key("title") && info.title.is_none();
+    let suppress_title = explicit_suppress || explicit_empty_title;
+    let mut effective_info = info.clone();
+    if explicit_suppress {
+        effective_info.title = None;
+    }
+
     let fonts = Fonts::load(context, &explicit)?;
 
     context.check_deadline()?;
-    let mut rendered = layout::render(doc, info, &settings, fonts, context)?;
+    let mut rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
     let total_pages = attached_pages.saturating_add(rendered.pages.len());
     if total_pages > options.max_pages {
         return Err(Error::Pdf(
@@ -1097,23 +1220,18 @@ fn render(
         archive,
         ua: standards.contains(&PdfStandard::Ua1),
     };
-    if profile.ua && !info.title.as_deref().is_some_and(has_xml_text) {
-        // PDF/UA-1 needs a non-empty XML title in the Info dictionary and in dc:title.
-        let mut titled = info.clone();
-        titled.title = Some(fallback_title(&doc.blocks));
-        return pdf::assemble(
-            &rendered,
-            &titled,
-            &stamp,
-            profile,
-            &attachments,
-            &stamps,
-            context,
-        );
+    if !suppress_title && !effective_info.title.as_deref().is_some_and(has_xml_text) {
+        if profile.ua {
+            // PDF/UA-1 needs a non-empty XML title in the Info dictionary and in dc:title.
+            effective_info.title = Some(fallback_title(&doc.blocks));
+        } else if has_attachments && let Some(heading_title) = first_heading_title(&doc.blocks) {
+            // Preserve the body heading title in /Info and XMP on assembled PDFs.
+            effective_info.title = Some(heading_title);
+        }
     }
     pdf::assemble(
         &rendered,
-        info,
+        &effective_info,
         &stamp,
         profile,
         &attachments,
@@ -1350,17 +1468,19 @@ fn has_xml_text(text: &str) -> bool {
         .any(|c| !c.is_whitespace() && !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
 }
 
+/// Returns the text of the first heading with XML-valid text, if any.
+fn first_heading_title(blocks: &[Block]) -> Option<String> {
+    blocks.iter().find_map(|block| match block {
+        Block::Header(header) => clean_texts(vec![stringify(&header.2).into_string()])
+            .into_iter()
+            .find(|title| has_xml_text(title)),
+        _ => None,
+    })
+}
+
 /// Returns the text of the first heading with XML-valid text, or `Untitled`.
 fn fallback_title(blocks: &[Block]) -> String {
-    blocks
-        .iter()
-        .find_map(|block| match block {
-            Block::Header(header) => clean_texts(vec![stringify(&header.2).into_string()])
-                .into_iter()
-                .find(|title| has_xml_text(title)),
-            _ => None,
-        })
-        .unwrap_or_else(|| "Untitled".to_owned())
+    first_heading_title(blocks).unwrap_or_else(|| "Untitled".to_owned())
 }
 
 fn settings(
@@ -1450,6 +1570,14 @@ fn settings(
         protrusion: true,
         expansion: true,
         sheet: css::Sheet::default(),
+        table_of_contents: options.table_of_contents,
+        toc_depth: options.toc_depth.clamp(1, 6),
+        number_sections: options.number_sections,
+        number_offset: options.number_offset.clone(),
+        table_caption_position: options.table_caption_position,
+        figure_caption_position: options.figure_caption_position,
+        list_of_figures: options.list_of_figures,
+        list_of_tables: options.list_of_tables,
     })
 }
 
@@ -1462,6 +1590,8 @@ mod tests {
         assert_eq!(PageSize::parse("A4paper"), Some(PageSize::A4));
         assert_eq!(PageSize::parse(" letter "), Some(PageSize::Letter));
         assert_eq!(PageSize::A4.dimensions(), (595.28, 841.89));
+        assert_eq!(PageSize::Letter.landscape().dimensions(), (792.0, 612.0));
+        assert_eq!(PageSize::A4.landscape().dimensions(), (841.89, 595.28));
         assert_eq!(PageSize::parse("6in x 9in"), Some(custom(432.0, 648.0)));
         assert_eq!(PageSize::parse("100,200"), Some(custom(100.0, 200.0)));
         assert_eq!(PageSize::parse("tabloid"), None);

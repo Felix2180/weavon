@@ -179,9 +179,12 @@ impl Font {
         let italic = ["italic", "oblique"].iter().any(|word| name.contains(word))
             || angle.abs() > 0.5
             || flags & 0x40 != 0;
-        let monospace = ["courier", "mono", "code", "consol", "menlo"]
-            .iter()
-            .any(|word| name.contains(word))
+        let name_without_unicode = name.replace("unicode", "");
+        let monospace = [
+            "courier", "mono", "code", "consol", "menlo", "cousine", "monaco",
+        ]
+        .iter()
+        .any(|word| name_without_unicode.contains(word))
             || flags & 1 != 0;
 
         let (to_unicode, identity_unicode) = match document.lookup(dict, "ToUnicode")? {
@@ -797,5 +800,59 @@ mod tests {
                 (1, "α".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn proportional_unicode_font_is_not_detected_as_monospace() {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+ArialUnicodeMS >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+FiraCode-Regular >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Cousine-Regular >>",
+        ];
+        let mut offs = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for off in offs {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let ctx = weavon_core::Context::pure();
+        let mut doc = Document::open(&pdf, &ctx).unwrap();
+        let unicode_dict = doc
+            .resolve(&Object::Ref(3, 0))
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .clone();
+        let firacode_dict = doc
+            .resolve(&Object::Ref(4, 0))
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .clone();
+        let cousine_dict = doc
+            .resolve(&Object::Ref(5, 0))
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .clone();
+        assert!(!Font::load(&mut doc, &unicode_dict).unwrap().monospace);
+        assert!(Font::load(&mut doc, &firacode_dict).unwrap().monospace);
+        assert!(Font::load(&mut doc, &cousine_dict).unwrap().monospace);
     }
 }

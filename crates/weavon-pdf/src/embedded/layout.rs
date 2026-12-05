@@ -24,10 +24,10 @@ use weavon_ast::callout::{Callout, CalloutKind};
 use weavon_ast::diff::{DELETION_CLASS, INSERTION_CLASS};
 use weavon_ast::{
     Alignment, Attr, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
-    MathType, QuoteType, Row, Table, Target,
+    MathType, MetaValue, QuoteType, Row, Table, Target,
 };
-use weavon_core::shared::{sha256_hex, stringify, stringify_blocks};
-use weavon_core::{Context, Diagnostic, Error, Result};
+use weavon_core::shared::{sha256_hex, stringify, stringify_blocks, stringify_meta};
+use weavon_core::{CaptionPosition, Context, Diagnostic, Error, Result};
 use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
 use weavon_math::layout::DisplayList;
 use weavon_vector::{Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates};
@@ -125,6 +125,22 @@ pub(super) struct Settings {
     pub(super) expansion: bool,
     /// Parsed CSS style sheet (including `@page`, margin boxes, breaks, flexbox).
     pub(super) sheet: Sheet,
+    /// Render a Table of Contents block.
+    pub(super) table_of_contents: bool,
+    /// Maximum heading level included in the Table of Contents (1..=6).
+    pub(super) toc_depth: usize,
+    /// Prefix headings with section numbers.
+    pub(super) number_sections: bool,
+    /// Section numbering offsets per heading level.
+    pub(super) number_offset: Vec<i64>,
+    /// Position of table captions (`CaptionAbove` or `CaptionBelow`).
+    pub(super) table_caption_position: CaptionPosition,
+    /// Position of figure captions (`CaptionAbove` or `CaptionBelow`).
+    pub(super) figure_caption_position: CaptionPosition,
+    /// Render a List of Figures when figures exist.
+    pub(super) list_of_figures: bool,
+    /// Render a List of Tables when captioned tables exist.
+    pub(super) list_of_tables: bool,
 }
 
 /// Resolved dimensions and four-sided margins of one page.
@@ -219,6 +235,8 @@ pub(super) struct Rendered {
     pub(super) pages: Vec<String>,
     pub(super) annots: Vec<Annot>,
     pub(super) outlines: Vec<Outline>,
+    /// Named destinations `(name, page_index, x, y)` sorted by name for `/Names /Dests`.
+    pub(super) named_dests: Vec<(String, usize, f64, f64)>,
     /// The images, in the order of their XObject names `/Im1`, `/Im2`, ...
     pub(super) images: Vec<Image>,
     pub(super) tree: StructTree,
@@ -798,13 +816,29 @@ impl PageBuf {
     }
 }
 
-/// A table cell before wrapping: column, column span, alignment and text.
-type CellFlow = (usize, usize, Align, Vec<Piece>);
+/// A table cell before wrapping: column, column span, row span, alignment and text.
+struct CellFlow {
+    col: usize,
+    col_span: usize,
+    row_span: usize,
+    align: Align,
+    pieces: Vec<Piece>,
+}
+
+/// A column range occupied by a `rowspan` cell continuing from an earlier row.
+#[derive(Clone, Copy)]
+struct SpannedGap {
+    col: usize,
+    col_span: usize,
+    /// `true` on the final spanned row so the bottom border is drawn.
+    is_bottom: bool,
+}
 
 /// A table cell with its wrapped lines.
 struct CellLayout {
     col: usize,
     span: usize,
+    row_span: usize,
     align: Align,
     lines: Vec<Line>,
     /// The `/TH` or `/TD` structure element of the cell.
@@ -814,6 +848,8 @@ struct CellLayout {
 struct RowLayout {
     header: bool,
     cells: Vec<CellLayout>,
+    /// Column ranges spanned from earlier rows (need side borders and bottom border on last row).
+    spanned_gaps: Vec<SpannedGap>,
 }
 
 /// A link: its target and its text.
@@ -844,7 +880,11 @@ pub(super) fn render(
     let output_limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
     let mut images = ImageStore::new(settings.pdfa);
 
-    if !settings.sheet.has_target_counters() {
+    let needs_multi_pass = settings.sheet.has_target_counters()
+        || settings.table_of_contents
+        || settings.list_of_figures
+        || settings.list_of_tables;
+    if !needs_multi_pass {
         let mut layout = Layout::new(
             settings,
             context,
@@ -975,6 +1015,16 @@ struct Layout<'d, 'c> {
     dry_run: bool,
     /// Non-fatal diagnostics collected during this pass; flushed only on the winning pass.
     pending_diagnostics: Vec<Diagnostic>,
+    /// Running section number counters for `--number-sections`.
+    section_numbers: Vec<i64>,
+    /// Minimum heading level seen in the document (for Pandoc-compatible section numbering).
+    min_heading_level: i64,
+    /// Sequential counter for headings (used to synthesize TOC anchors when `attr.id` is empty).
+    heading_counter: usize,
+    /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
+    figure_counter: usize,
+    /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).
+    table_counter: usize,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -996,6 +1046,7 @@ impl<'d, 'c> Layout<'d, 'c> {
         let geom0 = settings.page_geom(0);
         let top0 = geom0.height - geom0.top;
         let width0 = geom0.width - geom0.left - geom0.right;
+        let initial_section_numbers = init_section_numbers(&settings.number_offset);
         Layout {
             s: settings,
             ctx: context,
@@ -1043,11 +1094,32 @@ impl<'d, 'c> Layout<'d, 'c> {
             used_target_anchors: HashSet::new(),
             dry_run,
             pending_diagnostics: Vec::new(),
+            section_numbers: initial_section_numbers,
+            min_heading_level: 1,
+            heading_counter: 0,
+            figure_counter: 0,
+            table_counter: 0,
         }
     }
 
     fn run_document(&mut self, doc: &'d weavon_ast::Pandoc, info: &DocInfo) -> Result<()> {
+        let has_nonzero_offset = self.s.number_offset.iter().any(|&v| v != 0);
+        self.min_heading_level = if has_nonzero_offset {
+            1
+        } else {
+            self.find_min_heading_level(&doc.blocks).unwrap_or(1)
+        };
         self.title_block(info)?;
+        self.abstract_block(doc, info)?;
+        if self.s.table_of_contents {
+            self.toc_block(doc, info)?;
+        }
+        if self.s.list_of_figures {
+            self.lof_block(doc)?;
+        }
+        if self.s.list_of_tables {
+            self.lot_block(doc)?;
+        }
         if self.s.columns > 1 {
             self.flush_gap();
             self.columns_on = true;
@@ -1947,8 +2019,9 @@ impl<'d> Layout<'d, '_> {
             return self.words(out, &stringify(inlines), style);
         }
         let mut current = style.clone();
-        // The styles before each open HTML tag of this list.
-        let mut open: Vec<(String, RunStyle)> = Vec::new();
+        let mut hidden = false;
+        // The styles and hidden state before each open HTML tag of this list.
+        let mut open: Vec<(String, RunStyle, bool)> = Vec::new();
         for inline in inlines {
             if let Inline::RawInline(b) = inline
                 && inline_html::is_html(&b.0.0)
@@ -1958,16 +2031,37 @@ impl<'d> Layout<'d, '_> {
                         Event::Open(name, tag) => {
                             let mut next = current.clone();
                             apply_tag(&tag, &mut next);
-                            open.push((name, std::mem::replace(&mut current, next)));
+                            let mut next_hidden = hidden;
+                            if let Tag::Span(attr) = &tag
+                                && self.is_hidden_attr("span", attr)
+                            {
+                                next_hidden = true;
+                            }
+                            open.push((
+                                name,
+                                std::mem::replace(&mut current, next),
+                                std::mem::replace(&mut hidden, next_hidden),
+                            ));
                         }
                         Event::Close(name) => {
-                            if let Some(position) = open.iter().rposition(|(tag, _)| *tag == name) {
+                            if let Some(position) =
+                                open.iter().rposition(|(tag, _, _)| *tag == name)
+                            {
                                 current = open[position].1.clone();
+                                hidden = open[position].2;
                                 open.truncate(position);
                             }
                         }
-                        Event::Break => out.push(Piece::Break),
-                        Event::Text(text) => self.words(out, &text, &current)?,
+                        Event::Break => {
+                            if !hidden {
+                                out.push(Piece::Break);
+                            }
+                        }
+                        Event::Text(text) => {
+                            if !hidden {
+                                self.words(out, &text, &current)?;
+                            }
+                        }
                         Event::Ignored(name) => {
                             self.html_ignored.insert(name);
                         }
@@ -1975,7 +2069,9 @@ impl<'d> Layout<'d, '_> {
                 }
                 continue;
             }
-            self.inline(inline, &current, depth, out)?;
+            if !hidden {
+                self.inline(inline, &current, depth, out)?;
+            }
         }
         Ok(())
     }
@@ -2036,7 +2132,10 @@ impl<'d> Layout<'d, '_> {
                 self.inlines(children, style, depth + 1, out)?
             }
             Inline::Code(b) => {
-                let (_, text) = &**b;
+                let (attr, text) = &**b;
+                if self.is_hidden_attr("code", attr) {
+                    return Ok(());
+                }
                 inner.mono = true;
                 inner.bg = Some(PILL);
                 inner.scale *= 0.92;
@@ -2070,6 +2169,9 @@ impl<'d> Layout<'d, '_> {
             }
             Inline::Link(b) => {
                 let (link_attr, children, target) = &**b;
+                if self.is_hidden_attr("a", link_attr) {
+                    return Ok(());
+                }
                 let parsed_target = link_target(&target.url);
                 let anchor_id = match &parsed_target {
                     Some(LinkTarget::Anchor(id)) => Some(id.clone()),
@@ -2126,6 +2228,9 @@ impl<'d> Layout<'d, '_> {
             }
             Inline::Image(b) => {
                 let (attr, alt, target) = &**b;
+                if self.is_hidden_attr("img", attr) {
+                    return Ok(());
+                }
                 let alt = image_alt(alt, &target.title);
                 if let Some(piece) = self.image_piece(attr, &alt, &target.url, style)? {
                     out.push(Piece::Image(piece));
@@ -2157,6 +2262,9 @@ impl<'d> Layout<'d, '_> {
             }
             Inline::Span(b) => {
                 let (attr, children) = &**b;
+                if self.is_hidden_attr("span", attr) {
+                    return Ok(());
+                }
                 if !attr.id.is_empty() {
                     out.push(Piece::Anchor(attr.id.to_string()));
                 }
@@ -2384,29 +2492,191 @@ impl<'d> Layout<'d, '_> {
         );
     }
 
-    /// Flattens the blocks of a table cell or a term into one text flow.
+    /// Flattens the blocks of a table cell or a term into one text flow,
+    /// preserving monospace code blocks, list markers and line breaks, block
+    /// quotes, definition lists, and multi-paragraph cells.
     fn flow(&mut self, blocks: &'d [Block], style: &RunStyle, depth: usize) -> Result<Vec<Piece>> {
         let mut out = Vec::new();
-        for (index, block) in blocks.iter().enumerate() {
-            if index > 0 {
+        self.flow_into(blocks, style, depth, &mut out)?;
+        Ok(out)
+    }
+
+    fn flow_into(
+        &mut self,
+        blocks: &'d [Block],
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+    ) -> Result<()> {
+        if depth > self.max_depth {
+            return self.words(out, &stringify_blocks(blocks), style);
+        }
+        let mut emitted = false;
+        for block in blocks {
+            if self.is_hidden_block(block) {
+                continue;
+            }
+            if emitted {
                 out.push(Piece::Break);
             }
             match block {
                 Block::Plain(inlines) | Block::Para(inlines) => {
-                    self.inlines(inlines, style, depth + 1, &mut out)?;
+                    self.inlines(inlines, style, depth + 1, out)?;
+                    emitted = true;
                 }
                 Block::LineBlock(lines) => {
                     for (number, line) in lines.iter().enumerate() {
                         if number > 0 {
                             out.push(Piece::Break);
                         }
-                        self.inlines(line, style, depth + 1, &mut out)?;
+                        self.inlines(line, style, depth + 1, out)?;
+                    }
+                    emitted = true;
+                }
+                Block::CodeBlock(b) => {
+                    let (_, text) = &**b;
+                    let mut code_style = style.clone();
+                    code_style.mono = true;
+                    code_style.scale *= 0.92;
+                    code_style.color = CODE_TEXT;
+                    let style_id = self.ts.intern(&code_style)?;
+                    for (line_idx, raw_line) in text.split('\n').enumerate() {
+                        if line_idx > 0 {
+                            out.push(Piece::Break);
+                        }
+                        let expanded = raw_line
+                            .trim_end_matches('\r')
+                            .replace('\t', "    ")
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>();
+                        if expanded.is_empty() {
+                            continue;
+                        }
+                        // Preserve leading indentation with non-breaking spaces so wrapping keeps it.
+                        let leading_spaces = expanded.bytes().take_while(|&b| b == b' ').count();
+                        if leading_spaces > 0 {
+                            out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), style_id));
+                        }
+                        let rest = &expanded[leading_spaces..];
+                        if !rest.is_empty() {
+                            self.words(out, rest, &code_style)?;
+                        }
+                    }
+                    emitted = true;
+                }
+                Block::BulletList(items) => {
+                    let bullet = if depth.is_multiple_of(2) {
+                        "\u{2022}"
+                    } else {
+                        "\u{2013}"
+                    };
+                    for (item_idx, item) in items.iter().enumerate() {
+                        if item_idx > 0 {
+                            out.push(Piece::Break);
+                        }
+                        if let Some((checkbox, rest_str, rest_inlines, _)) = split_task_item(item) {
+                            self.words(out, checkbox.as_str(), style)?;
+                            out.push(Piece::Space(self.ts.intern(style)?));
+                            if !rest_str.is_empty() {
+                                self.words(out, rest_str, style)?;
+                            }
+                            self.inlines(rest_inlines, style, depth + 1, out)?;
+                            if item.len() > 1 {
+                                out.push(Piece::Break);
+                                self.flow_into(&item[1..], style, depth + 1, out)?;
+                            }
+                        } else {
+                            self.words(out, bullet, style)?;
+                            out.push(Piece::Space(self.ts.intern(style)?));
+                            self.flow_into(item, style, depth + 1, out)?;
+                        }
+                    }
+                    emitted = !items.is_empty();
+                }
+                Block::OrderedList(b) => {
+                    let (attributes, items) = &**b;
+                    let markers = ordered_markers(attributes, items.len());
+                    for (item_idx, (item, marker)) in items.iter().zip(markers).enumerate() {
+                        if item_idx > 0 {
+                            out.push(Piece::Break);
+                        }
+                        self.words(out, &marker, style)?;
+                        out.push(Piece::Space(self.ts.intern(style)?));
+                        self.flow_into(item, style, depth + 1, out)?;
+                    }
+                    emitted = !items.is_empty();
+                }
+                Block::BlockQuote(children) => {
+                    let mut qstyle = style.clone();
+                    qstyle.italic = true;
+                    qstyle.color = MUTED;
+                    self.words(out, "\u{2502}", &qstyle)?;
+                    out.push(Piece::Space(self.ts.intern(&qstyle)?));
+                    self.flow_into(children, &qstyle, depth + 1, out)?;
+                    emitted = true;
+                }
+                Block::DefinitionList(items) => {
+                    let mut term_style = style.clone();
+                    term_style.bold = true;
+                    for (item_idx, (term, definitions)) in items.iter().enumerate() {
+                        if item_idx > 0 {
+                            out.push(Piece::Break);
+                        }
+                        self.inlines(term, &term_style, depth + 1, out)?;
+                        for def in definitions {
+                            out.push(Piece::Break);
+                            self.flow_into(def, style, depth + 1, out)?;
+                        }
+                    }
+                    emitted = !items.is_empty();
+                }
+                Block::Header(b) => {
+                    let (_, _, inlines) = &**b;
+                    let mut hstyle = style.clone();
+                    hstyle.bold = true;
+                    self.inlines(inlines, &hstyle, depth + 1, out)?;
+                    emitted = true;
+                }
+                Block::Div(b) => {
+                    let (_, children) = &**b;
+                    self.flow_into(children, style, depth + 1, out)?;
+                    emitted = !children.is_empty();
+                }
+                Block::Figure(b) => {
+                    let (_, caption, children) = &**b;
+                    self.flow_into(children, style, depth + 1, out)?;
+                    if !caption.long.is_empty() {
+                        out.push(Piece::Break);
+                        self.flow_into(&caption.long, style, depth + 1, out)?;
+                    }
+                    emitted = true;
+                }
+                Block::HorizontalRule => {
+                    self.words(out, "---", style)?;
+                    emitted = true;
+                }
+                Block::RawBlock(b) => {
+                    let (format, text) = &**b;
+                    if inline_html::is_html(&format.0) {
+                        let trimmed = text.trim_start();
+                        if !trimmed.starts_with("<!--")
+                            && !trimmed.to_ascii_lowercase().starts_with("<style")
+                        {
+                            self.html_ignored.extend(inline_html::tag_names(text));
+                        }
                     }
                 }
-                other => self.words(&mut out, &stringify_blocks(slice::from_ref(other)), style)?,
+                other => {
+                    let text = stringify_blocks(slice::from_ref(other));
+                    if !text.trim().is_empty() {
+                        self.words(out, &text, style)?;
+                        emitted = true;
+                    }
+                }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     // Lines.
@@ -3227,8 +3497,442 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    fn is_hidden_attr(&self, tag: &str, attr: &Attr) -> bool {
+        self.resolve_element_box_rule(tag, attr).display == Some(Display::None)
+    }
+
+    fn is_hidden_block(&self, block: &Block) -> bool {
+        match block {
+            Block::Div(b) => self.is_hidden_attr("div", &b.0),
+            Block::Header(b) => {
+                const HTAGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+                let index = usize::try_from(b.0.clamp(1, 6)).unwrap_or(1) - 1;
+                let rule = self.resolve_element_box_rule(HTAGS[index], &b.1);
+                match rule.display {
+                    Some(Display::None) => true,
+                    Some(_) => false,
+                    None => self.s.sheet.headings[index].display == Some(Display::None),
+                }
+            }
+            Block::Table(table) => self.is_hidden_attr("table", &table.attr),
+            Block::CodeBlock(b) => {
+                self.is_hidden_attr("pre", &b.0) || self.is_hidden_attr("code", &b.0)
+            }
+            Block::Figure(b) => self.is_hidden_attr("figure", &b.0),
+            Block::Para(_) | Block::Plain(_) => self.s.sheet.para.display == Some(Display::None),
+            _ => false,
+        }
+    }
+
+    fn find_min_heading_level(&self, blocks: &[Block]) -> Option<i64> {
+        let mut min_level: Option<i64> = None;
+        fn walk(
+            layout: &Layout<'_, '_>,
+            blocks: &[Block],
+            min_level: &mut Option<i64>,
+            depth: usize,
+        ) {
+            if depth > layout.max_depth {
+                return;
+            }
+            for block in blocks {
+                if layout.is_hidden_block(block) {
+                    continue;
+                }
+                match block {
+                    Block::Header(b) => {
+                        let level = b.0.clamp(1, 6);
+                        *min_level = Some(min_level.map_or(level, |cur| cur.min(level)));
+                    }
+                    Block::Div(b) => walk(layout, &b.1, min_level, depth + 1),
+                    Block::BlockQuote(children) => walk(layout, children, min_level, depth + 1),
+                    _ => {}
+                }
+            }
+        }
+        walk(self, blocks, &mut min_level, 0);
+        min_level
+    }
+
+    fn advance_section_number(
+        &self,
+        counters: &mut Vec<i64>,
+        level: i64,
+        attr: &Attr,
+    ) -> Option<String> {
+        if !self.s.number_sections || attr.classes.iter().any(|c| c == "unnumbered") {
+            return None;
+        }
+        let base = self.min_heading_level;
+        let depth = i128::from(level.clamp(1, 6)) - i128::from(base) + 1;
+        let depth = usize::try_from(depth)
+            .ok()
+            .filter(|d| (1..=6).contains(d))?;
+        if counters.len() < depth {
+            counters.resize(depth, 0);
+        }
+        counters.truncate(depth);
+        if let Some(last) = counters.last_mut() {
+            *last = last.wrapping_add(1);
+        }
+        Some(
+            counters
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join("."),
+        )
+    }
+
+    fn abstract_block(&mut self, doc: &'d weavon_ast::Pandoc, info: &DocInfo) -> Result<()> {
+        let meta_val = doc.meta.0.get("abstract");
+        let has_override = info
+            .abstract_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_override && meta_val.is_none() {
+            return Ok(());
+        }
+        let meta_has_content = match meta_val {
+            None | Some(MetaValue::MetaBool(_)) => false,
+            Some(MetaValue::MetaBlocks(blocks)) => !blocks.is_empty(),
+            Some(MetaValue::MetaInlines(inlines)) => !inlines.is_empty(),
+            Some(other) => !stringify_meta(other).trim().is_empty(),
+        };
+        if !has_override && !meta_has_content {
+            return Ok(());
+        }
+        let size = self.s.font_size;
+        let (x, w) = self.content_box();
+        let (ax, aw) = indent(x, w, 24.0);
+        let aw = (aw - 24.0).max(MIN_WIDTH.min(w));
+        let heading_text = info.abstract_title.as_deref().unwrap_or("Abstract");
+        let mut hstyle = self.style(size * 1.05);
+        hstyle.bold = true;
+        hstyle.color = HEADING;
+        let mut hpieces = Vec::new();
+        self.words(&mut hpieces, heading_text, &hstyle)?;
+        self.tagged("P", |layout| {
+            layout.paragraph(
+                &hpieces,
+                ax,
+                aw,
+                size * 1.05,
+                size * 1.05 * 1.3,
+                Align::Center,
+                size * 0.4,
+            )
+        })?;
+        let abs_size = size * 0.95;
+        let abs_lh = abs_size * self.s.line_height;
+        let abs_style = self.style(abs_size);
+        let align = self.s.text_align;
+        let gap = self.para_gap();
+        if let Some(override_text) = info.abstract_override.as_deref() {
+            let mut pieces = Vec::new();
+            self.words(&mut pieces, override_text, &abs_style)?;
+            self.tagged("P", |layout| {
+                layout.paragraph(&pieces, ax, aw, abs_size, abs_lh, align, gap)
+            })?;
+        } else if let Some(value) = meta_val {
+            match value {
+                MetaValue::MetaBlocks(blocks) => {
+                    self.blocks(blocks, ax, aw, 1)?;
+                }
+                MetaValue::MetaInlines(inlines) => {
+                    self.tagged("P", |layout| {
+                        let mut pieces = Vec::new();
+                        layout.inlines(inlines, &abs_style, 0, &mut pieces)?;
+                        layout.paragraph(&pieces, ax, aw, abs_size, abs_lh, align, gap)
+                    })?;
+                }
+                other => {
+                    let text = stringify_meta(other).into_string();
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        let mut pieces = Vec::new();
+                        self.words(&mut pieces, trimmed, &abs_style)?;
+                        self.tagged("P", |layout| {
+                            layout.paragraph(&pieces, ax, aw, abs_size, abs_lh, align, gap)
+                        })?;
+                    }
+                }
+            }
+        }
+        self.gap(size * 1.2);
+        Ok(())
+    }
+
+    fn toc_block(&mut self, doc: &'d weavon_ast::Pandoc, info: &DocInfo) -> Result<()> {
+        let mut entries: Vec<(usize, String, String)> = Vec::new();
+        let mut counters = init_section_numbers(&self.s.number_offset);
+        let mut heading_idx = 0usize;
+        let max_level = self.s.toc_depth.clamp(1, 6) as i64;
+        fn collect(
+            layout: &Layout<'_, '_>,
+            blocks: &[Block],
+            max_level: i64,
+            counters: &mut Vec<i64>,
+            heading_idx: &mut usize,
+            entries: &mut Vec<(usize, String, String)>,
+            depth: usize,
+        ) {
+            if depth > layout.max_depth {
+                return;
+            }
+            for block in blocks {
+                if layout.is_hidden_block(block) {
+                    continue;
+                }
+                match block {
+                    Block::Header(b) => {
+                        let (level, attr, inlines) = &**b;
+                        let idx = *heading_idx;
+                        *heading_idx += 1;
+                        let number = layout.advance_section_number(counters, *level, attr);
+                        if *level <= max_level && !attr.classes.iter().any(|c| c == "unlisted") {
+                            let raw_title = stringify(inlines);
+                            let raw_title =
+                                raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if !raw_title.is_empty() {
+                                let label = match number {
+                                    Some(num) if !num.is_empty() => format!("{num} {raw_title}"),
+                                    _ => raw_title,
+                                };
+                                let anchor = if attr.id.is_empty() {
+                                    format!("__weavon_toc_h_{idx}")
+                                } else {
+                                    attr.id.to_string()
+                                };
+                                entries.push((
+                                    usize::try_from((*level).clamp(1, 6)).unwrap_or(1),
+                                    label,
+                                    anchor,
+                                ));
+                            }
+                        }
+                    }
+                    Block::Div(b) => collect(
+                        layout,
+                        &b.1,
+                        max_level,
+                        counters,
+                        heading_idx,
+                        entries,
+                        depth + 1,
+                    ),
+                    Block::BlockQuote(children) => collect(
+                        layout,
+                        children,
+                        max_level,
+                        counters,
+                        heading_idx,
+                        entries,
+                        depth + 1,
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        collect(
+            self,
+            &doc.blocks,
+            max_level,
+            &mut counters,
+            &mut heading_idx,
+            &mut entries,
+            0,
+        );
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let title = info.toc_title.as_deref().unwrap_or("Contents");
+        let min_lvl = entries.iter().map(|(l, _, _)| *l).min().unwrap_or(1);
+        let mapped: Vec<(usize, String, String)> = entries
+            .into_iter()
+            .map(|(l, label, anchor)| (l.saturating_sub(min_lvl), label, anchor))
+            .collect();
+        self.render_index_list(title, &mapped)
+    }
+
+    fn lof_block(&mut self, doc: &'d weavon_ast::Pandoc) -> Result<()> {
+        let mut entries: Vec<(usize, String, String)> = Vec::new();
+        let mut fig_idx = 0usize;
+        fn collect(
+            layout: &Layout<'_, '_>,
+            blocks: &[Block],
+            fig_idx: &mut usize,
+            entries: &mut Vec<(usize, String, String)>,
+            depth: usize,
+        ) {
+            if depth > layout.max_depth {
+                return;
+            }
+            for block in blocks {
+                if layout.is_hidden_block(block) {
+                    continue;
+                }
+                match block {
+                    Block::Figure(b) => {
+                        let (attr, caption, _) = &**b;
+                        let idx = *fig_idx;
+                        *fig_idx += 1;
+                        let text = stringify_blocks(&caption.long);
+                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let label = if text.is_empty() {
+                            format!("Figure {}", idx + 1)
+                        } else {
+                            format!("Figure {}: {text}", idx + 1)
+                        };
+                        let anchor = if attr.id.is_empty() {
+                            format!("__weavon_lof_{idx}")
+                        } else {
+                            attr.id.to_string()
+                        };
+                        entries.push((0, label, anchor));
+                    }
+                    Block::Para(inlines) | Block::Plain(inlines) => {
+                        if let Some((attr, alt, target)) = single_image(inlines)
+                            && target.title.starts_with("fig:")
+                        {
+                            let idx = *fig_idx;
+                            *fig_idx += 1;
+                            let alt_text = image_alt(alt, &target.title);
+                            let label = if alt_text.is_empty() {
+                                format!("Figure {}", idx + 1)
+                            } else {
+                                format!("Figure {}: {alt_text}", idx + 1)
+                            };
+                            let anchor = if attr.id.is_empty() {
+                                format!("__weavon_lof_{idx}")
+                            } else {
+                                attr.id.to_string()
+                            };
+                            entries.push((0, label, anchor));
+                        }
+                    }
+                    Block::Div(b) => collect(layout, &b.1, fig_idx, entries, depth + 1),
+                    Block::BlockQuote(children) => {
+                        collect(layout, children, fig_idx, entries, depth + 1)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        collect(self, &doc.blocks, &mut fig_idx, &mut entries, 0);
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.render_index_list("List of Figures", &entries)
+    }
+
+    fn lot_block(&mut self, doc: &'d weavon_ast::Pandoc) -> Result<()> {
+        let mut entries: Vec<(usize, String, String)> = Vec::new();
+        let mut tbl_idx = 0usize;
+        fn collect(
+            layout: &Layout<'_, '_>,
+            blocks: &[Block],
+            tbl_idx: &mut usize,
+            entries: &mut Vec<(usize, String, String)>,
+            depth: usize,
+        ) {
+            if depth > layout.max_depth {
+                return;
+            }
+            for block in blocks {
+                if layout.is_hidden_block(block) {
+                    continue;
+                }
+                match block {
+                    Block::Table(table) => {
+                        let idx = *tbl_idx;
+                        *tbl_idx += 1;
+                        let text = stringify_blocks(&table.caption.long);
+                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !text.is_empty() {
+                            let anchor = if table.attr.id.is_empty() {
+                                format!("__weavon_lot_{idx}")
+                            } else {
+                                table.attr.id.to_string()
+                            };
+                            entries.push((0, format!("Table {}: {text}", idx + 1), anchor));
+                        }
+                    }
+                    Block::Div(b) => collect(layout, &b.1, tbl_idx, entries, depth + 1),
+                    Block::BlockQuote(children) => {
+                        collect(layout, children, tbl_idx, entries, depth + 1)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        collect(self, &doc.blocks, &mut tbl_idx, &mut entries, 0);
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.render_index_list("List of Tables", &entries)
+    }
+
+    fn render_index_list(
+        &mut self,
+        heading: &str,
+        entries: &[(usize, String, String)],
+    ) -> Result<()> {
+        let size = self.s.font_size;
+        let lh = self.body_lh();
+        let (x, w) = self.content_box();
+        self.x_ref_left = x;
+        self.w_ref = w;
+        self.tags.begin("TOC");
+        let mut hstyle = self.style(size * 1.25);
+        hstyle.bold = true;
+        hstyle.color = HEADING;
+        let mut hpieces = Vec::new();
+        self.words(&mut hpieces, heading, &hstyle)?;
+        self.tagged("P", |layout| {
+            layout.paragraph(
+                &hpieces,
+                x,
+                w,
+                size * 1.25,
+                size * 1.25 * 1.3,
+                Align::Left,
+                size * 0.45,
+            )
+        })?;
+        for (indent_level, label, anchor) in entries {
+            self.used_target_anchors.insert(anchor.clone());
+            let (ix, iw) = indent(x, w, (*indent_level as f64) * 14.0);
+            let link_idx = self.links.len();
+            self.links.push(LinkInfo {
+                target: LinkTarget::Anchor(anchor.clone()),
+                text: label.clone(),
+            });
+            let mut lstyle = self.style(size);
+            lstyle.link = Some(link_idx);
+            lstyle.color = LINK;
+            let mut pieces = Vec::new();
+            self.words(&mut pieces, label, &lstyle)?;
+            if let Some(&page_idx) = self.anchor_pages.get(anchor) {
+                let mut pstyle = self.style(size);
+                pstyle.color = MUTED;
+                let page_str = format!(" \u{2026} {}", page_idx + 1);
+                self.words(&mut pieces, &page_str, &pstyle)?;
+            }
+            self.tagged("TOCI", |layout| {
+                layout.paragraph(&pieces, ix, iw, size, lh, Align::Left, size * 0.25)
+            })?;
+        }
+        self.tags.end();
+        self.gap(size * 1.2);
+        Ok(())
+    }
+
     fn blocks(&mut self, blocks: &'d [Block], x: f64, w: f64, depth: usize) -> Result<()> {
         for (idx, block) in blocks.iter().enumerate() {
+            if self.is_hidden_block(block) {
+                continue;
+            }
             let (mut bx, mut bw) = if depth == 0 {
                 let (cx, cw) = self.content_box();
                 self.x_ref_left = cx;
@@ -3281,6 +3985,9 @@ impl<'d> Layout<'d, '_> {
 
     fn block(&mut self, block: &'d Block, x: f64, w: f64, depth: usize) -> Result<()> {
         self.ctx.check_deadline()?;
+        if self.is_hidden_block(block) {
+            return Ok(());
+        }
         let size = self.s.font_size;
         let lh = self.body_lh();
         if depth > self.max_depth {
@@ -3422,12 +4129,21 @@ impl<'d> Layout<'d, '_> {
             }
             Block::Figure(b) => {
                 let (attr, caption, children) = &**b;
+                let fig_idx = self.figure_counter;
+                self.figure_counter += 1;
                 self.flush_gap();
                 let sx = self.shift_x(x);
                 self.anchor_here(&attr.id, sx);
+                if attr.id.is_empty() {
+                    self.anchor_here(&format!("__weavon_lof_{fig_idx}"), sx);
+                }
+                let caption_above = self.s.figure_caption_position == CaptionPosition::CaptionAbove;
                 self.tagged("Div", |layout| {
+                    if caption_above && !caption.long.is_empty() {
+                        layout.caption(&caption.long, x, w, depth)?;
+                    }
                     layout.blocks(children, x, w, depth + 1)?;
-                    if !caption.long.is_empty() {
+                    if !caption_above && !caption.long.is_empty() {
                         layout.caption(&caption.long, x, w, depth)?;
                     }
                     Ok(())
@@ -3461,17 +4177,31 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         depth: usize,
     ) -> Result<bool> {
+        let is_fig = target.title.starts_with("fig:");
+        let fig_idx = if is_fig {
+            let idx = self.figure_counter;
+            self.figure_counter += 1;
+            Some(idx)
+        } else {
+            None
+        };
         let alt_text = image_alt(alt, &target.title);
         let style = self.style(self.s.font_size);
         let Some(piece) = self.image_piece(attr, &alt_text, &target.url, &style)? else {
             return Ok(false);
         };
         self.flush_gap();
-        self.block_image_with_anchor(&piece, x, w, &attr.id)?;
-        if target.title.starts_with("fig:") && !alt.is_empty() {
-            self.flush_gap();
-            self.mods.push(Mod::Caption);
-            let result = self.tagged("Caption", |layout| {
+        if let Some(idx) = fig_idx
+            && attr.id.is_empty()
+        {
+            let sx = self.shift_x(x);
+            self.anchor_here(&format!("__weavon_lof_{idx}"), sx);
+        }
+        let caption_above = self.s.figure_caption_position == CaptionPosition::CaptionAbove;
+        let emit_caption = |layout: &mut Self| -> Result<()> {
+            layout.flush_gap();
+            layout.mods.push(Mod::Caption);
+            let result = layout.tagged("Caption", |layout| {
                 let style = layout.style(layout.s.font_size);
                 let mut pieces = Vec::new();
                 layout.inlines(alt, &style, depth + 1, &mut pieces)?;
@@ -3479,8 +4209,15 @@ impl<'d> Layout<'d, '_> {
                 let gap = layout.para_gap();
                 layout.paragraph(&pieces, x, w, size, lh, Align::Center, gap)
             });
-            self.mods.pop();
-            result?;
+            layout.mods.pop();
+            result
+        };
+        if caption_above && is_fig && !alt.is_empty() {
+            emit_caption(self)?;
+        }
+        self.block_image_with_anchor(&piece, x, w, &attr.id)?;
+        if !caption_above && is_fig && !alt.is_empty() {
+            emit_caption(self)?;
         }
         Ok(true)
     }
@@ -3493,6 +4230,8 @@ impl<'d> Layout<'d, '_> {
         x: f64,
         w: f64,
     ) -> Result<()> {
+        let h_idx = self.heading_counter;
+        self.heading_counter += 1;
         let index = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
         let heading = self.s.headings[index].clone();
         let size = heading.size;
@@ -3507,7 +4246,14 @@ impl<'d> Layout<'d, '_> {
         style.bold = true;
         style.color = heading.color;
         style.mono = heading.mono;
+        let mut counters = std::mem::take(&mut self.section_numbers);
+        let section_number = self.advance_section_number(&mut counters, level, attr);
+        self.section_numbers = counters;
         let mut pieces = Vec::new();
+        if let Some(num) = section_number.as_deref().filter(|s| !s.is_empty()) {
+            self.words(&mut pieces, num, &style)?;
+            pieces.push(Piece::Space(self.ts.intern(&style)?));
+        }
         self.inlines(inlines, &style, 0, &mut pieces)?;
         let mut cur_w = self.effective_width(x, w);
         let mut lines = wrap_with_soft_hyphens(
@@ -3532,8 +4278,12 @@ impl<'d> Layout<'d, '_> {
         let page = self.page_index();
         let top = self.y;
         let sx = self.shift_x(x);
-        let title = stringify(inlines);
-        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let raw_title = stringify(inlines);
+        let raw_title = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title = match section_number.as_deref().filter(|s| !s.is_empty()) {
+            Some(num) if !raw_title.is_empty() => format!("{num} {raw_title}"),
+            _ => raw_title,
+        };
         if !title.is_empty() {
             const HTAGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
             let string_name = self
@@ -3552,6 +4302,9 @@ impl<'d> Layout<'d, '_> {
             });
         }
         self.anchor_at(&attr.id, sx, top);
+        if attr.id.is_empty() {
+            self.anchor_at(&format!("__weavon_toc_h_{h_idx}"), sx, top);
+        }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
         let heading_align = heading.align;
         self.tagged(TAGS[index], |layout| {
@@ -4216,6 +4969,10 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         depth: usize,
     ) -> Result<()> {
+        let style = self.resolve_div_style(attr);
+        if style.display == Some(Display::None) {
+            return Ok(());
+        }
         if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) {
             let prev = self.push_ancestors(attr);
             let res = self.callout(&callout, children, x, w, depth);
@@ -4228,7 +4985,6 @@ impl<'d> Layout<'d, '_> {
             self.pop_ancestors(prev);
             return res;
         }
-        let style = self.resolve_div_style(attr);
         if style.display == Some(Display::Flex) {
             let prev = self.push_ancestors(attr);
             let res = self.flex_div(attr, &style, children, x, w, depth);
@@ -4859,6 +5615,9 @@ impl<'d> Layout<'d, '_> {
         w: f64,
         depth: usize,
     ) -> Result<(f64, f64)> {
+        if self.is_hidden_block(block) {
+            return Ok((0.0, 0.0));
+        }
         let lh = self.body_lh();
         let para_gap = self.para_gap();
         if depth > self.max_depth {
@@ -6260,149 +7019,306 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn table(&mut self, table: &'d Table, x: f64, w: f64, depth: usize) -> Result<()> {
+        const MAX_TABLE_COLUMNS: usize = 512;
+        let tbl_idx = self.table_counter;
+        self.table_counter += 1;
         self.flush_gap();
         let sx = self.shift_x(x);
         self.anchor_here(&table.attr.id, sx);
-        if !table.caption.long.is_empty() {
+        if table.attr.id.is_empty() {
+            self.anchor_here(&format!("__weavon_lot_{tbl_idx}"), sx);
+        }
+        let caption_below = self.s.table_caption_position == CaptionPosition::CaptionBelow;
+        if !caption_below && !table.caption.long.is_empty() {
             self.caption(&table.caption.long, x, w, depth)?;
             self.flush_gap();
         }
         let size = self.s.font_size * 0.9;
         let lh = size * 1.35;
-        let pad = 4.0;
+        let base_pad = 4.0;
 
-        let mut rows: Vec<(&'d Row, bool)> = Vec::new();
-        rows.extend(table.head.rows.iter().map(|row| (row, true)));
-        for body in &table.bodies {
-            rows.extend(body.head.iter().map(|row| (row, true)));
-            rows.extend(body.body.iter().map(|row| (row, false)));
+        let mut sections: Vec<Vec<(&'d Row, bool)>> = Vec::new();
+        if !table.head.rows.is_empty() {
+            sections.push(table.head.rows.iter().map(|row| (row, true)).collect());
         }
-        rows.extend(table.foot.rows.iter().map(|row| (row, false)));
-        let row_width = |row: &Row| -> usize {
-            row.cells
-                .iter()
-                .map(|cell| usize::try_from(cell.col_span.max(1)).unwrap_or(1))
-                .sum()
-        };
-        let columns = rows
-            .iter()
-            .map(|(row, _)| row_width(row))
-            .chain([table.col_specs.len()])
-            .max()
-            .unwrap_or(0)
-            .min(64);
+        for body in &table.bodies {
+            let mut sec: Vec<(&'d Row, bool)> =
+                Vec::with_capacity(body.head.len() + body.body.len());
+            sec.extend(body.head.iter().map(|row| (row, true)));
+            sec.extend(body.body.iter().map(|row| (row, false)));
+            if !sec.is_empty() {
+                sections.push(sec);
+            }
+        }
+        if !table.foot.rows.is_empty() {
+            sections.push(table.foot.rows.iter().map(|row| (row, false)).collect());
+        }
+
+        // Flatten each cell while tracking active `rowspan` occupancy across rows.
+        let mut flows: Vec<(bool, Vec<CellFlow>, Vec<SpannedGap>)> = Vec::new();
+        let mut columns = table.col_specs.len().min(MAX_TABLE_COLUMNS);
+        let mut truncated_columns = table.col_specs.len() > MAX_TABLE_COLUMNS;
+        let mut natural = vec![0.0f64; columns];
+        let mut minimum = vec![0.0f64; columns];
+
+        for section in &sections {
+            let sec_len = section.len();
+            // Active spans from earlier rows in this section: `(col, col_span, remaining_rows)`.
+            let mut active_spans: Vec<(usize, usize, usize)> = Vec::new();
+            for (row_idx, (row, header)) in section.iter().enumerate() {
+                self.ctx.check_deadline()?;
+                let remaining_in_section = sec_len - row_idx;
+                let max_occ = active_spans
+                    .iter()
+                    .map(|&(c, cs, _)| c + cs)
+                    .max()
+                    .unwrap_or(0);
+                let mut occupied_col = vec![false; max_occ];
+                let mut spanned_gaps = Vec::with_capacity(active_spans.len());
+                for &(c, cs, rem) in &active_spans {
+                    for slot in &mut occupied_col[c..c + cs] {
+                        *slot = true;
+                    }
+                    spanned_gaps.push(SpannedGap {
+                        col: c,
+                        col_span: cs,
+                        is_bottom: rem == 1,
+                    });
+                }
+
+                let mut style = self.style(size);
+                style.bold = *header;
+                let mut col = 0usize;
+                let mut cells = Vec::new();
+                let mut new_spans: Vec<(usize, usize, usize)> = Vec::new();
+                for cell in &row.cells {
+                    while col < occupied_col.len() && occupied_col[col] {
+                        col += 1;
+                    }
+                    if col >= MAX_TABLE_COLUMNS {
+                        truncated_columns = true;
+                        break;
+                    }
+                    let requested_span = usize::try_from(cell.col_span.max(1)).unwrap_or(1);
+                    if col.saturating_add(requested_span) > MAX_TABLE_COLUMNS {
+                        truncated_columns = true;
+                    }
+                    let mut col_span = requested_span.min(MAX_TABLE_COLUMNS - col);
+                    // Avoid overlapping an already occupied `rowspan` column to the right.
+                    for offset in 1..col_span {
+                        if col + offset < occupied_col.len() && occupied_col[col + offset] {
+                            col_span = offset;
+                            break;
+                        }
+                    }
+                    let row_span = usize::try_from(cell.row_span.max(1))
+                        .unwrap_or(1)
+                        .min(remaining_in_section);
+                    let end_col = col + col_span;
+                    if end_col > columns {
+                        columns = end_col;
+                        natural.resize(columns, 0.0);
+                        minimum.resize(columns, 0.0);
+                    }
+                    let align = match cell.align {
+                        Alignment::AlignDefault => table
+                            .col_specs
+                            .get(col)
+                            .map_or(Align::Left, |spec| Align::from_alignment(&spec.align)),
+                        ref other => Align::from_alignment(other),
+                    };
+                    let pieces = self.flow(&cell.content, &style, depth)?;
+                    if col_span == 1 {
+                        let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
+                        let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+                        natural[col] = natural[col].max(wide);
+                        minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
+                    }
+                    if row_span > 1 {
+                        new_spans.push((col, col_span, row_span - 1));
+                    }
+                    cells.push(CellFlow {
+                        col,
+                        col_span,
+                        row_span,
+                        align,
+                        pieces,
+                    });
+                    col += col_span;
+                }
+                if max_occ > columns {
+                    columns = max_occ.min(MAX_TABLE_COLUMNS);
+                    natural.resize(columns, 0.0);
+                    minimum.resize(columns, 0.0);
+                }
+                flows.push((*header, cells, spanned_gaps));
+                active_spans.retain_mut(|span_entry| {
+                    span_entry.2 = span_entry.2.saturating_sub(1);
+                    span_entry.2 > 0
+                });
+                active_spans.extend(new_spans);
+            }
+        }
         if columns == 0 {
             return Ok(());
         }
 
-        // Flatten each cell and measure the columns.
-        let mut flows: Vec<Vec<CellFlow>> = Vec::new();
-        let mut natural = vec![0.0f64; columns];
-        let mut minimum = vec![0.0f64; columns];
-        for (row, header) in &rows {
-            self.ctx.check_deadline()?;
-            let mut style = self.style(size);
-            style.bold = *header;
-            let mut col = 0;
-            let mut cells = Vec::new();
-            for cell in &row.cells {
-                if col >= columns {
-                    break;
-                }
-                let span = usize::try_from(cell.col_span.max(1))
-                    .unwrap_or(1)
-                    .min(columns - col);
-                let align = match cell.align {
-                    Alignment::AlignDefault => table
-                        .col_specs
-                        .get(col)
-                        .map_or(Align::Left, |spec| Align::from_alignment(&spec.align)),
-                    ref other => Align::from_alignment(other),
-                };
-                let pieces = self.flow(&cell.content, &style, depth)?;
-                if span == 1 {
-                    let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
-                    let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
-                    natural[col] = natural[col].max(wide);
-                    minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
-                }
-                cells.push((col, span, align, pieces));
-                col += span;
-            }
-            flows.push(cells);
-        }
-        let widths = column_widths(table, &natural, &minimum, w, 2.0 * pad);
-        let mut lefts = Vec::with_capacity(columns);
-        let mut left = x;
-        for width in &widths {
-            lefts.push(left);
-            left += width;
+        let has_col_spans = flows
+            .iter()
+            .any(|(_, cells, _)| cells.iter().any(|c| c.col_span > 1));
+        let minimum_total: f64 = minimum.iter().map(|m| m + 2.0 * base_pad).sum();
+        let too_narrow = columns > 1 && (w / columns as f64) < (size * 2.5);
+        let finite_overflow = minimum_total.is_finite() && columns > 4 && minimum_total > w * 1.15;
+        if truncated_columns || too_narrow || finite_overflow {
+            self.pending_diagnostics.push(
+                Diagnostic::warning(
+                    "W_PDF_TABLE_OVERFLOW",
+                    format!(
+                        "Table with {columns} columns exceeds the available width ({}pt); columns were wrapped or split across horizontal bands.",
+                        Num(w)
+                    ),
+                )
+                .with_help("Use landscape orientation (-V geometry:landscape) or fewer columns for wide tables."),
+            );
         }
 
-        let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
-        for (cells, (_, header)) in flows.into_iter().zip(&rows) {
-            let row_elem = self.tags.create("TR", self.tags.top());
-            let mut cell_layouts = Vec::with_capacity(cells.len());
-            for (col, span, align, pieces) in cells {
-                let width: f64 = widths[col..col + span].iter().sum();
-                let elem = self
-                    .tags
-                    .create(if *header { "TH" } else { "TD" }, row_elem);
-                let mut attributes = String::from("/O /Table");
-                if *header {
-                    attributes.push_str(" /Scope /Column");
+        // Partition very wide span-free tables into horizontal column bands so
+        // every column remains readable and searchable without dropping data.
+        let bands: Vec<Range<usize>> = if too_narrow && !has_col_spans {
+            let mut out = Vec::new();
+            let mut start = 0usize;
+            while start < columns {
+                let mut end = start;
+                let mut used = 0.0f64;
+                while end < columns {
+                    let col_need = (minimum[end] + 2.0 * base_pad).max(size * 3.0);
+                    if end > start && used + col_need > w {
+                        break;
+                    }
+                    used += col_need;
+                    end += 1;
                 }
-                if span > 1 {
-                    let _ = write!(attributes, " /ColSpan {span}");
-                }
-                if *header || span > 1 {
-                    self.tags.set_attributes(elem, attributes);
-                }
-                cell_layouts.push(CellLayout {
-                    col,
-                    span,
-                    align,
-                    lines: wrap(&pieces, (width - 2.0 * pad).max(1.0), &mut self.ts),
-                    elem,
-                });
+                out.push(start..end);
+                start = end;
             }
-            layouts.push(RowLayout {
-                header: *header,
-                cells: cell_layouts,
-            });
-        }
-        let head_count = table.head.rows.len().min(layouts.len());
-        // Repeat the header rows only when a body line still fits below them
-        // on a fresh page. Otherwise body rows draw below the bottom margin.
-        let head_height: f64 = layouts[..head_count]
-            .iter()
-            .map(|row| {
-                let lines = row.cells.iter().map(|cell| cell.lines.len()).max();
-                lines.unwrap_or(0).max(1) as f64 * lh + 2.0 * pad
-            })
-            .sum();
+            out
+        } else {
+            std::iter::once(0..columns).collect()
+        };
+
+        let head_count = table.head.rows.len().min(flows.len());
         let frame_pad = self.reserved_bottom_pad();
         let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
-        let repeat_count = if page_room - head_height >= lh + 2.0 * pad {
-            head_count
-        } else {
-            0
-        };
-        let geometry = TableGeometry {
-            lefts: &lefts,
-            widths: &widths,
-            size,
-            lh,
-            pad,
-        };
-        for (index, row) in layouts.iter().enumerate() {
-            self.ctx.check_deadline()?;
-            let repeat = if index >= head_count {
-                &layouts[..repeat_count]
+
+        for (band_idx, band) in bands.iter().enumerate() {
+            if band_idx > 0 {
+                let gap = self.para_gap();
+                self.gap(gap);
+                self.flush_gap();
+            }
+            let band_cols = band.len();
+            let pad = if (w / band_cols as f64) < 12.0 {
+                (w / band_cols as f64 * 0.15).clamp(0.5, base_pad)
             } else {
-                &[]
+                base_pad
             };
-            self.table_row(row, &geometry, repeat)?;
+            let widths = if bands.len() == 1 {
+                column_widths(table, &natural, &minimum, w, 2.0 * pad)
+            } else {
+                shared_widths_slice(&natural[band.clone()], &minimum[band.clone()], w, 2.0 * pad)
+            };
+            let mut lefts = Vec::with_capacity(band_cols);
+            let mut left = x;
+            for width in &widths {
+                lefts.push(left);
+                left += width;
+            }
+
+            let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
+            for (header, cells, spanned_gaps) in &flows {
+                let row_elem = self.tags.create("TR", self.tags.top());
+                let mut cell_layouts = Vec::new();
+                for cell in cells {
+                    if cell.col < band.start || cell.col >= band.end {
+                        continue;
+                    }
+                    let local_col = cell.col - band.start;
+                    let local_span = cell.col_span.min(band_cols - local_col);
+                    let width: f64 = widths[local_col..local_col + local_span].iter().sum();
+                    let elem = self
+                        .tags
+                        .create(if *header { "TH" } else { "TD" }, row_elem);
+                    let mut attributes = String::from("/O /Table");
+                    if *header {
+                        attributes.push_str(" /Scope /Column");
+                    }
+                    if local_span > 1 {
+                        let _ = write!(attributes, " /ColSpan {local_span}");
+                    }
+                    if cell.row_span > 1 {
+                        let _ = write!(attributes, " /RowSpan {}", cell.row_span);
+                    }
+                    if *header || local_span > 1 || cell.row_span > 1 {
+                        self.tags.set_attributes(elem, attributes);
+                    }
+                    cell_layouts.push(CellLayout {
+                        col: local_col,
+                        span: local_span,
+                        row_span: cell.row_span,
+                        align: cell.align,
+                        lines: wrap(&cell.pieces, (width - 2.0 * pad).max(1.0), &mut self.ts),
+                        elem,
+                    });
+                }
+                let local_gaps: Vec<SpannedGap> = spanned_gaps
+                    .iter()
+                    .filter(|g| g.col >= band.start && g.col < band.end)
+                    .map(|g| SpannedGap {
+                        col: g.col - band.start,
+                        col_span: g.col_span.min(band_cols - (g.col - band.start)),
+                        is_bottom: g.is_bottom,
+                    })
+                    .collect();
+                layouts.push(RowLayout {
+                    header: *header,
+                    cells: cell_layouts,
+                    spanned_gaps: local_gaps,
+                });
+            }
+
+            let head_height: f64 = layouts[..head_count]
+                .iter()
+                .map(|row| {
+                    let lines = row.cells.iter().map(|cell| cell.lines.len()).max();
+                    lines.unwrap_or(0).max(1) as f64 * lh + 2.0 * pad
+                })
+                .sum();
+            let repeat_count = if page_room - head_height >= lh + 2.0 * pad {
+                head_count
+            } else {
+                0
+            };
+            let geometry = TableGeometry {
+                lefts: &lefts,
+                widths: &widths,
+                size,
+                lh,
+                pad,
+            };
+            for (index, row) in layouts.iter().enumerate() {
+                self.ctx.check_deadline()?;
+                let repeat = if index >= head_count {
+                    &layouts[..repeat_count]
+                } else {
+                    &[]
+                };
+                self.table_row(row, &geometry, repeat)?;
+            }
+        }
+        if caption_below && !table.caption.long.is_empty() {
+            self.gap(size * 0.45);
+            self.flush_gap();
+            self.caption(&table.caption.long, x, w, depth)?;
         }
         let gap = self.para_gap();
         self.gap(gap);
@@ -6511,13 +7427,40 @@ impl<'d> Layout<'d, '_> {
                 );
             }
             self.tags.end();
-            stroke_rect(
+            if cell.row_span <= 1 {
+                stroke_rect(
+                    &mut grid,
+                    GRID,
+                    self.shift_x(cell_x),
+                    top - height,
+                    cell_w,
+                    height,
+                );
+            } else {
+                stroke_cell_edges(
+                    &mut grid,
+                    GRID,
+                    self.shift_x(cell_x),
+                    top - height,
+                    cell_w,
+                    height,
+                    true,
+                    false,
+                );
+            }
+        }
+        for gap in &row.spanned_gaps {
+            let cell_x = lefts[gap.col];
+            let cell_w: f64 = widths[gap.col..gap.col + gap.col_span].iter().sum();
+            stroke_cell_edges(
                 &mut grid,
                 GRID,
                 self.shift_x(cell_x),
                 top - height,
                 cell_w,
                 height,
+                false,
+                gap.is_bottom,
             );
         }
         self.fg(Mark::Artifact).push_str(&grid);
@@ -7002,6 +7945,13 @@ impl<'d> Layout<'d, '_> {
             .first()
             .copied()
             .unwrap_or((self.s.width, self.s.height));
+        let mut named_dests: Vec<(String, usize, f64, f64)> = self
+            .anchors
+            .into_iter()
+            .filter(|(id, _)| !id.is_empty() && !id.starts_with("__weavon_"))
+            .map(|(id, (page, x, y))| (id, page, x, y))
+            .collect();
+        named_dests.sort_cold_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         Ok(Rendered {
             width,
             height,
@@ -7009,6 +7959,7 @@ impl<'d> Layout<'d, '_> {
             pages,
             annots,
             outlines: self.outlines,
+            named_dests,
             images,
             tree: self.tags.finish(count),
             fonts: self.ts.fonts,
@@ -7617,6 +8568,68 @@ fn column_widths(
         widths
     } else {
         vec![available / natural.len().max(1) as f64; natural.len()]
+    }
+}
+
+fn init_section_numbers(number_offset: &[i64]) -> Vec<i64> {
+    if !number_offset.iter().any(|&v| v != 0) {
+        return Vec::new();
+    }
+    let mut out = number_offset.to_vec();
+    while out.last() == Some(&0) {
+        out.pop();
+    }
+    out
+}
+
+fn shared_widths_slice(natural: &[f64], minimum: &[f64], available: f64, padding: f64) -> Vec<f64> {
+    let columns = natural.len();
+    if columns == 0 {
+        return Vec::new();
+    }
+    let natural: Vec<f64> = natural.iter().map(|width| width + padding).collect();
+    let minimum: Vec<f64> = minimum
+        .iter()
+        .zip(&natural)
+        .map(|(width, limit)| (width + padding).min(*limit))
+        .collect();
+    let natural_total: f64 = natural.iter().sum();
+    let minimum_total: f64 = minimum.iter().sum();
+    let widths = if natural_total <= available && natural_total > 0.0 {
+        let extra = available - natural_total;
+        natural
+            .iter()
+            .map(|width| width + extra * width / natural_total)
+            .collect()
+    } else if minimum_total <= available && minimum_total > 0.0 {
+        let extra = available - minimum_total;
+        let spread: f64 = natural.iter().zip(&minimum).map(|(n, m)| n - m).sum();
+        natural
+            .iter()
+            .zip(&minimum)
+            .map(|(n, m)| {
+                if spread > 0.0 {
+                    m + extra * (n - m) / spread
+                } else {
+                    m + extra / columns as f64
+                }
+            })
+            .collect()
+    } else if minimum_total > 0.0 {
+        minimum
+            .iter()
+            .map(|width| available * width / minimum_total)
+            .collect()
+    } else {
+        vec![available / columns as f64; columns]
+    };
+    if widths
+        .iter()
+        .all(|width| width.is_finite() && *width >= 0.0)
+    {
+        widths
+    } else {
+        vec![available / columns as f64; columns]
     }
 }
 
@@ -8612,6 +9625,46 @@ fn stroke_rect_width(out: &mut String, [r, g, b]: Rgb, width: f64, x: f64, y: f6
         Num(w),
         Num(h)
     );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cell border helper takes box geometry and top/bottom flags"
+)]
+fn stroke_cell_edges(
+    out: &mut String,
+    [r, g, b]: Rgb,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    top: bool,
+    bottom: bool,
+) {
+    let x2 = x + w;
+    let y2 = y + h;
+    let _ = write!(
+        out,
+        "{} {} {} RG 0.5 w {} {} m {} {} l {} {} m {} {} l",
+        Num(r),
+        Num(g),
+        Num(b),
+        Num(x),
+        Num(y),
+        Num(x),
+        Num(y2),
+        Num(x2),
+        Num(y),
+        Num(x2),
+        Num(y2),
+    );
+    if top {
+        let _ = write!(out, " {} {} m {} {} l", Num(x), Num(y2), Num(x2), Num(y2),);
+    }
+    if bottom {
+        let _ = write!(out, " {} {} m {} {} l", Num(x), Num(y), Num(x2), Num(y),);
+    }
+    out.push_str(" S\n");
 }
 
 fn rounded_rect_path(out: &mut String, x: f64, y: f64, w: f64, h: f64, radius: f64) {

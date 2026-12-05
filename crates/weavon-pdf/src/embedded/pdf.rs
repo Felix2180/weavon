@@ -572,6 +572,22 @@ pub(super) fn assemble(
         None => String::new(),
     };
 
+    let names = if rendered.named_dests.is_empty() {
+        String::new()
+    } else {
+        let dests_id = file.alloc();
+        let mut body = String::from("<< /Names [");
+        for (name, page, x, y) in &rendered.named_dests {
+            if *page < page_ids.len() {
+                body.push(' ');
+                push_literal(&mut body, name.as_bytes());
+                let _ = write!(body, " {}", dest(*page, *x, *y));
+            }
+        }
+        body.push_str(" ] >>");
+        file.object(dests_id, &body)?;
+        format!(" /Names << /Dests {dests_id} 0 R >>")
+    };
     let mut lang = String::new();
     push_literal(&mut lang, lang_code.as_bytes());
     let outlines = outline_root.map_or(String::new(), |root| {
@@ -585,7 +601,7 @@ pub(super) fn assemble(
     file.object(
         catalog,
         &format!(
-            "<< /Type /Catalog /Pages {pages} 0 R{outlines} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >>{mark_info} /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
+            "<< /Type /Catalog /Pages {pages} 0 R{outlines}{names} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >>{mark_info} /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
             tree.root
         ),
     )?;

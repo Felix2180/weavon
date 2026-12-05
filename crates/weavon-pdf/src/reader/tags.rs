@@ -137,6 +137,17 @@ pub(crate) struct Elem {
     kids: Vec<Node>,
 }
 
+/// A link annotation target extracted from `/A` or `/Dest`.
+#[derive(Debug, Clone)]
+pub(crate) enum AnnotTarget {
+    /// External URI (`/A << /S /URI /URI (...) >>`).
+    Uri(String),
+    /// Named internal destination (`/Dest (name)` or `/A << /S /GoTo /D (name) >>`).
+    Named(String),
+    /// Explicit page/coordinate destination (`[page_ref /XYZ x y null]`, etc.).
+    Explicit { page: usize, y: Option<f64> },
+}
+
 /// One node of the structure tree.
 #[derive(Debug)]
 pub(crate) enum Node {
@@ -146,8 +157,8 @@ pub(crate) enum Node {
         page: usize,
         mcid: i64,
     },
-    /// An annotation, with the URI of a link annotation.
-    Annot(Option<String>),
+    /// An annotation, with the URI or internal destination of a link annotation.
+    Annot(Option<AnnotTarget>),
 }
 
 enum WalkError {
@@ -177,6 +188,9 @@ struct Walker<'d, 'a> {
 /// A structure tree.
 pub(crate) struct Tree {
     pub(crate) nodes: Vec<Node>,
+    /// Named destinations from Catalog `/Names /Dests` and `/Dests`:
+    /// `(name, page_index, optional_top_y)`.
+    pub(crate) named_dests: Vec<(String, usize, Option<f64>)>,
     /// The number of alternate texts and link targets that the reader
     /// dropped because the text budget was used up.
     pub(crate) dropped_text: usize,
@@ -206,6 +220,7 @@ pub(crate) fn read_tree(
         max_depth,
         dropped_text: 0,
     };
+    let named_dests = walker.read_named_dests(catalog)?;
     let result = match root.get("K") {
         Some(kids) => walker.kids(kids, None, 0),
         None => Ok(Vec::new()),
@@ -214,6 +229,7 @@ pub(crate) fn read_tree(
     match result {
         Ok(nodes) => Ok(Some(Ok(Tree {
             nodes,
+            named_dests,
             dropped_text,
         }))),
         Err(WalkError::Invalid(message)) => Ok(Some(Err(message))),
@@ -311,9 +327,8 @@ impl Walker<'_, '_> {
             }
             Some("OBJR") => {
                 let annotation = self.document.lookup_dict(dict, "Obj")?;
-                let action = self.document.lookup_dict(&annotation, "A")?;
-                let uri = self.document.lookup(&action, "URI")?;
-                return Ok(Some(Node::Annot(self.text(&uri))));
+                let target = self.annot_target(&annotation)?;
+                return Ok(Some(Node::Annot(target)));
             }
             _ => {}
         }
@@ -378,6 +393,127 @@ impl Walker<'_, '_> {
         }
         "Span"
     }
+
+    fn annot_target(&mut self, annotation: &Dict) -> Result<Option<AnnotTarget>> {
+        let action = self.document.lookup_dict(annotation, "A")?;
+        if !action.is_empty() {
+            let subtype = action.get("S").and_then(Object::as_name);
+            if subtype == Some("URI") || action.contains_key("URI") {
+                let uri = self.document.lookup(&action, "URI")?;
+                return Ok(self.text(&uri).map(AnnotTarget::Uri));
+            }
+            if subtype == Some("GoTo") {
+                let dest = self.document.lookup(&action, "D")?;
+                return self.parse_dest(&dest);
+            }
+        }
+        if annotation.contains_key("Dest") {
+            let dest = self.document.lookup(annotation, "Dest")?;
+            return self.parse_dest(&dest);
+        }
+        Ok(None)
+    }
+
+    fn parse_dest(&mut self, obj: &Object) -> Result<Option<AnnotTarget>> {
+        let resolved = self.document.resolve(obj)?;
+        let resolved = match &resolved {
+            Object::Dict(dict) => self.document.lookup(dict, "D")?,
+            _ => resolved,
+        };
+        match &resolved {
+            Object::Str(_) => Ok(self.text(&resolved).map(AnnotTarget::Named)),
+            Object::Name(name) if !name.is_empty() => {
+                Ok(Some(AnnotTarget::Named(name.to_string())))
+            }
+            Object::Array(items) => Ok(self
+                .parse_explicit_dest_array(items)
+                .map(|(page, y)| AnnotTarget::Explicit { page, y })),
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_explicit_dest_array(&self, items: &[Object]) -> Option<(usize, Option<f64>)> {
+        let page_ref = items.first()?.ref_id()?;
+        let page = *self.page_ids.get(&page_ref)?;
+        let fit_kind = items.get(1).and_then(Object::as_name);
+        let y = match fit_kind {
+            Some("XYZ") => items.get(3).and_then(Object::as_f64),
+            Some("FitH" | "FitBH") => items.get(2).and_then(Object::as_f64),
+            Some("FitR") => items.get(5).and_then(Object::as_f64),
+            _ => None,
+        };
+        Some((page, y))
+    }
+
+    fn read_named_dests(&mut self, catalog: &Dict) -> Result<Vec<(String, usize, Option<f64>)>> {
+        const MAX_DESTS: usize = 8192;
+        let mut out = Vec::new();
+        // 1. PDF 1.2+ `/Names` -> `/Dests` name tree.
+        let names = self.document.lookup_dict(catalog, "Names")?;
+        if !names.is_empty() {
+            let dests_root = self.document.lookup_dict(&names, "Dests")?;
+            if !dests_root.is_empty() {
+                let mut visited = HashSet::new();
+                self.walk_dest_name_tree(&dests_root, &mut visited, 0, MAX_DESTS, &mut out)?;
+            }
+        }
+        // 2. PDF 1.1 legacy `/Dests` dictionary on Catalog.
+        let legacy = self.document.lookup_dict(catalog, "Dests")?;
+        for (name, value) in legacy.iter() {
+            if out.len() >= MAX_DESTS {
+                break;
+            }
+            if let Some(AnnotTarget::Explicit { page, y }) = self.parse_dest(value)? {
+                out.push((name.clone(), page, y));
+            }
+        }
+        Ok(out)
+    }
+
+    fn walk_dest_name_tree(
+        &mut self,
+        node: &Dict,
+        visited: &mut HashSet<u32>,
+        depth: usize,
+        limit: usize,
+        out: &mut Vec<(String, usize, Option<f64>)>,
+    ) -> Result<()> {
+        if depth > self.max_depth || out.len() >= limit {
+            return Ok(());
+        }
+        if let Object::Array(pairs) = self.document.lookup(node, "Names")? {
+            for pair in pairs.as_chunks::<2>().0 {
+                if out.len() >= limit {
+                    break;
+                }
+                let Some(key) = self.text(&pair[0]) else {
+                    continue;
+                };
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(AnnotTarget::Explicit { page, y }) = self.parse_dest(&pair[1])? {
+                    out.push((key, page, y));
+                }
+            }
+        }
+        if let Object::Array(kids) = self.document.lookup(node, "Kids")? {
+            for kid in kids.iter() {
+                if out.len() >= limit {
+                    break;
+                }
+                if let Some(id) = kid.ref_id()
+                    && !visited.insert(id)
+                {
+                    continue;
+                }
+                if let Object::Dict(child) = self.document.resolve(kid)? {
+                    self.walk_dest_name_tree(&child, visited, depth + 1, limit, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // Blocks.
@@ -408,10 +544,13 @@ struct Builder<'r> {
     runs: HashMap<(usize, i64), Vec<&'r TextRun>>,
     used_pages: HashSet<usize>,
     cells_left: usize,
+    named_dests: &'r [(String, usize, Option<f64>)],
+    heading_ids: HashMap<usize, String>,
+    heading_targets: Vec<(usize, f64, String)>,
 }
 
 /// Converts a structure tree to blocks.
-pub(crate) fn build(nodes: &[Node], contents: &[PageContent], max_cells: usize) -> Built {
+pub(crate) fn build(tree: &Tree, contents: &[PageContent], max_cells: usize) -> Built {
     let mut runs: HashMap<(usize, i64), Vec<&TextRun>> = HashMap::new();
     for (page, content) in contents.iter().enumerate() {
         for run in &content.runs {
@@ -420,17 +559,177 @@ pub(crate) fn build(nodes: &[Node], contents: &[PageContent], max_cells: usize) 
             }
         }
     }
+    let mut explicit_dests: Vec<(usize, Option<f64>)> = Vec::new();
+    let mut named_links: HashSet<String> = HashSet::new();
+    collect_internal_targets(&tree.nodes, &mut explicit_dests, &mut named_links);
+    let mut heading_ids: HashMap<usize, String> = HashMap::new();
+    let mut heading_targets: Vec<(usize, f64, String)> = Vec::new();
+    let mut used_slugs: HashSet<String> = tree
+        .named_dests
+        .iter()
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    collect_heading_anchors(
+        &tree.nodes,
+        &runs,
+        &tree.named_dests,
+        &explicit_dests,
+        &named_links,
+        &mut used_slugs,
+        &mut heading_ids,
+        &mut heading_targets,
+    );
     let mut builder = Builder {
         runs,
         used_pages: HashSet::new(),
         cells_left: max_cells,
+        named_dests: &tree.named_dests,
+        heading_ids,
+        heading_targets,
     };
     let mut blocks = Vec::new();
-    let refs: Vec<&Node> = nodes.iter().collect();
+    let refs: Vec<&Node> = tree.nodes.iter().collect();
     builder.top(&refs, &mut blocks);
     Built {
         blocks,
         used_pages: builder.used_pages,
+    }
+}
+
+fn collect_internal_targets(
+    nodes: &[Node],
+    explicit: &mut Vec<(usize, Option<f64>)>,
+    named: &mut HashSet<String>,
+) {
+    for node in nodes {
+        match node {
+            Node::Annot(Some(AnnotTarget::Explicit { page, y })) => explicit.push((*page, *y)),
+            Node::Annot(Some(AnnotTarget::Named(name))) => {
+                named.insert(name.strip_prefix('#').unwrap_or(name).to_owned());
+            }
+            Node::Elem(elem) => collect_internal_targets(&elem.kids, explicit, named),
+            _ => {}
+        }
+    }
+}
+
+fn peek_node_runs<'r>(
+    nodes: &[Node],
+    runs: &HashMap<(usize, i64), Vec<&'r TextRun>>,
+    out: &mut Vec<(usize, &'r TextRun)>,
+) {
+    for node in nodes {
+        match node {
+            Node::Content { page, mcid } => {
+                if let Some(list) = runs.get(&(*page, *mcid)) {
+                    for run in list {
+                        out.push((*page, *run));
+                    }
+                }
+            }
+            Node::Elem(elem) if elem.tag != "Artifact" => peek_node_runs(&elem.kids, runs, out),
+            _ => {}
+        }
+    }
+}
+
+fn slugify_heading(text: &str, used: &mut HashSet<String>) -> String {
+    let mut base = String::new();
+    let mut prev_dash = false;
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            for lc in c.to_lowercase() {
+                base.push(lc);
+            }
+            prev_dash = false;
+        } else if (c.is_whitespace() || c == '-' || c == '_') && !base.is_empty() && !prev_dash {
+            base.push('-');
+            prev_dash = true;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base = "section".to_owned();
+    }
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 1usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "anchor collector threads tree, run index, and destination tables"
+)]
+fn collect_heading_anchors(
+    nodes: &[Node],
+    runs: &HashMap<(usize, i64), Vec<&TextRun>>,
+    named_dests: &[(String, usize, Option<f64>)],
+    explicit_dests: &[(usize, Option<f64>)],
+    named_links: &HashSet<String>,
+    used_slugs: &mut HashSet<String>,
+    heading_ids: &mut HashMap<usize, String>,
+    heading_targets: &mut Vec<(usize, f64, String)>,
+) {
+    for node in nodes {
+        let Node::Elem(elem) = node else { continue };
+        if heading_level(elem.tag).is_some() {
+            let mut found = Vec::new();
+            peek_node_runs(&elem.kids, runs, &mut found);
+            if let Some(&(page, first_run)) = found.first() {
+                let y = first_run.y;
+                let matched_named = named_dests
+                    .iter()
+                    .filter(|(_, p, ny)| *p == page && ny.is_none_or(|ny| (ny - y).abs() <= 30.0))
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        let da = a.map_or(15.0, |ny| (ny - y).abs());
+                        let db = b.map_or(15.0, |ny| (ny - y).abs());
+                        da.total_cmp(&db)
+                    })
+                    .map(|(name, _, _)| name.clone());
+                let is_explicitly_targeted = explicit_dests
+                    .iter()
+                    .any(|&(p, ty)| p == page && ty.is_none_or(|ty| (ty - y).abs() <= 30.0));
+                let assigned = match matched_named {
+                    Some(name) if is_explicitly_targeted || named_links.contains(&name) => {
+                        Some(name)
+                    }
+                    _ if is_explicitly_targeted => {
+                        let heading_text: String = found
+                            .iter()
+                            .map(|(_, r)| r.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        Some(slugify_heading(&heading_text, used_slugs))
+                    }
+                    _ => None,
+                };
+                if let Some(id) = assigned {
+                    heading_ids.insert(std::ptr::from_ref(elem) as usize, id.clone());
+                    heading_targets.push((page, y, id));
+                }
+            }
+        } else {
+            collect_heading_anchors(
+                &elem.kids,
+                runs,
+                named_dests,
+                explicit_dests,
+                named_links,
+                used_slugs,
+                heading_ids,
+                heading_targets,
+            );
+        }
     }
 }
 
@@ -552,7 +851,11 @@ impl<'r> Builder<'r> {
             return if inlines.is_empty() {
                 Vec::new()
             } else {
-                vec![Block::header(level, Attr::default(), inlines)]
+                let attr = match self.heading_ids.get(&(std::ptr::from_ref(elem) as usize)) {
+                    Some(id) => Attr::new(id.as_str(), Vec::new(), Vec::new()),
+                    None => Attr::default(),
+                };
+                vec![Block::header(level, attr, inlines)]
             };
         }
         match elem.tag {
@@ -675,7 +978,9 @@ impl<'r> Builder<'r> {
                                 .kids
                                 .iter()
                                 .find_map(|kid| match kid {
-                                    Node::Annot(Some(uri)) => Some(uri.clone()),
+                                    Node::Annot(Some(target)) => {
+                                        Some(self.resolve_annot_target(target))
+                                    }
                                     _ => None,
                                 })
                                 .unwrap_or_default();
@@ -693,19 +998,81 @@ impl<'r> Builder<'r> {
         out
     }
 
+    fn resolve_annot_target(&self, target: &AnnotTarget) -> String {
+        match target {
+            AnnotTarget::Uri(uri) => uri.clone(),
+            AnnotTarget::Named(name) => {
+                if name.starts_with('#') {
+                    name.clone()
+                } else {
+                    format!("#{name}")
+                }
+            }
+            AnnotTarget::Explicit { page, y } => {
+                if let Some((name, _, _)) = self
+                    .named_dests
+                    .iter()
+                    .filter(|(_, p, ny)| {
+                        *p == *page
+                            && match (y, ny) {
+                                (Some(ty), Some(ny)) => (ty - ny).abs() <= 24.0,
+                                _ => true,
+                            }
+                    })
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        let da = match (y, a) {
+                            (Some(ty), Some(ny)) => (ty - ny).abs(),
+                            _ => 12.0,
+                        };
+                        let db = match (y, b) {
+                            (Some(ty), Some(ny)) => (ty - ny).abs(),
+                            _ => 12.0,
+                        };
+                        da.total_cmp(&db)
+                    })
+                {
+                    return format!("#{name}");
+                }
+                if let Some((_, _, id)) = self
+                    .heading_targets
+                    .iter()
+                    .filter(|(p, hy, _)| *p == *page && y.is_none_or(|ty| (ty - hy).abs() <= 30.0))
+                    .min_by(|(_, a, _), (_, b, _)| {
+                        let da = y.map_or(0.0, |ty| (ty - a).abs());
+                        let db = y.map_or(0.0, |ty| (ty - b).abs());
+                        da.total_cmp(&db)
+                    })
+                {
+                    return format!("#{id}");
+                }
+                format!("#page-{}", page + 1)
+            }
+        }
+    }
+
     fn list(&mut self, elem: &Elem) -> Vec<Block> {
-        let mut items: Vec<(String, Vec<Block>)> = Vec::new();
+        let mut items: Vec<(Vec<Inline>, String, Vec<Block>)> = Vec::new();
         for kid in &elem.kids {
             match kid {
                 Node::Elem(item) if item.tag == "LI" => {
+                    let mut label_inlines = Vec::new();
                     let mut label = String::new();
                     let mut body = Vec::new();
                     let mut loose: Vec<&Node> = Vec::new();
                     for part in &item.kids {
                         match part {
                             Node::Elem(lbl) if lbl.tag == "Lbl" => {
-                                let inlines = self.inlines(&elem_kids(lbl), Ignore::default());
-                                label.push_str(text::plain(&inlines).trim());
+                                let inlines = self.uniform_inlines(&elem_kids(lbl));
+                                let text = text::plain(&inlines);
+                                let trimmed = text.trim();
+                                if !trimmed.is_empty() {
+                                    if !label.is_empty() {
+                                        label.push(' ');
+                                        label_inlines.push(Inline::Space);
+                                    }
+                                    label.push_str(trimmed);
+                                    label_inlines.extend(inlines);
+                                }
                             }
                             Node::Elem(lbody) if lbody.tag == "LBody" => {
                                 body.extend(self.blocks(&loose));
@@ -716,19 +1083,19 @@ impl<'r> Builder<'r> {
                         }
                     }
                     body.extend(self.blocks(&loose));
-                    items.push((label, body));
+                    items.push((label_inlines, label, body));
                 }
                 Node::Elem(nested) if nested.tag == "L" => {
                     let blocks = self.list(nested);
                     match items.last_mut() {
-                        Some((_, body)) => body.extend(blocks),
-                        None => items.push((String::new(), blocks)),
+                        Some((_, _, body)) => body.extend(blocks),
+                        None => items.push((Vec::new(), String::new(), blocks)),
                     }
                 }
                 other => {
                     let blocks = self.blocks(&[other]);
                     if !blocks.is_empty() {
-                        items.push((String::new(), blocks));
+                        items.push((Vec::new(), String::new(), blocks));
                     }
                 }
             }
@@ -736,11 +1103,25 @@ impl<'r> Builder<'r> {
         if items.is_empty() {
             return Vec::new();
         }
-        let labels: Vec<&str> = items.iter().map(|(label, _)| label.as_str()).collect();
+        let labels: Vec<&str> = items.iter().map(|(_, label, _)| label.as_str()).collect();
         let attributes = ordered_attributes(&labels);
+        if attributes.is_none() && items.iter().any(|(_, label, _)| is_definition_term(label)) {
+            let def_items: Vec<(Vec<Inline>, Vec<Vec<Block>>)> = items
+                .into_iter()
+                .map(|(term, _, mut body)| {
+                    if let [Block::Para(_)] = body.as_slice()
+                        && let Some(Block::Para(inlines)) = body.pop()
+                    {
+                        body.push(Block::Plain(inlines));
+                    }
+                    (term, vec![body])
+                })
+                .collect();
+            return vec![Block::DefinitionList(def_items)];
+        }
         let mut bodies: Vec<Vec<Block>> = items
             .into_iter()
-            .map(|(label, mut body)| {
+            .map(|(_, label, mut body)| {
                 if label.is_empty() {
                     strip_marker(&mut body);
                 }
@@ -899,6 +1280,56 @@ impl<'r> Builder<'r> {
     }
 }
 
+/// Returns `true` when a space belongs between two runs across a group/wrapper
+/// boundary (where `assemble()` trims outer whitespace).
+fn boundary_needs_space(before: &TextRun, after: &TextRun) -> bool {
+    before.text.ends_with(char::is_whitespace)
+        || after.text.starts_with(char::is_whitespace)
+        || separator(before, after) == Separator::Space
+}
+
+/// Returns `true` when an `L` -> `LI` -> `Lbl` label is a definition term
+/// rather than a bullet or checkbox list marker.
+fn is_definition_term(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if matches!(
+        trimmed,
+        "-" | "--"
+            | "*"
+            | "+"
+            | "•"
+            | "–"
+            | "—"
+            | "◦"
+            | "▪"
+            | "▸"
+            | "‣"
+            | "⁃"
+            | "○"
+            | "●"
+            | "■"
+            | "□"
+            | "☐"
+            | "☑"
+            | "☒"
+            | "[ ]"
+            | "[x]"
+            | "[X]"
+    ) {
+        return false;
+    }
+    let mut chars = trimmed.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && super::layout::is_bullet(c)
+    {
+        return false;
+    }
+    true
+}
+
 /// Renders pieces as inlines. `previous` is the last run before the
 /// pieces, for the space at the start.
 fn render<'r>(
@@ -922,7 +1353,7 @@ fn render<'r>(
             Piece::Run(run) => {
                 if group.is_empty()
                     && let Some(before) = *previous
-                    && separator(before, run) == Separator::Space
+                    && boundary_needs_space(before, run)
                 {
                     out.push(Inline::Space);
                 }
@@ -931,7 +1362,7 @@ fn render<'r>(
             Piece::Wrap(wrap, inner) => {
                 flush(&mut group, &mut out, previous);
                 if let (Some(before), Some(first)) = (*previous, first_run(inner))
-                    && separator(before, first) == Separator::Space
+                    && boundary_needs_space(before, first)
                 {
                     out.push(Inline::Space);
                 }

@@ -53,11 +53,12 @@ pub(super) enum BreakAfter {
     Page,
 }
 
-/// CSS `display` mode for block containers.
+/// CSS `display` mode for block and inline elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Display {
     Block,
     Flex,
+    None,
 }
 
 /// CSS `flex-direction`.
@@ -349,6 +350,7 @@ pub(super) struct Rule {
     pub(super) break_inside: Option<BreakInside>,
     pub(super) break_after: Option<BreakAfter>,
     pub(super) string_set: Option<String>,
+    pub(super) display: Option<Display>,
 }
 
 /// Box, flexbox, visual, and pagination declarations for divs and block elements.
@@ -1623,6 +1625,12 @@ fn apply(rule: &mut Rule, decls: &[(String, String)]) {
             "string-set" => {
                 rule.string_set = parse_string_set(value).or_else(|| rule.string_set.clone());
             }
+            "display" => match value.to_ascii_lowercase().as_str() {
+                "none" => rule.display = Some(Display::None),
+                "flex" | "inline-flex" => rule.display = Some(Display::Flex),
+                "block" | "inline" | "inline-block" => rule.display = Some(Display::Block),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -1635,7 +1643,8 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
         match name.as_str() {
             "display" => match lower.as_str() {
                 "flex" | "inline-flex" => out.display = Some(Display::Flex),
-                "block" => out.display = Some(Display::Block),
+                "block" | "inline" | "inline-block" => out.display = Some(Display::Block),
+                "none" => out.display = Some(Display::None),
                 _ => {}
             },
             "flex-direction" => match lower.as_str() {
