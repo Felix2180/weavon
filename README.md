@@ -1,8 +1,7 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/weavon-logo-dark.svg">
-    <img src="assets/weavon-logo.svg" width="148" alt="The Weavon panda, a minimalist black and white panda head">
-  </picture>
+  <a href="https://weavon.org/">
+    <img src="assets/weavon-cover.png" width="840" alt="Weavon v0.2.0 monochrome panda cover: Pandoc 3.13 in one 9.26 MB Rust binary, 15-50x faster, 99.93% parity, weavon.org">
+  </a>
 </p>
 
 <h1 align="center">Weavon</h1>
@@ -20,9 +19,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/weavon/weavon/releases/tag/v0.2.0"><img alt="Release v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-0b8075"></a>
-  <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.13 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.13%20parity-99.93%25-0b8075"></a>
-  <a href="#licence"><img alt="Licence MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-0f172a"></a>
+  <a href="https://github.com/weavon/weavon/releases/tag/v0.2.0"><img alt="Release v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-0b0b0b"></a>
+  <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.13 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.13%20parity-99.93%25-0b0b0b"></a>
+  <a href="#licence"><img alt="Licence MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-262626"></a>
 </p>
 
 Weavon converts Markdown, HTML, Word, LaTeX, and other document formats.

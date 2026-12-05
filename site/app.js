@@ -7,6 +7,36 @@ const root = document.documentElement;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const THEME_KEY = "weavon-theme";
 
+let applyTheme = null;
+
+// Flips the color theme. Where the browser supports view transitions, the new
+// theme grows as a circle from the pointer or from the theme button.
+export function toggleTheme(origin) {
+  if (!applyTheme) {
+    return;
+  }
+  const next = root.dataset.theme === "dark" ? "light" : "dark";
+  const flip = () => {
+    applyTheme(next, true);
+    announce(next === "dark" ? "Dark theme" : "Light theme");
+  };
+  if (!document.startViewTransition || reduceMotion.matches) {
+    flip();
+    return;
+  }
+  const button = document.getElementById("theme-toggle");
+  const box = button ? button.getBoundingClientRect() : { left: innerWidth, top: 0, width: 0, height: 0 };
+  const x = origin?.clientX || box.left + box.width / 2;
+  const y = origin?.clientY || box.top + box.height / 2;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  document.startViewTransition(flip).ready.then(() => {
+    root.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: 700, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" },
+    );
+  }).catch(() => {});
+}
+
 function setupTheme() {
   const button = document.getElementById("theme-toggle");
   const darkQuery = matchMedia("(prefers-color-scheme: dark)");
@@ -31,12 +61,9 @@ function setupTheme() {
     initial = darkQuery.matches ? "dark" : "light";
   }
   apply(initial, false);
+  applyTheme = apply;
   if (button) {
-    button.addEventListener("click", () => {
-      const next = root.dataset.theme === "dark" ? "light" : "dark";
-      apply(next, true);
-      announce(next === "dark" ? "Dark theme" : "Light theme");
-    });
+    button.addEventListener("click", (event) => toggleTheme(event));
   }
   darkQuery.addEventListener("change", (event) => {
     try {

@@ -88,29 +88,3 @@ def icon(name: str, css: str = "icon") -> str:
         f'<svg class="{css}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" '
         f'stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{PATHS[name]}</svg>'
     )
-
-
-# Press ornaments of the homepage. They are drawings, not icons: a printer's
-# registration target and a fleuron that opens each section rule. CSS sets
-# their colors, so the vermilion and ink stay in one place.
-ORNAMENTS = {
-    "registration": (
-        "0 0 24 24",
-        '<circle cx="12" cy="12" r="6.5"/><path d="M12 1v22M1 12h22"/><circle class="orn-dot" cx="12" cy="12" r="2.2"/>',
-    ),
-    "fleuron": (
-        "0 0 56 24",
-        '<path d="M20 12c-4-6.5-11-7.5-17-3 3 1.5 5 4.5 5 3s-2 1.5-5 3c6 4.5 13 3.5 17-3z"/>'
-        '<path d="M36 12c4-6.5 11-7.5 17-3-3 1.5-5 4.5-5 3s2 1.5 5 3c-6 4.5-13 3.5-17-3z"/>'
-        '<path class="orn-dot" d="M28 5.5l6.5 6.5-6.5 6.5-6.5-6.5z"/>',
-    ),
-}
-
-
-def ornament(name: str) -> str:
-    """Returns one press ornament as an inline SVG element that screen readers skip."""
-    view_box, body = ORNAMENTS[name]
-    return (
-        f'<svg class="orn orn-{name}" viewBox="{view_box}" aria-hidden="true" focusable="false" fill="none" '
-        f'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
-    )

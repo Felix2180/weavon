@@ -31,6 +31,7 @@ import brand  # noqa: E402
 import icons  # noqa: E402
 import site_copy  # noqa: E402
 import site_data as D  # noqa: E402
+import site_home  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
@@ -233,21 +234,6 @@ def peek() -> str:
     return f'<span class="peek" aria-hidden="true">{panda("terminal")}</span>'
 
 
-def ornament(name: str) -> str:
-    return icons.ornament(name)
-
-
-def press_rule() -> str:
-    """A printer's double hairline rule with a fleuron, visible immediately."""
-    return f'<div class="press-rule" aria-hidden="true">{ornament("fleuron")}<span class="press-rule-line"></span></div>'
-
-
-def section_head(slug: str, title: str, lede: str = "") -> str:
-    """The press rule and heading of a section, with at most one short line."""
-    line = f'<p class="lede">{lede}</p>' if lede else ""
-    return f'{press_rule()}<div class="section-head"><h2 id="{slug}-title">{title}</h2>{line}</div>'
-
-
 def chapter_nav(chapters: list[tuple[str, str]]) -> str:
     """Sticky chapter bar for long report and install subpages."""
     links = "".join(f'<a href="#{slug}">{escape(label)}</a>' for slug, label in chapters)
@@ -256,650 +242,6 @@ def chapter_nav(chapters: list[tuple[str, str]]) -> str:
 
 BENCH_CHAPTERS = [("compare", "Compare"), ("wall-time", "Wall time"), ("corpus", "Corpus"), ("memory", "Memory"), ("size", "Binary size")]
 INSTALL_CHAPTERS = [("steps", "Command line"), ("packages", "Package managers"), ("ci", "CI and editors"), ("bindings", "Bindings")]
-
-
-def tokens(cmd: str) -> str:
-    return " ".join(f'<span class="tok">{escape(word, quote=False)}</span>' for word in cmd.split(" "))
-
-
-def command(cmd: str, label: str, klass: str = "") -> str:
-    extra = f" {klass}" if klass else ""
-    return (
-        f'<div class="command{extra}"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">$ </span>'
-        f"<code>{tokens(cmd)}</code></pre>"
-        f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">'
-        f'{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>'
-    )
-
-
-# --------------------------------------------------------------------------
-# Hero race chart (5-second proof beside H1)
-
-
-def hero_race_html() -> str:
-    """Static linear race chart for 1 MB Markdown to HTML, with click-to-replay."""
-    md = next(c for c in D.COMPETITOR_CASES if c[0] == "md-html")
-    cells = md[3]
-    v020_ms, v020_rss, _ = cells["weavon"]
-    carta_ms, carta_rss, _ = cells["carta"]
-    pandoc_ms, pandoc_rss, _ = cells["pandoc"]
-    ratio = pandoc_ms / v020_ms
-    rows = [
-        ("Weavon 0.2.0", v020_ms, v020_rss, "weavon", "exact", "Same bytes"),
-        ("Carta 0.0.16", carta_ms, carta_rss, "rival", "differs", "Differs"),
-        (f"Pandoc {D.PANDOC_VERSION}", pandoc_ms, pandoc_rss, "rival", "reference", "Reference"),
-    ]
-    max_ms = max(r[1] for r in rows)
-    items = []
-    for name, ms, rss, kind, status, badge_text in rows:
-        share = max(ms / max_ms, 0.008)
-        items.append(
-            f'<li class="race-row is-{kind}" data-ms="{ms:.2f}" style="--v:{share:.4f}">'
-            f'<span class="race-head"><span class="race-name">{escape(name)}</span>'
-            f'<span class="race-nums"><data class="race-ms" value="{ms:.2f}">{fmt_ms(ms)}</data>'
-            f'<span class="race-rss">{rss:.1f} MiB</span></span></span>'
-            f'<span class="race-bar-row"><span class="race-track"><span class="race-bar"></span></span>'
-            f'<span class="race-status is-{status}">{escape(badge_text)}</span></span></li>'
-        )
-    table_rows = "".join(
-        f"<tr><th scope=\"row\">{escape(name)}</th><td>{fmt_ms(ms)}</td><td>{rss:.1f} MiB</td><td>{escape(badge_text)}</td></tr>"
-        for name, ms, rss, _, _, badge_text in rows
-    )
-    return f"""<figure class="hero-race" id="hero-race" aria-labelledby="hero-race-title">
-<div class="race-top">
-<div class="race-caption">
-<p class="race-title" id="hero-race-title">Markdown to HTML, 1 MB input</p>
-<p class="race-claim"><data value="{ratio:.1f}">{ratio:.1f}×</data> faster than Pandoc {D.PANDOC_VERSION}</p>
-</div>
-<span class="race-watch" id="hero-race-watch" aria-live="off">{max_ms / 1000:.3f} s</span>
-</div>
-<ol class="race-bars" id="hero-race-bars">{"".join(items)}</ol>
-<div class="visually-hidden"><table><caption>1 MB Markdown to HTML median wall time and peak RSS on Apple Silicon ARM64.</caption>
-<thead><tr><th>Tool</th><th>Median wall time</th><th>Peak RSS</th><th>Pandoc parity</th></tr></thead>
-<tbody>{table_rows}</tbody></table></div>
-<div class="race-foot">
-<button type="button" class="btn btn-soft race-replay" id="hero-race-replay">{icons.icon("replay")}<span>Replay at real speed</span></button>
-<p class="small race-meta">Apple Silicon ARM64. <a href="./benchmarks.html">Method and data</a></p>
-</div>
-</figure>"""
-
-
-def receipts_strip_html() -> str:
-    """Four clickable proof receipts directly below the hero."""
-    t = facts_tokens()
-    size_ratio = D.BINARY_SIZES[-1][1] / D.BINARY_SIZES[0][1]
-    items = [
-        (f"{t['units_pass']} of {t['units_total']} units", f"Equal to Pandoc {D.PANDOC_VERSION}", "./dashboard.html"),
-        (f"{t['weavon_mb']} binary", f"{size_ratio:.1f}× smaller than Pandoc", "./benchmarks.html#size"),
-        (f"{t['rss_min']}× to {t['rss_max']}× less memory", "Lower peak RSS on 1 MB", "./benchmarks.html#memory"),
-        ("Embedded PDF 1.7", "Built in with zero TeX", "./embedded-pdf.html"),
-    ]
-    links = "".join(
-        f'<li><a href="{href}"><span class="receipt-copy"><span class="receipt-val">{escape(val)}</span>'
-        f'<span class="receipt-sub">{escape(sub)}</span></span>{icons.icon("arrow")}</a></li>'
-        for val, sub, href in items
-    )
-    return f'<ul class="receipts" aria-label="Verified receipts">{links}</ul>'
-
-
-def hero_html(spec: dict) -> str:
-    more_items = "".join(
-        f'<div class="install-more-row"><span>{escape(label)}</span>'
-        f'<div class="command install-more-cmd"><pre class="term-panel"><code>{escape(cmd, quote=False)}</code></pre>'
-        f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the {escape(label)} command">'
-        f'{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div></div>'
-        for label, cmd in site_copy.HERO_INSTALL_MORE
-    )
-    return f"""<section class="hero" aria-labelledby="hero-title">
-<div class="container">
-<div class="hero-grid">
-<div class="hero-copy">
-<h1 class="hero-title" id="hero-title">{hero_lines(fill(spec["h1"]))}</h1>
-<p class="hero-sub">{inline(fill(spec["lede"]))}</p>
-<div class="hero-start">
-{install_widget("install", site_copy.HERO_INSTALL_TABS, compact=True, extra_menu=more_items)}
-<div class="hero-actions">
-<a class="btn btn-primary hero-cta" href="#workbench">{icons.icon("play", "icon")}<span>Try it on this page</span></a>
-<a class="text-link quiet-link" href="./playground.html"><span>Full playground</span>{icons.icon("arrow")}</a>
-</div>
-</div>
-</div>
-{hero_race_html()}
-</div>
-{receipts_strip_html()}
-<noscript><p class="noscript-note">Every command, benchmark, and output sample on this page is static HTML. JavaScript adds interactive tabs, copy buttons, replay, and local WebAssembly conversion.</p></noscript>
-</div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# Section 2: Embedded live WebAssembly workbench
-
-
-def workbench_html() -> str:
-    """Pre-rendered live workbench on the homepage. Loads weavon-wasm lazily on first intent."""
-    preview_doc = (
-        "<!doctype html><meta charset=\"utf-8\">"
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;\">"
-        "<style>body{font:15px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:1.15rem 1.35rem;color:#161513;background:#fff;font-variant-numeric:tabular-nums}"
-        "h1{font:400 1.45rem/1.2 Georgia,'Iowan Old Style',serif;letter-spacing:-.02em;margin:0 0 .55rem}p{margin:0 0 .85rem;color:#3f3b35}"
-        "table{border-collapse:collapse;margin:.65rem 0 .9rem;font-size:.9rem;min-width:13rem}"
-        "th,td{border-bottom:1px solid #e4ddd1;padding:.35rem .85rem .35rem .25rem;text-align:left}"
-        "thead th{border-bottom:1.5px solid #c5bdb0;color:#544f46;font-weight:600}"
-        "pre{background:#f7f4ee;border:1px solid #e8e3d8;padding:.7rem .9rem;border-radius:6px;overflow:auto;font:13px/1.55 ui-monospace,'SF Mono',Menlo,monospace;margin:.75rem 0 0}"
-        "@media (prefers-color-scheme:dark){body{color:#eee9e0;background:#1c1b19}p{color:#c4bdb1}"
-        "th,td{border-bottom-color:#2e2b27}thead th{border-bottom-color:#45413b;color:#a39c8f}"
-        "pre{background:#131211;border-color:#2a2824}}</style>"
-        + D.WORKBENCH_SAMPLE_HTML
-    )
-    out_tabs = [
-        ("preview", "Preview", True),
-        ("html", "HTML", False),
-        ("json", "JSON AST", False),
-        ("chunks", "Chunks", False),
-        ("lint", "Lint", False),
-    ]
-    out_buttons = "".join(
-        f'<button type="button" role="tab" id="wb-out-tab-{k}" data-wb-out="{k}" aria-controls="wb-out-panel" aria-selected="{"true" if on else "false"}">{label}</button>'
-        for k, label, on in out_tabs
-    )
-    return f"""<section class="band home-band" id="workbench" aria-labelledby="workbench-title">
-<div class="container">
-{section_head("workbench", "Convert in your browser. Nothing leaves this page.", "Pre-rendered by Weavon 0.2.0. Edit the text or drop a file to run WebAssembly locally.")}
-<div class="wb-sheet" data-workbench>
-<div class="wb-bar">
-<div class="wb-bar-group">
-<label class="wb-field"><span>Input</span>
-<span class="select-wrap"><select id="wb-from" aria-label="Input format">
-<option value="markdown" selected>Pandoc Markdown</option>
-<option value="commonmark">CommonMark</option>
-<option value="gfm">GitHub Markdown</option>
-<option value="html">HTML</option>
-<option value="json">Pandoc JSON</option>
-</select>{icons.icon("chevron", "icon select-chevron")}</span></label>
-<button type="button" class="pane-button" id="wb-open">Open file</button>
-<input id="wb-file" type="file" accept=".md,.markdown,.html,.htm,.json,.txt,.pdf" hidden>
-</div>
-<div class="seg tab-list wb-out-tabs" role="tablist" id="wb-out-tabs" aria-label="Output view">{out_buttons}</div>
-</div>
-<div class="wb-panes">
-<div class="wb-pane wb-pane-in drop-zone" data-wb-drop>
-<textarea id="wb-input" class="code" spellcheck="false" aria-label="Document input">{escape(D.WORKBENCH_SAMPLE_MD, quote=False)}</textarea>
-</div>
-<div class="wb-pane wb-pane-out" id="wb-out-panel" role="tabpanel" aria-labelledby="wb-out-tab-preview">
-<iframe id="wb-preview" title="Rendered HTML preview" sandbox="" srcdoc="{escape(preview_doc)}"></iframe>
-<pre id="wb-code-wrap" hidden><code id="wb-code">{escape(D.WORKBENCH_SAMPLE_HTML, quote=False)}</code></pre>
-</div>
-</div>
-<div class="wb-foot">
-<p class="wb-status" id="wb-status" role="status" aria-live="polite">Pre-rendered output. Focus or edit to load weavon-wasm locally.</p>
-<div class="wb-cli-wrap">
-<div class="command wb-cli-cmd"><pre class="term-panel"><span class="term-prompt" aria-hidden="true">$ </span><code id="wb-cli">weavon -f markdown -t html</code></pre>
-<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the equivalent CLI command">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>
-<a class="text-link" href="./playground.html"><span>Diff and PDF playground</span>{icons.icon("arrow")}</a>
-</div>
-</div>
-</div>
-</div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# The press desk: six v0.2.0 native workflows, each with a clear output specimen
-
-
-def _src(name: str, code: str) -> str:
-    return f'<figure class="spec-src"><figcaption class="spec-name">{name}</figcaption><pre class="spec-code"><code>{code}</code></pre></figure>'
-
-
-def _arrow() -> str:
-    return f'<span class="spec-arrow" aria-hidden="true">{icons.icon("arrow")}</span>'
-
-
-def _desk_pdf() -> str:
-    code = "<b>---</b>\ntitle: Quarterly report\npdf-preset: report\n<b>---</b>\n\n<b>## Summary</b>\n\n| Region | Q3  | Q4  |\n|--------|-----|-----|\n| North  | 410 | 452 |\n| South  | 388 | 437 |\n\nFigures include renewals."
-    marks = "".join(
-        f'<li class="{klass}" style="--k:{k}"><span class="pdf-num">{num}</span><span>{label}</span></li>'
-        for k, (klass, num, label) in enumerate((("is-on", "1", "Summary"), ("", "2", "SVG chart")))
-    )
-    cells = "".join(
-        f'<span class="pdf-row ty" style="--k:{2 + r}">' + "".join(f"<span>{c}</span>" for c in row) + "</span>"
-        for r, row in enumerate((("Region", "Q3", "Q4"), ("North", "410", "452"), ("South", "388", "437")))
-    )
-    return (
-        f'<div class="spec-two">{_src("report.md", code)}{_arrow()}'
-        '<figure class="spec-out"><figcaption class="spec-name">report.pdf, PDF 1.7, PDF/A-2u, PDF/UA-1</figcaption>'
-        f'<div class="pdf-sheet"><ol class="pdf-marks">{marks}</ol><div class="pdf-page">'
-        '<span class="pdf-title ty" style="--k:0">Quarterly report</span><span class="pdf-h ty" style="--k:1">1 Summary</span>'
-        f'<span class="pdf-table">{cells}</span>'
-        '<span class="pdf-copy ty" style="--k:5">Bundled Croscore Arimo and Cousine fonts, vector SVG, zero TeX.</span>'
-        '<span class="pdf-folio">1</span></div></div></figure></div>'
-    )
-
-
-def _desk_diff() -> str:
-    paras = [
-        'Payment is due within <del style="--k:0">30 days</del> <ins style="--k:0">45 days</ins> of the invoice date.',
-        'Either party may end this agreement with <ins style="--k:1">written</ins> notice.',
-        'The supplier keeps <del style="--k:2">all</del> rights to its own tools.',
-    ]
-    notes = [("is-ins", "Inserted 45 days", 0), ("is-del", "Deleted 30 days", 0), ("is-ins", "Inserted written", 1), ("is-del", "Deleted all", 2)]
-    para_html = "".join(f'<span class="rl-p">{text}</span>' for text in paras)
-    note_html = "".join(
-        f'<li class="{klass}" style="--k:{k}"><span class="rl-face">L</span><span><b>Legal</b>{text}</span></li>' for klass, text, k in notes
-    )
-    return (
-        '<div class="spec-redline"><figure class="rl-doc"><figcaption class="spec-name">redline.docx</figcaption>'
-        f'<span class="rl-title">Service agreement</span>{para_html}</figure>'
-        f'<ul class="rl-notes">{note_html}</ul></div>'
-    )
-
-
-def _desk_mcp() -> str:
-    cfg = '{\n  "mcpServers": {\n    "weavon": {\n      "command": "weavon",\n      "args": ["mcp", "--root", "./docs"]\n    }\n  }\n}'
-    diags = [
-        ("mcp", "8 tools", "convert, extract, chunk, diff, lint, inspect, fmt, resolve_citations"),
-        ("lsp", "stdio", "diagnostics, outline, definitions, references, hover, completion, fmt"),
-        ("preview", "live", "hot-reload browser preview for html, slides, and pdf"),
-    ]
-    rows = "".join(
-        f'<li style="--k:{k}"><code class="lt-loc">{a}</code><code class="lt-rule">{b}</code><samp>{escape(c, quote=False)}</samp></li>'
-        for k, (a, b, c) in enumerate(diags)
-    )
-    return (
-        f'<div class="spec-two">{_src("mcp.json", escape(cfg, quote=False))}{_arrow()}'
-        f'<figure class="spec-out"><figcaption class="spec-name">Local agent and editor endpoints</figcaption><ol class="lt-diags">{rows}</ol></figure></div>'
-    )
-
-
-def _desk_redact() -> str:
-    src = [
-        ("Contact: ", ("alice@acme.example", 0)),
-        ("Token: ", ("sk_live_99a4f21c", 1)),
-        ("Photo: ", ("EXIF GPS stripped", 2)),
-    ]
-    rows = []
-    for n, (head, mark) in enumerate(src, start=1):
-        body = escape(head, quote=False) + f'<span class="sq" style="--k:{mark[1]}">{escape(mark[0], quote=False)}</span>'
-        rows.append(f'<li><span class="ln" aria-hidden="true">{n}</span><code>{body}</code></li>')
-    diags = [
-        ("PII", "EMAIL", "Replaced with [REDACTED:EMAIL] deterministically"),
-        ("SEC", "KEY", "Replaced with [REDACTED:SECRET] before LLM indexing"),
-        ("META", "EXIF", "Stripped EXIF, PNG, and GIF metadata chunks"),
-    ]
-    diag_html = "".join(
-        f'<li style="--k:{k}"><code class="lt-loc">{loc}</code><code class="lt-rule">{rule}</code><samp>{escape(msg, quote=False)}</samp></li>'
-        for k, (loc, rule, msg) in enumerate(diags)
-    )
-    return (
-        '<div class="spec-two"><figure class="spec-src"><figcaption class="spec-name">contract.docx</figcaption>'
-        f'<ol class="lt-src">{"".join(rows)}</ol></figure>{_arrow()}'
-        f'<figure class="spec-out"><figcaption class="spec-name">safe.md plus audit report</figcaption><ol class="lt-diags">{diag_html}</ol></figure></div>'
-    )
-
-
-def _desk_book() -> str:
-    files = ["book.pdf", "book.epub", "book.docx", "site/index.html", "site/search.json", "tables/q4.csv"]
-    times = (0.72, 0.88, 0.96, 0.62, 0.54, 0.44)
-    lanes = "".join(
-        f'<li style="--k:{k};--t:{t:.2f}s"><span class="bd-job">target {k + 1}</span><code class="bd-file">{name}</code>'
-        f'<span class="bd-track"><span class="bd-fill"></span></span><span class="bd-done">{icons.icon("check")}</span></li>'
-        for k, (name, t) in enumerate(zip(files, times))
-    )
-    return f'<div class="spec-build"><ol class="bd-lanes">{lanes}</ol><p class="bd-sum"><code>Multi-target book build with live CSV, TSV, XLSX, and JSON x_include</code></p></div>'
-
-
-def _desk_wasm() -> str:
-    code = "weavon doc.md --filter rewrite.wasm -o doc.html\n\n# Python (ctypes wheel; optional PyO3 native extension from source)\nimport weavon\nhtml = weavon.convert(\"# Hello\", \"html\", \"markdown\")\n\n# Node.js (WebAssembly bundle; optional N-API native addon from source)\nimport { loadWeavon } from \"weavon\";"
-    diags = [
-        ("WASM", "safe", "Pure-Rust sandbox (#![forbid(unsafe_code)]), fuel and memory caps"),
-        ("PyO3", "Python", "Zero-copy native wheels with automatic ctypes fallback"),
-        ("N-API", "Node", "Native addon with automatic WebAssembly fallback"),
-    ]
-    diag_html = "".join(
-        f'<li style="--k:{k}"><code class="lt-loc">{loc}</code><code class="lt-rule">{rule}</code><samp>{escape(msg, quote=False)}</samp></li>'
-        for k, (loc, rule, msg) in enumerate(diags)
-    )
-    return (
-        f'<div class="spec-two">{_src("filters and bindings", escape(code, quote=False))}{_arrow()}'
-        f'<figure class="spec-out"><figcaption class="spec-name">In-process execution with zero subprocesses</figcaption><ol class="lt-diags">{diag_html}</ol></figure></div>'
-    )
-
-
-DESK = [
-    ("pdf", "Embedded PDF 1.7", "pdf", "weavon report.md --pdf-engine=embedded --pdf-preset=report -o report.pdf",
-     "Zero TeX. Bundled Croscore fonts, presets, SVG vectors, PDF/A-2u, and PDF/UA-1.", "Embedded PDF guide", "./embedded-pdf.html", _desk_pdf),
-    ("diff", "Lossless Office diff", "diff", 'weavon diff contract-v1.docx contract-v2.docx --author "Legal" -o redline.docx',
-     "Lossless DOCX and PPTX round-trip, --track-changes, and native Word redlines.", "Word DOCX diff guide", "./docx-diff-tracked-changes.html", _desk_diff),
-    ("mcp", "MCP and LSP", "plug", "weavon mcp --root ./docs",
-     "Eight sandboxed MCP tools over stdio or HTTP plus LSP diagnostics and live preview.", "Weavon MCP guide", "./weavon-mcp.html", _desk_mcp),
-    ("redact", "Extract and redact", "shield", "weavon redact contract.docx --profile all --typed-placeholders -o safe.md",
-     "Extract docs, URLs, and OCR PDFs, and scrub PII, secrets, and EXIF metadata.", "MarkItDown alternative", "./markitdown-alternative.html", _desk_redact),
-    ("book", "Multi-target books", "book", "weavon init --template book && weavon build -j 8",
-     "Six starter templates plus live CSV, TSV, XLSX, and JSON x_include tables.", "Native workflows guide", "./better-pandoc.html#workflows", _desk_book),
-    ("wasm", "WASM and bindings", "wasm", "weavon doc.md --filter rewrite.wasm -o doc.html",
-     "Sandboxed WebAssembly filters, Python and Node.js bindings, and Lua HTTP server.", "Python and Node bindings", "./pandoc-python-node-bindings.html", _desk_wasm),
-]
-
-
-def press_desk_html() -> str:
-    tabs, panels = [], []
-    for idx, (key, label, glyph, cmd, note, link_label, href, visual) in enumerate(DESK):
-        selected = "true" if idx == 0 else "false"
-        tabs.append(
-            f'<button type="button" role="tab" id="desk-tab-{key}" aria-controls="desk-panel-{key}" aria-selected="{selected}">'
-            f"{icons.icon(glyph)}<span>{escape(label)}</span></button>"
-        )
-        panels.append(
-            f'<div role="tabpanel" class="desk-panel" id="desk-panel-{key}" aria-labelledby="desk-tab-{key}" data-desk="{key}">'
-            f'<p class="panel-label">{escape(label)}</p>'
-            f"{command(cmd, label, 'desk-cmd')}"
-            f'<div class="desk-out desk-out-{key}">{visual()}</div>'
-            f'<div class="desk-foot"><p class="desk-note">{escape(note)}</p>'
-            f'<a class="text-link" href="{href}" aria-label="{escape(link_label)}"><span>Guide</span>{icons.icon("arrow")}</a></div>'
-            "</div>"
-        )
-    return f"""<div class="desk" id="desk">
-<div class="desk-tabs" role="tablist" aria-label="Native workflows" aria-orientation="vertical">{"".join(tabs)}</div>
-<div class="desk-stage">
-<div class="desk-sheet">{"".join(panels)}</div>
-</div>
-</div>"""
-
-
-def modes_and_workflows_html() -> str:
-    t = facts_tokens()
-    mode_rows = [
-        ("How to activate", "Run as <code>pandoc</code> or pass <code>--compat=pandoc-3.13</code>", "Default when run as <code>weavon</code>"),
-        ("Output parity", f"Matches Pandoc {D.PANDOC_VERSION} in {t['units_pass']} of {t['units_total']} units ({t['units_pct']}, 65,776 byte-identical)", "Clean native defaults with <code>x_</code> extensions"),
-        ("PDF generation", "Calls all 15 external Pandoc PDF engines", "<code>--pdf-engine=embedded</code> with bundled Croscore fonts and presets"),
-        ("Filters", "Lua 5.4 (468 of 468 APIs) and JSON filters", "Adds sandboxed <code>.wasm</code> filters and sandboxed server Lua"),
-        ("Extra commands", "None", "<code>init</code>, <code>build</code>, <code>preview</code>, <code>extract</code>, <code>redact</code>, <code>diff</code>, <code>chunk</code>, <code>lint</code>, <code>mcp</code>, <code>lsp</code>, <code>git-setup</code>"),
-    ]
-    tr_html = "".join(
-        f'<tr><th scope="row">{label}</th><td>{compat}</td><td>{native}</td></tr>'
-        for label, compat, native in mode_rows
-    )
-    cmd_items = "".join(
-        f'<li><a href="{href}"><code>{escape(cmd)}</code><span>{inline(desc)}</span></a></li>'
-        for cmd, desc, href in D.COMMANDS
-    )
-    bindings = "".join(
-        f'<div class="bind-item"><span class="bind-label">{escape(label)}</span>'
-        f'<div class="command bind-cmd"><pre class="term-panel"><code>{escape(cmd)}</code></pre>'
-        f'<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy {escape(label)}">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div></div>'
-        for label, cmd in (("Python (PyO3)", "pip install weavon"), ("Node.js (N-API)", "npm install weavon"), ("Cargo CLI", site_copy.CARGO_BINSTALL))
-    )
-    return f"""<section class="band home-band" id="workflows" aria-labelledby="workflows-title">
-<div class="container">
-{section_head("workflows", "Pandoc mode for your scripts. Native mode for new work.", "52 input formats and 77 output formats in one 9.26 MB Rust binary.")}
-<div class="table-scroll modes-table-wrap"><table id="modes-table"><caption>Pandoc compatibility mode compared with native Weavon mode.</caption>
-<thead><tr><th scope="col">Area</th><th scope="col">Pandoc mode</th><th scope="col">Native mode</th></tr></thead>
-<tbody>{tr_html}</tbody></table></div>
-{press_desk_html()}
-<div class="cmd-index" aria-labelledby="cmd-index-title">
-<h3 id="cmd-index-title">Verified v{D.WEAVON_VERSION} command index</h3>
-<ul class="cmd-grid">{cmd_items}</ul>
-<div class="bind-strip">{bindings}</div>
-</div>
-</div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# The benchmark ledger: Weavon 0.2.0, Weavon 0.1.0 ghost, Carta, ferrodoc, Pandoc
-
-
-LEDGER_CASES = [
-    ("md-html", "Markdown to HTML"),
-    ("md-html-plain", "Markdown to HTML, no highlight"),
-    ("cm-json", "CommonMark to JSON"),
-    ("html-json", "HTML to JSON"),
-    ("docx-json", "DOCX to JSON"),
-    ("latex-json", "LaTeX to JSON"),
-    ("json-html", "JSON to HTML"),
-    ("json-latex", "JSON to LaTeX"),
-]
-LEDGER_MARKS = {"exact": ("equal-ok", "Same bytes"), "differs": ("differs", "Differs"), "reference": ("equal", "Reference"), "none": ("skip", "Not run"), "scope": ("size", ""), "ghost": ("equal-ok", "v0.1.0")}
-
-
-def _ledger_noun(label: str, size: str) -> str:
-    source = label.split(" to ")[0]
-    return f"a {size} {source} file" if size.endswith("KB") else f"{size} of {source}"
-
-
-def ledger_data() -> dict:
-    """The rows of each view of the ledger, with the labels `index.js` shows."""
-    tools = {key: f"{name} {version}" for key, name, version, _ in D.COMPETITOR_TOOLS}
-    by_slug = {slug: (label, size, cells) for slug, label, size, cells in D.COMPETITOR_CASES}
-    cases = {}
-    for slug, label in LEDGER_CASES:
-        _, size, cells = by_slug[slug]
-        v010_ms, v010_rss = D.V010_WALL_BY_SLUG[slug]
-        rows = []
-        w = cells["weavon"]
-        rows.append({"tool": tools["weavon"], "win": True, "ghost": False, "time": w[0], "mem": w[1], "timeLabel": fmt_ms(w[0]), "memLabel": f"{w[1]:.1f} MiB", "mark": "exact"})
-        rows.append({"tool": "Weavon 0.1.0", "win": False, "ghost": True, "time": v010_ms, "mem": v010_rss, "timeLabel": fmt_ms(v010_ms), "memLabel": f"{v010_rss:.1f} MiB", "mark": "ghost"})
-        for key in ("carta", "ferrodoc", "pandoc"):
-            cell = cells[key]
-            if cell[0] == D.UNSUPPORTED:
-                missing = "No LaTeX reader" if slug == "latex-json" and key == "ferrodoc" else "Not measured"
-                rows.append({"tool": tools[key], "win": False, "ghost": False, "time": None, "mem": None, "timeLabel": missing, "memLabel": missing, "mark": "none"})
-                continue
-            mark = "reference" if cell[2] == D.REFERENCE else ("exact" if cell[2] is None else "differs")
-            rows.append({"tool": tools[key], "win": False, "ghost": False, "time": cell[0], "mem": cell[1], "timeLabel": fmt_ms(cell[0]), "memLabel": f"{cell[1]:.1f} MiB", "mark": mark})
-        p = cells["pandoc"]
-        noun = _ledger_noun(label, size)
-        target = label.split(" to ")[1]
-        cases[slug] = {
-            "label": label,
-            "claimTime": f"Weavon 0.2.0 converts {noun} to {target} {p[0] / w[0]:.1f}× faster than Pandoc {D.PANDOC_VERSION}.",
-            "claimMem": f"Weavon 0.2.0 uses {p[1] / w[1]:.1f}× less peak memory than Pandoc {D.PANDOC_VERSION} for {noun}.",
-            "rows": rows,
-        }
-    corpus = {(program, jobs): (wall, peak) for _, jobs, program, _, wall, _, peak, _ in D.CORPUS_ROWS}
-    corpus_raw = load_json("spec/corpus.json")
-    total = corpus_raw["totals"]["units"]
-    corpus_docs = corpus_raw["documents"]
-    corpus_rows = []
-    for program, jobs in (("Weavon", 4), ("Weavon", 1), ("Pandoc", 4), ("Pandoc", 1)):
-        wall, peak = corpus[(program, jobs)]
-        name = tools["weavon" if program == "Weavon" else "pandoc"]
-        corpus_rows.append({
-            "tool": f"{name}, {jobs} {'job' if jobs == 1 else 'jobs'}", "win": program == "Weavon" and jobs == 4, "ghost": False,
-            "time": wall * 1000, "mem": peak, "timeLabel": f"{wall:.2f} s", "memLabel": f"{peak:.1f} MiB",
-            "mark": "exact" if program == "Weavon" else "reference",
-            "note": "645 equal, 45 errors" if program == "Weavon" else None,
-        })
-    w4, p4 = corpus[("Weavon", 4)], corpus[("Pandoc", 4)]
-    cases["corpus"] = {
-        "label": f"{total}-conversion corpus",
-        "claimTime": f"Weavon builds {total} real conversions in {w4[0]:.2f} s on 4 jobs, {p4[0] / w4[0]:.1f}× faster than Pandoc {D.PANDOC_VERSION}.",
-        "claimMem": f"Weavon uses {p4[1] / w4[1]:.1f}× less peak memory than Pandoc {D.PANDOC_VERSION} on the {total}-conversion corpus.",
-        "foot": f"Apple Silicon ARM64. {corpus_docs} real documents, {total} conversions, 645 equal and 45 matching parse errors.",
-        "rows": corpus_rows,
-    }
-    sizes = {key: size for key, _, _, size in D.COMPETITOR_TOOLS}
-    v010_size = D.BINARY_SIZES[1][1]
-    carta_full = D.BINARY_SIZES[3][1]
-    caps = capabilities_summary()
-    size_rows = [
-        {"tool": tools["weavon"], "win": True, "ghost": False, "size": sizes["weavon"] / 1e6, "ext": None,
-         "sizeLabel": f"{sizes['weavon'] / 1e6:.2f} MB", "mark": "scope", "note": f"{caps['inputFormats']['total']} readers, {caps['outputFormats']['total']} writers"},
-        {"tool": "Weavon 0.1.0", "win": False, "ghost": True, "size": v010_size / 1e6, "ext": None,
-         "sizeLabel": f"{v010_size / 1e6:.2f} MB", "mark": "ghost", "note": "120.7 KB larger"},
-        {"tool": tools["carta"], "win": False, "ghost": False, "size": sizes["carta"] / 1e6, "ext": carta_full / 1e6,
-         "sizeLabel": f"{sizes['carta'] / 1e6:.2f} MB", "mark": "scope", "note": "16.37 MB with syntax dir"},
-        {"tool": tools["ferrodoc"], "win": False, "ghost": False, "size": sizes["ferrodoc"] / 1e6, "ext": None,
-         "sizeLabel": f"{sizes['ferrodoc'] / 1e6:.2f} MB", "mark": "scope", "note": "Narrower scope"},
-        {"tool": tools["pandoc"], "win": False, "ghost": False, "size": sizes["pandoc"] / 1e6, "ext": None,
-         "sizeLabel": f"{sizes['pandoc'] / 1e6:.2f} MB", "mark": "reference", "note": "Reference"},
-    ]
-    return {
-        "cases": cases,
-        "size": {
-            "claim": f"Weavon 0.2.0 is {sizes['pandoc'] / sizes['weavon']:.1f}× smaller than Pandoc {D.PANDOC_VERSION} and 120.7 KB smaller than v0.1.0.",
-            "rows": size_rows,
-            "foot": f"Stripped ARM64 builds (1 dynamic library on macOS). Carta needs {carta_full / 1e6:.2f} MB with its syntax directory.",
-        },
-        "foot": "Apple Silicon ARM64 quiet medians across 11 workloads (1 MB inputs, 106 KB DOCX).",
-    }
-
-
-def ledger_mark(mark: str, note: str | None = None) -> str:
-    glyph, text = LEDGER_MARKS[mark]
-    return f'<span class="lg-mark is-{mark}">{icons.icon(glyph)}<span>{escape(note or text)}</span></span>'
-
-
-def ledger_rows(rows: list[dict]) -> str:
-    longest = max(row["time"] for row in rows if row["time"] is not None)
-    out = []
-    for row in rows:
-        share = 0 if row["time"] is None else max(row["time"] / longest, 0.008)
-        klass = (
-            "lg-row"
-            + (" is-win" if row["win"] else "")
-            + (" is-ghost" if row.get("ghost") else "")
-            + (" is-none" if row["time"] is None else "")
-        )
-        out.append(
-            f'<li class="{klass}" style="--v:{share:.4f}"><span class="lg-tool">{escape(row["tool"])}</span>'
-            f'<span class="lg-track"><span class="lg-bar"></span></span><span class="lg-val">{row["timeLabel"]}</span>{ledger_mark(row["mark"], row.get("note"))}</li>'
-        )
-    return "".join(out)
-
-
-def ledger_html() -> str:
-    data = ledger_data()
-    first = data["cases"]["md-html"]
-    metrics = [("time", "Wall time"), ("mem", "Peak memory"), ("size", "Binary size")]
-    cases = [*LEDGER_CASES, ("corpus", data["cases"]["corpus"]["label"])]
-    radios = "".join(
-        f'<button type="button" role="radio" aria-checked="{"true" if i == 0 else "false"}" tabindex="{0 if i == 0 else -1}" data-metric="{key}">{escape(label)}</button>'
-        for i, (key, label) in enumerate(metrics)
-    )
-    options = "".join(f'<option value="{key}">{escape(label)}</option>' for key, label in cases)
-    payload = escape(json.dumps(data, separators=(",", ":")))
-    marks = {key: f"{icons.icon(glyph)}" for key, (glyph, _) in LEDGER_MARKS.items()}
-    icon_payload = escape(json.dumps(marks, separators=(",", ":")))
-    return f"""<section class="band home-band" id="benchmarks" aria-labelledby="benchmarks-title">
-<div class="container">
-{section_head("benchmarks", "Measured against Pandoc 3.13, Carta, and ferrodoc.", f"Lower is better. Weavon 0.2.0 writes identical bytes to Pandoc {D.PANDOC_VERSION} in all {len(D.COMPETITOR_CASES)} workloads.")}
-<div class="ledger" id="ledger" data-ledger="{payload}" data-marks="{icon_payload}">
-<div class="lg-controls">
-<div class="seg" role="radiogroup" aria-label="Metric" id="lg-metric">{radios}</div>
-<div class="lg-case"><select id="lg-case-select" aria-label="Workload">{options}</select>{icons.icon("chevron", "icon lg-case-icon")}</div>
-<div class="lg-replay">
-<span class="lg-watch" id="lg-watch" aria-hidden="true">2.300 s</span>
-<button type="button" class="btn btn-soft" id="lg-replay">{icons.icon("replay")}<span>Replay</span></button>
-</div>
-</div>
-<div class="lg-head">
-<div class="lg-claim-wrap"><p class="lg-claim" id="lg-claim">{escape(first["claimTime"])}</p><span class="lg-speed small" id="lg-speed" aria-live="polite"></span></div>
-</div>
-<ol class="lg-rows" id="lg-rows">{ledger_rows(first["rows"])}</ol>
-<p class="small lg-honest">Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS on all 11. Carta is 1.2 to 3.0 ms faster on highlighted JSON to HTML and JSON to LaTeX because <code>weavon-highlight</code> compiles for size.</p>
-<div class="lg-foot">
-<p class="small" id="lg-foot">{escape(data["foot"])}</p>
-<div class="lg-links">
-<a class="text-link" href="./data/benchmarks-{D.WEAVON_VERSION}.json"><span>Raw JSON</span>{icons.icon("arrow")}</a>
-<a class="text-link" href="./benchmarks.html"><span>All 11 benchmarks</span>{icons.icon("arrow")}</a>
-</div>
-</div>
-</div>
-</div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# Verified parity and honest Known Limits (equal weight)
-
-
-def checked_and_limits_html() -> str:
-    caps = capabilities_summary()
-    corpus = load_json("spec/corpus.json")["totals"]
-    suite = load_json("spec/pandoc-testsuite.json")["totals"]
-    c_pass, c_total = D.CONFORMANCE["passing"], D.CONFORMANCE["total"]
-    share = c_pass / c_total
-    in_p, in_t = caps["inputFormats"]["passing"], caps["inputFormats"]["total"]
-    out_p, out_t = caps["outputFormats"]["passing"], caps["outputFormats"]["total"]
-    hl = D.HIGHLIGHT_LANGUAGES
-    facts = [
-        (f"{fmt_int(c_pass)} / {fmt_int(c_total)}", "Conformance units equal Pandoc 3.13"),
-        (f"{fmt_int(corpus['pass'])} / {fmt_int(corpus['units'])}", "Real-document conversions equal"),
-        (f"{fmt_int(D.LUA['equal'])} / {fmt_int(D.LUA['total'])}", "Pandoc Lua 5.4 API names"),
-        (f"{hl} / {hl}", "Built-in highlight languages"),
-        (f"{fmt_int(suite['pass'])} / {fmt_int(suite['run'])}", "Pandoc test suite cases"),
-        (f"{D.CRATES_FORBID_UNSAFE} / {D.CRATES}", "Workspace crates forbid unsafe_code"),
-    ]
-    fact_html = "".join(
-        f'<div><dt class="num">{val}</dt><dd>{label}</dd></div>'
-        for val, label in facts
-    )
-    limits_html = "".join(
-        f'<li><h3>{escape(title)}</h3><p>{inline(body)}</p>'
-        f'<a class="text-link" href="{href}"><span>{escape(link_label)}</span>{icons.icon("arrow")}</a></li>'
-        for title, body, href, link_label in D.KNOWN_LIMITS
-    )
-    return f"""<section class="band home-band" id="checked" aria-labelledby="checked-title">
-<div class="container">
-{section_head("checked", "How Weavon is built, and where it stops.", f"Measured against Pandoc {D.PANDOC_VERSION} itself, with every deliberate difference listed up front.")}
-<div class="trust-split">
-<div class="trust-proof">
-<div class="parity-head">
-<div class="par-ring" style="--p:{share:.4f}">
-<svg viewBox="0 0 240 240" aria-hidden="true" focusable="false">
-<circle class="par-ticks" cx="120" cy="120" r="113" pathLength="100"/>
-<circle class="par-ticks is-major" cx="120" cy="120" r="113" pathLength="100"/>
-<circle class="par-track" cx="120" cy="120" r="98" pathLength="100"/>
-<circle class="par-value" cx="120" cy="120" r="98" pathLength="100"/>
-</svg>
-<div class="par-read"><span class="par-pct">{100 * share:.2f}%</span><span class="par-cap">conformance units equal</span></div>
-</div>
-<p class="small par-note">{in_p} of {in_t} readers and {out_p} of {out_t} writers pass every test, with 0 regressions and 1 dynamic library on macOS (<code>{D.DYNAMIC_LIBS_MACOS[0]}</code>).</p>
-</div>
-<dl class="par-facts">{fact_html}</dl>
-<a class="text-link" href="./dashboard.html"><span>Full compatibility report</span>{icons.icon("arrow")}</a>
-</div>
-<div class="trust-limits" id="limits" aria-labelledby="limits-title">
-<h3 class="limits-heading" id="limits-title">Known limits</h3>
-<ul class="limits-list">{limits_html}</ul>
-</div>
-</div>
-</div>
-</section>"""
-
-
-# --------------------------------------------------------------------------
-# Closing cmp byte-equality proof and colophon panda
-
-
-def closing_proof_html() -> str:
-    cmp_script = (
-        f"curl -fsSL {SITE_URL}/install.sh | sh -s -- --as-pandoc\n"
-        "make docs\n"
-        "cmp <(pandoc README.md -t html) <(weavon --compat=pandoc-3.13 README.md -t html) && echo same"
-    )
-    return f"""<section class="band home-band" id="try" aria-labelledby="try-title">
-<div class="container">
-{section_head("try", "Test it on your own repository.", "If you keep Pandoc installed beside Weavon, line 3 proves byte equality on your own Markdown file.")}
-<div class="closing-grid">
-<div class="closing-terminal">
-<div class="command closing-cmd"><pre class="term-panel"><code>{escape(cmp_script, quote=False)}</code></pre>
-<button type="button" class="copy-button copy-btn" data-copy aria-label="Copy the verification commands">{ICON_COPY}{ICON_CHECK}<span class="visually-hidden copy-label">Copy</span></button></div>
-<div class="closing-links">
-<a class="btn btn-primary" href="./install.html"><span>All install methods</span></a>
-<a class="text-link" href="./playground.html"><span>Playground</span>{icons.icon("arrow")}</a>
-<a class="text-link" href="./benchmarks.html"><span>Benchmarks</span>{icons.icon("arrow")}</a>
-<a class="text-link" href="./dashboard.html"><span>Compatibility</span>{icons.icon("arrow")}</a>
-</div>
-</div>
-<div class="closing-colophon">
-{panda("colophon", "panda--colophon")}
-</div>
-</div>
-</div>
-</section>"""
 
 
 # --------------------------------------------------------------------------
@@ -1727,8 +1069,8 @@ def weave_paths(count: int, first: float, pitch: float, start: float, end: float
 
 
 INLINE_MARK = (
-    '<svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">'
-    + brand.head_body(brand.THEMED)
+    '<svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">'
+    + brand.origami_body("var(--panda-ink)")
     + "</svg>"
 )
 
@@ -1873,6 +1215,7 @@ def header(page: str) -> str:
         current = ' aria-current="page"' if target == page else ""
         extra = ' class="opt-overview"' if target == "index.html" else ""
         links.append(f'<a href="{href}"{extra}{current}>{label}</a>')
+    jump = '\n<button type="button" class="kbd" id="palBtn" aria-label="Open quick jump (Command K)" aria-keyshortcuts="Meta+K">⌘K</button>' if page == "index.html" else ""
     return f"""<a class="skip-link" href="#main">Skip to content</a>
 <div class="scroll-progress" aria-hidden="true"></div>
 <header class="topbar site-header">
@@ -1881,17 +1224,20 @@ def header(page: str) -> str:
 <nav class="nav site-nav" aria-label="Main">{"".join(links)}</nav>
 <div class="topbar-actions">
 <a class="icon-btn" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
-<button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false">{ICON_MOON}{ICON_SUN}</button>
+<button type="button" class="icon-btn theme-switch" id="theme-toggle" aria-label="Switch color theme" aria-pressed="false">{ICON_MOON}{ICON_SUN}</button>{jump}
 </div>
 </div>
 </header>"""
 
 
-def footer() -> str:
+def footer(lead: str = "") -> str:
+    """The shared footer. `lead` is optional markup above the links, on the homepage the colophon."""
     primary = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRIMARY)
     more = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_MORE)
-    return f"""<footer class="footer site-footer">
-<div class="container footer-inner">
+    klass = "footer site-footer colo" if lead else "footer site-footer"
+    top = f"{lead}\n" if lead else ""
+    return f"""<footer class="{klass}">
+{top}<div class="container footer-inner">
 <p class="brand brand-sm">{INLINE_MARK}<span>Weavon</span></p>
 <nav class="footer-nav" aria-label="Footer">{primary}</nav>
 <details class="footer-more fold">
@@ -1906,14 +1252,15 @@ def footer() -> str:
 </footer>"""
 
 
-def head(page: str, title: str, description: str, og_type: str, graph: list[dict] | None, scripts: list[str], robots: str = "index,follow,max-image-preview:large,max-snippet:-1", base: str | None = None) -> str:
+def head(page: str, title: str, description: str, og_type: str, graph: list[dict] | None, scripts: list[str], robots: str = "index,follow,max-image-preview:large,max-snippet:-1", base: str | None = None, styles: tuple[str, ...] = ("styles.css",), fonts: tuple[str, ...] = tuple(FONTS)) -> str:
     url = canonical(page)
     title, description = fill(title), fill(description)
     base_tag = f'<base href="{base}">\n' if base else ""
     module_tags = "\n".join(f'<script type="module" src="./{name}"></script>' for name in ["app.js", *scripts])
     ld = f"\n{json_ld(graph)}" if graph else ""
     t, d = escape(title), escape(description)
-    preload = "".join(f'<link rel="preload" href="./assets/fonts/{name}" as="font" type="font/woff2" crossorigin>\n' for name in FONTS)
+    preload = "".join(f'<link rel="preload" href="./assets/fonts/{name}" as="font" type="font/woff2" crossorigin>\n' for name in fonts)
+    sheets = "\n".join(f'<link rel="stylesheet" href="./{name}">' for name in styles)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1931,8 +1278,11 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 <link rel="alternate" type="application/json" href="./data/facts.json" title="Weavon facts">
 <link rel="alternate" type="application/atom+xml" href="./feed.xml" title="Weavon releases">
 <link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/x-icon" href="./favicon.ico" sizes="any">
 <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-{preload}<link rel="stylesheet" href="./styles.css">
+<link rel="icon" type="image/png" sizes="48x48" href="./assets/favicon-48.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+{preload}{sheets}
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="{og_type}">
 <meta property="og:title" content="{t}">
@@ -1965,12 +1315,16 @@ def page_html(page: str, spec: dict, main: str, graph: list[dict]) -> str:
     )
 
 
-def faq_html(faqs: list[tuple[str, str]], title: str = "Common questions") -> str:
-    items = "\n".join(
+def faq_items(faqs: list[tuple[str, str]]) -> str:
+    return "\n".join(
         f'<details class="faq-item"><summary>{inline(fill(question))}</summary>'
         f'<div class="faq-answer"><div class="faq-inner"><p>{inline(fill(answer))}</p></div></div></details>'
         for question, answer in faqs
     )
+
+
+def faq_html(faqs: list[tuple[str, str]], title: str = "Common questions") -> str:
+    items = faq_items(faqs)
     return f'<section class="band" id="faq" aria-labelledby="faq-title">\n<h2 class="band-title" id="faq-title">{title}</h2>\n<div class="faq-list faq">\n{items}\n</div>\n</section>'
 
 
@@ -2557,28 +1911,21 @@ def playground_main() -> str:
 </div>"""
 
 
-def hero_lines(h1: str) -> str:
-    return "<br>".join(line.strip() for line in h1.split("<br>"))
-
-
-def index_main(spec: dict) -> str:
-    """The Show HN homepage: claim plus race chart, workbench, benchmarks, workflows, parity plus known limits, cmp proof, FAQ."""
-    return f"""{hero_html(spec)}
-{workbench_html()}
-{ledger_html()}
-{modes_and_workflows_html()}
-{checked_and_limits_html()}
-{closing_proof_html()}
-<div class="container home-faq">
-{press_rule()}
-{faq_html(spec["faqs"], "Common questions.")}
-</div>"""
-
-
 def render_index() -> str:
+    """The homepage: hero deck, benchmark race, live WebAssembly converter, spec, install, FAQ, and colophon."""
     spec = site_copy.INDEX
     graph = [organization(), website(), software(), faq_page("index.html", spec["faqs"])]
-    return page_html("index.html", {**spec, "og_type": "website", "scripts": ["index.js"]}, index_main(spec), graph)
+    main = site_home.home_main(facts_tokens(), faq_items(spec["faqs"]))
+    return (
+        head("index.html", spec["title"], spec["description"], "website", graph, ["home.js"], styles=("styles.css", "home.css"), fonts=("instrument-sans-latin.woff2",))
+        + '\n<body class="home">\n'
+        + header("index.html")
+        + f'\n<main id="main">\n{main}\n</main>\n'
+        + footer(site_home.colophon())
+        + "\n"
+        + site_home.home_extras()
+        + "\n</body>\n</html>\n"
+    )
 
 
 def render_benchmarks(data: dict) -> str:
@@ -2832,10 +2179,10 @@ def outputs() -> dict[str, str | bytes]:
             "manifest.webmanifest": manifest(),
             f"{INDEXNOW_KEY}.txt": INDEXNOW_KEY,
             GSC_FILE: f"google-site-verification: {GSC_FILE}",
-            "assets/favicon.svg": brand.head_svg(brand.DARK),
-            "assets/weavon-mark.svg": brand.head_svg(brand.LIGHT),
-            "assets/weavon-mark-dark.svg": brand.head_svg(brand.DARK),
-            "assets/weavon-mascot.svg": brand.themed_mascot_svg(),
+            "assets/favicon.svg": brand.favicon_svg(),
+            "assets/weavon-mark.svg": brand.origami_svg(brand.MONO_INK),
+            "assets/weavon-mark-dark.svg": brand.origami_svg(brand.MONO_PAPER),
+            "assets/weavon-mascot.svg": brand.origami_themed_svg(),
             "assets/weave-field.svg": field_svg("#f4f1ea", "#a93220"),
             "assets/weave-field-light.svg": field_svg("#161513", "#a93220"),
             "assets/og-card.svg": og_svg(),
@@ -2854,9 +2201,9 @@ def outputs() -> dict[str, str | bytes]:
 def repo_outputs() -> dict[str, str]:
     """Returns the brand marks in `assets/` at the repository root."""
     return {
-        "weavon-logo.svg": brand.mascot_svg(brand.LIGHT),
-        "weavon-logo-dark.svg": brand.mascot_svg(brand.DARK),
-        "weavon-avatar.svg": brand.avatar_svg(),
+        "weavon-logo.svg": brand.origami_logo_svg("#0b0b0b", "#fbfbfb", "#e4e4e4"),
+        "weavon-logo-dark.svg": brand.origami_logo_svg("#fafafa", "#0b0b0b", "#262626"),
+        "weavon-avatar.svg": brand.origami_avatar_svg(),
     }
 
 

@@ -1040,7 +1040,7 @@ INSTALL = {
     "h1": "Install Weavon",
     "crumb": "Install",
     "graph": ["HowTo", "BreadcrumbList", "FAQPage"],
-    "scripts": ["index.js"],
+    "scripts": ["install.js"],
     "answer": f"Run one line to install v{D.WEAVON_VERSION} ([[weavon_mb]] stripped binary), and toggle `--as-pandoc` to link the `pandoc` command.",
     "body": f"""<section id="steps" aria-labelledby="steps-title">
 <h2 id="steps-title">Command line</h2>

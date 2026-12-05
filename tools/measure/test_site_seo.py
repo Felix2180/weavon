@@ -633,8 +633,17 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertEqual([link["href"] for link in rels["canonical"]], [url])
                 self.assertEqual({(link["type"], link["href"]) for link in rels["alternate"]}, ALTERNATES)
                 self.assertEqual([link["href"] for link in rels["manifest"]], ["./manifest.webmanifest"])
-                self.assertEqual([(link["type"], link["href"]) for link in rels["icon"]], [("image/svg+xml", "./assets/favicon.svg")])
-                self.assertEqual([link["href"] for link in rels["stylesheet"]], ["./styles.css"])
+                self.assertEqual(
+                    [(link["type"], link["href"]) for link in rels["icon"]],
+                    [
+                        ("image/x-icon", "./favicon.ico"),
+                        ("image/svg+xml", "./assets/favicon.svg"),
+                        ("image/png", "./assets/favicon-48.png"),
+                    ],
+                )
+                self.assertEqual([link["href"] for link in rels["apple-touch-icon"]], ["./assets/apple-touch-icon.png"])
+                sheets = ["./styles.css", "./home.css"] if name == "index.html" else ["./styles.css"]
+                self.assertEqual([link["href"] for link in rels["stylesheet"]], sheets)
                 expected = {
                     "og:site_name": ["Weavon"],
                     "og:title": [title],
@@ -832,6 +841,11 @@ class SiteSeoTests(unittest.TestCase):
                     if tag in ("img", "iframe", "script", "source", "video", "audio"):
                         self.assertFalse(re.match(r"^(https?:)?//", ref), ref)
                 self.assertIsNone(TRACKERS.search(raw))
+        home_css = (SITE / "home.css").read_text(encoding="utf-8")
+        self.assertNotIn("@import", home_css)
+        self.assertNotIn("@font-face", home_css)
+        for url in re.findall(r"url\(([^)]*)\)", home_css):
+            self.assertRegex(url.strip("\"'"), r"^#[a-z0-9-]+$", "home.css may only point at inline SVG patterns")
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("@import", css)
         faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
@@ -885,6 +899,18 @@ class SiteSeoTests(unittest.TestCase):
         for name in [*EXPECTED_PAGES, "404.html"]:
             _, page = parse(name)
             self.assertFalse(page.classes & {"eyebrow", "kicker", "badge", "chip", "pill", "tag"}, name)
+        home_css = (SITE / "home.css").read_text(encoding="utf-8")
+        self.assertNotRegex(home_css, r"transition\s*:\s*all|transition-property\s*:\s*all")
+        self.assertIn("@media (prefers-reduced-motion: reduce)", home_css)
+        home = {}
+        for selector, body in re.findall(r"(:root[^{]*)\{([^{}]*)\}", home_css):
+            home[selector.strip()] = dict(re.findall(r"--([a-z0-9]+)\s*:\s*(#[0-9a-fA-F]{6})", body))
+        for theme_name in (":root", ':root[data-theme="dark"]'):
+            tokens = home[theme_name]
+            with self.subTest(home_theme=theme_name):
+                self.assertGreaterEqual(contrast(tokens["i0"], tokens["p0"]), 4.5)
+                self.assertGreaterEqual(contrast(tokens["m0"], tokens["p0"]), 4.5)
+                self.assertGreaterEqual(contrast(tokens["mi0"], tokens["i0"]), 4.5)
         palettes = {}
         for selector, body in re.findall(r"(:root[^{]*)\{([^{}]*)\}", css):
             tokens = dict(re.findall(r"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})", body))
@@ -1149,7 +1175,11 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn(csp, html.unescape((SITE / "index.html").read_text(encoding="utf-8")), "index.html")
         for name in ("workbench.js", "playground.js"):
             self.assertIn(csp, (SITE / name).read_text(encoding="utf-8"), name)
-        self.assertIn("default-src \\'none\\'; style-src \\'unsafe-inline\\'; img-src data:; font-src data:;", (SITE / "index.js").read_text(encoding="utf-8"))
+        index = (SITE / "index.html").read_text(encoding="utf-8")
+        frame = re.search(r'<iframe id="wb-preview"[^>]*>', index).group(0)
+        self.assertIn('sandbox=""', frame)
+        srcdoc = html.unescape(re.search(r'srcdoc="([^"]*)"', frame).group(1))
+        self.assertLess(srcdoc.index(csp), srcdoc.index("<h1"), "the CSP comes before the converted HTML")
 
     def test_no_internal_commit_names(self) -> None:
         for path in text_files():
@@ -1185,10 +1215,16 @@ class SiteSeoTests(unittest.TestCase):
             self.assertNotIn("sitting", alt, name)
 
     def test_panda_illustrations_are_lazy_and_clean(self) -> None:
-        """Every raster panda used on the site is transparent RGBA, lazy loaded, and homepage uses only colophon."""
+        """Every raster panda is transparent RGBA and lazy loaded. The homepage draws two live SVG panda faces."""
         index_raw = (SITE / "index.html").read_text(encoding="utf-8")
-        index_pandas = re.findall(r"panda-([a-z0-9]+)\.png", index_raw)
-        self.assertEqual(index_pandas, ["colophon"], "homepage uses only the lazy colophon panda at the closing CTA")
+        self.assertEqual(re.findall(r"panda-([a-z0-9]+)\.png", index_raw), [], "the homepage uses no raster panda")
+        self.assertEqual(re.findall(r'<g class="np" id="([a-zA-Z]+)"', index_raw), ["dioPanda", "peekPanda"])
+        hero = re.search(r'<section class="splash" id="hero".*?</section>', index_raw, re.DOTALL).group(0)
+        self.assertNotIn('class="np', hero, "no panda sits on the hero deck")
+        home_css = (SITE / "home.css").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"--np-(face|ink):\s*(#[0-9a-f]{6})", home_css), [("face", "#fafafa"), ("ink", "#0b0b0b")], "the panda keeps true colors in both themes")
+        dark = re.search(r':root\[data-theme="dark"\]\s*\{([^}]*)\}', home_css).group(1)
+        self.assertIn("--rim0: #fafafa", dark, "a light rim outlines the panda on dark paper")
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw = (SITE / page).read_text(encoding="utf-8")
             for tag in re.findall(r"<img [^>]*panda-[^>]*>", raw):
@@ -1247,27 +1283,30 @@ class SiteSeoTests(unittest.TestCase):
             self.assertEqual(root.tag, "svg")
             self.assertTrue(root.get("viewBox"))
 
-    def test_homepage_v2_structure_and_ledger(self) -> None:
+    def test_homepage_structure_and_race_data(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(raw.count('class="chapter-nav"'), 0, "homepage uses one single sticky header with no duplicate chapter nav")
-        for widget in ('id="hero-race"', 'id="install"', 'id="workbench"', 'id="ledger"', 'id="workflows"', 'id="desk"', 'id="checked"', 'id="limits"', 'id="try"', 'id="faq"'):
+        self.assertEqual(raw.count('class="chapter-nav"'), 0, "homepage uses one single fixed header with no duplicate chapter nav")
+        for widget in ('id="hero"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="faq"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="peek"', 'id="palBtn"'):
             self.assertEqual(raw.count(widget), 1, widget)
-        self.assertIn("Pandoc 3.13 output,", raw)
-        self.assertIn("15.3× to 49.7× faster.", raw)
-        self.assertIn("data-as-pandoc", raw)
-        self.assertIn("cmp &lt;(pandoc README.md -t html)", raw)
-        self.assertIn('id="wb-input"', raw)
-        self.assertIn('id="wb-preview"', raw)
+        self.assertEqual(re.findall(r'<a href="#([a-z]+)" data-sec=', raw), ["hero", "bench", "try", "spec", "install"])
+        self.assertIn("Pandoc 3.13", raw)
+        self.assertIn('href="./playground.html">full playground</a>', raw)
         self.assertNotIn("100% drop-in", raw.lower())
-        ledger = json.loads(html.unescape(re.search(r'data-ledger="([^"]*)"', raw).group(1)))
+        race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
         bench = load("data/benchmarks-0.2.0.json")
         cases = {case["key"]: case for case in bench["competitors"]["cases"]}
-        for slug in ("md-html", "md-html-plain", "cm-json", "html-json", "docx-json", "latex-json", "json-html", "json-latex"):
-            with self.subTest(case=slug):
-                results = cases[slug]["results"]
-                weavon_row = ledger["cases"][slug]["rows"][0]
-                self.assertEqual(weavon_row["time"], results["weavon"]["fastestWallMs"])
-                self.assertEqual(weavon_row["mem"], results["weavon"]["peakRssMiB"])
+        self.assertEqual([case["k"] for case in race["cases"]], list(cases))
+        self.assertEqual([tool["n"] for tool in race["tools"]], ["weavon", "ferrodoc", "carta", "pandoc"])
+        for case in race["cases"]:
+            with self.subTest(case=case["k"]):
+                results = cases[case["k"]]["results"]
+                for tool, cell in zip(race["tools"], case["r"]):
+                    result = results[tool["n"]]
+                    if not result.get("supported", True):
+                        self.assertIsNone(cell)
+                        continue
+                    self.assertEqual(cell, [result["fastestWallMs"], result["peakRssMiB"]])
+                self.assertEqual(case["x"], round(results["pandoc"]["fastestWallMs"] / results["weavon"]["fastestWallMs"], 1))
         for page in GUIDE_PAGES:
             guide_raw = (SITE / page).read_text(encoding="utf-8")
             self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
