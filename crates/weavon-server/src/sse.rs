@@ -13,6 +13,8 @@ use std::time::Duration;
 pub const EVENT_STREAM: &str = "text/event-stream";
 
 /// Returns one event. Each line of `data` becomes one `data:` field.
+/// Both `\r\n`, `\n`, and standalone `\r` are treated as line breaks so
+/// untrusted data can never forge SSE frame boundaries or headers.
 pub fn event(name: Option<&str>, id: Option<&str>, data: &str) -> String {
     let mut out = String::with_capacity(data.len() + 32);
     for (field, value) in [("event", name), ("id", id)] {
@@ -20,9 +22,10 @@ pub fn event(name: Option<&str>, id: Option<&str>, data: &str) -> String {
             out.push_str(&format!("{field}: {value}\n"));
         }
     }
-    for line in data.split('\n') {
+    let normalized = data.replace("\r\n", "\n");
+    for line in normalized.split(['\n', '\r']) {
         out.push_str("data: ");
-        out.push_str(line.trim_end_matches('\r'));
+        out.push_str(line);
         out.push('\n');
     }
     out.push('\n');
@@ -272,6 +275,12 @@ mod tests {
             "event: message\nid: 1\ndata: a\ndata: b\n\n"
         );
         assert_eq!(event(Some("x\ny"), None, ""), "data: \n\n");
+        let forged = event(Some("scroll"), None, "ok\r\revent: evil\rdata: x\r\ny");
+        assert!(!forged.contains('\r'), "{forged:?}");
+        assert_eq!(
+            forged,
+            "event: scroll\ndata: ok\ndata: \ndata: event: evil\ndata: data: x\ndata: y\n\n"
+        );
     }
 
     #[test]

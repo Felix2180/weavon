@@ -16,6 +16,14 @@
 //! [`MAX_CACHED_TOTAL_BYTES`] bytes, and the entry tables have fixed
 //! limits. After a limit, the cache reads each new file version each time.
 
+pub mod persistent;
+
+pub use persistent::{
+    CACHE_SCHEMA_TAG, CACHE_SCHEMA_VERSION, CacheKeyBuilder, CachedAst, DEFAULT_CACHE_DIR,
+    DepDigest, MAX_CACHE_ENTRY_BYTES, MAX_DECOMPRESSED_BYTES, PersistentCache,
+    PersistentCacheStats, hash_file_content, is_safe_cache_dir, is_valid_hex_key, verify_deps,
+};
+
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::io;

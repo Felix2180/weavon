@@ -500,6 +500,14 @@ impl ReaderSource<dyn weavon::TextReader> {
 }
 
 impl InputReader {
+    pub(super) fn is_builtin(&self) -> bool {
+        matches!(
+            self,
+            InputReader::Text(ReaderSource::Builtin(_))
+                | InputReader::Binary(ReaderSource::Builtin(_))
+        )
+    }
+
     pub(super) fn select(
         from_spec: &FormatSpec,
         settings: &Settings,

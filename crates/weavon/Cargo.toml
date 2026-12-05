@@ -12,6 +12,7 @@ keywords.workspace = true
 categories = ["text-processing"]
 
 [dependencies]
+flate2 = { workspace = true }
 weavon-archive = { workspace = true, optional = true }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }

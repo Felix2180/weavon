@@ -87,6 +87,11 @@ pub struct NativeSettings {
     pub citations_lockfile: Option<String>,
     /// `--diagram-cache=DIR` names the folder of the `x_diagrams` cache.
     pub diagram_cache: Option<String>,
+    /// `--cache-dir=DIR` overrides the persistent incremental build cache
+    /// folder (default `.weavon-cache`).
+    pub cache_dir: Option<String>,
+    /// `--no-cache` disables reading and writing the persistent build cache.
+    pub no_cache: bool,
     /// `--math-svg` converts TeX math to SVG during HTML conversion (ADR 31).
     /// It has priority over the other math options.
     pub math_svg: bool,
@@ -239,6 +244,18 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         long: "diagram-cache",
         short: None,
         value: Some("DIR"),
+        optional: false,
+    },
+    NativeDef {
+        long: "cache-dir",
+        short: None,
+        value: Some("DIR"),
+        optional: false,
+    },
+    NativeDef {
+        long: "no-cache",
+        short: None,
+        value: None,
         optional: false,
     },
     NativeDef {
@@ -406,6 +423,8 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         }
         "citations-lockfile" => native.citations_lockfile = Some(value),
         "diagram-cache" => native.diagram_cache = Some(value),
+        "cache-dir" => native.cache_dir = Some(value),
+        "no-cache" => native.no_cache = true,
         "math-svg" => native.math_svg = true,
         "offline" => native.offline = true,
         "docx-live-fields" => native.docx_live_fields = true,

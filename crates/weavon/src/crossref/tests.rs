@@ -254,3 +254,42 @@ fn chapters_come_from_the_metadata() {
     assert!(!chapters_from_meta(&doc.meta));
     assert!(!chapters_from_meta(&Meta::default()));
 }
+
+#[test]
+fn duplicate_labels_keep_distinct_numbers_across_persistent_cache_runs() {
+    let dir =
+        std::env::temp_dir().join(format!("weavon-crossref-dup-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = crate::cache::PersistentCache::open(&dir).unwrap();
+    let src = "![First](a.png){#fig:dup}\n\n![Second](b.png){#fig:dup}\n\nSee @fig:dup.\n";
+
+    let (mut cold, mut ctx_cold) = read(src);
+    resolve_crossrefs_with_cache(
+        &mut cold,
+        &CrossrefOptions::default(),
+        Some(&cache),
+        None,
+        &[],
+        &mut ctx_cold,
+    )
+    .unwrap();
+
+    let (mut warm, mut ctx_warm) = read(src);
+    resolve_crossrefs_with_cache(
+        &mut warm,
+        &CrossrefOptions::default(),
+        Some(&cache),
+        None,
+        &[],
+        &mut ctx_warm,
+    )
+    .unwrap();
+
+    let cold_text = format!("{cold:?}");
+    let warm_text = format!("{warm:?}");
+    assert!(cold_text.contains(r#"Figure\u{a0}1:"#), "{cold_text}");
+    assert!(cold_text.contains(r#"Figure\u{a0}2:"#), "{cold_text}");
+    assert_eq!(warm, cold);
+    assert_eq!(warm_text, cold_text);
+    let _ = std::fs::remove_dir_all(&dir);
+}

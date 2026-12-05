@@ -25,16 +25,20 @@ use std::time::Instant;
 
 use weavon::ast::json::JsonWriter;
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
-use weavon::cache::{BatchCache, CachedHost};
+use weavon::cache::{
+    BatchCache, CacheKeyBuilder, CachedAst, CachedHost, DEFAULT_CACHE_DIR, DepDigest,
+    PersistentCache, hash_file_content,
+};
 use weavon::charts::{ChartOptions, expand_charts};
 use weavon::config::{ResolvedConfig, TargetConfig};
-use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
-use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
+use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs_with_cache};
+use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams_with_cache};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{LlmsEntry, clean_ast_for_llm, render_llms_txt};
 use weavon::{
-    CompatMode, Context, Error, Extension, Extensions, FormatSpec, Output, Reader, ReaderOptions,
-    Result, ScopedNativeHost, Source, Sources, WriterOptions, default_extensions, formats,
+    CompatMode, Context, DiagnosticFormat, Error, Extension, Extensions, FormatSpec, Output,
+    Reader, ReaderOptions, Result, ScopedNativeHost, Source, Sources, Verbosity, WriterOptions,
+    default_extensions, formats,
     shared::{stringify, stringify_blocks, stringify_meta},
 };
 use weavon_yaml::{
@@ -74,7 +78,10 @@ Options:
       --clean              Clean previous outputs (book mode) or clean Markdown (batch).
       --main-content       Keep only the main article of HTML input.
       --base-url URL       Resolve relative links and images against URL.
+      --cache-dir DIR      Persistent build cache folder (default: .weavon-cache).
+      --no-cache           Disable reading and writing the persistent build cache.
   -s, --standalone         Write complete documents.
+      --verbose            Print cache hit/miss statistics and build details.
   -h, --help               Show this text.
 ";
 
@@ -151,6 +158,10 @@ struct BookCli {
     pdf_standard: Option<String>,
     optimize_assets: bool,
     max_image_width: Option<u32>,
+    cache_dir: Option<String>,
+    no_cache: bool,
+    verbose: bool,
+    json_summary: bool,
     positionals: Vec<String>,
     has_legacy_flags: bool,
     unknown_option: Option<String>,
@@ -228,10 +239,19 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                     let raw = next_val("--max-image-width", inline, &mut iter)?;
                     cli.max_image_width = Some(crate::native::parse_max_image_width(&raw)?);
                 }
+                "cache-dir" => cli.cache_dir = Some(next_val("--cache-dir", inline, &mut iter)?),
+                "no-cache" => cli.no_cache = true,
+                "verbose" => cli.verbose = true,
+                "diagnostics" => {
+                    let raw = next_val("--diagnostics", inline, &mut iter)?;
+                    if raw.eq_ignore_ascii_case("json") {
+                        cli.json_summary = true;
+                    }
+                }
                 "from" | "read" | "to" | "write" | "base-url" | "template" | "csl"
                 | "bibliography" | "reference-doc" | "metadata" | "variable" | "css"
-                | "diagnostics" | "include-root" | "diagram-cache" | "citations-lockfile"
-                | "resolve-citations" | "pdf-fallback" => {
+                | "include-root" | "diagram-cache" | "citations-lockfile" | "resolve-citations"
+                | "pdf-fallback" => {
                     cli.has_legacy_flags = true;
                     if inline.is_none() {
                         let _ = iter.next();
@@ -446,6 +466,16 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 .ok()
                 .as_deref(),
         );
+    let persistent_cache = if cli.sandbox || cli.no_cache {
+        None
+    } else {
+        let dir = cli
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| join(&project_dir, DEFAULT_CACHE_DIR));
+        PersistentCache::open(&dir).map(Arc::new)
+    };
+    let book_dep_hash = build_dep_hash_for_book(&config, &project_dir, &targets, trusted, cli);
     let cache = BatchCache::new();
     let sandboxed = cli.sandbox || !trusted;
     let (mut assembled, book_extensions, mut book_media) = assemble_book(
@@ -457,6 +487,8 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         sandboxed,
         offline,
         &cache,
+        persistent_cache.as_deref(),
+        &book_dep_hash,
     )?;
 
     if cli.clean {
@@ -548,6 +580,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 &cache,
                 &book_media,
                 &emitted_asset_urls,
+                persistent_cache.as_deref(),
             )
             .map_err(|err| err.to_string());
             if outcome.is_err() && !keep_going {
@@ -594,12 +627,191 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
     if let Some(summary) = asset_summary {
         note(&summary);
     }
+    let elapsed_ms = started.elapsed().as_millis();
     note(&format!(
-        "Built {built}/{} targets ({failed} failed) into {output_dir} in {} ms",
+        "Built {built}/{} targets ({failed} failed) into {output_dir} in {elapsed_ms} ms",
         plans.len(),
-        started.elapsed().as_millis()
     ));
+    if cli.verbose
+        && let Some(pc) = &persistent_cache
+    {
+        note(&pc.stats().summary_line());
+    }
+    if cli.json_summary {
+        let json = build_summary_json(
+            "book",
+            built,
+            plans.len(),
+            failed,
+            elapsed_ms,
+            &output_dir,
+            persistent_cache.as_deref(),
+        );
+        crate::write_stdout(format!("{json}\n").as_bytes())?;
+    }
     Ok(i32::from(failed > 0 || built < plans.len()))
+}
+
+fn hash_dep_path(builder: CacheKeyBuilder, label: &str, path: &str) -> CacheKeyBuilder {
+    let builder = builder.field_str(label, path);
+    match hash_file_content(Path::new(path)) {
+        Some(digest) => builder.field_str(&format!("{label}_sha256"), &digest),
+        None => builder.field_str(&format!("{label}_sha256"), "<missing>"),
+    }
+}
+
+fn build_dep_hash_for_book(
+    config: &ResolvedConfig,
+    project_dir: &str,
+    targets: &[TargetConfig],
+    trusted: bool,
+    cli: &BookCli,
+) -> String {
+    let mut builder = CacheKeyBuilder::new("book-deps")
+        .field_bool("trusted", trusted)
+        .field_str("profile", cli.profile.as_deref().unwrap_or(""))
+        .field_str("from", config.from.as_deref().unwrap_or(""))
+        .field_str("title", config.title.as_deref().unwrap_or(""))
+        .field_bool("number_sections", config.number_sections.unwrap_or(false))
+        .field_bool("toc", config.toc.unwrap_or(false))
+        .field_bool("citeproc", config.citeproc.unwrap_or(false));
+    if let Some(cfg) = &config.config_path {
+        builder = hash_dep_path(builder, "config", cfg);
+    }
+    let toml_path = join(project_dir, "weavon.toml");
+    if Path::new(&toml_path).is_file() {
+        builder = hash_dep_path(builder, "weavon_toml", &toml_path);
+    }
+    for author in &config.author {
+        builder = builder.field_str("author", author);
+    }
+    for (k, v) in &config.metadata {
+        builder = builder.field_str("meta_k", k).field_str("meta_v", v);
+    }
+    for (k, v) in &config.variables {
+        builder = builder.field_str("var_k", k).field_str("var_v", v);
+    }
+    for bib in &config.bibliography {
+        builder = hash_dep_path(builder, "bib", bib);
+    }
+    if let Some(csl) = &config.csl {
+        builder = hash_dep_path(builder, "csl", csl);
+    }
+    if let Some(tpl) = &config.template {
+        builder = hash_dep_path(builder, "template", tpl);
+    }
+    if let Some(ref_doc) = &config.reference_doc {
+        builder = hash_dep_path(builder, "reference_doc", ref_doc);
+    }
+    for css in &config.css {
+        builder = if css.contains('{') {
+            builder.field_str("inline_css", css)
+        } else {
+            hash_dep_path(builder, "css", css)
+        };
+    }
+    for target in targets {
+        builder = builder.field_str("target_fmt", &target.format);
+        if let Some(tpl) = &target.template {
+            builder = hash_dep_path(builder, "target_template", tpl);
+        }
+        if let Some(ref_doc) = &target.reference_doc {
+            builder = hash_dep_path(builder, "target_reference_doc", ref_doc);
+        }
+        for css in &target.css {
+            builder = if css.contains('{') {
+                builder.field_str("target_inline_css", css)
+            } else {
+                hash_dep_path(builder, "target_css", css)
+            };
+        }
+    }
+    builder.finish()
+}
+
+fn build_dep_hash_for_batch(settings: &Settings) -> String {
+    let mut builder = CacheKeyBuilder::new("batch-deps")
+        .field_bool("standalone", settings.standalone)
+        .field_bool("number_sections", settings.number_sections)
+        .field_bool("toc", settings.toc)
+        .field_str("profile", settings.native.profile.as_deref().unwrap_or(""))
+        .field_str(
+            "base_url",
+            settings.native.base_url.as_deref().unwrap_or(""),
+        )
+        .field_bool("clean", settings.native.clean);
+    if let Some(cfg) = &settings.native.config {
+        builder = hash_dep_path(builder, "config", cfg);
+    } else if !settings.native.no_config {
+        for candidate in ["weavon.yaml", ".weavon.yaml", "weavon.toml"] {
+            if Path::new(candidate).is_file() {
+                builder = hash_dep_path(builder, "discovered_config", candidate);
+            }
+        }
+    }
+    for bib in &settings.bibliography {
+        builder = hash_dep_path(builder, "bib", bib);
+    }
+    if let Some(csl) = &settings.csl {
+        builder = hash_dep_path(builder, "csl", csl);
+    }
+    if let Some(tpl) = &settings.template {
+        builder = hash_dep_path(builder, "template", tpl);
+    }
+    if let Some(ref_doc) = &settings.reference_doc {
+        builder = hash_dep_path(builder, "reference_doc", ref_doc);
+    }
+    for css in &settings.css {
+        builder = hash_dep_path(builder, "css", css);
+    }
+    for meta_file in &settings.metadata_files {
+        builder = hash_dep_path(builder, "metadata_file", meta_file);
+    }
+    for path in settings
+        .include_in_header
+        .iter()
+        .chain(&settings.include_before_body)
+        .chain(&settings.include_after_body)
+    {
+        builder = hash_dep_path(builder, "include_fragment", path);
+    }
+    for (k, v) in &settings.metadata {
+        builder = builder
+            .field_str("meta_k", k)
+            .field_str("meta_v", &format!("{v:?}"));
+    }
+    for (k, v) in &settings.variables {
+        builder = builder
+            .field_str("var_k", k)
+            .field_str("var_v", &format!("{v:?}"));
+    }
+    builder.finish()
+}
+
+fn build_summary_json(
+    mode: &str,
+    succeeded: usize,
+    total: usize,
+    failed: usize,
+    elapsed_ms: u128,
+    output_dir: &str,
+    persistent_cache: Option<&PersistentCache>,
+) -> String {
+    let mut writer = JsonWriter::new();
+    writer.object(|w| {
+        w.field_str("mode", mode)
+            .field_u64("succeeded", succeeded as u64)
+            .field_u64("total", total as u64)
+            .field_u64("failed", failed as u64)
+            .field_u64("elapsed_ms", u64::try_from(elapsed_ms).unwrap_or(u64::MAX))
+            .field_str("output_dir", output_dir)
+            .field_bool("cache_enabled", persistent_cache.is_some());
+        if let Some(pc) = persistent_cache {
+            let stats = pc.stats();
+            w.field("cache", |w| stats.write_json(w));
+        }
+    });
+    writer.into_string()
 }
 
 fn resolve_targets(cli: &BookCli, config: &ResolvedConfig) -> Result<Vec<TargetConfig>> {
@@ -1163,7 +1375,7 @@ fn book_context(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "book assembly takes config, roots, chapter list, trust/sandbox/offline flags, and shared cache"
+    reason = "book assembly takes config, roots, chapter list, trust/sandbox/offline flags, and caches"
 )]
 fn assemble_book(
     config: &ResolvedConfig,
@@ -1174,6 +1386,8 @@ fn assemble_book(
     sandboxed: bool,
     offline: bool,
     cache: &Arc<BatchCache>,
+    persistent_cache: Option<&PersistentCache>,
+    book_dep_hash: &str,
 ) -> Result<(Pandoc, Extensions, weavon::MediaBag)> {
     let mut context = book_context(
         project_dir,
@@ -1215,6 +1429,7 @@ fn assemble_book(
 
     let mut assembled = Pandoc::default();
     let max_bytes = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
+    let mut all_include_deps: Vec<DepDigest> = Vec::new();
 
     for chapter_path in chapters {
         let bytes = context
@@ -1237,28 +1452,97 @@ fn assemble_book(
             default_extensions(&fmt)
         };
         reader_opts.native_features = true;
-        let mut ch_doc = match reader {
-            Reader::Binary(r) => r.read(&bytes, &reader_opts, &mut context)?,
-            Reader::Text(r) => {
-                let text = crate::convert::decode(chapter_path, &bytes, &mut context);
-                let sources = Sources(vec![Source {
-                    name: chapter_path.as_str().into(),
-                    text: text.into(),
-                }]);
-                r.read(&sources, &reader_opts, &mut context)?
+
+        let chapter_key = persistent_cache.map(|_| {
+            CacheKeyBuilder::new("ast")
+                .field_str("mode", "book-chapter")
+                .field_str("chapter_path", chapter_path)
+                .field_str("from", &fmt)
+                .field_str("extensions", &format!("{:?}", reader_opts.extensions))
+                .field_bool("x_include", extensions.contains(Extension::XInclude))
+                .field_str("book_deps", book_dep_hash)
+                .field("bytes", &bytes)
+                .finish()
+        });
+
+        let ch_doc = if let (Some(pc), Some(key)) = (persistent_cache, chapter_key.as_deref())
+            && let Some(cached) = pc.get_ast(key)
+        {
+            all_include_deps.extend(cached.deps);
+            cached.document
+        } else {
+            let saved_media = std::mem::take(&mut context.media);
+            let log_len_before = context.log().len();
+            let diag_len_before = context.diagnostics().len();
+            let (parsed_res, recorded) = crate::convert::record_host_reads(&mut context, |ctx| {
+                let mut ch_doc = match reader {
+                    Reader::Binary(r) => r.read(&bytes, &reader_opts, ctx)?,
+                    Reader::Text(r) => {
+                        let text = crate::convert::decode(chapter_path, &bytes, ctx);
+                        let sources = Sources(vec![Source {
+                            name: chapter_path.as_str().into(),
+                            text: text.into(),
+                        }]);
+                        r.read(&sources, &reader_opts, ctx)?
+                    }
+                };
+                let mut included_files = Vec::new();
+                if extensions.contains(Extension::XInclude) {
+                    let include = IncludeOptions {
+                        source_file: Some(chapter_path.clone()),
+                        base_dir: Some(crate::native::config::parent_folder(chapter_path)),
+                        root: Some(canonical_project_root.to_string_lossy().into_owned()),
+                        allow_outside_root: false,
+                        reader_options: reader_opts.clone(),
+                        ..IncludeOptions::default()
+                    };
+                    included_files = expand_includes(&mut ch_doc, &include, ctx)?;
+                }
+                Ok::<_, weavon::Error>((ch_doc, included_files))
+            });
+            let chapter_media = std::mem::replace(&mut context.media, saved_media);
+            let chapter_wrote_media = !chapter_media.is_empty();
+            for (path, item) in chapter_media.iter() {
+                context.media.insert(path.clone(), item.clone());
             }
+            let (ch_doc, included_files) = parsed_res?;
+            if let (Some(pc), Some(key)) = (persistent_cache, chapter_key.as_deref()) {
+                let mut dep_paths = std::collections::BTreeSet::new();
+                dep_paths.extend(recorded.paths);
+                dep_paths.extend(included_files.iter().cloned());
+                let mut ch_deps = Vec::new();
+                let mut deps_ok = !recorded.untrackable;
+                for dep_path in &dep_paths {
+                    if let Some(digest) = DepDigest::from_path(dep_path) {
+                        ch_deps.push(digest);
+                    } else {
+                        deps_ok = false;
+                    }
+                }
+                let has_media_or_shadow = chapter_wrote_media || context.office_shadow.is_some();
+                let has_warning_or_error = context.log()[log_len_before..]
+                    .iter()
+                    .any(|message| message.level() <= weavon::Verbosity::Warning)
+                    || context.diagnostics()[diag_len_before..].iter().any(|d| {
+                        matches!(
+                            d.severity,
+                            weavon::Severity::Warning | weavon::Severity::Error
+                        )
+                    });
+                if deps_ok && !has_media_or_shadow && !has_warning_or_error {
+                    let _ = pc.put_ast(
+                        key,
+                        &CachedAst {
+                            document: ch_doc.clone(),
+                            included_files,
+                            deps: ch_deps.clone(),
+                        },
+                    );
+                }
+                all_include_deps.extend(ch_deps);
+            }
+            ch_doc
         };
-        if extensions.contains(Extension::XInclude) {
-            let include = IncludeOptions {
-                source_file: Some(chapter_path.clone()),
-                base_dir: Some(crate::native::config::parent_folder(chapter_path)),
-                root: Some(canonical_project_root.to_string_lossy().into_owned()),
-                allow_outside_root: false,
-                reader_options: reader_opts.clone(),
-                ..IncludeOptions::default()
-            };
-            expand_includes(&mut ch_doc, &include, &mut context)?;
-        }
         for (k, v) in ch_doc.meta.0 {
             assembled.meta.0.entry(k).or_insert(v);
         }
@@ -1311,7 +1595,14 @@ fn assemble_book(
             chapters: chapters_from_meta(&assembled.meta),
             number_sections: config.number_sections.unwrap_or(false),
         };
-        resolve_crossrefs(&mut assembled, &crossref, &mut context)?;
+        resolve_crossrefs_with_cache(
+            &mut assembled,
+            &crossref,
+            persistent_cache,
+            Some(book_dep_hash),
+            &all_include_deps,
+            &mut context,
+        )?;
     }
 
     // Shared citation processing using BatchCache for .bib/.yaml/.csl files.
@@ -1519,7 +1810,7 @@ fn is_self_contained_binary_target(format: &str) -> bool {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "target emission takes the assembled document, config, plan, roots, media, and shared cache"
+    reason = "target emission takes the assembled document, config, plan, roots, media, and shared caches"
 )]
 fn emit_book_target(
     assembled: &Pandoc,
@@ -1535,6 +1826,7 @@ fn emit_book_target(
     cache: &Arc<BatchCache>,
     book_media: &weavon::MediaBag,
     emitted_asset_urls: &HashSet<String>,
+    persistent_cache: Option<&PersistentCache>,
 ) -> Result<String> {
     let target = &plan.target;
     let out_path = &plan.output_path;
@@ -1563,7 +1855,7 @@ fn emit_book_target(
                 output: diag_out,
                 ..DiagramOptions::default()
             };
-            expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
+            expand_diagrams_with_cache(&mut doc, &diag_opts, persistent_cache, &mut ctx)?;
         }
         if extensions.contains(Extension::XCharts) {
             let root_str = canonical_project_root.to_string_lossy().into_owned();
@@ -2336,6 +2628,17 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
             max_w,
         ))
     });
+    let persistent_cache = if settings.sandbox || settings.native.no_cache {
+        None
+    } else {
+        let cache_dir = settings
+            .native
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CACHE_DIR.to_owned());
+        PersistentCache::open(&cache_dir).map(Arc::new)
+    };
+    let build_dep_hash = build_dep_hash_for_batch(&settings);
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let results: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
@@ -2356,6 +2659,8 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
                 &approved_output_root,
                 &cache,
                 optimizer.as_deref(),
+                persistent_cache.as_ref(),
+                &build_dep_hash,
             );
             if done.error.is_some() && !settings.native.keep_going {
                 stop.store(true, Ordering::Relaxed);
@@ -2402,11 +2707,28 @@ pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i
     if let Some(summary) = optimizer.as_deref().and_then(|o| o.stats().summary_line()) {
         note(&summary);
     }
+    let elapsed_ms = started.elapsed().as_millis();
     note(&format!(
-        "Converted {converted}/{} files ({failed} failed) in {} ms",
+        "Converted {converted}/{} files ({failed} failed) in {elapsed_ms} ms",
         jobs.len(),
-        started.elapsed().as_millis()
     ));
+    if settings.verbosity == Verbosity::Info
+        && let Some(pc) = &persistent_cache
+    {
+        note(&pc.stats().summary_line());
+    }
+    if settings.native.diagnostics == Some(DiagnosticFormat::Json) {
+        let json = build_summary_json(
+            "batch",
+            converted,
+            jobs.len(),
+            failed,
+            elapsed_ms,
+            &output_dir,
+            persistent_cache.as_deref(),
+        );
+        crate::write_stdout(format!("{json}\n").as_bytes())?;
+    }
     Ok(i32::from(failed > 0 || converted < jobs.len()))
 }
 
@@ -2447,6 +2769,10 @@ fn batch_asset_read_policy(settings: &Settings, inputs: &[String]) -> AssetReadP
     AssetReadPolicy::ConfinedRoots(roots)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "batch worker receives settings, job paths, asset optimizer, and caches"
+)]
 fn convert_one(
     settings: &Settings,
     job: &Job,
@@ -2455,6 +2781,8 @@ fn convert_one(
     approved_output_root: &Path,
     cache: &Arc<BatchCache>,
     optimizer: Option<&AssetOptimizer>,
+    persistent_cache: Option<&Arc<PersistentCache>>,
+    build_dep_hash: &str,
 ) -> Done {
     let mut file_settings = settings.clone();
     file_settings.input_files = None;
@@ -2495,6 +2823,8 @@ fn convert_one(
         ))),
         process_exits: false,
         loss_report: None,
+        persistent_cache: persistent_cache.cloned(),
+        build_dep_hash: Some(build_dep_hash.to_owned()),
     };
     if let Err(error) = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks) {
         return Done {

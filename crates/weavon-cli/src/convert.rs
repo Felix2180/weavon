@@ -661,6 +661,11 @@ pub(crate) struct RunHooks<'a> {
     /// Gets the loss report of `--loss-report` (`weavon audit`). The run
     /// then writes no report.
     pub loss_report: Option<&'a mut Option<weavon::audit::LossReport>>,
+    /// Optional content-addressed persistent build cache (used by `weavon build`).
+    pub persistent_cache: Option<std::sync::Arc<weavon::cache::PersistentCache>>,
+    /// Optional composite SHA-256 hash of build-level dependencies (config, CSS,
+    /// templates, bibliography, CSL) folded into persistent cache keys.
+    pub build_dep_hash: Option<String>,
 }
 
 /// What [`convert`] collects for the caller besides the output.
@@ -698,6 +703,8 @@ pub(crate) fn run_with(
         host,
         process_exits,
         loss_report,
+        persistent_cache,
+        build_dep_hash,
     } = hooks;
     let data_dir = settings
         .data_dir
@@ -765,7 +772,7 @@ pub(crate) fn run_with(
         doc: capture,
         loss: loss_format.map(|_| &mut loss),
     };
-    let result = convert(
+    let result = convert_with_cache(
         &settings,
         &inputs,
         &data_dir,
@@ -774,6 +781,8 @@ pub(crate) fn run_with(
         post_process,
         process_exits,
         can_stream_json,
+        persistent_cache.as_deref(),
+        build_dep_hash.as_deref(),
     );
     if result.is_ok()
         && let Some(format) = loss_format
@@ -1073,6 +1082,350 @@ impl OutputWriter {
     }
 }
 
+/// Paths read from the host during a tracked reader invocation.
+pub(crate) struct RecordedReads {
+    pub(crate) paths: Vec<String>,
+    pub(crate) untrackable: bool,
+}
+
+struct SlotHost {
+    inner: Box<dyn weavon::Host>,
+    return_slot: std::sync::Arc<std::sync::Mutex<Option<Box<dyn weavon::Host>>>>,
+    untrackable: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for SlotHost {
+    fn drop(&mut self) {
+        let original = std::mem::replace(&mut self.inner, Box::new(weavon::PureHost::default()));
+        *self
+            .return_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(original);
+    }
+}
+
+impl weavon::Host for SlotHost {
+    fn is_sandboxed(&self) -> bool {
+        self.inner.is_sandboxed()
+    }
+
+    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.inner.read_file(path)
+    }
+
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.inner.read_file_limited(path, max_bytes)
+    }
+
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        self.inner.read_font(path, max_bytes)
+    }
+
+    fn read_regular_file(
+        &mut self,
+        path: &str,
+        max_bytes: Option<usize>,
+    ) -> std::io::Result<Vec<u8>> {
+        self.inner.read_regular_file(path, max_bytes)
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.inner.file_exists(path)
+    }
+
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> std::io::Result<()> {
+        self.inner.write_file(path, contents)
+    }
+
+    fn write_media_file(
+        &mut self,
+        root_dir: &str,
+        rel_path: &str,
+        contents: &[u8],
+    ) -> std::io::Result<()> {
+        self.inner.write_media_file(root_dir, rel_path, contents)
+    }
+
+    fn fetch_url(
+        &mut self,
+        url: &str,
+        headers: &[(weavon::ast::Text, weavon::ast::Text)],
+    ) -> Result<(Vec<u8>, Option<weavon::ast::Text>)> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.fetch_url(url, headers)
+    }
+
+    fn supports_single_hop_fetch(&self) -> bool {
+        self.inner.supports_single_hop_fetch()
+    }
+
+    fn fetch(&mut self, request: &weavon::FetchRequest<'_>) -> Result<weavon::FetchResponse> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.fetch(request)
+    }
+
+    fn current_time(&mut self) -> weavon::Timestamp {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.current_time()
+    }
+
+    fn random_bytes(&mut self, count: usize) -> Vec<u8> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.random_bytes(count)
+    }
+
+    fn environment_variable(&mut self, name: &str) -> Option<weavon::ast::Text> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.environment_variable(name)
+    }
+
+    fn show_log_message(&mut self, message: &LogMessage) {
+        self.inner.show_log_message(message);
+    }
+
+    fn list_directory(&mut self, path: &str) -> std::io::Result<Vec<weavon::ast::Text>> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.list_directory(path)
+    }
+
+    fn create_directory(&mut self, path: &str, parents: bool) -> std::io::Result<()> {
+        self.inner.create_directory(path, parents)
+    }
+
+    fn remove_file(&mut self, path: &str) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn remove_directory(&mut self, path: &str, recursive: bool) -> std::io::Result<()> {
+        self.inner.remove_directory(path, recursive)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn copy_file(&mut self, from: &str, to: &str) -> std::io::Result<()> {
+        self.inner.copy_file(from, to)
+    }
+
+    fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
+        self.inner.path_kind(path, follow_links)
+    }
+
+    fn is_regular_file(&mut self, path: &str) -> std::io::Result<bool> {
+        self.inner.is_regular_file(path)
+    }
+
+    fn path_times(&mut self, path: &str) -> std::io::Result<weavon::PathTimes> {
+        self.inner.path_times(path)
+    }
+
+    fn canonical_path(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+        self.inner.canonical_path(path)
+    }
+
+    fn working_directory(&mut self) -> std::io::Result<weavon::ast::Text> {
+        self.inner.working_directory()
+    }
+
+    fn set_working_directory(&mut self, path: &str) -> std::io::Result<()> {
+        self.inner.set_working_directory(path)
+    }
+
+    fn environment(&mut self) -> std::io::Result<Vec<(weavon::ast::Text, weavon::ast::Text)>> {
+        self.inner.environment()
+    }
+
+    fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> std::io::Result<()> {
+        self.inner.set_environment_variable(name, value)
+    }
+
+    fn run_process(
+        &mut self,
+        program: &str,
+        arguments: &[weavon::ast::Text],
+        input: &[u8],
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.run_process(program, arguments, input)
+    }
+
+    fn run_process_with(
+        &mut self,
+        request: &weavon::ProcessRequest<'_>,
+    ) -> std::io::Result<weavon::ProcessOutput> {
+        self.untrackable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.inner.run_process_with(request)
+    }
+
+    fn create_temporary_directory(
+        &mut self,
+        parent: &str,
+        template: &str,
+    ) -> std::io::Result<weavon::ast::Text> {
+        self.inner.create_temporary_directory(parent, template)
+    }
+
+    fn processor_time(&mut self) -> std::io::Result<std::time::Duration> {
+        self.inner.processor_time()
+    }
+}
+
+/// Temporarily wraps `context`'s host in a [`weavon::RecordingHost`] to record
+/// all reader-level filesystem dependencies (such as AsciiDoc `include::`,
+/// LaTeX `\input`, RST `.. include::`, and Org `#+INCLUDE:`), restoring the
+/// original host before returning.
+pub(crate) fn record_host_reads<T>(
+    context: &mut Context,
+    f: impl FnOnce(&mut Context) -> T,
+) -> (T, RecordedReads) {
+    let return_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let untrackable = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let original = context.replace_host(Box::new(weavon::PureHost::default()));
+    let slot_host = SlotHost {
+        inner: original,
+        return_slot: std::sync::Arc::clone(&return_slot),
+        untrackable: std::sync::Arc::clone(&untrackable),
+    };
+    let (recording, dep_log) = weavon::RecordingHost::new(slot_host);
+    let _ = context.replace_host(Box::new(recording));
+
+    struct RestoreGuard<'a> {
+        context: &'a mut Context,
+        return_slot: std::sync::Arc<std::sync::Mutex<Option<Box<dyn weavon::Host>>>>,
+    }
+    impl Drop for RestoreGuard<'_> {
+        fn drop(&mut self) {
+            let wrapper = self
+                .context
+                .replace_host(Box::new(weavon::PureHost::default()));
+            drop(wrapper);
+            if let Some(original) = self
+                .return_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = self.context.replace_host(original);
+            }
+        }
+    }
+
+    let guard = RestoreGuard {
+        context,
+        return_slot,
+    };
+    let out = f(guard.context);
+    drop(guard);
+    (
+        out,
+        RecordedReads {
+            paths: dep_log.paths(),
+            untrackable: untrackable.load(std::sync::atomic::Ordering::Relaxed),
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "AST cache key folds format, reader options, metadata layers, settings, inputs, and build deps"
+)]
+fn ast_cache_key(
+    from_name: &str,
+    reader_options: &ReaderOptions,
+    settings: &Settings,
+    data_dir: &str,
+    apply_east_asian: bool,
+    file_meta_json: &str,
+    cli_meta_json: &str,
+    raw: &[(String, Vec<u8>)],
+    build_dep_hash: Option<&str>,
+) -> String {
+    let mut builder = weavon::cache::CacheKeyBuilder::new("ast")
+        .field_str("from", from_name)
+        .field_str("data_dir", data_dir)
+        .field_str("extensions", &format!("{:?}", reader_options.extensions))
+        .field_bool("standalone", reader_options.standalone)
+        .field("columns", &reader_options.columns.to_le_bytes())
+        .field("tab_stop", &reader_options.tab_stop.to_le_bytes())
+        .field_bool("preserve_tabs", settings.preserve_tabs)
+        .field_bool("file_scope", settings.file_scope)
+        .field_bool("strip_comments", reader_options.strip_comments)
+        .field_bool("native_features", reader_options.native_features)
+        .field_bool("preserve_yaml_types", reader_options.preserve_yaml_types)
+        .field_bool("main_content", settings.native.main_content)
+        .field_bool("apply_east_asian", apply_east_asian)
+        .field_str(
+            "track_changes",
+            &format!("{:?}", reader_options.track_changes),
+        )
+        .field_str(
+            "ipynb_output",
+            &format!("{:?}", reader_options.ipynb_output),
+        )
+        .field_str(
+            "default_image_extension",
+            &reader_options.default_image_extension,
+        )
+        .field_str(
+            "output_format",
+            reader_options.output_format.as_deref().unwrap_or(""),
+        )
+        .field_str(
+            "reader_language",
+            reader_language(settings).as_deref().unwrap_or(""),
+        )
+        .field_str(
+            "include_root",
+            settings.native.include_root.as_deref().unwrap_or(""),
+        )
+        .field_bool(
+            "allow_include_outside",
+            settings.native.allow_include_outside,
+        )
+        .field_str("file_meta_json", file_meta_json)
+        .field_str("cli_meta_json", cli_meta_json)
+        .field_u64(
+            "indented_code_classes_len",
+            reader_options.indented_code_classes.len() as u64,
+        );
+    for cls in &reader_options.indented_code_classes {
+        builder = builder.field_str("indented_code_class", cls);
+    }
+    builder = builder.field_u64("typst_inputs_len", reader_options.typst_inputs.len() as u64);
+    for (k, v) in &reader_options.typst_inputs {
+        builder = builder
+            .field_str("typst_input_key", k)
+            .field_str("typst_input_val", v);
+    }
+    builder = builder.field_u64("resource_path_len", settings.resource_path.len() as u64);
+    for dir in &settings.resource_path {
+        builder = builder.field_str("resource_path", dir);
+    }
+    builder = builder.field_str(
+        "abbreviations",
+        &format!("{:?}", reader_options.abbreviations),
+    );
+    if let Some(dep_hash) = build_dep_hash {
+        builder = builder.field_str("build_deps", dep_hash);
+    }
+    for (name, bytes) in raw {
+        builder = builder
+            .field_str("input_name", name)
+            .field("input_bytes", bytes);
+    }
+    builder.finish()
+}
+
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "internal conversion runner accepts settings, hooks, and streaming flag"
@@ -1086,6 +1439,36 @@ fn convert(
     post_process: Option<PostProcessHook<'_>>,
     process_exits: bool,
     can_stream_json: bool,
+) -> Result<Converted> {
+    convert_with_cache(
+        settings,
+        inputs,
+        data_dir,
+        context,
+        captures,
+        post_process,
+        process_exits,
+        can_stream_json,
+        None,
+        None,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "conversion pipeline receives settings, inputs, context, capture hooks, and optional build cache"
+)]
+fn convert_with_cache(
+    settings: &Settings,
+    inputs: &[String],
+    data_dir: &str,
+    context: &mut Context,
+    captures: Captures<'_>,
+    post_process: Option<PostProcessHook<'_>>,
+    process_exits: bool,
+    can_stream_json: bool,
+    persistent_cache: Option<&weavon::cache::PersistentCache>,
+    build_dep_hash: Option<&str>,
 ) -> Result<Converted> {
     let Captures { doc: capture, loss } = captures;
     let mut loss = loss;
@@ -1272,7 +1655,7 @@ fn convert(
         }
     }
     reader_options.abbreviations = abbreviations(settings, data_dir, context)?;
-    let file_metadata = if settings.metadata_files.is_empty() {
+    let mut file_metadata = Some(if settings.metadata_files.is_empty() {
         weavon::ast::Meta::default()
     } else {
         read_metadata_files(
@@ -1281,7 +1664,7 @@ fn convert(
             &metadata_options(&reader_options, &from_spec.name),
             context,
         )?
-    };
+    });
 
     if pdf_output && settings.output_file.is_none() && std::io::stdout().is_terminal() {
         return Err(terminal_output_error("pdf"));
@@ -1315,6 +1698,16 @@ fn convert(
         };
     }
     let mut office_events = Vec::new();
+    let apply_east_asian = east_asian_line_breaks
+        && !(writer_options
+            .extensions
+            .contains(Extension::EastAsianLineBreaks)
+            && settings.wrap == WrapOption::WrapPreserve);
+    let active_cache =
+        persistent_cache.filter(|_| !settings.sandbox && mode.is_native() && loss.is_none());
+    let mut already_expanded_include = false;
+    let mut already_applied_metadata = false;
+    let mut include_deps: Vec<weavon::cache::DepDigest> = Vec::new();
     let mut doc = if let Some(page) = clipped_page {
         read_sandbox_named_files(settings, context)?;
         load_translations(
@@ -1323,11 +1716,118 @@ fn convert(
             data_dir,
             context,
         );
-        if page.is_html {
+        let mut parsed = if page.is_html {
             clipper::clip_html_article(page, settings, &reader_options, context)?
         } else {
             let raw = vec![(page.final_url, page.bytes)];
             reader.read(&from_spec.name, settings, raw, &reader_options, context)?
+        };
+        if apply_east_asian {
+            remove_east_asian_line_breaks(&mut parsed);
+        }
+        parsed
+    } else if let Some(pc) = active_cache.filter(|_| stdin_bytes.is_none() && reader.is_builtin()) {
+        let raw = read_inputs(inputs, None, context)?;
+        let file_meta_json = weavon::ast::json::to_json(&Pandoc {
+            meta: file_metadata.clone().unwrap_or_default(),
+            blocks: Vec::new(),
+        });
+        let mut cli_meta_doc = Pandoc::default();
+        apply_metadata(&mut cli_meta_doc, weavon::ast::Meta::default(), settings);
+        add_citation_metadata(&mut cli_meta_doc, settings);
+        native_steps::apply_native_metadata(&mut cli_meta_doc, &settings.native);
+        let cli_meta_json = weavon::ast::json::to_json(&cli_meta_doc);
+        let ast_key = ast_cache_key(
+            &from_spec.name,
+            &reader_options,
+            settings,
+            data_dir,
+            apply_east_asian,
+            &file_meta_json,
+            &cli_meta_json,
+            &raw,
+            build_dep_hash,
+        );
+        if let Some(cached) = pc.get_ast(&ast_key) {
+            already_expanded_include = true;
+            already_applied_metadata = true;
+            include_deps = cached.deps;
+            cached.document
+        } else {
+            read_sandbox_named_files(settings, context)?;
+            let log_len_before = context.log().len();
+            let diag_len_before = context.diagnostics().len();
+            let (parsed_and_included, recorded) = record_host_reads(context, |ctx| {
+                load_translations(
+                    reader_language(settings).as_deref(),
+                    Phase::Reader,
+                    data_dir,
+                    ctx,
+                );
+                let mut parsed =
+                    reader.read(&from_spec.name, settings, raw, &reader_options, ctx)?;
+                if apply_east_asian {
+                    remove_east_asian_line_breaks(&mut parsed);
+                }
+                // Apply metadata BEFORE `x_include` expansion so `--metadata-file`
+                // and `-M` precedence matches the `--no-cache` pipeline identically.
+                apply_metadata(
+                    &mut parsed,
+                    file_metadata.take().unwrap_or_default(),
+                    settings,
+                );
+                add_citation_metadata(&mut parsed, settings);
+                native_steps::apply_native_metadata(&mut parsed, &settings.native);
+                let mut included_files = Vec::new();
+                if reader_options.extensions.contains(Extension::XInclude) {
+                    let include = weavon::include::IncludeOptions {
+                        source_file: inputs.first().filter(|input| *input != "-").cloned(),
+                        reader_options: reader_options.clone(),
+                        root: settings.native.include_root.clone(),
+                        allow_outside_root: settings.native.allow_include_outside,
+                        ..weavon::include::IncludeOptions::default()
+                    };
+                    included_files = weavon::include::expand_includes(&mut parsed, &include, ctx)?;
+                }
+                Ok::<_, weavon::Error>((parsed, included_files))
+            });
+            let (parsed, included_files) = parsed_and_included?;
+            already_applied_metadata = true;
+            if reader_options.extensions.contains(Extension::XInclude) {
+                already_expanded_include = true;
+            }
+            let mut dep_paths = std::collections::BTreeSet::new();
+            dep_paths.extend(recorded.paths);
+            dep_paths.extend(included_files.iter().cloned());
+            let mut deps_ok = !recorded.untrackable;
+            for dep_path in &dep_paths {
+                if let Some(digest) = weavon::cache::DepDigest::from_path(dep_path) {
+                    include_deps.push(digest);
+                } else {
+                    deps_ok = false;
+                }
+            }
+            let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
+            let has_warning_or_error = context.log()[log_len_before..]
+                .iter()
+                .any(|message| message.level() <= Verbosity::Warning)
+                || context.diagnostics()[diag_len_before..].iter().any(|d| {
+                    matches!(
+                        d.severity,
+                        weavon::Severity::Warning | weavon::Severity::Error
+                    )
+                });
+            if deps_ok && !has_media_or_shadow && !has_warning_or_error {
+                let _ = pc.put_ast(
+                    &ast_key,
+                    &weavon::cache::CachedAst {
+                        document: parsed.clone(),
+                        included_files,
+                        deps: include_deps.clone(),
+                    },
+                );
+            }
+            parsed
         }
     } else {
         let raw = read_inputs(inputs, stdin_bytes, context)?;
@@ -1349,7 +1849,11 @@ fn convert(
             context,
         );
         // The reader takes the input bytes, so they are freed before the writer runs.
-        reader.read(&from_spec.name, settings, raw, &reader_options, context)?
+        let mut parsed = reader.read(&from_spec.name, settings, raw, &reader_options, context)?;
+        if apply_east_asian {
+            remove_east_asian_line_breaks(&mut parsed);
+        }
+        parsed
     };
     // A native DOCX to DOCX or PPTX to PPTX run of one file keeps the source
     // package when the reader saved it. The state of the document after the
@@ -1362,29 +1866,27 @@ fn convert(
             )
         });
 
-    // Pandoc keeps the line breaks for a writer that has the extension
-    // too and keeps the line breaks of the source (`--wrap=preserve`).
-    if east_asian_line_breaks
-        && !(writer_options
-            .extensions
-            .contains(Extension::EastAsianLineBreaks)
-            && settings.wrap == WrapOption::WrapPreserve)
-    {
-        remove_east_asian_line_breaks(&mut doc);
+    if !already_applied_metadata {
+        apply_metadata(&mut doc, file_metadata.take().unwrap_or_default(), settings);
+        add_citation_metadata(&mut doc, settings);
     }
-    apply_metadata(&mut doc, file_metadata, settings);
-    add_citation_metadata(&mut doc, settings);
     // Transclusion, diagrams, cross-references and the citation lockfile
     // run before the filters, so they come before `--citeproc` (ADR 34
     // items 9, 10 and 11).
     if mode.is_native() {
-        native_steps::apply_native_metadata(&mut doc, &settings.native);
+        if !already_applied_metadata {
+            native_steps::apply_native_metadata(&mut doc, &settings.native);
+        }
         native_steps::expand(
             &mut doc,
             inputs,
             &reader_options,
             &to_spec.name,
             settings,
+            already_expanded_include,
+            active_cache,
+            build_dep_hash,
+            &include_deps,
             context,
         )?;
     }

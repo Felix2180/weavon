@@ -271,6 +271,32 @@ fn cache_key(kind: &str, source: &str, options: &DiagramOptions) -> String {
     ])
 }
 
+/// Returns the 8-hex-digit SVG marker identifier prefix for a diagram.
+#[must_use]
+pub fn diagram_ids(kind: &str, source: &str, options: &DiagramOptions) -> String {
+    cache_key(kind, source, options)[..8].to_owned()
+}
+
+/// Returns the content-addressed persistent cache key for a rendered diagram,
+/// incorporating renderer version, diagram kind, target output mode, size
+/// limits, and source bytes.
+#[must_use]
+pub fn persistent_diagram_key(kind: &str, source: &str, options: &DiagramOptions) -> String {
+    let target_mode = match options.output {
+        DiagramOutput::InlineSvg => "inline-svg",
+        DiagramOutput::DataUriImage => "data-uri",
+        DiagramOutput::MediaBagSvg => "media-bag",
+    };
+    crate::cache::CacheKeyBuilder::new("diagrams")
+        .field_str("renderer_version", RENDERER_VERSION)
+        .field_str("kind", kind)
+        .field_str("target_mode", target_mode)
+        .field_u64("max_nodes", options.max_nodes as u64)
+        .field_u64("max_edges", options.max_edges as u64)
+        .field("source", source.as_bytes())
+        .finish()
+}
+
 /// Encodes bytes as standard base64 with padding.
 pub(crate) fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -404,7 +430,7 @@ const SVG_ATTRIBUTES: &[&str] = &[
 /// ends a Markdown HTML block) and marker identifiers that start with
 /// `rd-{ids}-`. A cache file can come from another user, so a script, an
 /// event attribute or a link does not pass.
-fn is_safe_svg(text: &str, ids: &str) -> bool {
+pub(crate) fn is_safe_svg(text: &str, ids: &str) -> bool {
     if !text.starts_with(SVG_START) || !text.ends_with("</svg>") || text.contains("\n\n") {
         return false;
     }
@@ -471,6 +497,22 @@ pub fn expand_diagrams(
     options: &DiagramOptions,
     context: &mut Context,
 ) -> Result<DiagramStats> {
+    expand_diagrams_with_cache(doc, options, None, context)
+}
+
+/// Replaces each diagram code block of the document with its drawing, using an
+/// optional content-addressed [`crate::cache::PersistentCache`] for SVG reuse
+/// across runs. Sandbox mode never reads or writes the persistent cache.
+///
+/// # Errors
+///
+/// Only the cancel token and the conversion deadline stop the step.
+pub fn expand_diagrams_with_cache(
+    doc: &mut Pandoc,
+    options: &DiagramOptions,
+    persistent: Option<&crate::cache::PersistentCache>,
+    context: &mut Context,
+) -> Result<DiagramStats> {
     let sandboxed = context.host().is_sandboxed();
     let mut cache = Cache {
         memory: BTreeMap::new(),
@@ -506,7 +548,15 @@ pub fn expand_diagrams(
             return;
         }
         let key = cache_key(&kind, text, options);
-        let svg = match cache.get(&key, context) {
+        let ids = &key[..8];
+        let pkey = persistent.map(|_| persistent_diagram_key(&kind, text, options));
+        let cached_svg = cache.get(&key, context).or_else(|| {
+            let (pc, pk) = (persistent?, pkey.as_deref()?);
+            let svg = pc.get_diagram(pk, ids)?;
+            cache.memory.insert(key.clone(), svg.clone());
+            Some(svg)
+        });
+        let svg = match cached_svg {
             Some(svg) => {
                 stats.cache_hits += 1;
                 svg
@@ -515,6 +565,9 @@ pub fn expand_diagrams(
                 Ok(svg) => {
                     stats.rendered += 1;
                     cache.put(&key, &svg, context);
+                    if let (Some(pc), Some(pk)) = (persistent, pkey.as_deref()) {
+                        let _ = pc.put_diagram(pk, ids, &svg);
+                    }
                     svg
                 }
                 Err(message) => {

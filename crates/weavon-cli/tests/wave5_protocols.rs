@@ -765,11 +765,12 @@ fn preview_serves_html_and_pushes_a_reload_after_a_file_edit() {
 
     let (status, _, page) = http(&addr, "GET", "/", &[], "");
     assert_eq!(status, 200);
-    // The document is in a sandbox frame, never in the page itself.
+    // The document is in a same-origin no-script sandbox frame, never in the page itself.
     assert!(
-        page.contains(r#"<iframe id="preview-frame" sandbox src="/content">"#),
+        page.contains(r#"<iframe id="preview-frame" sandbox="allow-same-origin" src="/content">"#),
         "{page}"
     );
+    assert!(!page.contains("allow-scripts"), "{page}");
     assert!(!page.contains("First text.") && page.contains("new WebSocket"));
     let (_, head, content) = http(&addr, "GET", "/content", &[], "");
     assert!(
@@ -778,7 +779,12 @@ fn preview_serves_html_and_pushes_a_reload_after_a_file_edit() {
     );
     let csp = header(&head, "Content-Security-Policy").unwrap_or_default();
     assert!(
-        csp.starts_with("default-src 'none'") && !csp.contains("script-src"),
+        csp.starts_with("default-src 'none'")
+            && csp.contains("script-src 'none'")
+            && csp.contains("object-src 'none'")
+            && csp.contains("base-uri 'none'")
+            && csp.contains("sandbox allow-same-origin")
+            && !csp.contains("allow-scripts"),
         "{csp}"
     );
 

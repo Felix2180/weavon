@@ -8,12 +8,13 @@ use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
 use weavon::ast::Pandoc;
+use weavon::cache::{DepDigest, PersistentCache};
 use weavon::charts::{ChartOptions, expand_charts};
 use weavon::citations_lock::{
     CitationLockOptions, DEFAULT_LOCKFILE, ResolveCitationsMode, resolve_document_citations,
 };
-use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
-use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
+use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs_with_cache};
+use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams_with_cache};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
@@ -28,16 +29,24 @@ use crate::settings::Settings;
 /// `x_diagrams` and `x_crossref` when the reader has the extension, then
 /// the citation resolver of `--resolve-citations`. Thus `--citeproc` sees
 /// the numbered cross-references and the resolved references.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "native expansion takes document, inputs, options, settings, optional persistent cache state, and context"
+)]
 pub(super) fn expand(
     doc: &mut Pandoc,
     inputs: &[String],
     reader_options: &ReaderOptions,
     writer: &str,
     settings: &Settings,
+    already_expanded_include: bool,
+    persistent_cache: Option<&PersistentCache>,
+    build_dep_hash: Option<&str>,
+    include_deps: &[DepDigest],
     context: &mut Context,
 ) -> Result<()> {
     let extensions = reader_options.extensions;
-    if extensions.contains(Extension::XInclude) {
+    if !already_expanded_include && extensions.contains(Extension::XInclude) {
         let include = IncludeOptions {
             source_file: inputs.first().filter(|input| *input != "-").cloned(),
             reader_options: reader_options.clone(),
@@ -60,7 +69,7 @@ pub(super) fn expand(
             cache_dir: settings.native.diagram_cache.clone(),
             ..DiagramOptions::default()
         };
-        expand_diagrams(doc, &diagrams, context)?;
+        expand_diagrams_with_cache(doc, &diagrams, persistent_cache, context)?;
     }
     if extensions.contains(Extension::XCharts)
         && let Some(output) = diagram_output
@@ -79,7 +88,14 @@ pub(super) fn expand(
             chapters: chapters_from_meta(&doc.meta),
             number_sections: settings.number_sections,
         };
-        resolve_crossrefs(doc, &crossref, context)?;
+        resolve_crossrefs_with_cache(
+            doc,
+            &crossref,
+            persistent_cache,
+            build_dep_hash,
+            include_deps,
+            context,
+        )?;
     }
     if settings.native.resolve_citations != ResolveCitationsMode::Off {
         let citations = CitationLockOptions {

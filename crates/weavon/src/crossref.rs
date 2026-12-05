@@ -69,30 +69,50 @@ pub struct CrossrefStats {
 
 /// The kind of a cross-reference target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub enum CrossrefKind {
+    /// A labeled figure (`fig:`).
     Figure,
+    /// A labeled table (`tbl:`).
     Table,
+    /// A labeled display equation (`eq:`).
     Equation,
+    /// A labeled code listing (`lst:`).
     Listing,
+    /// A labeled section heading (`sec:`).
     Section,
 }
 
-impl Kind {
-    fn from_prefix(prefix: &str) -> Option<Kind> {
+impl CrossrefKind {
+    /// Parses a lowercase cross-reference prefix (`fig`, `tbl`, `eq`, `lst`, `sec`).
+    pub fn from_prefix(prefix: &str) -> Option<CrossrefKind> {
         Some(match prefix {
-            "fig" => Kind::Figure,
-            "tbl" => Kind::Table,
-            "eq" => Kind::Equation,
-            "lst" => Kind::Listing,
-            "sec" => Kind::Section,
+            "fig" => CrossrefKind::Figure,
+            "tbl" => CrossrefKind::Table,
+            "eq" => CrossrefKind::Equation,
+            "lst" => CrossrefKind::Listing,
+            "sec" => CrossrefKind::Section,
             _ => return None,
         })
+    }
+
+    /// Returns the canonical lowercase prefix for this target kind.
+    #[must_use]
+    pub fn as_prefix(self) -> &'static str {
+        match self {
+            CrossrefKind::Figure => "fig",
+            CrossrefKind::Table => "tbl",
+            CrossrefKind::Equation => "eq",
+            CrossrefKind::Listing => "lst",
+            CrossrefKind::Section => "sec",
+        }
     }
 
     fn index(self) -> usize {
         self as usize
     }
 }
+
+type Kind = CrossrefKind;
 
 /// The words of the references and captions.
 struct Words {
@@ -151,12 +171,62 @@ fn template_text(value: &MetaValue) -> Option<String> {
     Some(out)
 }
 
-/// A numbered target.
-struct Label {
-    kind: Kind,
-    number: String,
-    /// The heading text of a section.
-    title: String,
+/// A numbered cross-reference target recorded in a [`CrossrefIndex`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossrefEntry {
+    /// The kind of target (`fig`, `tbl`, `eq`, `lst`, or `sec`).
+    pub kind: CrossrefKind,
+    /// The formatted target number (for example `"1"` or `"2.3"`).
+    pub number: String,
+    /// The heading text of a section target.
+    pub title: String,
+}
+
+/// Serializable index of all numbered cross-reference targets in a document or
+/// multi-chapter book.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CrossrefIndex {
+    /// Numbered targets keyed by normalized identifier (e.g. `"fig:plot"`).
+    pub labels: BTreeMap<String, CrossrefEntry>,
+    /// Number of figures in the index.
+    pub figures: usize,
+    /// Number of tables in the index.
+    pub tables: usize,
+    /// Number of equations in the index.
+    pub equations: usize,
+    /// Number of listings in the index.
+    pub listings: usize,
+    /// Number of labeled sections in the index.
+    pub sections: usize,
+}
+
+type Label = CrossrefEntry;
+
+/// Computes a deterministic content-addressed cache key for the
+/// cross-reference index of `doc` under `options` and an optional extra
+/// dependency digest (for example project configuration hash).
+#[must_use]
+pub fn crossref_cache_key(
+    doc: &Pandoc,
+    options: &CrossrefOptions,
+    extra_dep_hash: Option<&str>,
+) -> String {
+    let words = Words::from_meta(&doc.meta);
+    let mut builder = crate::cache::CacheKeyBuilder::new("crossref")
+        .field_bool("chapters", options.chapters)
+        .field_bool("number_sections", options.number_sections)
+        .field_str("eq_template", &words.eq_template);
+    for (idx, title) in words.titles.iter().enumerate() {
+        builder = builder.field_str(&format!("title_{idx}"), title);
+    }
+    for (idx, prefix) in words.prefixes.iter().enumerate() {
+        builder = builder.field_str(&format!("prefix_{idx}"), prefix);
+    }
+    if let Some(extra) = extra_dep_hash {
+        builder = builder.field_str("extra_deps", extra);
+    }
+    let doc_json = weavon_ast::json::to_json(doc);
+    builder.field("doc_json", doc_json.as_bytes()).finish()
 }
 
 /// Numbers the labeled targets of `doc` and turns each cross-reference
@@ -172,22 +242,87 @@ pub fn resolve_crossrefs(
     options: &CrossrefOptions,
     context: &mut Context,
 ) -> Result<CrossrefStats> {
+    resolve_crossrefs_with_cache(doc, options, None, None, &[], context)
+}
+
+/// Numbers the labeled targets of `doc` and resolves cross-reference citations,
+/// optionally reading and storing the [`CrossrefIndex`] in a content-addressed
+/// [`crate::cache::PersistentCache`]. Sandbox mode never reads or writes the
+/// persistent cache.
+///
+/// # Errors
+///
+/// As for [`resolve_crossrefs`].
+pub fn resolve_crossrefs_with_cache(
+    doc: &mut Pandoc,
+    options: &CrossrefOptions,
+    persistent: Option<&crate::cache::PersistentCache>,
+    extra_dep_hash: Option<&str>,
+    deps: &[crate::cache::DepDigest],
+    context: &mut Context,
+) -> Result<CrossrefStats> {
     context.report_progress(&ProgressEvent::new(Stage::Crossref));
     context.check_deadline()?;
-    let words = Words::from_meta(&doc.meta);
-    let mut numbering = Numbering {
-        options: *options,
-        words: &words,
-        labels: BTreeMap::new(),
-        counters: [0; 5],
-        sections: Vec::new(),
-        chapter: 0,
-        stats: CrossrefStats::default(),
+    let cache_key = persistent.map(|_| crossref_cache_key(doc, options, extra_dep_hash));
+    let cached_index = match (persistent, cache_key.as_deref()) {
+        (Some(pc), Some(key)) => pc.get_crossref(key),
+        _ => None,
     };
-    numbering.blocks(&mut doc.blocks);
-    context.check_deadline()?;
-    let mut stats = numbering.stats;
-    let labels = numbering.labels;
+    let words = Words::from_meta(&doc.meta);
+    let (labels, mut stats) = if let Some(index) = cached_index {
+        let mut applier = Numbering {
+            options: *options,
+            words: &words,
+            labels: BTreeMap::new(),
+            cached: Some(&index.labels),
+            counters: [0; 5],
+            sections: Vec::new(),
+            chapter: 0,
+            stats: CrossrefStats {
+                figures: index.figures,
+                tables: index.tables,
+                equations: index.equations,
+                listings: index.listings,
+                sections: index.sections,
+                resolved: 0,
+                unresolved: 0,
+            },
+            has_duplicate_label: false,
+        };
+        applier.blocks(&mut doc.blocks);
+        context.check_deadline()?;
+        let stats = applier.stats;
+        (index.labels, stats)
+    } else {
+        let mut numbering = Numbering {
+            options: *options,
+            words: &words,
+            labels: BTreeMap::new(),
+            cached: None,
+            counters: [0; 5],
+            sections: Vec::new(),
+            chapter: 0,
+            stats: CrossrefStats::default(),
+            has_duplicate_label: false,
+        };
+        numbering.blocks(&mut doc.blocks);
+        context.check_deadline()?;
+        let stats = numbering.stats;
+        let labels = numbering.labels;
+        let has_duplicate_label = numbering.has_duplicate_label;
+        if !has_duplicate_label && let (Some(pc), Some(key)) = (persistent, cache_key.as_deref()) {
+            let index = CrossrefIndex {
+                labels: labels.clone(),
+                figures: stats.figures,
+                tables: stats.tables,
+                equations: stats.equations,
+                listings: stats.listings,
+                sections: stats.sections,
+            };
+            let _ = pc.put_crossref(key, &index, deps);
+        }
+        (labels, stats)
+    };
     let mut resolver = Resolver {
         options: *options,
         words: &words,
@@ -214,6 +349,7 @@ struct Numbering<'a> {
     options: CrossrefOptions,
     words: &'a Words,
     labels: BTreeMap<String, Label>,
+    cached: Option<&'a BTreeMap<String, Label>>,
     /// The counters of figures, tables, equations and listings, by
     /// [`Kind::index`]. Sections use `sections`.
     counters: [usize; 5],
@@ -221,10 +357,18 @@ struct Numbering<'a> {
     sections: Vec<usize>,
     chapter: usize,
     stats: CrossrefStats,
+    /// Set when two labeled items share the same identifier; disables
+    /// persistent crossref caching so warm builds keep per-occurrence numbers.
+    has_duplicate_label: bool,
 }
 
 impl Numbering<'_> {
-    fn next(&mut self, kind: Kind) -> String {
+    fn next_for(&mut self, kind: Kind, id: &str) -> String {
+        if let Some(cached) = self.cached
+            && let Some(entry) = cached.get(id)
+        {
+            return entry.number.clone();
+        }
         let counter = &mut self.counters[kind.index()];
         *counter += 1;
         match kind {
@@ -242,11 +386,21 @@ impl Numbering<'_> {
     }
 
     fn add(&mut self, id: &str, kind: Kind, number: String, title: String) {
-        self.labels.entry(id.to_owned()).or_insert(Label {
-            kind,
-            number,
-            title,
-        });
+        if self.cached.is_some() {
+            return;
+        }
+        if self.labels.contains_key(id) {
+            self.has_duplicate_label = true;
+            return;
+        }
+        self.labels.insert(
+            id.to_owned(),
+            Label {
+                kind,
+                number,
+                title,
+            },
+        );
     }
 
     fn blocks(&mut self, blocks: &mut Vec<Block>) {
@@ -273,7 +427,7 @@ impl Numbering<'_> {
                 let (attr, caption, body) = &mut **b;
                 let id = figure_id(attr, body);
                 if let Some(id) = id {
-                    let number = self.next(Kind::Figure);
+                    let number = self.next_for(Kind::Figure, &id);
                     let title = self.words.titles[Kind::Figure.index()].clone();
                     prepend_caption(caption, &format!("{title} {number}:"));
                     self.add(&id, Kind::Figure, number, String::new());
@@ -284,10 +438,10 @@ impl Numbering<'_> {
                     && b.0.id.starts_with("fig:")
                 {
                     let (attr, alt, _) = &mut **b;
-                    let number = self.next(Kind::Figure);
+                    let id = attr.id.clone();
+                    let number = self.next_for(Kind::Figure, &id);
                     let title = self.words.titles[Kind::Figure.index()].clone();
                     prepend_inlines(alt, &format!("{title} {number}:"));
-                    let id = attr.id.clone();
                     self.add(&id, Kind::Figure, number, String::new());
                 } else {
                     self.equations(inlines);
@@ -297,10 +451,10 @@ impl Numbering<'_> {
             Block::Table(table) => {
                 take_caption_label(&mut table.caption, "tbl:", &mut table.attr);
                 if table.attr.id.starts_with("tbl:") {
-                    let number = self.next(Kind::Table);
+                    let id = table.attr.id.clone();
+                    let number = self.next_for(Kind::Table, &id);
                     let title = self.words.titles[Kind::Table.index()].clone();
                     prepend_caption(&mut table.caption, &format!("{title} {number}:"));
-                    let id = table.attr.id.clone();
                     self.add(&id, Kind::Table, number, String::new());
                 }
             }
@@ -310,10 +464,10 @@ impl Numbering<'_> {
                     .iter_mut()
                     .find(|child| matches!(child, Block::Table(_)))
                 {
-                    let number = self.next(Kind::Table);
+                    let id = attr.id.clone();
+                    let number = self.next_for(Kind::Table, &id);
                     let title = self.words.titles[Kind::Table.index()].clone();
                     prepend_caption(&mut table.caption, &format!("{title} {number}:"));
-                    let id = attr.id.clone();
                     self.add(&id, Kind::Table, number, String::new());
                     return None;
                 }
@@ -321,15 +475,15 @@ impl Numbering<'_> {
             Block::Div(b) if b.0.id.starts_with("eq:") => {
                 let (attr, children) = &mut **b;
                 let id = attr.id.clone();
-                if let Some(number) = self.label_first_math(children) {
+                if let Some(number) = self.label_first_math(children, &id) {
                     self.add(&id, Kind::Equation, number, String::new());
                 }
                 return None;
             }
             Block::CodeBlock(b) if b.0.id.starts_with("lst:") => {
                 let (attr, _) = &**b;
-                let number = self.next(Kind::Listing);
                 let id = attr.id.clone();
+                let number = self.next_for(Kind::Listing, &id);
                 let caption = attr.get("caption").map(weavon_ast::Text::new);
                 self.add(&id, Kind::Listing, number.clone(), String::new());
                 if let Some(caption) = caption {
@@ -350,6 +504,9 @@ impl Numbering<'_> {
     }
 
     fn header(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) {
+        if self.cached.is_some() {
+            return;
+        }
         let unnumbered = attr.has_class("unnumbered") || attr.has_class("-");
         let depth = usize::try_from(level.clamp(1, 6)).unwrap_or(1);
         if !unnumbered {
@@ -391,7 +548,7 @@ impl Numbering<'_> {
                 Inline::Span(b) if b.0.id.starts_with("eq:") => {
                     let (attr, children) = &mut **b;
                     let id = attr.id.clone();
-                    if let Some(number) = self.label_math(children) {
+                    if let Some(number) = self.label_math(children, &id) {
                         self.add(&id, Kind::Equation, number, String::new());
                     }
                 }
@@ -400,7 +557,7 @@ impl Numbering<'_> {
                         inlines.drain(index + 1..end);
                         let math = inlines.remove(index);
                         let mut children = vec![math];
-                        let number = self.label_math(&mut children);
+                        let number = self.label_math(&mut children, &id);
                         inlines.insert(
                             index,
                             Inline::span(Attr::new(id.clone(), vec![], vec![]), children),
@@ -417,22 +574,22 @@ impl Numbering<'_> {
     }
 
     /// Numbers the first display equation in `inlines` and adds its tag.
-    fn label_math(&mut self, inlines: &mut [Inline]) -> Option<String> {
+    fn label_math(&mut self, inlines: &mut [Inline], id: &str) -> Option<String> {
         let math = inlines.iter_mut().find_map(|inline| match inline {
             Inline::Math(MathType::DisplayMath, tex) => Some(tex),
             _ => None,
         })?;
-        let number = self.next(Kind::Equation);
+        let number = self.next_for(Kind::Equation, id);
         let tag = self.words.eq_template.replace("$$i$$", &number);
         math.push_str("\\qquad");
         math.push_str(&tag);
         Some(number)
     }
 
-    fn label_first_math(&mut self, blocks: &mut [Block]) -> Option<String> {
+    fn label_first_math(&mut self, blocks: &mut [Block], id: &str) -> Option<String> {
         for block in blocks {
             if let Block::Para(inlines) | Block::Plain(inlines) = block
-                && let Some(number) = self.label_math(inlines)
+                && let Some(number) = self.label_math(inlines, id)
             {
                 return Some(number);
             }

@@ -516,6 +516,7 @@ dependencies = [
 name = "weavon"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "serde_json",
  "weavon-archive",
  "weavon-asciidoc",

@@ -1,18 +1,33 @@
-//! The live preview server (`weavon preview`): HTTP and an RFC 6455
-//! WebSocket on a loopback address.
+//! The live preview server (`weavon preview`): HTTP, SSE (`/events`), and an
+//! RFC 6455 WebSocket (`/ws`) on a loopback address with bidirectional
+//! editor <-> preview scroll synchronization powered by [`weavon::SpanTable`].
 //!
 //! A watcher thread checks the modification time and the size of the input
 //! and of its `x_include` files every 100 ms. After a change, the server
-//! renders the document again and sends a `reload` message to each
-//! WebSocket client. A client can send `scroll` messages, which the server
-//! sends on to the other clients.
+//! renders the document again with source-span tracking enabled, annotates
+//! rendered HTML blocks with `data-source-line` and `data-source-line-end`
+//! attributes, updates `/sourcemap`, and broadcasts a `reload` event to
+//! WebSocket and SSE clients.
+//!
+//! Bidirectional scroll sync endpoints:
+//! - `GET /sourcemap`: JSON mapping of rendered blocks to 1-based source line ranges.
+//! - `POST /sync` (alias `POST /scroll`): editor -> preview sync (`{"line": N, "file": "..."}`);
+//!   broadcasts `scroll` events on SSE `/events` and WebSocket `/ws`.
+//! - `POST /cursor` / `GET /cursor`: preview -> editor sync (`{"line": N, "endLine": M, "source": "preview"}`);
+//!   stores the latest cursor range and broadcasts `cursor` events on SSE `/events`
+//!   and `/cursor/events` (and WebSocket `/ws`).
 //!
 //! The page at `/` is a frame for the rendered document at `/content`.
-//! The frame is a sandbox, and `/content` has a strict content security
-//! policy, so a script in the document never runs with the origin of the
-//! page. Only slides get scripts (for reveal.js), in an opaque origin.
+//! The HTML frame uses `sandbox="allow-same-origin"` (strictly without
+//! `allow-scripts`, `allow-forms`, `allow-popups`, or `allow-top-navigation`)
+//! and `/content` sends a strict content security policy (`script-src 'none';
+//! object-src 'none'; base-uri 'none'; sandbox allow-same-origin`), so zero
+//! JavaScript can execute inside the document while the trusted same-origin
+//! preview shell can inspect `[data-source-line]` elements and drive scroll
+//! synchronization. Only slides get scripts (for reveal.js), in an opaque origin.
 
-use std::io;
+use std::collections::VecDeque;
+use std::io::{self, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,8 +35,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use weavon::ast::json::{JsonTape, JsonWriter};
+use weavon::ast::source::{LineIndex, NodePath, SourceSpan};
+use weavon::ast::{Block, Inline, Pandoc};
 use weavon::pipeline::{PipelineOptions, convert_bytes};
-use weavon::{CompatMode, ConfiguredNativeHost, Context, NetworkPolicy, Output};
+use weavon::{CompatMode, ConfiguredNativeHost, Context, NetworkPolicy, Output, SpanTable};
 
 use crate::http::{Deadline, RequestReader};
 use crate::sse::{self, ServeHandle};
@@ -63,7 +81,7 @@ impl PreviewFormat {
 pub struct PreviewConfig {
     /// The file to watch. `None` waits for [`PreviewHandle::update`].
     pub input: Option<PathBuf>,
-    /// The input format. `None` sniffs the content.
+    /// The input format. `None` infers from extension or sniffs the content.
     pub from: Option<String>,
     /// The output.
     pub format: PreviewFormat,
@@ -71,13 +89,55 @@ pub struct PreviewConfig {
     pub addr: String,
 }
 
+/// One source-mapped rendered block exposed by `GET /sourcemap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMapEntry {
+    /// Stable block identifier (`id` attribute when present, else `wv-block-N`).
+    pub id: String,
+    /// Semantic block kind (`heading`, `paragraph`, `list-item`, `blockquote`,
+    /// `code-block`, `table`, `figure`, `div`).
+    pub kind: &'static str,
+    /// HTML element tag name (`h1`..`h6`, `p`, `li`, `blockquote`, `pre`,
+    /// `table`, `figure`, `div`).
+    pub tag: &'static str,
+    /// 1-based starting source line.
+    pub start_line: u32,
+    /// 1-based ending source line.
+    pub end_line: u32,
+}
+
+/// Latest cursor position reported by the preview (`POST /cursor`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CursorState {
+    line: Option<u32>,
+    end_line: Option<u32>,
+    source: Option<String>,
+    file: String,
+    jump: bool,
+    seq: u64,
+}
+
 /// The server sends a ping after this time without a client frame.
 const WS_PING: Duration = Duration::from_secs(30);
 /// The server closes a WebSocket after this time without a client frame.
 const WS_IDLE: Duration = Duration::from_secs(90);
+/// Keepalive comment interval for SSE subscribers.
+const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+/// Maximum concurrent SSE subscriber streams so long-lived event streams never
+/// starve `/content`, `/sync`, `/cursor`, or `/sourcemap`.
+const MAX_SSE_CLIENTS: usize = 16;
+/// Maximum JSON body accepted by `/sync`, `/scroll`, and `/cursor`.
+const MAX_SYNC_BODY_BYTES: usize = 64 << 10;
+/// Maximum number of JSON values parsed in sync/cursor payloads.
+const MAX_SYNC_JSON_VALUES: usize = 1024;
+
 /// The content security policy of a rendered document.
-const DOCUMENT_CSP: &str =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
+///
+/// Scripts, plugins, forms, and base-URI overrides are strictly forbidden,
+/// while `sandbox allow-same-origin` lets the trusted same-origin preview shell
+/// read `[data-source-line]` elements and scroll the iframe without ever
+/// executing document JavaScript.
+const DOCUMENT_CSP: &str = "default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox allow-same-origin";
 /// The policy of slides: reveal.js runs, but has no network access of its
 /// own and no origin.
 const SLIDES_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; style-src 'unsafe-inline' https://unpkg.com; img-src data:; font-src data: https://unpkg.com; connect-src 'none'; sandbox allow-scripts";
@@ -87,6 +147,8 @@ struct Page {
     body: String,
     pdf: Vec<u8>,
     deps: Vec<PathBuf>,
+    source_name: String,
+    source_map: Vec<SourceMapEntry>,
 }
 
 /// A WebSocket client. The lock keeps the frames of two writers apart.
@@ -102,6 +164,29 @@ impl Client {
     }
 }
 
+/// Filter selecting which SSE events a subscriber receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseChannel {
+    All,
+    CursorOnly,
+}
+
+/// An SSE client stream (`/events` or `/cursor/events`).
+struct SseClient {
+    stream: TcpStream,
+    write: Mutex<()>,
+    channel: SseChannel,
+}
+
+impl SseClient {
+    fn send_raw(&self, bytes: &[u8]) -> io::Result<()> {
+        let _guard = lock(&self.write);
+        let mut s = &self.stream;
+        s.write_all(bytes)?;
+        s.flush()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -110,6 +195,8 @@ struct State {
     config: PreviewConfig,
     page: Mutex<Page>,
     clients: Mutex<Vec<(u64, Arc<Client>)>>,
+    sse_clients: Mutex<Vec<(u64, Arc<SseClient>)>>,
+    cursor: Mutex<CursorState>,
     next_client: AtomicU64,
     version: AtomicU64,
     stop: Arc<AtomicBool>,
@@ -140,6 +227,8 @@ pub fn start_preview(config: PreviewConfig) -> io::Result<PreviewHandle> {
         config,
         page: Mutex::new(Page::default()),
         clients: Mutex::new(Vec::new()),
+        sse_clients: Mutex::new(Vec::new()),
+        cursor: Mutex::new(CursorState::default()),
         next_client: AtomicU64::new(0),
         version: AtomicU64::new(0),
         stop: Arc::clone(&stop),
@@ -215,6 +304,10 @@ impl Drop for PreviewHandle {
         for (_, client) in clients {
             let _ = client.stream.shutdown(Shutdown::Both);
         }
+        let sse_clients = std::mem::take(&mut *lock(&self.state.sse_clients));
+        for (_, client) in sse_clients {
+            let _ = client.stream.shutdown(Shutdown::Both);
+        }
         drop(self.serve.take());
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
@@ -227,6 +320,21 @@ type Stamp = Option<(SystemTime, u64)>;
 fn stamp(path: &PathBuf) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+fn infer_from_extension(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" | "mdown" | "mdwn" | "mkd" | "mkdn" => Some("markdown"),
+        "tex" | "latex" | "ltx" => Some("latex"),
+        "html" | "htm" | "xhtml" => Some("html"),
+        "typ" => Some("typst"),
+        "rst" => Some("rst"),
+        "org" => Some("org"),
+        "adoc" | "asciidoc" => Some("asciidoc"),
+        "dj" => Some("djot"),
+        _ => None,
+    }
 }
 
 impl State {
@@ -264,11 +372,16 @@ impl State {
     fn render(&self, name: &str, bytes: &[u8]) -> Page {
         let mut cx = Context::new(Box::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled)));
         cx.set_compat_mode(CompatMode::Native);
+        cx.set_track_source_spans(true);
         cx.set_deadline(Instant::now().checked_add(Duration::from_secs(20)));
         let slides = self.config.format == PreviewFormat::Slides;
         let mut options =
             PipelineOptions::new(CompatMode::Native, if slides { "revealjs" } else { "html" });
-        options.from.clone_from(&self.config.from);
+        options.from = self
+            .config
+            .from
+            .clone()
+            .or_else(|| infer_from_extension(name).map(str::to_owned));
         let deps = |files: Vec<String>| files.into_iter().map(PathBuf::from).collect();
         let result = match self.config.format {
             PreviewFormat::Pdf => {
@@ -276,6 +389,8 @@ impl State {
                     pdf,
                     deps: deps(files),
                     body: String::new(),
+                    source_name: name.to_owned(),
+                    source_map: Vec::new(),
                 })
             }
             _ => {
@@ -290,11 +405,19 @@ impl State {
                         Output::Text(text) => text.into_string(),
                         Output::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                     };
-                    let source = String::from_utf8_lossy(bytes);
+                    // Match `pipeline::decode` by stripping any UTF-8 BOM before indexing lines.
+                    let stripped = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+                    let source = String::from_utf8_lossy(stripped);
+                    let mut spans = cx.span_table().clone();
+                    spans.retain_valid(&result.document.blocks);
+                    let (body, source_map) =
+                        annotate_with_source_map(&html, &result.document, &spans, &source);
                     Page {
-                        body: annotate(&html, &source),
+                        body,
                         deps: deps(result.included_files),
                         pdf: Vec::new(),
+                        source_name: name.to_owned(),
+                        source_map,
                     }
                 })
             }
@@ -309,10 +432,11 @@ impl State {
             self.config.format.name()
         );
         self.broadcast(None, message.as_bytes());
+        self.broadcast_sse("reload", &message, SseChannel::All);
     }
 
-    /// Sends a text message to each client but `except`, and drops the
-    /// clients that fail. The writes happen outside the lock of the list.
+    /// Sends a text message to each WebSocket client but `except`, and drops
+    /// the clients that fail. The writes happen outside the lock of the list.
     fn broadcast(&self, except: Option<u64>, message: &[u8]) {
         let targets: Vec<(u64, Arc<Client>)> = lock(&self.clients)
             .iter()
@@ -332,6 +456,223 @@ impl State {
         }
     }
 
+    /// Broadcasts one SSE event to matching subscribers, dropping closed streams.
+    fn broadcast_sse(&self, event_name: &str, data: &str, channel: SseChannel) {
+        let formatted = sse::event(Some(event_name), None, data);
+        let targets: Vec<(u64, Arc<SseClient>)> = lock(&self.sse_clients)
+            .iter()
+            .filter(|(_, client)| {
+                channel == SseChannel::CursorOnly || client.channel == SseChannel::All
+            })
+            .map(|(id, client)| (*id, Arc::clone(client)))
+            .collect();
+        let failed: Vec<u64> = targets
+            .into_iter()
+            .filter(|(_, client)| client.send_raw(formatted.as_bytes()).is_err())
+            .map(|(id, client)| {
+                let _ = client.stream.shutdown(Shutdown::Both);
+                id
+            })
+            .collect();
+        if !failed.is_empty() {
+            lock(&self.sse_clients).retain(|(id, _)| !failed.contains(id));
+        }
+    }
+
+    fn sourcemap_json(&self) -> String {
+        let page = lock(&self.page);
+        let version = self.version.load(Ordering::Acquire);
+        let mut writer = JsonWriter::new();
+        writer.object(|w| {
+            w.field_str("file", &page.source_name)
+                .field_u64("version", version)
+                .field("blocks", |w| {
+                    w.array(|w| {
+                        for entry in &page.source_map {
+                            w.item(|w| {
+                                w.object(|w| {
+                                    w.field_str("id", &entry.id)
+                                        .field_str("kind", entry.kind)
+                                        .field_str("tag", entry.tag)
+                                        .field_u64("startLine", u64::from(entry.start_line))
+                                        .field_u64("endLine", u64::from(entry.end_line));
+                                });
+                            });
+                        }
+                    });
+                });
+        });
+        writer.into_string()
+    }
+
+    fn cursor_json(&self) -> String {
+        let cursor = lock(&self.cursor);
+        let default_file = if cursor.file.is_empty() {
+            lock(&self.page).source_name.clone()
+        } else {
+            cursor.file.clone()
+        };
+        let mut writer = JsonWriter::new();
+        writer.object(|w| {
+            match cursor.line {
+                Some(line) => {
+                    w.field_u64("line", u64::from(line));
+                }
+                None => {
+                    w.field_null("line");
+                }
+            }
+            match cursor.end_line {
+                Some(end_line) => {
+                    w.field_u64("endLine", u64::from(end_line));
+                }
+                None => {
+                    w.field_null("endLine");
+                }
+            }
+            match &cursor.source {
+                Some(source) => {
+                    w.field_str("source", source);
+                }
+                None => {
+                    w.field_null("source");
+                }
+            }
+            w.field_str("file", &default_file)
+                .field_bool("jump", cursor.jump)
+                .field_u64("seq", cursor.seq);
+        });
+        writer.into_string()
+    }
+
+    fn handle_sync_post(&self, body: &[u8]) -> Result<String, String> {
+        let tape = JsonTape::parse_with_max_values(body, MAX_SYNC_JSON_VALUES)
+            .map_err(|err| format!("malformed JSON: {err}"))?;
+        let root = tape.root();
+        if !root.is_object() {
+            return Err("expected a JSON object".to_owned());
+        }
+        let line = parse_positive_line(root.lookup("line"))
+            .ok_or_else(|| "field 'line' must be a positive integer".to_owned())?;
+        let end_line = match root.lookup("endLine") {
+            Some(val) if !val.is_null() => {
+                let parsed = parse_positive_line(Some(val))
+                    .ok_or_else(|| "field 'endLine' must be a positive integer".to_owned())?;
+                if parsed < line {
+                    return Err("field 'endLine' must be >= 'line'".to_owned());
+                }
+                parsed
+            }
+            _ => line,
+        };
+        let file = match root.lookup("file") {
+            Some(val) if !val.is_null() => val
+                .as_str()
+                .ok_or_else(|| "field 'file' must be a string".to_owned())?
+                .to_owned(),
+            _ => lock(&self.page).source_name.clone(),
+        };
+
+        let mut payload = JsonWriter::new();
+        payload.object(|w| {
+            w.field_str("type", "scroll")
+                .field_u64("line", u64::from(line))
+                .field_u64("endLine", u64::from(end_line))
+                .field_str("file", &file);
+        });
+        let event_json = payload.into_string();
+        self.broadcast(None, event_json.as_bytes());
+        self.broadcast_sse("scroll", &event_json, SseChannel::All);
+
+        let mut reply = JsonWriter::new();
+        reply.object(|w| {
+            w.field_bool("ok", true)
+                .field_u64("line", u64::from(line))
+                .field_u64("endLine", u64::from(end_line))
+                .field_str("file", &file);
+        });
+        Ok(reply.into_string())
+    }
+
+    fn handle_cursor_post(&self, body: &[u8]) -> Result<String, String> {
+        let tape = JsonTape::parse_with_max_values(body, MAX_SYNC_JSON_VALUES)
+            .map_err(|err| format!("malformed JSON: {err}"))?;
+        let root = tape.root();
+        if !root.is_object() {
+            return Err("expected a JSON object".to_owned());
+        }
+        let line = parse_positive_line(root.lookup("line"))
+            .ok_or_else(|| "field 'line' must be a positive integer".to_owned())?;
+        let end_line = match root.lookup("endLine") {
+            Some(val) if !val.is_null() => {
+                let parsed = parse_positive_line(Some(val))
+                    .ok_or_else(|| "field 'endLine' must be a positive integer".to_owned())?;
+                if parsed < line {
+                    return Err("field 'endLine' must be >= 'line'".to_owned());
+                }
+                parsed
+            }
+            _ => line,
+        };
+        let source = match root.lookup("source") {
+            Some(val) if !val.is_null() => val
+                .as_str()
+                .ok_or_else(|| "field 'source' must be a string".to_owned())?
+                .to_owned(),
+            _ => "preview".to_owned(),
+        };
+        let file = match root.lookup("file") {
+            Some(val) if !val.is_null() => val
+                .as_str()
+                .ok_or_else(|| "field 'file' must be a string".to_owned())?
+                .to_owned(),
+            _ => lock(&self.page).source_name.clone(),
+        };
+        let jump = match root.lookup("jump") {
+            Some(val) if !val.is_null() => val
+                .as_bool()
+                .ok_or_else(|| "field 'jump' must be a boolean".to_owned())?,
+            _ => false,
+        };
+
+        let seq = {
+            let mut cursor = lock(&self.cursor);
+            cursor.seq = cursor.seq.saturating_add(1);
+            cursor.line = Some(line);
+            cursor.end_line = Some(end_line);
+            cursor.source = Some(source.clone());
+            cursor.file = file.clone();
+            cursor.jump = jump;
+            cursor.seq
+        };
+
+        let mut payload = JsonWriter::new();
+        payload.object(|w| {
+            w.field_str("type", "cursor")
+                .field_u64("line", u64::from(line))
+                .field_u64("endLine", u64::from(end_line))
+                .field_str("source", &source)
+                .field_str("file", &file)
+                .field_bool("jump", jump)
+                .field_u64("seq", seq);
+        });
+        let event_json = payload.into_string();
+        self.broadcast(None, event_json.as_bytes());
+        self.broadcast_sse("cursor", &event_json, SseChannel::CursorOnly);
+
+        let mut reply = JsonWriter::new();
+        reply.object(|w| {
+            w.field_bool("ok", true)
+                .field_u64("line", u64::from(line))
+                .field_u64("endLine", u64::from(end_line))
+                .field_str("source", &source)
+                .field_str("file", &file)
+                .field_bool("jump", jump)
+                .field_u64("seq", seq);
+        });
+        Ok(reply.into_string())
+    }
+
     fn connection(&self, stream: TcpStream) {
         let mut reader = RequestReader::new(&stream, Deadline::new(Duration::from_secs(10)));
         let Ok(request) = reader.head(false) else {
@@ -344,11 +685,10 @@ impl State {
         }
         let nosniff = ("X-Content-Type-Options", "nosniff");
         let html = ("Content-Type", "text/html; charset=utf-8");
+        let json_ct = ("Content-Type", "application/json; charset=utf-8");
         let page = || lock(&self.page);
-        let _ = match (
-            request.method.as_str(),
-            request.target.split('?').next().unwrap_or("/"),
-        ) {
+        let path = request.target.split('?').next().unwrap_or("/");
+        let _ = match (request.method.as_str(), path) {
             ("GET", "/ws") => {
                 let single = |name: &str| {
                     let mut iter = request
@@ -378,6 +718,12 @@ impl State {
                     }
                 };
             }
+            ("GET", "/events") => {
+                return self.sse_stream(&stream, SseChannel::All);
+            }
+            ("GET", "/cursor/events") => {
+                return self.sse_stream(&stream, SseChannel::CursorOnly);
+            }
             ("GET", "/") => {
                 let body = shell(self.config.format);
                 sse::write_response(&mut out, 200, &[html, nosniff], body.as_bytes())
@@ -392,6 +738,46 @@ impl State {
                 let headers = [html, nosniff, ("Content-Security-Policy", csp)];
                 sse::write_response(&mut out, 200, &headers, body.as_bytes())
             }
+            ("GET", "/sourcemap") => {
+                let body = self.sourcemap_json();
+                sse::write_response(&mut out, 200, &[json_ct, nosniff], body.as_bytes())
+            }
+            ("GET", "/cursor") => {
+                let body = self.cursor_json();
+                sse::write_response(&mut out, 200, &[json_ct, nosniff], body.as_bytes())
+            }
+            ("POST", "/sync" | "/scroll") => match reader.body(&request, MAX_SYNC_BODY_BYTES) {
+                Ok(body) => match self.handle_sync_post(&body) {
+                    Ok(reply) => {
+                        sse::write_response(&mut out, 200, &[json_ct, nosniff], reply.as_bytes())
+                    }
+                    Err(msg) => {
+                        let err_json = json_error(&msg);
+                        sse::write_response(&mut out, 400, &[json_ct, nosniff], err_json.as_bytes())
+                    }
+                },
+                Err(err) => {
+                    let status = err.status().unwrap_or(400);
+                    let err_json = json_error("invalid request body");
+                    sse::write_response(&mut out, status, &[json_ct, nosniff], err_json.as_bytes())
+                }
+            },
+            ("POST", "/cursor") => match reader.body(&request, MAX_SYNC_BODY_BYTES) {
+                Ok(body) => match self.handle_cursor_post(&body) {
+                    Ok(reply) => {
+                        sse::write_response(&mut out, 200, &[json_ct, nosniff], reply.as_bytes())
+                    }
+                    Err(msg) => {
+                        let err_json = json_error(&msg);
+                        sse::write_response(&mut out, 400, &[json_ct, nosniff], err_json.as_bytes())
+                    }
+                },
+                Err(err) => {
+                    let status = err.status().unwrap_or(400);
+                    let err_json = json_error("invalid request body");
+                    sse::write_response(&mut out, status, &[json_ct, nosniff], err_json.as_bytes())
+                }
+            },
             ("GET", "/document.pdf") => {
                 let (pdf, error) = {
                     let page = page();
@@ -407,6 +793,83 @@ impl State {
             }
             _ => sse::write_response(&mut out, 404, &[], b"not found"),
         };
+    }
+
+    /// Serves one Server-Sent Events subscriber until the client closes or the
+    /// server shuts down.
+    fn sse_stream(&self, stream: &TcpStream, channel: SseChannel) {
+        let Ok(writer) = stream.try_clone() else {
+            return;
+        };
+        let _ = writer.set_write_timeout(Some(sse::WRITE_TIMEOUT));
+        let client = Arc::new(SseClient {
+            stream: writer,
+            write: Mutex::new(()),
+            channel,
+        });
+        let id = self.next_client.fetch_add(1, Ordering::Relaxed);
+        {
+            // Hold `client.write` while registering and sending the initial
+            // head + `connected` event so no broadcast can interleave before
+            // the stream header AND no event emitted right after `connected`
+            // can be lost.
+            let _guard = lock(&client.write);
+            {
+                let mut clients = lock(&self.sse_clients);
+                if clients.len() >= MAX_SSE_CLIENTS {
+                    drop(clients);
+                    drop(_guard);
+                    let mut out = stream;
+                    let _ = sse::write_response(&mut out, 503, &[], b"too many SSE subscribers");
+                    return;
+                }
+                clients.push((id, Arc::clone(&client)));
+            }
+            let mut out = &client.stream;
+            let ready = sse::event(
+                Some("connected"),
+                None,
+                &format!(r#"{{"version":{}}}"#, self.version.load(Ordering::Acquire)),
+            );
+            if sse::write_stream_head(&mut out, &[("X-Content-Type-Options", "nosniff")]).is_err()
+                || out.write_all(ready.as_bytes()).is_err()
+                || out.flush().is_err()
+            {
+                drop(_guard);
+                lock(&self.sse_clients).retain(|(c, _)| *c != id);
+                return;
+            }
+        }
+        let mut last_keepalive = Instant::now();
+        while !self.stop.load(Ordering::Acquire) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            match stream.peek(&mut [0]) {
+                Ok(0) => break,
+                Ok(_) => {
+                    // Drain unexpected bytes from SSE client; close on error.
+                    let mut buf = [0u8; 64];
+                    if matches!(io::Read::read(&mut &*stream, &mut buf), Ok(0) | Err(_)) {
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if last_keepalive.elapsed() >= SSE_KEEPALIVE {
+                        last_keepalive = Instant::now();
+                        if client.send_raw(b": keepalive\n\n").is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        lock(&self.sse_clients).retain(|(c, _)| *c != id);
+        let _ = stream.shutdown(Shutdown::Both);
     }
 
     /// Serves one WebSocket client until it closes, it stays silent for
@@ -465,6 +928,16 @@ impl State {
             if opcode == ws::TEXT {
                 if payload.starts_with(br#"{"type":"scroll""#) {
                     self.broadcast(Some(id), &payload);
+                    if let Ok(text) = std::str::from_utf8(&payload) {
+                        let clean = text.replace(['\r', '\n'], " ");
+                        self.broadcast_sse("scroll", &clean, SseChannel::All);
+                    }
+                } else if payload.starts_with(br#"{"type":"cursor""#) {
+                    self.broadcast(Some(id), &payload);
+                    if let Ok(text) = std::str::from_utf8(&payload) {
+                        let clean = text.replace(['\r', '\n'], " ");
+                        self.broadcast_sse("cursor", &clean, SseChannel::CursorOnly);
+                    }
                 }
                 continue;
             }
@@ -481,6 +954,24 @@ impl State {
     }
 }
 
+fn parse_positive_line(value: Option<weavon::ast::json::JsonValue<'_>>) -> Option<u32> {
+    let raw = value?.as_number_str()?;
+    // Reject floats, negative numbers, and zero.
+    if raw.contains(['.', 'e', 'E', '-', '+']) {
+        return None;
+    }
+    let n: u32 = raw.parse().ok()?;
+    (n >= 1).then_some(n)
+}
+
+fn json_error(message: &str) -> String {
+    let mut writer = JsonWriter::new();
+    writer.object(|w| {
+        w.field_str("error", message);
+    });
+    writer.into_string()
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -494,12 +985,635 @@ fn error_page(message: &str) -> Page {
     }
 }
 
-/// Adds a `data-wv-line` source line (from 1) to each HTML heading, in the
-/// order of the Markdown headings of the source.
-fn annotate(html: &str, source: &str) -> String {
-    let index = weavon::ast::source::LineIndex::new(source);
+/// Converts a byte [`SourceSpan`] to an inclusive 1-based `(start_line, end_line)`
+/// range in `source`, trimming trailing line breaks so a block ending with `\n`
+/// does not spill onto the next line.
+fn span_lines(index: &LineIndex, source: &str, span: SourceSpan) -> (u32, u32) {
+    let bytes = source.as_bytes();
+    let start = (span.start as usize).min(bytes.len());
+    let mut end = (span.end as usize).min(bytes.len()).max(start);
+    while end > start && matches!(bytes[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    let end_probe = if end > start { end - 1 } else { start };
+    let start_line = index
+        .line_col(source, u32::try_from(start).unwrap_or(u32::MAX))
+        .map_or(1, |lc| lc.line);
+    let end_line = index
+        .line_col(source, u32::try_from(end_probe).unwrap_or(u32::MAX))
+        .map_or(start_line, |lc| lc.line)
+        .max(start_line);
+    (start_line, end_line)
+}
+
+/// Resolves the tightest [`SourceSpan`] for a node path: direct hit first,
+/// else the covering span of its child blocks, else its nearest ancestor span.
+fn resolve_node_span(spans: &SpanTable, path: &NodePath, children: &[Block]) -> Option<SourceSpan> {
+    if let Some(span) = spans.get(path) {
+        return Some(span);
+    }
+    let mut covered: Option<SourceSpan> = None;
+    for (i, _) in children.iter().enumerate() {
+        if let Ok(idx) = u32::try_from(i)
+            && let Some(span) = spans.get(&path.child(idx))
+        {
+            covered = Some(match covered {
+                Some(acc) => acc.cover(span),
+                None => span,
+            });
+        }
+    }
+    covered.or_else(|| spans.get_or_ancestor(path))
+}
+
+#[derive(Debug, Clone)]
+struct BlockAnnotation {
+    start_line: u32,
+    end_line: u32,
+}
+
+#[derive(Default)]
+struct AnnotationQueues {
+    headings: VecDeque<BlockAnnotation>,
+    paras: VecDeque<BlockAnnotation>,
+    items: VecDeque<BlockAnnotation>,
+    blockquotes: VecDeque<BlockAnnotation>,
+    codeblocks: VecDeque<BlockAnnotation>,
+    tables: VecDeque<BlockAnnotation>,
+    figures: VecDeque<BlockAnnotation>,
+    divs: VecDeque<BlockAnnotation>,
+    entries: Vec<SourceMapEntry>,
+    next_id: usize,
+}
+
+impl AnnotationQueues {
+    fn alloc_id(&mut self, attr_id: &str) -> String {
+        let idx = self.next_id;
+        self.next_id += 1;
+        if attr_id.is_empty() {
+            format!("wv-block-{idx}")
+        } else {
+            attr_id.to_owned()
+        }
+    }
+
+    fn record_entry(
+        &mut self,
+        attr_id: &str,
+        kind: &'static str,
+        tag: &'static str,
+        start_line: u32,
+        end_line: u32,
+    ) {
+        let id = self.alloc_id(attr_id);
+        self.entries.push(SourceMapEntry {
+            id,
+            kind,
+            tag,
+            start_line,
+            end_line,
+        });
+    }
+}
+
+fn para_renders_html(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::RawInline(b) => {
+            let fmt = b.0.as_str();
+            fmt.eq_ignore_ascii_case("html")
+                || fmt.eq_ignore_ascii_case("html5")
+                || fmt.eq_ignore_ascii_case("html4")
+        }
+        _ => true,
+    })
+}
+
+fn heading_tag(level: i64) -> &'static str {
+    match level.clamp(1, 6) {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        4 => "h4",
+        5 => "h5",
+        _ => "h6",
+    }
+}
+
+fn collect_block_annotations(
+    blocks: &[Block],
+    parent_path: &NodePath,
+    spans: &SpanTable,
+    index: &LineIndex,
+    source: &str,
+    queues: &mut AnnotationQueues,
+) {
+    for (idx, block) in blocks.iter().enumerate() {
+        let Ok(step) = u32::try_from(idx) else {
+            continue;
+        };
+        let path = parent_path.child(step);
+        match block {
+            Block::Header(b) => {
+                let (level, attr, _) = &**b;
+                if let Some(span) = resolve_node_span(spans, &path, &[]) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.headings.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry(
+                        &attr.id,
+                        "heading",
+                        heading_tag(*level),
+                        start_line,
+                        end_line,
+                    );
+                }
+            }
+            Block::Para(inlines) => {
+                if para_renders_html(inlines)
+                    && let Some(span) = resolve_node_span(spans, &path, &[])
+                {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.paras.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry("", "paragraph", "p", start_line, end_line);
+                }
+            }
+            Block::BulletList(items) => {
+                for (j, item_blocks) in items.iter().enumerate() {
+                    let Ok(j_u32) = u32::try_from(j) else {
+                        continue;
+                    };
+                    let item_path = path.child(j_u32);
+                    if let Some(span) = resolve_node_span(spans, &item_path, item_blocks) {
+                        let (start_line, end_line) = span_lines(index, source, span);
+                        queues.items.push_back(BlockAnnotation {
+                            start_line,
+                            end_line,
+                        });
+                        queues.record_entry("", "list-item", "li", start_line, end_line);
+                    }
+                    collect_block_annotations(
+                        item_blocks,
+                        &item_path,
+                        spans,
+                        index,
+                        source,
+                        queues,
+                    );
+                }
+            }
+            Block::OrderedList(b) => {
+                let (_, items) = &**b;
+                for (j, item_blocks) in items.iter().enumerate() {
+                    let Ok(j_u32) = u32::try_from(j) else {
+                        continue;
+                    };
+                    let item_path = path.child(j_u32);
+                    if let Some(span) = resolve_node_span(spans, &item_path, item_blocks) {
+                        let (start_line, end_line) = span_lines(index, source, span);
+                        queues.items.push_back(BlockAnnotation {
+                            start_line,
+                            end_line,
+                        });
+                        queues.record_entry("", "list-item", "li", start_line, end_line);
+                    }
+                    collect_block_annotations(
+                        item_blocks,
+                        &item_path,
+                        spans,
+                        index,
+                        source,
+                        queues,
+                    );
+                }
+            }
+            Block::BlockQuote(children) => {
+                if let Some(span) = resolve_node_span(spans, &path, children) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.blockquotes.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry("", "blockquote", "blockquote", start_line, end_line);
+                }
+                collect_block_annotations(children, &path, spans, index, source, queues);
+            }
+            Block::CodeBlock(b) => {
+                let (attr, _) = &**b;
+                if let Some(span) = resolve_node_span(spans, &path, &[]) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.codeblocks.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry(&attr.id, "code-block", "pre", start_line, end_line);
+                }
+            }
+            Block::Table(table) => {
+                if let Some(span) = resolve_node_span(spans, &path, &[]) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.tables.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry(&table.attr.id, "table", "table", start_line, end_line);
+                }
+                // Match `NodeRef::children` order: caption at 0, cells at 1..
+                let caption_path = path.child(0);
+                collect_block_annotations(
+                    &table.caption.long,
+                    &caption_path,
+                    spans,
+                    index,
+                    source,
+                    queues,
+                );
+                let rows = table
+                    .head
+                    .rows
+                    .iter()
+                    .chain(
+                        table
+                            .bodies
+                            .iter()
+                            .flat_map(|body| body.head.iter().chain(body.body.iter())),
+                    )
+                    .chain(table.foot.rows.iter());
+                let mut cell_idx: u32 = 1;
+                for row in rows {
+                    for cell in &row.cells {
+                        let cell_path = path.child(cell_idx);
+                        collect_block_annotations(
+                            &cell.content,
+                            &cell_path,
+                            spans,
+                            index,
+                            source,
+                            queues,
+                        );
+                        cell_idx = cell_idx.saturating_add(1);
+                    }
+                }
+            }
+            Block::Figure(b) => {
+                let (attr, caption, content) = &**b;
+                if let Some(span) = resolve_node_span(spans, &path, content) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.figures.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry(&attr.id, "figure", "figure", start_line, end_line);
+                }
+                // HTML5 renders figure body blocks before `<figcaption>`.
+                for (j, child) in content.iter().enumerate() {
+                    if let Ok(j_u32) = u32::try_from(j + 1) {
+                        collect_single_block(
+                            child,
+                            &path.child(j_u32),
+                            spans,
+                            index,
+                            source,
+                            queues,
+                        );
+                    }
+                }
+                let caption_path = path.child(0);
+                collect_block_annotations(
+                    &caption.long,
+                    &caption_path,
+                    spans,
+                    index,
+                    source,
+                    queues,
+                );
+            }
+            Block::Div(b) => {
+                let (attr, children) = &**b;
+                if let Some(span) = resolve_node_span(spans, &path, children) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.divs.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry(&attr.id, "div", "div", start_line, end_line);
+                }
+                collect_block_annotations(children, &path, spans, index, source, queues);
+            }
+            Block::LineBlock(_) => {
+                if let Some(span) = resolve_node_span(spans, &path, &[]) {
+                    let (start_line, end_line) = span_lines(index, source, span);
+                    queues.divs.push_back(BlockAnnotation {
+                        start_line,
+                        end_line,
+                    });
+                    queues.record_entry("", "div", "div", start_line, end_line);
+                }
+            }
+            Block::DefinitionList(items) => {
+                for (j, (_, defs)) in items.iter().enumerate() {
+                    let Ok(j_u32) = u32::try_from(j) else {
+                        continue;
+                    };
+                    let def_item_path = path.child(j_u32);
+                    for (k, def_blocks) in defs.iter().enumerate() {
+                        if let Ok(k_u32) = u32::try_from(k + 1) {
+                            let def_path = def_item_path.child(k_u32);
+                            collect_block_annotations(
+                                def_blocks, &def_path, spans, index, source, queues,
+                            );
+                        }
+                    }
+                }
+            }
+            Block::Plain(_) | Block::RawBlock(_) | Block::HorizontalRule => {}
+        }
+    }
+}
+
+fn collect_single_block(
+    block: &Block,
+    path: &NodePath,
+    spans: &SpanTable,
+    index: &LineIndex,
+    source: &str,
+    queues: &mut AnnotationQueues,
+) {
+    // Reuses `collect_block_annotations` on a 1-element slice with its exact path
+    // by passing `path.parent()`? Not if `path`'s last index != 0, so handle
+    // the direct block kinds that appear inside `<figure>` here.
+    match block {
+        Block::Para(inlines) => {
+            if para_renders_html(inlines)
+                && let Some(span) = resolve_node_span(spans, path, &[])
+            {
+                let (start_line, end_line) = span_lines(index, source, span);
+                queues.paras.push_back(BlockAnnotation {
+                    start_line,
+                    end_line,
+                });
+                queues.record_entry("", "paragraph", "p", start_line, end_line);
+            }
+        }
+        Block::Div(b) => {
+            let (attr, children) = &**b;
+            if let Some(span) = resolve_node_span(spans, path, children) {
+                let (start_line, end_line) = span_lines(index, source, span);
+                queues.divs.push_back(BlockAnnotation {
+                    start_line,
+                    end_line,
+                });
+                queues.record_entry(&attr.id, "div", "div", start_line, end_line);
+            }
+            collect_block_annotations(children, path, spans, index, source, queues);
+        }
+        Block::CodeBlock(b) => {
+            let (attr, _) = &**b;
+            if let Some(span) = resolve_node_span(spans, path, &[]) {
+                let (start_line, end_line) = span_lines(index, source, span);
+                queues.codeblocks.push_back(BlockAnnotation {
+                    start_line,
+                    end_line,
+                });
+                queues.record_entry(&attr.id, "code-block", "pre", start_line, end_line);
+            }
+        }
+        Block::BlockQuote(children) => {
+            if let Some(span) = resolve_node_span(spans, path, children) {
+                let (start_line, end_line) = span_lines(index, source, span);
+                queues.blockquotes.push_back(BlockAnnotation {
+                    start_line,
+                    end_line,
+                });
+                queues.record_entry("", "blockquote", "blockquote", start_line, end_line);
+            }
+            collect_block_annotations(children, path, spans, index, source, queues);
+        }
+        _ => {}
+    }
+}
+
+/// Annotates rendered preview HTML blocks with `data-source-line` and
+/// `data-source-line-end` (plus `data-wv-line` on headings) using Track C's
+/// [`SpanTable`] and [`LineIndex`], and returns the matching
+/// [`SourceMapEntry`] list for `GET /sourcemap`.
+///
+/// Strictly used by `weavon preview`; normal `weavon -t html` never calls this.
+pub(crate) fn annotate_with_source_map(
+    html: &str,
+    doc: &Pandoc,
+    spans: &SpanTable,
+    source: &str,
+) -> (String, Vec<SourceMapEntry>) {
+    if spans.is_empty() {
+        return annotate_headings_fallback(html, source);
+    }
+    let index = LineIndex::new(source);
+    let mut queues = AnnotationQueues::default();
+    collect_block_annotations(
+        &doc.blocks,
+        &NodePath::root(),
+        spans,
+        &index,
+        source,
+        &mut queues,
+    );
+    let annotated = inject_source_attributes(html, &mut queues);
+    (annotated, queues.entries)
+}
+
+/// Finds the byte index of the closing `>` of an HTML tag starting at `html[0] == '<'`,
+/// respecting single- and double-quoted attribute values.
+fn find_tag_end(html: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut i = 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn inject_source_attributes(html: &str, queues: &mut AnnotationQueues) -> String {
+    let mut out = String::with_capacity(html.len() + 48 * queues.entries.len());
+    let mut rest = html;
+    let mut skip_pre: usize = 0;
+    let mut skip_svg: usize = 0;
+    let mut skip_script: usize = 0;
+    let mut skip_style: usize = 0;
+    let mut skip_footnotes: usize = 0;
+
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+
+        // Copy HTML comments verbatim.
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->").map_or(rest.len(), |pos| pos + 3);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let Some(gt) = find_tag_end(rest) else {
+            out.push_str(rest);
+            return out;
+        };
+        let tag_slice = &rest[..=gt];
+        let inner = &rest[1..gt];
+        rest = &rest[gt + 1..];
+
+        let trimmed = inner.trim_start();
+        if let Some(closing) = trimmed.strip_prefix('/') {
+            let name_end = closing
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(closing.len());
+            let name = closing[..name_end].to_ascii_lowercase();
+            match name.as_str() {
+                "pre" => skip_pre = skip_pre.saturating_sub(1),
+                "svg" => skip_svg = skip_svg.saturating_sub(1),
+                "script" => skip_script = skip_script.saturating_sub(1),
+                "style" => skip_style = skip_style.saturating_sub(1),
+                "section" => skip_footnotes = skip_footnotes.saturating_sub(1),
+                _ => {}
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+
+        if trimmed.starts_with('!') || trimmed.starts_with('?') {
+            out.push_str(tag_slice);
+            continue;
+        }
+
+        let name_end = trimmed
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(trimmed.len());
+        let raw_name = &trimmed[..name_end];
+        let name = raw_name.to_ascii_lowercase();
+        let attrs_part = &trimmed[name_end..];
+        let self_closing = inner.trim_end().ends_with('/');
+
+        if skip_script > 0 {
+            if name == "script" && !self_closing {
+                skip_script += 1;
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+        if skip_style > 0 {
+            if name == "style" && !self_closing {
+                skip_style += 1;
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+        if skip_svg > 0 {
+            if name == "svg" && !self_closing {
+                skip_svg += 1;
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+        if skip_pre > 0 {
+            if name == "pre" && !self_closing {
+                skip_pre += 1;
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+        if skip_footnotes > 0 {
+            if name == "section" && !self_closing {
+                skip_footnotes += 1;
+            }
+            out.push_str(tag_slice);
+            continue;
+        }
+
+        if name == "section"
+            && !self_closing
+            && (attrs_part.contains(r#"id="footnotes""#)
+                || attrs_part.contains(r#"class="footnotes"#))
+        {
+            skip_footnotes += 1;
+            out.push_str(tag_slice);
+            continue;
+        }
+
+        if name == "script" && !self_closing {
+            skip_script += 1;
+            out.push_str(tag_slice);
+            continue;
+        }
+        if name == "style" && !self_closing {
+            skip_style += 1;
+            out.push_str(tag_slice);
+            continue;
+        }
+        if name == "svg" && !self_closing {
+            skip_svg += 1;
+            out.push_str(tag_slice);
+            continue;
+        }
+
+        let is_synthetic_div = name == "div"
+            && (attrs_part.contains(r#"class="sourceCode""#)
+                || attrs_part.contains(r#"class="sourceCode "#)
+                || attrs_part.contains(r#"class="callout-title""#));
+
+        let (annotation, is_heading) = match name.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => (queues.headings.pop_front(), true),
+            "p" => (queues.paras.pop_front(), false),
+            "li" => (queues.items.pop_front(), false),
+            "blockquote" => (queues.blockquotes.pop_front(), false),
+            "pre" => {
+                if !self_closing {
+                    skip_pre += 1;
+                }
+                (queues.codeblocks.pop_front(), false)
+            }
+            "table" => (queues.tables.pop_front(), false),
+            "figure" => (queues.figures.pop_front(), false),
+            "div" if !is_synthetic_div => (queues.divs.pop_front(), false),
+            _ => (None, false),
+        };
+
+        if let Some(ann) = annotation {
+            let prefix_len = 1 + (trimmed.as_ptr() as usize - inner.as_ptr() as usize) + name_end;
+            out.push_str(&tag_slice[..prefix_len]);
+            out.push_str(&format!(
+                r#" data-source-line="{}" data-source-line-end="{}""#,
+                ann.start_line, ann.end_line
+            ));
+            if is_heading {
+                out.push_str(&format!(r#" data-wv-line="{}""#, ann.start_line));
+            }
+            out.push_str(&tag_slice[prefix_len..]);
+        } else {
+            out.push_str(tag_slice);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Fallback heading-only annotator used when a reader does not record source spans.
+fn annotate_headings_fallback(html: &str, source: &str) -> (String, Vec<SourceMapEntry>) {
+    let index = LineIndex::new(source);
     let heads = crate::lsp::headings(source);
-    let mut out = String::with_capacity(html.len() + 24 * heads.len());
+    let mut out = String::with_capacity(html.len() + 48 * heads.len());
+    let mut entries = Vec::with_capacity(heads.len());
     let mut rest = html;
     let mut lines = heads.iter().map(|heading| {
         u32::try_from(heading.start)
@@ -507,6 +1621,7 @@ fn annotate(html: &str, source: &str) -> String {
             .and_then(|start| index.line_col(source, start))
             .map_or(1, |at| at.line)
     });
+    let mut idx = 0usize;
     while let Some(at) = rest.find("<h") {
         let tag = rest.as_bytes().get(at + 2..at + 4);
         out.push_str(&rest[..at + 2]);
@@ -515,29 +1630,54 @@ fn annotate(html: &str, source: &str) -> String {
             && let Some(line) = lines.next()
         {
             out.push(char::from(level));
-            out.push_str(&format!(r#" data-wv-line="{line}""#));
+            out.push_str(&format!(
+                r#" data-source-line="{line}" data-source-line-end="{line}" data-wv-line="{line}""#
+            ));
             rest = &rest[1..];
+            entries.push(SourceMapEntry {
+                id: format!("wv-block-{idx}"),
+                kind: "heading",
+                tag: heading_tag(i64::from(level - b'0')),
+                start_line: line,
+                end_line: line,
+            });
+            idx += 1;
         }
     }
     out.push_str(rest);
-    out
+    (out, entries)
 }
 
-const SCRIPT: &str = r#"(()=>{const f=document.getElementById('preview-frame'),u=F=='pdf'?'/document.pdf':'/content';const go=()=>{const s=new WebSocket('ws://'+location.host+'/ws');s.onmessage=e=>{const d=JSON.parse(e.data);if(d.type=='reload')f.src=u+'?v='+d.version};s.onclose=()=>setTimeout(go,500)};go()})();"#;
+const SCRIPT: &str = r#"(()=>{const f=document.getElementById('preview-frame'),u=F=='pdf'?'/document.pdf':'/content',tb=document.getElementById('wv-sync-toggle'),st=document.getElementById('wv-line-status');let syncOn=true,suppressUntil=0,scrollTimer=null,lastSent='';if(tb)tb.addEventListener('click',()=>{syncOn=!syncOn;tb.textContent=syncOn?'Sync: ON':'Sync: OFF';tb.setAttribute('aria-pressed',String(syncOn))});const setLine=l=>{if(st)st.textContent='Line '+l};const sendCursor=(line,endLine,jump)=>{if(!syncOn&&!jump)return;if(!jump&&Date.now()<suppressUntil)return;const key=line+':'+endLine+':'+(jump?1:0);if(!jump&&key===lastSent)return;lastSent=key;setLine(line);fetch('/cursor',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line:line,endLine:endLine,source:'preview',jump:Boolean(jump)})}).catch(()=>{})};const scrollToLine=line=>{if(!syncOn||!line)return;suppressUntil=Date.now()+400;setLine(line);try{const doc=f.contentDocument,win=f.contentWindow;if(doc&&win){const els=Array.from(doc.querySelectorAll('[data-source-line]'));let best=null;for(const el of els){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<=line&&line<=e){best={el,s,e};break}if(s<=line)best={el,s,e}}if(best){const span=Math.max(1,best.e-best.s),ratio=Math.max(0,Math.min(1,(line-best.s)/span)),rect=best.el.getBoundingClientRect(),top=rect.top+win.scrollY+ratio*rect.height;win.scrollTo({top:Math.max(0,top),behavior:'smooth'});return}}}catch(_){}fetch('/sourcemap').then(r=>r.ok?r.json():null).then(sm=>{if(!sm||!sm.blocks)return;let m=null;for(const b of sm.blocks){if(b.startLine<=line&&line<=b.endLine){m=b;break}if(b.startLine<=line)m=b}if(m&&m.id&&!m.id.startsWith('wv-block-'))setLine(line+' (#'+m.id+')')}).catch(()=>{})};const bindFrame=()=>{if(F==='pdf')return;try{const doc=f.contentDocument,win=f.contentWindow;if(!doc||!win)return;const els=Array.from(doc.querySelectorAll('[data-source-line]'));if(!els.length)return;const visible=new Set();const reportVisible=()=>{if(Date.now()<suppressUntil)return;let minL=Infinity,maxL=0;const pool=visible.size?Array.from(visible):els;for(const el of pool){const r=el.getBoundingClientRect();if(r.bottom>0&&r.top<win.innerHeight){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<minL)minL=s;if(e>maxL)maxL=e}}if(minL!==Infinity)sendCursor(minL,Math.max(minL,maxL),false)};if(typeof IntersectionObserver!=='undefined'){const io=new IntersectionObserver(entries=>{for(const en of entries){if(en.isIntersecting)visible.add(en.target);else visible.delete(en.target)}reportVisible()},{root:null,threshold:0.05});for(const el of els)io.observe(el)}win.addEventListener('scroll',()=>{if(Date.now()<suppressUntil)return;if(scrollTimer)clearTimeout(scrollTimer);scrollTimer=setTimeout(reportVisible,80)},{passive:true});doc.addEventListener('click',e=>{if(!e.altKey&&!e.metaKey)return;const t=e.target&&e.target.closest?e.target.closest('[data-source-line]'):null;if(!t)return;e.preventDefault();const s=parseInt(t.getAttribute('data-source-line'),10),end=parseInt(t.getAttribute('data-source-line-end')||s,10);if(s>=1)sendCursor(s,Math.max(s,end),true)})}catch(_){}};f.addEventListener('load',bindFrame);const handleMsg=d=>{if(d.type==='reload')f.src=u+'?v='+d.version;else if(d.type==='scroll')scrollToLine(d.line)};const goWs=()=>{const s=new WebSocket('ws://'+location.host+'/ws');s.onmessage=e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}};s.onclose=()=>setTimeout(goWs,500)};goWs();if(typeof EventSource!=='undefined'){const es=new EventSource('/events');es.addEventListener('reload',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}});es.addEventListener('scroll',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}})}})();"#;
 
-/// Returns the page for a format: a frame for the document and the script
-/// that reloads the frame. The HTML frame is a sandbox without scripts;
-/// the slide frame permits scripts in an opaque origin only.
+/// Returns the page for a format: a subtle sync toolbar, a sandboxed frame for
+/// the document, and the client script for live reload and bidirectional scroll
+/// synchronization. The HTML frame uses `sandbox="allow-same-origin"` without
+/// scripts so the trusted shell can inspect `[data-source-line]` elements while
+/// the document itself can execute zero JavaScript; the slide frame permits
+/// scripts in an opaque origin only.
 fn shell(format: PreviewFormat) -> String {
     let frame = match format {
         PreviewFormat::Pdf => r#"<iframe id="preview-frame" src="/document.pdf"></iframe>"#,
         PreviewFormat::Slides => {
             r#"<iframe id="preview-frame" sandbox="allow-scripts" src="/content"></iframe>"#
         }
-        PreviewFormat::Html => r#"<iframe id="preview-frame" sandbox src="/content"></iframe>"#,
+        PreviewFormat::Html => {
+            r#"<iframe id="preview-frame" sandbox="allow-same-origin" src="/content"></iframe>"#
+        }
+    };
+    let toolbar = if format == PreviewFormat::Html {
+        r#"<div id="wv-toolbar" role="toolbar" aria-label="Preview sync"><button id="wv-sync-toggle" type="button" aria-pressed="true">Sync: ON</button><span id="wv-line-status">Line 1</span></div>"#
+    } else {
+        ""
+    };
+    let frame_height = if format == PreviewFormat::Html {
+        "calc(100vh - 28px)"
+    } else {
+        "100vh"
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Weavon preview</title><style>html,body{{margin:0;height:100%}}iframe{{display:block;border:0;width:100%;height:100vh}}</style></head><body>{frame}<script>const F='{}';{SCRIPT}</script></body></html>",
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Weavon preview</title><style>html,body{{margin:0;height:100%;font:12px/1.4 system-ui,-apple-system,sans-serif}}#wv-toolbar{{height:28px;padding:0 10px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}}#wv-sync-toggle{{border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:1px 8px;font:inherit;cursor:pointer}}iframe{{display:block;border:0;width:100%;height:{frame_height}}}</style></head><body>{toolbar}{frame}<script>const F='{}';{SCRIPT}</script></body></html>",
         format.name()
     )
 }
@@ -551,17 +1691,20 @@ mod tests {
 
     #[test]
     fn annotates_headings_with_source_lines() {
-        let html = annotate(
+        let (html, entries) = annotate_headings_fallback(
             "<h1 id=\"a\">A</h1>\n<p>x</p>\n<h2>B</h2><hr>",
             "# A\n\nx\n\nB\n-\n",
         );
         assert_eq!(
             html,
-            "<h1 data-wv-line=\"1\" id=\"a\">A</h1>\n<p>x</p>\n<h2 data-wv-line=\"5\">B</h2><hr>"
+            "<h1 data-source-line=\"1\" data-source-line-end=\"1\" data-wv-line=\"1\" id=\"a\">A</h1>\n<p>x</p>\n<h2 data-source-line=\"5\" data-source-line-end=\"5\" data-wv-line=\"5\">B</h2><hr>"
         );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].start_line, 1);
+        assert_eq!(entries[1].start_line, 5);
     }
 
-    fn get(addr: SocketAddr, request: &str) -> String {
+    fn request_raw(addr: SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -572,6 +1715,18 @@ mod tests {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    fn post_json(addr: SocketAddr, path: &str, body: &str) -> String {
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        request_raw(addr, &req)
+    }
+
+    fn response_body(raw: &str) -> &str {
+        raw.split_once("\r\n\r\n").map_or("", |(_, b)| b)
+    }
+
     fn masked(opcode: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
         let mask = [9, 8, 7, 6];
         let mut frame = vec![(u8::from(fin) << 7) | opcode, 0x80 | payload.len() as u8];
@@ -580,14 +1735,18 @@ mod tests {
         frame
     }
 
-    fn preview(format: PreviewFormat) -> PreviewHandle {
+    fn preview_with_from(from: Option<&str>, format: PreviewFormat) -> PreviewHandle {
         start_preview(PreviewConfig {
             input: None,
-            from: Some("markdown".into()),
+            from: from.map(str::to_owned),
             format,
             addr: "127.0.0.1:0".into(),
         })
         .unwrap()
+    }
+
+    fn preview(format: PreviewFormat) -> PreviewHandle {
+        preview_with_from(Some("markdown"), format)
     }
 
     #[test]
@@ -599,28 +1758,311 @@ mod tests {
         );
         assert_eq!(handle.version(), 1);
         let addr = handle.local_addr();
-        let page = get(addr, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let page = request_raw(addr, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
-        // The page holds a sandbox frame, never the document itself.
+        // The page holds a same-origin no-script sandbox frame, never the document itself.
         assert!(
-            page.contains(r#"<iframe id="preview-frame" sandbox src="/content">"#),
+            page.contains(
+                r#"<iframe id="preview-frame" sandbox="allow-same-origin" src="/content">"#
+            ),
             "{page}"
         );
+        for forbidden in [
+            "allow-scripts",
+            "allow-forms",
+            "allow-popups",
+            "allow-top-navigation",
+        ] {
+            assert!(
+                !page.contains(forbidden),
+                "HTML shell must not contain {forbidden}: {page}"
+            );
+        }
         assert!(!page.contains("Hello") && !page.contains("innerHTML"));
-        let content = get(addr, "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        assert!(content.contains("data-wv-line=\"1\"") && content.contains("Hello"));
+        // Client JS has echo-suppression guard, IntersectionObserver, proportional
+        // interpolation, Alt/Cmd+Click jump, and toolbar sync toggle.
+        assert!(page.contains("suppressUntil"), "{page}");
+        assert!(page.contains("IntersectionObserver"), "{page}");
+        assert!(page.contains("wv-sync-toggle"), "{page}");
+        assert!(
+            page.contains("altKey") && page.contains("metaKey"),
+            "{page}"
+        );
+        assert!(page.contains("EventSource('/events')"), "{page}");
+
+        let content = request_raw(addr, "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(
+            content.contains("data-wv-line=\"1\"")
+                && content.contains("data-source-line=\"1\"")
+                && content.contains("data-source-line-end=\"1\"")
+                && content.contains("Hello"),
+            "{content}"
+        );
         assert!(
             content.contains(&format!("Content-Security-Policy: {DOCUMENT_CSP}\r\n")),
             "{content}"
         );
         assert!(
-            DOCUMENT_CSP.starts_with("default-src 'none';") && !DOCUMENT_CSP.contains("script-src")
+            DOCUMENT_CSP.starts_with("default-src 'none';")
+                && DOCUMENT_CSP.contains("script-src 'none'")
+                && DOCUMENT_CSP.contains("object-src 'none'")
+                && DOCUMENT_CSP.contains("base-uri 'none'")
+                && DOCUMENT_CSP.contains("sandbox allow-same-origin")
+                && !DOCUMENT_CSP.contains("allow-scripts"),
+            "{DOCUMENT_CSP}"
         );
         assert!(
-            get(addr, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n").starts_with("HTTP/1.1 403")
+            request_raw(addr, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n")
+                .starts_with("HTTP/1.1 403")
         );
         let twice = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1\r\nOrigin: http://127.0.0.1\r\n\r\n";
-        assert!(get(addr, twice).starts_with("HTTP/1.1 403"));
+        assert!(request_raw(addr, twice).starts_with("HTTP/1.1 403"));
+        handle.shutdown();
+    }
+
+    #[test]
+    fn annotates_blocks_across_markdown_latex_html_and_typst_without_affecting_normal_html() {
+        let md = "# Title\n\nFirst para\nsecond line.\n\n- item one\n- item two\n\n> quoted line\n\n```rust\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![cap](img.png)\n\n::: note\nInside div.\n:::\n";
+        let handle = preview_with_from(Some("markdown"), PreviewFormat::Html);
+        handle.update("doc.md", md);
+        let addr = handle.local_addr();
+        let content = request_raw(addr, "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let body = response_body(&content);
+        assert!(
+            body.contains(r#"<h1 data-source-line="1" data-source-line-end="1""#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<p data-source-line="3" data-source-line-end="4">"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<li data-source-line="6" data-source-line-end="6">"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<li data-source-line="7" data-source-line-end="7">"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<blockquote data-source-line="9" data-source-line-end="9">"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<pre data-source-line="11" data-source-line-end="13""#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<table data-source-line="15" data-source-line-end="17""#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<figure data-source-line="19" data-source-line-end="19""#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<div data-source-line="21" data-source-line-end="23""#),
+            "{body}"
+        );
+
+        let sm_raw = request_raw(addr, "GET /sourcemap HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(sm_raw.starts_with("HTTP/1.1 200"), "{sm_raw}");
+        let sm: serde_json::Value = serde_json::from_str(response_body(&sm_raw)).unwrap();
+        assert_eq!(sm["file"], "doc.md");
+        assert!(sm["blocks"].as_array().unwrap().len() >= 9);
+        handle.shutdown();
+
+        // Normal `weavon -t html` conversion has ZERO `data-source-line` attributes!
+        let mut normal_cx = Context::pure();
+        normal_cx.set_compat_mode(CompatMode::Native);
+        let mut opts = PipelineOptions::new(CompatMode::Native, "html");
+        opts.from = Some("markdown".into());
+        let normal = convert_bytes(md.as_bytes(), Some("doc.md"), &opts, &mut normal_cx).unwrap();
+        let normal_html = String::from_utf8(normal.output.into_bytes()).unwrap();
+        assert!(!normal_html.contains("data-source-line"), "{normal_html}");
+
+        // LaTeX input
+        let tex = "\\section{Intro}\n\nParagraph text.\n\n\\begin{quote}\nQuoted.\n\\end{quote}\n\n\\begin{verbatim}\nfn x() {}\n\\end{verbatim}\n";
+        let tex_h = preview_with_from(Some("latex"), PreviewFormat::Html);
+        tex_h.update("doc.tex", tex);
+        let tex_body = request_raw(
+            tex_h.local_addr(),
+            "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(
+            tex_body.contains(r#"<h1 data-source-line="1" data-source-line-end="1""#),
+            "{tex_body}"
+        );
+        assert!(
+            tex_body.contains(r#"<p data-source-line="3" data-source-line-end="3">"#),
+            "{tex_body}"
+        );
+        assert!(
+            tex_body.contains(r#"<blockquote data-source-line="5" data-source-line-end="7">"#),
+            "{tex_body}"
+        );
+        assert!(
+            tex_body.contains(r#"<pre data-source-line="9" data-source-line-end="11""#),
+            "{tex_body}"
+        );
+        tex_h.shutdown();
+
+        // HTML input
+        let html_src = "<h1>Head</h1>\n<p>Body para.</p>\n<ul>\n<li>Item A</li>\n</ul>\n<blockquote><p>Q</p></blockquote>\n";
+        let html_h = preview_with_from(Some("html"), PreviewFormat::Html);
+        html_h.update("doc.html", html_src);
+        let html_body = request_raw(
+            html_h.local_addr(),
+            "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(
+            html_body.contains(r#"<h1 data-source-line="1" data-source-line-end="1""#),
+            "{html_body}"
+        );
+        assert!(
+            html_body.contains(r#"<p data-source-line="2" data-source-line-end="2">"#),
+            "{html_body}"
+        );
+        assert!(
+            html_body.contains(r#"<li data-source-line="4" data-source-line-end="4">"#),
+            "{html_body}"
+        );
+        assert!(
+            html_body.contains(r#"<blockquote data-source-line="6" data-source-line-end="6">"#),
+            "{html_body}"
+        );
+        html_h.shutdown();
+
+        // Typst input
+        let typ_src = "= Heading\n\nTypst para.\n\n- first\n- second\n\n```rust\nlet a = 1;\n```\n";
+        let typ_h = preview_with_from(Some("typst"), PreviewFormat::Html);
+        typ_h.update("doc.typ", typ_src);
+        let typ_body = request_raw(
+            typ_h.local_addr(),
+            "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(
+            typ_body.contains(r#"<h1 data-source-line="1" data-source-line-end="1""#),
+            "{typ_body}"
+        );
+        assert!(
+            typ_body.contains(r#"<p data-source-line="3" data-source-line-end="3">"#),
+            "{typ_body}"
+        );
+        assert!(
+            typ_body.contains(r#"<li data-source-line="5" data-source-line-end="5">"#),
+            "{typ_body}"
+        );
+        assert!(
+            typ_body.contains(r#"<pre data-source-line="8" data-source-line-end="10""#),
+            "{typ_body}"
+        );
+        typ_h.shutdown();
+    }
+
+    #[test]
+    fn bidirectional_sync_and_cursor_endpoints_deliver_sse_and_reject_bad_json() {
+        let handle = preview(PreviewFormat::Html);
+        handle.update("notes.md", "# One\n\nLine three\nline four.\n");
+        let addr = handle.local_addr();
+
+        // Open an SSE subscriber on `/events`.
+        let mut sse_stream = TcpStream::connect(addr).unwrap();
+        sse_stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            sse_stream,
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+
+        let read_until_contains = |stream: &mut TcpStream, needle: &str| -> String {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 256];
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    let s = String::from_utf8_lossy(&buf);
+                    if s.contains(needle) {
+                        return s.into_owned();
+                    }
+                }
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        };
+
+        let connected = read_until_contains(&mut sse_stream, "event: connected");
+        assert!(
+            connected.starts_with("HTTP/1.1 200 OK") && connected.contains("text/event-stream"),
+            "{connected}"
+        );
+
+        // Editor -> Preview: POST /sync delivers SSE `event: scroll`
+        let sync_res = post_json(addr, "/sync", r#"{"line":4,"file":"notes.md"}"#);
+        assert!(sync_res.starts_with("HTTP/1.1 200"), "{sync_res}");
+        let sync_json: serde_json::Value = serde_json::from_str(response_body(&sync_res)).unwrap();
+        assert_eq!(sync_json["ok"], true);
+        assert_eq!(sync_json["line"], 4);
+
+        let sse_scroll = read_until_contains(&mut sse_stream, "event: scroll");
+        assert!(
+            sse_scroll.contains("event: scroll") && sse_scroll.contains(r#""line":4"#),
+            "{sse_scroll}"
+        );
+
+        // Alias POST /scroll also works
+        let scroll_res = post_json(addr, "/scroll", r#"{"line":2}"#);
+        assert!(scroll_res.starts_with("HTTP/1.1 200"), "{scroll_res}");
+
+        // Preview -> Editor: POST /cursor updates GET /cursor and delivers SSE `event: cursor`
+        let cursor_res = post_json(
+            addr,
+            "/cursor",
+            r#"{"line":3,"endLine":4,"source":"preview","jump":true}"#,
+        );
+        assert!(cursor_res.starts_with("HTTP/1.1 200"), "{cursor_res}");
+        let cursor_get = request_raw(addr, "GET /cursor HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(cursor_get.starts_with("HTTP/1.1 200"), "{cursor_get}");
+        let cursor_json: serde_json::Value =
+            serde_json::from_str(response_body(&cursor_get)).unwrap();
+        assert_eq!(cursor_json["line"], 3);
+        assert_eq!(cursor_json["endLine"], 4);
+        assert_eq!(cursor_json["source"], "preview");
+        assert_eq!(cursor_json["jump"], true);
+        assert_eq!(cursor_json["seq"], 1);
+
+        let sse_cursor = read_until_contains(&mut sse_stream, "event: cursor");
+        assert!(
+            sse_cursor.contains("event: cursor")
+                && sse_cursor.contains(r#""line":3"#)
+                && sse_cursor.contains(r#""endLine":4"#),
+            "{sse_cursor}"
+        );
+
+        // Malformed JSON and invalid line values are rejected with 400 Bad Request
+        for (path, bad) in [
+            ("/sync", "{"),
+            ("/sync", r#"[]"#),
+            ("/sync", r#"{"line":0}"#),
+            ("/sync", r#"{"line":-5}"#),
+            ("/sync", r#"{"line":"3"}"#),
+            ("/sync", r#"{}"#),
+            ("/cursor", "not-json"),
+            ("/cursor", r#"{"line":0}"#),
+            ("/cursor", r#"{"line":5,"endLine":3}"#),
+        ] {
+            let res = post_json(addr, path, bad);
+            assert!(
+                res.starts_with("HTTP/1.1 400"),
+                "{path} with {bad} returned: {res}"
+            );
+        }
+
         handle.shutdown();
     }
 
@@ -640,7 +2082,7 @@ mod tests {
         let handle = preview(PreviewFormat::Pdf);
         handle.update("", "# Title\n\nText.\n");
         let addr = handle.local_addr();
-        let pdf = get(
+        let pdf = request_raw(
             addr,
             "GET /document.pdf HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
@@ -650,7 +2092,7 @@ mod tests {
             &pdf[..pdf.len().min(200)]
         );
         handle.state.set_page(error_page("render <failed>"));
-        let error = get(
+        let error = request_raw(
             addr,
             "GET /document.pdf HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
@@ -665,9 +2107,9 @@ mod tests {
         let handle = preview(PreviewFormat::Html);
         let addr = handle.local_addr();
         let bad = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: c2hvcnQ=\r\n\r\n";
-        assert!(get(addr, bad).starts_with("HTTP/1.1 400"));
+        assert!(request_raw(addr, bad).starts_with("HTTP/1.1 400"));
         let no_version = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
-        assert!(get(addr, no_version).starts_with("HTTP/1.1 400"));
+        assert!(request_raw(addr, no_version).starts_with("HTTP/1.1 400"));
 
         let open = || {
             let mut stream = TcpStream::connect(addr).unwrap();
@@ -712,5 +2154,141 @@ mod tests {
             let mut byte = [0];
             assert_eq!(stream.read(&mut byte).unwrap_or(0), 0);
         }
+    }
+
+    #[test]
+    fn websocket_relay_sanitizes_carriage_returns_in_sse_stream() {
+        let handle = preview(PreviewFormat::Html);
+        handle.update("doc.md", "# Title\n\nBody.\n");
+        let addr = handle.local_addr();
+
+        // Open an SSE subscriber on `/events`.
+        let mut sse_stream = TcpStream::connect(addr).unwrap();
+        sse_stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            sse_stream,
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let mut head_buf = Vec::new();
+        let mut chunk = [0u8; 256];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(n) = sse_stream.read(&mut chunk)
+                && n > 0
+            {
+                head_buf.extend_from_slice(&chunk[..n]);
+                if String::from_utf8_lossy(&head_buf).contains("event: connected") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&head_buf).contains("event: connected"),
+            "{}",
+            String::from_utf8_lossy(&head_buf)
+        );
+
+        // Open a WebSocket client and send a scroll payload containing `\r\r` SSE injection.
+        let mut ws_client = TcpStream::connect(addr).unwrap();
+        ws_client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            ws_client,
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .unwrap();
+        let mut ws_head = Vec::new();
+        while !ws_head.ends_with(b"\r\n\r\n") {
+            let mut b = [0];
+            assert_eq!(ws_client.read(&mut b).unwrap(), 1);
+            ws_head.push(b[0]);
+        }
+        assert!(ws_head.starts_with(b"HTTP/1.1 101"));
+
+        let evil = br#"{"type":"scroll","line":2,"x":"a"}"#;
+        let mut injected = Vec::from(&evil[..evil.len() - 2]);
+        injected.extend_from_slice(b"\r\revent: forged\rdata: pwned\"}");
+        let frame = masked(ws::TEXT, true, &injected);
+        ws_client.write_all(&frame).unwrap();
+
+        let mut sse_buf = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(n) = sse_stream.read(&mut chunk)
+                && n > 0
+            {
+                sse_buf.extend_from_slice(&chunk[..n]);
+                if String::from_utf8_lossy(&sse_buf).contains("pwned") {
+                    break;
+                }
+            }
+        }
+        let received = String::from_utf8_lossy(&sse_buf);
+        assert!(received.contains("event: scroll\ndata: "), "{received:?}");
+        assert!(
+            !received.contains('\r'),
+            "SSE relay leaked CR: {received:?}"
+        );
+        assert!(
+            !received.contains("\nevent: forged"),
+            "SSE relay allowed forged event boundary: {received:?}"
+        );
+        handle.shutdown();
+    }
+
+    #[test]
+    fn sse_subscriber_cap_returns_503_without_starving_http_endpoints() {
+        let handle = preview(PreviewFormat::Html);
+        handle.update("doc.md", "# Cap Test\n");
+        let addr = handle.local_addr();
+
+        let mut streams = Vec::with_capacity(MAX_SSE_CLIENTS);
+        for _ in 0..MAX_SSE_CLIENTS {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(
+                s,
+                "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n"
+            )
+            .unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 256];
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(n) = s.read(&mut chunk)
+                    && n > 0
+                {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if String::from_utf8_lossy(&buf).contains("event: connected") {
+                        break;
+                    }
+                }
+            }
+            assert!(
+                String::from_utf8_lossy(&buf).contains("event: connected"),
+                "subscriber did not connect"
+            );
+            streams.push(s);
+        }
+
+        // The next SSE connection is rejected with 503.
+        let overflow = request_raw(
+            addr,
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n",
+        );
+        assert!(overflow.starts_with("HTTP/1.1 503"), "{overflow}");
+
+        // Regular endpoints remain responsive and are never starved.
+        let content = request_raw(addr, "GET /content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(content.starts_with("HTTP/1.1 200"), "{content}");
+        let sync = post_json(addr, "/sync", r#"{"line":1}"#);
+        assert!(sync.starts_with("HTTP/1.1 200"), "{sync}");
+
+        drop(streams);
+        handle.shutdown();
     }
 }
