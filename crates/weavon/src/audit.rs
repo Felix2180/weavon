@@ -304,7 +304,10 @@ pub struct LossReport {
 impl LossReport {
     /// Makes a report. A writer event about a resource that a reader event
     /// already reports as missing goes, so that one missing image gives one
-    /// event.
+    /// event. A writer event about dropped raw content goes when an event of
+    /// the document tree already reports a dropped raw element, so that one
+    /// raw block gives one event. Each tree event pairs with one writer
+    /// event, so a writer event with no pair stays.
     pub fn new(
         source_format: impl Into<String>,
         target_format: impl Into<String>,
@@ -317,7 +320,7 @@ impl LossReport {
             })
             .filter_map(|event| event.subject.clone())
             .collect();
-        let events = events
+        let events: Vec<LossEvent> = events
             .into_iter()
             .filter(|event| {
                 event.origin != LossOrigin::Writer
@@ -328,6 +331,7 @@ impl LossReport {
                         .is_none_or(|subject| !missing.contains(subject))
             })
             .collect();
+        let events = drop_paired_raw_events(events);
         LossReport {
             source_format: source_format.into(),
             target_format: target_format.into(),
@@ -535,6 +539,47 @@ fn fold_log_message(message: &LogMessage) -> Option<LossEvent> {
         _ => return None,
     };
     Some(event)
+}
+
+/// Removes each writer event about dropped raw content that pairs with a
+/// tree event about a dropped raw element. A tree event pairs first with a
+/// writer event whose code names its raw format (`html` in
+/// `W_PDF_RAW_HTML_IGNORED`), else with any writer event.
+fn drop_paired_raw_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
+    let is_raw = |event: &LossEvent| {
+        event.category == LossCategory::RawContent && event.severity == LossSeverity::Dropped
+    };
+    let mut drop = vec![false; events.len()];
+    let tree: Vec<&LossEvent> = events
+        .iter()
+        .filter(|event| is_raw(event) && event.origin == LossOrigin::Target)
+        .collect();
+    for target in tree {
+        let format = target
+            .subject
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let candidates = || {
+            events.iter().enumerate().filter(|(index, event)| {
+                !drop[*index] && is_raw(event) && event.origin == LossOrigin::Writer
+            })
+        };
+        let pair = candidates()
+            .find(|(_, event)| {
+                !format.is_empty() && event.code.to_ascii_uppercase().contains(&format)
+            })
+            .or_else(|| candidates().next())
+            .map(|(index, _)| index);
+        if let Some(index) = pair {
+            drop[index] = true;
+        }
+    }
+    events
+        .into_iter()
+        .zip(drop)
+        .filter_map(|(event, drop)| (!drop).then_some(event))
+        .collect()
 }
 
 fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {

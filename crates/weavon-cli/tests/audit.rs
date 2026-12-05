@@ -665,3 +665,15 @@ fn an_embedded_docx_image_is_not_missing() {
     let (report, _) = audit_json(&work, &["pic.docx", "--to", "html"]);
     assert_eq!(report["summary"]["events"], 0, "{report}");
 }
+
+/// Regression: one dropped raw HTML block counted as two drops for PDF: the
+/// tree event and the diagnostic of the embedded PDF writer.
+#[test]
+fn one_dropped_raw_block_counts_once() {
+    let work = Work::new("raw-once");
+    work.write("doc.md", "```{=html}\n<section>Keep</section>\n```\n");
+    let (report, _) = audit_json(&work, &["-t", "pdf", "doc.md"]);
+    assert_eq!(report["summary"]["dropped"], 1, "{report}");
+    assert_eq!(report["summary"]["events"], 1, "{report}");
+    assert_eq!(report["events"][0]["code"], "raw-block-dropped", "{report}");
+}

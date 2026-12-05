@@ -431,6 +431,39 @@ fn a_writer_event_of_a_missing_image_goes_when_the_reader_reports_it() {
     assert_eq!(report.events[1].subject.as_deref(), Some("other.png"));
 }
 
+/// Regression: one dropped raw HTML block gave a tree event and a writer
+/// event, so the audit counted two drops.
+#[test]
+fn a_writer_raw_event_pairs_with_one_tree_event() {
+    let raw = |code: &str, origin, subject: Option<&str>| {
+        let event = LossEvent::new(
+            code,
+            LossSeverity::Dropped,
+            LossCategory::RawContent,
+            origin,
+            "raw",
+        );
+        match subject {
+            Some(subject) => event.with_subject(subject),
+            None => event,
+        }
+    };
+    let report = LossReport::new(
+        "markdown",
+        "pdf",
+        vec![
+            raw("raw-block-dropped", LossOrigin::Target, Some("html")),
+            raw("W_PDF_RAW_TEX_IGNORED", LossOrigin::Writer, None),
+            raw("W_PDF_RAW_HTML_IGNORED", LossOrigin::Writer, None),
+        ],
+    );
+    assert_eq!(
+        codes(&report.events),
+        ["raw-block-dropped", "W_PDF_RAW_TEX_IGNORED"]
+    );
+    assert_eq!(report.summary().dropped, 2);
+}
+
 #[test]
 fn element_counts_need_a_tag_boundary() {
     let xml = "<w:ins w:id=\"1\"/><w:instrText>x</w:instrText><w:ins>";
