@@ -1,12 +1,12 @@
 <p align="center">
   <a href="https://weavon.org/">
-    <img src="assets/weavon-cover.png" width="840" alt="Weavon v0.2.0 monochrome panda cover: Pandoc 3.13 in one 9.26 MB Rust binary, 15-50x faster, 99.93% parity, weavon.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/weavon-banner-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/weavon-banner-light.png">
+      <img src="assets/weavon-banner-light.png" width="840" alt="weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust">
+    </picture>
   </a>
 </p>
-
-<h1 align="center">Weavon</h1>
-
-<p align="center"><strong>Fast Rust drop-in replacement for Pandoc 3.13.</strong><br>15.3x to 49.7x the speed of Pandoc 3.13 on 1 MB inputs. One 9.26 MB stripped ARM64 binary.</p>
 
 <p align="center">
   <a href="https://weavon.org/"><strong>Website</strong></a> ·

@@ -42,7 +42,7 @@ REPO = D.REPO_URL
 RELEASES = f"{REPO}/releases"
 INTEGRATIONS = f"{REPO}/blob/main/docs/INTEGRATIONS.md"
 OG_IMAGE = f"{ORIGIN}assets/og-card.png"
-OG_ALT = "Weavon v0.2.0 monochrome black and white panda head in profile on obsidian, beside Pandoc 3.13 in 9.26 MB Rust, 15-50x faster, and weavon.org."
+OG_ALT = "Weavon v0.2.0 monochrome card: weavon, Drop-in Pandoc 3.13 in 9.26 MB of Rust, five folded format sheets, 15.3x to 49.7x faster, 99.93% parity, and weavon.org."
 LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
 INDEXNOW_KEY = "a8d3f6c2e9417b50d4f8c1e3a6b9072d"
 GSC_FILE = "google2f74e80c9b2d96cd.html"
@@ -1081,30 +1081,29 @@ def field_svg(strand: str, accent: str) -> str:
 
 
 def og_svg() -> str:
-    """Type-foundry proof-sheet Open Graph card on warm archival paper."""
-    serif = "Georgia, 'Iowan Old Style', 'Times New Roman', serif"
-    sans = "-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif"
+    """Monochrome SHIRO Open Graph card matching the weavon.org hero."""
+    sans = "'Instrument Sans', -apple-system, BlinkMacSystemFont, ui-sans-serif, Helvetica, Arial, sans-serif"
     mono = "ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
-    mark = brand.head_body(brand.LIGHT)
+    mark = brand.origami_body("#080808")
     t = facts_tokens()
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-<title>Weavon {D.WEAVON_VERSION}, Pandoc 3.13 output {t["speed_min"]}x to {t["speed_max"]}x faster</title>
-<rect width="1200" height="630" fill="#f7f4ee"/>
-<line x1="76" y1="146" x2="1124" y2="146" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
-<line x1="76" y1="518" x2="1124" y2="518" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
-<g transform="translate(76 74) scale(1.65)">{mark}</g>
-<text x="144" y="114" fill="#161513" font-family="{serif}" font-size="40" font-weight="600" letter-spacing="-1">Weavon</text>
-<text x="1124" y="112" text-anchor="end" fill="#544f46" font-family="{mono}" font-size="22">v{D.WEAVON_VERSION} · Pandoc {D.PANDOC_VERSION} compatible</text>
-<text font-family="{serif}" font-size="68" font-weight="400" letter-spacing="-2.2" fill="#161513"><tspan x="76" y="246">Pandoc 3.13 output,</tspan><tspan x="76" y="324" fill="#a93220">{t["speed_min"]}x to {t["speed_max"]}x faster.</tspan></text>
-<text x="76" y="392" fill="#3f3b35" font-family="{sans}" font-size="24">65,891 of 65,937 test units equal · 9.26 MB binary · PDF without TeX</text>
-<text x="76" y="454" fill="#161513" font-family="{sans}" font-size="18" font-weight="600">Weavon 0.2.0</text>
-<rect x="230" y="438" width="22" height="20" rx="3" fill="#a93220"/>
-<text x="266" y="454" fill="#161513" font-family="{mono}" font-size="18" font-weight="600">62.6 ms</text>
-<text x="76" y="492" fill="#544f46" font-family="{sans}" font-size="18">Pandoc 3.13</text>
-<rect x="230" y="476" width="730" height="20" rx="3" fill="#8a8478"/>
-<text x="974" y="492" fill="#544f46" font-family="{mono}" font-size="18">2,300.0 ms</text>
-<text x="76" y="572" fill="#544f46" font-family="{sans}" font-size="22">MIT or Apache-2.0 · 47 of 50 crates forbid unsafe_code</text>
-<text x="1124" y="572" text-anchor="end" fill="#a93220" font-family="{mono}" font-size="24" font-weight="600">weavon.org</text>
+<title>Weavon {D.WEAVON_VERSION}, Drop-in Pandoc {D.PANDOC_VERSION} in 9.26 MB of Rust</title>
+<rect width="1200" height="630" fill="#fafafa"/>
+<g transform="translate(64 46) scale(0.5)">{mark}</g>
+<text x="60" y="294" fill="#080808" font-family="{sans}" font-size="116" font-weight="600" letter-spacing="-7.5">weavon</text>
+<text font-family="{sans}" font-size="28" font-weight="500" letter-spacing="-0.6"><tspan x="64" y="348" fill="#080808">Drop-in Pandoc {D.PANDOC_VERSION}</tspan><tspan x="64" y="384" fill="#656565">in 9.26 MB of Rust.</tspan></text>
+<rect x="64" y="420" width="444" height="44" rx="10" fill="#080808"/>
+<text x="84" y="447" fill="#fafafa" font-family="{mono}" font-size="14">$ curl -fsSL https://weavon.org/install.sh | sh</text>
+<g transform="translate(860 305)">
+<g transform="translate(-112 18) rotate(-18) scale(0.84)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(112 18) rotate(18) scale(0.84)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(-58 5) rotate(-9) scale(0.9)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(58 5) rotate(9) scale(0.9)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(0 -10)"><path d="M-88-118H58L88-88V118H-88Z" fill="#ffffff" stroke="#080808" stroke-width="2" stroke-linejoin="round"/><path d="M58-118V-88H88Z" fill="#080808"/><text x="-68" y="-82" fill="#080808" font-family="{mono}" font-size="13" font-weight="500">.md</text><text x="-68" y="-44" fill="#080808" font-family="{sans}" font-size="28" font-weight="600">#</text><rect x="-42" y="-58" width="76" height="8" rx="2" fill="#080808"/><rect x="-68" y="-26" width="132" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="-12" width="120" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="2" width="84" height="4" rx="2" fill="#080808" fill-opacity="0.18"/></g>
+</g>
+<line x1="64" y1="548" x2="1136" y2="548" stroke="#e2e2e2" stroke-width="1"/>
+<text x="64" y="582" fill="#656565" font-family="{mono}" font-size="14">{t["speed_min"]}x to {t["speed_max"]}x faster · 99.93% parity · 52 in · 77 out · MIT or Apache-2.0</text>
+<text x="1136" y="582" text-anchor="end" fill="#080808" font-family="{mono}" font-size="15" font-weight="500">weavon.org</text>
 </svg>
 """
 

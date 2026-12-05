@@ -1,19 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-<title>Weavon 0.2.0, Pandoc 3.13 output 15.3x to 49.7x faster</title>
-<rect width="1200" height="630" fill="#f7f4ee"/>
-<line x1="76" y1="146" x2="1124" y2="146" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
-<line x1="76" y1="518" x2="1124" y2="518" stroke="#161513" stroke-opacity="0.16" stroke-width="1"/>
-<g transform="translate(76 74) scale(1.65)"><rect x="0.75" y="0.75" width="30.5" height="30.5" rx="8.5" fill="#f3efe6" stroke="#ddd5c7" stroke-width="1"/><g transform="translate(3.2 3.2) scale(0.1)"><g fill="#13171d"><circle cx="46.75" cy="50.9" r="36.35"/><circle cx="209.25" cy="50.9" r="36.35"/></g><path d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" fill="#fcfbf8" stroke="#13171d" stroke-width="12.74"/><g fill="#13171d"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/><path d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/></g></g></g>
-<text x="144" y="114" fill="#161513" font-family="Georgia, 'Iowan Old Style', 'Times New Roman', serif" font-size="40" font-weight="600" letter-spacing="-1">Weavon</text>
-<text x="1124" y="112" text-anchor="end" fill="#544f46" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="22">v0.2.0 · Pandoc 3.13 compatible</text>
-<text font-family="Georgia, 'Iowan Old Style', 'Times New Roman', serif" font-size="68" font-weight="400" letter-spacing="-2.2" fill="#161513"><tspan x="76" y="246">Pandoc 3.13 output,</tspan><tspan x="76" y="324" fill="#a93220">15.3x to 49.7x faster.</tspan></text>
-<text x="76" y="392" fill="#3f3b35" font-family="-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif" font-size="24">65,891 of 65,937 test units equal · 9.26 MB binary · PDF without TeX</text>
-<text x="76" y="454" fill="#161513" font-family="-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Weavon 0.2.0</text>
-<rect x="230" y="438" width="22" height="20" rx="3" fill="#a93220"/>
-<text x="266" y="454" fill="#161513" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="18" font-weight="600">62.6 ms</text>
-<text x="76" y="492" fill="#544f46" font-family="-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif" font-size="18">Pandoc 3.13</text>
-<rect x="230" y="476" width="730" height="20" rx="3" fill="#8a8478"/>
-<text x="974" y="492" fill="#544f46" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="18">2,300.0 ms</text>
-<text x="76" y="572" fill="#544f46" font-family="-apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, Helvetica, Arial, sans-serif" font-size="22">MIT or Apache-2.0 · 47 of 50 crates forbid unsafe_code</text>
-<text x="1124" y="572" text-anchor="end" fill="#a93220" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="24" font-weight="600">weavon.org</text>
+<title>Weavon 0.2.0, Drop-in Pandoc 3.13 in 9.26 MB of Rust</title>
+<rect width="1200" height="630" fill="#fafafa"/>
+<g transform="translate(64 46) scale(0.5)"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="#080808" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="#080808" stroke="#080808" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="#080808" stroke="#080808" stroke-width="4.5" stroke-linejoin="round"/><g fill="#080808"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></g>
+<text x="60" y="294" fill="#080808" font-family="'Instrument Sans', -apple-system, BlinkMacSystemFont, ui-sans-serif, Helvetica, Arial, sans-serif" font-size="116" font-weight="600" letter-spacing="-7.5">weavon</text>
+<text font-family="'Instrument Sans', -apple-system, BlinkMacSystemFont, ui-sans-serif, Helvetica, Arial, sans-serif" font-size="28" font-weight="500" letter-spacing="-0.6"><tspan x="64" y="348" fill="#080808">Drop-in Pandoc 3.13</tspan><tspan x="64" y="384" fill="#656565">in 9.26 MB of Rust.</tspan></text>
+<rect x="64" y="420" width="444" height="44" rx="10" fill="#080808"/>
+<text x="84" y="447" fill="#fafafa" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14">$ curl -fsSL https://weavon.org/install.sh | sh</text>
+<g transform="translate(860 305)">
+<g transform="translate(-112 18) rotate(-18) scale(0.84)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(112 18) rotate(18) scale(0.84)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(-58 5) rotate(-9) scale(0.9)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(58 5) rotate(9) scale(0.9)"><path d="M-84-112H56L84-84V112H-84Z" fill="#ffffff" stroke="#080808" stroke-width="1.8" stroke-linejoin="round"/><path d="M56-112V-84H84Z" fill="#080808"/></g>
+<g transform="translate(0 -10)"><path d="M-88-118H58L88-88V118H-88Z" fill="#ffffff" stroke="#080808" stroke-width="2" stroke-linejoin="round"/><path d="M58-118V-88H88Z" fill="#080808"/><text x="-68" y="-82" fill="#080808" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500">.md</text><text x="-68" y="-44" fill="#080808" font-family="'Instrument Sans', -apple-system, BlinkMacSystemFont, ui-sans-serif, Helvetica, Arial, sans-serif" font-size="28" font-weight="600">#</text><rect x="-42" y="-58" width="76" height="8" rx="2" fill="#080808"/><rect x="-68" y="-26" width="132" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="-12" width="120" height="4" rx="2" fill="#080808" fill-opacity="0.18"/><rect x="-68" y="2" width="84" height="4" rx="2" fill="#080808" fill-opacity="0.18"/></g>
+</g>
+<line x1="64" y1="548" x2="1136" y2="548" stroke="#e2e2e2" stroke-width="1"/>
+<text x="64" y="582" fill="#656565" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14">15.3x to 49.7x faster · 99.93% parity · 52 in · 77 out · MIT or Apache-2.0</text>
+<text x="1136" y="582" text-anchor="end" fill="#080808" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="15" font-weight="500">weavon.org</text>
 </svg>

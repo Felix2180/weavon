@@ -1208,7 +1208,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertIn("var(--panda-ink)", raw, name)
         for name in EXPECTED_PAGES:
             alt = parse(name)[1].metas["og:image:alt"][0]
-            self.assertIn("panda head", alt, name)
+            self.assertIn("folded format sheets", alt, name)
             self.assertNotIn("sitting", alt, name)
 
     def test_panda_illustrations_are_lazy_and_clean(self) -> None:
