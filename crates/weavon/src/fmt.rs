@@ -144,7 +144,7 @@ fn fence_raw_blocks(
             return;
         }
         let mut trial = Context::pure();
-        trial.limits = context.limits.clone();
+        trial.limits = context.limits;
         let alone = Pandoc {
             meta: Meta::default(),
             blocks: vec![block.clone()],

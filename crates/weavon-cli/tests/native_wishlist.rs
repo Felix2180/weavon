@@ -2638,6 +2638,12 @@ fn chunk_rejects_a_zero_limit_and_a_large_overlap() {
             run.stderr
         );
     }
-    let run = work.run(&["chunk", "--max-tokens=10", "--overlap=4"], "Some text.\n");
-    assert_eq!(run.code, 0, "{}", run.stderr);
+    for args in [
+        &["chunk", "--max-tokens=10", "--overlap=4"][..],
+        // The default overlap (64) does not make a small limit an error.
+        &["chunk", "--max-tokens=10"],
+    ] {
+        let run = work.run(args, "Some text.\n");
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+    }
 }

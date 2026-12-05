@@ -42,12 +42,16 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut chunk_options = ChunkOptions::default();
     let mut input = None;
     let mut output = None;
+    let mut overlap_given = false;
     while let Some(arg) = args.next_arg() {
         match arg {
             Arg::Option(name, value) => match name.as_str() {
                 "-f" | "--from" => load_options.from = Some(args.value(&name, value)?),
                 "--max-tokens" => chunk_options.max_tokens = args.number(&name, value)?,
-                "--overlap" => chunk_options.overlap_tokens = args.number(&name, value)?,
+                "--overlap" => {
+                    chunk_options.overlap_tokens = args.number(&name, value)?;
+                    overlap_given = true;
+                }
                 "--main-content" => {
                     args.flag(&name, value)?;
                     load_options.main_content = true;
@@ -69,7 +73,9 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             "weavon chunk: --max-tokens must be 1 or more.".into(),
         ));
     }
-    if chunk_options.overlap_tokens >= chunk_options.max_tokens {
+    // The default overlap (64) is at most half of a smaller chunk, so only
+    // an explicit --overlap must be less than --max-tokens.
+    if overlap_given && chunk_options.overlap_tokens >= chunk_options.max_tokens {
         return Err(Error::Option(
             format!(
                 "weavon chunk: --overlap ({}) must be less than --max-tokens ({}).",
