@@ -1,0 +1,570 @@
+//! Tests for the missing-glyph warning of the embedded PDF engine on
+//! standard error, and for `weavon setup --fonts` with `--from` and a proxy.
+
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, reason = "a fixture error must stop the test")]
+
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
+const CJK: &str =
+    "# 테스트\n\n안녕하세요 한글 테스트\n\n日本語テスト\n\n中文测试，文档转换器，欢迎使用\n";
+
+/// A private folder that `Drop` removes.
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        Self::under(&std::env::temp_dir(), name)
+    }
+
+    fn under(base: &Path, name: &str) -> Self {
+        let root = base.join(format!(
+            "weavon-pdf-diagnostics-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::write(root.join("cjk.md"), CJK).unwrap();
+        Fixture(root)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// Converts `cjk.md` to an embedded PDF with an empty data folder, so
+    /// that no font pack loads.
+    fn convert(&self, extra: &[&str]) -> Output {
+        Command::new(WEAVON)
+            .current_dir(&self.0)
+            .args(["cjk.md", "--pdf-engine=embedded", "-o", "out.pdf"])
+            .arg("--data-dir")
+            .arg(self.path("data"))
+            .args(extra)
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn setup(args: &[&str]) -> Output {
+    Command::new(WEAVON)
+        .arg("setup")
+        .args(args)
+        .env_remove("WEAVON_OFFLINE")
+        .output()
+        .unwrap()
+}
+
+fn is_pdf(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"%PDF-"))
+}
+
+#[test]
+fn missing_cjk_glyphs_warn_on_stderr_by_default() {
+    let fixture = Fixture::new("default");
+    let output = fixture.convert(&[]);
+    let text = stderr(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(is_pdf(&fixture.path("out.pdf")));
+    assert!(text.contains("W_PDF_GLYPH_MISSING"), "{text}");
+    assert!(text.contains("Korean (Hangul)"), "{text}");
+    assert!(text.contains("U+C548"), "{text}");
+    assert!(text.contains("Chinese/Japanese (CJK)"), "{text}");
+    assert!(text.contains("weavon setup --fonts cjk"), "{text}");
+    assert!(text.contains("--pdf-engine=lualatex"), "{text}");
+    // Each script has one warning.
+    assert_eq!(text.matches("Korean (Hangul)").count(), 1, "{text}");
+}
+
+#[test]
+fn quiet_silences_the_missing_glyph_warning() {
+    let fixture = Fixture::new("quiet");
+    let output = fixture.convert(&["--quiet"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(is_pdf(&fixture.path("out.pdf")));
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn json_diagnostics_have_no_human_text() {
+    let fixture = Fixture::new("json");
+    let output = fixture.convert(&["--diagnostics=json"]);
+    let text = stderr(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.trim_start().starts_with('['), "{text}");
+    assert!(text.trim_end().ends_with(']'), "{text}");
+    assert!(!text.contains("warning[W_PDF_GLYPH_MISSING]"), "{text}");
+    assert!(!text.contains("= help:"), "{text}");
+    assert!(text.contains("\"code\":\"W_PDF_GLYPH_MISSING\""), "{text}");
+    assert!(text.contains("weavon setup --fonts cjk"), "{text}");
+    // The JSON array comes one time.
+    assert_eq!(text.matches("Korean (Hangul)").count(), 1, "{text}");
+}
+
+#[test]
+fn fail_if_warnings_stops_at_a_missing_glyph_and_writes_no_pdf() {
+    let fixture = Fixture::new("fail-if-warnings");
+    let output = fixture.convert(&["--fail-if-warnings"]);
+    let text = stderr(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("W_PDF_GLYPH_MISSING"), "{text}");
+    assert!(!fixture.path("out.pdf").exists(), "{text}");
+}
+
+#[test]
+fn quiet_fail_if_warnings_suppresses_warnings_for_both_buffered_and_streaming_output() {
+    // Buffered path: embedded PDF with missing Korean/CJK glyphs.
+    let fixture = Fixture::new("quiet-fail-warnings");
+    let buffered = fixture.convert(&["--quiet", "--fail-if-warnings"]);
+    let buffered_err = stderr(&buffered);
+    assert!(!buffered.status.success(), "{buffered_err}");
+    assert!(!fixture.path("out.pdf").exists(), "{buffered_err}");
+    assert!(!buffered_err.contains("warning["), "{buffered_err}");
+    assert!(
+        !buffered_err.contains("W_PDF_GLYPH_MISSING"),
+        "{buffered_err}"
+    );
+
+    // Streaming `-t json` path: unresolved cross-reference emits a structured warning.
+    fs::write(fixture.path("xref.md"), "See @fig:missing.\n").unwrap();
+    let streaming = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args([
+            "xref.md",
+            "-f",
+            "markdown+x_crossref",
+            "-t",
+            "json",
+            "-o",
+            "out.json",
+            "--quiet",
+            "--fail-if-warnings",
+        ])
+        .output()
+        .unwrap();
+    let streaming_err = stderr(&streaming);
+    assert!(!streaming.status.success(), "{streaming_err}");
+    assert!(!fixture.path("out.json").exists(), "{streaming_err}");
+    assert!(!streaming_err.contains("warning["), "{streaming_err}");
+}
+
+#[test]
+fn ascii_text_gives_no_warning() {
+    let fixture = Fixture::new("ascii");
+    fs::write(fixture.path("cjk.md"), "# Title\n\nPlain text.\n").unwrap();
+    let output = fixture.convert(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn setup_fonts_from_refuses_a_corrupted_or_missing_file() {
+    let fixture = Fixture::new("from-bad");
+    let from = fixture.path("src");
+    let dest = fixture.path("fonts");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("NanumGothic-Regular.ttf"), b"corrupted font").unwrap();
+    let output = setup(&[
+        "--fonts",
+        "korean",
+        "--from",
+        from.to_str().unwrap(),
+        "--dir",
+        dest.to_str().unwrap(),
+    ]);
+    let text = stderr(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("SHA-256 mismatch"), "{text}");
+    assert!(!dest.join("NanumGothic-Regular.ttf").exists());
+    assert_eq!(fs::read_dir(&dest).map(Iterator::count).unwrap_or(0), 0);
+
+    let output = setup(&[
+        "--fonts",
+        "cjk",
+        "--from",
+        fixture.path("nowhere").to_str().unwrap(),
+        "--dir",
+        dest.to_str().unwrap(),
+    ]);
+    let text = stderr(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("does not exist"), "{text}");
+    assert!(text.contains("Kosugi-Regular.ttf"), "{text}");
+    assert!(
+        text.contains("https://raw.githubusercontent.com/"),
+        "{text}"
+    );
+}
+
+#[test]
+fn setup_from_works_only_with_fonts() {
+    let output = setup(&["--as-pandoc", "--from", "x", "--dir", "y"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("--from works only with --fonts"));
+}
+
+#[test]
+fn setup_fonts_list_shows_each_pack_and_the_cjk_group() {
+    let fixture = Fixture::new("list");
+    let output = setup(&[
+        "--fonts",
+        "list",
+        "--dir",
+        fixture.path("fonts").to_str().unwrap(),
+    ]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{}", stderr(&output));
+    for name in [
+        "Kosugi-Regular.ttf",
+        "ChocolateClassicalSans-Regular.ttf",
+        "NanumGothic-Regular.ttf",
+        "DroidNaskh-Regular.ttf",
+        "STIXTwoMath-Regular.otf",
+    ] {
+        assert!(text.contains(name), "{text}");
+    }
+    assert!(
+        text.contains("cjk       japanese, chinese, korean"),
+        "{text}"
+    );
+    assert_eq!(text.matches("[not installed]").count(), 5, "{text}");
+}
+
+/// Accepts one connection on `listener` in 10 seconds, reads the request
+/// head and answers `502 Bad Gateway`. Returns the request head.
+fn answer_one_proxy_request(listener: &TcpListener) -> String {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+                assert!(Instant::now() < deadline, "no proxy request in 10 seconds");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 1024];
+    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => head.extend_from_slice(&buffer[..count]),
+        }
+    }
+    let _ = stream
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+/// The download keeps the proxy of `HTTPS_PROXY`: a local proxy gets the
+/// `CONNECT` request of the pinned host and answers `502 Bad Gateway`.
+#[test]
+fn setup_fonts_download_uses_https_proxy() {
+    let curl_works = Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !curl_works {
+        eprintln!("skipped: curl is not available");
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let proxy = std::thread::spawn(move || answer_one_proxy_request(&listener));
+    let fixture = Fixture::new("proxy");
+    let dest = fixture.path("fonts");
+    let output = Command::new(WEAVON)
+        .args(["setup", "--fonts", "arabic", "--dir"])
+        .arg(&dest)
+        .env_remove("WEAVON_OFFLINE")
+        .env_remove("https_proxy")
+        .env_remove("all_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
+        .env("HTTPS_PROXY", format!("http://127.0.0.1:{port}"))
+        .output()
+        .unwrap();
+    let request = proxy.join().unwrap();
+    let text = stderr(&output);
+    assert!(
+        request.starts_with("CONNECT raw.githubusercontent.com:443 "),
+        "{request}"
+    );
+    assert!(!output.status.success(), "{text}");
+    assert!(!text.contains("not a public address"), "{text}");
+    assert!(
+        text.contains("502") || text.to_ascii_lowercase().contains("proxy"),
+        "{text}"
+    );
+    assert!(!dest.join("DroidNaskh-Regular.ttf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_fonts_from_refuses_a_fifo_without_waiting() {
+    use nix::sys::stat::Mode;
+    // `/tmp`, because the temporary folder can be on a file system without
+    // FIFOs, for example exFAT.
+    let fixture = Fixture::under(Path::new("/tmp"), "from-fifo");
+    let from = fixture.path("src");
+    fs::create_dir_all(&from).unwrap();
+    nix::unistd::mkfifo(
+        &from.join("NanumGothic-Regular.ttf"),
+        Mode::S_IRUSR | Mode::S_IWUSR,
+    )
+    .unwrap();
+    let mut child = Command::new(WEAVON)
+        .args(["setup", "--fonts", "korean", "--from"])
+        .arg(&from)
+        .arg("--dir")
+        .arg(fixture.path("fonts"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "weavon setup waited for the FIFO writer"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut text = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(!status.success(), "{text}");
+    assert!(text.contains("not a regular file"), "{text}");
+}
+
+#[test]
+fn setup_fonts_list_refuses_from() {
+    let output = setup(&["--fonts", "list", "--from", "x"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("--from does not work with --fonts list"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// The code points of the synthetic font: Hangul syllables, Han
+/// ideographs and a katakana letter.
+const SYNTHETIC_CHARS: [char; 5] = ['\u{D55C}', '\u{AE00}', '\u{4E2D}', '\u{65E5}', '\u{30C6}'];
+
+/// The PostScript name of the synthetic font.
+const SYNTHETIC_NAME: &str = "WeavonTestCJK";
+
+fn be16(value: u16) -> [u8; 2] {
+    value.to_be_bytes()
+}
+
+/// Builds a small valid TrueType font with a square glyph for each
+/// character of [`SYNTHETIC_CHARS`]: the tables `head`, `hhea`, `maxp`,
+/// `hmtx`, `loca`, `glyf`, `cmap` (format 12) and `name`.
+fn synthetic_cjk_font() -> Vec<u8> {
+    let glyph_count = u16::try_from(SYNTHETIC_CHARS.len() + 1).unwrap();
+    let square: Vec<u8> = {
+        let mut glyph = Vec::new();
+        for value in [1i16, 50, 0, 950, 800] {
+            glyph.extend(value.to_be_bytes());
+        }
+        glyph.extend(be16(3)); // the end point of the one contour
+        glyph.extend(be16(0)); // no instructions
+        glyph.extend([1u8; 4]); // four on-curve points
+        for dx in [50i16, 0, 900, 0] {
+            glyph.extend(dx.to_be_bytes());
+        }
+        for dy in [0i16, 800, 0, -800] {
+            glyph.extend(dy.to_be_bytes());
+        }
+        glyph
+    };
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    for _ in 0..glyph_count {
+        loca.extend(u32::try_from(glyf.len()).unwrap().to_be_bytes());
+        glyf.extend(&square);
+        while glyf.len() % 4 != 0 {
+            glyf.push(0);
+        }
+    }
+    loca.extend(u32::try_from(glyf.len()).unwrap().to_be_bytes());
+
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&be16(1000));
+    head[36..38].copy_from_slice(&50i16.to_be_bytes());
+    head[40..42].copy_from_slice(&950i16.to_be_bytes());
+    head[42..44].copy_from_slice(&800i16.to_be_bytes());
+    head[50..52].copy_from_slice(&be16(1));
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&880i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-120i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&be16(glyph_count));
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&be16(glyph_count));
+    let mut hmtx = Vec::new();
+    for _ in 0..glyph_count {
+        hmtx.extend(be16(1000));
+        hmtx.extend(be16(50));
+    }
+
+    // `cmap`: one (3,10) subtable of format 12, one group per character.
+    let mut chars: Vec<(u32, u32)> = SYNTHETIC_CHARS
+        .iter()
+        .zip(1u32..)
+        .map(|(c, glyph)| (u32::from(*c), glyph))
+        .collect();
+    chars.sort_unstable();
+    let groups = u32::try_from(chars.len()).unwrap();
+    let mut subtable = Vec::new();
+    subtable.extend(be16(12));
+    subtable.extend(be16(0));
+    subtable.extend((16 + 12 * groups).to_be_bytes());
+    subtable.extend(0u32.to_be_bytes());
+    subtable.extend(groups.to_be_bytes());
+    for (code, glyph) in &chars {
+        subtable.extend(code.to_be_bytes());
+        subtable.extend(code.to_be_bytes());
+        subtable.extend(glyph.to_be_bytes());
+    }
+    let mut cmap = Vec::new();
+    cmap.extend(be16(0));
+    cmap.extend(be16(1));
+    cmap.extend(be16(3));
+    cmap.extend(be16(10));
+    cmap.extend(12u32.to_be_bytes());
+    cmap.extend(subtable);
+
+    // `name`: the family (ID 1) and the PostScript name (ID 6).
+    let text: Vec<u8> = SYNTHETIC_NAME
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let length = u16::try_from(text.len()).unwrap();
+    let mut name = Vec::new();
+    name.extend(be16(0));
+    name.extend(be16(2));
+    name.extend(be16(6 + 2 * 12));
+    for id in [1u16, 6] {
+        for value in [3, 1, 0x409, id, length, 0] {
+            name.extend(be16(value));
+        }
+    }
+    name.extend(&text);
+
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+        (b"cmap", cmap),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+        (b"maxp", maxp),
+        (b"name", name),
+    ];
+    tables.sort_by_key(|(tag, _)| **tag);
+    let count = u16::try_from(tables.len()).unwrap();
+    let mut font = Vec::new();
+    font.extend(0x0001_0000u32.to_be_bytes());
+    font.extend(be16(count));
+    font.extend(be16(128)); // searchRange for 8 tables
+    font.extend(be16(3));
+    font.extend(be16(0));
+    let mut offset = 12 + 16 * u32::from(count);
+    let mut data = Vec::new();
+    for (tag, table) in &tables {
+        let length = u32::try_from(table.len()).unwrap();
+        let mut padded = table.clone();
+        while padded.len() % 4 != 0 {
+            padded.push(0);
+        }
+        let checksum = padded
+            .chunks(4)
+            .map(|word| u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
+            .fold(0u32, u32::wrapping_add);
+        font.extend(*tag);
+        font.extend(checksum.to_be_bytes());
+        font.extend(offset.to_be_bytes());
+        font.extend(length.to_be_bytes());
+        offset += u32::try_from(padded.len()).unwrap();
+        data.extend(padded);
+    }
+    font.extend(data);
+    font
+}
+
+/// Converts Hangul, Han and kana text with the synthetic font and checks
+/// that the PDF embeds a subset of it and that no glyph is missing.
+fn assert_synthetic_font_embeds(fixture: &Fixture, extra: &[&str]) {
+    let text: String = SYNTHETIC_CHARS.iter().collect();
+    fs::write(fixture.path("cjk.md"), format!("{text}\n")).unwrap();
+    let output = fixture.convert(extra);
+    let errors = stderr(&output);
+    assert!(output.status.success(), "{errors}");
+    assert!(!errors.contains("W_PDF_GLYPH_MISSING"), "{errors}");
+    assert!(!errors.contains("W_PDF_FONT_UNAVAILABLE"), "{errors}");
+    assert_eq!(errors, "");
+    let pdf = fs::read(fixture.path("out.pdf")).unwrap();
+    let body = String::from_utf8_lossy(&pdf);
+    assert!(
+        body.contains(&format!("+{SYNTHETIC_NAME}")),
+        "no subset font"
+    );
+}
+
+#[test]
+fn a_pdf_font_file_gives_the_cjk_glyphs() {
+    let fixture = Fixture::new("synthetic-pdf-font");
+    let font = fixture.path("synthetic.ttf");
+    fs::write(&font, synthetic_cjk_font()).unwrap();
+    let metadata = format!("pdf-font={}", font.display());
+    assert_synthetic_font_embeds(&fixture, &["-M", &metadata]);
+}
+
+#[test]
+fn a_font_pack_file_in_the_data_folder_gives_the_cjk_glyphs() {
+    let fixture = Fixture::new("synthetic-pack");
+    let fonts = fixture.path("data").join("fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    fs::write(fonts.join("NanumGothic-Regular.ttf"), synthetic_cjk_font()).unwrap();
+    assert_synthetic_font_embeds(&fixture, &[]);
+}

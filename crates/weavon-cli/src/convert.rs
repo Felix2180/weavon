@@ -748,17 +748,25 @@ impl Converted {
 }
 
 /// Pandoc writes the log after the conversion (so it reads its inputs first)
-/// and before the output; a failure for warnings writes no output.
+/// and before the output; a failure for warnings writes no output. In
+/// native mode, a structured warning or error, for example
+/// `W_PDF_GLYPH_MISSING`, also fails `--fail-if-warnings`.
 fn finalize_log_and_warnings(settings: &Settings, context: &Context) -> Result<()> {
     if let Some(path) = &settings.log_file {
         write_log(path, context.log())?;
     }
-    if settings.fail_if_warnings
-        && context
-            .log()
-            .iter()
-            .any(|message| message.level() <= Verbosity::Warning)
-    {
+    let logged_warning = context
+        .log()
+        .iter()
+        .any(|message| message.level() <= Verbosity::Warning);
+    let structured_warning = settings.native.mode.is_native()
+        && context.diagnostics().iter().any(|diagnostic| {
+            matches!(
+                diagnostic.severity,
+                weavon::Severity::Warning | weavon::Severity::Error
+            )
+        });
+    if settings.fail_if_warnings && (logged_warning || structured_warning) {
         return Err(Error::FailOnWarning);
     }
     Ok(())

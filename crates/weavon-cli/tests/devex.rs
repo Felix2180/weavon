@@ -640,7 +640,7 @@ fn setup_rejects_conflicting_options() {
     let help = run(&work, &["setup", "-h"], |_| {});
     assert_eq!(help.code, 0);
     assert!(help.stdout.starts_with(
-        "Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--dir DIR] [--force]\n"
+        "Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--from DIR] [--dir DIR] [--force]\n"
     ));
 }
 

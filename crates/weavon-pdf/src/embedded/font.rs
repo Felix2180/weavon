@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
 use weavon_core::{Context, Diagnostic, Error, Result};
-use weavon_data::fonts::{arimo_bold, arimo_regular, cousine_regular};
+use weavon_data::fonts::{FONT_PACKS, arimo_bold, arimo_regular, cousine_regular};
 use weavon_font::{Direction, FaceData, FontLimits, FontStack, GlyphId, GlyphSet, shape};
 
 use super::pdf::{Num, text_string};
@@ -23,13 +23,6 @@ pub(super) type Rgb = [f64; 3];
 
 /// The horizontal skew of synthetic oblique text: tan(12°).
 pub(super) const OBLIQUE: f64 = 0.2125;
-
-/// The file names of the font packs, in fallback order.
-const PACKS: [&str; 3] = [
-    "Kosugi-Regular.ttf",
-    "DroidNaskh-Regular.ttf",
-    "STIXTwoMath-Regular.otf",
-];
 
 /// The largest font file that the engine reads.
 const MAX_FONT_BYTES: usize = 32 << 20;
@@ -303,8 +296,10 @@ impl Fonts {
             }
         }
         if let Some(dir) = context.state.user_data_dir.clone() {
-            for name in PACKS {
-                let path = format!("{}/fonts/{name}", dir.trim_end_matches('/'));
+            // `FONT_PACKS` is in fallback order: Japanese, Chinese, Korean,
+            // Arabic, math.
+            for pack in FONT_PACKS {
+                let path = format!("{}/fonts/{}", dir.trim_end_matches('/'), pack.filename);
                 if let Some(face) = read_face(context, &path) {
                     extras.push((Role::Fallback, face));
                 }
@@ -637,33 +632,35 @@ impl Fonts {
                 .with_help("Use an external engine, for example --pdf-engine=lualatex, for this script."),
             );
         }
-        let mut groups: BTreeMap<&str, Vec<char>> = BTreeMap::new();
+        let mut groups: BTreeMap<(Script, Option<&'static str>), Vec<char>> = BTreeMap::new();
         for &c in &self.missing {
-            groups.entry(pack_for(c)).or_default().push(c);
+            let script = Script::of(c);
+            let pack = script.pack_for(c);
+            groups.entry((script, pack)).or_default().push(c);
         }
-        for (pack, chars) in groups {
+        for ((script, pack), chars) in groups {
             let shown: Vec<String> = chars
                 .iter()
                 .take(8)
                 .map(|c| format!("U+{:04X}", u32::from(*c)))
                 .collect();
             let more = if chars.len() > 8 { ", ..." } else { "" };
-            let help = if pack.is_empty() {
-                "Load a font with these characters with the pdf-font metadata field.".to_owned()
+            let count = chars.len();
+            let noun = if count == 1 {
+                "character"
             } else {
-                format!(
-                    "Run `weavon setup --fonts {pack}` to install a font pack with these characters."
-                )
+                "characters"
             };
             context.emit_diagnostic(
                 Diagnostic::warning(
                     "W_PDF_GLYPH_MISSING",
                     format!(
-                        "No embedded font has a glyph for {}{more}. The PDF shows `?`.",
+                        "No embedded font has a glyph for {count} distinct {} {noun} ({}{more}). The PDF shows `?`.",
+                        script.name(),
                         shown.join(", ")
                     ),
                 )
-                .with_help(help),
+                .with_help(script.help_for(pack)),
             );
         }
     }
@@ -695,20 +692,104 @@ fn is_format(c: char) -> bool {
     matches!(u32::from(c), 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF | 0xAD)
 }
 
-/// Returns the font pack for a character, or an empty name.
-fn pack_for(c: char) -> &'static str {
-    match u32::from(c) {
-        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
-            "arabic"
+/// The script of a character that no embedded font has, for the warning
+/// `W_PDF_GLYPH_MISSING`. A script with a font pack has only the blocks
+/// that the pack fonts cover; the cmap tables of the pinned files show the
+/// coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Script {
+    /// Precomposed syllables and compatibility jamo: Nanum Gothic has them.
+    Hangul,
+    /// Conjoining jamo and halfwidth jamo: no font pack has them.
+    HangulJamo,
+    Kana,
+    /// The CJK ideographs, radicals, strokes, Bopomofo, punctuation and
+    /// fullwidth forms that Chocolate Classical Sans has.
+    Han,
+    /// The CJK ideographs of the supplementary planes and the DPRK
+    /// compatibility ideographs: the packs have only a small part of them.
+    RareHan,
+    Arabic,
+    Math,
+    Other,
+}
+
+impl Script {
+    fn of(c: char) -> Script {
+        match u32::from(c) {
+            0x3131..=0x3163 | 0x3165..=0x318E | 0xAC00..=0xD7A3 => Script::Hangul,
+            0x1100..=0x11FF | 0x3164 | 0xA960..=0xA97F | 0xD7B0..=0xD7FF | 0xFFA0..=0xFFDC => {
+                Script::HangulJamo
+            }
+            0x3041..=0x3096 | 0x3099..=0x30FF | 0x31F0..=0x31FF | 0xFF61..=0xFF9F => Script::Kana,
+            0x2E80..=0x2E99
+            | 0x2E9B..=0x2EF3
+            | 0x2F00..=0x2FD5
+            | 0x2FF0..=0x2FFF
+            | 0x3000..=0x303F
+            | 0x3105..=0x312F
+            | 0x3190..=0x31E3
+            | 0x3200..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFA6D
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0xFFE8..=0xFFEE => Script::Han,
+            0xFA70..=0xFAD9 | 0x20000..=0x3FFFF => Script::RareHan,
+            0x0600..=0x06FF
+            | 0x0750..=0x077F
+            | 0x08A0..=0x08FF
+            | 0xFB50..=0xFDFF
+            | 0xFE70..=0xFEFF => Script::Arabic,
+            0x2200..=0x22FF | 0x27C0..=0x27EF | 0x2980..=0x2AFF | 0x1D400..=0x1D7FF => Script::Math,
+            _ => Script::Other,
         }
-        0x1100..=0x11FF
-        | 0x2E80..=0x9FFF
-        | 0xAC00..=0xD7AF
-        | 0xF900..=0xFAFF
-        | 0xFF00..=0xFFEF
-        | 0x20000..=0x3FFFF => "cjk",
-        0x2200..=0x22FF | 0x27C0..=0x27EF | 0x2980..=0x2AFF | 0x1D400..=0x1D7FF => "math",
-        _ => "",
+    }
+
+    /// The name of the script in the warning.
+    fn name(self) -> &'static str {
+        match self {
+            Script::Hangul => "Korean (Hangul)",
+            Script::HangulJamo => "Korean (Hangul Jamo)",
+            Script::Kana => "Japanese (kana)",
+            Script::Han => "Chinese/Japanese (CJK)",
+            Script::RareHan => "rare CJK ideograph",
+            Script::Arabic => "Arabic",
+            Script::Math => "math symbol",
+            Script::Other => "other script or Unicode symbol",
+        }
+    }
+
+    /// The argument of `weavon setup --fonts` that installs a font for the
+    /// script, if a font pack has the script.
+    fn pack(self) -> Option<&'static str> {
+        match self {
+            Script::Hangul | Script::Kana | Script::Han => Some("cjk"),
+            Script::Arabic => Some("arabic"),
+            Script::Math => Some("math"),
+            Script::HangulJamo | Script::RareHan | Script::Other => None,
+        }
+    }
+
+    /// The argument of `weavon setup --fonts` that installs a font for `c`,
+    /// checked against the exact `cmap` coverage of the pinned pack fonts.
+    fn pack_for(self, c: char) -> Option<&'static str> {
+        self.pack()
+            .filter(|pack| super::pack_coverage::covers(pack, c))
+    }
+
+    /// The help text of the warning.
+    fn help_for(self, pack: Option<&'static str>) -> String {
+        match pack {
+            Some(pack) => format!(
+                "Run `weavon setup --fonts {pack}`, set `pdf-font` metadata to a local TTF/OTF, or use `--pdf-engine=lualatex`."
+            ),
+            None if self == Script::HangulJamo => "No font pack has conjoining Hangul Jamo. Set `pdf-font` metadata to a local TTF/OTF with these characters, or use `--pdf-engine=lualatex` with such a font.".to_owned(),
+            None => "Set `pdf-font` metadata to a local TTF/OTF with these characters, or use `--pdf-engine=lualatex`.".to_owned(),
+        }
     }
 }
 
@@ -907,5 +988,179 @@ mod tests {
         fonts.report(&mut context);
         let diagnostic = &context.diagnostics()[0];
         assert_eq!(diagnostic.code, "W_PDF_GLYPH_MISSING");
+    }
+
+    #[test]
+    fn the_missing_glyph_warning_names_each_script_and_its_fix() {
+        let mut fonts = Fonts::core().unwrap();
+        let text = "\u{C548}\u{B155} \u{65E5}\u{672C} \u{30C6} \u{645}\u{631} \u{1D400} \u{928}";
+        fonts.runs(text, Font::Regular, Direction::Ltr);
+        let mut context = Context::pure();
+        fonts.report(&mut context);
+        let missing: Vec<_> = context
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
+            .collect();
+        let find = |name: &str| {
+            missing
+                .iter()
+                .find(|d| d.message.contains(name))
+                .unwrap_or_else(|| panic!("{name}: {missing:?}"))
+        };
+        let hangul = find("Korean (Hangul)");
+        assert!(
+            hangul
+                .message
+                .contains("2 distinct Korean (Hangul) characters (U+B155, U+C548)"),
+            "{}",
+            hangul.message
+        );
+        let help = hangul.help.as_deref().unwrap_or_default();
+        assert!(help.contains("weavon setup --fonts cjk"), "{help}");
+        assert!(
+            help.contains("pdf-font") && help.contains("--pdf-engine=lualatex"),
+            "{help}"
+        );
+        assert!(find("Japanese (kana)").message.contains("U+30C6"));
+        assert!(find("(CJK)").message.contains("U+65E5"));
+        let arabic = find("Arabic").help.as_deref().unwrap_or_default();
+        assert!(arabic.contains("weavon setup --fonts arabic"), "{arabic}");
+        let math = find("math symbol").help.as_deref().unwrap_or_default();
+        assert!(math.contains("weavon setup --fonts math"), "{math}");
+        let other = find("other script").help.as_deref().unwrap_or_default();
+        assert!(
+            !other.contains("weavon setup") && other.contains("pdf-font"),
+            "{other}"
+        );
+        assert_eq!(missing.len(), 6, "{missing:?}");
+    }
+
+    #[test]
+    fn each_cjk_script_points_to_the_cjk_group() {
+        for c in [
+            '\u{3131}', '\u{318E}', '\u{AC00}', '\u{D7A3}', '\u{3042}', '\u{FF71}', '\u{4E2D}',
+            '\u{3400}', '\u{FF0C}', '\u{FFE5}',
+        ] {
+            let script = Script::of(c);
+            assert_eq!(script.pack_for(c), Some("cjk"), "U+{:04X}", u32::from(c));
+        }
+        assert_eq!(Script::of('\u{AC00}'), Script::Hangul);
+        assert_eq!(Script::of('A').pack_for('A'), None);
+    }
+
+    #[test]
+    fn uncovered_codepoints_inside_script_blocks_get_no_pack_hint() {
+        // U+332C (SQUARE PAATU) is absent from all three CJK packs;
+        // U+0609 is absent from Droid Naskh; U+27CA is absent from STIX Two Math.
+        for c in ['\u{332C}', '\u{0609}', '\u{27CA}'] {
+            let script = Script::of(c);
+            assert_eq!(script.pack_for(c), None, "U+{:04X}", u32::from(c));
+            let help = script.help_for(script.pack_for(c));
+            assert!(
+                !help.contains("weavon setup --fonts"),
+                "U+{:04X}: {help}",
+                u32::from(c)
+            );
+        }
+        // Covered neighbors still get their exact pack hints.
+        assert_eq!(Script::of('\u{0627}').pack_for('\u{0627}'), Some("arabic"));
+        assert_eq!(Script::of('\u{222B}').pack_for('\u{222B}'), Some("math"));
+
+        // End-to-end report with a mix of covered and uncovered code points in the same script.
+        let mut fonts = Fonts::core().unwrap();
+        fonts.runs(
+            "\u{332C}\u{0609}\u{27CA}\u{4E2D}",
+            Font::Regular,
+            Direction::Ltr,
+        );
+        let mut context = Context::pure();
+        fonts.report(&mut context);
+        let warnings: Vec<_> = context
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
+            .collect();
+        for codepoint in ["U+332C", "U+0609", "U+27CA"] {
+            let diag = warnings
+                .iter()
+                .find(|d| d.message.contains(codepoint))
+                .unwrap_or_else(|| panic!("missing warning for {codepoint}: {warnings:?}"));
+            let help = diag.help.as_deref().unwrap_or_default();
+            assert!(
+                !help.contains("weavon setup --fonts"),
+                "{codepoint}: {help}"
+            );
+        }
+        let covered_han = warnings
+            .iter()
+            .find(|d| d.message.contains("U+4E2D"))
+            .unwrap();
+        assert!(
+            covered_han
+                .help
+                .as_deref()
+                .unwrap_or_default()
+                .contains("weavon setup --fonts cjk")
+        );
+    }
+
+    #[test]
+    fn conjoining_jamo_get_no_font_pack_hint() {
+        for c in ['\u{1100}', '\u{A960}', '\u{D7B0}', '\u{FFA1}', '\u{3164}'] {
+            let script = Script::of(c);
+            assert_eq!(script, Script::HangulJamo, "U+{:04X}", u32::from(c));
+            assert_eq!(script.name(), "Korean (Hangul Jamo)");
+            assert_eq!(script.pack_for(c), None);
+            let help = script.help_for(script.pack_for(c));
+            assert!(!help.contains("--fonts"), "{help}");
+            assert!(
+                help.contains("pdf-font") && help.contains("--pdf-engine=lualatex"),
+                "{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn symbols_next_to_cjk_blocks_are_not_cjk() {
+        // Yijing Hexagram Symbols come between Extension A and the unified
+        // ideographs.
+        assert_eq!(Script::of('\u{4DC0}'), Script::Other);
+        assert_eq!(Script::of('\u{4DFF}'), Script::Other);
+        assert_eq!(Script::of('\u{4DBF}'), Script::Han);
+        assert_eq!(Script::of('\u{4E00}'), Script::Han);
+        // Kana Supplement and Extension B: the packs do not cover them.
+        assert_eq!(Script::of('\u{1B001}').pack_for('\u{1B001}'), None);
+        assert_eq!(Script::of('\u{20000}'), Script::RareHan);
+        assert_eq!(Script::of('\u{20000}').pack_for('\u{20000}'), None);
+    }
+
+    #[test]
+    fn the_warning_counts_distinct_characters() {
+        let mut fonts = Fonts::core().unwrap();
+        fonts.runs(
+            "\u{1100}\u{1100}\u{1161} \u{4DC0}",
+            Font::Regular,
+            Direction::Ltr,
+        );
+        let mut context = Context::pure();
+        fonts.report(&mut context);
+        let messages: Vec<&str> = context
+            .diagnostics()
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("2 distinct Korean (Hangul Jamo) characters (U+1100, U+1161)")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("1 distinct other script or Unicode symbol character (U+4DC0)")),
+            "{messages:?}"
+        );
     }
 }

@@ -16,8 +16,8 @@ use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
-    Context, DiagnosticFormat, Error, Extension, ReaderOptions, Result, WEAVON_VERSION,
-    render_human, render_json, render_sarif,
+    Context, Diagnostic, DiagnosticFormat, Error, Extension, ReaderOptions, Result, Severity,
+    Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
 };
 
 use crate::native::NativeSettings;
@@ -267,13 +267,34 @@ pub(crate) fn take_shown(error: &Error) -> bool {
 
 /// Writes the structured diagnostics to standard error in the form of
 /// `--diagnostics`. With no `--diagnostics`, a failed conversion writes its
-/// diagnostics as text.
+/// diagnostics as text, and a conversion that succeeds writes its errors
+/// and warnings as text unless `--quiet` is set. Thus a missing glyph
+/// (`W_PDF_GLYPH_MISSING`) never shows only as `?` in the output.
 pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, error: Option<&Error>) {
     let diagnostics = context.diagnostics();
     let format = match native.diagnostics {
         Some(format) => format,
-        None if error.is_some() && !diagnostics.is_empty() => DiagnosticFormat::Human,
-        None => return,
+        None => {
+            let shown = shown_diagnostics(diagnostics, context.state.verbosity);
+            if shown.is_empty() {
+                return;
+            }
+            if let Some(error) = error
+                && shown
+                    .iter()
+                    .any(|diagnostic| diagnostic.message == error.to_string())
+            {
+                *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(error.to_string());
+            }
+            let text = render_human(
+                &shown,
+                context.source_map(),
+                std::io::stderr().is_terminal(),
+            );
+            let _ = std::io::stderr().write_all(text.as_bytes());
+            return;
+        }
     };
     if format == DiagnosticFormat::Human
         && let Some(error) = error
@@ -292,4 +313,41 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         DiagnosticFormat::Sarif => render_sarif(diagnostics, sources, WEAVON_VERSION),
     };
     let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+/// Returns the diagnostics that a conversion without `--diagnostics` shows
+/// at `verbosity`. Errors show at each verbosity; warnings do not show with
+/// `--quiet`.
+fn shown_diagnostics(diagnostics: &[Diagnostic], verbosity: Verbosity) -> Vec<Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| match diagnostic.severity {
+            Severity::Error => true,
+            Severity::Warning => verbosity >= Verbosity::Warning,
+            Severity::Info | Severity::Hint => false,
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_keeps_errors_and_drops_warnings() {
+        let diagnostics = [
+            Diagnostic::error("E_TEST", "an error"),
+            Diagnostic::warning("W_TEST", "a warning"),
+        ];
+        let codes = |verbosity| -> Vec<String> {
+            shown_diagnostics(&diagnostics, verbosity)
+                .into_iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect()
+        };
+        assert_eq!(codes(Verbosity::Error), ["E_TEST"]);
+        assert_eq!(codes(Verbosity::Warning), ["E_TEST", "W_TEST"]);
+        assert_eq!(codes(Verbosity::Info), ["E_TEST", "W_TEST"]);
+    }
 }

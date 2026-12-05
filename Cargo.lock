@@ -624,6 +624,7 @@ name = "weavon-cli"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "nix",
  "serde",
  "serde_json",
  "weavon",

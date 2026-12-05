@@ -21,6 +21,7 @@ mod inline_html;
 mod latex_boundary;
 mod layout;
 mod math;
+mod pack_coverage;
 mod page_import;
 mod pdf;
 mod presets;

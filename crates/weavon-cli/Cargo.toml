@@ -50,6 +50,10 @@ weavon-yaml = { workspace = true }
 # Lua filters; a WebAssembly build turns the feature off (ADR 11).
 weavon-lua = { workspace = true, optional = true }
 
+# `weavon setup --fonts` opens font files with `O_NOFOLLOW | O_NONBLOCK`.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 flate2 = { workspace = true }
 serde = { workspace = true }
