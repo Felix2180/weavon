@@ -220,13 +220,13 @@ jobs:
             echo "unsupported C ABI target: $TARGET"
             exit 1
           fi
-          cargo build --locked --profile dist --target "$TARGET" -p weavon-c
+          cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
           cname="weavon-c-${GITHUB_REF_NAME}-$TARGET"
           mkdir -p "$cname/include" "$cname/lib" "$cname/third_party/licences" artifacts
           cp crates/weavon-c/include/weavon.h "$cname/include/"
-          cp "target/$TARGET/dist/$lib_file" "$cname/lib/"
-          if [[ "$TARGET" == x86_64-pc-windows-msvc && -f "target/$TARGET/dist/weavon_c.dll.lib" ]]; then
-            cp "target/$TARGET/dist/weavon_c.dll.lib" "$cname/lib/"
+          cp "target/$TARGET/dist-lib/$lib_file" "$cname/lib/"
+          if [[ "$TARGET" == x86_64-pc-windows-msvc && -f "target/$TARGET/dist-lib/weavon_c.dll.lib" ]]; then
+            cp "target/$TARGET/dist-lib/weavon_c.dll.lib" "$cname/lib/"
           fi
           cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$cname/"
