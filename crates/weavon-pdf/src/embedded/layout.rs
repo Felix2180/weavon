@@ -3605,6 +3605,7 @@ impl<'d> Layout<'d, '_> {
         let id = self.ts.intern(&style)?;
         let mut ascii_widths = [None; 128];
         for raw in text.split('\n') {
+            self.ensure(lh)?;
             let cur_w = self.effective_width(x, w);
             let inset = (pad + 2.0).min((cur_w - 1.0).max(0.0) / 2.0);
             let inner_x = x + inset;
@@ -3646,6 +3647,7 @@ impl<'d> Layout<'d, '_> {
                         line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
                     }
                     self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
+                    self.ensure(lh)?;
                     let updated_w = self.effective_width(x, w);
                     let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
                     inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
@@ -6860,7 +6862,7 @@ impl<'d> Layout<'d, '_> {
                         Align::Center => box_x1 + ((box_w - width) * 0.5).max(0.0),
                         Align::Right => (box_x2 - width).max(box_x1),
                     };
-                    let clip = !single && width > box_w + 0.01;
+                    let clip = width > box_w + 0.01;
                     if clip {
                         let clip_y = y - item.size * 0.5;
                         let clip_h = item.size * 2.0;
