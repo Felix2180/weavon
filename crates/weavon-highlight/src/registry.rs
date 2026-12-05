@@ -300,6 +300,17 @@ impl<'a> Iterator for MergedEntries<'a> {
     }
 }
 
+/// Compares the lower case of `text` with `lower`.
+fn cmp_lower(text: &str, lower: &str) -> std::cmp::Ordering {
+    if text.is_ascii() {
+        text.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(lower.bytes())
+    } else {
+        text.to_lowercase().as_str().cmp(lower)
+    }
+}
+
 fn eq_ignore_case(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {
         a.eq_ignore_ascii_case(b)
@@ -602,19 +613,43 @@ impl Registry {
         if let Some(syntax) = self.get(lang) {
             return Some(syntax);
         }
-        if let Some(syntax) = self
-            .merged_entries()
-            .filter(|entry| eq_ignore_case(entry.name(), lang))
-            .find_map(|entry| entry.resolved(self))
-        {
-            return Some(syntax);
-        }
-        if let Some(syntax) = self
-            .merged_entries()
-            .filter(|entry| eq_ignore_case(entry.short_name(), lang))
-            .find_map(|entry| entry.resolved(self))
-        {
-            return Some(syntax);
+        if self.overlays.is_empty() {
+            // The sorted tables of the build give the same entries, in the
+            // same order, as the scans below.
+            let mut buf = [0u8; 64];
+            let owned;
+            let lower = match buf.get_mut(..lang.len()) {
+                Some(bytes) if lang.is_ascii() => {
+                    bytes.copy_from_slice(lang.as_bytes());
+                    bytes.make_ascii_lowercase();
+                    std::str::from_utf8(bytes).unwrap_or_default()
+                }
+                _ => {
+                    owned = lang.to_lowercase();
+                    owned.as_str()
+                }
+            };
+            if let Some(syntax) = self
+                .builtin_by_lower(BY_NAME, BuiltinMeta::name, lower)
+                .or_else(|| self.builtin_by_lower(BY_SHORT_NAME, BuiltinMeta::short_name, lower))
+            {
+                return Some(syntax);
+            }
+        } else {
+            if let Some(syntax) = self
+                .merged_entries()
+                .filter(|entry| eq_ignore_case(entry.name(), lang))
+                .find_map(|entry| entry.resolved(self))
+            {
+                return Some(syntax);
+            }
+            if let Some(syntax) = self
+                .merged_entries()
+                .filter(|entry| eq_ignore_case(entry.short_name(), lang))
+                .find_map(|entry| entry.resolved(self))
+            {
+                return Some(syntax);
+            }
         }
         let mut stack_buf = [0u8; 64];
         let owned;
@@ -630,6 +665,28 @@ impl Registry {
         self.merged_entries()
             .filter(|entry| entry.matches_extension(file))
             .find_map(|entry| entry.resolved(self))
+    }
+
+    /// The first built-in definition in index order whose `key` has the
+    /// lower case `lower`. `table` holds the indexes in the order of the
+    /// lower-case keys.
+    fn builtin_by_lower(
+        &self,
+        table: &[u16],
+        key: fn(&BuiltinMeta) -> &'static str,
+        lower: &str,
+    ) -> Option<&Syntax> {
+        let order = |i: &u16| {
+            BUILTIN_INDEX
+                .get(usize::from(*i))
+                .map_or(std::cmp::Ordering::Less, |meta| cmp_lower(key(meta), lower))
+        };
+        let start = table.partition_point(|i| order(i).is_lt());
+        table
+            .get(start..)?
+            .iter()
+            .take_while(|i| order(i).is_eq())
+            .find_map(|i| self.resolve_builtin(usize::from(*i)))
     }
 
     /// Finds the syntax of the first class that names a language, as
@@ -1102,7 +1159,7 @@ mod tests {
                 let mut stack: Vec<&syntax::Rule> = c.rules.iter().collect();
                 while let Some(r) = stack.pop() {
                     if let syntax::Matcher::RegExpr(re) = &r.matcher
-                        && let Err(e) = &re.compiled
+                        && let Err(e) = re.compiled()
                     {
                         failures.push(format!("{} {}: {}: {e}", s.name, c.name, re.source));
                     }
@@ -1111,6 +1168,43 @@ mod tests {
             }
         }
         assert_eq!(failures, Vec::<String>::new());
+    }
+
+    /// The sorted tables give the first entry of the scans in index order.
+    #[test]
+    fn name_tables_match_the_scans() {
+        let registry = Registry::index_embedded();
+        let scan = |lang: &str, key: fn(&BuiltinMeta) -> &'static str| {
+            BUILTIN_INDEX
+                .iter()
+                .position(|meta| eq_ignore_case(key(meta), lang))
+        };
+        let mut langs: Vec<String> = Vec::new();
+        for meta in BUILTIN_INDEX {
+            for name in [meta.name(), meta.short_name()] {
+                langs.push(name.to_owned());
+                langs.push(name.to_uppercase());
+                langs.push(name.to_lowercase());
+                langs.push(format!("{name}x"));
+            }
+        }
+        langs.extend(["", "Ǆ", "ǅ", "\u{212a}", "c++", "nosuch"].map(str::to_owned));
+        for lang in &langs {
+            let lower = lang.to_lowercase();
+            for (table, key) in [
+                (
+                    BY_NAME,
+                    BuiltinMeta::name as fn(&BuiltinMeta) -> &'static str,
+                ),
+                (BY_SHORT_NAME, BuiltinMeta::short_name),
+            ] {
+                let found = registry
+                    .builtin_by_lower(table, key, &lower)
+                    .map(|syntax| syntax.name.clone());
+                let expected = scan(lang, key).map(|i| BUILTIN_INDEX[i].name().to_owned());
+                assert_eq!(found, expected, "{lang:?}");
+            }
+        }
     }
 
     #[test]

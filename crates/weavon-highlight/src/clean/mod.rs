@@ -487,7 +487,7 @@ mod tests {
                 let Matcher::RegExpr(re) = &rule.matcher else {
                     continue;
                 };
-                match &re.compiled {
+                match re.compiled() {
                     Err(e) => bad.push(format!(
                         "{} {}: {}: {e}",
                         syntax.name, context.name, re.source

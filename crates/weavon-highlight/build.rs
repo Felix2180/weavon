@@ -185,7 +185,7 @@ struct Definition<'a> {
 
 fn add_definition(
     strings: &mut StringPool,
-    builtins: &mut BTreeMap<String, String>,
+    builtins: &mut BTreeMap<String, (String, String)>,
     blob: &mut Blob,
     definition: Definition<'_>,
 ) -> io::Result<()> {
@@ -194,10 +194,25 @@ fn add_definition(
     let extensions = strings.intern(definition.extensions)?;
     let path = strings.intern(definition.path)?;
     let (group, start, len) = blob.add(definition.bytes)?;
-    builtins.insert(definition.name.to_owned(), format!(
+    let meta = format!(
         "BuiltinMeta {{ name: {name:?}, short_name: {short_name:?}, extensions: {extensions:?}, path: {path:?}, group: {group}, start: {start}, len: {len} }},"
-    ));
+    );
+    builtins.insert(
+        definition.name.to_owned(),
+        (meta, definition.short_name.to_owned()),
+    );
     Ok(())
+}
+
+/// The indexes of `keys` sorted by the lower case of the key, then by index.
+fn lower_case_order(keys: &[&str]) -> Vec<usize> {
+    let mut order: Vec<(String, usize)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (key.to_lowercase(), i))
+        .collect();
+    order.sort();
+    order.into_iter().map(|(_, i)| i).collect()
 }
 
 fn main() -> io::Result<()> {
@@ -274,9 +289,18 @@ fn main() -> io::Result<()> {
     writeln!(index, "const CLEAN_ENDS: &[u32] = &{:?};", clean_blob.ends)
         .map_err(io::Error::other)?;
     writeln!(index, "const BUILTIN_INDEX: &[BuiltinMeta] = &[").map_err(io::Error::other)?;
-    for entry in builtins.values() {
+    for (entry, _) in builtins.values() {
         writeln!(index, "    {entry}").map_err(io::Error::other)?;
     }
     writeln!(index, "];").map_err(io::Error::other)?;
+    // The indexes of `BUILTIN_INDEX` in the order of the lower-case names,
+    // and of the lower-case short names. Equal names keep the index order.
+    let names: Vec<&str> = builtins.keys().map(String::as_str).collect();
+    let short_names: Vec<&str> = builtins.values().map(|(_, short)| short.as_str()).collect();
+    let by_name = lower_case_order(&names);
+    let by_short_name = lower_case_order(&short_names);
+    writeln!(index, "const BY_NAME: &[u16] = &{by_name:?};").map_err(io::Error::other)?;
+    writeln!(index, "const BY_SHORT_NAME: &[u16] = &{by_short_name:?};")
+        .map_err(io::Error::other)?;
     fs::write(out_dir.join("syntax-index.rs"), index)
 }

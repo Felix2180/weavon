@@ -201,9 +201,7 @@ pub(crate) struct FirstChars {
 
 impl FirstChars {
     fn new(preds: Vec<CharPred>) -> FirstChars {
-        let ascii = (0..128u8)
-            .filter(|&b| preds.iter().any(|p| p.matches(char::from(b))))
-            .fold(0, |bits, b| bits | 1 << b);
+        let ascii = preds.iter().fold(0, |bits, p| bits | p.ascii_bits());
         FirstChars { preds, ascii }
     }
 

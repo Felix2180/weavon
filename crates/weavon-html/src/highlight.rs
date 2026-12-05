@@ -361,7 +361,9 @@ impl CodeHtml<'_> {
             }
             let class = kind.html_class();
             if !class.is_empty() {
-                let _ = write!(self.out, "<span class=\"{class}\">");
+                self.out.push_str("<span class=\"");
+                self.out.push_str(class);
+                self.out.push_str("\">");
             }
             self.token = Some(kind);
         }

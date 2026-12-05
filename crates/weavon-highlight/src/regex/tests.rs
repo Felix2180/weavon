@@ -801,3 +801,97 @@ fn unmatched_parenthesis_is_error() {
     assert!(compile("a)", true, false).is_err());
     assert_eq!(m("a]", "a]"), yes("a]"));
 }
+
+/// Each bit of [`CharPred::ascii_bits`] equals the test of its character.
+#[test]
+fn ascii_bits_match_each_ascii_character() {
+    use super::characters::{CategorySet, CharClass};
+    fn brute(p: &CharPred) -> u128 {
+        (0..128u8)
+            .filter(|&b| p.matches(char::from(b)))
+            .fold(0, |bits, b| bits | 1 << b)
+    }
+    let classes = [
+        CharClass::Digit,
+        CharClass::Space,
+        CharClass::HorizSpace,
+        CharClass::Ascii,
+        CharClass::Blank,
+        CharClass::Graph,
+        CharClass::HexDigit,
+        CharClass::Categories(CategorySet(WORD)),
+        CharClass::Categories(CategorySet(LETTER)),
+        CharClass::Categories(CategorySet(bit(PC) | bit(ZS) | bit(CC))),
+        CharClass::Categories(CategorySet(u32::MAX)),
+    ];
+    let mut preds: Vec<CharPred> = classes.iter().map(|c| CharPred::Class(*c)).collect();
+    // The code points around ASCII and the non-ASCII characters with an
+    // ASCII case mapping (U+0130, U+0131, U+017F, U+212A, U+212B).
+    for cp in (0..300).chain([0x130, 0x131, 0x17f, 0x212a, 0x212b, 0x10ffff]) {
+        preds.push(CharPred::Is(cp));
+        preds.push(CharPred::IsFold(cp));
+    }
+    for (lo, hi) in [
+        (0, 0),
+        (0, 127),
+        (5, 4),
+        (48, 57),
+        (65, 200),
+        (127, 127),
+        (128, 300),
+        (100, 0x10ffff),
+    ] {
+        preds.push(CharPred::Range(lo, hi));
+    }
+    preds.push(CharPred::AnyOf(vec![9, 65, 97, 127, 128, 0x212a]));
+    let leaves = preds.clone();
+    for p in &leaves {
+        preds.push(CharPred::Not(Box::new(p.clone())));
+    }
+    for (i, chunk) in leaves.chunks(7).enumerate() {
+        preds.push(CharPred::Set {
+            items: chunk.to_vec(),
+            fold: i % 2 == 0,
+        });
+        preds.push(CharPred::Set {
+            items: chunk.to_vec(),
+            fold: i % 2 == 1,
+        });
+    }
+    for pattern in [
+        "[a-f_]",
+        "(?i)[k-m\\d]",
+        "(?i)x",
+        "[^\\w\\s]",
+        "[[:graph:]]",
+        "(?i)[^a-z]",
+    ] {
+        let mut out = Vec::new();
+        if let Ok(re) = compile(pattern, true, false) {
+            collect_preds(&re, &mut out);
+        }
+        assert!(!out.is_empty(), "no predicate in {pattern}");
+        preds.extend(out);
+    }
+    for p in &preds {
+        assert_eq!(p.ascii_bits(), brute(p), "ascii_bits differs for {p:?}");
+    }
+}
+
+fn collect_preds(re: &Regex, out: &mut Vec<CharPred>) {
+    match re {
+        Regex::MatchChar(p) => out.push(p.clone()),
+        Regex::MatchConcat(items) => items.iter().for_each(|r| collect_preds(r, out)),
+        Regex::MatchAlt(a, b) => {
+            collect_preds(a, out);
+            collect_preds(b, out);
+        }
+        Regex::MatchSome(r)
+        | Regex::Lazy(r)
+        | Regex::Possessive(r)
+        | Regex::MatchCapture(_, r)
+        | Regex::AssertPositive(_, r)
+        | Regex::AssertNegative(_, r) => collect_preds(r, out),
+        _ => {}
+    }
+}

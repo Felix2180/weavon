@@ -95,10 +95,17 @@ impl FromIterator<char> for CharSet {
 
 /// A set of words, compared with or without case folding. A filter of the
 /// word lengths and the first bytes rejects most other words before the
-/// search in the set.
+/// search in the set. The words are in one string, and an open-addressing
+/// hash table holds their ranges: a test hashes the word once and compares
+/// it with few words.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WordSet {
-    words: BTreeSet<String>,
+    /// The words, one after another.
+    text: Box<str>,
+    /// The byte range of a word in `text` for each used slot, and
+    /// [`EMPTY_SLOT`] for each other slot. The length is a power of two,
+    /// and at least half of the slots are empty.
+    slots: Box<[(u32, u32)]>,
     /// True when the words are stored case-folded and a test folds the
     /// word first.
     folded: bool,
@@ -110,30 +117,71 @@ pub(crate) struct WordSet {
     firsts: u128,
 }
 
+/// The value of an empty slot of [`WordSet::slots`].
+const EMPTY_SLOT: (u32, u32) = (u32::MAX, u32::MAX);
+
 /// The longest ASCII word that [`WordSet::contains`] folds without an
 /// allocation.
 const STACK_WORD: usize = 64;
 
+/// The hash of a word for [`WordSet`]: a multiplication for each 8 bytes.
+fn word_hash(word: &[u8]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut h = word.len() as u64;
+    let (chunks, rest) = word.as_chunks::<8>();
+    for chunk in chunks {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(*chunk)).wrapping_mul(K);
+    }
+    if !rest.is_empty() {
+        let mut buf = [0u8; 8];
+        if let Some(head) = buf.get_mut(..rest.len()) {
+            head.copy_from_slice(rest);
+        }
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(buf)).wrapping_mul(K);
+    }
+    h ^ h >> 32
+}
+
 impl WordSet {
-    /// A set that compares words as they are.
-    pub(crate) fn case_sensitive(words: BTreeSet<String>) -> WordSet {
+    /// A set that compares words as they are. `words` are sorted and
+    /// distinct, so equal sets get equal tables.
+    pub(crate) fn case_sensitive<S: AsRef<str>>(words: &[S]) -> WordSet {
         WordSet::new(words, false)
     }
 
     /// A set of case-folded words that compares words after
-    /// [`fold_case`].
-    pub(crate) fn case_insensitive(words: BTreeSet<String>) -> WordSet {
+    /// [`fold_case`]. `words` are sorted and distinct.
+    pub(crate) fn case_insensitive<S: AsRef<str>>(words: &[S]) -> WordSet {
         WordSet::new(words, true)
     }
 
-    fn new(words: BTreeSet<String>, folded: bool) -> WordSet {
+    fn new<S: AsRef<str>>(words: &[S], folded: bool) -> WordSet {
         let (mut lengths, mut firsts) = (0, 0);
-        for word in &words {
+        let mut text = String::with_capacity(words.iter().map(|w| w.as_ref().len()).sum());
+        let mut slots = vec![EMPTY_SLOT; (words.len() * 2).next_power_of_two()];
+        let mask = slots.len() - 1;
+        for word in words.iter().map(AsRef::as_ref) {
             lengths |= length_bit(word);
             firsts |= first_bit(word);
+            // The resolver limits the words to 32 MiB.
+            let (Ok(start), Ok(end)) = (
+                u32::try_from(text.len()),
+                u32::try_from(text.len() + word.len()),
+            ) else {
+                break;
+            };
+            text.push_str(word);
+            let mut i = word_hash(word.as_bytes()) as usize & mask;
+            while slots.get(i).is_some_and(|slot| *slot != EMPTY_SLOT) {
+                i = (i + 1) & mask;
+            }
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = (start, end);
+            }
         }
         WordSet {
-            words,
+            text: text.into_boxed_str(),
+            slots: slots.into_boxed_slice(),
             folded,
             lengths,
             firsts,
@@ -143,13 +191,33 @@ impl WordSet {
     /// The number of words.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.words.len()
+        self.slots
+            .iter()
+            .filter(|slot| **slot != EMPTY_SLOT)
+            .count()
+    }
+
+    /// Tests whether the set holds `word`, as it is.
+    fn holds(&self, word: &str) -> bool {
+        let mask = self.slots.len() - 1;
+        let mut i = word_hash(word.as_bytes()) as usize & mask;
+        // At least one slot is empty, so the search ends.
+        while let Some(&(start, end)) = self.slots.get(i) {
+            if (start, end) == EMPTY_SLOT {
+                return false;
+            }
+            if self.text.get(start as usize..end as usize) == Some(word) {
+                return true;
+            }
+            i = (i + 1) & mask;
+        }
+        false
     }
 
     /// Tests whether `word` is in the set.
     pub(crate) fn contains(&self, word: &str) -> bool {
         if !self.folded {
-            return self.may_contain(word) && self.words.contains(word);
+            return self.may_contain(word) && self.holds(word);
         }
         if word.is_ascii() && word.len() <= STACK_WORD {
             // `fold_case` of ASCII text is its ASCII lower case.
@@ -160,10 +228,10 @@ impl WordSet {
             lower.copy_from_slice(word.as_bytes());
             lower.make_ascii_lowercase();
             return std::str::from_utf8(lower)
-                .is_ok_and(|lower| self.may_contain(lower) && self.words.contains(lower));
+                .is_ok_and(|lower| self.may_contain(lower) && self.holds(lower));
         }
         let folded = fold_case(word);
-        self.may_contain(&folded) && self.words.contains(&folded)
+        self.may_contain(&folded) && self.holds(&folded)
     }
 
     /// False when no word of the set has the length or the first byte of
@@ -206,22 +274,40 @@ pub(crate) enum KeywordList {
     Resolved(Arc<WordSet>),
 }
 
-/// A compiled regular expression of a `RegExpr` rule.
-#[derive(Debug, Clone, PartialEq)]
+/// The regular expression of a `RegExpr` rule. It compiles on first use:
+/// most rules of a definition never run for a given text.
+#[derive(Debug, Clone)]
 pub(crate) struct Re {
     pub(crate) source: String,
     pub(crate) case_sensitive: bool,
-    pub(crate) compiled: Result<Arc<regex::Compiled>, String>,
+    minimal: bool,
+    compiled: OnceLock<Result<Arc<regex::Compiled>, String>>,
 }
 
 impl Re {
     pub(crate) fn new(source: String, case_sensitive: bool, minimal: bool) -> Re {
-        let compiled = regex::compile(&source, case_sensitive, minimal).map(Arc::new);
         Re {
             source,
             case_sensitive,
-            compiled,
+            minimal,
+            compiled: OnceLock::new(),
         }
+    }
+
+    /// The compiled pattern, or the compile error.
+    pub(crate) fn compiled(&self) -> &Result<Arc<regex::Compiled>, String> {
+        self.compiled.get_or_init(|| {
+            regex::compile(&self.source, self.case_sensitive, self.minimal).map(Arc::new)
+        })
+    }
+}
+
+/// The compiled pattern follows from the other fields.
+impl PartialEq for Re {
+    fn eq(&self, other: &Re) -> bool {
+        self.source == other.source
+            && self.case_sensitive == other.case_sensitive
+            && self.minimal == other.minimal
     }
 }
 
@@ -860,9 +946,9 @@ pub(crate) fn resolve_syntax_keywords_parts<'a>(
                         byte_budget,
                     );
                     Arc::new(if *case_sensitive {
-                        WordSet::case_sensitive(words)
+                        WordSet::case_sensitive(&words)
                     } else {
-                        WordSet::case_insensitive(words)
+                        WordSet::case_insensitive(&words)
                     })
                 });
             *list = KeywordList::Resolved(Arc::clone(words));
@@ -883,7 +969,7 @@ const MAX_RESOLVED_WORDS: usize = 1_000_000;
 pub(crate) const MAX_RESOLVED_BYTES: usize = 32 * 1024 * 1024;
 
 /// The distinct words of the list `list` of `syntax` and of each list that
-/// its `include` items reach. Each list is expanded once, so a cycle ends
+/// its `include` items reach, sorted. Each list is expanded once, so a cycle ends
 /// and a list that two paths include costs nothing the second time.
 /// `word_budget` and `byte_budget` cap total collected words and string bytes.
 fn collect_words<'a, 'b>(
@@ -893,7 +979,7 @@ fn collect_words<'a, 'b>(
     case_sensitive: bool,
     word_budget: &mut usize,
     byte_budget: &mut usize,
-) -> BTreeSet<String>
+) -> Vec<Cow<'a, str>>
 where
     'a: 'b,
 {
@@ -933,7 +1019,9 @@ where
             }
         }
     }
-    words.into_iter().map(Cow::into_owned).collect()
+    let mut words: Vec<Cow<'a, str>> = words.into_iter().collect();
+    words.sort_unstable();
+    words
 }
 
 #[cfg(test)]
@@ -1117,8 +1205,38 @@ mod tests {
             &rules[1].matcher,
             Matcher::Keyword(_, KeywordList::Unresolved(_))
         ));
-        let insensitive = WordSet::case_insensitive(BTreeSet::from([fold_case("Straße")]));
+        let insensitive = WordSet::case_insensitive(&[fold_case("Straße")]);
         assert!(insensitive.contains("STRASSE"));
+    }
+
+    /// The hash table holds each word of the set and no other word, also
+    /// when many words share a slot or a prefix.
+    #[test]
+    fn word_sets_hold_exactly_their_words() {
+        let mut words: Vec<String> = (0..500).map(|i| format!("w{i}")).collect();
+        words.extend(["", "a", "abcdefgh", "abcdefghi", "é", "ünïcode-word"].map(str::to_owned));
+        words.sort();
+        let set = WordSet::case_sensitive(&words);
+        assert_eq!(set.len(), words.len());
+        for word in &words {
+            assert!(set.holds(word), "{word:?}");
+        }
+        for other in [
+            "w500",
+            "w-1",
+            "abcdefg",
+            "abcdefghij",
+            "A",
+            "e",
+            "W1",
+            "ünïcode",
+        ] {
+            assert!(!set.holds(other), "{other:?}");
+        }
+        let empty = WordSet::case_sensitive::<&str>(&[]);
+        assert!(!empty.holds("") && !empty.holds("x"));
+        let folded = WordSet::case_insensitive(&["if", "ß"].map(fold_case));
+        assert!(folded.contains("IF") && folded.contains("SS") && !folded.contains("i"));
     }
 
     /// Each list is expanded once, so many lists that include one large

@@ -186,7 +186,39 @@ fn lower_code_point(cp: u32) -> u32 {
     char::from_u32(cp).map_or(cp, |c| simple_lower(c) as u32)
 }
 
+/// The bit of the code point `cp` in an ASCII bitmap; 0 for `cp >= 128`.
+const fn ascii_bit(cp: u32) -> u128 {
+    if cp < 128 { 1 << cp } else { 0 }
+}
+
+/// The bits of an ASCII range.
+const fn ascii_range(lo: u8, hi: u8) -> u128 {
+    (u128::MAX >> (127 - hi)) & (u128::MAX << lo)
+}
+
+const UPPER_ASCII: u128 = ascii_range(b'A', b'Z');
+const LOWER_ASCII: u128 = ascii_range(b'a', b'z');
+const DIGIT_ASCII: u128 = ascii_range(b'0', b'9');
+const TAB_SPACE_ASCII: u128 = ascii_bit(0x09) | ascii_bit(0x20);
+
 impl CharClass {
+    /// See [`CharPred::ascii_bits`].
+    fn ascii_bits(self) -> u128 {
+        match self {
+            CharClass::Digit => DIGIT_ASCII,
+            CharClass::Space => ascii_range(0x09, 0x0d) | ascii_bit(0x20),
+            CharClass::HorizSpace | CharClass::Blank => TAB_SPACE_ASCII,
+            CharClass::Ascii => u128::MAX,
+            CharClass::Graph => ascii_range(0x21, 0x7e),
+            CharClass::HexDigit => DIGIT_ASCII | ascii_range(b'a', b'f') | ascii_range(b'A', b'F'),
+            CharClass::Categories(set) => ASCII_CATEGORIES
+                .iter()
+                .enumerate()
+                .filter(|(_, category)| set.0 & bit(u32::from(**category)) != 0)
+                .fold(0, |bits, (b, _)| bits | 1 << b),
+        }
+    }
+
     fn matches(self, c: char) -> bool {
         match self {
             CharClass::Digit => c.is_ascii_digit(),
@@ -205,6 +237,40 @@ impl CharPred {
     /// The predicate "equal to `c`".
     pub(crate) fn is(c: char) -> CharPred {
         CharPred::Is(c as u32)
+    }
+
+    /// The ASCII characters that the predicate matches: bit `b` is set
+    /// when [`CharPred::matches`] accepts the character `b`. The result
+    /// comes from the structure of the predicate, without a test of each
+    /// character.
+    pub(super) fn ascii_bits(&self) -> u128 {
+        match self {
+            CharPred::Is(x) => ascii_bit(*x),
+            // `simple_lower` maps an ASCII character to an ASCII character,
+            // and its result is never an upper-case letter.
+            CharPred::IsFold(x) => match lower_code_point(*x) {
+                l @ 0x61..=0x7a => ascii_bit(l) | ascii_bit(l - 0x20),
+                // No ASCII character has an upper-case lower-case form.
+                0x41..=0x5a => 0,
+                l => ascii_bit(l),
+            },
+            CharPred::Range(lo, hi) if lo <= hi && *lo < 128 => {
+                (u128::MAX >> (127 - (*hi).min(127))) & (u128::MAX << lo)
+            }
+            CharPred::Range(..) => 0,
+            CharPred::AnyOf(cs) => cs.iter().fold(0, |bits, c| bits | ascii_bit(*c)),
+            CharPred::Class(class) => class.ascii_bits(),
+            CharPred::Not(p) => !p.ascii_bits(),
+            CharPred::Set { items, fold } => {
+                let bits = items.iter().fold(0, |bits, p| bits | p.ascii_bits());
+                // For an ASCII character, the case mappings are ASCII too.
+                if *fold {
+                    bits | (bits & UPPER_ASCII) << 0x20 | (bits & LOWER_ASCII) >> 0x20
+                } else {
+                    bits
+                }
+            }
+        }
     }
 
     pub(super) fn matches(&self, c: char) -> bool {

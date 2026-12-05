@@ -127,7 +127,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         {
             return Ok(None);
         }
-        let compiled = match &re.compiled {
+        let compiled = match re.compiled() {
             Ok(x) => x,
             Err(e) => return Err(format!("Error compiling regex {}: {e}", re.source)),
         };

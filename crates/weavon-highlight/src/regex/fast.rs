@@ -61,9 +61,7 @@ impl Pred {
     fn new(pred: Option<&CharPred>) -> Pred {
         let ascii = match pred {
             None => u128::MAX,
-            Some(p) => (0..128u8)
-                .filter(|&b| p.matches(char::from(b)))
-                .fold(0, |bits, b| bits | 1 << b),
+            Some(p) => p.ascii_bits(),
         };
         Pred {
             ascii,
@@ -796,7 +794,9 @@ mod tests {
                 let Matcher::RegExpr(re) = &rule.matcher else {
                     continue;
                 };
-                let Ok(compiled) = &re.compiled else { continue };
+                let Ok(compiled) = re.compiled() else {
+                    continue;
+                };
                 patterns += 1;
                 let Some(f) = &compiled.fast else { continue };
                 fast += 1;

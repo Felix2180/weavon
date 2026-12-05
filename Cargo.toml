@@ -174,10 +174,12 @@ debug = false
 debug = false
 
 # Release binaries for distribution. `release` stays fast for local benchmarks.
-# Most crates are compiled with `opt-level = "z"` for size. The 11 crates on
+# Most crates are compiled with `opt-level = "z"` for size. The 10 crates on
 # the hot paths of the speed benchmarks (AST, readers, writers, layout,
 # highlighting, LaTeX) use `opt-level = "s"` (saving ~1.7 MB over
-# `opt-level = 3` while keeping comfortable speed wins and lowering peak RSS),
+# `opt-level = 3` while keeping comfortable speed wins and lowering peak RSS).
+# For `weavon-highlight`, `"s"` adds 98 KB and makes the tokenizer about 35%
+# faster than `"z"` (measured on 2026-12-05),
 # and `zlib-rs` keeps `opt-level = 3` for fast decompression. The program crate `weavon-cli` must stay at `"z"`: fat LTO
 # optimizes the merged code with its level. `panic = "abort"` removes the
 # unwind tables and landing pads (about 2.2 MB). The program installs a panic
@@ -237,6 +239,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.dist.package.weavon-latex-reader]
+opt-level = "s"
+
+[profile.dist.package.weavon-highlight]
 opt-level = "s"
 
 [profile.dist.package.zlib-rs]

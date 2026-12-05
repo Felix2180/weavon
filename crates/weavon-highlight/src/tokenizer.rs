@@ -298,7 +298,7 @@ fn may_start(rule: &Rule, c: Option<char>) -> bool {
             rule.dynamic || !rule.case_sensitive || s.as_bytes().first() == Some(&byte)
         }
         Matcher::WordDetect(s) => !rule.case_sensitive || s.as_bytes().first() == Some(&byte),
-        Matcher::RegExpr(re) => match &re.compiled {
+        Matcher::RegExpr(re) => match re.compiled() {
             Ok(compiled) => rule.dynamic || compiled.can_start_with(c),
             Err(_) => true,
         },
@@ -964,7 +964,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 !rule.dynamic && rule.case_sensitive && s.as_bytes().first() != Some(&byte)
             }
             Matcher::WordDetect(s) => rule.case_sensitive && s.as_bytes().first() != Some(&byte),
-            Matcher::RegExpr(re) => match &re.compiled {
+            Matcher::RegExpr(re) => match re.compiled() {
                 Ok(compiled) => !rule.dynamic && !compiled.can_start_with(first),
                 Err(_) => false,
             },
