@@ -43,7 +43,17 @@ impl<'a> Parser<'a> {
                 } else {
                     FAILED_IN_PARA
                 };
-                self.try_rule(flag, |parser| parser.inline_element(name, attributes, out))
+                let (start, before) = (self.pos, out.0.len());
+                self.try_rule(flag, |parser| parser.inline_element(name, attributes, out))?;
+                if self.spans.is_some()
+                    && out.0.len() == before + 1
+                    && let Some(inline) = out.0.last()
+                    && !matches!(inline, Inline::Str(_) | Inline::Space | Inline::SoftBreak)
+                {
+                    let kind = weavon_core::NodeKind::of_inline(inline);
+                    self.record_span(Some(kind), start);
+                }
+                Ok(())
             }
         }
     }

@@ -20,6 +20,8 @@ mod depth_tests;
 mod inline;
 mod native;
 #[cfg(test)]
+mod span_tests;
+#[cfg(test)]
 mod native_tests;
 #[cfg(test)]
 mod perf_tests;
@@ -145,7 +147,11 @@ fn parse(text: &str, mut parser: block::Parser, context: &mut Context) -> Result
             .saturating_add(4 << 20),
     );
     parser.deadline = context.deadline();
+    parser.track_spans = context.track_source_spans();
     let result = parser.parse_document(text);
+    if let Ok(doc) = &result {
+        context.store_spans(parser.take_span_recorder(), &doc.blocks);
+    }
     for message in parser.take_log() {
         context.report(message);
     }

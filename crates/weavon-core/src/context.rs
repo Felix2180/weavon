@@ -755,6 +755,8 @@ pub struct Context {
     compat: CompatMode,
     source_map: SourceMap,
     span_table: SpanTable,
+    /// Readers record source spans (see [`Context::set_track_source_spans`]).
+    track_source_spans: bool,
     diagnostics: Vec<Diagnostic>,
     cancel_token: Option<CancelToken>,
     progress_sink: Option<Arc<dyn ProgressSink>>,
@@ -965,6 +967,7 @@ impl Context {
             compat: CompatMode::default(),
             source_map: SourceMap::new(),
             span_table: SpanTable::new(),
+            track_source_spans: false,
             diagnostics: Vec::new(),
             cancel_token: None,
             progress_sink: None,
@@ -1030,10 +1033,40 @@ impl Context {
         &mut self.source_map
     }
 
-    /// Returns the source spans of the AST nodes. The table is empty in
-    /// compat mode.
+    /// Returns the source spans of the AST nodes of the last read. The
+    /// table is empty unless [`Context::set_track_source_spans`] is on.
     pub fn span_table(&self) -> &SpanTable {
         &self.span_table
+    }
+
+    /// Asks the readers to record the source span of each node in the
+    /// span table. The default is off, so a reader that does not need
+    /// positions does no extra work.
+    pub fn set_track_source_spans(&mut self, on: bool) {
+        self.track_source_spans = on;
+    }
+
+    /// Returns `true` when the readers record source spans.
+    pub fn track_source_spans(&self) -> bool {
+        self.track_source_spans
+    }
+
+    /// Returns a new recorder when the readers record source spans, else
+    /// `None`. A reader calls it at the start of a read.
+    pub fn span_recorder(&self) -> Option<crate::SpanRecorder> {
+        self.track_source_spans.then(crate::SpanRecorder::new)
+    }
+
+    /// Matches the records of a recorder to the finished blocks and puts
+    /// the result in the span table. `None` does nothing.
+    pub fn store_spans(
+        &mut self,
+        recorder: Option<crate::SpanRecorder>,
+        blocks: &[weavon_ast::Block],
+    ) {
+        if let Some(recorder) = recorder {
+            self.span_table = recorder.finish(blocks);
+        }
     }
 
     /// Returns the source spans of the AST nodes, for a change.

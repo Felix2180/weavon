@@ -11,6 +11,8 @@ mod parse;
 mod raw;
 mod scope;
 #[cfg(test)]
+mod span_tests;
+#[cfg(test)]
 mod stress;
 mod tokens;
 
@@ -45,10 +47,11 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
         }
         parse_error(stop)
     })?;
-    Ok(Pandoc {
-        meta: std::mem::take(&mut parser.meta),
-        blocks,
-    })
+    let spans = parser.spans.take();
+    let meta = std::mem::take(&mut parser.meta);
+    drop(parser);
+    context.store_spans(spans, &blocks);
+    Ok(Pandoc { meta, blocks })
 }
 
 /// Options for parsing one bibliography field.

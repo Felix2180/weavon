@@ -10,7 +10,18 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// The blocks up to `end`. On an error, `blocks` holds the blocks before it.
     pub(super) fn blocks_into(&mut self, blocks: &mut Vec<Block>, end: End) -> R<()> {
         let mut rounds = Rounds::default();
-        while let Some(kind) = self.peek_kind()? {
+        // The span state of the last round: its start, the block count and
+        // the recorder mark before it.
+        let mut span_round = None;
+        loop {
+            self.finish_span_round(span_round.take(), blocks);
+            span_round = self
+                .source_start()
+                .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
+                .map(|(start, mark)| (start, blocks.len(), mark));
+            let Some(kind) = self.peek_kind()? else {
+                break;
+            };
             self.round(&mut rounds)?;
             if kind == Kind::Word {
                 let word = self
@@ -105,7 +116,28 @@ impl<'a, 'c> Parser<'a, 'c> {
                 _ => self.paragraph(blocks)?,
             }
         }
+        self.finish_span_round(span_round, blocks);
         Ok(())
+    }
+
+    /// Records the span of the block that the last round of `blocks_into`
+    /// made. A round that made no block or several blocks records nothing.
+    fn finish_span_round(
+        &mut self,
+        round: Option<(usize, usize, weavon_core::spans::RecorderMark)>,
+        blocks: &[Block],
+    ) {
+        let Some((start, count, mark)) = round else {
+            return;
+        };
+        match blocks.get(count..) {
+            Some([block]) => self.record_span(weavon_core::NodeKind::of_block(block), start),
+            _ => {
+                if let Some(recorder) = self.spans.as_mut() {
+                    recorder.truncate(mark);
+                }
+            }
+        }
     }
 
     /// The parse error of Pandoc for an `\end` that closes no open

@@ -23,6 +23,24 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn block(&mut self, out: &mut Vec<Block>) -> Parse<()> {
+        if self.spans.is_none() {
+            return self.block_untracked(out);
+        }
+        let (start, before) = (self.pos, out.len());
+        let mark = self.spans.as_ref().map(weavon_core::SpanRecorder::mark);
+        self.block_untracked(out)?;
+        match out.get(before..) {
+            Some([block]) => self.record_span(Some(weavon_core::NodeKind::of_block(block)), start),
+            _ => {
+                if let (Some(recorder), Some(mark)) = (self.spans.as_mut(), mark) {
+                    recorder.truncate(mark);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn block_untracked(&mut self, out: &mut Vec<Block>) -> Parse<()> {
         self.step()?;
         let Some(kind) = self.peek() else {
             return Ok(());

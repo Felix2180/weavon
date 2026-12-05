@@ -248,7 +248,7 @@ impl Parser<'_> {
         };
         let term_source = self
             .config
-            .sourcepos
+            .positions
             .then(|| self.nodes[para].source.clone())
             .flatten();
         if let Some(node) = self.nodes.get_mut(list) {

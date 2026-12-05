@@ -11,6 +11,7 @@ pub(crate) use lines::expand_tabs;
 mod lists;
 mod raw_ends;
 mod references;
+pub(crate) mod spans;
 
 use code::{fence_open, tex_block_at};
 use containers::{closes_fence, container_content, div_fence};
@@ -226,6 +227,10 @@ pub(crate) struct Parser {
     pub(crate) pending_headers: Vec<PendingHeader>,
     /// Reusable `Vec<Ln>` buffers for lists, quotes, definitions, and notes.
     pub(crate) ln_buffers: Vec<Vec<Ln>>,
+    /// The source spans, for `Context::track_source_spans`.
+    pub(crate) spans: Option<Box<spans::SpanState>>,
+    /// Record source spans in the next `parse_document`.
+    pub(crate) track_spans: bool,
 }
 
 /// The characters that Pandoc trims as white space in Markdown. Other
@@ -330,7 +335,14 @@ impl Parser {
             no_trailing_newline: false,
             pending_headers: Vec::new(),
             ln_buffers: Vec::new(),
+            spans: None,
+            track_spans: false,
         }
+    }
+
+    /// Returns the recorder of the source spans of the last parse.
+    pub(crate) fn take_span_recorder(&mut self) -> Option<weavon_core::SpanRecorder> {
+        self.spans.take().map(|state| state.finish())
     }
 
     /// Records the first line and directory of each named input.
@@ -489,6 +501,9 @@ impl Parser {
         let mut lines: Vec<Ln> = Vec::with_capacity(body.len() / 32 + 4);
         if !text.is_empty() {
             let doc_src: Rc<str> = Rc::from(body);
+            if self.track_spans {
+                self.spans = Some(Box::new(spans::SpanState::new(Rc::clone(&doc_src))));
+            }
             let mut offset = 0usize;
             for (i, line) in body.split('\n').enumerate() {
                 self.can_read();
@@ -525,6 +540,9 @@ impl Parser {
         }
         let rest = lines.get(start..).unwrap_or(&[]);
         let mut blocks = self.blocks(rest)?;
+        if let Some(state) = self.spans.as_mut() {
+            state.blocks_done = true;
+        }
         if let Some(error) = self.read_error.take() {
             return Err(error);
         }
@@ -690,10 +708,46 @@ impl Parser {
             line.gobble(gobble);
             let prev_blank = i == 0 || lines.get(i - 1).is_some_and(|l| l.is_blank());
             fences.tokens.read_through(lines, i);
+            let before = self
+                .spans
+                .as_ref()
+                .filter(|state| !state.blocks_done)
+                .map(|state| (out.len(), state.recorder.mark(), state.line_start(line)));
             let used = self.block_at(lines, i, prev_blank, fences, &mut out)?;
+            if let Some((count, mark, start)) = before {
+                self.record_block_span(lines.get(i..i + used.max(1)).unwrap_or(&[]), &out, count, mark, start);
+            }
             i += used.max(1);
         }
         Ok(out)
+    }
+
+    /// Records the span of the block that one step made from `lines`. A
+    /// step that made no block or several blocks records nothing.
+    fn record_block_span(
+        &mut self,
+        lines: &[Ln],
+        out: &[Block],
+        count: usize,
+        mark: weavon_core::spans::RecorderMark,
+        start: Option<usize>,
+    ) {
+        let Some(state) = self.spans.as_mut() else {
+            return;
+        };
+        let end = lines
+            .iter()
+            .rev()
+            .find(|line| !line.is_blank())
+            .and_then(|line| state.line_end(line));
+        match (out.get(count..), start, end) {
+            (Some([block]), Some(start), Some(end)) => {
+                if let Some(span) = weavon_core::SourceSpan::from_range(start..end.max(start)) {
+                    state.recorder.record_block(block, span);
+                }
+            }
+            _ => state.recorder.truncate(mark),
+        }
     }
 
     fn block_at(
@@ -1082,6 +1136,14 @@ impl Parser {
         }
         let para_lines = lines.get(..j).unwrap_or(&[]);
         let is_last_no_nl = self.no_final_newline && at + j == all.len();
+        // The inline parse of the text, now or after all blocks, maps the
+        // spans of its inlines with this map.
+        if let Some(state) = self.spans.as_mut() {
+            let joined = para_lines.iter().map(Ln::t).collect::<Vec<_>>().join("\n");
+            let trimmed = joined.trim_start_matches(SPACE);
+            let map = state.offset_map(para_lines, joined.len() - trimmed.len());
+            state.expect_text(trimmed, map);
+        }
         let inlines = match para_lines {
             [only] => {
                 let text = only.t();

@@ -17,6 +17,9 @@ mod rebase;
 mod scan;
 mod schemes;
 mod sourcepos;
+mod spans;
+#[cfg(test)]
+mod span_tests;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -86,6 +89,9 @@ pub fn reader(format: &str) -> Option<Reader> {
 pub(crate) struct Config {
     pub(crate) smart: bool,
     pub(crate) sourcepos: bool,
+    /// The block parser records source points: for `sourcepos`, or for the
+    /// source spans of [`Context::track_source_spans`].
+    pub(crate) positions: bool,
     pub(crate) line_offset: usize,
     pub(crate) strikeout: bool,
     pub(crate) subscript: bool,
@@ -161,6 +167,7 @@ impl Config {
         let mut config = Config {
             smart: on(Extension::Smart),
             sourcepos: on(Extension::Sourcepos),
+            positions: on(Extension::Sourcepos),
             line_offset: 0,
             strikeout: on(Extension::Strikeout),
             subscript: on(Extension::Subscript),
@@ -199,6 +206,7 @@ impl Config {
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let mut config = Config::new(options, &context.limits);
+    config.positions |= context.track_source_spans();
     if options.extensions.contains(Extension::RebaseRelativePaths) {
         // `Sources::concat` ends each source with a line ending and puts one more between sources.
         let mut line = 1;
@@ -214,6 +222,12 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
     }
     // The `commonmark` tokenizer normalizes the input to Unicode NFC.
     let mut joined = sources.as_cow();
+    // The span map keeps the input before the changes below, so that the
+    // spans are offsets of the input text.
+    let spans = context.span_recorder().map(|recorder| spans::Spans {
+        map: spans::SpanMap::new(joined.to_string(), options.tab_stop),
+        recorder: std::cell::RefCell::new(recorder),
+    });
     if config.sourcepos && joined.contains('\r') {
         joined = joined.replace("\r\n", "\n").replace('\r', "\n").into();
     }
@@ -234,13 +248,14 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
             sources: Vec::new(),
             strip_comments: false,
             sourcepos: false,
+            positions: false,
             ..config.clone()
         };
         // The `commonmark` tokenizer normalizes each decoded metadata string to NFC too.
         let read_value = |value: &str, open_last_line: bool| {
             let value = weavon_core::shared::nfc(value);
             let mut tree = blocks::parse_with(&value, &value_config, open_last_line);
-            convert::convert(&mut tree, &value_config)
+            convert::convert(&mut tree, &value_config, None)
         };
         let rest = block.rest;
         let name = sources.0.first().map_or("", |source| source.name.as_str());
@@ -261,8 +276,9 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
     drop(text);
     drop(normal);
     drop(joined);
-    let mut doc = parse(&owned, &config);
+    let mut doc = parse(&owned, &config, spans.as_ref());
     doc.meta = meta;
+    context.store_spans(spans.map(|s| s.recorder.into_inner()), &doc.blocks);
     Ok(doc)
 }
 
@@ -310,9 +326,9 @@ fn expand_tabs(text: &str, tab_stop: i64) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn parse(text: &str, config: &Config) -> Pandoc {
+fn parse(text: &str, config: &Config, spans: Option<&spans::Spans>) -> Pandoc {
     let mut tree = blocks::parse(text, config);
-    let blocks = convert::convert(&mut tree, config);
+    let blocks = convert::convert(&mut tree, config, spans);
     Pandoc {
         meta: Meta::default(),
         blocks,

@@ -46,6 +46,7 @@ mod case_fold;
 pub mod diff;
 mod drop;
 pub mod json;
+pub mod source;
 #[cfg(test)]
 mod type_tests;
 mod types;

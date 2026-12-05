@@ -2,6 +2,7 @@ mod eval;
 mod lower;
 mod math;
 mod parser;
+mod spans;
 mod symbols;
 
 use std::collections::BTreeSet;
@@ -38,6 +39,9 @@ pub(super) fn read(
     let name = sources.0.first().map_or("", |source| source.name.as_str());
     let marks = parser::parse(&text, name, depth)?;
     let mut doc = eval::evaluate(&text, name, &marks, depth, options, context)?;
+    let recorder = context
+        .span_recorder()
+        .map(|recorder| spans::record(&text, &marks, recorder));
     let mut labels = BTreeSet::new();
     weavon_ast::walk::query_blocks(&doc, |block| {
         let id = match block {
@@ -77,6 +81,7 @@ pub(super) fn read(
             }
         });
     }
+    context.store_spans(recorder, &doc.blocks);
     Ok(doc)
 }
 

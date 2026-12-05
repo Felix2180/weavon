@@ -112,9 +112,11 @@ impl<'a> Iframes<'a> {
             }
             limits.max_nesting_depth = depth;
             self.active.push(src.into());
-            let parsed = crate::read_document(&input, crate::SOURCE_NAME, options, limits, self);
+            // The spans of a frame document are not offsets of the input.
+            let parsed =
+                crate::read_document(&input, crate::SOURCE_NAME, options, limits, self, false);
             self.active.pop();
-            let (doc, messages) = parsed?;
+            let (doc, messages, _) = parsed?;
             logs.extend(messages);
             doc.blocks
         } else if mime.to_ascii_lowercase().starts_with("image/") {

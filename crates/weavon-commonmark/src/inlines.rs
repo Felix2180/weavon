@@ -46,6 +46,9 @@ pub(crate) struct Env<'a> {
     pub(crate) dir: Option<&'a str>,
     /// The free buffers of the inline parses of the document.
     pub(crate) buffers: &'a Buffers,
+    /// Collects the kind and the range of each inline element, for the
+    /// source spans of `Context::track_source_spans`.
+    pub(crate) spans: Option<&'a crate::spans::InlineSink>,
 }
 
 /// Free buffers, shared by the inline parses of one document, so that the
@@ -641,6 +644,12 @@ impl<'a, 'e> Parser<'a, 'e> {
             return;
         };
         let mut kind = std::mem::replace(&mut node.kind, Kind::Removed);
+        if let (Some(sink), Kind::Inline(inline, _)) = (self.env.spans, &kind)
+            && !matches!(inline, Inline::Str(_) | Inline::Space | Inline::SoftBreak)
+        {
+            sink.borrow_mut()
+                .push((weavon_core::NodeKind::of_inline(inline), node.source.clone()));
+        }
         if let Some(positions) = &self.positions {
             let mut range = node.source.clone();
             if matches!(kind, Kind::Inline(Inline::LineBreak | Inline::SoftBreak, _))
@@ -811,7 +820,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             let start = self.nodes[l].source.start;
             let end = self.nodes[r].source.start;
             let index = self.insert_after(l, kind);
-            if self.positions.is_some() {
+            if self.positions.is_some() || self.env.spans.is_some() {
                 let start = start + open.count - used;
                 self.nodes[index].source = start..end + used;
                 self.nodes[l].source.end = start;

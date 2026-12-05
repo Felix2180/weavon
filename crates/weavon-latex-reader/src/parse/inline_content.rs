@@ -182,6 +182,22 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub(super) fn inline(&mut self, out: &mut Inlines, until: Until) -> R<()> {
+        let Some(start) = self.source_start() else {
+            return self.inline_untracked(out, until);
+        };
+        let before = out.0.len();
+        self.inline_untracked(out, until)?;
+        if out.0.len() == before + 1
+            && let Some(inline) = out.0.last()
+            && !matches!(inline, Inline::Str(_) | Inline::Space | Inline::SoftBreak)
+        {
+            let kind = weavon_core::NodeKind::of_inline(inline);
+            self.record_span(kind, start);
+        }
+        Ok(())
+    }
+
+    fn inline_untracked(&mut self, out: &mut Inlines, until: Until) -> R<()> {
         if self.field.is_some()
             && let Some(name) = self.field_definition_name()
         {

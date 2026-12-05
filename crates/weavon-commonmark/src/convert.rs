@@ -12,6 +12,7 @@ use crate::attrs;
 use crate::blocks::{Align, Kind, ListKind, Node, NumStyle, TableData, Tree};
 use crate::inlines::{Env, LinkDef, parse_inlines};
 use crate::sourcepos::{CellPos, InlineSource};
+use crate::spans::{InlineSink, Spans};
 use weavon_core::shared::{CommonmarkIdentifierSet, commonmark_auto_identifier};
 
 struct Converter<'a> {
@@ -25,10 +26,15 @@ struct Converter<'a> {
     current_note: Option<String>,
     heading_ids: HashMap<usize, String>,
     buffers: crate::inlines::Buffers,
+    /// The source spans, for `Context::track_source_spans`.
+    spans: Option<&'a Spans>,
+    /// The end of the last item of the list that `block` made: the block
+    /// parser can count the first line after a list as a line of the list.
+    list_end: Option<u32>,
 }
 
 /// Converts the block tree of a document, draining node content as blocks are built.
-pub(crate) fn convert(tree: &mut Tree, config: &Config) -> Vec<Block> {
+pub(crate) fn convert(tree: &mut Tree, config: &Config, spans: Option<&Spans>) -> Vec<Block> {
     let root: Vec<usize> = tree
         .nodes
         .first_mut()
@@ -45,7 +51,12 @@ pub(crate) fn convert(tree: &mut Tree, config: &Config) -> Vec<Block> {
         current_note: None,
         heading_ids: HashMap::new(),
         buffers: crate::inlines::Buffers::default(),
+        spans,
+        list_end: None,
     };
+    // A note body moves to its reference, so its spans do not describe the
+    // place of the note in the tree.
+    let before_notes = spans.map(|s| s.recorder.borrow().mark());
     if config.footnotes {
         let mut labels: Vec<(String, usize)> = Vec::new();
         for index in note_indices {
@@ -70,6 +81,9 @@ pub(crate) fn convert(tree: &mut Tree, config: &Config) -> Vec<Block> {
         }
         converter.notes = notes;
         converter.current_note = None;
+    }
+    if let (Some(spans), Some(mark)) = (spans, before_notes) {
+        spans.recorder.borrow_mut().truncate(mark);
     }
     if config.auto_identifiers || config.implicit_refs {
         converter.assign_heading_ids(&root);
@@ -248,7 +262,53 @@ impl Converter<'_> {
             origin: content_origin,
             escapes: &[],
         });
-        self.parse_inlines(&content, depth, self.config.source_dir(start_line), source)
+        let sink = self.spans.map(|_| InlineSink::default());
+        let inlines = self.parse_inlines_into(
+            &content,
+            depth,
+            self.config.source_dir(start_line),
+            source,
+            sink.as_ref(),
+        );
+        if let (Some(spans), Some(sink)) = (self.spans, sink) {
+            self.record_inline_spans(spans, index, &content, content_origin, sink);
+        }
+        inlines
+    }
+
+    /// Maps the inline spans of a block to input offsets and records them.
+    fn record_inline_spans(
+        &self,
+        spans: &Spans,
+        index: usize,
+        content: &str,
+        content_origin: usize,
+        sink: InlineSink,
+    ) {
+        let Some(pos) = self.nodes.get(index).and_then(|n| n.source.as_deref()) else {
+            return;
+        };
+        // The inline parser trims the text first (see `parse_inlines`).
+        let leading = content.len() - content.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        // The anchors count from the start of the content before the link
+        // definitions went; the content here starts after them.
+        let anchors: Vec<crate::sourcepos::Anchor> = pos
+            .anchors
+            .iter()
+            .filter(|a| a.offset >= content_origin)
+            .map(|a| crate::sourcepos::Anchor {
+                offset: a.offset - content_origin,
+                point: a.point,
+            })
+            .collect();
+        for (kind, range) in sink.into_inner() {
+            if let Some(span) = spans
+                .map
+                .inline_span(content, &anchors, leading, range)
+            {
+                spans.record(kind, span);
+            }
+        }
     }
 
     fn parse_inlines(
@@ -258,7 +318,19 @@ impl Converter<'_> {
         dir: Option<&str>,
         source: Option<InlineSource<'_>>,
     ) -> Vec<Inline> {
+        self.parse_inlines_into(text, depth, dir, source, None)
+    }
+
+    fn parse_inlines_into(
+        &self,
+        text: &str,
+        depth: usize,
+        dir: Option<&str>,
+        source: Option<InlineSource<'_>>,
+        spans: Option<&InlineSink>,
+    ) -> Vec<Inline> {
         let env = Env {
+            spans,
             config: self.config,
             refs: self.refs,
             implicit_refs: &self.implicit_refs,
@@ -279,6 +351,19 @@ impl Converter<'_> {
             let Some(node) = self.nodes.get_mut(index) else {
                 continue;
             };
+            if let Some(spans) = self.spans
+                && out.len() == before + 1
+                && let Some(mut span) = node.source.as_deref().and_then(|s| spans.map.block_span(s))
+                && let Some(block) = out.last()
+            {
+                if let Some(end) = self.list_end.take()
+                    && matches!(block, Block::BulletList(_) | Block::OrderedList(_))
+                {
+                    span.end = span.end.min(end).max(span.start);
+                }
+                spans.record(weavon_core::NodeKind::of_block(block), span);
+            }
+            let node = &mut self.nodes[index];
             let source = self.config.sourcepos.then(|| node.source.take()).flatten();
             let block_attrs = node.block_attrs.take();
             for block in out.iter_mut().skip(before) {
@@ -438,6 +523,7 @@ impl Converter<'_> {
                 out.push(Block::div(attr, self.blocks(&children, depth + 1)));
             }
             Dispatch::List(data) => {
+                self.list_end = None;
                 let children = std::mem::take(&mut self.nodes[index].children);
                 let mut items = Vec::new();
                 for item in children {
@@ -449,6 +535,15 @@ impl Converter<'_> {
                         _ => None,
                     };
                     let mut blocks = self.item_blocks(item, depth + 1);
+                    if let Some(spans) = self.spans
+                        && let Some(span) = self.nodes[item]
+                            .source
+                            .as_deref()
+                            .and_then(|s| spans.map.block_span(s))
+                    {
+                        spans.record(weavon_core::NodeKind::Item, span);
+                        self.list_end = Some(span.end);
+                    }
                     if data.tight {
                         make_tight(&mut blocks);
                     }

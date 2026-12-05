@@ -466,7 +466,7 @@ impl Parser<'_> {
     }
 
     fn record_line(&mut self, index: usize, byte: usize) {
-        if self.config.sourcepos {
+        if self.config.positions {
             let point = self.point(byte);
             if let Some(node) = self.nodes.get_mut(index) {
                 node.source
@@ -477,7 +477,7 @@ impl Parser<'_> {
     }
 
     fn anchor_content(&mut self, index: usize, byte: usize) {
-        if self.config.sourcepos {
+        if self.config.positions {
             let point = self.point(byte);
             if let Some(node) = self.nodes.get_mut(index) {
                 let offset = node.content.len();
@@ -586,7 +586,7 @@ impl Parser<'_> {
         self.line.clear();
         self.line.push_str(line);
         self.line_columns.clear();
-        if self.config.sourcepos && (!line.is_ascii() || line.contains('\t')) {
+        if self.config.positions && (!line.is_ascii() || line.contains('\t')) {
             self.line_columns.resize(line.len() + 1, 0);
             let mut col = 1;
             for (offset, ch) in line.char_indices() {
@@ -623,7 +623,7 @@ impl Parser<'_> {
                         container = t;
                     }
                     _ => {
-                        if self.config.sourcepos && self.offset > 0 {
+                        if self.config.positions && self.offset > 0 {
                             let mut node = container;
                             loop {
                                 self.record_line(node, self.offset);

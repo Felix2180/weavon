@@ -658,6 +658,22 @@ impl Parser {
 
     /// Parses raw Markdown text into inlines.
     pub(crate) fn parse_inlines(&mut self, text: &str) -> Vec<Inline> {
+        // A paragraph text with a source map records its inline spans.
+        if let Some(state) = self.spans.as_mut()
+            && let Some(map) = state.take_text(text)
+        {
+            let saved = state.sink.replace(crate::block::spans::InlineSink {
+                base: text.as_ptr() as usize,
+                entries: Vec::new(),
+            });
+            let out = self.parse_inlines_in(text, false, self.depth);
+            if let Some(state) = self.spans.as_mut()
+                && let Some(sink) = std::mem::replace(&mut state.sink, saved)
+            {
+                state.add_inlines(&map, sink);
+            }
+            return out;
+        }
         self.parse_inlines_in(text, false, self.depth)
     }
 
@@ -1201,6 +1217,12 @@ impl<'s> Inl<'_, 's> {
         // The contents go into the shared buffer, so that a nested emphasis
         // that fails does not copy its contents into this sequence.
         let mark = self.buf.len();
+        let span_mark = self
+            .p
+            .spans
+            .as_ref()
+            .and_then(|state| state.sink.as_ref())
+            .map(|sink| sink.entries.len());
         self.closing += 1;
         let found = loop {
             if !self.p.can_read() || self.failed_before(self.i, Construct::Contents(stop)) {
@@ -1227,6 +1249,12 @@ impl<'s> Inl<'_, 's> {
             return Some(self.buf.drain(mark..).collect());
         }
         self.buf.truncate(mark);
+        if let (Some(len), Some(sink)) = (
+            span_mark,
+            self.p.spans.as_mut().and_then(|state| state.sink.as_mut()),
+        ) {
+            sink.entries.truncate(len);
+        }
         self.p.note_number = note_number;
         self.remember_failure(begin, Construct::Contents(stop));
         for at in visited {
@@ -1295,12 +1323,22 @@ impl<'s> Inl<'_, 's> {
             return;
         }
         self.depth += 1;
+        let (start, before) = (self.i, out.len());
         if matches!(c, '*' | '_') {
             self.enclosure(c, destination, out);
         } else {
             self.inline_inner(c, out);
         }
         self.depth -= 1;
+        if let Some(sink) = self.p.spans.as_mut().and_then(|state| state.sink.as_mut())
+            && sink.base == self.s.all.as_ptr() as usize
+            && out.len() == before + 1
+            && let Some(inline) = out.last()
+            && !matches!(inline, Inline::Str(_) | Inline::Space | Inline::SoftBreak)
+        {
+            sink.entries
+                .push((weavon_core::NodeKind::of_inline(inline), start, self.i));
+        }
     }
 
     /// Parses one inline inside an emphasis and appends it to the emphasis buffer.

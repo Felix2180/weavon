@@ -232,6 +232,9 @@ impl Parser {
             } else {
                 HeaderRaw::Owned(Text::new(text))
             };
+        if let Some(state) = self.spans.as_mut() {
+            state.expect_slice(text);
+        }
         let inlines = self.inline_or_placeholder(text);
         let pending_idx = self.pending_headers.len();
         self.pending_headers.push(PendingHeader {

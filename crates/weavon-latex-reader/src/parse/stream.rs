@@ -189,6 +189,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         self.expansion_call = None;
         self.bumps += 1;
+        if self.spans.is_some() && tok.depth == 0 && tok.span.is_source() {
+            self.source_end = tok.span.byte_start() + tok.span.len();
+        }
         if !self.recorders.is_empty() {
             let text = tok.text(self.input, &self.pool);
             for record in &mut self.recorders {

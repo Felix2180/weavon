@@ -196,6 +196,12 @@ impl Ln {
         Rc::as_ptr(&self.src).cast::<u8>() as usize
     }
 
+    /// Returns the input offsets of the text after the leading spaces and
+    /// of the end of the line, when the line shares the input text `src`.
+    pub(super) fn source_bounds(&self, src: &Rc<str>) -> Option<(usize, usize)> {
+        Rc::ptr_eq(&self.src, src).then(|| (self.text_start(), self.end))
+    }
+
     /// Returns true when the line has only spaces and tabs.
     pub(crate) fn is_blank(&self) -> bool {
         self.blank

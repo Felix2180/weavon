@@ -10,6 +10,15 @@ pub(crate) struct Point {
 }
 
 impl Point {
+    /// Returns the later point of `self` and `other`.
+    pub(crate) fn max_point(self, other: Point) -> Point {
+        if (other.line, other.col) > (self.line, self.col) {
+            other
+        } else {
+            self
+        }
+    }
+
     pub(crate) fn next_line(self) -> Self {
         Self {
             line: self.line + 1,
@@ -38,6 +47,16 @@ impl BlockPos {
             self.starts.push(point);
         }
         self.end = point.next_line();
+    }
+
+    /// Returns the first point and the end point of the block.
+    pub(crate) fn bounds(&self) -> Option<(Point, Point)> {
+        let first = *self.starts.first()?;
+        let first = match self.marker {
+            Some(marker) if marker.line < first.line => marker,
+            _ => first,
+        };
+        Some((first, self.end.max_point(first)))
     }
 
     pub(crate) fn finish_at(&mut self, line: usize) {

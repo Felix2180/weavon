@@ -212,6 +212,11 @@ pub(crate) struct Parser<'a, 'c> {
     pub(crate) context: &'c mut Context,
     finished: bool,
     input: &'a str,
+    /// The source spans, for `Context::track_source_spans`.
+    pub(crate) spans: Option<weavon_core::SpanRecorder>,
+    /// The end of the last input token that the parser consumed, while it
+    /// records source spans.
+    source_end: usize,
     pool: TextPool,
     max_input_bytes: usize,
     included_bytes: usize,
@@ -303,6 +308,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         let tokens = tokenized.tokens;
         Ok(Parser {
+            spans: context.span_recorder(),
+            source_end: 0,
             input_tokens: tokens.len(),
             tokens,
             position: 0,
@@ -380,6 +387,42 @@ impl<'a, 'c> Parser<'a, 'c> {
     #[cfg(test)]
     pub(crate) fn pool_arena_len(&self) -> usize {
         self.pool.arena_len()
+    }
+
+    /// Returns the input offset of the next token, when it is a token of
+    /// the input and not of a macro expansion.
+    pub(super) fn source_start(&self) -> Option<usize> {
+        self.spans.as_ref()?;
+        let tok = self.peek_raw()?;
+        (tok.depth == 0 && tok.span.is_source()).then(|| tok.span.byte_start())
+    }
+
+    /// Records the span from `start` to the last consumed input token for
+    /// a node of `kind`, without the white space at its end.
+    pub(super) fn record_span(&mut self, kind: weavon_core::NodeKind, start: usize) {
+        // The next input token starts where the consumed text ends. Some
+        // rules skip tokens without `bump`, so the start of the next token
+        // is a better end than the end of the last bumped token.
+        let next = self
+            .tokens
+            .get(self.raw_position())
+            .filter(|tok| tok.span.is_source() && tok.span.byte_start() >= start)
+            .map_or(self.source_end.max(start), |tok| tok.span.byte_start());
+        let end = if self.pending.is_empty() {
+            next
+        } else {
+            self.source_end.max(start)
+        };
+        let Some(text) = self.input.get(start..end) else {
+            return;
+        };
+        let end = start + text.trim_end().len();
+        if let (Some(recorder), Some(span)) = (
+            self.spans.as_mut(),
+            weavon_core::SourceSpan::from_range(start..end),
+        ) {
+            recorder.record(kind, span);
+        }
     }
 
     pub(crate) fn document(&mut self) -> R<Vec<Block>> {

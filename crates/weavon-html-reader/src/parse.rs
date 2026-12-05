@@ -209,6 +209,7 @@ fn next_definition_parts(toks: &[BorrowedToken<'_>]) -> Vec<usize> {
 #[derive(Clone, Copy)]
 struct Snapshot {
     pos: usize,
+    spans: Option<weavon_core::spans::RecorderMark>,
     cell_budget: CellBudget,
     logs: usize,
     notes: usize,
@@ -270,9 +271,30 @@ pub(crate) struct Parser<'a> {
     pub(crate) base: Option<BaseUri>,
     pub(crate) read_iframe: Option<&'a mut ReadIframe<'a>>,
     iframes: std::collections::HashMap<usize, Outcome>,
+    /// The source spans, for `Context::track_source_spans`.
+    pub(crate) spans: Option<weavon_core::SpanRecorder>,
 }
 
 impl<'a> Parser<'a> {
+    /// Returns the input span of the tokens from `start` up to the current
+    /// token.
+    fn token_span(&self, start: usize) -> Option<weavon_core::SourceSpan> {
+        let first = self.toks.get(start)?;
+        let last = self.toks.get(self.pos.checked_sub(1)?)?;
+        (self.pos > start).then(|| weavon_core::SourceSpan::new(first.bytes.0, last.bytes.1))
+    }
+
+    /// Records the span of the one node that a rule from token `start`
+    /// added, when it added one.
+    pub(crate) fn record_span(&mut self, kind: Option<weavon_core::NodeKind>, start: usize) {
+        if let Some(kind) = kind
+            && let Some(span) = self.token_span(start)
+            && let Some(recorder) = self.spans.as_mut()
+        {
+            recorder.record(kind, span);
+        }
+    }
+
     pub(crate) fn new(
         input: &'a str,
         borrowed: &'a BorrowedTokens<'a>,
@@ -319,6 +341,7 @@ impl<'a> Parser<'a> {
             base: None,
             read_iframe: None,
             iframes: std::collections::HashMap::new(),
+            spans: None,
         }
     }
 
@@ -361,6 +384,7 @@ impl<'a> Parser<'a> {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             pos: self.pos,
+            spans: self.spans.as_ref().map(weavon_core::SpanRecorder::mark),
             cell_budget: self.cell_budget,
             logs: self.logs.len(),
             notes: self.notes.len(),
@@ -370,6 +394,9 @@ impl<'a> Parser<'a> {
 
     fn restore(&mut self, snapshot: Snapshot) {
         self.pos = snapshot.pos;
+        if let (Some(recorder), Some(mark)) = (self.spans.as_mut(), snapshot.spans) {
+            recorder.truncate(mark);
+        }
         self.cell_budget = snapshot.cell_budget;
         self.logs.truncate(snapshot.logs);
         self.notes.truncate(snapshot.notes);

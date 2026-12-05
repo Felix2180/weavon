@@ -1,14 +1,23 @@
 //! Source positions for native mode (ADR 34 item 3).
 //!
 //! A [`SourceMap`] holds each input file and maps a byte offset to a line
-//! and a column. A [`SpanTable`] maps the walk-order index of an AST node to
-//! the [`ByteSpan`] of its source text. The AST types and the Pandoc JSON
-//! form do not change. Compat mode fills neither table.
+//! and a column. A [`SpanTable`] maps the path of an AST node to the
+//! [`SourceSpan`] of its source text (see [`weavon_ast::source`]). The AST
+//! types and the Pandoc JSON form do not change. A reader fills the span
+//! table only when the caller turns on
+//! [`Context::set_track_source_spans`](crate::Context::set_track_source_spans).
 
-use std::collections::BTreeMap;
 use std::fmt;
 
+pub use weavon_ast::source::{
+    LineCol, LineIndex, NodeKind, NodePath, RecorderMark, SourceSpan, SpanRecorder,
+};
+
 use crate::format::Sources;
+
+/// The source span of each AST node, by node path. The spans are offsets
+/// into the text that the reader parsed.
+pub type SpanTable = weavon_ast::source::SourceMap;
 
 /// The identifier of one file in a [`SourceMap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -30,16 +39,6 @@ impl ByteSpan {
     pub fn new(file: FileId, start: u32, end: u32) -> Self {
         ByteSpan { file, start, end }
     }
-}
-
-/// A position in a file. Both numbers start at 1. The column counts Unicode
-/// scalar values (characters), not bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LineCol {
-    /// The line number.
-    pub line: u32,
-    /// The column number.
-    pub col: u32,
 }
 
 /// A [`ByteSpan`] with its file name, lines and columns.
@@ -66,56 +65,28 @@ pub struct IncludeOrigin {
 struct SourceFile {
     name: String,
     content: String,
-    /// The byte offset of the start of each line. The first entry is 0.
-    line_starts: Vec<u32>,
+    lines: LineIndex,
     origin: Option<IncludeOrigin>,
 }
 
 impl SourceFile {
     fn new(name: String, content: String, origin: Option<IncludeOrigin>) -> Self {
-        let mut line_starts = vec![0];
-        for (index, byte) in content.bytes().enumerate() {
-            if byte == b'\n' {
-                // A span cannot address a byte after `u32::MAX`.
-                let Ok(next) = u32::try_from(index + 1) else {
-                    break;
-                };
-                line_starts.push(next);
-            }
-        }
         SourceFile {
             name,
+            lines: LineIndex::new(&content),
             content,
-            line_starts,
             origin,
         }
     }
 
     fn line_col(&self, offset: u32) -> Option<LineCol> {
-        let offset_usize = usize::try_from(offset).ok()?;
-        if offset_usize > self.content.len() {
-            return None;
-        }
-        let index = self.line_starts.partition_point(|start| *start <= offset) - 1;
-        let line_start = usize::try_from(self.line_starts[index]).ok()?;
-        let offset_usize = self.content.floor_char_boundary(offset_usize);
-        let chars = self.content[line_start..offset_usize].chars().count();
-        Some(LineCol {
-            line: u32::try_from(index + 1).ok()?,
-            col: u32::try_from(chars + 1).ok()?,
-        })
+        self.lines.line_col(&self.content, offset)
     }
 
     fn line_text(&self, line: u32) -> Option<&str> {
         let index = usize::try_from(line.checked_sub(1)?).ok()?;
-        let start = usize::try_from(*self.line_starts.get(index)?).ok()?;
-        let end = match self.line_starts.get(index + 1) {
-            Some(next) => usize::try_from(*next).ok()?,
-            None => self.content.len(),
-        };
-        let text = &self.content[start..end];
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        Some(text.strip_suffix('\r').unwrap_or(text))
+        let range = self.lines.line_range(&self.content, index)?;
+        self.content.get(range)
     }
 }
 
@@ -299,51 +270,6 @@ impl SourceMap {
     }
 }
 
-/// The source span of each AST node, by the index of the node in walk order.
-///
-/// An empty table allocates nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SpanTable {
-    spans: BTreeMap<usize, ByteSpan>,
-}
-
-impl SpanTable {
-    /// Makes an empty table.
-    pub fn new() -> Self {
-        SpanTable::default()
-    }
-
-    /// Returns `true` when the table has no span.
-    pub fn is_empty(&self) -> bool {
-        self.spans.is_empty()
-    }
-
-    /// Returns the number of spans.
-    pub fn len(&self) -> usize {
-        self.spans.len()
-    }
-
-    /// Records the span of a node and replaces an earlier span of the node.
-    pub fn insert(&mut self, node_index: usize, span: ByteSpan) {
-        self.spans.insert(node_index, span);
-    }
-
-    /// Returns the span of a node.
-    pub fn get(&self, node_index: usize) -> Option<ByteSpan> {
-        self.spans.get(&node_index).copied()
-    }
-
-    /// Removes each span.
-    pub fn clear(&mut self) {
-        self.spans.clear();
-    }
-
-    /// Returns each node index with its span, in node order.
-    pub fn iter(&self) -> impl Iterator<Item = (usize, ByteSpan)> + '_ {
-        self.spans.iter().map(|(index, span)| (*index, *span))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,19 +413,14 @@ mod tests {
     }
 
     #[test]
-    fn the_span_table_keys_spans_by_node_index() {
+    fn the_span_table_keys_spans_by_node_path() {
         let mut table = SpanTable::new();
         assert!(table.is_empty());
-        let span = ByteSpan::new(FileId(0), 3, 8);
-        table.insert(4, span);
-        table.insert(1, ByteSpan::new(FileId(0), 0, 2));
-        assert_eq!(table.len(), 2);
-        assert_eq!(table.get(4), Some(span));
-        assert_eq!(table.get(2), None);
-        assert_eq!(
-            table.iter().map(|(index, _)| index).collect::<Vec<_>>(),
-            [1, 4]
-        );
+        let path = NodePath::from_indices([4]);
+        table.insert(path.clone(), NodeKind::Para, SourceSpan::new(3, 8));
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.get(&path), Some(SourceSpan::new(3, 8)));
+        assert_eq!(table.get(&NodePath::from_indices([2])), None);
         table.clear();
         assert!(table.is_empty());
     }

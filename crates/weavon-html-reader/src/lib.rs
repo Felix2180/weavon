@@ -8,6 +8,8 @@
 
 mod iframe;
 mod parse;
+#[cfg(test)]
+mod span_tests;
 mod readability;
 mod table;
 mod text;
@@ -60,11 +62,13 @@ fn read_html(
     context: &mut Context,
 ) -> Result<Pandoc> {
     let limits = context.limits;
+    let track = context.track_source_spans();
     let mut iframes = iframe::Iframes::new(context);
-    let (doc, logs) = read_document(input, source, options, limits, &mut iframes)?;
+    let (doc, logs, spans) = read_document(input, source, options, limits, &mut iframes, track)?;
     for message in logs {
         context.report(message);
     }
+    context.store_spans(spans, &doc.blocks);
     Ok(doc)
 }
 
@@ -74,7 +78,8 @@ fn read_document(
     options: &ReaderOptions,
     limits: weavon_core::Limits,
     iframes: &mut iframe::Iframes<'_>,
-) -> Result<(Pandoc, Vec<LogMessage>)> {
+    track: bool,
+) -> Result<(Pandoc, Vec<LogMessage>, Option<weavon_core::SpanRecorder>)> {
     // Declared first, so dropped last: the free list buffers go after the parse.
     let _release = text::ReleaseBuffers;
     let mut tokens = weavon_tagsoup::tokenize_borrowed(input);
@@ -89,6 +94,7 @@ fn read_document(
         &limits,
     );
     parser.read_iframe = Some(&mut read_iframe);
+    parser.spans = track.then(weavon_core::SpanRecorder::new);
     let mut blocks = parser.document().map_err(|stop| {
         Error::Parse(match stop {
             Stop::TooDeep => Text::new("the document is nested too deeply"),
@@ -160,6 +166,7 @@ fn read_document(
             blocks,
         },
         messages.collect(),
+        parser.spans.take(),
     ))
 }
 

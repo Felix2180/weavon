@@ -455,7 +455,7 @@ impl Parser<'_> {
                 self.push_open_div(node, fence);
             }
         }
-        if self.config.sourcepos
+        if self.config.positions
             && matches!(kind, Kind::Div { .. } | Kind::DefList)
             && let Some(node) = self.nodes.get_mut(index)
             && let Some(source) = node.source.as_deref_mut()
@@ -504,7 +504,7 @@ impl Parser<'_> {
                     while lines.last().is_some_and(|l| l.bytes().all(|b| b == b' ')) {
                         lines.pop();
                     }
-                    if self.config.sourcepos
+                    if self.config.positions
                         && let Some(source) = node.source.as_deref_mut()
                     {
                         source.finish_at(node.start_line + self.config.line_offset + lines.len());

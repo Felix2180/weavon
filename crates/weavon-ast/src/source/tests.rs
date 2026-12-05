@@ -1,0 +1,316 @@
+use super::*;
+use crate::{Attr, Target, Text};
+
+fn lc(line: u32, col: u32) -> LineCol {
+    LineCol { line, col }
+}
+
+fn span(start: u32, end: u32) -> SourceSpan {
+    SourceSpan::new(start, end)
+}
+
+fn path(indices: &[u32]) -> NodePath {
+    NodePath::from_indices(indices.iter().copied())
+}
+
+fn str_(text: &str) -> Inline {
+    Inline::Str(Text::new(text))
+}
+
+#[test]
+fn the_ast_types_keep_their_size() {
+    // The side table must not change the tree types.
+    assert_eq!(std::mem::size_of::<Block>(), 32);
+    assert_eq!(std::mem::size_of::<Inline>(), 32);
+}
+
+#[test]
+fn spans_check_their_text() {
+    let text = "aç\nb";
+    assert_eq!(span(0, 3).slice(text), Some("aç"));
+    // Byte 2 is inside `ç`.
+    assert!(!span(0, 2).is_valid_in(text));
+    assert!(!span(0, 9).is_valid_in(text));
+    assert_eq!(SourceSpan::new(5, 2), span(5, 5));
+    assert!(span(1, 4).contains(4));
+    assert!(span(1, 4).contains_span(span(2, 3)));
+    assert_eq!(span(1, 4).cover(span(6, 7)), span(1, 7));
+    assert_eq!(span(1, 4).shift(2), span(3, 6));
+    assert_eq!(span(1, 4).to_string(), "1..4");
+    assert_eq!(SourceSpan::from_range(2..5), Some(span(2, 5)));
+}
+
+#[test]
+fn the_line_index_counts_characters_and_handles_crlf() {
+    let text = "ab\r\nçd\n\n€x";
+    let index = LineIndex::new(text);
+    assert_eq!(index.line_count(), 4);
+    assert_eq!(index.line_col(text, 0), Some(lc(1, 1)));
+    assert_eq!(index.line_col(text, 2), Some(lc(1, 3)));
+    // The `\r` is the last character of line 1.
+    assert_eq!(index.line_col(text, 3), Some(lc(1, 4)));
+    assert_eq!(index.line_col(text, 4), Some(lc(2, 1)));
+    // `ç` has two bytes; byte 5 is inside it.
+    assert_eq!(index.line_col(text, 5), Some(lc(2, 1)));
+    assert_eq!(index.line_col(text, 6), Some(lc(2, 2)));
+    assert_eq!(index.line_col(text, 8), Some(lc(3, 1)));
+    assert_eq!(index.line_col(text, 9), Some(lc(4, 1)));
+    // `€` has three bytes.
+    assert_eq!(index.line_col(text, 12), Some(lc(4, 2)));
+    assert_eq!(index.line_col(text, 13), Some(lc(4, 3)));
+    assert_eq!(index.line_col(text, 14), None);
+    assert_eq!(index.line_range(text, 0), Some(0..2));
+    assert_eq!(index.line_range(text, 1), Some(4..7));
+    assert_eq!(index.line_range(text, 2), Some(8..8));
+    assert_eq!(index.line_range(text, 3), Some(9..13));
+    assert_eq!(index.line_range(text, 4), None);
+}
+
+#[test]
+fn lsp_positions_use_utf16_or_utf8_columns() {
+    // `😀` is 4 bytes and 2 UTF-16 units.
+    let text = "a😀b\r\nc";
+    let index = LineIndex::new(text);
+    let at = |line, character| LspPosition { line, character };
+    assert_eq!(index.lsp_position(text, 5, ColumnUnit::Utf16), at(0, 3));
+    assert_eq!(index.lsp_position(text, 5, ColumnUnit::Utf8), at(0, 5));
+    // An offset inside the emoji counts as its start.
+    assert_eq!(index.lsp_position(text, 3, ColumnUnit::Utf16), at(0, 1));
+    assert_eq!(index.lsp_position(text, 8, ColumnUnit::Utf16), at(1, 0));
+    assert_eq!(index.lsp_position(text, 99, ColumnUnit::Utf16), at(1, 1));
+    assert_eq!(index.lsp_offset(text, at(0, 3), ColumnUnit::Utf16), 5);
+    assert_eq!(index.lsp_offset(text, at(0, 5), ColumnUnit::Utf8), 5);
+    // A column inside the emoji moves to the next character.
+    assert_eq!(index.lsp_offset(text, at(0, 2), ColumnUnit::Utf16), 5);
+    // A column after the end of the line stops before the `\r`.
+    assert_eq!(index.lsp_offset(text, at(0, 40), ColumnUnit::Utf16), 6);
+    assert_eq!(index.lsp_offset(text, at(9, 0), ColumnUnit::Utf16), text.len());
+}
+
+fn sample() -> Vec<Block> {
+    vec![
+        Block::header(1, Attr::default(), vec![str_("Title")]),
+        Block::BulletList(vec![
+            vec![Block::Plain(vec![str_("one")])],
+            vec![Block::Plain(vec![Inline::Emph(vec![str_("two")])])],
+        ]),
+        Block::Para(vec![
+            str_("see"),
+            Inline::Space,
+            Inline::Link(Box::new((
+                Attr::default(),
+                vec![str_("x")],
+                Target::new("u", ""),
+            ))),
+        ]),
+    ]
+}
+
+#[test]
+fn paths_resolve_and_walk_in_document_order() {
+    let blocks = sample();
+    assert!(matches!(
+        resolve(&blocks, &path(&[1, 1, 0, 0])),
+        Some(NodeRef::Inline(Inline::Emph(_)))
+    ));
+    assert!(matches!(
+        resolve(&blocks, &path(&[1, 1])),
+        Some(NodeRef::Item(_))
+    ));
+    assert!(resolve(&blocks, &path(&[1, 2])).is_none());
+    assert!(resolve(&blocks, &NodePath::root()).is_none());
+    let mut seen = Vec::new();
+    for_each_node(&blocks, &mut |path, node| {
+        seen.push((path.to_string(), node.kind()));
+        true
+    });
+    assert_eq!(seen.len(), 15);
+    assert_eq!(seen[0], ("/0".to_owned(), NodeKind::Header));
+    assert_eq!(seen[3], ("/1/0".to_owned(), NodeKind::Item));
+    let mut sorted = seen.clone();
+    sorted.sort_by_key(|(p, _)| {
+        p.split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<u32>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(seen, sorted);
+    assert_eq!(path(&[1, 2]).parent(), Some(path(&[1])));
+    assert!(path(&[1]).is_prefix_of(&path(&[1, 2])));
+    assert_eq!(path(&[1]).child(4), path(&[1, 4]));
+}
+
+#[test]
+fn the_recorder_nests_post_order_records_and_aligns_them() {
+    // # Title\n\n- one\n- *two*\n\nsee [x](u)\n
+    let blocks = sample();
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::Header, span(0, 7));
+    recorder.record(NodeKind::Para, span(11, 14));
+    recorder.record(NodeKind::Emph, span(17, 22));
+    recorder.record(NodeKind::Para, span(17, 22));
+    recorder.record(NodeKind::BulletList, span(9, 22));
+    recorder.record(NodeKind::Link, span(28, 34));
+    recorder.record(NodeKind::Para, span(24, 34));
+    assert_eq!(recorder.len(), 7);
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.get(&path(&[0])), Some(span(0, 7)));
+    assert_eq!(map.get(&path(&[1])), Some(span(9, 22)));
+    // The records have no items, so the paragraphs match the plain blocks
+    // inside the items.
+    assert_eq!(map.get(&path(&[1, 0, 0])), Some(span(11, 14)));
+    assert_eq!(map.get(&path(&[1, 1, 0])), Some(span(17, 22)));
+    assert_eq!(map.get(&path(&[1, 1, 0, 0])), Some(span(17, 22)));
+    assert_eq!(map.get(&path(&[2, 2])), Some(span(28, 34)));
+    assert_eq!(
+        map.entry(&path(&[1, 1, 0])).map(|e| e.kind),
+        Some(NodeKind::Plain)
+    );
+    assert_eq!(map.len(), 7);
+    let (found, entry) = map.node_at(30).unwrap_or_else(|| unreachable!());
+    assert_eq!(found, &path(&[2, 2]));
+    assert_eq!(entry.kind, NodeKind::Link);
+    assert_eq!(map.get_or_ancestor(&path(&[2, 0])), Some(span(24, 34)));
+}
+
+#[test]
+fn the_recorder_accepts_containers_before_children() {
+    let blocks = sample();
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::BulletList, span(9, 22));
+    recorder.record(NodeKind::Item, span(9, 14));
+    recorder.record(NodeKind::Para, span(11, 14));
+    recorder.record(NodeKind::Item, span(15, 22));
+    recorder.record(NodeKind::Para, span(17, 22));
+    let map = recorder.finish(&blocks);
+    // The header has no record, so the list matches block 1.
+    assert_eq!(map.get(&path(&[1])), Some(span(9, 22)));
+    assert_eq!(map.get(&path(&[1, 0])), Some(span(9, 14)));
+    assert_eq!(map.get(&path(&[1, 1, 0])), Some(span(17, 22)));
+}
+
+#[test]
+fn truncate_and_seal_control_the_records() {
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::Para, span(0, 3));
+    let mark = recorder.mark();
+    recorder.record(NodeKind::Para, span(4, 6));
+    recorder.record(NodeKind::Table, span(4, 9));
+    recorder.truncate(mark);
+    assert_eq!(recorder.len(), 1);
+    recorder.seal();
+    // A sealed record does not go into a later record that holds it.
+    recorder.record(NodeKind::Div, span(0, 9));
+    let blocks = vec![
+        Block::Para(vec![str_("a")]),
+        Block::Div(Box::new((Attr::default(), Vec::new()))),
+    ];
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.get(&path(&[0])), Some(span(0, 3)));
+    assert_eq!(map.get(&path(&[1])), Some(span(0, 9)));
+}
+
+#[test]
+fn alignment_skips_records_of_dropped_nodes_and_unrecorded_nodes() {
+    let blocks = vec![
+        Block::HorizontalRule,
+        Block::Para(vec![str_("a")]),
+        Block::CodeBlock(Box::new((Attr::default(), Text::new("x")))),
+    ];
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::Table, span(0, 2));
+    recorder.record(NodeKind::Para, span(4, 5));
+    recorder.record(NodeKind::CodeBlock, span(7, 12));
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.len(), 2);
+    assert_eq!(map.get(&path(&[1])), Some(span(4, 5)));
+    assert_eq!(map.get(&path(&[2])), Some(span(7, 12)));
+}
+
+#[test]
+fn retain_valid_drops_entries_of_a_changed_tree() {
+    let mut blocks = sample();
+    let mut map = SourceMap::new();
+    map.insert(path(&[0]), NodeKind::Header, span(0, 7));
+    map.insert(path(&[2]), NodeKind::Para, span(24, 34));
+    map.insert(path(&[2, 2]), NodeKind::Link, span(28, 34));
+    blocks.remove(0);
+    // Block 2 does not exist now, and block 0 is a list.
+    assert_eq!(map.retain_valid(&blocks), 3);
+    assert!(map.is_empty());
+}
+
+#[test]
+fn invalid_spans_finds_spans_outside_the_text() {
+    let mut map = SourceMap::new();
+    map.insert(path(&[0]), NodeKind::Para, span(0, 2));
+    map.insert(path(&[1]), NodeKind::Para, span(0, 1));
+    map.insert(path(&[2]), NodeKind::Para, span(3, 9));
+    assert_eq!(
+        map.invalid_spans("çab"),
+        vec![(path(&[1]), span(0, 1)), (path(&[2]), span(3, 9))]
+    );
+}
+
+#[test]
+fn tables_and_figures_number_the_caption_first() {
+    let cell = |text: &str| crate::Cell {
+        attr: Attr::default(),
+        align: crate::Alignment::AlignDefault,
+        row_span: 1,
+        col_span: 1,
+        content: vec![Block::Plain(vec![str_(text)])],
+    };
+    let row = |cells: Vec<crate::Cell>| crate::Row {
+        attr: Attr::default(),
+        cells,
+    };
+    let table = crate::Table {
+        head: crate::TableHead {
+            attr: Attr::default(),
+            rows: vec![row(vec![cell("h")])],
+        },
+        bodies: vec![crate::TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: Vec::new(),
+            body: vec![row(vec![cell("b")])],
+        }],
+        ..crate::Table::default()
+    };
+    let blocks = vec![Block::Table(Box::new(table))];
+    assert!(matches!(
+        resolve(&blocks, &path(&[0, 0])),
+        Some(NodeRef::Caption(_))
+    ));
+    assert!(matches!(
+        resolve(&blocks, &path(&[0, 2, 0, 0])),
+        Some(NodeRef::Inline(Inline::Str(s))) if s == "b"
+    ));
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::Plain, span(2, 3));
+    recorder.record(NodeKind::Plain, span(10, 11));
+    recorder.record(NodeKind::Table, span(0, 12));
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.get(&path(&[0, 1, 0])), Some(span(2, 3)));
+    assert_eq!(map.get(&path(&[0, 2, 0])), Some(span(10, 11)));
+}
+
+#[test]
+fn record_nested_places_late_records_by_containment() {
+    let blocks = sample();
+    let mut recorder = SpanRecorder::new();
+    recorder.record(NodeKind::Header, span(0, 7));
+    recorder.record(NodeKind::Para, span(11, 14));
+    recorder.record(NodeKind::Para, span(17, 22));
+    recorder.record(NodeKind::BulletList, span(9, 22));
+    recorder.record(NodeKind::Para, span(24, 34));
+    // Inlines that a reader parses after all blocks, inner node first.
+    recorder.record_nested(NodeKind::Link, span(28, 34));
+    recorder.record_nested(NodeKind::Str, span(18, 21));
+    recorder.record_nested(NodeKind::Emph, span(17, 22));
+    let map = recorder.finish(&blocks);
+    assert_eq!(map.get(&path(&[2, 2])), Some(span(28, 34)));
+    assert_eq!(map.get(&path(&[1, 1, 0, 0])), Some(span(17, 22)));
+    assert_eq!(map.get(&path(&[1, 1, 0, 0, 0])), Some(span(18, 21)));
+}
