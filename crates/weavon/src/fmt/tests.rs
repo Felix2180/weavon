@@ -159,3 +159,46 @@ fn windows_line_ends_become_unix_line_ends() {
     assert_eq!(result.formatted, "---\ntitle: T\n---\n\n- a\n- b\n");
     assert!(!result.formatted.contains('\r'));
 }
+
+/// Regression: these valid inputs failed with `E_FMT_AST_MISMATCH`, because
+/// the Markdown writer of Pandoc 3.13 does not read back to the same tree.
+#[test]
+fn common_inputs_that_the_pandoc_writer_cannot_round_trip() {
+    for (source, expected) in [
+        ("He said “welcome”.\n", "He said “welcome”.\n"),
+        (
+            "He said “welcome” and \"hi\" and don't ‘x’.\n",
+            "He said “welcome” and \"hi\" and don't ‘x’.\n",
+        ),
+        (
+            "3. Uno\n4. Dos\n\nA) One\nB) Two\n",
+            "3.  Uno\n4.  Dos\n\nA)  One\nB)  Two\n",
+        ),
+        (
+            "```{=html}\n<b>HTML</b>\n```\n",
+            "```{=html}\n<b>HTML</b>\n```\n",
+        ),
+        (
+            "```{=latex}\n\\emph{Raw TeX}\n```\n",
+            "```{=latex}\n\\emph{Raw TeX}\n```\n",
+        ),
+        (
+            "Term 1\n:   Def 1a\n:   Def 1b\n\n    Continued.\n",
+            "Term 1\n: Def 1a\n: Def 1b\n\n  Continued.\n",
+        ),
+    ] {
+        let first = format_markdown(source, &FmtOptions::default(), &mut native())
+            .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        assert_eq!(first.formatted, expected, "{source:?}");
+        let second =
+            format_markdown(&first.formatted, &FmtOptions::default(), &mut native()).unwrap();
+        assert!(!second.changed, "{source:?}: {}", second.formatted);
+    }
+}
+
+#[test]
+fn raw_blocks_that_round_trip_stay_unfenced() {
+    let source = "<div>\n\ntext\n\n</div>\n\n\\begin{center}\nx\n\\end{center}\n";
+    let result = format_markdown(source, &FmtOptions::default(), &mut native()).unwrap();
+    assert!(!result.formatted.contains("```"), "{}", result.formatted);
+}

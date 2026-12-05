@@ -10,8 +10,8 @@
 //! compares the document tree with the tree of the input. When the trees
 //! are not equivalent, it gives an error and no output.
 
-use weavon_ast::walk::walk_inlines_mut;
-use weavon_ast::{Inline, Meta, Pandoc};
+use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
+use weavon_ast::{Block, Format, Inline, Meta, Pandoc};
 use weavon_core::{
     Context, Diagnostic, Error, Extension, ReaderOptions, Result, WrapOption, WriterOptions,
     default_extensions,
@@ -84,15 +84,13 @@ pub fn format_markdown(
         .disable(Extension::MultilineTables);
     writer_options.wrap_text = options.wrap;
     writer_options.columns = i64::try_from(options.columns).unwrap_or(i64::MAX);
-    let body = Pandoc {
+    let mut body = Pandoc {
         meta: Meta::default(),
         blocks: body.blocks,
     };
-    let writer = weavon_markdown_writer::writer("markdown")
-        .ok_or_else(|| Error::UnknownWriter("markdown".into()))?;
-    let written = writer.write(&body, &writer_options, context)?.into_bytes();
-    let written = String::from_utf8(written)
-        .map_err(|_| Error::ShouldNeverHappen("the Markdown writer gave bad UTF-8".into()))?;
+    fence_raw_blocks(&mut body, &writer_options, &reader_options, context)?;
+    let written =
+        weavon_markdown_writer::write_round_trip_markdown(&body, &writer_options, context)?;
     let written = parts.restore(written.trim_matches('\n'));
     let mut formatted = parts.title_block.clone();
     if !written.is_empty() {
@@ -120,6 +118,60 @@ pub fn format_markdown(
         changed: formatted != source,
         formatted,
     })
+}
+
+/// Puts each raw block that the writer cannot write in a form that the
+/// reader reads back into a fenced raw block (```` ```{=html} ````). The
+/// writer writes the raw HTML `<b>x</b>` as it is, for example, and the
+/// reader then reads a paragraph with raw inline HTML.
+///
+/// The fenced block is a raw Markdown block, which the writer copies to the
+/// output. Each raw block gets a trial write and read in a separate context,
+/// so the trial gives no messages.
+fn fence_raw_blocks(
+    doc: &mut Pandoc,
+    writer_options: &WriterOptions,
+    reader_options: &ReaderOptions,
+    context: &Context,
+) -> Result<()> {
+    let mut failure = None;
+    walk_blocks_mut(doc, |block| {
+        let Block::RawBlock(raw) = &*block else {
+            return;
+        };
+        let (format, text) = (raw.0.as_str().to_owned(), raw.1.clone());
+        if failure.is_some() || format == "markdown" {
+            return;
+        }
+        let mut trial = Context::pure();
+        trial.limits = context.limits.clone();
+        let alone = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![block.clone()],
+        };
+        let same =
+            weavon_markdown_writer::write_round_trip_markdown(&alone, writer_options, &mut trial)
+                .and_then(|written| {
+                    weavon_markdown::read_markdown(&written, "", reader_options, &mut trial)
+                })
+                .map(|again| again.blocks == alone.blocks);
+        match same {
+            Ok(true) => {}
+            Ok(false) => {
+                let mut ticks = 3;
+                let mut run = 0;
+                for ch in text.chars() {
+                    run = if ch == '`' { run + 1 } else { 0 };
+                    ticks = ticks.max(run + 1);
+                }
+                let fence = "`".repeat(ticks);
+                let fenced = format!("{fence}{{={format}}}\n{text}\n{fence}");
+                *block = Block::raw_block(Format::new("markdown"), fenced.into());
+            }
+            Err(error) => failure = Some(error),
+        }
+    });
+    failure.map_or(Ok(()), Err)
 }
 
 /// Returns the reader settings for a source.

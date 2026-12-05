@@ -104,6 +104,8 @@ impl W<'_> {
         let chars: Vec<char> = text.chars().collect();
         let offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
         let mut out = Text::with_capacity(text.len() + 8);
+        // After a curly opening single quote, the closing one stays curly.
+        let mut single_open = false;
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
@@ -199,6 +201,17 @@ impl W<'_> {
                 ':' if fenced_divs && next == Some(':') && chars.get(i + 2) == Some(&':') => {
                     out.push_str("\\:::");
                     i += 2;
+                }
+                // The reader keeps a curly quote as text, but it reads a
+                // straight quote as the start or end of quoted text.
+                '“' | '”' if self.round_trip => out.push(c),
+                '‘' if self.round_trip => {
+                    single_open = true;
+                    out.push(c);
+                }
+                '’' if self.round_trip && single_open => {
+                    single_open = false;
+                    out.push(c);
                 }
                 _ => match smart.then(|| unsmart(c)).flatten() {
                     Some(punctuation) => out.push_str(punctuation),

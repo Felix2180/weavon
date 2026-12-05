@@ -78,6 +78,33 @@ pub fn writer(format: &str) -> Option<Writer> {
     ))))
 }
 
+/// Renders a document as a Pandoc Markdown fragment in the forms that the
+/// Markdown reader reads back to the same document tree (for `weavon fmt`).
+///
+/// The output differs from the `markdown` writer of Pandoc 3.13 in three
+/// places. Curly quotes in text stay curly, so that they do not become
+/// quoted text. Two ordered lists with different number styles have no
+/// separator comment. Two `Plain` blocks in a list item have a blank line
+/// between them.
+///
+/// # Errors
+///
+/// The errors of the `markdown` writer.
+pub fn write_round_trip_markdown(
+    doc: &Pandoc,
+    options: &WriterOptions,
+    context: &mut Context,
+) -> Result<Text> {
+    let mut w = W::new(options, Variant::Markdown, context.limits.max_nesting_depth);
+    w.round_trip = true;
+    w.max_table_cells = context.limits.max_table_cells;
+    let body = w.document(&doc.blocks)?.render(line_width(options)).into();
+    for message in std::mem::take(&mut w.messages) {
+        context.report(message);
+    }
+    Ok(body)
+}
+
 /// Renders a document as a fragment.
 fn write(
     doc: &Pandoc,
@@ -254,6 +281,8 @@ pub(crate) struct W<'a> {
     /// highlight, so an inner partial `.mark` span stays `[…]{.mark}` instead
     /// of emitting nested `{==…==}` delimiters.
     pub in_critic_highlight: bool,
+    /// `true` for [`write_round_trip_markdown`].
+    pub round_trip: bool,
     /// The number of lists that the edge-space walk visited.
     #[cfg(test)]
     pub edge_steps: usize,
@@ -298,6 +327,7 @@ impl<'a> W<'a> {
             edge_memo: std::collections::HashMap::new(),
             edge_keys: Vec::new(),
             in_critic_highlight: false,
+            round_trip: false,
             #[cfg(test)]
             edge_steps: 0,
             #[cfg(test)]

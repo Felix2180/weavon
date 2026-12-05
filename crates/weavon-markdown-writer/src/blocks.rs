@@ -23,6 +23,30 @@ use crate::inlines::{alt_inlines, attr_text, is_haskell_space, longest_run};
 use crate::{Variant, W};
 use weavon_core::shared::stringify;
 
+/// Returns `true` for two ordered lists with different number styles or
+/// delimiters in the output. The reader starts a new list at such a change,
+/// so the two lists need no separator.
+fn other_number_style(previous: &Block, block: &Block) -> bool {
+    let shown = |attributes: &ListAttributes| {
+        let style = match attributes.style {
+            ListNumberStyle::DefaultStyle => ListNumberStyle::Decimal,
+            style => style,
+        };
+        let delim = match attributes.delim {
+            ListNumberDelim::DefaultDelim => ListNumberDelim::Period,
+            delim => delim,
+        };
+        (style, delim)
+    };
+    match (previous, block) {
+        (Block::OrderedList(previous), Block::OrderedList(next)) => {
+            let (previous, next) = (shown(&previous.0), shown(&next.0));
+            previous != next && ![previous.0, next.0].contains(&ListNumberStyle::Example)
+        }
+        _ => false,
+    }
+}
+
 enum BlockSpacing {
     Default,
     ListSeparator,
@@ -135,6 +159,7 @@ impl W<'_> {
                 if next.is_some_and(|next| {
                     !matches!(next, Block::RawBlock(..))
                         && (self.list_level == 0
+                            || self.round_trip && matches!(next, Block::Plain(_))
                             || matches!(next, Block::DefinitionList(_))
                             || matches!(next, Block::Div(..)) && self.has(Extension::FencedDivs))
                 }) =>
@@ -148,7 +173,9 @@ impl W<'_> {
                 BlockSpacing::TightRaw
             }
             _ if !matches!(self.variant, Variant::Plain | Variant::Markua)
-                && let Some(previous) = previous.and_then(list_kind)
+                && let Some(previous_block) = previous
+                && let Some(previous) = list_kind(previous_block)
+                && !(self.round_trip && other_number_style(previous_block, block))
                 && (list_kind(block) == Some(previous)
                     || matches!(block, Block::CodeBlock(b) if matches!(self.code_form(&b.0), CodeForm::Indented))) =>
             {
