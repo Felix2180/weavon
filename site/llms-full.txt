@@ -129,6 +129,8 @@ This table preserves the release 0.1.0 CPU summary measured on 2026-11-30.
 | Corpus, 690 conversions in sequence, CPU | 5.82 s | 73.73 s | 0.079 |
 | Corpus, median peak memory of one conversion | 7.2 MiB | 109.3 MiB | 0.065 |
 
+On Apple M1 (`tools/bench/pdf_engines.py`, measured 2026-12-05), Weavon embedded PDF compiles an 8-section Markdown report in 32.59 ms (10.1 MiB RSS), compared with 132.93 ms in native Typst 0.15.1 (57.0 MiB), 283.04 ms in native Tectonic 0.17.0 (229.5 MiB), 261.98 ms in Pandoc with Typst (113.0 MiB), and 1,474.02 ms in Pandoc with Tectonic (252.8 MiB).
+
 ## Safety
 
 Weavon treats each input as untrusted. 47 of 50 workspace crates enforce `#![forbid(unsafe_code)]`, and readers enforce strict nesting, size, table, and archive limits without panicking. The `dist` CLI and published container image use `panic = "abort"` (exit code 62 on internal error), while `dist-lib` keeps `panic = "unwind"` for the C ABI, Python bindings, and source-built containers.

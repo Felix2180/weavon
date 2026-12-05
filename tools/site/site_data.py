@@ -128,7 +128,7 @@ WALL_METHOD = {
     "date": "2026-12-04",
     "machine": "Apple Silicon ARM64, 16 GiB memory, quiet machine",
     "os": "macOS (arm64)",
-    "weavonBuild": "Weavon v0.2.0 stripped dist profile (9,256,784 bytes, 9.26 MB, 8.83 MiB, 120.7 KB smaller than v0.1.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, PyO3 Python bindings, and source-built containers.",
+    "weavonBuild": "Weavon v0.2.0 stripped dist profile (9,256,784 bytes, 9.26 MB, 8.83 MiB, 120.7 KB smaller than v0.1.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
     "pandoc": "pandoc 3.13, official arm64 macOS release binary, run with env -u GHCRTS",
     "runs": "Quiet interleaved medians across 11 conversion workloads (1 MB inputs and 106 KB DOCX). Peak RSS comes from `/usr/bin/time -l`.",
     "binaryLocation": "Each stripped binary ran locally on APFS with identical staged inputs.",
@@ -182,6 +182,44 @@ RELEASE_BINARY_SIZES = [
     ("Linux ARM64", "aarch64-unknown-linux-gnu", "weavon", 11102632, ".tar.gz", 6518081),
     ("Linux x86_64", "x86_64-unknown-linux-gnu", "weavon", 13695232, ".tar.gz", 6920710),
     ("Windows x86_64", "x86_64-pc-windows-msvc", "weavon.exe", 12074496, ".zip", 6504055),
+]
+
+# Measured 5-engine PDF comparison (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).
+PDF_ENGINES_METHOD = {
+    "date": "2026-12-05",
+    "machine": "Apple M1, Darwin 27.0.0, arm64, 1m load 2.77 to 2.77",
+    "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
+    "inputs": "Short note (934 B Markdown, 977 B Typst, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 12,825 B Typst, 14,221 B LaTeX) with tables, code blocks, footnotes, and display math.",
+    "note": "Direct Typst and Tectonic runs compile native source files while Weavon and Pandoc convert Markdown end to end. Local `target/dist/weavon` (9,437,664 B) was measured alongside official Typst 0.15.1, Homebrew Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.13.",
+    "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2",
+}
+
+# Tuple: (key, label, version, input_kind, binary_bytes, external_note).
+PDF_ENGINES_FOOTPRINT = [
+    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.2.0", "markdown", 9437664, "0 external engines, 1 shared lib"),
+    ("typst", "Typst native", "typst 0.15.1 (9dfd3a08)", "typst", 45029488, "0 external engines, 5 shared libs"),
+    ("tectonic", "Tectonic native", "Tectonic 0.17.0", "latex", 19792672, "TeX bundle cache, 17 shared libs"),
+    ("pandoc-typst", "Pandoc with Typst", "pandoc 3.13 + typst 0.15.1 (9dfd3a08)", "markdown", 240399664, "1 external engine (typst), 7 shared libs"),
+    ("pandoc-tectonic", "Pandoc with Tectonic", "pandoc 3.13 + Tectonic 0.17.0", "markdown", 215162848, "1 external engine (tectonic) and TeX bundle, 19 shared libs"),
+]
+
+# Tuple: (workload_key, workload_label, engine_key, engine_label, median_ms, p95_ms, rss_mib, output_text).
+PDF_ENGINES_ROWS = [
+    ("cold-start", "Cold start (--version)", "weavon-embedded", "Weavon embedded PDF", 4.80, 4.98, 2.7, "weavon --version"),
+    ("cold-start", "Cold start (--version)", "typst", "Typst native", 6.85, 7.38, 8.6, "typst --version"),
+    ("cold-start", "Cold start (--version)", "tectonic", "Tectonic native", 10.80, 11.08, 8.5, "tectonic --version"),
+    ("cold-start", "Cold start (--version)", "pandoc-typst", "Pandoc with Typst", 35.71, 36.27, 36.5, "pandoc --version"),
+    ("cold-start", "Cold start (--version)", "pandoc-tectonic", "Pandoc with Tectonic", 34.73, 37.13, 36.5, "pandoc --version"),
+    ("short-note", "Short note (1 page)", "weavon-embedded", "Weavon embedded PDF", 23.84, 24.60, 8.9, "29,782 B, 1p"),
+    ("short-note", "Short note (1 page)", "typst", "Typst native", 102.30, 138.23, 44.4, "40,645 B, 1p"),
+    ("short-note", "Short note (1 page)", "tectonic", "Tectonic native", 233.88, 330.61, 228.2, "27,164 B, 1p"),
+    ("short-note", "Short note (1 page)", "pandoc-typst", "Pandoc with Typst", 198.17, 207.94, 110.6, "40,616 B, 1p"),
+    ("short-note", "Short note (1 page)", "pandoc-tectonic", "Pandoc with Tectonic", 1300.97, 2687.02, 251.7, "28,307 B, 1p"),
+    ("tech-report", "Technical report (8 sections)", "weavon-embedded", "Weavon embedded PDF", 32.59, 34.23, 10.1, "127,001 B, 10p"),
+    ("tech-report", "Technical report (8 sections)", "typst", "Typst native", 132.93, 135.47, 57.0, "170,778 B, 7p"),
+    ("tech-report", "Technical report (8 sections)", "tectonic", "Tectonic native", 283.04, 284.92, 229.5, "64,484 B, 9p"),
+    ("tech-report", "Technical report (8 sections)", "pandoc-typst", "Pandoc with Typst", 261.98, 296.84, 113.0, "177,571 B, 9p"),
+    ("tech-report", "Technical report (8 sections)", "pandoc-tectonic", "Pandoc with Tectonic", 1474.02, 1578.70, 252.8, "71,409 B, 10p"),
 ]
 
 # Paired 2026-12-01 in-process vs CLI comparison (pre-optimization release build),

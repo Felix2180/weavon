@@ -165,6 +165,26 @@ latest_tag() {
   esac
 }
 
+is_musl_linux() {
+  if (ldd --version 2>&1 || true) | grep -qi musl; then
+    return 0
+  fi
+  for loader in /lib/ld-musl-*.so.1; do
+    [ -e "$loader" ] && return 0
+  done
+  return 1
+}
+
+# Returns success when glibc is older than 2.35 (the Ubuntu 22.04 baseline of
+# the GNU Linux archives), so older distributions use the static musl build.
+glibc_below_235() {
+  ver=$( (ldd --version 2>&1 || true) | head -n 1 | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
+  [ -n "$ver" ] || return 1
+  major=${ver%%.*}
+  minor=${ver#*.}
+  [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 35 ]; }
+}
+
 detect_target() {
   os=$(uname -s)
   arch=$(uname -m)
@@ -177,9 +197,10 @@ detect_target() {
       fi
       ;;
     Linux)
-      os_part="unknown-linux-gnu"
-      if (ldd --version 2>&1 || true) | grep -qi musl; then
-        fail "this Linux uses musl libc. The releases have glibc builds only. Run 'cargo install weavon-cli' instead."
+      if is_musl_linux || glibc_below_235; then
+        os_part="unknown-linux-musl"
+      else
+        os_part="unknown-linux-gnu"
       fi
       ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT)

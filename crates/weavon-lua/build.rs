@@ -128,6 +128,11 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    let crt_static = target_features
+        .split(',')
+        .any(|feature| feature == "crt-static");
     let folder = Path::new("lua-5.4.8");
     let mut build = cc::Build::new();
     build.include(folder).warnings(false);
@@ -136,7 +141,11 @@ fn main() -> std::io::Result<()> {
             build.define("LUA_USE_MACOSX", None);
         }
         "linux" => {
-            build.define("LUA_USE_LINUX", None);
+            if target_env == "musl" && crt_static {
+                build.define("LUA_USE_POSIX", None);
+            } else {
+                build.define("LUA_USE_LINUX", None);
+            }
         }
         "freebsd" | "netbsd" | "openbsd" | "dragonfly" => {
             build.define("LUA_USE_POSIX", None);

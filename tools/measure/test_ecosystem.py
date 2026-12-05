@@ -413,7 +413,11 @@ class PackagingTest(unittest.TestCase):
         return "\n".join(lines) + "\n"
 
     def test_targets_match_the_release_workflow(self):
-        self.assertEqual(set(self.update.HOMEBREW_TARGETS) | {self.update.SCOOP_TARGET}, set(release_targets()))
+        musl_targets = {"x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"}
+        self.assertEqual(
+            set(self.update.HOMEBREW_TARGETS) | {self.update.SCOOP_TARGET} | musl_targets,
+            set(release_targets()),
+        )
 
     @unittest.skipUnless(shutil.which("ruby"), "needs ruby")
     def test_formula_is_valid_ruby(self):

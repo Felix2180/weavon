@@ -164,7 +164,7 @@
           "name": "Can I write filters in Python or JavaScript instead of Lua?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Both the Python PyO3 package and Node N-API package expose a typed Pandoc AST and a bottom-up walk function inside your host process."
+            "text": "Yes. Both the Python package (ctypes or optional PyO3) and the Node.js package (WebAssembly or optional N-API) expose a typed Pandoc AST and a bottom-up walk function inside your host process."
           }
         }
       ]
@@ -233,7 +233,7 @@ weavon guide.md --filter rewrite.wasm -o guide.html</code></pre>
 <details class="faq-item"><summary>How many Pandoc Lua APIs does Weavon support?</summary><div class="faq-answer"><div class="faq-inner"><p>All 468 of 468 Pandoc 3.13 Lua 5.4 API names match, including <code>pandoc.utils</code>, <code>pandoc.path</code>, <code>pandoc.json</code>, <code>pandoc.mediabag</code>, and LPeg 1.1.0.</p></div></div></details>
 <details class="faq-item"><summary>How fast are Lua filters in Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>On the 1.29 MB Markdown identity Lua filter benchmark, Weavon takes 782.34 ms CPU compared with 4,887.11 ms in Pandoc 3.13, more than 6 times faster.</p></div></div></details>
 <details class="faq-item"><summary>How do WebAssembly filters stay safe?</summary><div class="faq-answer"><div class="faq-inner"><p>The v0.2.0 WASM filter engine is pure Rust with <code>#![forbid(unsafe_code)]</code> and enforces strict fuel, memory, and table budgets per run.</p></div></div></details>
-<details class="faq-item"><summary>Can I write filters in Python or JavaScript instead of Lua?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both the Python PyO3 package and Node N-API package expose a typed Pandoc AST and a bottom-up <code>walk</code> function inside your host process.</p></div></div></details>
+<details class="faq-item"><summary>Can I write filters in Python or JavaScript instead of Lua?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Both the Python package (<code>ctypes</code> or optional PyO3) and the Node.js package (WebAssembly or optional N-API) expose a typed Pandoc AST and a bottom-up <code>walk</code> function inside your host process.</p></div></div></details>
 </div>
 </section>
 </div>

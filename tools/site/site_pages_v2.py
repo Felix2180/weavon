@@ -33,7 +33,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
         "body": f"""<section id="numbers" aria-labelledby="numbers-title">
 <h2 id="numbers-title">One Rust binary with no Haskell runtime</h2>
 {_tiles([
-    ("gauge", "[[speed_min]]x to [[speed_max]]x", "Faster than Pandoc 3.13 on 1 MB inputs"),
+    ("gauge", "[[speed_min]]x to [[speed_max]]x", "Faster than Pandoc 3.13 (1 MB text, 106 KB DOCX)"),
     ("size", "[[weavon_mb]]", "Stripped ARM64 binary, 1 macOS dylib"),
     ("equal-ok", "[[units_pct]]", "[[units_pass]] of [[units_total]] conformance units equal"),
     ("shield", "47 of 50", "Workspace crates forbid unsafe code"),
@@ -354,7 +354,7 @@ weavon extract scan.pdf --ocr "tesseract stdin stdout" -o scan.md</code></pre>
 <tr><th scope="row">RAG chunking</th><td>Built-in <code>weavon chunk</code> with heading paths</td><td>External chunker needed</td></tr>
 <tr><th scope="row">PII and secret redaction</th><td>Built-in deterministic <code>weavon redact</code> plus EXIF scrub</td><td>External redaction tool needed</td></tr>
 <tr><th scope="row">MCP server</th><td>Built-in <code>weavon mcp</code> (stdio and Streamable HTTP)</td><td>Separate <code>markitdown-mcp</code> Python package</td></tr>
-<tr><th scope="row">Bindings</th><td>CLI, Rust, C ABI, PyO3 Python, N-API Node.js, WASM</td><td>Python native</td></tr>
+<tr><th scope="row">Bindings</th><td>CLI, Rust, C ABI, Python ctypes (optional PyO3), Node.js WASM (optional N-API), browser WASM</td><td>Python native</td></tr>
 </tbody></table></div>
 </section>
 <section id="redact" aria-labelledby="redact-title">

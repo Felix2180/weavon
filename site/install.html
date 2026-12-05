@@ -113,7 +113,7 @@
           "name": "Which platforms have prebuilt Weavon binaries?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The v0.2.0 release ships stripped binaries for macOS ARM64 (9.32 MB), macOS x86_64 (11.92 MB), Linux ARM64 (11.10 MB), Linux x86_64 (13.70 MB), and Windows x86_64 (12.07 MB). Compressed downloads are 5.96 MB to 6.92 MB."
+            "text": "The v0.2.0 release ships macOS (ARM64, x86_64), Linux GNU (GLIBC_2.35, ARM64, x86_64), and Windows x86_64 binaries (9.32 MB to 13.70 MB). Static Linux musl archives (x86_64 and aarch64) cover Alpine and older distributions."
           }
         },
         {
@@ -214,7 +214,7 @@ code --install-extension weavon-0.2.0.vsix</code></pre></article><article class=
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 <p class="prose">Every installer checks the SHA-256 checksum before placing the binary. The benchmarked local macOS ARM64 build is 9.26 MB, and published v0.2.0 CI binaries range from 9.32 MB to 13.70 MB.</p>
-<p class="prose small muted">Linux prebuilt CLI binaries and PyPI wheels target GNU libc <code>GLIBC_2.35</code> (Ubuntu 22.04 or newer, Debian 12 or newer). Build from source on musl or older Linux distributions.</p>
+<p class="prose small muted">Linux GNU archives and PyPI wheels target <code>GLIBC_2.35</code> (Ubuntu 22.04 or newer, Debian 12 or newer). Static <code>musl</code> archives (<code>x86_64</code> and <code>aarch64</code>) cover Alpine and older Linux distributions.</p>
 <div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Exact stripped binary and compressed archive sizes for all five Weavon v0.2.0 release targets.</caption>
 <thead><tr><th scope="col">Platform</th><th scope="col">Target</th><th scope="col" class="num">Stripped binary</th><th scope="col" class="num">Archive download</th></tr></thead>
 <tbody><tr><th scope="row">macOS ARM64</th><td><code>aarch64-apple-darwin</code></td><td class="num">9.32 MB (8.89 MiB)</td><td class="num">5.96 MB (<code>.tar.gz</code>)</td></tr><tr><th scope="row">macOS x86_64</th><td><code>x86_64-apple-darwin</code></td><td class="num">11.92 MB (11.37 MiB)</td><td class="num">6.48 MB (<code>.tar.gz</code>)</td></tr><tr><th scope="row">Linux ARM64</th><td><code>aarch64-unknown-linux-gnu</code></td><td class="num">11.10 MB (10.59 MiB)</td><td class="num">6.52 MB (<code>.tar.gz</code>)</td></tr><tr><th scope="row">Linux x86_64</th><td><code>x86_64-unknown-linux-gnu</code></td><td class="num">13.70 MB (13.06 MiB)</td><td class="num">6.92 MB (<code>.tar.gz</code>)</td></tr><tr><th scope="row">Windows x86_64</th><td><code>x86_64-pc-windows-msvc</code></td><td class="num">12.07 MB (11.52 MiB)</td><td class="num">6.50 MB (<code>.zip</code>)</td></tr></tbody></table></div>
@@ -233,7 +233,7 @@ cargo build --release -p weavon-cli</code></pre>
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>Which platforms have prebuilt Weavon binaries?</summary><div class="faq-answer"><div class="faq-inner"><p>The v0.2.0 release ships stripped binaries for macOS ARM64 (9.32 MB), macOS x86_64 (11.92 MB), Linux ARM64 (11.10 MB), Linux x86_64 (13.70 MB), and Windows x86_64 (12.07 MB). Compressed downloads are 5.96 MB to 6.92 MB.</p></div></div></details>
+<details class="faq-item"><summary>Which platforms have prebuilt Weavon binaries?</summary><div class="faq-answer"><div class="faq-inner"><p>The v0.2.0 release ships macOS (ARM64, x86_64), Linux GNU (<code>GLIBC_2.35</code>, ARM64, x86_64), and Windows x86_64 binaries (9.32 MB to 13.70 MB). Static Linux <code>musl</code> archives (<code>x86_64</code> and <code>aarch64</code>) cover Alpine and older distributions.</p></div></div></details>
 <details class="faq-item"><summary>What do I need to build Weavon from source?</summary><div class="faq-answer"><div class="faq-inner"><p>You need Rust 1.99 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources.</p></div></div></details>
 <details class="faq-item"><summary>How do I install the Python package?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code>pip install weavon</code>. Prebuilt wheels bundle <code>libweavon_c</code> via <code>ctypes</code> for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from <code>bindings/python/native</code>.</p></div></div></details>
 <details class="faq-item"><summary>How do I install the Node package?</summary><div class="faq-answer"><div class="faq-inner"><p>Run <code>npm install weavon</code> on Node.js 22 or later. The package bundles <code>weavon_wasm.wasm</code> with TypeScript types, and the optional N-API native addon builds from <code>bindings/node/native</code>.</p></div></div></details>

@@ -57,7 +57,7 @@
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, MCP, LSP, preview, extract, and redact.",
+      "claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), MCP, LSP, preview, extract, and redact.",
       "source": "README.md"
     }
   ],

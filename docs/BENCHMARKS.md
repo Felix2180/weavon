@@ -8,25 +8,26 @@ benchmarks of the changed paths are not more than 5% slower than `main`.
 ## Weavon v0.2.0
 
 The 2026-12-04 release comparison uses a quiet Apple Silicon ARM64 system
-with macOS and 1 MB inputs. Each result gives median wall time in
+with macOS. The 10 text and JSON workloads use 1 MB inputs, and `docx-json`
+uses a 106 KB compressed DOCX file. Each result gives median wall time in
 milliseconds and peak resident set size (RSS) in mebibytes. RSS measures
 the memory that the operating system keeps resident for the process.
 `-nohl` disables syntax highlighting. `N/A` indicates that the comparison
 has no result.
 
-| Workload | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | 28.51 / 27.1 | 49.37 / 36.9 | 50.32 / 49.4 | 44.59 / 47.3 | 762.98 / 229.3 | 26.8x |
-| `html-json` | 19.53 / 20.0 | 20.17 / 21.4 | 25.17 / 39.6 | N/A | 807.27 / 383.2 | 41.3x |
-| `json-json` | 7.87 / 9.3 | 7.49 / 10.1 | 9.71 / 11.2 | 12.36 / 11.1 | 129.86 / 141.4 | 16.5x |
-| `json-html` | 13.95 / 11.1 | 11.55 / 10.8 | 10.93 / 12.0 | 33.43 / 14.8 | 247.40 / 155.0 | 17.7x |
-| `json-html-nohl` | 9.52 / 10.2 | 9.21 / 10.0 | 10.79 / 11.6 | 29.56 / 14.6 | 202.81 / 149.3 | 21.3x |
-| `json-latex` | 14.41 / 10.7 | 13.96 / 10.7 | 13.21 / 12.5 | 16.60 / 11.2 | 220.34 / 153.6 | 15.3x |
-| `json-latex-nohl` | 9.89 / 9.9 | 11.78 / 10.1 | 14.20 / 12.2 | 16.12 / 11.0 | 182.80 / 151.9 | 18.5x |
-| `md-html` | 62.61 / 29.3 | 55.75 / 29.1 | 62.97 / 51.1 | N/A | 2300.01 / 262.2 | 36.7x |
-| `md-html-nohl` | 44.82 / 28.2 | 47.09 / 28.2 | 63.91 / 50.8 | N/A | 2227.26 / 249.5 | 49.7x |
-| `latex-json` | 26.06 / 27.3 | 24.47 / 36.5 | 41.28 / 37.9 | N/A | 574.36 / 152.5 | 22.0x |
-| `docx-json` | 54.65 / 35.9 | 53.83 / 32.8 | 95.48 / 120.1 | N/A | 1805.26 / 463.2 | 33.0x |
+| Workload | Input | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cm-json` | 1 MB | 28.51 / 27.1 | 49.37 / 36.9 | 50.32 / 49.4 | 44.59 / 47.3 | 762.98 / 229.3 | 26.8x |
+| `html-json` | 1 MB | 19.53 / 20.0 | 20.17 / 21.4 | 25.17 / 39.6 | N/A | 807.27 / 383.2 | 41.3x |
+| `json-json` | 1 MB | 7.87 / 9.3 | 7.49 / 10.1 | 9.71 / 11.2 | 12.36 / 11.1 | 129.86 / 141.4 | 16.5x |
+| `json-html` | 1 MB | 13.95 / 11.1 | 11.55 / 10.8 | 10.93 / 12.0 | 33.43 / 14.8 | 247.40 / 155.0 | 17.7x |
+| `json-html-nohl` | 1 MB | 9.52 / 10.2 | 9.21 / 10.0 | 10.79 / 11.6 | 29.56 / 14.6 | 202.81 / 149.3 | 21.3x |
+| `json-latex` | 1 MB | 14.41 / 10.7 | 13.96 / 10.7 | 13.21 / 12.5 | 16.60 / 11.2 | 220.34 / 153.6 | 15.3x |
+| `json-latex-nohl` | 1 MB | 9.89 / 9.9 | 11.78 / 10.1 | 14.20 / 12.2 | 16.12 / 11.0 | 182.80 / 151.9 | 18.5x |
+| `md-html` | 1 MB | 62.61 / 29.3 | 55.75 / 29.1 | 62.97 / 51.1 | N/A | 2300.01 / 262.2 | 36.7x |
+| `md-html-nohl` | 1 MB | 44.82 / 28.2 | 47.09 / 28.2 | 63.91 / 50.8 | N/A | 2227.26 / 249.5 | 49.7x |
+| `latex-json` | 1 MB | 26.06 / 27.3 | 24.47 / 36.5 | 41.28 / 37.9 | N/A | 574.36 / 152.5 | 22.0x |
+| `docx-json` | 106 KB | 54.65 / 35.9 | 53.83 / 32.8 | 95.48 / 120.1 | N/A | 1805.26 / 463.2 | 33.0x |
 
 Weavon v0.2.0 is 15.3x to 49.7x as fast as Pandoc 3.13 on these workloads.
 Against v0.1.0, the largest time decrease is in `cm-json`, from 49.37 ms
@@ -59,66 +60,85 @@ release binary is 9,321,696 B (9.32 MB).
 | --- | --- | ---: | ---: |
 | macOS ARM64 | `aarch64-apple-darwin` | 9,321,696 B (9.32 MB, 8.89 MiB) | 5,960,847 B (5.96 MB `.tar.gz`) |
 | macOS x86_64 | `x86_64-apple-darwin` | 11,923,016 B (11.92 MB, 11.37 MiB) | 6,483,049 B (6.48 MB `.tar.gz`) |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
+| Linux ARM64 (`GLIBC_2.35`) | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
+| Linux x86_64 (`GLIBC_2.35`) | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | 12,074,496 B (12.07 MB, 11.52 MiB) | 6,504,055 B (6.50 MB `.zip`) |
+
+Linux GNU release archives and PyPI wheels target `GLIBC_2.35` (Ubuntu 22.04
+or newer, Debian 12 or newer). Static Linux `musl` archives
+(`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`) are built by
+`.github/workflows/release.yml` for releases after `v0.2.0`.
 
 ### Embedded PDF vs Typst and Tectonic
 
 The script [`tools/bench/pdf_engines.py`](../tools/bench/pdf_engines.py)
-benchmarks `weavon --pdf-engine=embedded` against any locally installed
-`typst`, `tectonic`, `pandoc --pdf-engine=typst`, and
-`pandoc --pdf-engine=tectonic` across three workloads: cold start (`--version`),
-a 1-page note, and an 8-section technical report with multi-column tables, code
-blocks, footnotes, and display math. Uninstalled engines are skipped without
-estimating numbers.
+benchmarks `weavon --pdf-engine=embedded` against locally installed `typst`,
+`tectonic`, `pandoc --pdf-engine=typst`, and `pandoc --pdf-engine=tectonic`
+across three workloads: cold start (`--version`), a 1-page short note (934 B
+Markdown, 977 B Typst, 1,216 B LaTeX), and an 8-section technical report
+(13,043 B Markdown, 12,825 B Typst, 14,221 B LaTeX) with multi-column tables,
+code blocks, footnotes, and display math. Uninstalled engines are skipped
+without estimating numbers.
 
 ```sh
 python3 tools/bench/pdf_engines.py --runs 11 --warmup 2
 python3 tools/bench/pdf_engines.py --runs 11 --warmup 2 --json "$TMPDIR/pdf-bench.json"
 ```
 
-Measured on 2026-12-05 on Apple M1 (Darwin 27.0.0, arm64, 1m load 6.97 to 5.01)
-using a local `target/dist/weavon` build from commit `41bba04` (9,327,296 B,
+Measured on 2026-12-05 on Apple M1 (Darwin 27.0.0, arm64, 1m load 2.77 to 2.77)
+using a local `target/dist/weavon` build from commit `b8fc1f9` (9,437,664 B,
 distinct from the 9,256,784 B v0.2.0 benchmarked build above and the 9,321,696 B
-published CI artifact), Homebrew `tectonic 0.17.0` (with warm TeX bundle cache),
-and `pandoc 3.13`. Each runtime row is the median and p95 wall time across 11
-interleaved rounds after 2 warm-up runs; max single-process RSS is the median of
-3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous
-parent+child memory). `typst` and `pandoc --pdf-engine=typst` were not installed
-on this machine and were skipped; run the command above on a machine with
-`typst` on `PATH` to measure them alongside Weavon.
+published CI artifact), official `typst 0.15.1 (9dfd3a08)` (`aarch64-apple-darwin`),
+Homebrew `Tectonic 0.17.0` (with warm TeX bundle cache), and `pandoc 3.13`.
+Each runtime row is the median and p95 wall time across 11 interleaved rounds
+after 2 warm-up runs; max single-process RSS is the median of 3 `/usr/bin/time -l`
+runs (largest individual process peak, not simultaneous parent+child memory).
+All five engines ran in one session with zero skipped engines.
 
 #### Installed engines and footprint
 
 | Engine | Version | Input | Binary size | External dependencies |
 | --- | --- | --- | ---: | --- |
-| Weavon (`--pdf-engine=embedded`, local build `41bba04`) | `weavon 0.2.0` | `markdown` | 9,327,296 B (9.33 MB, 8.90 MiB) | 0 external engines, 1 shared lib |
+| Weavon (`--pdf-engine=embedded`, local build `b8fc1f9`) | `weavon 0.2.0` | `markdown` | 9,437,664 B (9.44 MB, 9.00 MiB) | 0 external engines, 1 shared lib |
+| Typst (native `.typ`) | `typst 0.15.1 (9dfd3a08)` | `typst` | 45,029,488 B (45.03 MB, 42.94 MiB) | 0 external engines, 5 shared libs |
 | Tectonic (native `.tex`) | `Tectonic 0.17.0` | `latex` | 19,792,672 B (19.79 MB, 18.88 MiB) | TeX bundle cache, 17 shared libs |
+| Pandoc (`--pdf-engine=typst`) | `pandoc 3.13 + typst 0.15.1 (9dfd3a08)` | `markdown` | 240,399,664 B (240.40 MB, 229.26 MiB) | 1 external engine (`typst`), 7 shared libs |
 | Pandoc (`--pdf-engine=tectonic`) | `pandoc 3.13 + Tectonic 0.17.0` | `markdown` | 215,162,848 B (215.16 MB, 205.20 MiB) | 1 external engine (`tectonic`) + TeX bundle, 19 shared libs |
 
 #### Runtime and memory
 
 | Workload | Engine | Median wall (ms) | p95 wall (ms) | Max single-process RSS (MiB) | Output PDF |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Cold start (`--version`) | Weavon (`--pdf-engine=embedded`) | 5.22 | 21.40 | 2.8 | `weavon --version` |
-| Cold start (`--version`) | Tectonic (native `.tex`) | 11.62 | 25.41 | 8.5 | `tectonic --version` |
-| Cold start (`--version`) | Pandoc (`--pdf-engine=tectonic`) | 36.69 | 46.23 | 36.6 | `pandoc --version` |
-| Short note (1 page) | Weavon (`--pdf-engine=embedded`) | 23.24 | 40.10 | 8.9 | 29,780 B, 1p |
-| Short note (1 page) | Tectonic (native `.tex`) | 271.16 | 332.69 | 228.2 | 27,162 B, 1p |
-| Short note (1 page) | Pandoc (`--pdf-engine=tectonic`) | 1,574.08 | 1,769.63 | 251.6 | 28,307 B, 1p |
-| Technical report (8 sections, tables, code, math) | Weavon (`--pdf-engine=embedded`) | 31.71 | 33.47 | 10.3 | 126,929 B, 10p |
-| Technical report (8 sections, tables, code, math) | Tectonic (native `.tex`) | 276.00 | 317.53 | 229.6 | 64,485 B, 9p |
-| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=tectonic`) | 1,462.02 | 1,648.74 | 253.3 | 71,407 B, 10p |
+| Cold start (`--version`) | Weavon (`--pdf-engine=embedded`) | 4.80 | 4.98 | 2.7 | `weavon --version` |
+| Cold start (`--version`) | Typst (native `.typ`) | 6.85 | 7.38 | 8.6 | `typst --version` |
+| Cold start (`--version`) | Tectonic (native `.tex`) | 10.80 | 11.08 | 8.5 | `tectonic --version` |
+| Cold start (`--version`) | Pandoc (`--pdf-engine=typst`) | 35.71 | 36.27 | 36.5 | `pandoc --version` |
+| Cold start (`--version`) | Pandoc (`--pdf-engine=tectonic`) | 34.73 | 37.13 | 36.5 | `pandoc --version` |
+| Short note (1 page) | Weavon (`--pdf-engine=embedded`) | 23.84 | 24.60 | 8.9 | 29,782 B, 1p |
+| Short note (1 page) | Typst (native `.typ`) | 102.30 | 138.23 | 44.4 | 40,645 B, 1p |
+| Short note (1 page) | Tectonic (native `.tex`) | 233.88 | 330.61 | 228.2 | 27,164 B, 1p |
+| Short note (1 page) | Pandoc (`--pdf-engine=typst`) | 198.17 | 207.94 | 110.6 | 40,616 B, 1p |
+| Short note (1 page) | Pandoc (`--pdf-engine=tectonic`) | 1,300.97 | 2,687.02 | 251.7 | 28,307 B, 1p |
+| Technical report (8 sections, tables, code, math) | Weavon (`--pdf-engine=embedded`) | 32.59 | 34.23 | 10.1 | 127,001 B, 10p |
+| Technical report (8 sections, tables, code, math) | Typst (native `.typ`) | 132.93 | 135.47 | 57.0 | 170,778 B, 7p |
+| Technical report (8 sections, tables, code, math) | Tectonic (native `.tex`) | 283.04 | 284.92 | 229.5 | 64,484 B, 9p |
+| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=typst`) | 261.98 | 296.84 | 113.0 | 177,571 B, 9p |
+| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=tectonic`) | 1,474.02 | 1,578.70 | 252.8 | 71,409 B, 10p |
 
-These rows compare three separate end-to-end workflows rather than identical
-rendering work: `weavon --pdf-engine=embedded` renders Markdown directly to
+These rows compare five separate end-to-end workflows rather than identical
+rendering work. `weavon --pdf-engine=embedded` renders Markdown directly to
 PDF 1.7 with bundled Croscore font subsets and a subset of LaTeX math (10 pages,
-31.71 ms, 10.3 MiB max single-process RSS); direct Tectonic compiles a native
-`.tex` fixture using `tabular` and plain `verbatim` (9 pages, 276.00 ms,
-229.6 MiB); and `pandoc --pdf-engine=tectonic` converts the Markdown fixture
-into LaTeX with `longtable` and syntax-highlighted code before invoking XeTeX
-via Tectonic (10 pages, 1,462.02 ms, 253.3 MiB max single-process RSS).
+32.59 ms, 10.1 MiB max single-process RSS). Native Typst compiles a `.typ`
+fixture with full Typst typesetting, font discovery, and syntax highlighting
+(7 pages, 132.93 ms, 57.0 MiB). Direct Tectonic compiles a native `.tex`
+fixture using `tabular` and plain `verbatim` (9 pages, 283.04 ms, 229.5 MiB).
+`pandoc --pdf-engine=typst` translates Markdown to Typst before spawning `typst`
+(9 pages, 261.98 ms, 113.0 MiB), and `pandoc --pdf-engine=tectonic` translates
+Markdown to LaTeX with `longtable` and highlighted code before invoking XeTeX
+via Tectonic (10 pages, 1,474.02 ms, 252.8 MiB). On the 8-section Markdown
+report, Weavon is 8.0x faster than Pandoc with Typst and 45.2x faster than
+Pandoc with Tectonic, while using 4.1x less wall time than native Typst and
+8.7x less than native Tectonic on equivalent fixtures.
 
 ### Release changes
 

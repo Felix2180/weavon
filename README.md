@@ -34,14 +34,18 @@ Weavon is an independent project under the MIT or Apache 2.0 licence.
 
 ## New in v0.2.0
 
+Released 2026-12-04.
+
 - Write PDF with `--pdf-engine=embedded`. The Rust engine renders text,
   math, and SVG without TeX. It embeds font subsets and writes PDF tags.
 - Keep original Word and PowerPoint package parts in native same-format
   conversions. Unchanged documents can make a lossless round trip.
 - Run sandboxed WebAssembly filters with `--filter FILE.wasm`. The engine
   accepts Weavon reactor modules and WASI Preview 1 command modules.
-- Use the PyO3 and Node-API bindings to parse, transform, and render
-  document trees in Python and Node.js. Build the native modules from source.
+- Embed Weavon in Python (`pip install weavon`, shipping `libweavon_c` via
+  `ctypes`, with an optional PyO3 native build from `bindings/python/native`)
+  and Node.js (`npm install weavon`, shipping WebAssembly on Node.js 22+, with
+  an optional Node-API native build from `bindings/node/native`).
 - Connect tools through the Model Context Protocol with `weavon mcp`.
   Use `weavon lsp` for editor diagnostics and `weavon preview` for live preview.
 - Extract text or chunks with `weavon extract`. Use `weavon redact` to remove
@@ -78,8 +82,15 @@ irm https://weavon.org/install.ps1 | iex
 
 The installers download the prebuilt program of the latest release from the
 [release page](https://github.com/weavon/weavon/releases) and check its
-SHA-256 checksum before they install it. Prebuilt programs are available for
-macOS (arm64 and x86_64), Linux (x86_64 and arm64) and Windows (x86_64).
+SHA-256 checksum before they install it. Prebuilt programs cover macOS
+(`aarch64-apple-darwin` and `x86_64-apple-darwin`), Linux GNU
+(`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, built on Ubuntu
+22.04 with a `GLIBC_2.35` baseline), static Linux musl
+(`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, added in the
+release workflow for Alpine, scratch containers, and Linux distributions older
+than `GLIBC_2.35`), and Windows (`x86_64-pc-windows-msvc`). `install.sh`
+automatically picks the `musl` target on musl Linux or when `ldd` reports glibc
+older than 2.35, or you can override the target with `WEAVON_TARGET`.
 
 Homebrew installs from the Weavon tap on macOS and Linux, together with the
 shell completions for bash, zsh and fish.
@@ -225,19 +236,19 @@ quiet system. Text workloads use 1 MB inputs and `docx-json` uses a 106 KB
 compressed DOCX corpus. The suffix `-nohl` means syntax highlighting is off.
 `N/A` indicates that the comparison has no result.
 
-| Workload | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | 28.51 | 49.37 | 50.32 | 44.59 | 762.98 | 26.8x |
-| `html-json` | 19.53 | 20.17 | 25.17 | N/A | 807.27 | 41.3x |
-| `json-json` | 7.87 | 7.49 | 9.71 | 12.36 | 129.86 | 16.5x |
-| `json-html` | 13.95 | 11.55 | 10.93 | 33.43 | 247.40 | 17.7x |
-| `json-html-nohl` | 9.52 | 9.21 | 10.79 | 29.56 | 202.81 | 21.3x |
-| `json-latex` | 14.41 | 13.96 | 13.21 | 16.60 | 220.34 | 15.3x |
-| `json-latex-nohl` | 9.89 | 11.78 | 14.20 | 16.12 | 182.80 | 18.5x |
-| `md-html` | 62.61 | 55.75 | 62.97 | N/A | 2300.01 | 36.7x |
-| `md-html-nohl` | 44.82 | 47.09 | 63.91 | N/A | 2227.26 | 49.7x |
-| `latex-json` | 26.06 | 24.47 | 41.28 | N/A | 574.36 | 22.0x |
-| `docx-json` | 54.65 | 53.83 | 95.48 | N/A | 1805.26 | 33.0x |
+| Workload | Input | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cm-json` | 1 MB | 28.51 | 49.37 | 50.32 | 44.59 | 762.98 | 26.8x |
+| `html-json` | 1 MB | 19.53 | 20.17 | 25.17 | N/A | 807.27 | 41.3x |
+| `json-json` | 1 MB | 7.87 | 7.49 | 9.71 | 12.36 | 129.86 | 16.5x |
+| `json-html` | 1 MB | 13.95 | 11.55 | 10.93 | 33.43 | 247.40 | 17.7x |
+| `json-html-nohl` | 1 MB | 9.52 | 9.21 | 10.79 | 29.56 | 202.81 | 21.3x |
+| `json-latex` | 1 MB | 14.41 | 13.96 | 13.21 | 16.60 | 220.34 | 15.3x |
+| `json-latex-nohl` | 1 MB | 9.89 | 11.78 | 14.20 | 16.12 | 182.80 | 18.5x |
+| `md-html` | 1 MB | 62.61 | 55.75 | 62.97 | N/A | 2300.01 | 36.7x |
+| `md-html-nohl` | 1 MB | 44.82 | 47.09 | 63.91 | N/A | 2227.26 | 49.7x |
+| `latex-json` | 1 MB | 26.06 | 24.47 | 41.28 | N/A | 574.36 | 22.0x |
+| `docx-json` | 106 KB | 54.65 | 53.83 | 95.48 | N/A | 1805.26 | 33.0x |
 
 The benchmarked stripped macOS ARM64 `dist` binary is 9,256,784 bytes
 (9.26 MB, 8.83 MiB), 120,736 bytes smaller than the v0.1.0 baseline in this
@@ -251,9 +262,15 @@ ARM64 to 13.70 MB on Linux x86_64, with compressed downloads from 5.96 MB to
 | --- | --- | ---: | ---: |
 | macOS ARM64 | `aarch64-apple-darwin` | 9,321,696 B (9.32 MB, 8.89 MiB) | 5,960,847 B (5.96 MB `.tar.gz`) |
 | macOS x86_64 | `x86_64-apple-darwin` | 11,923,016 B (11.92 MB, 11.37 MiB) | 6,483,049 B (6.48 MB `.tar.gz`) |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
+| Linux ARM64 (`GLIBC_2.35`) | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
+| Linux x86_64 (`GLIBC_2.35`) | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | 12,074,496 B (12.07 MB, 11.52 MiB) | 6,504,055 B (6.50 MB `.zip`) |
+
+Linux GNU release archives and PyPI wheels (`manylinux_2_35`) require
+`GLIBC_2.35` (Ubuntu 22.04 or newer, Debian 12 or newer). Static Linux
+`musl` archives (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`)
+are built by the release workflow for releases after `v0.2.0` to cover Alpine,
+scratch containers, and older glibc distributions.
 
 See [the full benchmark tables](docs/BENCHMARKS.md#weavon-v020) for
 peak memory, platform binary sizes, and PDF engine benchmarks.
@@ -277,10 +294,12 @@ one.
   `weavon-fmt-write` run the `weavon` program on your PATH, so pre-commit
   installs no Python or Node environment for them.
 - **Python and pypandoc.** Install with `pip install weavon` (prebuilt wheels
-  bundle `libweavon_c` for macOS, Linux, and Windows). Change one import line to
+  bundle `libweavon_c` for macOS, Linux `manylinux_2_35` / `GLIBC_2.35`, and
+  Windows). Change one import line to
   `from weavon import compat as pypandoc` and the calls stay the same. The
   package workflow ships the C library and loads it through `ctypes`. You can
-  also build the PyO3 extension in [`bindings/python`](bindings/python/).
+  also build the optional PyO3 extension in
+  [`bindings/python/native`](bindings/python/native/).
 - **Vite, Rollup and Node.js.** Install with `npm install weavon` on Node.js 22
   or later. The `weavon/vite` plugin turns each Markdown
   or HTML file that you import into an ES module with the HTML, the front

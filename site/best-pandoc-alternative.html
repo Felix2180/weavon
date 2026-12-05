@@ -159,7 +159,7 @@
           "name": "Can I embed Weavon inside Python or Node without a subprocess?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Weavon 0.2.0 ships zero-copy PyO3 Python bindings and N-API Node.js bindings with automatic fallback, plus a Rust crate and C ABI."
+            "text": "Yes. Weavon 0.2.0 ships prebuilt Python ctypes wheels (with an optional PyO3 build from source) and bundled Node.js WebAssembly (with an optional N-API build from source), plus a Rust crate and C ABI."
           }
         },
         {
@@ -224,7 +224,7 @@
 <tr><th scope="row">Filters</th><td>Lua 5.4 with LPeg 1.1.0, sandboxed `.wasm` filters, and JSON filters</td></tr>
 <tr><th scope="row">Licence</th><td>MIT or Apache-2.0, at your option</td></tr>
 <tr><th scope="row">PDF without TeX</th><td><code>--pdf-engine=embedded</code> with bundled Croscore fonts, presets, SVG vectors, PDF/A-2u, and PDF/UA-1</td></tr>
-<tr><th scope="row">Where it runs</th><td>CLI, Rust crate, C ABI, PyO3 Python, N-API Node.js, WebAssembly, HTTP, MCP, and LSP</td></tr>
+<tr><th scope="row">Where it runs</th><td>CLI, Rust crate, C ABI, Python (ctypes and optional PyO3), Node.js (WASM and optional N-API), browser WebAssembly, HTTP, MCP, and LSP</td></tr>
 </tbody></table></div>
 </section>
 <section id="not-fit" aria-labelledby="not-fit-title">
@@ -242,7 +242,7 @@
 <details class="faq-item"><summary>How should I pick a Pandoc alternative?</summary><div class="faq-answer"><div class="faq-inner"><p>Start with output parity and format count. Weavon matches 99.93% of Pandoc 3.13 conformance units across 129 formats, while single-pair Markdown libraries can be smaller when you only need HTML.</p></div></div></details>
 <details class="faq-item"><summary>Which converter keeps existing Pandoc scripts working?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon accepts the Pandoc 3.13 CLI, Lua filters, JSON filters, defaults files, and templates. Single-format converters do not accept the Pandoc CLI.</p></div></div></details>
 <details class="faq-item"><summary>What licence does Weavon use?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon is free software under the MIT licence or the Apache License 2.0, at your option.</p></div></div></details>
-<details class="faq-item"><summary>Can I embed Weavon inside Python or Node without a subprocess?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Weavon 0.2.0 ships zero-copy PyO3 Python bindings and N-API Node.js bindings with automatic fallback, plus a Rust crate and C ABI.</p></div></div></details>
+<details class="faq-item"><summary>Can I embed Weavon inside Python or Node without a subprocess?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Weavon 0.2.0 ships prebuilt Python <code>ctypes</code> wheels (with an optional PyO3 build from source) and bundled Node.js WebAssembly (with an optional N-API build from source), plus a Rust crate and C ABI.</p></div></div></details>
 <details class="faq-item"><summary>Which converter writes PDF without TeX?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with <code>--pdf-engine=embedded</code>, bundled Croscore fonts, and optional <code>weavon setup --fonts</code> packs, and calls all 15 external Pandoc engines when needed.</p></div></div></details>
 <details class="faq-item"><summary>What should I verify before switching?</summary><div class="faq-answer"><div class="faq-inner"><p>Convert your own corpus with both programs, compare the bytes with <code>cmp</code>, and review the compatibility report for partial items and default data file differences.</p></div></div></details>
 </div>

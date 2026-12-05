@@ -262,6 +262,15 @@ class InstallShTest(unittest.TestCase):
         self.assertEqual(list(dest.iterdir()), [])
         self.assertEqual(self.leftovers(), [])
 
+    def test_musl_target_installs_via_override(self):
+        musl_target = "x86_64-unknown-linux-musl"
+        write_release(self.release, musl_target)
+        result = self.run_installer(target=musl_target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_weavon_runs(self.bin / "weavon")
+        archive = f"/{TAG}/weavon-{TAG}-{musl_target}.tar.gz"
+        self.assertEqual(self.server.server.paths, [archive, f"{archive}.sha256"])
+
     def test_fails_when_installed_binary_fails_version_check(self):
         failing = b"#!/bin/sh\ncase \"$0\" in */bin/weavon) exit 1 ;; esac\necho 'weavon 0.1.0'\n"
         write_release(self.release, UNIX_TARGET, binary=failing)
@@ -286,7 +295,8 @@ class ReleaseNamesTest(unittest.TestCase):
     def test_the_workflow_builds_each_target_and_publishes_checksums(self):
         self.assertEqual(self.targets, {
             "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc",
+            "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc",
         })
         self.assertIn('name="weavon-${GITHUB_REF_NAME}-$TARGET"', self.release)
         self.assertIn('archive="$name.zip"', self.release)
@@ -308,10 +318,10 @@ class ReleaseNamesTest(unittest.TestCase):
         self.assertIn('binary="$work/unpacked/weavon-$tag-$target/weavon"', self.sh)
         unix = {t for t in self.targets if "windows" not in t}
         detected = {f"{arch}-{system}" for arch in ("aarch64", "x86_64")
-                    for system in ("apple-darwin", "unknown-linux-gnu")}
+                    for system in ("apple-darwin", "unknown-linux-gnu", "unknown-linux-musl")}
         self.assertEqual(detected, unix)
         for part in ('arch_part="aarch64"', 'arch_part="x86_64"', 'os_part="apple-darwin"',
-                     'os_part="unknown-linux-gnu"'):
+                     'os_part="unknown-linux-gnu"', 'os_part="unknown-linux-musl"'):
             self.assertIn(part, self.sh)
 
     def test_install_ps1_uses_the_release_names_and_sha256(self):

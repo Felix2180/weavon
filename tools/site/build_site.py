@@ -857,6 +857,35 @@ def benchmarks_json() -> dict:
         ],
         "inProcess": [{"name": name, "inProcessMs": inner, "commandLineMs": cli} for name, inner, cli in D.IN_PROCESS_ROWS],
         "wasm": [{"name": name, "rawBytes": raw, "gzipBytes": gz} for name, raw, gz in D.WASM_BUNDLES],
+        "pdfEngines": {
+            "method": D.PDF_ENGINES_METHOD,
+            "footprint": [
+                {
+                    "key": key,
+                    "engine": label,
+                    "version": version,
+                    "input": input_kind,
+                    "binaryBytes": b_bytes,
+                    "binaryMb": round(b_bytes / 1e6, 2),
+                    "binaryMiB": round(b_bytes / 2**20, 2),
+                    "dependencies": deps,
+                }
+                for key, label, version, input_kind, b_bytes, deps in D.PDF_ENGINES_FOOTPRINT
+            ],
+            "rows": [
+                {
+                    "workloadKey": wl_key,
+                    "workload": wl_label,
+                    "engineKey": eng_key,
+                    "engine": eng_label,
+                    "medianMs": med,
+                    "p95Ms": p95,
+                    "maxSingleProcessRssMiB": rss,
+                    "output": output,
+                }
+                for wl_key, wl_label, eng_key, eng_label, med, p95, rss, output in D.PDF_ENGINES_ROWS
+            ],
+        },
         "release": {
             "method": D.RELEASE_METHOD,
             "summary": [{"name": a, "weavon": b, "pandoc": c, "ratio": d} for a, b, c, d in D.RELEASE_SUMMARY],
@@ -932,7 +961,7 @@ def facts_json() -> dict:
             {"claim": f"On quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.2.0 is {t['speed_span']} faster than Pandoc 3.13 and uses 5.6 to 19.2 times lower peak RSS.", "source": "docs/BENCHMARKS.md"},
             {"claim": "The stripped ARM64 dist binary is 9,256,784 bytes (9.26 MB, 8.83 MiB), 120.7 KB smaller than v0.1.0, 21.1 times smaller than Pandoc 3.13 (195.35 MB), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
             {"claim": "Weavon 0.2.0 beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases (Carta matches 4 default; Carta is 1.2 to 3.0 ms faster on highlighted json-html and json-latex).", "source": "docs/BENCHMARKS.md"},
-            {"claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, MCP, LSP, preview, extract, and redact.", "source": "README.md"},
+            {"claim": "47 of 50 workspace crates enforce #![forbid(unsafe_code)], and v0.2.0 adds embedded PDF presets and Croscore fonts, lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), MCP, LSP, preview, extract, and redact.", "source": "README.md"},
         ],
         "pages": [canonical(page) for page in PAGES],
         "data": {
@@ -1416,7 +1445,7 @@ def software() -> dict:
             "Lossless DOCX and PPTX round-trip and semantic tracked-changes diff",
             "Native MCP server (weavon mcp), LSP server (weavon lsp), and hot-reload preview",
             "Native weavon extract, deterministic weavon redact, and weavon git-setup",
-            "Zero-copy PyO3 Python, N-API Node.js, and client-side WebAssembly bindings",
+            "Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), and client-side WebAssembly bindings",
         ],
         "sameAs": [REPO],
     }
@@ -1675,6 +1704,29 @@ def benchmarks_body(data: dict) -> str:
     ]
     proc_rows = [[escape(r["name"]), fmt_ms(r["inProcessMs"]), fmt_ms(r["commandLineMs"])] for r in data["inProcess"]]
     wasm_rows = [[escape(r["name"]), fmt_int(r["rawBytes"]), fmt_int(r["gzipBytes"])] for r in data["wasm"]]
+    pdf_data = data["pdfEngines"]
+    pdf_m = pdf_data["method"]
+    pdf_footprint_rows = [
+        [
+            escape(r["engine"]),
+            f'<code>{escape(r["version"])}</code>',
+            f'<code>{escape(r["input"])}</code>',
+            f'{r["binaryMb"]:.2f} MB ({r["binaryMiB"]:.2f} MiB)',
+            escape(r["dependencies"]),
+        ]
+        for r in pdf_data["footprint"]
+    ]
+    pdf_runtime_rows = [
+        [
+            escape(r["workload"]),
+            escape(r["engine"]),
+            fmt_ms(r["medianMs"]),
+            fmt_ms(r["p95Ms"]),
+            f'{r["maxSingleProcessRssMiB"]:.1f} MiB',
+            escape(r["output"]),
+        ]
+        for r in pdf_data["rows"]
+    ]
     rel = data["release"]
     summary_rows = [[escape(r["name"]), r["weavon"], r["pandoc"], r["ratio"]] for r in rel["summary"]]
     conv_rows = [
@@ -1715,7 +1767,7 @@ def benchmarks_body(data: dict) -> str:
 </details>
 </section>
 <section id="wall-time" aria-labelledby="wall-time-title">
-<h2 id="wall-time-title">Wall time on 1 MB documents</h2>
+<h2 id="wall-time-title">Wall time on 1 MB text and 106 KB DOCX</h2>
 <!--svg-speedup-->
 {bars_html(D.WALL_ROWS)}
 <details class="fold"><summary>Table and method</summary>
@@ -1755,6 +1807,15 @@ def benchmarks_body(data: dict) -> str:
 <h2 id="in-process-title">Conversion in one process</h2>
 {table("bench-process", "Median of 15 paired library calls and command-line runs on 1 MB inputs.", [("Conversion", False), ("In one process", True), ("Command line", True)], proc_rows)}
 </section>
+<section id="pdf-engines" aria-labelledby="pdf-engines-title">
+<h2 id="pdf-engines-title">Embedded PDF vs Typst and Tectonic</h2>
+<p class="prose">On an 8-section Markdown report, embedded PDF finishes in 32.59 ms (10.1 MiB RSS), compared with 261.98 ms in Pandoc with Typst and 1,474.02 ms in Pandoc with Tectonic. Native Typst takes 132.93 ms and native Tectonic takes 283.04 ms.</p>
+{table("bench-pdf-runtime", f"Median wall time, p95 wall time, and max single-process RSS on {escape(pdf_m['date'])}.", [("Workload", False), ("Engine", False), ("Median wall", True), ("p95 wall", True), ("Max RSS", True), ("Output", True)], pdf_runtime_rows)}
+<details class="fold"><summary>Footprint and method</summary>
+{table("bench-pdf-footprint", "Measured binary sizes and external dependencies for all five PDF engines.", [("Engine", False), ("Version", False), ("Input", False), ("Binary size", True), ("External dependencies", False)], pdf_footprint_rows)}
+<ul class="prose small muted"><li>Measured on {escape(pdf_m["date"])} ({escape(pdf_m["machine"])}).</li><li>{inline(pdf_m["runs"])}</li><li>{escape(pdf_m["inputs"])}</li><li>{inline(pdf_m["note"])}</li><li>Reproduce locally with <code>{escape(pdf_m["command"])}</code>.</li></ul>
+</details>
+</section>
 <section id="release" aria-labelledby="release-title">
 <h2 id="release-title">Historical release 0.1.0 CPU baseline</h2>
 {table("bench-release-summary", f"Release 0.1.0 summary, {escape(rm['date'])}.", [("Measurement", False), ("Weavon", True), ("Pandoc", True), ("Weavon to Pandoc ratio", True)], summary_rows)}
@@ -1772,7 +1833,7 @@ cargo build --profile dist -p weavon-cli
 env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
   --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
   --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
-<p class="prose small muted">Compare separate end-to-end PDF workflows with <code>python3 tools/bench/pdf_engines.py</code>. On Apple M1, an 8-section report takes 31.71 ms (10p, 10.3 MiB max single-process RSS) vs 276.00 ms in Tectonic (9p <code>.tex</code>) and 1,462.02 ms in Pandoc with Tectonic (10p).</p>
+<p class="prose small muted">Reproduce the 5-engine PDF comparison with <code>python3 tools/bench/pdf_engines.py --runs 11 --warmup 2</code>.</p>
 <noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""
 
@@ -1973,7 +2034,7 @@ def playground_main() -> str:
 <button id="pg-run" class="button btn-primary" type="button" disabled aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
 </div>
 </div>
-<p id="pg-compat-hint" class="pane-foot" role="note" hidden>PDF output needs native mode. Pandoc compat delegates PDF to an external PDF engine, which cannot run in browser Wasm.</p>
+<p id="pg-compat-hint" class="pane-foot" role="note" hidden>Pandoc 3.13 compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.</p>
 </div>
 <div class="panes">
 <section class="pane" id="pg-pane-single" aria-labelledby="pg-input-title">
@@ -2197,7 +2258,7 @@ def feed_xml() -> str:
         f"Weavon {D.WEAVON_VERSION} is an independent Pandoc 3.13 compatible converter in Rust. "
         f"{t['units_pass']} of {t['units_total']} conformance units match Pandoc 3.13, the stripped binary shrinks to 9.26 MB, "
         f"and quiet Apple Silicon medians run {t['speed_span']} faster. Version 0.2.0 adds embedded PDF presets and Croscore fonts, "
-        "lossless DOCX and PPTX round-trip, sandboxed WASM filters, PyO3 and N-API bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact."
+        "lossless DOCX and PPTX round-trip, sandboxed WASM filters, Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), weavon mcp, weavon lsp, weavon preview, weavon extract, and weavon redact."
     )
     site_text = "Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides."
     return f"""<?xml version="1.0" encoding="utf-8"?>

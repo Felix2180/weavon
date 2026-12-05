@@ -7,12 +7,12 @@ Weavon fits into the tools you already use. Each section below takes one step, a
 Add one step to a workflow. It installs `weavon` on Linux, macOS and Windows runners and puts it on the PATH for the steps that follow.
 
 ```yaml
-- uses: weavon/weavon@v0.1.0
+- uses: weavon/weavon@v0.2.0
   with:
     as-pandoc: true
 ```
 
-With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.1.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
+With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.2.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
 
 ## Homebrew
 
@@ -52,7 +52,7 @@ Add the Weavon hooks to `.pre-commit-config.yaml`. The hooks run the `weavon` pr
 ```yaml
 repos:
   - repo: https://github.com/weavon/weavon
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: weavon-lint
       - id: weavon-fmt
@@ -128,13 +128,79 @@ document.title = meta.title;
 
 The plugin runs the Weavon WebAssembly module in the build, with no npm dependency. It reads the module from the path in `WEAVON_WASM_PATH`, or from the `wasm` option. The same plugin object works in Rollup. The [Node.js README](../bindings/node/README.md) shows how to get the module and how to use Weavon directly in Node.js.
 
+## Terminal document viewers
+
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. On Apple Silicon ARM64, the stripped `weavon` binary starts in 2.65 ms (2.5 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 54.65 ms (35.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 28.51 ms (27.1 MiB peak RSS).
+
+Pick the output representation that fits your terminal renderer.
+
+- **Pandoc JSON AST (`-t json`).** Parse once with Weavon and render headings, tables, code blocks, and inline styles directly to ANSI escape sequences in your viewer.
+- **Plain text (`-t plain`) or ANSI writer.** Use `-t plain --columns=80` for quick pager previews or pipe into a custom Lua writer (`-t ansi.lua`) when you want styled terminal output without maintaining a separate parser.
+- **Clean HTML (`-t html`).** Useful when your viewer wraps an HTML-to-terminal renderer or supports Sixel or Kitty image layouts.
+
+```sh
+# Parse DOCX, ODT, EPUB, or LaTeX into a typed Pandoc JSON AST over stdout.
+weavon report.docx -t json --sandbox
+
+# Render wrapped plain text sized to the current terminal width.
+weavon notes.md -t plain --columns="${COLUMNS:-80}" --sandbox
+
+# Extract clean Markdown from HTML or born-digital PDF for a terminal Markdown viewer.
+weavon extract paper.pdf -t markdown
+```
+
+For interactive scrolling or multi-file browsing where even 3 ms of subprocess startup matters, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-docx`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.
+
+## Sandboxed Electron and desktop apps
+
+Desktop apps built on Electron or Tauri (such as `montree`) often export user documents to PDF inside a restricted renderer or utility process with no TeX Live installation, no shell access, and untrusted Markdown input.
+
+Run Weavon in a single process with `--pdf-engine=embedded` and `--sandbox`, and pass an empty `PATH` so the child process cannot launch external tools.
+
+```sh
+PATH="" weavon document.md \
+  --pdf-engine=embedded \
+  --sandbox \
+  -V pdf-font=/System/Library/Fonts/PingFang.ttc \
+  -o output.pdf
+```
+
+Key integration details for sandboxed desktop exports.
+
+- **Zero subprocesses and offline execution.** `--pdf-engine=embedded` renders PDF 1.7, `PDF/A-2u`, and `PDF/UA-1` in pure Rust inside the `weavon` process. It does not invoke TeX, Chromium, or network fetches.
+- **Caller-specified fonts and `.ttc` TrueType Collections.** Bundled Croscore Arimo and Cousine subsets cover Latin text out of the box. For CJK or system typography such as macOS `PingFang.ttc`, pass explicit font files via caller CLI variables (`-V pdf-font=/path/to/PingFang.ttc`) or an explicit caller font allowlist rather than shipping multi-megabyte font packs inside your app bundle. TrueType Collection (`.ttc`) containers are parsed directly alongside `.ttf` and `.otf` files. Verify the final caller font allowlist CLI flag name against the upcoming sandbox-font CLI update once merged.
+- **Trust boundary between document metadata and caller CLI flags.** Treat YAML front matter inside the user's document as untrusted. Under `--sandbox`, document metadata fields such as `pdf-font` or `pdf-css` must not be allowed to read arbitrary paths from the user's filesystem, while font paths explicitly passed or allowlisted on the command line by the host Electron process remain trusted. Never forward unsanitized user text into `-V` arguments or shell strings. Spawn `weavon` with an argument array (`child_process.execFile`).
+- **Deterministic exports.** Pin `SOURCE_DATE_EPOCH` in the child environment when you want identical PDF bytes across repeated exports for caching or snapshot tests.
+
+```js
+// Electron main or utility process (no shell, empty PATH, explicit argument array).
+import { execFile } from "node:child_process";
+
+export function exportPdf(weavonBin, inputPath, outputPath, fontPath) {
+  const args = [
+    inputPath,
+    "--pdf-engine=embedded",
+    "--sandbox",
+    "-V",
+    `pdf-font=${fontPath}`,
+    "-o",
+    outputPath,
+  ];
+  return new Promise((resolve, reject) => {
+    execFile(weavonBin, args, { env: { PATH: "", SOURCE_DATE_EPOCH: "1700000000" } }, (err) =>
+      err ? reject(err) : resolve(outputPath),
+    );
+  });
+}
+```
+
 ## Publish a release to the package managers
 
 The Homebrew formula and the Scoop manifest live in `packaging`. After a release, write the version and the checksums of that release into both files.
 
 ```sh
-gh release download v0.1.0 --pattern SHA256SUMS.txt
-python3 packaging/update_manifests.py v0.1.0 SHA256SUMS.txt
+gh release download v0.2.0 --pattern SHA256SUMS.txt
+python3 packaging/update_manifests.py v0.2.0 SHA256SUMS.txt
 ```
 
 Then copy `packaging/homebrew/weavon.rb` to the `weavon/homebrew-tap` repository and `packaging/scoop/weavon.json` to the `weavon/scoop-bucket` repository. The container image needs no step, because the Container image workflow builds and pushes it for each tag.
