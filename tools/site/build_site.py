@@ -1220,7 +1220,7 @@ def header(page: str) -> str:
 <div class="scroll-progress" aria-hidden="true"></div>
 <header class="topbar site-header">
 <div class="topbar-inner">
-<a class="brand" href="./" aria-label="Weavon home">{INLINE_MARK}<span>Weavon</span></a>
+<a class="brand" href="./" aria-label="Weavon home">{INLINE_MARK}</a>
 <nav class="nav site-nav" aria-label="Main">{"".join(links)}</nav>
 <div class="topbar-actions">
 <a class="icon-btn" href="{REPO}" aria-label="Weavon source code on GitHub">{ICON_REPO}</a>
