@@ -6900,3 +6900,554 @@ fn a_cjk_font_collection_embeds_by_cid_without_missing_glyphs() {
     assert!(file.contains("/CIDFontType0") && file.contains("/FontFile3 "));
     assert_eq!(extracted_text(&pdf), "中文 日本語");
 }
+
+/// Extracts `(x, y)` from the first `Td` text line matching `needle` in a
+/// decoded page content stream.
+fn find_text_xy(stream: &str, needle: &str) -> Option<(f64, f64)> {
+    for line in stream.lines() {
+        if !line.contains(needle) {
+            continue;
+        }
+        if let Some((before, _)) = line.split_once(" Td ") {
+            let nums: Vec<f64> = before
+                .split_whitespace()
+                .rev()
+                .take(2)
+                .filter_map(|t| t.parse::<f64>().ok())
+                .collect();
+            if let [y, x] = nums[..] {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// Collects all `/MediaBox [0 0 w h]` dimensions from the PDF text, in page order.
+fn media_boxes(pdf: &[u8]) -> Vec<(f64, f64)> {
+    let file = String::from_utf8_lossy(pdf);
+    let mut out = Vec::new();
+    let mut rest = file.as_ref();
+    while let Some(pos) = rest.find("/Type /Page ") {
+        let slice = &rest[pos..];
+        let end = slice.find(">>").unwrap_or(slice.len());
+        let dict = &slice[..end];
+        if let Some(mb) = dict.find("/MediaBox [") {
+            let inner = &dict[mb + 11..];
+            if let Some(close) = inner.find(']') {
+                let nums: Vec<f64> = inner[..close]
+                    .split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .collect();
+                if let [_, _, w, h] = nums[..] {
+                    out.push((w, h));
+                }
+            }
+        }
+        rest = &rest[pos + 12..];
+    }
+    out
+}
+
+#[test]
+fn css_paged_media_first_left_right_margins_and_margin_boxes() {
+    let css = r#"
+        @page {
+            size: letter;
+            margin: 72pt 54pt;
+            @bottom-center {
+                content: "Page " counter(page) " of " counter(pages);
+                font-size: 9pt;
+            }
+        }
+        @page :first {
+            size: A4 landscape;
+            margin-top: 120pt;
+            @top-left { content: none; }
+            @top-right { content: none; }
+            @bottom-center { content: none; }
+        }
+        @page :left {
+            margin: 72pt 54pt 72pt 96pt;
+            @top-left {
+                content: "Even " counter(page);
+                border-bottom: 0.5pt solid #888;
+            }
+            @top-right { content: string(chapter); }
+        }
+        @page :right {
+            margin: 72pt 96pt 72pt 54pt;
+            @top-left { content: string(chapter); }
+            @top-right { content: "Odd " counter(page); }
+        }
+        h1 {
+            string-set: chapter content(text);
+            break-before: page;
+        }
+    "#;
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            para("CoverFirstPageBody"),
+            header(1, "ch1", "Chapter One"),
+            para("EvenPageBodyText"),
+            header(1, "ch2", "Chapter Two"),
+            para("OddPageBodyText"),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let boxes = media_boxes(&pdf);
+    assert_eq!(boxes.len(), 3, "expected 3 pages, got {boxes:?}");
+    // Page 1: A4 landscape (841.89 x 595.28).
+    assert!((boxes[0].0 - 841.89).abs() < 0.1 && (boxes[0].1 - 595.28).abs() < 0.1);
+    // Page 2 & 3: US Letter (612 x 792).
+    assert!((boxes[1].0 - 612.0).abs() < 0.1 && (boxes[1].1 - 792.0).abs() < 0.1);
+    assert!((boxes[2].0 - 612.0).abs() < 0.1 && (boxes[2].1 - 792.0).abs() < 0.1);
+
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 3);
+
+    // Page 1 (:first): no header/footer pagination artifacts, top margin 120pt -> y < 595.28 - 120.
+    assert!(
+        !pages[0].contains("/Subtype /Header") && !pages[0].contains("/Subtype /Footer"),
+        "page 1 should suppress header and footer:\n{}",
+        pages[0]
+    );
+    let (_, p1_y) = find_text_xy(&pages[0], "CoverFirstPageBody").expect("page 1 body");
+    assert!(
+        p1_y < 595.28 - 120.0,
+        "page 1 top margin 120pt should push body below 475.28, got {p1_y}"
+    );
+
+    // Page 2 (:left): margin-left 96pt, header has "Even 2" + "Chapter One" + border rule, footer has "Page 2 of 3".
+    assert!(pages[1].contains("/Artifact <</Type /Pagination /Subtype /Header>> BDC"));
+    assert!(pages[1].contains("/Artifact <</Type /Pagination /Subtype /Footer>> BDC"));
+    assert!(pages[1].contains("(Even 2) Tj"), "page 2:\n{}", pages[1]);
+    assert!(
+        pages[1].contains("(Chapter One) Tj"),
+        "page 2:\n{}",
+        pages[1]
+    );
+    assert!(
+        pages[1].contains("(Page 2 of 3) Tj"),
+        "page 2:\n{}",
+        pages[1]
+    );
+    let (p2_x, _) = find_text_xy(&pages[1], "EvenPageBodyText").expect("page 2 body");
+    assert!(
+        (p2_x - 96.0).abs() < 1.5,
+        "page 2 (:left) body X should be ~96pt, got {p2_x}"
+    );
+
+    // Page 3 (:right): margin-left 54pt, header has "Chapter Two" + "Odd 3", footer has "Page 3 of 3".
+    assert!(pages[2].contains("(Odd 3) Tj"), "page 3:\n{}", pages[2]);
+    assert!(
+        pages[2].contains("(Chapter Two) Tj"),
+        "page 3:\n{}",
+        pages[2]
+    );
+    assert!(
+        pages[2].contains("(Page 3 of 3) Tj"),
+        "page 3:\n{}",
+        pages[2]
+    );
+    let (p3_x, _) = find_text_xy(&pages[2], "OddPageBodyText").expect("page 3 body");
+    assert!(
+        (p3_x - 54.0).abs() < 1.5,
+        "page 3 (:right) body X should be ~54pt, got {p3_x}"
+    );
+}
+
+#[test]
+fn css_target_counter_resolves_exact_toc_and_cross_reference_pages() {
+    let css = r##"
+        .toc a::after {
+            content: " ... " target-counter(attr(href), page);
+        }
+        a.xref::after {
+            content: " (page " target-counter(attr(href url), page) ")";
+        }
+        h1 { break-before: page; }
+    "##;
+    let toc_div = Block::div(
+        Attr::new("toc", vec!["toc".into()], vec![]),
+        vec![
+            Block::Para(vec![link("#intro", "Introduction")]),
+            Block::Para(vec![link("#methods", "Methods")]),
+            Block::Para(vec![link("#results", "Results")]),
+        ],
+    );
+    let xref_link = Inline::link(
+        Attr::new("", vec!["xref".into()], vec![]),
+        words("See Results"),
+        Target::new("#results", ""),
+    );
+    let filler = "Filler paragraph to keep each chapter clearly separated across pages. ";
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            para("Table of Contents"),
+            toc_div,
+            header(1, "intro", "Introduction"),
+            Block::Para(vec![xref_link]),
+            para(filler),
+            header(1, "methods", "Methods"),
+            para(filler),
+            header(1, "results", "Results"),
+            para("Final findings appear here."),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 4, "expected TOC + 3 chapter pages");
+
+    // Locate the exact 1-based page where each chapter heading lands (pages 2..=4).
+    let find_heading_page = |needle: &str| -> usize {
+        pages
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, s)| s.contains(needle).then_some(idx + 1))
+            .expect("chapter heading page")
+    };
+    let p_intro = find_heading_page("(Introduction) Tj");
+    let p_methods = find_heading_page("(Methods) Tj");
+    let p_results = find_heading_page("(Results) Tj");
+    assert_eq!((p_intro, p_methods, p_results), (2, 3, 4));
+
+    // Verify Page 1 TOC rendered exact target page numbers for every chapter.
+    let toc_stream = &pages[0];
+    assert!(
+        toc_stream.contains("Introduction") && toc_stream.contains(&format!("({p_intro}) Tj"))
+            || toc_stream.contains(&format!("Introduction ... {p_intro}")),
+        "TOC missing intro page {p_intro}:\n{toc_stream}"
+    );
+    assert!(
+        toc_stream.contains("Methods") && toc_stream.contains(&format!("({p_methods}) Tj"))
+            || toc_stream.contains(&format!("Methods ... {p_methods}")),
+        "TOC missing methods page {p_methods}:\n{toc_stream}"
+    );
+    assert!(
+        toc_stream.contains("Results") && toc_stream.contains(&format!("({p_results}) Tj"))
+            || toc_stream.contains(&format!("Results ... {p_results}")),
+        "TOC missing results page {p_results}:\n{toc_stream}"
+    );
+
+    // Verify cross-reference on Page 2 rendered exact Results page number.
+    assert!(
+        pages[1].contains(&format!("See Results \\(page {p_results}\\)")),
+        "cross-reference on page 2 missing page {p_results}:\n{}",
+        pages[1]
+    );
+
+    // Also verify via the PDF reader's text extraction.
+    let plain = extracted_text(&pdf);
+    assert!(
+        plain.contains(&format!("Introduction ... {p_intro}")),
+        "extracted text missing TOC entry for intro:\n{plain}"
+    );
+    assert!(
+        plain.contains(&format!("Methods ... {p_methods}")),
+        "extracted text missing TOC entry for methods:\n{plain}"
+    );
+    assert!(
+        plain.contains(&format!("Results ... {p_results}")),
+        "extracted text missing TOC entry for results:\n{plain}"
+    );
+    assert!(
+        plain.contains(&format!("See Results (page {p_results})")),
+        "extracted text missing cross-ref:\n{plain}"
+    );
+}
+
+#[test]
+fn css_break_inside_avoid_keeps_cards_intact_and_handles_oversized_blocks() {
+    let css = r#"
+        .card {
+            break-inside: avoid;
+            border: 1pt solid #666;
+            padding: 8pt;
+            background: #f5f5f5;
+        }
+    "#;
+    let mut blocks: Vec<Block> = (0..26)
+        .map(|i| para(&format!("Lead line {i} filling most of the first page.")))
+        .collect();
+    // Atomic card with 8 distinct lines: won't fit at bottom of page 1, fits on page 2.
+    let card = Block::div(
+        Attr::new("atomic-card", vec!["card".into()], vec![]),
+        (1..=8)
+            .map(|i| para(&format!("AtomicCardRow{i} keeps together.")))
+            .collect(),
+    );
+    blocks.push(card);
+
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    let pages = content_streams(&pdf);
+    assert!(pages.len() >= 2, "expected at least 2 pages");
+    // Zero rows of the atomic card on page 1; ALL 8 rows intact on page 2!
+    for i in 1..=8 {
+        let token = format!("AtomicCardRow{i}");
+        assert!(
+            !pages[0].contains(&token),
+            "{token} should not appear on page 1"
+        );
+        assert!(
+            pages[1].contains(&token),
+            "{token} should appear intact on page 2"
+        );
+    }
+
+    // Oversized block taller than one full page with `break-inside: avoid`
+    // must paginate normally without infinite page breaks.
+    let oversized = Block::div(
+        Attr::new(
+            "huge",
+            vec![],
+            vec![("style".into(), "page-break-inside: avoid".into())],
+        ),
+        (0..80)
+            .map(|i| para(&format!("OversizedItem{i} spanning multiple pages safely.")))
+            .collect(),
+    );
+    let huge_doc = doc(&[], vec![para("Intro"), oversized]);
+    let mut ctx2 = Context::pure();
+    let pdf2 = write_embedded_pdf(&huge_doc, &EmbeddedPdfOptions::default(), &mut ctx2).unwrap();
+    check_structure(&pdf2);
+    let pcount = page_count(&pdf2);
+    assert!(
+        (2..=10).contains(&pcount),
+        "oversized break-inside: avoid block should paginate cleanly, got {pcount} pages"
+    );
+}
+
+#[test]
+fn css_flexbox_card_grid_wraps_stretches_and_tags_links() {
+    let css = r#"
+        .grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12pt;
+            justify-content: space-between;
+            align-items: stretch;
+        }
+        .card {
+            flex: 0 0 calc(50% - 6pt);
+            padding: 8pt;
+            border: 1pt solid #444;
+            border-radius: 6pt;
+            background: #f4f6f8;
+            break-inside: avoid;
+        }
+    "#;
+    let card1 = Block::div(
+        Attr::new("c1", vec!["card".into()], vec![]),
+        vec![
+            para("CardOneTitle"),
+            Block::Para(vec![link("#details", "ReadMoreLink")]),
+        ],
+    );
+    let card2 = Block::div(
+        Attr::new("c2", vec!["card".into()], vec![]),
+        vec![
+            para("CardTwoTitle"),
+            para("Extra line one inside the taller second card."),
+            para("Extra line two inside the taller second card."),
+            para("Extra line three inside the taller second card."),
+            para("Extra line four inside the taller second card."),
+        ],
+    );
+    let card3 = Block::div(
+        Attr::new("c3", vec!["card".into()], vec![]),
+        vec![para("CardThreeRowTwo")],
+    );
+    let grid = Block::div(
+        Attr::new("cards", vec!["grid".into()], vec![]),
+        vec![card1, card2, card3],
+    );
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![grid, header(2, "details", "Details Section")],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 1);
+    let stream = &pages[0];
+
+    // Verify Card 1 and Card 2 are side-by-side at the same top Y, and Card 3 wrapped to row 2.
+    let (c1_x, c1_y) = find_text_xy(stream, "CardOneTitle").expect("card 1");
+    let (c2_x, c2_y) = find_text_xy(stream, "CardTwoTitle").expect("card 2");
+    let (c3_x, c3_y) = find_text_xy(stream, "CardThreeRowTwo").expect("card 3");
+    assert!(
+        (c1_y - c2_y).abs() < 0.5,
+        "card 1 and card 2 should share row 1 top Y: {c1_y} vs {c2_y}"
+    );
+    assert!(
+        c2_x > c1_x + 200.0,
+        "card 2 should sit to the right of card 1: {c1_x} vs {c2_x}"
+    );
+    assert!(
+        (c3_x - c1_x).abs() < 1.0,
+        "card 3 should wrap back to left column X: {c3_x} vs {c1_x}"
+    );
+    assert!(
+        c3_y < c2_y - 60.0,
+        "card 3 should sit below tall card 2 on row 2: {c3_y} vs {c2_y}"
+    );
+
+    // Verify rounded-rect curves (` c `) and equalized stretched card bottom Y for Row 1!
+    // Each rounded card stroke line ends with ` c h S` and starts with `... RG 1 w x0 y0 m`.
+    let mut stroke_bottoms: Vec<f64> = Vec::new();
+    for line in stream.lines() {
+        if line.contains(" RG 1 w ") && line.ends_with(" c h S") {
+            let after_w = line.split_once(" RG 1 w ").map(|(_, r)| r).unwrap_or("");
+            let tokens: Vec<&str> = after_w.split_whitespace().collect();
+            if tokens.len() >= 3
+                && tokens[2] == "m"
+                && let Ok(bottom_y) = tokens[1].parse::<f64>()
+            {
+                stroke_bottoms.push(bottom_y);
+            }
+        }
+    }
+    assert_eq!(
+        stroke_bottoms.len(),
+        3,
+        "expected 3 rounded-border cards, found {stroke_bottoms:?}"
+    );
+    assert!(
+        (stroke_bottoms[0] - stroke_bottoms[1]).abs() < 0.05,
+        "stretched row 1 cards should share identical bottom border Y: {stroke_bottoms:?}"
+    );
+    assert!(
+        stroke_bottoms[2] < stroke_bottoms[0] - 10.0,
+        "row 2 card should sit below row 1 bottom: {stroke_bottoms:?}"
+    );
+
+    // Verify internal link inside Card 1 produced a live PDF link annotation.
+    let full = text(&pdf);
+    assert!(
+        full.contains("/Subtype /Link") && full.contains("/Dest ["),
+        "link inside flex card should produce a PDF /Dest annotation"
+    );
+}
+
+#[test]
+fn css_flexbox_inline_directions_and_justify_modes() {
+    let center_row = Block::div(
+        Attr::new(
+            "row-center",
+            vec![],
+            vec![(
+                "style".into(),
+                "display: flex; justify-content: center; gap: 10pt; align-items: flex-start".into(),
+            )],
+        ),
+        vec![
+            Block::div(
+                Attr::new(
+                    "",
+                    vec![],
+                    vec![(
+                        "style".into(),
+                        "width: 100pt; border: 1pt solid #333; padding: 4pt".into(),
+                    )],
+                ),
+                vec![para("CenteredA")],
+            ),
+            Block::div(
+                Attr::new(
+                    "",
+                    vec![],
+                    vec![(
+                        "style".into(),
+                        "width: 100pt; border: 1pt solid #333; padding: 4pt".into(),
+                    )],
+                ),
+                vec![para("CenteredB")],
+            ),
+        ],
+    );
+    let end_row = Block::div(
+        Attr::new(
+            "row-end",
+            vec![],
+            vec![(
+                "style".into(),
+                "display: flex; justify-content: flex-end; gap: 10pt".into(),
+            )],
+        ),
+        vec![Block::div(
+            Attr::new(
+                "",
+                vec![],
+                vec![("style".into(), "width: 120pt; padding: 4pt".into())],
+            ),
+            vec![para("RightAlignedCard")],
+        )],
+    );
+    let col_flex = Block::div(
+        Attr::new(
+            "col-stack",
+            vec![],
+            vec![(
+                "style".into(),
+                "display: flex; flex-direction: column; row-gap: 16pt".into(),
+            )],
+        ),
+        vec![
+            Block::div(Attr::default(), vec![para("ColItemOne")]),
+            Block::div(Attr::default(), vec![para("ColItemTwo")]),
+        ],
+    );
+    let document = doc(&[], vec![center_row, end_row, col_flex]);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    check_structure(&pdf);
+    let pages = content_streams(&pdf);
+    let stream = &pages[0];
+
+    // US Letter default content box: x=72..540 (w=468). Centered 210pt group starts at ~72 + (468-210)/2 = 201pt.
+    let (ca_x, ca_y) = find_text_xy(stream, "CenteredA").expect("CenteredA");
+    let (cb_x, cb_y) = find_text_xy(stream, "CenteredB").expect("CenteredB");
+    assert!((ca_y - cb_y).abs() < 0.5);
+    assert!(
+        ca_x > 195.0 && ca_x < 215.0,
+        "expected centered x ~205, got {ca_x}"
+    );
+    assert!(
+        cb_x > ca_x + 100.0,
+        "CenteredB should sit to the right of CenteredA"
+    );
+
+    // Flex-end 120pt card starts at ~540 - 120 = 420pt.
+    let (re_x, _) = find_text_xy(stream, "RightAlignedCard").expect("RightAlignedCard");
+    assert!(
+        re_x > 415.0 && re_x < 435.0,
+        "expected flex-end x ~424, got {re_x}"
+    );
+
+    // Column flex stacks vertically at same X.
+    let (c1_x, c1_y) = find_text_xy(stream, "ColItemOne").expect("ColItemOne");
+    let (c2_x, c2_y) = find_text_xy(stream, "ColItemTwo").expect("ColItemTwo");
+    assert!((c1_x - c2_x).abs() < 0.5);
+    assert!(
+        c2_y < c1_y - 20.0,
+        "ColItemTwo should sit below ColItemOne with row-gap"
+    );
+}

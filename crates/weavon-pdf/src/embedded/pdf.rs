@@ -333,7 +333,6 @@ pub(super) fn assemble(
             ids.push(id);
         }
     }
-    let media_box = format!("[0 0 {} {}]", Num(rendered.width), Num(rendered.height));
     for (index, ((content, &(page_id, content_id)), page_annots)) in rendered
         .pages
         .iter()
@@ -343,6 +342,12 @@ pub(super) fn assemble(
     {
         context.check_deadline()?;
         file.flate_stream(content_id, "", remap_glyphs(content, &maps).as_bytes())?;
+        let (pw, ph) = rendered
+            .page_sizes
+            .get(index)
+            .copied()
+            .unwrap_or((rendered.width, rendered.height));
+        let media_box = format!("[0 0 {} {}]", Num(pw), Num(ph));
         let mut annots = String::new();
         for id in page_annots {
             let _ = write!(annots, " {id} 0 R");

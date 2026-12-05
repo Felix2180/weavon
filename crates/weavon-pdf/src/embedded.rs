@@ -707,10 +707,14 @@ fn render(
     }
     let sheet = css::parse_sheet(&css);
     if let Some(size) = sheet.page_size {
-        options.page_size = size;
-    }
-    if let Some(margin) = sheet.margin {
-        options.margin_pt = margin;
+        let (w, h) = size.dimensions();
+        if w.is_finite()
+            && (72.0..=14_400.0).contains(&w)
+            && h.is_finite()
+            && (72.0..=14_400.0).contains(&h)
+        {
+            options.page_size = size;
+        }
     }
     if let Some(size) = sheet.body.font_size {
         options.font_size_pt = size.resolve(options.font_size_pt);
@@ -817,7 +821,11 @@ fn render(
                 other => other,
             };
         }
+        style.break_before = rule.break_before;
+        style.break_after = rule.break_after;
+        style.string_set = rule.string_set.clone();
     }
+    settings.sheet = sheet;
     let title = info.title.clone().unwrap_or_default();
     let running = |text: &Option<String>| text.as_ref().map(|text| text.replace("{title}", &title));
     settings.header = [
@@ -940,6 +948,9 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
             color: layout::HEADING,
             mono: false,
             align: layout::Align::Left,
+            break_before: None,
+            break_after: None,
+            string_set: None,
         }
     });
     Ok(layout::Settings {
@@ -951,7 +962,6 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
         page_numbers: options.page_numbers,
         max_pages: options.max_pages,
         columns: options.columns,
-        column_gap: (options.font_size_pt * 2.0).min((width - 2.0 * margin) / 4.0),
         header: [None, None],
         footer: [None, None],
         headings,
@@ -966,6 +976,7 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
         lang: Some(hyphen::HyphenLang::EnUs),
         protrusion: true,
         expansion: true,
+        sheet: css::Sheet::default(),
     })
 }
 

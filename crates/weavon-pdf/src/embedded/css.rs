@@ -1,10 +1,11 @@
-//! A compact CSS subset for the embedded engine.
-//!
-//! The style sheet subset has `@page { size; margin }`, `body` and `h1` to
-//! `h6` with `font-size`, `line-height`, `margin`, `margin-top`,
-//! `margin-bottom`, `color`, `font-family` and `columns`. The `style`
-//! attribute of a span takes `color`, `background`, `background-color`,
-//! `font-weight`, `font-style`, `font-family` and `text-decoration`.
+//! A compact CSS subset for the embedded engine, including CSS Paged Media
+//! (`@page`, `:first` / `:left` / `:right`, margin boxes, `counter(page)` /
+//! `counter(pages)`, `target-counter()`, `string-set`), page-break controls,
+//! and Flexbox container/item layout rules.
+
+use std::collections::HashMap;
+
+use weavon_ast::Attr;
 
 use super::font::Rgb;
 use super::hyphen::Hyphens;
@@ -27,7 +28,271 @@ impl Size {
     }
 }
 
-/// The declarations of one rule that the engine uses.
+/// Page-break behavior before an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BreakBefore {
+    Auto,
+    Page,
+    Left,
+    Right,
+}
+
+/// Page-break behavior inside an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BreakInside {
+    Auto,
+    Avoid,
+}
+
+/// Page-break behavior after an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BreakAfter {
+    Auto,
+    Avoid,
+    Page,
+}
+
+/// CSS `display` mode for block containers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Display {
+    Block,
+    Flex,
+}
+
+/// CSS `flex-direction`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FlexDirection {
+    #[default]
+    Row,
+    Column,
+}
+
+/// CSS `flex-wrap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FlexWrap {
+    #[default]
+    Nowrap,
+    Wrap,
+}
+
+/// CSS `justify-content`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum JustifyContent {
+    #[default]
+    FlexStart,
+    Center,
+    FlexEnd,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// CSS `align-items`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AlignItems {
+    #[default]
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+}
+
+/// CSS `flex-basis` or `width` specification.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FlexBasis {
+    Auto,
+    Points(f64),
+    Percent(f64),
+    Calc { percent: f64, offset_pt: f64 },
+}
+
+impl FlexBasis {
+    /// Resolves this basis against a container width `container_w`, returning
+    /// `None` for `auto`.
+    pub(super) fn resolve(self, container_w: f64) -> Option<f64> {
+        match self {
+            FlexBasis::Auto => None,
+            FlexBasis::Points(pt) => Some(pt.max(0.0)),
+            FlexBasis::Percent(frac) => Some((container_w * frac).max(0.0)),
+            FlexBasis::Calc { percent, offset_pt } => {
+                Some((container_w * percent + offset_pt).max(0.0))
+            }
+        }
+    }
+}
+
+/// The six standard CSS Paged Media margin-box positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum MarginBoxPos {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl MarginBoxPos {
+    pub(super) fn index(self) -> usize {
+        match self {
+            MarginBoxPos::TopLeft => 0,
+            MarginBoxPos::TopCenter => 1,
+            MarginBoxPos::TopRight => 2,
+            MarginBoxPos::BottomLeft => 3,
+            MarginBoxPos::BottomCenter => 4,
+            MarginBoxPos::BottomRight => 5,
+        }
+    }
+
+    fn parse(at_rule: &str) -> Option<Self> {
+        match at_rule.trim().to_ascii_lowercase().as_str() {
+            "@top-left" => Some(MarginBoxPos::TopLeft),
+            "@top-center" => Some(MarginBoxPos::TopCenter),
+            "@top-right" => Some(MarginBoxPos::TopRight),
+            "@bottom-left" => Some(MarginBoxPos::BottomLeft),
+            "@bottom-center" => Some(MarginBoxPos::BottomCenter),
+            "@bottom-right" => Some(MarginBoxPos::BottomRight),
+            _ => None,
+        }
+    }
+}
+
+/// How `string(name, policy)` picks a value when set multiple times on a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StringPolicy {
+    #[default]
+    First,
+    Last,
+    Start,
+}
+
+/// One token in a CSS `content:` expression.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ContentItem {
+    Text(String),
+    CounterPage,
+    CounterPages,
+    StringRef(String, StringPolicy),
+    TargetCounterPage,
+}
+
+/// Declarations of one `@top-*` / `@bottom-*` margin box.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct MarginBoxRule {
+    /// `None` = inherit; `Some(None)` = `content: none`/`normal`;
+    /// `Some(Some(items))` = explicit content list (empty list = `""`).
+    pub(super) content: Option<Option<Vec<ContentItem>>>,
+    pub(super) font_size: Option<Size>,
+    pub(super) color: Option<Rgb>,
+    pub(super) bold: Option<bool>,
+    pub(super) italic: Option<bool>,
+    pub(super) mono: Option<bool>,
+    pub(super) text_align: Option<Align>,
+    pub(super) border_top: Option<Option<(Rgb, f64)>>,
+    pub(super) border_bottom: Option<Option<(Rgb, f64)>>,
+}
+
+impl MarginBoxRule {
+    pub(super) fn merge(&mut self, other: &MarginBoxRule) {
+        if other.content.is_some() {
+            self.content = other.content.clone();
+        }
+        if other.font_size.is_some() {
+            self.font_size = other.font_size;
+        }
+        if other.color.is_some() {
+            self.color = other.color;
+        }
+        if other.bold.is_some() {
+            self.bold = other.bold;
+        }
+        if other.italic.is_some() {
+            self.italic = other.italic;
+        }
+        if other.mono.is_some() {
+            self.mono = other.mono;
+        }
+        if other.text_align.is_some() {
+            self.text_align = other.text_align;
+        }
+        if other.border_top.is_some() {
+            self.border_top = other.border_top;
+        }
+        if other.border_bottom.is_some() {
+            self.border_bottom = other.border_bottom;
+        }
+    }
+}
+
+/// Declarations and margin boxes of one `@page` selector (`default`, `:first`,
+/// `:left`, or `:right`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PageRule {
+    pub(super) size: Option<PageSize>,
+    pub(super) margin_top: Option<f64>,
+    pub(super) margin_right: Option<f64>,
+    pub(super) margin_bottom: Option<f64>,
+    pub(super) margin_left: Option<f64>,
+    pub(super) boxes: [Option<MarginBoxRule>; 6],
+}
+
+impl PageRule {
+    pub(super) fn merge(&mut self, other: &PageRule) {
+        if other.size.is_some() {
+            self.size = other.size;
+        }
+        if other.margin_top.is_some() {
+            self.margin_top = other.margin_top;
+        }
+        if other.margin_right.is_some() {
+            self.margin_right = other.margin_right;
+        }
+        if other.margin_bottom.is_some() {
+            self.margin_bottom = other.margin_bottom;
+        }
+        if other.margin_left.is_some() {
+            self.margin_left = other.margin_left;
+        }
+        for (dst, src) in self.boxes.iter_mut().zip(&other.boxes) {
+            if let Some(src_box) = src {
+                match dst {
+                    Some(dst_box) => dst_box.merge(src_box),
+                    None => *dst = Some(src_box.clone()),
+                }
+            }
+        }
+    }
+}
+
+/// All `@page` pseudo-class rules in specificity order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PageRules {
+    pub(super) default: PageRule,
+    pub(super) first: PageRule,
+    pub(super) left: PageRule,
+    pub(super) right: PageRule,
+}
+
+impl PageRules {
+    /// Resolves the effective `@page` rule for 0-based `page_index`:
+    /// `@page` < `@page :left` (even) / `@page :right` (odd) < `@page :first`.
+    pub(super) fn resolve(&self, page_index: usize) -> PageRule {
+        let mut out = self.default.clone();
+        if page_index.is_multiple_of(2) {
+            // 1-based page 1, 3, 5, ... are right-hand (recto) pages.
+            out.merge(&self.right);
+        } else {
+            // 1-based page 2, 4, 6, ... are left-hand (verso) pages.
+            out.merge(&self.left);
+        }
+        if page_index == 0 {
+            out.merge(&self.first);
+        }
+        out
+    }
+}
+
+/// The declarations of one body/paragraph/heading rule that the engine uses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Rule {
     pub(super) font_size: Option<Size>,
@@ -42,58 +307,411 @@ pub(super) struct Rule {
     pub(super) hyphens: Option<Hyphens>,
     pub(super) protrusion: Option<bool>,
     pub(super) expansion: Option<bool>,
+    pub(super) break_before: Option<BreakBefore>,
+    pub(super) break_inside: Option<BreakInside>,
+    pub(super) break_after: Option<BreakAfter>,
+    pub(super) string_set: Option<String>,
+}
+
+/// Box, flexbox, visual, and pagination declarations for divs and block elements.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct BoxRule {
+    pub(super) display: Option<Display>,
+    pub(super) flex_direction: Option<FlexDirection>,
+    pub(super) flex_wrap: Option<FlexWrap>,
+    pub(super) column_gap: Option<f64>,
+    pub(super) row_gap: Option<f64>,
+    pub(super) justify_content: Option<JustifyContent>,
+    pub(super) align_items: Option<AlignItems>,
+    pub(super) flex_grow: Option<f64>,
+    pub(super) flex_shrink: Option<f64>,
+    pub(super) flex_basis: Option<FlexBasis>,
+    pub(super) width: Option<FlexBasis>,
+    pub(super) min_width: Option<f64>,
+    pub(super) fill: Option<Rgb>,
+    pub(super) border: Option<Option<(Rgb, f64)>>,
+    pub(super) border_color: Option<Rgb>,
+    pub(super) border_width: Option<f64>,
+    pub(super) border_radius: Option<f64>,
+    pub(super) pad_y: Option<f64>,
+    pub(super) pad_x: Option<f64>,
+    pub(super) margin_top: Option<Size>,
+    pub(super) margin_bottom: Option<Size>,
+    pub(super) color: Option<Rgb>,
+    pub(super) bold: Option<bool>,
+    pub(super) italic: Option<bool>,
+    pub(super) mono: Option<bool>,
+    pub(super) underline: bool,
+    pub(super) strike: bool,
+    pub(super) break_before: Option<BreakBefore>,
+    pub(super) break_inside: Option<BreakInside>,
+    pub(super) break_after: Option<BreakAfter>,
+    pub(super) string_set: Option<String>,
+}
+
+impl BoxRule {
+    pub(super) fn merge(&mut self, other: &BoxRule) {
+        macro_rules! opt {
+            ($($field:ident),*) => {
+                $(if other.$field.is_some() {
+                    self.$field = other.$field.clone();
+                })*
+            };
+        }
+        opt!(
+            display,
+            flex_direction,
+            flex_wrap,
+            column_gap,
+            row_gap,
+            justify_content,
+            align_items,
+            flex_grow,
+            flex_shrink,
+            flex_basis,
+            width,
+            min_width,
+            fill,
+            border,
+            border_color,
+            border_width,
+            border_radius,
+            pad_y,
+            pad_x,
+            margin_top,
+            margin_bottom,
+            color,
+            bold,
+            italic,
+            mono,
+            break_before,
+            break_inside,
+            break_after,
+            string_set
+        );
+        self.underline |= other.underline;
+        self.strike |= other.strike;
+    }
+
+    /// Resolves any separate `border-color` / `border-width` overrides onto
+    /// `border`.
+    pub(super) fn resolved_border(&self, default_color: Rgb) -> Option<(Rgb, f64)> {
+        if self.border == Some(None) {
+            return None;
+        }
+        let base = self.border.flatten();
+        if base.is_none() && self.border_color.is_none() && self.border_width.is_none() {
+            return None;
+        }
+        if self.border_width == Some(0.0) {
+            return None;
+        }
+        let (base_c, base_w) = base.unwrap_or((default_color, 0.75));
+        Some((
+            self.border_color.unwrap_or(base_c),
+            self.border_width.unwrap_or(base_w).clamp(0.25, 6.0),
+        ))
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == BoxRule::default()
+    }
+}
+
+/// A parsed selector targeting a block element or div.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BoxSelector {
+    pub(super) ancestor_class: Option<String>,
+    pub(super) tag: Option<String>,
+    pub(super) class: Option<String>,
+    pub(super) id: Option<String>,
+}
+
+impl BoxSelector {
+    fn specificity(&self) -> (u8, u8, u8) {
+        (
+            u8::from(self.id.is_some()),
+            u8::from(self.class.is_some()) + u8::from(self.ancestor_class.is_some()),
+            u8::from(self.tag.is_some()),
+        )
+    }
+
+    fn matches(&self, tag: &str, attr: &Attr, ancestor_classes: &[String]) -> bool {
+        if let Some(req_tag) = &self.tag
+            && !req_tag.eq_ignore_ascii_case(tag)
+        {
+            return false;
+        }
+        if let Some(req_id) = &self.id
+            && attr.id.as_str() != req_id.as_str()
+        {
+            return false;
+        }
+        if let Some(req_class) = &self.class
+            && !attr
+                .classes
+                .iter()
+                .any(|c| c.as_str() == req_class.as_str())
+        {
+            return false;
+        }
+        if let Some(req_anc) = &self.ancestor_class
+            && !ancestor_classes.iter().any(|c| c == req_anc)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// A stored box rule with its source order for specificity sorting.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct IndexedBoxRule {
+    pub(super) selector: BoxSelector,
+    pub(super) order: usize,
+    pub(super) rule: BoxRule,
+}
+
+/// Pseudo-element position on links (`::before` or `::after`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkPseudoPos {
+    Before,
+    After,
+}
+
+/// A `::before` or `::after` rule matching internal/styled links, e.g.
+/// `a.toc-link::after { content: " ... " target-counter(attr(href), page); }`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LinkPseudoRule {
+    pub(super) pos: LinkPseudoPos,
+    pub(super) ancestor_class: Option<String>,
+    pub(super) ancestor_id: Option<String>,
+    pub(super) link_class: Option<String>,
+    pub(super) internal_only: bool,
+    pub(super) content: Vec<ContentItem>,
+    pub(super) color: Option<Rgb>,
+    pub(super) bold: Option<bool>,
+    pub(super) italic: Option<bool>,
+    pub(super) font_size: Option<Size>,
+}
+
+impl LinkPseudoRule {
+    pub(super) fn matches(
+        &self,
+        pos: LinkPseudoPos,
+        link_attr: &Attr,
+        is_internal: bool,
+        ancestor_classes: &[String],
+        ancestor_ids: &[String],
+    ) -> bool {
+        if self.pos != pos {
+            return false;
+        }
+        if (self.internal_only || self.uses_target_counter()) && !is_internal {
+            return false;
+        }
+        if let Some(cls) = &self.link_class
+            && !link_attr.classes.iter().any(|c| c.as_str() == cls.as_str())
+        {
+            return false;
+        }
+        if let Some(anc) = &self.ancestor_class
+            && !ancestor_classes.iter().any(|c| c == anc)
+        {
+            return false;
+        }
+        if let Some(anc_id) = &self.ancestor_id
+            && !ancestor_ids.iter().any(|id| id == anc_id)
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn uses_target_counter(&self) -> bool {
+        self.content
+            .iter()
+            .any(|item| matches!(item, ContentItem::TargetCounterPage))
+    }
 }
 
 /// The parsed style sheet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Sheet {
     pub(super) page_size: Option<PageSize>,
-    /// The first value of the `@page` margin, in points.
+    /// The top margin of the default `@page` rule, in points.
     pub(super) margin: Option<f64>,
+    pub(super) page: PageRules,
     pub(super) body: Rule,
     pub(super) para: Rule,
     pub(super) headings: [Rule; 6],
+    pub(super) class_rules: HashMap<String, Vec<IndexedBoxRule>>,
+    pub(super) tag_rules: HashMap<String, Vec<IndexedBoxRule>>,
+    pub(super) id_rules: HashMap<String, Vec<IndexedBoxRule>>,
+    pub(super) link_pseudo: Vec<LinkPseudoRule>,
+}
+
+impl Sheet {
+    /// Resolves all matching stylesheet [`BoxRule`]s for an element of HTML
+    /// tag `tag` with attributes `attr` inside `ancestor_classes`.
+    pub(super) fn resolve_box(
+        &self,
+        tag: &str,
+        attr: &Attr,
+        ancestor_classes: &[String],
+    ) -> BoxRule {
+        let mut matched: Vec<&IndexedBoxRule> = Vec::new();
+        if let Some(rules) = self.tag_rules.get(tag) {
+            for entry in rules {
+                if entry.selector.matches(tag, attr, ancestor_classes) {
+                    matched.push(entry);
+                }
+            }
+        }
+        for class in &attr.classes {
+            if let Some(rules) = self.class_rules.get(class.as_str()) {
+                for entry in rules {
+                    if entry.selector.matches(tag, attr, ancestor_classes) {
+                        matched.push(entry);
+                    }
+                }
+            }
+        }
+        if !attr.id.is_empty()
+            && let Some(rules) = self.id_rules.get(attr.id.as_str())
+        {
+            for entry in rules {
+                if entry.selector.matches(tag, attr, ancestor_classes) {
+                    matched.push(entry);
+                }
+            }
+        }
+        matched.sort_by_key(|entry| (entry.selector.specificity(), entry.order));
+        let mut out = BoxRule::default();
+        for entry in matched {
+            out.merge(&entry.rule);
+        }
+        out
+    }
+
+    /// Returns `true` when any CSS rule uses `target-counter(...)`.
+    pub(super) fn has_target_counters(&self) -> bool {
+        self.link_pseudo
+            .iter()
+            .any(LinkPseudoRule::uses_target_counter)
+    }
+
+    fn insert_box_rule(&mut self, selector: BoxSelector, order: usize, rule: BoxRule) {
+        let bucket = if let Some(class) = &selector.class {
+            self.class_rules.entry(class.clone()).or_default()
+        } else if let Some(id) = &selector.id {
+            self.id_rules.entry(id.clone()).or_default()
+        } else if let Some(tag) = &selector.tag {
+            self.tag_rules.entry(tag.clone()).or_default()
+        } else {
+            return;
+        };
+        if let Some(existing) = bucket.iter_mut().find(|e| e.selector == selector) {
+            existing.rule.merge(&rule);
+            existing.order = order;
+        } else {
+            bucket.push(IndexedBoxRule {
+                selector,
+                order,
+                rule,
+            });
+        }
+    }
 }
 
 /// The largest style sheet that the engine reads, in bytes. The rest of a
 /// longer style sheet does not count.
 const MAX_CSS_BYTES: usize = 1 << 20;
-/// The largest number of rules that the engine reads.
+/// The largest number of top-level rules that the engine reads.
 const MAX_RULES: usize = 8192;
 /// The largest number of selectors that the engine reads in all rules.
 const MAX_SELECTORS: usize = 16_384;
 /// The largest number of declarations that the engine reads in one rule.
 const MAX_DECLARATIONS: usize = 256;
+/// The largest number of stored class/tag/id box rules.
+const MAX_BOX_RULES: usize = 2048;
+/// The largest number of stored link pseudo-element rules.
+const MAX_LINK_PSEUDO_RULES: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageTarget {
+    Default,
+    First,
+    Left,
+    Right,
+}
+
+/// Parsed target for a link pseudo-element selector.
+struct LinkPseudoTarget {
+    pos: LinkPseudoPos,
+    ancestor_class: Option<String>,
+    ancestor_id: Option<String>,
+    link_class: Option<String>,
+    internal_only: bool,
+}
 
 /// The rules of the sheet that one selector list sets.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Targets {
-    page: bool,
+    pages: Vec<PageTarget>,
     body: bool,
     para: bool,
     headings: [bool; 6],
+    box_selectors: Vec<BoxSelector>,
+    link_pseudos: Vec<LinkPseudoTarget>,
 }
 
 impl Targets {
     fn any(&self) -> bool {
-        self.page || self.body || self.para || self.headings.contains(&true)
+        !self.pages.is_empty()
+            || self.body
+            || self.para
+            || self.headings.contains(&true)
+            || !self.box_selectors.is_empty()
+            || !self.link_pseudos.is_empty()
     }
 
     fn add(&mut self, selector: &str) {
         let selector = selector.trim();
-        if selector.eq_ignore_ascii_case("@page") {
-            self.page = true;
-        } else if ["body", "html", ":root"]
+        if selector.is_empty() {
+            return;
+        }
+        if let Some(page) = parse_page_selector(selector) {
+            if !self.pages.contains(&page) {
+                self.pages.push(page);
+            }
+            return;
+        }
+        if let Some(lp) = parse_link_pseudo_selector(selector) {
+            self.link_pseudos.push(lp);
+            return;
+        }
+        if ["body", "html", ":root"]
             .iter()
             .any(|name| selector.eq_ignore_ascii_case(name))
         {
             self.body = true;
-        } else if selector.eq_ignore_ascii_case("p") {
+            return;
+        }
+        if selector.eq_ignore_ascii_case("p") {
             self.para = true;
-        } else if let [b'h' | b'H', digit @ b'1'..=b'6'] = selector.as_bytes()
+            return;
+        }
+        if let [b'h' | b'H', digit @ b'1'..=b'6'] = selector.as_bytes()
             && let Some(slot) = self.headings.get_mut(usize::from(digit - b'1'))
         {
             *slot = true;
+            return;
+        }
+        if let Some(bs) = parse_box_selector(selector)
+            && !self.box_selectors.contains(&bs)
+        {
+            self.box_selectors.push(bs);
         }
     }
 }
@@ -102,8 +720,9 @@ impl Targets {
 ///
 /// The work is linear in the size of the style sheet: each declaration
 /// block is parsed once, and only when a selector of the rule is one that
-/// the engine uses. [`MAX_CSS_BYTES`], [`MAX_RULES`], [`MAX_SELECTORS`] and
-/// [`MAX_DECLARATIONS`] bound the input.
+/// the engine uses. [`MAX_CSS_BYTES`], [`MAX_RULES`], [`MAX_SELECTORS`],
+/// [`MAX_DECLARATIONS`], [`MAX_BOX_RULES`] and [`MAX_LINK_PSEUDO_RULES`]
+/// bound the input.
 pub(super) fn parse_sheet(css: &str) -> Sheet {
     let mut sheet = Sheet::default();
     let mut cut = css.len().min(MAX_CSS_BYTES);
@@ -112,10 +731,18 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
     }
     let css = strip_comments(&css[..cut]);
     let mut selector_budget = MAX_SELECTORS;
-    for block in css.split('}').take(MAX_RULES) {
-        let Some((selectors, body)) = block.split_once('{') else {
-            continue;
+    let mut box_rule_count = 0usize;
+    let mut order = 0usize;
+    let mut rest = css.as_str();
+    let mut rule_count = 0usize;
+
+    while rule_count < MAX_RULES {
+        let Some((selectors, body, after)) = next_block(rest) else {
+            break;
         };
+        rest = after;
+        rule_count += 1;
+
         let mut targets = Targets::default();
         for selector in selectors.split(',') {
             if selector_budget == 0 {
@@ -125,69 +752,650 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
             targets.add(selector);
         }
         if !targets.any() {
+            if selector_budget == 0 {
+                break;
+            }
             continue;
         }
-        let declarations = declarations(body);
-        if targets.page {
-            for (name, value) in &declarations {
-                match name.as_str() {
-                    "size" => sheet.page_size = PageSize::parse(value).or(sheet.page_size),
-                    "margin" => {
-                        sheet.margin = value
-                            .split_whitespace()
-                            .next()
-                            .and_then(parse_points)
-                            .filter(|points| *points >= 0.0)
-                            .or(sheet.margin);
-                    }
-                    _ => {}
+
+        if !targets.pages.is_empty() {
+            let mut parsed = PageRule::default();
+            parse_page_block(body, &mut parsed);
+            for target in &targets.pages {
+                match target {
+                    PageTarget::Default => sheet.page.default.merge(&parsed),
+                    PageTarget::First => sheet.page.first.merge(&parsed),
+                    PageTarget::Left => sheet.page.left.merge(&parsed),
+                    PageTarget::Right => sheet.page.right.merge(&parsed),
                 }
             }
         }
-        if targets.body {
-            apply(&mut sheet.body, &declarations);
-        }
-        if targets.para {
-            apply(&mut sheet.para, &declarations);
-        }
-        for (rule, set) in sheet.headings.iter_mut().zip(targets.headings) {
-            if set {
-                apply(rule, &declarations);
+
+        let need_decls = targets.body
+            || targets.para
+            || targets.headings.contains(&true)
+            || !targets.box_selectors.is_empty()
+            || !targets.link_pseudos.is_empty();
+        if need_decls {
+            let decls = declarations(body);
+            if targets.body {
+                apply(&mut sheet.body, &decls);
+            }
+            if targets.para {
+                apply(&mut sheet.para, &decls);
+            }
+            for (rule, set) in sheet.headings.iter_mut().zip(targets.headings) {
+                if set {
+                    apply(rule, &decls);
+                }
+            }
+            if !targets.box_selectors.is_empty() && box_rule_count < MAX_BOX_RULES {
+                let mut box_rule = BoxRule::default();
+                parse_box_declarations(&decls, &mut box_rule);
+                if !box_rule.is_empty() {
+                    for selector in targets.box_selectors {
+                        if box_rule_count >= MAX_BOX_RULES {
+                            break;
+                        }
+                        order += 1;
+                        box_rule_count += 1;
+                        sheet.insert_box_rule(selector, order, box_rule.clone());
+                    }
+                }
+            }
+            if !targets.link_pseudos.is_empty()
+                && sheet.link_pseudo.len() < MAX_LINK_PSEUDO_RULES
+                && let Some(lp_style) = parse_link_pseudo_body(&decls)
+            {
+                for target in targets.link_pseudos {
+                    if sheet.link_pseudo.len() >= MAX_LINK_PSEUDO_RULES {
+                        break;
+                    }
+                    sheet.link_pseudo.push(LinkPseudoRule {
+                        pos: target.pos,
+                        ancestor_class: target.ancestor_class,
+                        ancestor_id: target.ancestor_id,
+                        link_class: target.link_class,
+                        internal_only: target.internal_only,
+                        content: lp_style.content.clone(),
+                        color: lp_style.color,
+                        bold: lp_style.bold,
+                        italic: lp_style.italic,
+                        font_size: lp_style.font_size,
+                    });
+                }
             }
         }
+
         if selector_budget == 0 {
             break;
         }
     }
+
+    sheet.page_size = sheet.page.default.size;
+    sheet.margin = sheet.page.default.margin_top;
     sheet
 }
 
+/// Strips `/* ... */` comments while preserving string literals (`"..."` and `'...'`).
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        rest = rest[start + 2..]
-            .find("*/")
-            .map_or("", |end| &rest[start + 2 + end + 2..]);
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            out.push(b as char);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i] as char);
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                break;
+            }
+            continue;
+        }
+        let ch = css[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.push_str(rest);
     out
 }
 
-fn declarations(body: &str) -> Vec<(String, String)> {
-    body.split(';')
-        .take(MAX_DECLARATIONS)
-        .filter_map(|declaration| {
-            let (name, value) = declaration.split_once(':')?;
-            let value = value.trim().trim_end_matches("!important").trim();
-            Some((name.trim().to_ascii_lowercase(), value.to_owned()))
-        })
-        .collect()
+/// Scans the next top-level `prelude { body }` block, handling nested `{ ... }`
+/// blocks and quoted strings.
+fn next_block(css: &str) -> Option<(&str, &str, &str)> {
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut open = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' => {
+                open = Some(i);
+                i += 1;
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let open = open?;
+    let mut depth = 1usize;
+    let mut close = bytes.len();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let prelude = &css[..open];
+    let body = &css[open + 1..close];
+    let after = if close < bytes.len() {
+        &css[close + 1..]
+    } else {
+        ""
+    };
+    Some((prelude, body, after))
 }
 
-fn apply(rule: &mut Rule, declarations: &[(String, String)]) {
-    for (name, value) in declarations {
+fn parse_page_selector(selector: &str) -> Option<PageTarget> {
+    let trimmed = selector.trim();
+    let rest = trimmed
+        .strip_prefix("@page")
+        .or_else(|| trimmed.strip_prefix("@PAGE"))
+        .or_else(|| {
+            if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("@page") {
+                Some(&trimmed[5..])
+            } else {
+                None
+            }
+        })?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some(PageTarget::Default);
+    }
+    // Must be followed by pseudo-class `:first`, `:left`, `:right`.
+    if rest.eq_ignore_ascii_case(":first") {
+        Some(PageTarget::First)
+    } else if rest.eq_ignore_ascii_case(":left") {
+        Some(PageTarget::Left)
+    } else if rest.eq_ignore_ascii_case(":right") {
+        Some(PageTarget::Right)
+    } else {
+        None
+    }
+}
+
+/// Parses declarations and nested margin-box rules inside an `@page` block.
+fn parse_page_block(body: &str, rule: &mut PageRule) {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut count = 0usize;
+    while i < bytes.len() && count < MAX_DECLARATIONS {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b';') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        count += 1;
+        if bytes[i] == b'@' {
+            // Nested margin-box at-rule, e.g. `@top-left { ... }`.
+            let Some((at_name, box_body, after)) = next_block(&body[i..]) else {
+                break;
+            };
+            if let Some(pos) = MarginBoxPos::parse(at_name) {
+                let decls = declarations(box_body);
+                let mut mbox = MarginBoxRule::default();
+                apply_margin_box(&mut mbox, &decls);
+                match &mut rule.boxes[pos.index()] {
+                    Some(existing) => existing.merge(&mbox),
+                    slot @ None => *slot = Some(mbox),
+                }
+            }
+            i = body.len() - after.len();
+            continue;
+        }
+        // Scan one declaration up to `;` or nested `@` or end, respecting quotes.
+        let start = i;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b';' {
+                break;
+            }
+            i += 1;
+        }
+        let decl = &body[start..i];
+        if let Some((name, value)) = decl.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim().trim_end_matches("!important").trim();
+            match name.as_str() {
+                "size" => rule.size = parse_page_size(value).or(rule.size),
+                "margin" => {
+                    if let Some((t, r, b, l)) = parse_four_margins(value) {
+                        rule.margin_top = Some(t);
+                        rule.margin_right = Some(r);
+                        rule.margin_bottom = Some(b);
+                        rule.margin_left = Some(l);
+                    }
+                }
+                "margin-top" => {
+                    rule.margin_top = parse_non_neg_pts(value).or(rule.margin_top);
+                }
+                "margin-right" => {
+                    rule.margin_right = parse_non_neg_pts(value).or(rule.margin_right);
+                }
+                "margin-bottom" => {
+                    rule.margin_bottom = parse_non_neg_pts(value).or(rule.margin_bottom);
+                }
+                "margin-left" => {
+                    rule.margin_left = parse_non_neg_pts(value).or(rule.margin_left);
+                }
+                _ => {}
+            }
+        }
+        if i < bytes.len() && bytes[i] == b';' {
+            i += 1;
+        }
+    }
+}
+
+fn apply_margin_box(mbox: &mut MarginBoxRule, decls: &[(String, String)]) {
+    for (name, value) in decls {
+        let lower = value.to_ascii_lowercase();
+        match name.as_str() {
+            "content" => {
+                if let Some(parsed) = parse_content(value) {
+                    mbox.content = Some(parsed);
+                }
+            }
+            "font-size" => mbox.font_size = size(value).or(mbox.font_size),
+            "color" => mbox.color = parse_color(value).or(mbox.color),
+            "font-weight" => {
+                mbox.bold = Some(
+                    matches!(lower.as_str(), "bold" | "bolder")
+                        || lower.parse::<u32>().is_ok_and(|w| w >= 600),
+                );
+            }
+            "font-style" => mbox.italic = Some(lower == "italic" || lower == "oblique"),
+            "font-family" => mbox.mono = Some(is_mono(&lower)),
+            "text-align" => mbox.text_align = Align::parse(value).or(mbox.text_align),
+            "border-top" => {
+                if let Some(parsed) = parse_border_value(value) {
+                    mbox.border_top = Some(parsed);
+                }
+            }
+            "border-bottom" => {
+                if let Some(parsed) = parse_border_value(value) {
+                    mbox.border_bottom = Some(parsed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Parses a CSS `@page { size: ... }` value, supporting paper names with
+/// optional `landscape`/`portrait` orientation and two whitespace-separated
+/// lengths (e.g. `6in 9in`).
+pub(super) fn parse_page_size(value: &str) -> Option<PageSize> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(direct) = PageSize::parse(trimmed) {
+        return Some(direct);
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() == 2 {
+        let a = tokens[0].to_ascii_lowercase();
+        let b = tokens[1].to_ascii_lowercase();
+        let orient = |name: &str, mode: &str| -> Option<PageSize> {
+            let base = PageSize::parse(name)?;
+            let (w, h) = base.dimensions();
+            match mode {
+                "landscape" => Some(PageSize::Custom {
+                    width_pt: w.max(h),
+                    height_pt: w.min(h),
+                }),
+                "portrait" => Some(PageSize::Custom {
+                    width_pt: w.min(h),
+                    height_pt: w.max(h),
+                }),
+                _ => None,
+            }
+        };
+        if let Some(ps) = orient(&a, &b).or_else(|| orient(&b, &a)) {
+            return Some(ps);
+        }
+        // Two whitespace-separated lengths: e.g. `210mm 297mm` or `6in 9in`.
+        let w = parse_points(tokens[0]).filter(|p| *p > 0.0)?;
+        let h = parse_points(tokens[1]).filter(|p| *p > 0.0)?;
+        return Some(PageSize::Custom {
+            width_pt: w,
+            height_pt: h,
+        });
+    }
+    None
+}
+
+fn parse_non_neg_pts(value: &str) -> Option<f64> {
+    parse_points(value).filter(|p| p.is_finite() && *p >= 0.0)
+}
+
+fn parse_four_margins(value: &str) -> Option<(f64, f64, f64, f64)> {
+    let parts: Vec<f64> = value
+        .split_whitespace()
+        .take(5)
+        .map(parse_non_neg_pts)
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [a] => Some((a, a, a, a)),
+        [v, h] => Some((v, h, v, h)),
+        [t, h, b] => Some((t, h, b, h)),
+        [t, r, b, l] => Some((t, r, b, l)),
+        _ => None,
+    }
+}
+
+/// Parses a CSS `content:` value into `Some(None)` for `none`/`normal`, or
+/// `Some(Some(items))` for quoted strings, `counter(page)`, `counter(pages)`,
+/// `string(...)`, and `target-counter(attr(href), page)`.
+pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("normal") {
+        return Some(None);
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut items = Vec::new();
+    let mut parsed_any = false;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let (text, next_i) = parse_css_string(trimmed, i)?;
+            parsed_any = true;
+            if !text.is_empty() {
+                items.push(ContentItem::Text(text));
+            }
+            i = next_i;
+            continue;
+        }
+        // Function call token like `counter(...)`, `string(...)`, `target-counter(...)`.
+        let start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+        let func = &trimmed[start..i];
+        if i < bytes.len() && bytes[i] == b'(' {
+            let (args, next_i) = scan_parens(trimmed, i)?;
+            i = next_i;
+            match func.to_ascii_lowercase().as_str() {
+                "counter" => {
+                    let first = args.split(',').next().unwrap_or("").trim();
+                    if first.eq_ignore_ascii_case("page") {
+                        items.push(ContentItem::CounterPage);
+                        parsed_any = true;
+                    } else if first.eq_ignore_ascii_case("pages") {
+                        items.push(ContentItem::CounterPages);
+                        parsed_any = true;
+                    }
+                }
+                "string" => {
+                    let mut parts = args.split(',');
+                    let name = parts.next().unwrap_or("").trim();
+                    if !name.is_empty() {
+                        let policy = match parts
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "last" => StringPolicy::Last,
+                            "start" => StringPolicy::Start,
+                            _ => StringPolicy::First,
+                        };
+                        items.push(ContentItem::StringRef(name.to_owned(), policy));
+                        parsed_any = true;
+                    }
+                }
+                "target-counter" => {
+                    let lower = args.to_ascii_lowercase();
+                    if lower.contains("attr(") && lower.contains("href") && lower.contains("page") {
+                        items.push(ContentItem::TargetCounterPage);
+                        parsed_any = true;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // Unknown bare token: advance to next whitespace to avoid stalling.
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    parsed_any.then_some(Some(items))
+}
+
+fn parse_css_string(s: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    let quote = *bytes.get(start)?;
+    let mut i = start + 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == quote {
+            return Some((out, i + 1));
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 1;
+            let esc = bytes[i];
+            match esc {
+                b'n' | b'r' => {
+                    out.push(' ');
+                    i += 1;
+                }
+                b't' => {
+                    out.push(' ');
+                    i += 1;
+                }
+                b'"' | b'\'' | b'\\' => {
+                    out.push(esc as char);
+                    i += 1;
+                }
+                c if c.is_ascii_hexdigit() => {
+                    let hex_start = i;
+                    while i < bytes.len() && i - hex_start < 6 && bytes[i].is_ascii_hexdigit() {
+                        i += 1;
+                    }
+                    if let Ok(code) = u32::from_str_radix(&s[hex_start..i], 16)
+                        && let Some(ch) = char::from_u32(code)
+                    {
+                        out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
+                    }
+                    if i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                }
+                _ => {
+                    let ch = s[i..].chars().next().unwrap_or('\0');
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some((out, i))
+}
+
+fn scan_parens(s: &str, open: usize) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 1usize;
+    let mut i = open + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&s[open + 1..i], i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Splits a declaration block on `;` while keeping strings and parenthesized
+/// expressions intact.
+pub(super) fn declarations(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && out.len() < MAX_DECLARATIONS {
+        let start = i;
+        let mut quote: Option<u8> = None;
+        let mut parens = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' => parens += 1,
+                b')' => parens = parens.saturating_sub(1),
+                b';' if parens == 0 => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        let decl = &body[start..i];
+        if let Some((name, value)) = decl.split_once(':') {
+            let value = value.trim().trim_end_matches("!important").trim();
+            out.push((name.trim().to_ascii_lowercase(), value.to_owned()));
+        }
+        if i < bytes.len() && bytes[i] == b';' {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn apply(rule: &mut Rule, decls: &[(String, String)]) {
+    for (name, value) in decls {
         match name.as_str() {
             "font-size" => rule.font_size = size(value).or(rule.font_size),
             "line-height" => {
@@ -229,8 +1437,705 @@ fn apply(rule: &mut Rule, declarations: &[(String, String)]) {
                     rule.expansion = Some(enabled);
                 }
             }
+            "break-before" | "page-break-before" => {
+                rule.break_before = parse_break_before(value).or(rule.break_before);
+            }
+            "break-inside" | "page-break-inside" => {
+                rule.break_inside = parse_break_inside(value).or(rule.break_inside);
+            }
+            "break-after" | "page-break-after" => {
+                rule.break_after = parse_break_after(value).or(rule.break_after);
+            }
+            "string-set" => {
+                rule.string_set = parse_string_set(value).or_else(|| rule.string_set.clone());
+            }
             _ => {}
         }
+    }
+}
+
+/// Applies box, flex, visual, and break declarations into a [`BoxRule`].
+pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRule) {
+    for (name, value) in decls {
+        let lower = value.to_ascii_lowercase();
+        match name.as_str() {
+            "display" => match lower.as_str() {
+                "flex" | "inline-flex" => out.display = Some(Display::Flex),
+                "block" => out.display = Some(Display::Block),
+                _ => {}
+            },
+            "flex-direction" => match lower.as_str() {
+                "row" => out.flex_direction = Some(FlexDirection::Row),
+                "column" => out.flex_direction = Some(FlexDirection::Column),
+                _ => {}
+            },
+            "flex-wrap" => match lower.as_str() {
+                "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
+                "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
+                _ => {}
+            },
+            "flex-flow" => {
+                for tok in lower.split_whitespace() {
+                    match tok {
+                        "row" => out.flex_direction = Some(FlexDirection::Row),
+                        "column" => out.flex_direction = Some(FlexDirection::Column),
+                        "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
+                        "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
+                        _ => {}
+                    }
+                }
+            }
+            "gap" | "grid-gap" => {
+                let parts: Vec<f64> = value
+                    .split_whitespace()
+                    .take(2)
+                    .filter_map(parse_non_neg_pts)
+                    .collect();
+                match parts[..] {
+                    [both] => {
+                        out.row_gap = Some(both);
+                        out.column_gap = Some(both);
+                    }
+                    [row, col] => {
+                        out.row_gap = Some(row);
+                        out.column_gap = Some(col);
+                    }
+                    _ => {}
+                }
+            }
+            "column-gap" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.column_gap = Some(pts);
+                }
+            }
+            "row-gap" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.row_gap = Some(pts);
+                }
+            }
+            "justify-content" => match lower.as_str() {
+                "flex-start" | "start" | "left" => {
+                    out.justify_content = Some(JustifyContent::FlexStart);
+                }
+                "center" => out.justify_content = Some(JustifyContent::Center),
+                "flex-end" | "end" | "right" => {
+                    out.justify_content = Some(JustifyContent::FlexEnd);
+                }
+                "space-between" => out.justify_content = Some(JustifyContent::SpaceBetween),
+                "space-around" => out.justify_content = Some(JustifyContent::SpaceAround),
+                "space-evenly" => out.justify_content = Some(JustifyContent::SpaceEvenly),
+                _ => {}
+            },
+            "align-items" => match lower.as_str() {
+                "stretch" => out.align_items = Some(AlignItems::Stretch),
+                "flex-start" | "start" => out.align_items = Some(AlignItems::FlexStart),
+                "flex-end" | "end" => out.align_items = Some(AlignItems::FlexEnd),
+                "center" => out.align_items = Some(AlignItems::Center),
+                _ => {}
+            },
+            "flex" => apply_flex_shorthand(value, out),
+            "flex-grow" => {
+                if let Ok(v) = lower.parse::<f64>()
+                    && v.is_finite()
+                    && v >= 0.0
+                {
+                    out.flex_grow = Some(v);
+                }
+            }
+            "flex-shrink" => {
+                if let Ok(v) = lower.parse::<f64>()
+                    && v.is_finite()
+                    && v >= 0.0
+                {
+                    out.flex_shrink = Some(v);
+                }
+            }
+            "flex-basis" => {
+                if let Some(basis) = parse_flex_basis(value) {
+                    out.flex_basis = Some(basis);
+                }
+            }
+            "width" => {
+                if let Some(basis) = parse_flex_basis(value) {
+                    out.width = Some(basis);
+                }
+            }
+            "min-width" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.min_width = Some(pts);
+                }
+            }
+            "background" | "background-color" => {
+                if let Some(color) = split_tokens(value).into_iter().find_map(parse_color) {
+                    out.fill = Some(color);
+                }
+            }
+            "border" => {
+                if let Some(parsed) = parse_border_value(value) {
+                    out.border = Some(parsed);
+                    if parsed.is_none() {
+                        out.border_color = None;
+                        out.border_width = None;
+                    }
+                }
+            }
+            "border-color" => {
+                if let Some(color) = parse_color(value) {
+                    out.border_color = Some(color);
+                }
+            }
+            "border-width" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    if pts == 0.0 {
+                        out.border = Some(None);
+                        out.border_width = Some(0.0);
+                    } else {
+                        out.border_width = Some(pts.clamp(0.25, 6.0));
+                        if out.border == Some(None) {
+                            out.border = None;
+                        }
+                    }
+                }
+            }
+            "border-style" => {
+                if matches!(lower.as_str(), "none" | "hidden") {
+                    out.border = Some(None);
+                } else if !lower.is_empty() && matches!(out.border, None | Some(None)) {
+                    out.border = Some(Some(([0.78, 0.80, 0.84], 0.75)));
+                }
+            }
+            "border-radius" => {
+                if let Some(pts) = value.split_whitespace().next().and_then(parse_non_neg_pts) {
+                    out.border_radius = Some(pts.clamp(0.0, 36.0));
+                }
+            }
+            "padding" => {
+                if let Some((py, px)) = parse_padding_value(value) {
+                    out.pad_y = Some(py);
+                    out.pad_x = Some(px);
+                }
+            }
+            "padding-top" | "padding-bottom" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.pad_y = Some(pts);
+                }
+            }
+            "padding-left" | "padding-right" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.pad_x = Some(pts);
+                }
+            }
+            "margin" => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                let top = parts.first().copied().and_then(size);
+                let bottom = match parts.len() {
+                    3 | 4 => parts.get(2).copied().and_then(size),
+                    _ => top,
+                };
+                out.margin_top = top.or(out.margin_top);
+                out.margin_bottom = bottom.or(out.margin_bottom);
+            }
+            "margin-top" => out.margin_top = size(value).or(out.margin_top),
+            "margin-bottom" => out.margin_bottom = size(value).or(out.margin_bottom),
+            "color" => out.color = parse_color(value).or(out.color),
+            "font-weight" => {
+                out.bold = Some(
+                    matches!(lower.as_str(), "bold" | "bolder")
+                        || lower.parse::<u32>().is_ok_and(|weight| weight >= 600),
+                );
+            }
+            "font-style" => out.italic = Some(lower == "italic" || lower == "oblique"),
+            "font-family" => out.mono = Some(is_mono(&lower)),
+            "text-decoration" | "text-decoration-line" => {
+                out.underline |= lower.contains("underline");
+                out.strike |= lower.contains("line-through");
+            }
+            "break-before" | "page-break-before" => {
+                out.break_before = parse_break_before(value).or(out.break_before);
+            }
+            "break-inside" | "page-break-inside" => {
+                out.break_inside = parse_break_inside(value).or(out.break_inside);
+            }
+            "break-after" | "page-break-after" => {
+                out.break_after = parse_break_after(value).or(out.break_after);
+            }
+            "string-set" => {
+                out.string_set = parse_string_set(value).or_else(|| out.string_set.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_flex_shorthand(value: &str, out: &mut BoxRule) {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "none" => {
+            out.flex_grow = Some(0.0);
+            out.flex_shrink = Some(0.0);
+            out.flex_basis = Some(FlexBasis::Auto);
+            return;
+        }
+        "auto" => {
+            out.flex_grow = Some(1.0);
+            out.flex_shrink = Some(1.0);
+            out.flex_basis = Some(FlexBasis::Auto);
+            return;
+        }
+        "initial" => {
+            out.flex_grow = Some(0.0);
+            out.flex_shrink = Some(1.0);
+            out.flex_basis = Some(FlexBasis::Auto);
+            return;
+        }
+        _ => {}
+    }
+    let tokens = split_tokens(trimmed);
+    let mut nums = Vec::new();
+    let mut basis: Option<FlexBasis> = None;
+    for tok in tokens {
+        if let Ok(n) = tok.parse::<f64>()
+            && n.is_finite()
+            && n >= 0.0
+            && nums.len() < 2
+        {
+            nums.push(n);
+        } else if let Some(b) = parse_flex_basis(tok) {
+            basis = Some(b);
+        }
+    }
+    match (nums.as_slice(), basis) {
+        ([grow], None) => {
+            out.flex_grow = Some(*grow);
+            out.flex_shrink = Some(1.0);
+            out.flex_basis = Some(FlexBasis::Percent(0.0));
+        }
+        ([grow], Some(b)) => {
+            out.flex_grow = Some(*grow);
+            out.flex_shrink = Some(1.0);
+            out.flex_basis = Some(b);
+        }
+        ([grow, shrink], None) => {
+            out.flex_grow = Some(*grow);
+            out.flex_shrink = Some(*shrink);
+            out.flex_basis = Some(FlexBasis::Percent(0.0));
+        }
+        ([grow, shrink], Some(b)) => {
+            out.flex_grow = Some(*grow);
+            out.flex_shrink = Some(*shrink);
+            out.flex_basis = Some(b);
+        }
+        ([], Some(b)) => {
+            out.flex_grow = Some(1.0);
+            out.flex_shrink = Some(1.0);
+            out.flex_basis = Some(b);
+        }
+        _ => {}
+    }
+}
+
+/// Parses `auto`, `<length>`, `<percent>`, or `calc(<percent> +/- <length>)`.
+pub(super) fn parse_flex_basis(value: &str) -> Option<FlexBasis> {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "auto" {
+        return Some(FlexBasis::Auto);
+    }
+    if let Some(inner) = lower
+        .strip_prefix("calc(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return parse_calc_basis(inner);
+    }
+    if let Some(pct) = lower.strip_suffix('%') {
+        let p: f64 = pct.trim().parse().ok()?;
+        return (p.is_finite() && p >= 0.0).then_some(FlexBasis::Percent(p / 100.0));
+    }
+    parse_non_neg_pts(&lower).map(FlexBasis::Points)
+}
+
+fn parse_calc_basis(inner: &str) -> Option<FlexBasis> {
+    let tokens: Vec<&str> = inner.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+    let sign = match tokens[1] {
+        "+" => 1.0,
+        "-" => -1.0,
+        _ => return None,
+    };
+    let pct = tokens[0]
+        .strip_suffix('%')?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
+    let offset = parse_non_neg_pts(tokens[2])?;
+    Some(FlexBasis::Calc {
+        percent: pct / 100.0,
+        offset_pt: sign * offset,
+    })
+}
+
+fn parse_break_before(value: &str) -> Option<BreakBefore> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(BreakBefore::Auto),
+        "page" | "always" => Some(BreakBefore::Page),
+        "left" => Some(BreakBefore::Left),
+        "right" => Some(BreakBefore::Right),
+        _ => None,
+    }
+}
+
+fn parse_break_inside(value: &str) -> Option<BreakInside> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(BreakInside::Auto),
+        "avoid" | "avoid-page" => Some(BreakInside::Avoid),
+        _ => None,
+    }
+}
+
+fn parse_break_after(value: &str) -> Option<BreakAfter> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(BreakAfter::Auto),
+        "avoid" | "avoid-page" => Some(BreakAfter::Avoid),
+        "page" | "always" => Some(BreakAfter::Page),
+        _ => None,
+    }
+}
+
+fn parse_string_set(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let name = parts.next()?;
+    let rest = parts.next().unwrap_or("");
+    if is_css_ident(name) && rest.to_ascii_lowercase().starts_with("content(") {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+fn is_css_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Parses a block-element / class / id / simple descendant selector.
+fn parse_box_selector(selector: &str) -> Option<BoxSelector> {
+    let s = selector.trim();
+    if s.is_empty() || s.contains(':') || s.contains('[') || s.contains('@') {
+        return None;
+    }
+    // Split on combinators (`>` or whitespace), keeping at most 2 compound parts.
+    let parts: Vec<&str> = s
+        .split(|c: char| c.is_ascii_whitespace() || c == '>')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (ancestor_class, target) = match parts.as_slice() {
+        [single] => (None, *single),
+        [anc, target] => {
+            let anc_cls = parse_simple_class_only(anc)?;
+            (Some(anc_cls), *target)
+        }
+        _ => return None,
+    };
+    let (tag, class, id) = parse_compound_selector(target)?;
+    if tag.is_none() && class.is_none() && id.is_none() {
+        return None;
+    }
+    Some(BoxSelector {
+        ancestor_class,
+        tag,
+        class,
+        id,
+    })
+}
+
+fn parse_simple_class_only(compound: &str) -> Option<String> {
+    let (_, class, _) = parse_compound_selector(compound)?;
+    class
+}
+
+fn parse_compound_selector(
+    compound: &str,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let mut tag = None;
+    let mut class = None;
+    let mut id = None;
+    let mut rest = compound.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    if !rest.starts_with('.') && !rest.starts_with('#') {
+        let end = rest.find(['.', '#']).unwrap_or(rest.len());
+        let t = &rest[..end];
+        if !is_css_ident(t) {
+            return None;
+        }
+        tag = Some(t.to_ascii_lowercase());
+        rest = &rest[end..];
+    }
+    while !rest.is_empty() {
+        let kind = rest.as_bytes()[0];
+        let after = &rest[1..];
+        let end = after.find(['.', '#']).unwrap_or(after.len());
+        let name = &after[..end];
+        if !is_css_ident(name) {
+            return None;
+        }
+        match kind {
+            b'.' => {
+                if class.is_some() {
+                    return None;
+                }
+                class = Some(name.to_owned());
+            }
+            b'#' => {
+                if id.is_some() {
+                    return None;
+                }
+                id = Some(name.to_owned());
+            }
+            _ => return None,
+        }
+        rest = &after[end..];
+    }
+    Some((tag, class, id))
+}
+
+/// Parses link pseudo-element selectors like:
+/// `a::after`, `a.toc-link::after`, `.toc a::after`, `a[href^="#"]::after`,
+/// `.toc a[href^="#"]::after`, `#toc a::after`, `.toc-link::after`.
+fn parse_link_pseudo_selector(selector: &str) -> Option<LinkPseudoTarget> {
+    let s = selector.trim();
+    let (head, pos) = if let Some(h) = s
+        .strip_suffix("::after")
+        .or_else(|| s.strip_suffix(":after"))
+    {
+        (h.trim(), LinkPseudoPos::After)
+    } else {
+        let h = s
+            .strip_suffix("::before")
+            .or_else(|| s.strip_suffix(":before"))?;
+        (h.trim(), LinkPseudoPos::Before)
+    };
+    if head.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = head
+        .split(|c: char| c.is_ascii_whitespace() || c == '>')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (ancestor, target) = match parts.as_slice() {
+        [single] => (None, *single),
+        [anc, target] => (Some(*anc), *target),
+        _ => return None,
+    };
+    let mut ancestor_class = None;
+    let mut ancestor_id = None;
+    if let Some(anc) = ancestor {
+        let (_, cls, id) = parse_compound_selector(anc)?;
+        if cls.is_none() && id.is_none() {
+            return None;
+        }
+        ancestor_class = cls;
+        ancestor_id = id;
+    }
+    // Check optional `[href^="#"]` or `[href^='#']` attribute matcher on target.
+    let (target_base, internal_only) = if let Some((before, attr_part)) = target.split_once('[') {
+        let inside = attr_part.strip_suffix(']')?.trim();
+        let compact: String = inside.chars().filter(|c| !c.is_whitespace()).collect();
+        let internal = compact.eq_ignore_ascii_case("href^=\"#\"")
+            || compact.eq_ignore_ascii_case("href^='#'")
+            || compact.eq_ignore_ascii_case("href^=#");
+        if !internal {
+            return None;
+        }
+        (before, true)
+    } else {
+        (target, false)
+    };
+    let (tag, link_class, link_id) = parse_compound_selector(target_base)?;
+    if link_id.is_some() {
+        return None;
+    }
+    if let Some(t) = &tag
+        && !t.eq_ignore_ascii_case("a")
+    {
+        return None;
+    }
+    // Either explicitly targets `a` or targets a class (e.g. `.toc-link::after`).
+    if tag.is_none() && link_class.is_none() {
+        return None;
+    }
+    Some(LinkPseudoTarget {
+        pos,
+        ancestor_class,
+        ancestor_id,
+        link_class,
+        internal_only,
+    })
+}
+
+struct LinkPseudoBody {
+    content: Vec<ContentItem>,
+    color: Option<Rgb>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    font_size: Option<Size>,
+}
+
+fn parse_link_pseudo_body(decls: &[(String, String)]) -> Option<LinkPseudoBody> {
+    let mut content: Option<Vec<ContentItem>> = None;
+    let mut color = None;
+    let mut bold = None;
+    let mut italic = None;
+    let mut font_size = None;
+    for (name, value) in decls {
+        let lower = value.to_ascii_lowercase();
+        match name.as_str() {
+            "content" => {
+                if let Some(Some(items)) = parse_content(value) {
+                    content = Some(items);
+                }
+            }
+            "color" => color = parse_color(value).or(color),
+            "font-weight" => {
+                bold = Some(
+                    matches!(lower.as_str(), "bold" | "bolder")
+                        || lower.parse::<u32>().is_ok_and(|w| w >= 600),
+                );
+            }
+            "font-style" => italic = Some(lower == "italic" || lower == "oblique"),
+            "font-size" => font_size = size(value).or(font_size),
+            _ => {}
+        }
+    }
+    let content = content.filter(|items| !items.is_empty())?;
+    Some(LinkPseudoBody {
+        content,
+        color,
+        bold,
+        italic,
+        font_size,
+    })
+}
+
+fn split_tokens(value: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (idx, c) in value.char_indices() {
+        match c {
+            '(' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            ')' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if let Some(from) = start.take() {
+                    out.push(&value[from..idx]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
+        }
+    }
+    if let Some(from) = start {
+        out.push(&value[from..]);
+    }
+    out
+}
+
+fn parse_border_value(value: &str) -> Option<Option<(Rgb, f64)>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "none" | "hidden" | "false") {
+        return Some(None);
+    }
+    let mut width: Option<f64> = None;
+    let mut color: Option<Rgb> = None;
+    let mut saw_style = false;
+    for tok in split_tokens(trimmed) {
+        let lower_tok = tok.to_ascii_lowercase();
+        if matches!(lower_tok.as_str(), "none" | "hidden") {
+            return Some(None);
+        }
+        if matches!(
+            lower_tok.as_str(),
+            "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"
+        ) {
+            saw_style = true;
+            continue;
+        }
+        match lower_tok.as_str() {
+            "thin" => {
+                width = Some(0.5);
+                continue;
+            }
+            "medium" => {
+                width = Some(1.0);
+                continue;
+            }
+            "thick" => {
+                width = Some(2.0);
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(pts) = parse_non_neg_pts(tok) {
+            width = Some(pts);
+            continue;
+        }
+        if let Some(rgb) = parse_color(tok) {
+            color = Some(rgb);
+        }
+    }
+    if width == Some(0.0) {
+        return Some(None);
+    }
+    if width.is_none() && color.is_none() && !saw_style {
+        return None;
+    }
+    let w = width.unwrap_or(0.75).clamp(0.25, 6.0);
+    let c = color.unwrap_or([0.78, 0.80, 0.84]);
+    Some(Some((c, w)))
+}
+
+fn parse_padding_value(value: &str) -> Option<(f64, f64)> {
+    let tokens = split_tokens(value);
+    if tokens.is_empty() || tokens.len() > 4 {
+        return None;
+    }
+    let parts: Vec<f64> = tokens
+        .into_iter()
+        .map(parse_non_neg_pts)
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [all] => Some((all, all)),
+        [vert, horiz] => Some((vert, horiz)),
+        [top, horiz, bottom] => Some(((top + bottom) / 2.0, horiz)),
+        [top, right, bottom, left] => Some(((top + bottom) / 2.0, (left + right) / 2.0)),
+        _ => None,
     }
 }
 
@@ -415,12 +2320,182 @@ mod tests {
         );
         assert_eq!(sheet.page_size, Some(PageSize::A4));
         assert!((sheet.margin.unwrap_or(0.0) - 56.69).abs() < 0.01);
+        assert!((sheet.page.default.margin_left.unwrap_or(0.0) - 28.35).abs() < 0.01);
         assert_eq!(sheet.body.font_size, Some(Size::Points(12.0)));
         assert_eq!(sheet.body.line_height, Some(1.5));
         assert_eq!(sheet.body.columns, Some(2));
         assert_eq!(sheet.headings[1].font_size, Some(Size::Relative(2.0)));
         assert_eq!(sheet.headings[0].color, Some([1.0, 0.0, 0.0]));
         assert_eq!(sheet.headings[0].margin_bottom, Some(Size::Points(4.0)));
+    }
+
+    #[test]
+    fn parses_page_pseudo_classes_and_margin_boxes() {
+        let css = r#"
+            @page {
+                size: A4;
+                margin: 72pt 54pt;
+                @top-left { content: "Handbook"; font-size: 9pt; color: #555; border-bottom: 0.5pt solid #ccc; }
+                @bottom-center { content: "Page " counter(page) " of " counter(pages); font-style: italic; }
+            }
+            @page :first {
+                margin-top: 108pt;
+                @top-left { content: none; }
+                @bottom-center { content: ""; }
+            }
+            @page :left {
+                margin: 72pt 54pt 72pt 90pt;
+                @top-left { content: counter(page); }
+                @top-right { content: string(chapter, first); }
+            }
+            @page :right {
+                margin: 72pt 90pt 72pt 54pt;
+                @top-left { content: string(chapter); }
+                @top-right { content: counter(page); font-weight: bold; }
+            }
+        "#;
+        let sheet = parse_sheet(css);
+        // Page 0 (1st page, odd -> :right then :first overrides)
+        let p0 = sheet.page.resolve(0);
+        assert_eq!(p0.margin_top, Some(108.0));
+        assert_eq!(p0.margin_left, Some(54.0));
+        assert_eq!(p0.margin_right, Some(90.0));
+        assert_eq!(
+            p0.boxes[MarginBoxPos::TopLeft.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(None)
+        );
+        assert_eq!(
+            p0.boxes[MarginBoxPos::BottomCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![]))
+        );
+
+        // Page 1 (2nd page, even -> :left)
+        let p1 = sheet.page.resolve(1);
+        assert_eq!(p1.margin_left, Some(90.0));
+        assert_eq!(p1.margin_right, Some(54.0));
+        assert_eq!(
+            p1.boxes[MarginBoxPos::TopLeft.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![ContentItem::CounterPage]))
+        );
+        assert_eq!(
+            p1.boxes[MarginBoxPos::TopRight.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![ContentItem::StringRef(
+                "chapter".into(),
+                StringPolicy::First
+            )]))
+        );
+        assert_eq!(
+            p1.boxes[MarginBoxPos::BottomCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![
+                ContentItem::Text("Page ".into()),
+                ContentItem::CounterPage,
+                ContentItem::Text(" of ".into()),
+                ContentItem::CounterPages,
+            ]))
+        );
+
+        // Page 2 (3rd page, odd -> :right)
+        let p2 = sheet.page.resolve(2);
+        assert_eq!(p2.margin_left, Some(54.0));
+        assert_eq!(p2.margin_right, Some(90.0));
+        assert_eq!(
+            p2.boxes[MarginBoxPos::TopRight.index()]
+                .as_ref()
+                .and_then(|b| b.bold),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn parses_target_counter_break_and_flex_rules() {
+        let css = r##"
+            .toc a::after, a.toc-link::after {
+                content: " ... " target-counter(attr(href url), page);
+                color: #444;
+            }
+            a[href^="#"]::after {
+                content: " (p. " target-counter(attr(href), page) ")";
+            }
+            .grid {
+                display: flex;
+                flex-direction: row;
+                flex-wrap: wrap;
+                gap: 10pt 12pt;
+                justify-content: space-between;
+                align-items: stretch;
+            }
+            .card {
+                flex: 0 0 calc(50% - 6pt);
+                padding: 8pt 10pt;
+                border: 1pt solid #999;
+                border-radius: 4pt;
+                background: #f5f5f5;
+                break-inside: avoid;
+            }
+            h1 {
+                break-before: page;
+                break-after: avoid;
+                string-set: chapter content(text);
+            }
+        "##;
+        let sheet = parse_sheet(css);
+        assert!(sheet.has_target_counters());
+        assert_eq!(sheet.link_pseudo.len(), 3);
+        assert_eq!(sheet.headings[0].break_before, Some(BreakBefore::Page));
+        assert_eq!(sheet.headings[0].break_after, Some(BreakAfter::Avoid));
+        assert_eq!(sheet.headings[0].string_set.as_deref(), Some("chapter"));
+
+        let grid_attr = Attr::new("", vec!["grid".into()], vec![]);
+        let grid = sheet.resolve_box("div", &grid_attr, &[]);
+        assert_eq!(grid.display, Some(Display::Flex));
+        assert_eq!(grid.flex_direction, Some(FlexDirection::Row));
+        assert_eq!(grid.flex_wrap, Some(FlexWrap::Wrap));
+        assert_eq!(grid.row_gap, Some(10.0));
+        assert_eq!(grid.column_gap, Some(12.0));
+        assert_eq!(grid.justify_content, Some(JustifyContent::SpaceBetween));
+        assert_eq!(grid.align_items, Some(AlignItems::Stretch));
+
+        let card_attr = Attr::new("", vec!["card".into()], vec![]);
+        let card = sheet.resolve_box("div", &card_attr, &["grid".into()]);
+        assert_eq!(card.flex_grow, Some(0.0));
+        assert_eq!(card.flex_shrink, Some(0.0));
+        assert_eq!(
+            card.flex_basis,
+            Some(FlexBasis::Calc {
+                percent: 0.5,
+                offset_pt: -6.0
+            })
+        );
+        assert_eq!(card.border_radius, Some(4.0));
+        assert_eq!(card.break_inside, Some(BreakInside::Avoid));
+    }
+
+    #[test]
+    fn parses_page_size_landscape_and_two_lengths() {
+        assert_eq!(
+            parse_page_size("A4 landscape"),
+            Some(PageSize::Custom {
+                width_pt: 841.89,
+                height_pt: 595.28,
+            })
+        );
+        assert_eq!(
+            parse_page_size("6in 9in"),
+            Some(PageSize::Custom {
+                width_pt: 432.0,
+                height_pt: 648.0,
+            })
+        );
     }
 
     #[test]
