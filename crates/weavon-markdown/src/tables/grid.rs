@@ -414,16 +414,20 @@ pub(super) fn grid_table<L: AsRef<str>>(
     if !is_rule_line(&top_line, '-') {
         return None;
     }
-    let texts: Vec<String> = lines
-        .iter()
-        .map_while(|line| strip(line.as_ref()))
-        .collect();
+    let mut work = Work::new(parser);
+    let mut texts = Vec::new();
+    for line in lines {
+        work.poll(line.as_ref().len() + 1).ok()?;
+        let Some(text) = strip(line.as_ref()) else {
+            break;
+        };
+        texts.push(text);
+    }
     let last_border = texts.iter().rposition(|text| is_grid_border(text))?;
     if last_border == 0 {
         return None;
     }
     let texts = texts.get(..=last_border)?;
-    let mut work = Work::new(parser);
     let grid = Grid::new(
         texts,
         texts

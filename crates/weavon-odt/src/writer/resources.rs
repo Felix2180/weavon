@@ -156,6 +156,8 @@ impl Renderer<'_> {
                             target.url.clone(),
                             reason.into(),
                         ));
+                        width = width.filter(|raw| Dimension::parse_finite(raw).is_some());
+                        height = height.filter(|raw| Dimension::parse_finite(raw).is_some());
                         width.get_or_insert_with(|| "100.0pt".into());
                         height.get_or_insert_with(|| "100.0pt".into());
                     }

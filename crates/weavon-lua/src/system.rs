@@ -181,14 +181,15 @@ pub(crate) fn call(
                 .run_shell(&command, input.as_deref(), truthy(2))
                 .map_err(|e| PeekError::Thrown(e.to_string()))?;
             let (ok, kind, code) = match output.exit_code {
-                0 => (Value::Boolean(true), "exit", 0),
-                code if code < 0 => (Value::Nil, "signal", -code),
-                code => (Value::Nil, "exit", code),
+                0 => (Value::Boolean(true), "exit", 0i64),
+                #[cfg(unix)]
+                code if code < 0 => (Value::Nil, "signal", i64::from(code).abs()),
+                code => (Value::Nil, "exit", i64::from(code)),
             };
             Ok(vec![
                 ok,
                 push::text(lua, kind)?,
-                Value::Integer(i64::from(code)),
+                Value::Integer(code),
                 Value::String(lua.create_string(&output.stdout)?),
             ])
         }
