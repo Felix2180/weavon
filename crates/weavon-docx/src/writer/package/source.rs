@@ -136,6 +136,7 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
     let mut reference = Reference {
         section: String::new(),
         width: 7920,
+        page_points: None,
         styles,
         numbering,
         relations: rels,

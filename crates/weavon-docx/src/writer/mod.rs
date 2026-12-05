@@ -134,6 +134,8 @@ impl BinaryWriter for DocxWriter {
             figure_count: 0,
             table_count: 0,
             width: reference.text_width(),
+            page_points: reference.page_points(),
+            figure_scales: Vec::new(),
             collab,
             ids: reference.word_ids(),
             native,
@@ -208,6 +210,11 @@ struct Renderer<'a> {
     figure_count: usize,
     table_count: usize,
     width: i64,
+    /// Compat mode: the text width in points for images.
+    page_points: i64,
+    /// Compat mode: the factor `1 / blocks` of each enclosing figure with
+    /// more than one block, from the outermost one.
+    figure_scales: Vec<f64>,
     collab: collab::Collab,
     ids: IdAllocator,
     native: bool,

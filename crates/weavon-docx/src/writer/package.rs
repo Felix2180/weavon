@@ -226,6 +226,9 @@ pub(super) struct Reference {
     relations: Vec<Relationship>,
     types: BTreeMap<String, String>,
     width: i64,
+    /// The text width in points that Pandoc 3.13 uses for images, from the
+    /// first `w:sectPr` of the document.
+    page_points: Option<i64>,
     used: usize,
     source: Option<source::Binding>,
 }
@@ -256,6 +259,7 @@ impl Reference {
             relations: Vec::new(),
             types: BTreeMap::new(),
             width: 7920,
+            page_points: None,
             used: 0,
             source: None,
         };
@@ -441,6 +445,7 @@ impl Reference {
     }
 
     fn read_section(&mut self, doc: &XmlDoc, context: &Context) -> Result<()> {
+        self.page_points = pandoc_page_points(&doc.root);
         if let Some(body) = doc.root.child(W, "body")
             && let Some(section) = body.children_ns(W, "sectPr").last()
         {
@@ -509,6 +514,11 @@ impl Reference {
         self.width
     }
 
+    /// Returns the text width in points that Pandoc 3.13 uses for images.
+    pub(super) fn page_points(&self) -> i64 {
+        self.page_points.unwrap_or(super::media::PANDOC_PAGE_POINTS)
+    }
+
     pub(super) fn from_shadow(package: &SourcePackage, context: &Context) -> Result<Self> {
         source::load(package, context)
     }
@@ -573,6 +583,49 @@ impl Reference {
             |source| source.part_names.clone(),
         )
     }
+}
+
+/// Returns the text width in points as Pandoc 3.13 reads it: from the first
+/// `w:sectPr` in document order, also one in a paragraph, the page width
+/// less the left and right margins, in twips divided by 20 and rounded down.
+/// The result is `None` when an attribute is missing or is not an integer.
+fn pandoc_page_points(root: &XmlElement) -> Option<i64> {
+    let mut stack = vec![root];
+    let section = loop {
+        let element = stack.pop()?;
+        if element.name.local == "sectPr" && element.name.ns.as_deref() == Some(W) {
+            break element;
+        }
+        let start = stack.len();
+        stack.extend(element.elements());
+        stack[start..].reverse();
+    };
+    let value = |tag, attr| {
+        section
+            .child(W, tag)
+            .and_then(|element| element.attr(W, attr))
+            .and_then(haskell_integer)
+    };
+    let width = value("pgSz", "w")?;
+    let left = value("pgMar", "left")?;
+    let right = value("pgMar", "right")?;
+    Some(
+        width
+            .saturating_sub(left)
+            .saturating_sub(right)
+            .div_euclid(20),
+    )
+}
+
+/// Reads an integer as the Haskell `read` function does: spaces around the
+/// number are allowed, and a sign is allowed only as `-`.
+fn haskell_integer(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn to_usize(limit: u64) -> usize {

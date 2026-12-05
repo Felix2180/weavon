@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use weavon_archive::image::{ImageSize, image_size};
 use weavon_archive::media::{
     decode_data_uri, decode_percent_bytes, extension_for_mime, image_size_and_mime,
 };
@@ -16,12 +17,27 @@ use super::xml::{Xml, bookmark_end};
 /// HiDPI scale factor used when rasterizing SVG images to PNG in native mode.
 const SVG_RASTER_SCALE: f64 = 2.0;
 
+/// The number of EMUs (English Metric Units) in one point.
+const EMU_PER_POINT: f64 = 12_700.0;
+
+/// The largest extent that ECMA-376 permits (`ST_PositiveCoordinate`). Word
+/// refuses a document with a larger extent, so the writer clamps to this
+/// value. Pandoc writes the larger value.
+const MAX_EMU: f64 = 27_273_042_316_900.0;
+
+/// The text width in points that Pandoc 3.13 uses for images when the
+/// reference document does not give `w:pgSz` and `w:pgMar`.
+pub(super) const PANDOC_PAGE_POINTS: i64 = 420;
+
 pub(super) struct Image {
     pub(super) target: String,
     pub(super) mime: String,
     pub(super) bytes: Vec<u8>,
     id: u64,
+    /// The size in inches for native mode.
     size: (f64, f64),
+    /// The size in pixels and the resolution that Pandoc 3.13 reads.
+    pandoc: ImageSize,
 }
 
 impl Renderer<'_> {
@@ -41,7 +57,12 @@ impl Renderer<'_> {
         let second = self.id();
         let bookmark = self.bookmark(out, &attr.id);
         if let Some(image) = self.media.get(target.url.as_str()) {
-            let (cx, cy) = dimensions(image.size, attr, self.options.dpi, self.width);
+            let (cx, cy) = if self.native {
+                dimensions(image.size, attr, self.options.dpi, self.width)
+            } else {
+                let (width, height) = pandoc_dimensions(attr, &self.figure_scales);
+                pandoc_extent(image, width, height, self.options.dpi, self.page_points)
+            };
             let alt = stringify(alt);
             let id = image.id;
             let _ = write!(
@@ -148,6 +169,7 @@ impl Renderer<'_> {
         self.media.insert(
             source.to_owned(),
             Image {
+                pandoc: pandoc_size(&bytes, self.options.dpi),
                 target,
                 mime,
                 bytes,
@@ -247,8 +269,8 @@ fn dimensions(size: (f64, f64), attr: &Attr, dpi: i64, text_width: i64) -> (i64,
     };
     let scale = (max / width).min(1.0);
     (
-        (width * scale * 914_400.0).round() as i64,
-        (height * scale * 914_400.0).round() as i64,
+        extent((width * scale * 914_400.0).round()),
+        extent((height * scale * 914_400.0).round()),
     )
 }
 
@@ -269,6 +291,256 @@ fn inches(value: &str, dpi: f64, max: f64) -> Option<f64> {
     };
     let result = number * factor;
     (result.is_finite() && result > 0.0).then_some(result)
+}
+
+/// Converts a whole number of EMUs to an attribute value. NaN becomes 0, and
+/// the value stays in the range of `ST_PositiveCoordinate`.
+fn extent(value: f64) -> i64 {
+    if value.is_nan() {
+        return 0;
+    }
+    value.clamp(0.0, MAX_EMU) as i64
+}
+
+/// Returns the size and resolution of an image as Pandoc 3.13 reads them.
+/// Pandoc uses 300 by 200 pixels at 72 dpi for an image that it cannot read.
+/// A size or a resolution of 0 would make an infinite or a NaN extent, so
+/// the writer uses 1 pixel and 72 dpi then.
+fn pandoc_size(bytes: &[u8], dpi: i64) -> ImageSize {
+    let dpi = u32::try_from(dpi.max(1)).unwrap_or(u32::MAX);
+    let size = image_size(bytes, dpi).unwrap_or(ImageSize {
+        width: 300,
+        height: 200,
+        dpi_x: 72,
+        dpi_y: 72,
+    });
+    let resolution = |value: u32| if value == 0 { 72 } else { value };
+    ImageSize {
+        width: size.width.max(1),
+        height: size.height.max(1),
+        dpi_x: resolution(size.dpi_x),
+        dpi_y: resolution(size.dpi_y),
+    }
+}
+
+/// The width and height attributes of an image in Pandoc 3.13: a missing or
+/// invalid attribute is `None`. In a figure with more than one block, Pandoc
+/// scales each image by `1 / blocks` for each enclosing figure, from the
+/// outermost one.
+fn pandoc_dimensions(attr: &Attr, scales: &[f64]) -> (Option<Dimension>, Option<Dimension>) {
+    let mut width = attr.get("width").and_then(Dimension::parse);
+    let mut height = attr.get("height").and_then(Dimension::parse);
+    for &factor in scales {
+        width = width.unwrap_or(Dimension::Percent(100.0)).scale(factor);
+        height = height.and_then(|dimension| dimension.scale(factor));
+    }
+    (width, height)
+}
+
+/// Returns `cx` and `cy` as Pandoc 3.13 computes them in its DOCX writer.
+/// An absolute size has the image ratio in pixels. A percentage has priority
+/// over an absolute size and is relative to the text width. Pandoc truncates
+/// each value, and an image wider than the text width gets the text width.
+fn pandoc_extent(
+    image: &Image,
+    width: Option<Dimension>,
+    height: Option<Dimension>,
+    dpi: i64,
+    page_points: i64,
+) -> (i64, i64) {
+    let page = page_points.max(0) as f64;
+    let dpi = dpi.max(1) as f64;
+    let size = image.pandoc;
+    let (px, py) = (f64::from(size.width), f64::from(size.height));
+    let ratio = px / py;
+    let points =
+        |dimension: Option<Dimension>| dimension.and_then(|dimension| dimension.points(dpi));
+    let (mut x, mut y) = match (points(width), points(height)) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w / ratio),
+        (None, Some(h)) => (h * ratio, h),
+        (None, None) => (
+            px * 72.0 / f64::from(size.dpi_x),
+            py * 72.0 / f64::from(size.dpi_y),
+        ),
+    };
+    let percent = |dimension: Option<Dimension>| match dimension {
+        Some(Dimension::Percent(value)) => Some(value / 100.0 * page),
+        _ => None,
+    };
+    match (percent(width), percent(height)) {
+        (Some(w), Some(h)) => (x, y) = (w, h),
+        (Some(w), None) => (x, y) = (w, y / x * w),
+        (None, Some(h)) => (x, y) = (x / y * h, h),
+        (None, None) => {}
+    }
+    let (x, y) = (x * EMU_PER_POINT, y * EMU_PER_POINT);
+    let page = page * EMU_PER_POINT;
+    if x > page {
+        (extent(page), extent((page / x * y).floor()))
+    } else {
+        (extent(x.floor()), extent(y.floor()))
+    }
+}
+
+/// A length from the `width` or `height` attribute of an image, as Pandoc
+/// 3.13 reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dimension {
+    /// A whole number of pixels.
+    Pixel(f64),
+    Inch(f64),
+    Centimeter(f64),
+    Millimeter(f64),
+    Point(f64),
+    Pica(f64),
+    /// One em is 11/64 inch.
+    Em(f64),
+    Percent(f64),
+}
+
+impl Dimension {
+    /// Reads digits with an optional fraction (`2`, `2.5`, but not `.5`,
+    /// `2.` or `1e3`) and a unit. A number without a unit is in pixels.
+    fn parse(value: &str) -> Option<Self> {
+        let integer = value.bytes().take_while(u8::is_ascii_digit).count();
+        if integer == 0 {
+            return None;
+        }
+        let mut end = integer;
+        if value[end..].starts_with('.') {
+            let fraction = value[end + 1..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            if fraction > 0 {
+                end += 1 + fraction;
+            }
+        }
+        let number = value[..end].parse::<f64>().ok()?;
+        Some(match &value[end..] {
+            "" | "px" => Self::Pixel(number.floor()),
+            "in" => Self::Inch(number),
+            "cm" => Self::Centimeter(number),
+            "mm" => Self::Millimeter(number),
+            "pt" => Self::Point(number),
+            "pc" => Self::Pica(number),
+            "em" => Self::Em(number),
+            "%" => Self::Percent(number),
+            _ => return None,
+        })
+    }
+
+    /// Returns an absolute length in points at `dpi` pixels per inch;
+    /// `None` for a percentage.
+    fn points(self, dpi: f64) -> Option<f64> {
+        let inches = match self {
+            Self::Pixel(value) => return Some(value / dpi * 72.0),
+            Self::Percent(_) => return None,
+            Self::Inch(value) => value,
+            Self::Centimeter(value) => value * 0.393_700_787_4,
+            Self::Millimeter(value) => value * 0.039_370_078_74,
+            Self::Point(value) => value / 72.0,
+            Self::Pica(value) => value / 6.0,
+            Self::Em(value) => value * (11.0 / 64.0),
+        };
+        Some(72.0 * inches)
+    }
+
+    /// Multiplies the length by `factor` as Pandoc does when it writes the
+    /// attribute again and reads it later. A pixel count is rounded half to
+    /// even. A percentage keeps all digits, but Pandoc writes a value below
+    /// 0.1 or from 10^7 in scientific notation, which it cannot read again.
+    /// Other units keep 5 decimals.
+    fn scale(self, factor: f64) -> Option<Self> {
+        let fixed = |value: f64| show_fl(factor * value);
+        Some(match self {
+            Self::Pixel(value) => {
+                let value = (factor * value).round_ties_even();
+                if !value.is_finite() {
+                    return None;
+                }
+                Self::Pixel(value)
+            }
+            Self::Percent(value) => {
+                let value = factor * value;
+                if value != 0.0 && !(0.1..1e7).contains(&value) {
+                    return None;
+                }
+                Self::Percent(value)
+            }
+            Self::Inch(value) => Self::Inch(fixed(value)?),
+            Self::Centimeter(value) => Self::Centimeter(fixed(value)?),
+            Self::Millimeter(value) => Self::Millimeter(fixed(value)?),
+            Self::Point(value) => Self::Point(fixed(value)?),
+            Self::Pica(value) => Self::Pica(fixed(value)?),
+            Self::Em(value) => Self::Em(fixed(value)?),
+        })
+    }
+}
+
+/// Rounds a non-negative number to 5 decimals as Haskell `showFFloat (Just 5)`
+/// does: it rounds the shortest decimal form of the number, half to even.
+/// Returns `None` for a value that Pandoc cannot read again.
+fn show_fl(value: f64) -> Option<f64> {
+    const DECIMALS: i64 = 5;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    if value == 0.0 {
+        return Some(0.0);
+    }
+    // `{:e}` gives the shortest digits that identify the number, as the
+    // Haskell function `floatToDigits` does.
+    let text = format!("{value:e}");
+    let (mantissa, exponent) = text.split_once('e')?;
+    let exponent = exponent.parse::<i64>().ok()?;
+    let digits: Vec<u8> = mantissa
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|digit| digit - b'0')
+        .collect();
+    // The value is 0.d1 d2 d3 ... times 10^point.
+    let point = exponent + 1;
+    let mut all = Vec::new();
+    if point < 0 {
+        all.resize(usize::try_from(-point).ok()?, 0);
+    }
+    all.extend_from_slice(&digits);
+    let keep = usize::try_from(point.max(0) + DECIMALS).ok()?;
+    let mut kept: Vec<u8> = all.iter().copied().take(keep).collect();
+    kept.resize(keep, 0);
+    let rest = all.get(keep..).unwrap_or_default();
+    let previous_even = kept.last().is_none_or(|digit| digit % 2 == 0);
+    let round_up = match rest.split_first() {
+        Some((5, tail)) if previous_even && tail.iter().all(|digit| *digit == 0) => false,
+        Some((first, _)) => *first >= 5,
+        None => false,
+    };
+    if round_up {
+        let mut index = kept.len();
+        loop {
+            if index == 0 {
+                kept.insert(0, 1);
+                break;
+            }
+            index -= 1;
+            if kept[index] == 9 {
+                kept[index] = 0;
+            } else {
+                kept[index] += 1;
+                break;
+            }
+        }
+    }
+    let split = kept.len() - usize::try_from(DECIMALS).ok()?;
+    let mut number: String = kept[..split].iter().map(|d| char::from(b'0' + d)).collect();
+    if number.is_empty() {
+        number.push('0');
+    }
+    number.push('.');
+    number.extend(kept[split..].iter().map(|d| char::from(b'0' + d)));
+    number.parse().ok()
 }
 
 pub(super) fn resource_path(name: &str, context: &mut Context) -> Option<String> {
@@ -344,4 +616,72 @@ pub(super) fn fetch_url(
         });
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dimension, show_fl};
+
+    #[test]
+    fn reads_dimensions_as_pandoc_does() {
+        assert_eq!(Dimension::parse("120.7"), Some(Dimension::Pixel(120.0)));
+        assert_eq!(Dimension::parse("2.5in"), Some(Dimension::Inch(2.5)));
+        assert_eq!(Dimension::parse("3em"), Some(Dimension::Em(3.0)));
+        assert_eq!(Dimension::parse("50%"), Some(Dimension::Percent(50.0)));
+        for invalid in [
+            "", ".5in", "2.in", "1e3px", "-2in", " 2in", "2 in", "2IN", "50%25",
+        ] {
+            assert_eq!(Dimension::parse(invalid), None, "{invalid}");
+        }
+        let infinite = format!("1{}in", "0".repeat(400));
+        assert_eq!(
+            Dimension::parse(&infinite),
+            Some(Dimension::Inch(f64::INFINITY))
+        );
+    }
+
+    #[test]
+    fn rounds_like_show_ffloat_with_5_decimals() {
+        let cases = [
+            (1.0 / 3.0, 0.33333),
+            (0.123_455, 0.12346),
+            (0.123_445, 0.12344),
+            (1.234_565, 1.23456),
+            (3.999_995, 4.0),
+            (0.000_004_9, 0.0),
+            (0.000_005_1, 0.000_01),
+            (1e20, 1e20),
+            (0.0, 0.0),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(show_fl(value), Some(expected), "{value}");
+        }
+        assert_eq!(show_fl(f64::INFINITY), None);
+        assert_eq!(show_fl(f64::NAN), None);
+    }
+
+    #[test]
+    fn scaled_dimensions_follow_the_written_attribute() {
+        assert_eq!(
+            Dimension::Pixel(101.0).scale(0.5),
+            Some(Dimension::Pixel(50.0))
+        );
+        assert_eq!(
+            Dimension::Pixel(103.0).scale(0.5),
+            Some(Dimension::Pixel(52.0))
+        );
+        assert_eq!(
+            Dimension::Percent(0.3).scale(1.0 / 3.0),
+            None,
+            "0.09999999999999999 has a scientific form"
+        );
+        assert_eq!(
+            Dimension::Percent(100.0).scale(1.0 / 3.0),
+            Some(Dimension::Percent(100.0 * (1.0 / 3.0)))
+        );
+        assert_eq!(
+            Dimension::Inch(1.0).scale(1.0 / 3.0),
+            Some(Dimension::Inch(0.33333))
+        );
+    }
 }

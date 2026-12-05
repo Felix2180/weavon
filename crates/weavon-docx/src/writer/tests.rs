@@ -818,3 +818,526 @@ fn native_mode_rasterizes_svg_to_2x_png_and_compat_mode_keeps_svg() {
     assert_eq!(compat_archive.read(&svg_name).unwrap().unwrap(), svg);
     assert!(compat_ctx.diagnostics().is_empty());
 }
+
+/// The largest extent that ECMA-376 permits (`ST_PositiveCoordinate`).
+const MAX_EMU: i64 = 27_273_042_316_900;
+
+/// The `cx` and `cy` values of an image.
+type Extent = (i64, i64);
+
+/// An image, its attributes and its extent.
+type SizeCase<'a> = (&'a str, &'a [(&'a str, &'a str)], Extent);
+
+/// Returns the header of a PNG file: `IHDR`, an optional `pHYs` chunk in
+/// dots per meter, `IDAT` and `IEND`. The writer reads only the header.
+fn png(width: u32, height: u32, density: Option<(u32, u32)>) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, name: &[u8], data: &[u8]) {
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&[0; 4]);
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    if let Some((x, y)) = density {
+        let mut data = Vec::new();
+        data.extend_from_slice(&x.to_be_bytes());
+        data.extend_from_slice(&y.to_be_bytes());
+        data.push(1);
+        chunk(&mut out, b"pHYs", &data);
+    }
+    chunk(&mut out, b"IDAT", &[]);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// Returns the header of a JPEG file with a JFIF segment (`unit` 1 is dots
+/// per inch, 2 is dots per centimeter) and a frame header.
+fn jpeg(width: u16, height: u16, unit: u8, density: u16) -> Vec<u8> {
+    let mut out = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01".to_vec();
+    out.push(unit);
+    out.extend_from_slice(&density.to_be_bytes());
+    out.extend_from_slice(&density.to_be_bytes());
+    out.extend_from_slice(b"\x00\x00\xff\xc0\x00\x11\x08");
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(b"\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01\xff\xd9");
+    out
+}
+
+/// The images of the size tests. The pixel sizes and resolutions are those
+/// of the files that gave the Pandoc 3.13 measurements.
+fn size_test_images() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        // 3779 dots per meter: Pandoc reads 95 dpi.
+        ("odd.png", png(333, 77, Some((3779, 3779)))),
+        // 2834 dots per meter: Pandoc reads 71 dpi.
+        ("big.png", png(4000, 3000, Some((2834, 2834)))),
+        ("aniso.png", png(300, 200, Some((2834, 5669)))),
+        ("plain.png", png(300, 200, None)),
+        // 119 dots per meter: Pandoc reads 3 dpi.
+        ("small.png", png(11, 13, Some((119, 119)))),
+        // 59 dots per centimeter: Pandoc reads 149 dpi.
+        ("cm.jpg", jpeg(300, 200, 2, 59)),
+    ]
+}
+
+fn sized_image(url: &str, attributes: &[(&str, &str)]) -> weavon_ast::Inline {
+    use weavon_ast::{Attr, Inline, Target};
+
+    let attributes = attributes
+        .iter()
+        .map(|(key, value)| ((*key).into(), (*value).into()))
+        .collect();
+    Inline::image(
+        Attr::new("", vec![], attributes),
+        vec![],
+        Target::new(url, ""),
+    )
+}
+
+/// Writes `blocks` with the size test images in the given mode and returns
+/// `word/document.xml`.
+fn sized_document(
+    blocks: Vec<weavon_ast::Block>,
+    options: &WriterOptions,
+    mode: weavon_core::CompatMode,
+    reference: Option<Vec<u8>>,
+) -> String {
+    let mut files: std::collections::BTreeMap<_, _> = size_test_images()
+        .into_iter()
+        .map(|(name, bytes)| (name.into(), bytes))
+        .collect();
+    let mut options = options.clone();
+    if let Some(reference) = reference {
+        files.insert("ref.docx".into(), reference);
+        options.reference_doc = Some("ref.docx".into());
+    }
+    let host = weavon_core::PureHost {
+        files,
+        ..weavon_core::PureHost::default()
+    };
+    let mut context = Context::new(Box::new(host));
+    context.set_compat_mode(mode);
+    context.state.resource_path = vec![".".into()];
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+    let bytes = super::DocxWriter
+        .write(&doc, &options, &mut context)
+        .unwrap();
+    document_xml(&bytes, "word/document.xml")
+}
+
+/// Returns the values of the attribute `name` of each element `tag`.
+fn attribute_values(xml: &str, tag: &str, name: &str) -> Vec<String> {
+    let open = format!("<{tag} ");
+    let key = format!(" {name}=\"");
+    xml.match_indices(&open)
+        .map(|(start, _)| {
+            let element = &xml[start..start + xml[start..].find('>').unwrap()];
+            let value = &element[element.find(&key).unwrap() + key.len()..];
+            value[..value.find('"').unwrap()].to_owned()
+        })
+        .collect()
+}
+
+fn extents(xml: &str) -> Vec<(i64, i64)> {
+    let cx = attribute_values(xml, "wp:extent", "cx");
+    let cy = attribute_values(xml, "wp:extent", "cy");
+    cx.iter()
+        .zip(&cy)
+        .map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))
+        .collect()
+}
+
+fn grid(xml: &str) -> Vec<i64> {
+    attribute_values(xml, "w:gridCol", "w:w")
+        .iter()
+        .map(|value| value.parse().unwrap())
+        .collect()
+}
+
+/// Each case gives an image, its attributes and the `cx` and `cy` values of
+/// `pandoc -t docx` 3.13 with the default reference document (a text width
+/// of 420 points). Pandoc truncates; a percentage has priority over an
+/// absolute size; one em is 11/64 inch; a number must have digits on both
+/// sides of a point.
+#[test]
+fn compat_image_extents_match_pandoc() {
+    use weavon_ast::Block;
+    use weavon_core::CompatMode;
+
+    const NATURAL: (i64, i64) = (3_205_212, 741_145);
+    let huge = format!("1{}in", "0".repeat(400));
+    let cases: &[SizeCase] = &[
+        ("odd.png", &[], NATURAL),
+        ("odd.png", &[("width", "2in")], (1_828_800, 422_875)),
+        ("odd.png", &[("width", "5cm")], (1_799_999, 416_216)),
+        ("odd.png", &[("width", "13.37mm")], (481_319, 111_296)),
+        ("odd.png", &[("width", "7.3pt")], (92_710, 21_437)),
+        ("odd.png", &[("width", "1.1pc")], (167_640, 38_763)),
+        ("odd.png", &[("width", "1em")], (157_162, 36_340)),
+        ("odd.png", &[("height", "1em")], (679_676, 157_162)),
+        ("odd.png", &[("width", "1.5em")], (235_743, 54_511)),
+        ("odd.png", &[("height", "120px")], (4_943_103, 1_143_000)),
+        ("odd.png", &[("width", "120.5px")], (1_143_000, 264_297)),
+        ("odd.png", &[("width", "50%")], (2_667_000, 616_693)),
+        ("odd.png", &[("width", "33.3%")], (1_776_221, 410_717)),
+        ("odd.png", &[("height", "50%")], (5_334_000, 1_233_387)),
+        (
+            "odd.png",
+            &[("width", "1in"), ("height", "50%")],
+            (5_334_000, 1_233_387),
+        ),
+        (
+            "odd.png",
+            &[("width", "4in"), ("height", "20em")],
+            (3_657_600, 3_143_250),
+        ),
+        ("odd.png", &[("width", "0in")], (0, 0)),
+        ("odd.png", &[("width", "200%")], (5_334_000, 1_233_387)),
+        ("odd.png", &[("width", ".5in")], NATURAL),
+        ("odd.png", &[("width", "2.in")], NATURAL),
+        ("odd.png", &[("width", "1e3px")], NATURAL),
+        ("odd.png", &[("width", "-2in")], NATURAL),
+        ("odd.png", &[("width", "2 in")], NATURAL),
+        ("odd.png", &[("width", "3foo")], NATURAL),
+        ("big.png", &[], (5_334_000, 4_000_499)),
+        ("big.png", &[("height", "50%")], (3_556_000, 2_667_000)),
+        ("aniso.png", &[], (3_863_661, 1_278_881)),
+        ("aniso.png", &[("height", "1in")], (1_371_600, 914_400)),
+        ("aniso.png", &[("height", "10%")], (1_611_469, 533_400)),
+        ("plain.png", &[], (3_810_000, 2_540_000)),
+        ("small.png", &[], (3_352_800, 3_962_400)),
+        ("small.png", &[("width", "1in")], (914_400, 1_080_654)),
+        ("cm.jpg", &[], (1_841_073, 1_227_382)),
+        // Pandoc writes 91439999999085600, which Word cannot read.
+        (
+            "odd.png",
+            &[("width", "1in"), ("height", "99999999999in")],
+            (914_400, MAX_EMU),
+        ),
+        ("odd.png", &[("width", huge.as_str())], (5_334_000, 0)),
+    ];
+    let images = cases
+        .iter()
+        .map(|(url, attributes, _)| sized_image(url, attributes))
+        .collect();
+    let xml = sized_document(
+        vec![Block::Para(images)],
+        &WriterOptions::default(),
+        CompatMode::Pandoc3_13,
+        None,
+    );
+    let expected: Vec<_> = cases.iter().map(|(_, _, extent)| *extent).collect();
+    assert_eq!(extents(&xml), expected);
+    let a_ext = attribute_values(&xml, "a:ext", "cx");
+    assert_eq!(a_ext, attribute_values(&xml, "wp:extent", "cx"));
+}
+
+/// `--dpi` changes only pixel sizes, not the resolution of an image file.
+#[test]
+fn compat_image_pixels_follow_the_dpi_option() {
+    use weavon_ast::Block;
+    use weavon_core::CompatMode;
+
+    for (dpi, width, plain) in [
+        (72, "100px", (1_270_000, 846_666)),
+        (150, "100px", (609_600, 406_400)),
+        (7, "10px", (1_306_285, 870_857)),
+        (7, "100px", (5_334_000, 3_556_000)),
+    ] {
+        let mut options = WriterOptions::default();
+        options.dpi = dpi;
+        let xml = sized_document(
+            vec![Block::Para(vec![
+                sized_image("plain.png", &[("width", width)]),
+                sized_image("odd.png", &[]),
+            ])],
+            &options,
+            CompatMode::Pandoc3_13,
+            None,
+        );
+        assert_eq!(extents(&xml), [plain, (3_205_212, 741_145)], "dpi {dpi}");
+    }
+}
+
+/// Pandoc 3.13 takes the text width for images from the first `w:sectPr` of
+/// the reference document, in document order: the page width less the left
+/// and right margins, divided by 20 and rounded down. Without all three
+/// integers, the width is 420 points. Table grids do not change.
+#[test]
+fn compat_image_text_width_follows_the_first_section_of_the_reference() {
+    use weavon_ast::{Block, Inline};
+    use weavon_core::CompatMode;
+
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let base = super::DocxWriter
+        .write(
+            &Pandoc::default(),
+            &WriterOptions::default(),
+            &mut Context::pure(),
+        )
+        .unwrap();
+    let section = |page: &str, left: &str, right: &str| {
+        format!(
+            r#"<w:sectPr><w:pgSz w:w="{page}" w:h="15840"/><w:pgMar w:left="{left}" w:right="{right}"/></w:sectPr>"#
+        )
+    };
+    let paragraph = format!(
+        "<w:p><w:pPr>{}</w:pPr></w:p>",
+        section("15840", "720", "720")
+    );
+    let cases = [
+        (section("12240", "1440", "1440"), (5_943_600, 4_457_699)),
+        (section("12250", "1450", "1450"), (5_930_900, 4_448_174)),
+        (section(" 12240 ", "1440", "-1440"), (7_772_400, 5_829_299)),
+        (section("12240", "1440", "+1440"), (5_334_000, 4_000_499)),
+        (
+            r#"<w:sectPr><w:pgSz w:w="11906"/></w:sectPr>"#.to_owned(),
+            (5_334_000, 4_000_499),
+        ),
+        (
+            format!("{paragraph}{}", section("12240", "1440", "1440")),
+            (9_144_000, 6_857_999),
+        ),
+        (section("3000", "1440", "1440"), (76_200, 57_149)),
+        // Pandoc writes a negative extent, which Word cannot read.
+        (section("2000", "1440", "1440"), (0, 0)),
+    ];
+    for (body, expected) in cases {
+        let document =
+            format!(r#"<w:document xmlns:w="{W}"><w:body><w:p/>{body}</w:body></w:document>"#);
+        let reference = replace_entry(&base, "word/document.xml", &document);
+        let table = weavon_ast::Table {
+            col_specs: vec![weavon_ast::ColSpec::default(); 2],
+            ..weavon_ast::Table::default()
+        };
+        let xml = sized_document(
+            vec![
+                Block::Para(vec![sized_image("big.png", &[]), Inline::Space]),
+                Block::Table(Box::new(table)),
+            ],
+            &WriterOptions::default(),
+            CompatMode::Pandoc3_13,
+            Some(reference),
+        );
+        assert_eq!(extents(&xml), [expected], "{body}");
+        assert_eq!(grid(&xml), [3960, 3960], "{body}");
+    }
+}
+
+/// Pandoc 3.13 sizes table columns for a text width of 7920 twips and
+/// truncates. When one width is 0 or missing, all columns get the same
+/// width, and the table width is `auto`.
+#[test]
+fn compat_table_grid_matches_pandoc() {
+    use weavon_ast::{Block, ColSpec, ColWidth, Table};
+    use weavon_core::CompatMode;
+
+    let table = |widths: Vec<ColWidth>| {
+        Block::Table(Box::new(Table {
+            col_specs: widths
+                .into_iter()
+                .map(|width| ColSpec {
+                    width,
+                    ..ColSpec::default()
+                })
+                .collect(),
+            ..Table::default()
+        }))
+    };
+    let width = ColWidth::ColWidth;
+    let default = ColWidth::ColWidthDefault;
+    let fixed = r#"<w:tblLayout w:type="fixed" />"#;
+    let auto = r#"<w:tblW w:type="auto" w:w="0" />"#;
+    let cases: Vec<(Vec<ColWidth>, String, Vec<i64>)> = vec![
+        (
+            vec![width(0.3), width(0.7)],
+            format!(r#"<w:tblW w:type="pct" w:w="5000" />{fixed}"#),
+            vec![2376, 5544],
+        ),
+        (
+            vec![width(0.111_111_111_111_111_08); 9],
+            format!(r#"<w:tblW w:type="pct" w:w="5000" />{fixed}"#),
+            vec![879; 9],
+        ),
+        (
+            vec![width(0.333_333); 3],
+            format!(r#"<w:tblW w:type="pct" w:w="5000" />{fixed}"#),
+            vec![2639; 3],
+        ),
+        (vec![default; 17], auto.to_owned(), vec![465; 17]),
+        (
+            vec![width(0.123_45), default],
+            format!("{auto}{fixed}"),
+            vec![3960, 3960],
+        ),
+        (
+            vec![width(0.5), width(0.0)],
+            format!("{auto}{fixed}"),
+            vec![3960, 3960],
+        ),
+        (
+            vec![width(1.5)],
+            format!(r#"<w:tblW w:type="pct" w:w="7500" />{fixed}"#),
+            vec![11880],
+        ),
+        (
+            vec![width(0.0001), width(0.000_09)],
+            format!(r#"<w:tblW w:type="pct" w:w="1" />{fixed}"#),
+            vec![0, 0],
+        ),
+        // Pandoc writes negative widths, which Word cannot read.
+        (
+            vec![width(-0.5), width(-0.5)],
+            format!("{auto}{fixed}"),
+            vec![3960, 3960],
+        ),
+    ];
+    for (widths, properties, expected) in cases {
+        let label = format!("{widths:?}");
+        let xml = sized_document(
+            vec![table(widths)],
+            &WriterOptions::default(),
+            CompatMode::Pandoc3_13,
+            None,
+        );
+        assert!(xml.contains(&properties), "{label}: {xml}");
+        assert_eq!(grid(&xml), expected, "{label}");
+    }
+}
+
+/// In a figure with `n` blocks, Pandoc 3.13 scales each image by `1 / n`: a
+/// missing width becomes `100 / n` percent. Pandoc writes the scaled length
+/// with 5 decimals (rounded half to even) and reads it again, and it rounds
+/// pixels half to even. The grid columns are `7920 / n` twips, rounded down.
+#[test]
+fn compat_figure_images_scale_with_the_number_of_blocks() {
+    use weavon_ast::{Attr, Block, Caption, Inline};
+    use weavon_core::CompatMode;
+
+    let caption = Caption {
+        short: None,
+        long: vec![Block::Plain(vec![Inline::Str("cap".into())])],
+    };
+    let figure = |blocks: Vec<Block>| Block::figure(Attr::default(), caption.clone(), blocks);
+    let plain =
+        |attributes: &[(&str, &str)]| Block::Plain(vec![sized_image("odd.png", attributes)]);
+    let cases: Vec<(Block, Vec<i64>, Vec<Extent>)> = vec![
+        (
+            figure(vec![plain(&[]), plain(&[]), plain(&[])]),
+            vec![2640; 3],
+            vec![(1_777_999, 411_129); 3],
+        ),
+        (
+            figure(vec![plain(&[("width", "1in")]); 3]),
+            vec![2640; 3],
+            vec![(304_796, 70_478); 3],
+        ),
+        (
+            figure(vec![plain(&[("height", "1in")]); 3]),
+            vec![2640; 3],
+            vec![(1_777_999, 411_129); 3],
+        ),
+        (
+            figure(vec![plain(&[("width", "6pc")]); 3]),
+            vec![2640; 3],
+            vec![(304_800, 70_479); 3],
+        ),
+        (
+            figure(vec![plain(&[("width", "101px")]); 2]),
+            vec![3960; 2],
+            vec![(476_250, 110_123); 2],
+        ),
+        (
+            figure(vec![plain(&[("width", "103px")]); 2]),
+            vec![3960; 2],
+            vec![(495_300, 114_528); 2],
+        ),
+        // 0.2% / 3 has the scientific form 6.666666666666667e-2%, so Pandoc
+        // ignores it.
+        (
+            figure(vec![plain(&[("width", "0.2%")]); 3]),
+            vec![2640; 3],
+            vec![(3_205_212, 741_145); 3],
+        ),
+        (
+            figure(vec![Block::Plain(vec![
+                sized_image("odd.png", &[("width", "0.123455in")]),
+                sized_image("odd.png", &[("width", "0.123445in")]),
+                sized_image("odd.png", &[("width", "1.234565cm")]),
+            ])]),
+            vec![7920],
+            vec![(112_891, 26_104), (112_873, 26_099), (444_441, 102_768)],
+        ),
+        (
+            figure(vec![figure(vec![plain(&[]), plain(&[])]), plain(&[])]),
+            vec![3960, 3960, 3960, 3960],
+            vec![
+                (1_333_500, 308_346),
+                (1_333_500, 308_346),
+                (2_667_000, 616_693),
+            ],
+        ),
+        (
+            figure(vec![Block::Para(vec![Inline::Str("t".into())]); 17]),
+            vec![465; 17],
+            vec![],
+        ),
+    ];
+    for (index, (block, columns, expected)) in cases.into_iter().enumerate() {
+        let xml = sized_document(
+            vec![block],
+            &WriterOptions::default(),
+            CompatMode::Pandoc3_13,
+            None,
+        );
+        assert_eq!(grid(&xml), columns, "case {index}");
+        assert_eq!(extents(&xml), expected, "case {index}");
+    }
+}
+
+/// Native mode keeps its own sizes: the resolution without truncation, the
+/// text width of the reference document, and rounding. Only a value outside
+/// the range of `ST_PositiveCoordinate` changes.
+#[test]
+fn native_image_sizes_stay_and_stay_in_range() {
+    use weavon_ast::{Attr, Block, Caption};
+    use weavon_core::CompatMode;
+
+    let xml = sized_document(
+        vec![
+            Block::Para(vec![
+                sized_image("odd.png", &[]),
+                sized_image("odd.png", &[("width", "1em")]),
+                sized_image("odd.png", &[("width", "1in"), ("height", "99999999999in")]),
+            ]),
+            Block::figure(
+                Attr::default(),
+                Caption::default(),
+                vec![Block::Plain(vec![sized_image("odd.png", &[])]); 2],
+            ),
+        ],
+        &WriterOptions::default(),
+        CompatMode::Native,
+        None,
+    );
+    assert_eq!(
+        extents(&xml),
+        [
+            (3_172_268, 733_527),
+            (3_172_268, 733_527),
+            (914_400, MAX_EMU),
+            (3_172_268, 733_527),
+            (3_172_268, 733_527),
+        ]
+    );
+    assert_eq!(grid(&xml), [3960, 3960]);
+}

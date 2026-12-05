@@ -181,11 +181,22 @@ fn jpeg_size(bytes: &[u8]) -> Option<ImageSize> {
             _ => {
                 let length = usize::from(u16::from_be_bytes(take(rest, 0)?));
                 let segment = rest.get(..length)?.get(2..)?;
-                if marker == 0xe0 && segment.starts_with(b"JFIF\0") && segment.get(7) == Some(&1) {
-                    dpi = (
-                        u16::from_be_bytes(take(segment, 8)?).into(),
-                        u16::from_be_bytes(take(segment, 10)?).into(),
-                    );
+                if marker == 0xe0 && segment.starts_with(b"JFIF\0") {
+                    // The unit is dots per inch (1) or dots per centimeter
+                    // (2). Pandoc 3.13 divides integers, so 59 dots per
+                    // centimeter is 149 dpi.
+                    let factor = match segment.get(7) {
+                        Some(1) => Some((1, 1)),
+                        Some(2) => Some((254, 100)),
+                        _ => None,
+                    };
+                    if let Some((multiplier, divisor)) = factor {
+                        let density = |offset| -> Option<u32> {
+                            let value = u32::from(u16::from_be_bytes(take(segment, offset)?));
+                            Some(value * multiplier / divisor)
+                        };
+                        dpi = (density(8)?, density(10)?);
+                    }
                 } else if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
                     size = Some(ImageSize::pixels(
                         u16::from_be_bytes(take(segment, 3)?).into(),
@@ -500,6 +511,10 @@ mod tests {
         let mut jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x01\x2c\x00\x96\x00\x00\xff\xc2\x00\x0b\x08\x00\x0a\x00\x14\x01\x01\x11\x00\xff\xd9".to_vec();
         check(&jpeg, ImageType::Jpeg, 20, 10, (300, 150));
         jpeg[13] = 2;
+        check(&jpeg, ImageType::Jpeg, 20, 10, (762, 381));
+        jpeg[13] = 0;
+        check(&jpeg, ImageType::Jpeg, 20, 10, (72, 72));
+        jpeg[13] = 3;
         check(&jpeg, ImageType::Jpeg, 20, 10, (72, 72));
     }
 

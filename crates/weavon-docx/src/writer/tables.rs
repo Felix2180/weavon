@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use weavon_ast::{Alignment, Attr, Block, Caption, ColWidth, Inline, Row, Table};
+use weavon_ast::{Alignment, Attr, Block, Caption, ColWidth, Inline, Row, Table, Target};
 use weavon_core::shared::stringify_blocks;
 use weavon_core::{CaptionPosition, Error, Extension, Result, Term};
 
@@ -41,6 +41,13 @@ impl Renderer<'_> {
             .col_specs
             .iter()
             .any(|spec| matches!(spec.width, ColWidth::ColWidth(_)));
+        // Pandoc 3.13 gives all columns the same width when one width is 0
+        // or missing. A negative or infinite width counts as 0 here: Pandoc
+        // writes a negative width, which Word cannot read.
+        let equal = !self.native
+            && table.col_specs.iter().any(|spec| {
+                !matches!(spec.width, ColWidth::ColWidth(width) if width.is_finite() && width > 0.0)
+            });
         // Native mode takes a missing `custom-style` from the metadata field
         // `default-table-style`.
         let style = table
@@ -58,13 +65,13 @@ impl Renderer<'_> {
                 .unwrap_or_else(|| self.styles.id(Kind::Table, "Table")),
         );
         tbl.raw("\" />");
-        if fixed {
+        if fixed && !equal {
             let total: f64 = table
                 .col_specs
                 .iter()
                 .filter_map(|spec| match spec.width {
-                    ColWidth::ColWidth(width) => Some(width),
-                    ColWidth::ColWidthDefault => None,
+                    ColWidth::ColWidth(width) if width.is_finite() && width >= 0.0 => Some(width),
+                    _ => None,
                 })
                 .sum();
             let _ = write!(
@@ -72,6 +79,8 @@ impl Renderer<'_> {
                 r#"<w:tblW w:type="pct" w:w="{}" /><w:tblLayout w:type="fixed" />"#,
                 (total * 5000.0).round_ties_even() as i64
             );
+        } else if fixed {
+            tbl.raw(r#"<w:tblW w:type="auto" w:w="0" /><w:tblLayout w:type="fixed" />"#);
         } else {
             tbl.raw(r#"<w:tblW w:type="auto" w:w="0" />"#);
         }
@@ -89,19 +98,22 @@ impl Renderer<'_> {
         }
         tbl.raw("</w:tblPr><w:tblGrid>");
         for column in &table.col_specs {
-            let fraction = match column.width {
-                ColWidth::ColWidth(width) if width.is_finite() && width >= 0.0 => width.min(1.0),
-                _ => 1.0 / cols as f64,
-            };
-            // Pandoc sizes table columns for a fixed text width of 7920
-            // twips; the page of the reference document changes only images.
             let width = if self.native {
-                self.width as f64
+                let fraction = match column.width {
+                    ColWidth::ColWidth(width) if width.is_finite() && width >= 0.0 => {
+                        width.min(1.0)
+                    }
+                    _ => 1.0 / cols as f64,
+                };
+                (fraction * self.width as f64).round()
             } else {
-                7920.0
+                let fraction = match column.width {
+                    ColWidth::ColWidth(width) if !equal => width,
+                    _ => 1.0 / cols as f64,
+                };
+                pandoc_grid_width(fraction)
             };
-            let width = (fraction * width).round() as i64;
-            let _ = write!(tbl, "<w:gridCol w:w=\"{width}\" />");
+            let _ = write!(tbl, "<w:gridCol w:w=\"{}\" />", width as i64);
         }
         tbl.raw("</w:tblGrid>");
         let mut active = vec![Span::default(); cols];
@@ -281,39 +293,24 @@ impl Renderer<'_> {
             content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
             content.escaped(self.styles.id(Kind::Table, "FigureTable"));
             content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr><w:tblGrid>"#);
-            let width = (self.width as f64 / blocks.len().max(1) as f64).round() as i64;
+            let fraction = 1.0 / blocks.len().max(1) as f64;
+            let width = if self.native {
+                (self.width as f64 / blocks.len().max(1) as f64).round()
+            } else {
+                pandoc_grid_width(fraction)
+            };
             for _ in blocks {
-                let _ = write!(content, "<w:gridCol w:w=\"{width}\" />");
+                let _ = write!(content, "<w:gridCol w:w=\"{}\" />", width as i64);
             }
             content.raw("</w:tblGrid>");
-            if !blocks.is_empty() {
-                content.raw("<w:tr>");
-                for block in blocks {
-                    open_cell(&mut content, 1, None);
-                    let mut cell_flow = Flow {
-                        style: matches!(block, Block::Plain(_)).then_some("Compact"),
-                        alignment: Some("center"),
-                        run: flow.run,
-                        bidi: flow.bidi,
-                        ..Flow::default()
-                    };
-                    self.first = true;
-                    if let Some((alt, target)) = missing_image {
-                        self.open_paragraph(&mut content, &mut cell_flow, None);
-                        self.image_description(&mut content, alt, target, flow.run, depth + 3)?;
-                        content.raw("</w:p>");
-                    } else {
-                        self.cell_content(
-                            &mut content,
-                            std::slice::from_ref(block),
-                            cell_flow,
-                            depth + 1,
-                        )?;
-                    }
-                    content.raw("</w:tc>");
-                }
-                content.raw("</w:tr>");
+            if !self.native {
+                self.figure_scales.push(fraction);
             }
+            let row = self.figure_row(&mut content, blocks, missing_image, flow, depth);
+            if !self.native {
+                self.figure_scales.pop();
+            }
+            row?;
             content.raw("</w:tbl>");
         }
         let mut label = out.fragment();
@@ -328,6 +325,42 @@ impl Renderer<'_> {
         }
         block_bookmark_end(out, bookmark);
         self.first = true;
+        Ok(())
+    }
+
+    /// Writes the row of a figure table: one cell for each block.
+    fn figure_row(
+        &mut self,
+        content: &mut Xml,
+        blocks: &[Block],
+        missing_image: Option<(&[Inline], &Target)>,
+        flow: Flow<'_>,
+        depth: usize,
+    ) -> Result<()> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        content.raw("<w:tr>");
+        for block in blocks {
+            open_cell(content, 1, None);
+            let mut cell_flow = Flow {
+                style: matches!(block, Block::Plain(_)).then_some("Compact"),
+                alignment: Some("center"),
+                run: flow.run,
+                bidi: flow.bidi,
+                ..Flow::default()
+            };
+            self.first = true;
+            if let Some((alt, target)) = missing_image {
+                self.open_paragraph(content, &mut cell_flow, None);
+                self.image_description(content, alt, target, flow.run, depth + 3)?;
+                content.raw("</w:p>");
+            } else {
+                self.cell_content(content, std::slice::from_ref(block), cell_flow, depth + 1)?;
+            }
+            content.raw("</w:tc>");
+        }
+        content.raw("</w:tr>");
         Ok(())
     }
 
@@ -579,6 +612,18 @@ fn span_width(value: i64, available: usize, minimum: i64) -> usize {
     usize::try_from(value.max(minimum))
         .unwrap_or(usize::MAX)
         .min(available)
+}
+
+/// Returns the width in twips of a grid column as Pandoc 3.13 writes it: a
+/// fraction of a fixed text width of 7920 twips, rounded down. The page of
+/// the reference document changes only images.
+fn pandoc_grid_width(fraction: f64) -> f64 {
+    let width = (fraction * 7920.0).floor();
+    if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn table_limit() -> Error {
