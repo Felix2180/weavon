@@ -115,6 +115,10 @@ pub(super) mod rules {
         let mut tags = 0usize;
         check()?;
         while let Some(offset) = xml.get(at..).and_then(|rest| rest.find('<')) {
+            tags += 1;
+            if tags.is_multiple_of(TAGS_PER_CHECK) {
+                check()?;
+            }
             let start = at + offset;
             let rest = &xml[start..];
             if rest.starts_with("<!--") {
@@ -131,10 +135,6 @@ pub(super) mod rules {
             }
             let end = tag_end(bytes, start + 1);
             at = end + 1;
-            tags += 1;
-            if tags.is_multiple_of(TAGS_PER_CHECK) {
-                check()?;
-            }
             let inner = &xml[start + 1..end.min(xml.len())];
             if inner.starts_with('!') {
                 continue;
@@ -159,6 +159,7 @@ pub(super) mod rules {
                 visit(name, &inner[name_end..]);
             }
         }
+        check()?;
         Ok(())
     }
 

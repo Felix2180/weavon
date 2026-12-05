@@ -22,7 +22,6 @@ weavon-markdown = { workspace = true, optional = true }
 weavon-native = { workspace = true, optional = true }
 weavon-citeproc = { workspace = true, optional = true }
 weavon-html-reader = { workspace = true, optional = true }
-weavon-archive = { workspace = true, optional = true }
 weavon-tagsoup = { workspace = true, optional = true }
 weavon-commonmark = { workspace = true, optional = true }
 weavon-latex-reader = { workspace = true, optional = true }

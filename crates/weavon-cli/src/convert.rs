@@ -1536,6 +1536,11 @@ fn convert(
         // When no step changed the document, the writer replays the source
         // package, so the comments, changes and drawings of the package stay.
         let replayed = writer_options.reference_doc.is_none()
+            && settings.extract_media.is_none()
+            && settings.slide_level.is_none()
+            && settings.template.is_none()
+            && !writer_options.table_of_contents
+            && !writer_options.number_sections
             && read_state.is_some_and(|(hash, meta)| {
                 hash == weavon::OfficeShadow::hash_blocks(&doc.blocks) && meta == doc.meta
             });

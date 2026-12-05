@@ -281,11 +281,13 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         long: "optimize-assets",
         short: None,
         value: None,
+        optional: false,
     },
     NativeDef {
         long: "max-image-width",
         short: None,
         value: Some("PX"),
+        optional: false,
     },
 ];
 
