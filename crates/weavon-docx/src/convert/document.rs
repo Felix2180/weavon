@@ -6,7 +6,10 @@ use weavon_core::{Extension, Extensions, ReaderOptions};
 
 use super::formatting::{trim_para_edges, trim_para_edges_in_place};
 
-pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
+/// Moves the leading metadata paragraphs (`Title`, `Author` and so on) into
+/// the metadata. With `keep_heading_edges` (Pandoc 3.13 mode), their edge
+/// spaces stay, as the edge spaces of headings do.
+pub(super) fn extract_metadata(blocks: &mut Vec<Block>, keep_heading_edges: bool) -> Meta {
     let mut meta = Meta::default();
     let mut authors: Vec<MetaValue> = Vec::new();
     let mut consumed = 0usize;
@@ -23,6 +26,7 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
             break;
         };
         let inlines = match inner.first() {
+            Some(Block::Para(inls)) if keep_heading_edges => inls.clone(),
             Some(Block::Para(inls)) => trim_para_edges(inls.clone()),
             _ => Vec::new(),
         };
@@ -61,71 +65,76 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>) -> Meta {
         }
     }
 
-    trim_all_block_edges(blocks);
+    trim_all_block_edges(blocks, keep_heading_edges);
     meta
 }
 
-pub(super) fn trim_all_block_edges(blocks: &mut [Block]) {
+/// Removes the spaces and line breaks at the start and end of each
+/// paragraph, also in nested blocks. Headings keep them when
+/// `keep_heading_edges` is true (Pandoc 3.13 mode).
+pub(super) fn trim_all_block_edges(blocks: &mut [Block], keep_heading_edges: bool) {
     for block in blocks.iter_mut() {
         match block {
             Block::Para(inls) | Block::Plain(inls) => {
                 trim_para_edges_in_place(inls);
             }
             Block::Header(b) => {
-                let (_, _, inls) = &mut **b;
-                trim_para_edges_in_place(inls);
+                if !keep_heading_edges {
+                    let (_, _, inls) = &mut **b;
+                    trim_para_edges_in_place(inls);
+                }
             }
-            Block::BlockQuote(bs) => trim_all_block_edges(bs),
+            Block::BlockQuote(bs) => trim_all_block_edges(bs, keep_heading_edges),
             Block::Div(b) => {
                 let (_, bs) = &mut **b;
-                trim_all_block_edges(bs)
+                trim_all_block_edges(bs, keep_heading_edges)
             }
             Block::Figure(b) => {
                 let (_, cap, bs) = &mut **b;
-                trim_all_block_edges(&mut cap.long);
-                trim_all_block_edges(bs);
+                trim_all_block_edges(&mut cap.long, keep_heading_edges);
+                trim_all_block_edges(bs, keep_heading_edges);
             }
             Block::BulletList(items) => {
                 for item in items {
-                    trim_all_block_edges(item);
+                    trim_all_block_edges(item, keep_heading_edges);
                 }
             }
             Block::OrderedList(b) => {
                 let (_, items) = &mut **b;
                 for item in items {
-                    trim_all_block_edges(item);
+                    trim_all_block_edges(item, keep_heading_edges);
                 }
             }
             Block::DefinitionList(entries) => {
                 for (term, defs) in entries {
                     trim_para_edges_in_place(term);
                     for def in defs {
-                        trim_all_block_edges(def);
+                        trim_all_block_edges(def, keep_heading_edges);
                     }
                 }
             }
             Block::Table(table) => {
-                trim_all_block_edges(&mut table.caption.long);
+                trim_all_block_edges(&mut table.caption.long, keep_heading_edges);
                 for row in &mut table.head.rows {
                     for cell in &mut row.cells {
-                        trim_all_block_edges(&mut cell.content);
+                        trim_all_block_edges(&mut cell.content, keep_heading_edges);
                     }
                 }
                 for body in &mut table.bodies {
                     for row in &mut body.head {
                         for cell in &mut row.cells {
-                            trim_all_block_edges(&mut cell.content);
+                            trim_all_block_edges(&mut cell.content, keep_heading_edges);
                         }
                     }
                     for row in &mut body.body {
                         for cell in &mut row.cells {
-                            trim_all_block_edges(&mut cell.content);
+                            trim_all_block_edges(&mut cell.content, keep_heading_edges);
                         }
                     }
                 }
                 for row in &mut table.foot.rows {
                     for cell in &mut row.cells {
-                        trim_all_block_edges(&mut cell.content);
+                        trim_all_block_edges(&mut cell.content, keep_heading_edges);
                     }
                 }
             }
@@ -329,12 +338,10 @@ fn assign_heading_ids_block(
                     scratch,
                 );
             }
+            // Pandoc keeps the spaces that were next to the anchors.
             let mut found_anchors = Vec::new();
             if has_anchors {
                 strip_anchors_recursive(inlines, &mut found_anchors);
-                if !found_anchors.is_empty() {
-                    *inlines = trim_para_edges(std::mem::take(inlines));
-                }
             }
 
             if auto_ids && attr.id.is_empty() {
@@ -953,5 +960,6 @@ fn prune_unreferenced_anchors(blocks: &mut [Block], referenced: &HashSet<Text>) 
     for block in blocks.iter_mut() {
         weavon_ast::walk::walk_mut(block, &mut pruner);
     }
-    trim_all_block_edges(blocks);
+    // Only Pandoc 3.13 mode prunes anchors, and Pandoc keeps heading edges.
+    trim_all_block_edges(blocks, true);
 }

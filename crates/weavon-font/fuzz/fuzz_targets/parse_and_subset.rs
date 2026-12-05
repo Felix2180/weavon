@@ -5,8 +5,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use weavon_font::{
-    Direction, Face, FaceData, FontLimits, FontStack, GlyphId, GlyphSet, PathSink, shape,
-    subset_truetype,
+    Collection, Direction, Face, FaceData, FaceStyle, FontLimits, FontStack, GlyphId, GlyphSet,
+    PathSink, shape, subset_truetype,
 };
 
 /// A sink that drops all segments.
@@ -23,6 +23,8 @@ impl PathSink for Null {
 /// Small limits keep each run fast.
 const LIMITS: FontLimits = FontLimits {
     max_font_bytes: 1 << 20,
+    max_collection_bytes: 1 << 20,
+    max_collection_faces: 16,
     max_glyphs: 4096,
     max_composite_depth: 8,
     max_table_count: 64,
@@ -31,9 +33,20 @@ const LIMITS: FontLimits = FontLimits {
 const TEXT: &str = "Aé Ω∑ אב سلام لا ﬁ 日本";
 
 fuzz_target!(|data: &[u8]| {
+    if let Ok(collection) = Collection::parse(data, &LIMITS) {
+        for index in 0..collection.len() {
+            let _ = collection.face(index);
+        }
+        let _ = collection.best_match(FaceStyle::BOLD);
+    }
     let Ok(face) = Face::parse(data, &LIMITS) else {
         return;
     };
+    let _ = face.style();
+    let _ = face.cid_map();
+    if let Ok(sfnt) = face.standalone_sfnt() {
+        let _ = Face::parse(&sfnt, &LIMITS);
+    }
     let _ = face.metrics();
     let _ = face.family_name();
     let _ = face.postscript_name();

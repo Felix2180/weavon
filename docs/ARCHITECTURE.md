@@ -237,7 +237,10 @@ Each method has a default body that returns an error of the kind
 `NativeHost` uses the real system; it keeps environment changes in a table
 of the program and gives them to `run_process`. `PureHost` answers from its
 file map and its environment map. The `--sandbox` host of the program reads
-only the files that the command line names. ADR 18 lists the methods.
+only the files that the command line names. For the embedded PDF engine,
+these include the font files of `-V` and `-M` values of `mainfont`,
+`monofont`, `CJKmainfont` and `pdf-font`, but never a font path in the
+metadata of the document. ADR 18 lists the methods.
 
 `weavon-core` has three more hosts in `crates/weavon-core/src/context/`:
 

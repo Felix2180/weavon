@@ -229,7 +229,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let shadow = conv.shadow.take();
 
     let pre_metadata_len = blocks.len();
-    let mut meta = extract_metadata(&mut blocks);
+    let mut meta = extract_metadata(&mut blocks, !native);
     let meta_blocks = pre_metadata_len - blocks.len();
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
@@ -562,6 +562,15 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn empty_paragraphs(&self) -> bool {
         self.shadow.is_some() || self.options.extensions.contains(Extension::EmptyParagraphs)
+    }
+
+    /// Returns true when the reader keeps the spaces and line breaks at the
+    /// start and end of a heading and of a leading metadata paragraph
+    /// (`Title`, `Author` and so on), and keeps such a paragraph when it has
+    /// nothing else. Pandoc 3.13 does this; it trims only body paragraphs.
+    /// Native mode trims all of them.
+    fn keep_heading_edges(&self) -> bool {
+        !self.context.compat_mode().is_native()
     }
 
     fn citations_enabled(&self) -> bool {

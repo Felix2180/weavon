@@ -36,7 +36,7 @@ use weavon_core::{Context, Diagnostic, Error, Result, WriterOptions};
 
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
 
-use font::{Fonts, Role};
+use font::{FontFile, Fonts, Role};
 use latex_boundary::Macros;
 
 /// The error code of [`PdfFallbackMode::Document`]: the document has raw
@@ -345,8 +345,10 @@ fn clean_texts(texts: Vec<String>) -> Vec<String> {
 /// enable an external LaTeX engine. The metadata fields `pdf-preset`,
 /// `pdf-standard`, `pdf-css`, `pdf-columns` and `header-includes` (geometry, packages and
 /// `\newcommand` macros) apply when the options leave them open. In native
-/// mode, `mainfont`, `monofont` and `pdf-font` paths of `.ttf` and `.otf`
-/// files and the font packs of the user data directory extend the fonts. A
+/// mode, `mainfont`, `monofont`, `CJKmainfont` and `pdf-font` paths of
+/// `.ttf`, `.otf`, `.ttc` and `.otc` files (with an optional `#N` face index
+/// for a collection) and the font packs of the user data directory extend
+/// the fonts. A
 /// glyph that no font has gives `W_PDF_GLYPH_MISSING`, a script that needs
 /// a complex shaper gives `W_PDF_SCRIPT_NEEDS_SHAPER`, a formula that does
 /// not lay out gives `W_PDF_MATH_FALLBACK`, and raw HTML that the engine
@@ -504,9 +506,66 @@ fn header_includes(doc: &Pandoc, writer_options: Option<&WriterOptions>) -> Vec<
 }
 
 /// Returns `true` for a path of a TrueType or OpenType font file.
-fn is_font_path(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [".ttf", ".otf"].iter().any(|ext| lower.ends_with(ext))
+/// The template variables and metadata fields that name font files for the
+/// embedded engine, in the order of the fallback chain: `mainfont` (the
+/// main face; a collection also gives its bold face), `monofont` (the
+/// monospaced face), `CJKmainfont` and `pdf-font` (fallback faces).
+pub const EMBEDDED_FONT_FIELDS: [&str; 4] = ["mainfont", "monofont", "CJKmainfont", "pdf-font"];
+
+/// The font file extensions that the embedded engine reads.
+const FONT_EXTENSIONS: [&str; 4] = [".ttf", ".otf", ".ttc", ".otc"];
+
+/// Reads a font file value: a path that ends with `.ttf`, `.otf`, `.ttc`
+/// or `.otc` (in any case), and for a collection an optional `#N` face
+/// index, for example `msyh.ttc#1`. A value without such an extension, for
+/// example the font name `Noto Serif`, is not a file.
+fn font_file(value: &str) -> Option<FontFile> {
+    let is_font = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        FONT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+    };
+    if let Some((path, index)) = value.rsplit_once('#')
+        && !index.is_empty()
+        && index.len() <= 5
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && is_font(path)
+        && let Ok(index) = index.parse()
+    {
+        return Some(FontFile {
+            path: path.to_owned(),
+            index: Some(index),
+        });
+    }
+    is_font(value).then(|| FontFile {
+        path: value.to_owned(),
+        index: None,
+    })
+}
+
+/// Returns the path of the font file that a value of one of
+/// [`EMBEDDED_FONT_FIELDS`] names, as the embedded engine reads it: the
+/// spaces are normalized and a `#N` face index is removed. Returns `None`
+/// for a value that is not a font file, for example a font name.
+///
+/// A host that limits file access, such as the `--sandbox` host of the
+/// command line, uses this function to permit the font files that the
+/// caller names.
+///
+/// ```
+/// use weavon_pdf::embedded_font_path;
+///
+/// assert_eq!(embedded_font_path("/fonts/msyh.ttc#1").as_deref(), Some("/fonts/msyh.ttc"));
+/// assert_eq!(embedded_font_path("Noto Serif"), None);
+/// ```
+pub fn embedded_font_path(value: &str) -> Option<String> {
+    let clean = clean_texts(vec![value.to_owned()]).into_iter().next()?;
+    font_file(&clean).map(|file| file.path)
+}
+
+/// Returns the paths of the font packs that the embedded engine reads from
+/// the user data folder (`<dir>/fonts/<pack>`), in fallback order.
+pub fn embedded_font_pack_paths(user_data_dir: &str) -> Vec<String> {
+    font::font_pack_paths(user_data_dir)
 }
 
 /// Reads the metadata settings of the new features and renders.
@@ -771,16 +830,18 @@ fn render(
     ];
 
     let mut explicit = Vec::new();
-    for (name, role) in [
-        ("mainfont", Role::Main),
-        ("monofont", Role::Mono),
-        ("pdf-font", Role::Fallback),
-    ] {
-        for path in lookup(name) {
-            if is_font_path(&path) {
-                explicit.push((role, path));
-            }
-        }
+    for name in EMBEDDED_FONT_FIELDS {
+        let role = match name {
+            "mainfont" => Role::Main,
+            "monofont" => Role::Mono,
+            _ => Role::Fallback,
+        };
+        explicit.extend(
+            lookup(name)
+                .iter()
+                .filter_map(|value| font_file(value))
+                .map(|file| (role, file)),
+        );
     }
     let fonts = Fonts::load(context, &explicit)?;
 

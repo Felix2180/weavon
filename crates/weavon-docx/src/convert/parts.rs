@@ -326,7 +326,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         );
         self.active_notes[kind as usize].remove(id);
         let mut blocks = self.build_blocks(parsed?, false, false)?;
-        trim_all_block_edges(&mut blocks);
+        trim_all_block_edges(&mut blocks, self.keep_heading_edges());
         if !blocks.is_empty() {
             self.has_notes = true;
         }
@@ -404,7 +404,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let items = res?;
 
         let mut blocks = self.build_blocks(items, false, true)?;
-        trim_all_block_edges(&mut blocks);
+        trim_all_block_edges(&mut blocks, self.keep_heading_edges());
         let mut out = Vec::new();
         for (idx, block) in blocks.into_iter().enumerate() {
             if idx > 0 && !out.is_empty() {

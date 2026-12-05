@@ -568,3 +568,137 @@ fn a_font_pack_file_in_the_data_folder_gives_the_cjk_glyphs() {
     fs::write(fonts.join("NanumGothic-Regular.ttf"), synthetic_cjk_font()).unwrap();
     assert_synthetic_font_embeds(&fixture, &[]);
 }
+
+/// Joins single fonts into a font collection (`ttcf` version 1.0). The
+/// table offsets of each font change to offsets from the start of the
+/// collection file, as the format requires.
+fn font_collection(fonts: &[&[u8]]) -> Vec<u8> {
+    let mut header = b"ttcf\0\x01\0\0".to_vec();
+    header.extend(u32::try_from(fonts.len()).unwrap().to_be_bytes());
+    let mut base = 12 + 4 * fonts.len();
+    let mut body = Vec::new();
+    for font in fonts {
+        header.extend(u32::try_from(base).unwrap().to_be_bytes());
+        let mut copy = font.to_vec();
+        let tables = usize::from(u16::from_be_bytes([copy[4], copy[5]]));
+        for i in 0..tables {
+            let pos = 12 + 16 * i + 8;
+            let offset =
+                u32::from_be_bytes([copy[pos], copy[pos + 1], copy[pos + 2], copy[pos + 3]]);
+            let moved = offset + u32::try_from(base).unwrap();
+            copy[pos..pos + 4].copy_from_slice(&moved.to_be_bytes());
+        }
+        base += copy.len();
+        body.extend(copy);
+    }
+    header.extend(body);
+    header
+}
+
+const COUSINE: &[u8] = include_bytes!("../../weavon-data/data/fonts/cousine-regular.ttf");
+
+#[test]
+fn sandbox_reads_a_font_collection_face_that_the_command_line_names() {
+    let fixture = Fixture::new("sandbox-ttc");
+    let font = fixture.path("fonts.ttc");
+    let synthetic = synthetic_cjk_font();
+    fs::write(&font, font_collection(&[COUSINE, &synthetic])).unwrap();
+    let variable = format!("CJKmainfont={}#1", font.display());
+    assert_synthetic_font_embeds(&fixture, &["--sandbox", "-V", &variable]);
+}
+
+#[test]
+fn sandbox_reads_single_font_files_that_v_or_m_names() {
+    let fixture = Fixture::new("sandbox-ttf");
+    let font = fixture.path("synthetic.ttf");
+    fs::write(&font, synthetic_cjk_font()).unwrap();
+    let value = format!("pdf-font={}", font.display());
+    assert_synthetic_font_embeds(&fixture, &["--sandbox", "-V", &value]);
+    assert_synthetic_font_embeds(&fixture, &["--sandbox", "-M", &value]);
+}
+
+/// Writes `cjk.md` with YAML front matter and the synthetic characters.
+fn write_document(fixture: &Fixture, front_matter: &str) {
+    let text: String = SYNTHETIC_CHARS.iter().collect();
+    fs::write(
+        fixture.path("cjk.md"),
+        format!("---\n{front_matter}---\n\n{text}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn sandbox_blocks_font_paths_in_the_document_metadata() {
+    let fixture = Fixture::new("sandbox-front-matter");
+    let font = fixture.path("synthetic.ttf");
+    fs::write(&font, synthetic_cjk_font()).unwrap();
+    write_document(&fixture, &format!("pdf-font: {}\n", font.display()));
+
+    // Without the sandbox, the path in the document loads: it is valid.
+    let output = fixture.convert(&[]);
+    assert_eq!(stderr(&output), "");
+    let pdf = fs::read(fixture.path("out.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains(SYNTHETIC_NAME));
+
+    // With the sandbox, the document cannot permit its own font file.
+    let output = fixture.convert(&["--sandbox"]);
+    let errors = stderr(&output);
+    assert!(output.status.success(), "{errors}");
+    assert!(errors.contains("W_PDF_FONT_UNAVAILABLE"), "{errors}");
+    assert!(errors.contains("not found or not permitted"), "{errors}");
+    assert!(errors.contains("With --sandbox"), "{errors}");
+    assert!(errors.contains("W_PDF_GLYPH_MISSING"), "{errors}");
+    let pdf = fs::read(fixture.path("out.pdf")).unwrap();
+    assert!(!String::from_utf8_lossy(&pdf).contains(SYNTHETIC_NAME));
+}
+
+#[test]
+fn sandbox_font_permission_does_not_extend_to_other_document_paths() {
+    let fixture = Fixture::new("sandbox-other-paths");
+    let font = fixture.path("synthetic.ttf");
+    fs::write(&font, synthetic_cjk_font()).unwrap();
+    let link = fixture.path("link.ttf");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&font, &link).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(&font, &link).unwrap();
+    fs::write(fixture.path("secret.png"), b"not public").unwrap();
+    // The caller permits `synthetic.ttf` as `mainfont`. The document names
+    // another path to the same file (a link) as `pdf-font`, and an image.
+    let text: String = SYNTHETIC_CHARS.iter().collect();
+    fs::write(
+        fixture.path("cjk.md"),
+        format!(
+            "---\npdf-font: {}\n---\n\n{text}\n\n![secret]({})\n",
+            link.display(),
+            fixture.path("secret.png").display()
+        ),
+    )
+    .unwrap();
+    let variable = format!("mainfont={}", COUSINE_PATH);
+    let output = fixture.convert(&["--sandbox", "-V", &variable]);
+    let errors = stderr(&output);
+    assert!(output.status.success(), "{errors}");
+    assert!(
+        errors.contains(&format!("cannot load the font file {}", link.display())),
+        "{errors}"
+    );
+    assert!(errors.contains("W_PDF_GLYPH_MISSING"), "{errors}");
+    assert!(
+        errors.contains("withBinaryFile: does not exist"),
+        "{errors}"
+    );
+    let pdf = fs::read(fixture.path("out.pdf")).unwrap();
+    let body = String::from_utf8_lossy(&pdf);
+    assert!(body.contains("+Cousine-Regular"), "the caller font loads");
+    assert!(
+        !body.contains(SYNTHETIC_NAME),
+        "the document font does not load"
+    );
+}
+
+/// The path of the Cousine font in the source tree.
+const COUSINE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../weavon-data/data/fonts/cousine-regular.ttf"
+);

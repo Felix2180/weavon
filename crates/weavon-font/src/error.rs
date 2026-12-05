@@ -8,8 +8,13 @@ use std::fmt;
 /// normal fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FontLimits {
-    /// The maximum size of the font file in bytes.
+    /// The maximum size of a single font file in bytes.
     pub max_font_bytes: usize,
+    /// The maximum size of a font collection file (`.ttc`, `.otc`) in bytes.
+    /// A collection holds several faces, so it can be larger than one font.
+    pub max_collection_bytes: usize,
+    /// The maximum number of faces in a font collection (`numFonts`).
+    pub max_collection_faces: u32,
     /// The maximum number of glyphs (`maxp.numGlyphs`).
     pub max_glyphs: u16,
     /// The maximum nesting depth of composite glyphs.
@@ -22,6 +27,8 @@ impl Default for FontLimits {
     fn default() -> Self {
         Self {
             max_font_bytes: 32 * 1024 * 1024,
+            max_collection_bytes: 256 * 1024 * 1024,
+            max_collection_faces: 1024,
             max_glyphs: u16::MAX,
             max_composite_depth: 16,
             max_table_count: 256,
@@ -32,7 +39,8 @@ impl Default for FontLimits {
 /// A font parsing or subsetting error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FontError {
-    /// The font file is larger than [`FontLimits::max_font_bytes`].
+    /// The font file is larger than [`FontLimits::max_font_bytes`], or the
+    /// collection file is larger than [`FontLimits::max_collection_bytes`].
     TooLarge {
         /// The size of the font file.
         len: usize,
@@ -41,8 +49,18 @@ pub enum FontError {
     },
     /// The first four bytes are not a known SFNT version.
     BadMagic(u32),
-    /// The file is a font collection, which the parser does not read.
-    Collection,
+    /// The header of a font collection (`ttcf`) is not valid.
+    BadCollection(&'static str),
+    /// A font collection has more faces than
+    /// [`FontLimits::max_collection_faces`].
+    TooManyFaces(u32),
+    /// The requested face index is not smaller than the number of faces.
+    FaceIndexOutOfRange {
+        /// The requested index.
+        index: usize,
+        /// The number of faces in the file.
+        count: usize,
+    },
     /// The table directory has more tables than [`FontLimits::max_table_count`].
     TooManyTables(u16),
     /// The font has more glyphs than [`FontLimits::max_glyphs`].
@@ -95,7 +113,12 @@ impl fmt::Display for FontError {
                 )
             }
             Self::BadMagic(v) => write!(f, "unknown SFNT version 0x{v:08X}"),
-            Self::Collection => f.write_str("font collections are not supported"),
+            Self::BadCollection(reason) => write!(f, "font collection is not valid: {reason}"),
+            Self::TooManyFaces(n) => write!(f, "font collection has {n} faces, which is too many"),
+            Self::FaceIndexOutOfRange { index, count } => write!(
+                f,
+                "face index {index} is out of range: the file has {count} faces"
+            ),
             Self::TooManyTables(n) => write!(f, "font has {n} tables, which is too many"),
             Self::TooManyGlyphs(n) => write!(f, "font has {n} glyphs, which is too many"),
             Self::MissingTable(t) => write!(f, "required table '{}' is missing", tag_text(t)),

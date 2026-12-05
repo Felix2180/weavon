@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::subset::{build_cmap, build_sfnt};
 use crate::*;
 
+mod collection;
+
 fn u16s(values: &[u16]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_be_bytes()).collect()
 }

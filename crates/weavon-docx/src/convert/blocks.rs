@@ -163,10 +163,18 @@ impl<'a, 'b> Converter<'a, 'b> {
                 continue;
             }
 
-            // `trim_para_edges` gives an empty list.
+            // `trim_para_edges` gives an empty list. Pandoc 3.13 keeps such
+            // a heading (it counts for the identifiers of later headings)
+            // and such a leading metadata paragraph.
             if p.inlines
                 .iter()
                 .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
+                && !(self.keep_heading_edges()
+                    && !p.rule
+                    && (heading_info(&p.style_names).is_some()
+                        || (allow_meta
+                            && meta_style_key(&p.style_names).is_some()
+                            && blocks.iter().all(is_meta_div))))
             {
                 let rule = p.rule;
                 blocks.extend(take_extra(&mut merged, idx));
@@ -771,6 +779,11 @@ fn is_blockquote_para(p: &ParsedPara) -> bool {
 #[inline(always)]
 fn meta_style_key(names: &StyleNames) -> Option<&'static str> {
     names.meta_key()
+}
+
+/// Returns true for the `__docx_meta` division of a metadata paragraph.
+fn is_meta_div(block: &Block) -> bool {
+    matches!(block, Block::Div(b) if b.0.classes.iter().any(|c| c == "__docx_meta"))
 }
 
 fn for_each_origin(

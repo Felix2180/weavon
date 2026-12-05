@@ -1,8 +1,10 @@
 //! The SFNT table directory, the basic tables and TrueType outlines.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 
+use crate::collection::{self, FaceStyle, TTCF};
 use crate::error::{FontError, FontLimits};
 use crate::otl;
 use crate::reader::{binary_search, i16_at, slice, tag_at, u8_at, u16_at, u32_at};
@@ -86,6 +88,7 @@ pub(crate) mod tag {
     pub(crate) const CFF: [u8; 4] = *b"CFF ";
     pub(crate) const CFF2: [u8; 4] = *b"CFF2";
     pub(crate) const SFNT: [u8; 4] = *b"sfnt";
+    pub(crate) const DSIG: [u8; 4] = *b"DSIG";
 }
 
 /// The location of a table in the font file.
@@ -107,6 +110,12 @@ pub(crate) struct CmapSub {
 /// reference, so [`crate::FaceData`] can keep it next to the owned bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FaceIndex {
+    /// The offset of the table directory in the file: 0 for a single font.
+    pub(crate) dir: usize,
+    /// The index of the face in its collection: 0 for a single font.
+    pub(crate) face_index: usize,
+    /// True when the file is a font collection (`ttcf`).
+    pub(crate) in_collection: bool,
     pub(crate) head: Span,
     pub(crate) hhea: Span,
     pub(crate) maxp: Span,
@@ -120,6 +129,7 @@ pub(crate) struct FaceIndex {
     pub(crate) os2: Option<Span>,
     pub(crate) post: Option<Span>,
     pub(crate) name: Option<Span>,
+    pub(crate) cff: Option<Span>,
     pub(crate) units_per_em: u16,
     pub(crate) num_glyphs: u16,
     pub(crate) num_h_metrics: u16,
@@ -543,43 +553,79 @@ fn cmap_lookup(sub: &[u8], format: u16, code: u32) -> Option<u16> {
     }
 }
 
+/// Reads the table records of the directory at `dir`. The offsets in the
+/// records count from the start of the file, also in a collection.
+fn table_records(
+    data: &[u8],
+    dir: usize,
+    limits: &FontLimits,
+) -> Result<Vec<([u8; 4], Span)>, FontError> {
+    let magic = u32_at(data, dir).ok_or(FontError::Truncated(tag::SFNT))?;
+    match magic {
+        0x0001_0000 | 0x7472_7565 | 0x4F54_544F => {}
+        TTCF => return Err(FontError::BadCollection("a face is a nested collection")),
+        other => return Err(FontError::BadMagic(other)),
+    }
+    let num_tables = u16_at(data, dir + 4).ok_or(FontError::Truncated(tag::SFNT))?;
+    if num_tables > limits.max_table_count {
+        return Err(FontError::TooManyTables(num_tables));
+    }
+    let mut tables: Vec<([u8; 4], Span)> = Vec::with_capacity(usize::from(num_tables));
+    for i in 0..usize::from(num_tables) {
+        let rec = dir + 12 + 16 * i;
+        let t = tag_at(data, rec).ok_or(FontError::Truncated(tag::SFNT))?;
+        let off = u32_at(data, rec + 8).ok_or(FontError::Truncated(tag::SFNT))?;
+        let len = u32_at(data, rec + 12).ok_or(FontError::Truncated(tag::SFNT))?;
+        let off = usize::try_from(off).map_err(|_| FontError::Truncated(t))?;
+        let len = usize::try_from(len).map_err(|_| FontError::Truncated(t))?;
+        if slice(data, off, len).is_none() {
+            return Err(FontError::Truncated(t));
+        }
+        tables.push((t, Span { off, len }));
+    }
+    Ok(tables)
+}
+
 impl<'a> Face<'a> {
-    /// Parses a TrueType or OpenType font.
+    /// Parses a TrueType or OpenType font. For a font collection (`.ttc`,
+    /// `.otc`), parses the first face; [`Face::parse_index`] selects another
+    /// face.
     ///
     /// # Errors
     ///
     /// Returns an error if the font is larger than a limit, if a required
     /// table is missing, or if a header table is truncated or not valid.
     pub fn parse(data: &'a [u8], limits: &FontLimits) -> Result<Self, FontError> {
-        if data.len() > limits.max_font_bytes {
-            return Err(FontError::TooLarge {
-                len: data.len(),
-                max: limits.max_font_bytes,
-            });
-        }
-        let magic = u32_at(data, 0).ok_or(FontError::Truncated(tag::SFNT))?;
-        match magic {
-            0x0001_0000 | 0x7472_7565 | 0x4F54_544F => {}
-            0x7474_6366 => return Err(FontError::Collection),
-            other => return Err(FontError::BadMagic(other)),
-        }
-        let num_tables = u16_at(data, 4).ok_or(FontError::Truncated(tag::SFNT))?;
-        if num_tables > limits.max_table_count {
-            return Err(FontError::TooManyTables(num_tables));
-        }
-        let mut tables: Vec<([u8; 4], Span)> = Vec::with_capacity(usize::from(num_tables));
-        for i in 0..usize::from(num_tables) {
-            let rec = 12 + 16 * i;
-            let t = tag_at(data, rec).ok_or(FontError::Truncated(tag::SFNT))?;
-            let off = u32_at(data, rec + 8).ok_or(FontError::Truncated(tag::SFNT))?;
-            let len = u32_at(data, rec + 12).ok_or(FontError::Truncated(tag::SFNT))?;
-            let off = usize::try_from(off).map_err(|_| FontError::Truncated(t))?;
-            let len = usize::try_from(len).map_err(|_| FontError::Truncated(t))?;
-            if slice(data, off, len).is_none() {
-                return Err(FontError::Truncated(t));
-            }
-            tables.push((t, Span { off, len }));
-        }
+        Self::parse_index(data, 0, limits)
+    }
+
+    /// Parses the face at `index` of a font collection. Index 0 is the only
+    /// face of a single font.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FontError::FaceIndexOutOfRange`] for an index that the file
+    /// does not have, an error for a damaged collection header, or the
+    /// error of [`Face::parse`].
+    pub fn parse_index(
+        data: &'a [u8],
+        index: usize,
+        limits: &FontLimits,
+    ) -> Result<Self, FontError> {
+        let (dir, in_collection) = collection::directory(data, index, limits)?;
+        Self::parse_at(data, dir, index, in_collection, limits)
+    }
+
+    /// Parses the face whose table directory starts at `dir`. The caller
+    /// checks the size of the file.
+    pub(crate) fn parse_at(
+        data: &'a [u8],
+        dir: usize,
+        face_index: usize,
+        in_collection: bool,
+        limits: &FontLimits,
+    ) -> Result<Self, FontError> {
+        let tables = table_records(data, dir, limits)?;
         let find = |t: [u8; 4]| tables.iter().find(|(x, _)| *x == t).map(|(_, s)| *s);
         let need = |t: [u8; 4]| find(t).ok_or(FontError::MissingTable(t));
         let get = |s: Span| data.get(s.off..s.off + s.len).unwrap_or_default();
@@ -644,6 +690,9 @@ impl<'a> Face<'a> {
         Ok(Self {
             data,
             idx: FaceIndex {
+                dir,
+                face_index,
+                in_collection,
                 head,
                 hhea,
                 maxp,
@@ -657,6 +706,7 @@ impl<'a> Face<'a> {
                 os2: find(tag::OS2),
                 post: find(tag::POST),
                 name: find(tag::NAME),
+                cff: find(tag::CFF),
                 units_per_em,
                 num_glyphs,
                 num_h_metrics,
@@ -678,6 +728,105 @@ impl<'a> Face<'a> {
     /// Returns the bytes of an optional table, or an empty slice.
     pub(crate) fn opt_table(&self, span: Option<Span>) -> &'a [u8] {
         span.map_or(&[], |s| self.table(s))
+    }
+
+    /// Returns the index of the face in its font collection, or 0 for a
+    /// single font.
+    pub fn collection_index(&self) -> usize {
+        self.idx.face_index
+    }
+
+    /// Returns true when the face is part of a font collection (`ttcf`).
+    pub fn is_collection_face(&self) -> bool {
+        self.idx.in_collection
+    }
+
+    /// Returns the weight, slope and width of the face.
+    ///
+    /// The values come from `OS/2` (`usWeightClass`, `usWidthClass` and the
+    /// italic and oblique bits of `fsSelection`). Without a valid `OS/2`
+    /// table, the bold and italic bits of `head.macStyle` give the values.
+    pub fn style(&self) -> FaceStyle {
+        let os2 = self.opt_table(self.idx.os2);
+        let head = self.table(self.idx.head);
+        let mac_style = u16_at(head, 44).unwrap_or(0);
+        let weight = u16_at(os2, 4)
+            .filter(|w| (1..=1000).contains(w))
+            .unwrap_or(if mac_style & 0x01 != 0 { 700 } else { 400 });
+        let width = u16_at(os2, 6).filter(|w| (1..=9).contains(w)).unwrap_or(5);
+        let selection = u16_at(os2, 62).unwrap_or(0);
+        let italic = selection & 0x0201 != 0 || mac_style & 0x02 != 0;
+        FaceStyle {
+            weight,
+            italic,
+            width,
+        }
+    }
+
+    /// Returns the face as a standalone TrueType or OpenType font.
+    ///
+    /// A single font comes back as its own bytes. A face of a collection
+    /// comes back as a new SFNT file with a copy of each of its tables
+    /// (without `DSIG`, because the signature is not valid for the copy),
+    /// so a PDF can embed it or another parser can read it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the table directory is damaged, or if the
+    /// tables together are larger than the collection file.
+    pub fn standalone_sfnt(&self) -> Result<Cow<'a, [u8]>, FontError> {
+        if !self.idx.in_collection {
+            return Ok(Cow::Borrowed(self.data));
+        }
+        let limits = FontLimits {
+            max_table_count: u16::MAX,
+            ..FontLimits::default()
+        };
+        let records = table_records(self.data, self.idx.dir, &limits)?;
+        let version = u32_at(self.data, self.idx.dir).ok_or(FontError::Truncated(tag::SFNT))?;
+        let mut total = 0usize;
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(records.len());
+        for (t, span) in records {
+            if t == tag::DSIG || tables.iter().any(|(seen, _)| *seen == t) {
+                continue;
+            }
+            // Tables can share bytes, but one face never needs more bytes
+            // than the whole file has.
+            total = total.saturating_add(span.len);
+            if total > self.data.len() {
+                return Err(bad(
+                    tag::SFNT,
+                    "the tables of the face are larger than the file",
+                ));
+            }
+            tables.push((t, self.table(span).to_vec()));
+        }
+        crate::subset::build_sfnt_version(version, tables).map(Cow::Owned)
+    }
+
+    /// Returns the CID of each glyph of a CID-keyed `CFF ` face, by glyph
+    /// ID, from the charset of the font.
+    ///
+    /// A PDF that embeds such a face selects glyphs by CID, and the CID of
+    /// a glyph can be different from its glyph ID. Returns `None` when the
+    /// face is not CID-keyed, when the charset is damaged, or when two
+    /// glyphs have the same CID.
+    pub fn cid_map(&self) -> Option<Vec<u16>> {
+        if !self.idx.cid_keyed {
+            return None;
+        }
+        let cff = self.opt_table(self.idx.cff);
+        let charset = cff_top_dict(cff)?.charset?;
+        let cids = cff_charset(cff, charset, self.idx.num_glyphs)?;
+        let mut seen = vec![false; usize::from(u16::MAX) + 1];
+        for &cid in &cids {
+            let slot = seen.get_mut(usize::from(cid))?;
+            if *slot {
+                return None;
+            }
+            *slot = true;
+        }
+        Some(cids)
     }
 
     /// Returns the kind of outlines of the font.
@@ -1085,41 +1234,119 @@ fn cff_index(cff: &[u8], pos: usize) -> Option<(usize, Option<(usize, usize)>)> 
     Some((size, Some((data + first, data + second))))
 }
 
+/// The values of a CFF Top DICT that the face reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TopDict {
+    /// The DICT has the `ROS` operator (`12 30`): the font is CID-keyed.
+    pub(crate) ros: bool,
+    /// The offset of the charset from the start of the `CFF ` table.
+    pub(crate) charset: Option<usize>,
+}
+
+/// The largest number of operands before one DICT operator.
+const MAX_DICT_OPERANDS: usize = 48;
+
+/// Reads the Top DICT of a `CFF ` table. Returns `None` for a damaged table.
+pub(crate) fn cff_top_dict(cff: &[u8]) -> Option<TopDict> {
+    let header = usize::from(u8_at(cff, 2)?);
+    let (names, _) = cff_index(cff, header)?;
+    let (_, top) = cff_index(cff, header.checked_add(names)?)?;
+    let (start, end) = top?;
+    let dict = cff.get(start..end)?;
+    let mut out = TopDict::default();
+    let mut operands: Vec<i64> = Vec::new();
+    let mut pos = 0;
+    while let Some(&b0) = dict.get(pos) {
+        let byte = |k: usize| dict.get(pos + k).copied().map(i64::from);
+        let (operand, size) = match b0 {
+            0..=21 => {
+                let (op, size) = if b0 == 12 {
+                    (1200 + byte(1)?, 2)
+                } else {
+                    (i64::from(b0), 1)
+                };
+                match op {
+                    1230 => out.ros = true,
+                    15 => {
+                        out.charset = operands.last().and_then(|&v| usize::try_from(v).ok());
+                    }
+                    _ => {}
+                }
+                operands.clear();
+                pos += size;
+                continue;
+            }
+            28 => (i64::from(i16_at(dict, pos + 1)?), 3),
+            29 => (
+                i64::from(i32::from_be_bytes(u32_at(dict, pos + 1)?.to_be_bytes())),
+                5,
+            ),
+            30 => {
+                // A real number: nibbles up to the end nibble 0xF. No value
+                // that the face reads is a real number.
+                let len = dict
+                    .get(pos + 1..)?
+                    .iter()
+                    .position(|b| b & 0x0F == 0x0F || b >> 4 == 0x0F)?;
+                (0, len + 2)
+            }
+            32..=246 => (i64::from(b0) - 139, 1),
+            247..=250 => ((i64::from(b0) - 247) * 256 + byte(1)? + 108, 2),
+            251..=254 => (-(i64::from(b0) - 251) * 256 - byte(1)? - 108, 2),
+            _ => return None,
+        };
+        operands.push(operand);
+        if operands.len() > MAX_DICT_OPERANDS {
+            return None;
+        }
+        pos += size;
+    }
+    Some(out)
+}
+
 /// Returns `true` when the Top DICT of a `CFF ` table has the `ROS`
 /// operator (`12 30`), which makes the font CID-keyed.
 pub(crate) fn cff_is_cid_keyed(cff: &[u8]) -> bool {
-    (|| -> Option<bool> {
-        let header = usize::from(u8_at(cff, 2)?);
-        let (names, _) = cff_index(cff, header)?;
-        let (_, top) = cff_index(cff, header.checked_add(names)?)?;
-        let (start, end) = top?;
-        let dict = cff.get(start..end)?;
-        let mut pos = 0;
-        while let Some(&b0) = dict.get(pos) {
-            pos += match b0 {
-                12 => {
-                    if dict.get(pos + 1) == Some(&30) {
-                        return Some(true);
-                    }
-                    2
-                }
-                0..=11 | 13..=21 => 1,
-                28 => 3,
-                29 => 5,
-                30 => {
-                    // A real number: nibbles up to the end nibble 0xF.
-                    let len = dict
-                        .get(pos + 1..)?
-                        .iter()
-                        .position(|b| b & 0x0F == 0x0F || b >> 4 == 0x0F)?;
-                    len + 2
-                }
-                32..=246 => 1,
-                247..=254 => 2,
-                _ => return Some(false),
-            };
+    cff_top_dict(cff).is_some_and(|dict| dict.ros)
+}
+
+/// Reads the charset at `offset` of a `CFF ` table: the SID or CID of each
+/// glyph, by glyph ID. Glyph 0 is `.notdef` with the value 0. The offsets
+/// 0, 1 and 2 select predefined charsets, which no CID-keyed font has.
+fn cff_charset(cff: &[u8], offset: usize, num_glyphs: u16) -> Option<Vec<u16>> {
+    if offset <= 2 {
+        return None;
+    }
+    let count = usize::from(num_glyphs);
+    let mut out = Vec::with_capacity(count);
+    out.push(0u16);
+    let format = u8_at(cff, offset)?;
+    let mut pos = offset.checked_add(1)?;
+    match format {
+        0 => {
+            while out.len() < count {
+                out.push(u16_at(cff, pos)?);
+                pos += 2;
+            }
         }
-        Some(false)
-    })()
-    .unwrap_or(false)
+        1 | 2 => {
+            while out.len() < count {
+                let first = u16_at(cff, pos)?;
+                let left = if format == 1 {
+                    u16::from(u8_at(cff, pos + 2)?)
+                } else {
+                    u16_at(cff, pos + 2)?
+                };
+                pos += if format == 1 { 3 } else { 4 };
+                for k in 0..=left {
+                    if out.len() >= count {
+                        break;
+                    }
+                    out.push(first.checked_add(k)?);
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
 }

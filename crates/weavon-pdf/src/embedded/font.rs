@@ -6,7 +6,8 @@
 //! is a skew of the text matrix, and a bold style of a face without a bold
 //! form is a fill and a stroke of each glyph (`2 Tr`). In native mode, the
 //! font packs in `<user data dir>/fonts/` and the font files that the
-//! metadata names extend the fallback chain.
+//! metadata names extend the fallback chain. A font file can be a single
+//! TrueType or OpenType font or a collection (`.ttc`, `.otc`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -14,7 +15,10 @@ use std::sync::{Arc, OnceLock};
 
 use weavon_core::{Context, Diagnostic, Error, Result};
 use weavon_data::fonts::{FONT_PACKS, arimo_bold, arimo_regular, cousine_regular};
-use weavon_font::{Direction, FaceData, FontLimits, FontStack, GlyphId, GlyphSet, shape};
+use weavon_font::{
+    Collection, Direction, FaceData, FaceStyle, FontError, FontLimits, FontStack, GlyphId,
+    GlyphSet, shape,
+};
 
 use super::pdf::{Num, text_string};
 
@@ -23,9 +27,6 @@ pub(super) type Rgb = [f64; 3];
 
 /// The horizontal skew of synthetic oblique text: tan(12°).
 pub(super) const OBLIQUE: f64 = 0.2125;
-
-/// The largest font file that the engine reads.
-const MAX_FONT_BYTES: usize = 32 << 20;
 
 /// The largest number of cached word widths.
 const MAX_CACHED_WIDTHS: usize = 1 << 16;
@@ -177,6 +178,9 @@ impl Font {
 pub(super) enum Role {
     /// `mainfont`: the first face of the regular and bold chains.
     Main,
+    /// The bold face of a `mainfont` collection: the first face of the bold
+    /// chain.
+    MainBold,
     /// `monofont`: the first face of the monospaced chain.
     Mono,
     /// `pdf-font`: a fallback after the core faces.
@@ -278,30 +282,40 @@ impl Fonts {
     /// data directory and the font files that `explicit` names. Only native
     /// mode reads files; compat mode uses the core faces only. A file that
     /// does not load gives the warning `W_PDF_FONT_UNAVAILABLE`.
-    pub(super) fn load(context: &mut Context, explicit: &[(Role, String)]) -> Result<Self> {
+    pub(super) fn load(context: &mut Context, explicit: &[(Role, FontFile)]) -> Result<Self> {
         let mut extras: Vec<(Role, Arc<FaceData>)> = Vec::new();
         if !context.compat_mode().is_native() {
             return Self::core();
         }
-        for (role, path) in explicit {
-            match read_face(context, path) {
-                Some(face) => extras.push((*role, face)),
-                None => context.emit_diagnostic(
-                    Diagnostic::warning(
-                        "W_PDF_FONT_UNAVAILABLE",
-                        format!("The embedded PDF engine cannot load the font file {path}. It uses the core fonts."),
-                    )
-                    .with_help("Give the path of a TrueType or OpenType font file."),
-                ),
+        for (role, file) in explicit {
+            match read_faces(context, *role, file) {
+                Ok(faces) => extras.extend(faces),
+                Err(error) => {
+                    let help = if error.missing && context.host().is_sandboxed() {
+                        "With --sandbox, only the font files that the command line names with -V or -M load, for example `-V mainfont=/path/font.ttc`."
+                    } else {
+                        "Give the path of a TrueType or OpenType font file or collection (.ttf, .otf, .ttc, .otc). Add `#N` to select face N of a collection."
+                    };
+                    context.emit_diagnostic(
+                        Diagnostic::warning(
+                            "W_PDF_FONT_UNAVAILABLE",
+                            format!(
+                                "The embedded PDF engine cannot load the font file {} ({}). It uses the core fonts.",
+                                file.path, error.reason
+                            ),
+                        )
+                        .with_help(help),
+                    );
+                }
             }
         }
         if let Some(dir) = context.state.user_data_dir.clone() {
             // `FONT_PACKS` is in fallback order: Japanese, Chinese, Korean,
-            // Arabic, math.
-            for pack in FONT_PACKS {
-                let path = format!("{}/fonts/{}", dir.trim_end_matches('/'), pack.filename);
-                if let Some(face) = read_face(context, &path) {
-                    extras.push((Role::Fallback, face));
+            // Arabic, math. A missing pack gives no warning.
+            for path in font_pack_paths(&dir) {
+                let file = FontFile { path, index: None };
+                if let Ok(faces) = read_faces(context, Role::Fallback, &file) {
+                    extras.extend(faces);
                 }
             }
         }
@@ -322,35 +336,41 @@ impl Fonts {
             })
             .collect();
         let mut main = None;
+        let mut main_bold = None;
         let mut mono = None;
         let mut fallbacks = Vec::new();
         for (role, data) in extras {
             let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
             let fixed = data.face().metrics().is_fixed_pitch;
+            let bold = data.face().style().is_bold() || name.contains("bold");
             faces.push(Face {
                 data,
                 used: GlyphSet::new(),
-                bold: name.contains("bold"),
+                bold,
                 mono: fixed,
             });
             let index = faces.len() - 1;
             match role {
                 Role::Main if main.is_none() => main = Some(index),
+                Role::MainBold if main_bold.is_none() => main_bold = Some(index),
                 Role::Mono if mono.is_none() => mono = Some(index),
+                Role::MainBold => {}
                 _ => fallbacks.push(index),
             }
         }
-        let chain = |first: Option<usize>, core: &[usize]| -> Vec<usize> {
+        let chain = |first: &[Option<usize>], core: &[usize]| -> Vec<usize> {
             first
-                .into_iter()
+                .iter()
+                .flatten()
+                .copied()
                 .chain(core.iter().copied())
                 .chain(fallbacks.iter().copied())
                 .collect()
         };
         let orders = [
-            chain(main, &[0]),
-            chain(main, &[1, 0]),
-            chain(mono, &[2, 0]),
+            chain(&[main], &[0]),
+            chain(&[main_bold, main], &[1, 0]),
+            chain(&[mono], &[2, 0]),
         ];
         let stacks = orders.map(|order| {
             let mut stack = FontStack::new();
@@ -828,38 +848,134 @@ impl Script {
     fn help_for(self, pack: Option<&'static str>) -> String {
         match pack {
             Some(pack) => format!(
-                "Run `weavon setup --fonts {pack}`, set `pdf-font` metadata to a local TTF/OTF, or use `--pdf-engine=lualatex`."
+                "Run `weavon setup --fonts {pack}`, set `pdf-font` metadata to a local TTF/OTF/TTC, or use `--pdf-engine=lualatex`."
             ),
-            None if self == Script::HangulJamo => "No font pack has conjoining Hangul Jamo. Set `pdf-font` metadata to a local TTF/OTF with these characters, or use `--pdf-engine=lualatex` with such a font.".to_owned(),
-            None => "Set `pdf-font` metadata to a local TTF/OTF with these characters, or use `--pdf-engine=lualatex`.".to_owned(),
+            None if self == Script::HangulJamo => "No font pack has conjoining Hangul Jamo. Set `pdf-font` metadata to a local TTF/OTF/TTC with these characters, or use `--pdf-engine=lualatex` with such a font.".to_owned(),
+            None => "Set `pdf-font` metadata to a local TTF/OTF/TTC with these characters, or use `--pdf-engine=lualatex`.".to_owned(),
         }
     }
 }
 
-/// Reads and parses a font file. Returns `None` when it does not load.
-fn read_face(context: &mut Context, path: &str) -> Option<Arc<FaceData>> {
-    let bytes = context
-        .host()
-        .read_file_limited(path, MAX_FONT_BYTES)
-        .ok()?;
-    let face = FaceData::new(bytes, &FontLimits::default()).ok()?;
-    usable_face(context, path, face)
+/// A font file that a `mainfont`, `monofont`, `CJKmainfont` or `pdf-font`
+/// value names: a path and, for a collection, an optional face index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FontFile {
+    pub(super) path: String,
+    /// The face of a collection (`path#N`). `None` selects the faces by
+    /// style.
+    pub(super) index: Option<usize>,
 }
 
-/// Returns the face when the PDF can embed it. A CID-keyed CFF font gives
-/// `W_PDF_FONT_CID_KEYED` and does not load: the PDF uses glyph IDs as
-/// CIDs, and the CIDs of such a font can be different, so its glyphs would
-/// show wrong.
+/// The paths of the font packs in the user data folder, in fallback order:
+/// Japanese, Chinese, Korean, Arabic, math.
+pub(super) fn font_pack_paths(user_data_dir: &str) -> Vec<String> {
+    let dir = user_data_dir.trim_end_matches('/');
+    FONT_PACKS
+        .iter()
+        .map(|pack| format!("{dir}/fonts/{}", pack.filename))
+        .collect()
+}
+
+/// Why a font file does not load.
+struct FontLoadError {
+    /// The reason, for the warning.
+    reason: String,
+    /// True when the host does not find or does not permit the file.
+    missing: bool,
+}
+
+impl From<FontError> for FontLoadError {
+    fn from(error: FontError) -> Self {
+        Self {
+            reason: error.to_string(),
+            missing: false,
+        }
+    }
+}
+
+/// Reads a font file and returns the faces that load for `role`.
+///
+/// A single font gives its face. A face index gives that face of a
+/// collection. A collection without an index gives the face nearest to the
+/// regular style and, for `mainfont`, also the nearest bold face as
+/// [`Role::MainBold`], so bold text uses the real bold design.
+fn read_faces(
+    context: &mut Context,
+    role: Role,
+    file: &FontFile,
+) -> std::result::Result<Vec<(Role, Arc<FaceData>)>, FontLoadError> {
+    // A collection can hold many faces, so the read limit is the collection
+    // limit. The parser applies the smaller limit of a single font.
+    let limits = FontLimits::default();
+    let max = limits.max_collection_bytes;
+    let bytes = context
+        .host()
+        .read_file_limited(&file.path, max)
+        .map_err(|error| FontLoadError {
+            reason: match error.kind() {
+                std::io::ErrorKind::NotFound => "the file is not found or not permitted".to_owned(),
+                std::io::ErrorKind::FileTooLarge => format!("the file is larger than {max} bytes"),
+                _ => error.to_string(),
+            },
+            missing: error.kind() == std::io::ErrorKind::NotFound,
+        })?;
+    let bytes = Arc::new(bytes);
+    let collection = Collection::parse(bytes.as_slice(), &limits)?;
+    let mut picks = match (file.index, collection.best_match(FaceStyle::REGULAR)) {
+        (Some(index), _) => vec![(role, index)],
+        (None, Some(regular)) => vec![(role, regular)],
+        // No face parses: the error of the first face tells why.
+        (None, None) => {
+            let error = collection
+                .face(0)
+                .err()
+                .unwrap_or(FontError::BadCollection("no face parses"));
+            return Err(error.into());
+        }
+    };
+    if file.index.is_none() && role == Role::Main && collection.is_collection() {
+        let regular = picks.first().map_or(0, |pick| pick.1);
+        if let Some(bold) = collection
+            .best_match(FaceStyle::BOLD)
+            .filter(|&bold| bold != regular)
+            .filter(|&bold| {
+                collection
+                    .face(bold)
+                    .is_ok_and(|face| face.style().is_bold())
+            })
+        {
+            picks.push((Role::MainBold, bold));
+        }
+    }
+    let mut out = Vec::with_capacity(picks.len());
+    for (role, index) in picks {
+        let face = FaceData::from_arc_index(Arc::clone(&bytes), index, &limits)?;
+        let name = if collection.is_collection() {
+            format!("{}#{index}", file.path)
+        } else {
+            file.path.clone()
+        };
+        if let Some(face) = usable_face(context, &name, face) {
+            out.push((role, face));
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the face when the PDF can embed it. A CID-keyed CFF font whose
+/// charset does not give one CID for each glyph gives `W_PDF_FONT_CID_KEYED`
+/// and does not load: the PDF selects the glyphs of such a font by CID, so
+/// without the map its glyphs would show wrong.
 fn usable_face(context: &mut Context, path: &str, face: FaceData) -> Option<Arc<FaceData>> {
-    if face.is_cid_keyed_cff() {
+    if face.is_cid_keyed_cff() && face.face().cid_map().is_none() {
         context.emit_diagnostic(
             Diagnostic::warning(
                 "W_PDF_FONT_CID_KEYED",
                 format!(
-                    "The font file {path} has CID-keyed CFF outlines, which the embedded PDF engine cannot map. It uses the other fonts."
+                    "The font file {path} has CID-keyed CFF outlines with a charset that the embedded PDF engine cannot map. It uses the other fonts."
                 ),
             )
-            .with_help("Use a TrueType font or a name-keyed OpenType CFF font."),
+            .with_help("Use a TrueType font, a name-keyed OpenType CFF font or a CID-keyed font with a valid charset."),
         );
         return None;
     }

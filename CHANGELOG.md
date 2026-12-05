@@ -3,6 +3,30 @@
 This file records each notable change to Weavon. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Read TrueType and OpenType font collections (`.ttc`, `.otc`, `ttcf`
+  versions 1.0 and 2.0) in `weavon-font`. `Collection` lists the faces and
+  selects a face by weight, slope and width. `Face::parse_index` and
+  `FaceData::new_index` read one face. `Face::standalone_sfnt` extracts one
+  face as a standalone font.
+- Accept font collections in `--pdf-engine=embedded` for `mainfont`,
+  `monofont`, `CJKmainfont` and `pdf-font`. Add `#N` to a path to select
+  face N, for example `-V mainfont=/fonts/msyh.ttc#1`. Without an index,
+  `mainfont` uses the regular face and the real bold face of the
+  collection.
+- Embed CID-keyed CFF fonts (for example Hiragino and Noto Sans CJK) in the
+  embedded PDF engine. The glyphs go into the PDF by CID, from the charset
+  of the font.
+- Permit the font files that the command line names under `--sandbox`: a
+  `-V` or `-M` value (also from a defaults file) of `mainfont`, `monofont`,
+  `CJKmainfont` or `pdf-font`, and the font packs of the user data folder.
+  A font path in the metadata of the document stays blocked.
+- Match Pandoc 3.13 in the DOCX reader: a heading and a leading metadata
+  paragraph keep their edge spaces and line breaks, and an empty heading
+  stays. An empty heading takes an identifier, so the identifiers of later
+  headings and the links to them now match. Native mode still trims them.
+
 ## [0.2.0] - 2026-12-04
 
 ### Wave 2. Compatibility and shared code

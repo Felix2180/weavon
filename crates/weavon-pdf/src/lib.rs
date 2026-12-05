@@ -16,8 +16,9 @@ use weavon_ast::Pandoc;
 use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
 
 pub use embedded::{
-    EmbeddedPdfOptions, PDF_FALLBACK_DOCUMENT_CODE, PageSize, PdfFallbackMode, PdfPreset,
-    PdfStandard, write_embedded_pdf, write_embedded_pdf_from_writer_options,
+    EMBEDDED_FONT_FIELDS, EmbeddedPdfOptions, PDF_FALLBACK_DOCUMENT_CODE, PageSize,
+    PdfFallbackMode, PdfPreset, PdfStandard, embedded_font_pack_paths, embedded_font_path,
+    write_embedded_pdf, write_embedded_pdf_from_writer_options,
 };
 pub use plan::{PDF_ENGINES, PdfPlan, resolve_pdf_plan, validate_pdf_engine};
 pub use reader::{

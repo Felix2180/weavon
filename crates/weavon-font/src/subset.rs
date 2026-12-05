@@ -394,14 +394,28 @@ fn checksum(data: &[u8]) -> u32 {
     })
 }
 
-/// Writes the tables into an SFNT file with checksums and
+/// Writes the tables into a TrueType SFNT file with checksums and
 /// `head.checkSumAdjustment`.
-pub(crate) fn build_sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>, FontError> {
+pub(crate) fn build_sfnt(tables: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>, FontError> {
+    build_sfnt_version(0x0001_0000, tables)
+}
+
+/// Writes the tables into an SFNT file with the version `version`
+/// (`0x00010000`, `true` or `OTTO`), checksums and `head.checkSumAdjustment`.
+pub(crate) fn build_sfnt_version(
+    version: u32,
+    mut tables: Vec<([u8; 4], Vec<u8>)>,
+) -> Result<Vec<u8>, FontError> {
     tables.sort_by_key(|t| t.0);
     let n = to_u16(tables.len(), tag::SFNT)?;
     let (range, sel, shift) = search_params(n, 16);
-    let mut out = Vec::new();
-    put_u32(&mut out, 0x0001_0000);
+    let total = tables
+        .iter()
+        .fold(12 + 16 * tables.len(), |sum, (_, data)| {
+            sum.saturating_add(data.len().div_ceil(4) * 4)
+        });
+    let mut out = Vec::with_capacity(total);
+    put_u32(&mut out, version);
     put_u16(&mut out, n);
     put_u16(&mut out, range);
     put_u16(&mut out, sel);

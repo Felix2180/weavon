@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, is_separator};
 
-use weavon::ast::{Inline, Pandoc};
+use weavon::ast::{Inline, MetaValue, Pandoc};
 use weavon::error::io_error;
 use weavon::options::Abbreviations;
 use weavon::{Context, Error, LogMessage, Result};
@@ -10,7 +10,7 @@ use super::input::{decode_owned, utf8_decoding_error};
 use super::metadata::{data_abbreviations, data_metadata_file, stays_in_metadata_directory};
 use super::{check_utf8, write_error};
 use crate::cli::HIGHLIGHT_STYLES;
-use crate::settings::{Filter, Settings};
+use crate::settings::{Filter, Settings, VarJson, VarValue};
 
 /// Checks a highlighting style name or a theme file, returning the loaded
 /// theme bytes when `style` names a `.theme` file so writers reuse them
@@ -449,10 +449,61 @@ pub(super) fn abbreviations(
 /// The host of `--sandbox`: it reads only the files that the command line or
 /// a defaults file names, and only when the conversion needs them. It has no
 /// other system access.
+///
+/// The font files of the embedded PDF engine are permitted only when the
+/// caller names them: a `-V` or `-M` value (or a `variables` or `metadata`
+/// key of a defaults file) of `mainfont`, `monofont`, `CJKmainfont` or
+/// `pdf-font`, and the font packs of the user data folder. Metadata in the
+/// document itself never permits a file.
 #[derive(Debug, Default)]
 pub struct SandboxHost {
     permitted: BTreeSet<String>,
+    /// The font files that the caller names. Only regular files read.
+    fonts: BTreeSet<String>,
     extract_media: Option<String>,
+}
+
+/// Returns the font files that the caller names for the embedded PDF engine:
+/// the `-V` and `-M` values of [`weavon_pdf::EMBEDDED_FONT_FIELDS`] (also
+/// from a defaults file) that name font files, and the font packs of the
+/// user data folder. The document metadata is not in `settings`, so it
+/// never adds a file.
+fn caller_font_files(settings: &Settings, data_dir: &str) -> BTreeSet<String> {
+    fn json_texts(value: &VarJson, out: &mut Vec<String>) {
+        match value {
+            VarJson::String(text) => out.push(text.clone()),
+            VarJson::Array(items) => items.iter().for_each(|item| json_texts(item, out)),
+            _ => {}
+        }
+    }
+    let is_font_field = |name: &str| weavon_pdf::EMBEDDED_FONT_FIELDS.contains(&name);
+    let mut values = Vec::new();
+    for (name, value) in &settings.variables {
+        if is_font_field(name) {
+            match value {
+                VarValue::Text(text) => values.push(text.clone()),
+                VarValue::Json(json) => json_texts(json, &mut values),
+            }
+        }
+    }
+    for (name, value) in &settings.metadata {
+        if is_font_field(name) {
+            match value {
+                MetaValue::MetaList(items) => values.extend(
+                    items
+                        .iter()
+                        .map(|item| weavon::shared::stringify_meta(item).into_string()),
+                ),
+                MetaValue::MetaBool(_) => {}
+                other => values.push(weavon::shared::stringify_meta(other).into_string()),
+            }
+        }
+    }
+    values
+        .iter()
+        .filter_map(|value| weavon_pdf::embedded_font_path(value))
+        .chain(weavon_pdf::embedded_font_pack_paths(data_dir))
+        .collect()
 }
 
 impl SandboxHost {
@@ -519,12 +570,19 @@ impl SandboxHost {
         }
         SandboxHost {
             permitted,
+            fonts: caller_font_files(settings, data_dir),
             extract_media: settings.extract_media.clone(),
         }
     }
 
+    /// Returns true when the caller names `path` as a font file and it is a
+    /// regular file (after links), so a device or a pipe never opens.
+    fn is_permitted_font(&self, path: &str) -> bool {
+        self.fonts.contains(path) && Path::new(path).is_file()
+    }
+
     fn check_read(&self, path: &str) -> std::io::Result<()> {
-        if !self.permitted.contains(path) {
+        if !self.permitted.contains(path) && !self.is_permitted_font(path) {
             return Err(std::io::ErrorKind::NotFound.into());
         }
         if cfg!(windows) && Path::new(path).is_dir() {
@@ -552,12 +610,12 @@ impl weavon::Host for SandboxHost {
 
     /// Only a named regular file exists, so a check never blocks on a device.
     fn file_exists(&mut self, path: &str) -> bool {
-        self.permitted.contains(path) && Path::new(path).is_file()
+        (self.permitted.contains(path) || self.fonts.contains(path)) && Path::new(path).is_file()
     }
 
     /// Gives the kind of a named file only.
     fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
-        if !self.permitted.contains(path) {
+        if !self.permitted.contains(path) && !self.is_permitted_font(path) {
             return Err(std::io::ErrorKind::NotFound.into());
         }
         weavon::Host::path_kind(&mut weavon::NativeHost, path, follow_links)

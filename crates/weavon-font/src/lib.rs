@@ -5,6 +5,8 @@
 //!
 //! - [`Face`] parses a font that borrows its bytes, and [`FaceData`] owns
 //!   them.
+//! - [`Collection`] lists the faces of a font collection (`.ttc`, `.otc`)
+//!   and selects a face by [`FaceStyle`].
 //! - [`subset_truetype`] writes a compact TrueType subset with the PDF
 //!   `/ToUnicode` CMap and `/W` widths.
 //! - [`reorder_bidi`], [`line_break_opportunities`] and [`shape`] prepare
@@ -14,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod collection;
 mod error;
 mod face;
 mod facedata;
@@ -23,6 +26,7 @@ mod shape;
 mod subset;
 mod text;
 
+pub use collection::{Collection, FaceStyle};
 pub use error::{FontError, FontLimits};
 pub use face::{Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
 pub use facedata::FaceData;

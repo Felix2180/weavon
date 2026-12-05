@@ -1417,3 +1417,112 @@ fn linked_footnotes_use_their_own_relations_and_keep_parent_runs() {
         blocks
     );
 }
+
+/// The styles of the heading and metadata tests.
+const HEADING_STYLES: &str = concat!(
+    r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+    r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>"#,
+    r#"<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>"#,
+    r#"<w:style w:type="paragraph" w:styleId="Author"><w:name w:val="Author"/></w:style>"#,
+);
+
+/// Reads `body` with [`HEADING_STYLES`] in the compatibility mode `mode`.
+fn read_in_mode(body: &str, mode: weavon_core::CompatMode) -> Pandoc {
+    let parts = Parts {
+        styles: HEADING_STYLES,
+        ..Parts::default()
+    };
+    let mut context = Context::pure().with_compat(mode);
+    crate::convert::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut context).unwrap()
+}
+
+fn heading(id: &str, inlines: Vec<Inline>) -> Block {
+    Block::header(1, Attr::new(id, vec![], vec![]), inlines)
+}
+
+/// Pandoc 3.13 keeps the edge spaces of a heading and keeps an empty
+/// heading, which takes an identifier. A heading after it gets the next
+/// identifier, and a link to its bookmark follows. Native mode trims the
+/// edges and drops the empty heading.
+#[test]
+fn heading_edges_and_empty_headings_follow_pandoc_in_compat_mode() {
+    let style = r#"<w:pStyle w:val="Heading1"/>"#;
+    let body = [
+        format!(
+            "<w:p><w:pPr>{style}</w:pPr>{}<w:r><w:tab/></w:r></w:p>",
+            run(" Intro")
+        ),
+        format!("<w:p><w:pPr>{style}</w:pPr></w:p>"),
+        format!(
+            r#"<w:p><w:pPr>{style}</w:pPr><w:bookmarkStart w:id="1" w:name="_s"/>{}<w:bookmarkEnd w:id="1"/></w:p>"#,
+            run("Section ")
+        ),
+        format!(
+            r#"<w:p><w:hyperlink w:anchor="_s">{}</w:hyperlink></w:p>"#,
+            run("go")
+        ),
+    ]
+    .concat();
+    let link = |target: &str| {
+        Block::Para(vec![Inline::link(
+            Attr::default(),
+            text("go"),
+            weavon_ast::Target::new(target, ""),
+        )])
+    };
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    assert_eq!(
+        compat.blocks,
+        vec![
+            heading(
+                "intro",
+                vec![Inline::Space, Inline::Str("Intro".into()), Inline::Space]
+            ),
+            heading("section", vec![]),
+            heading(
+                "section-1",
+                vec![Inline::Str("Section".into()), Inline::Space]
+            ),
+            link("#section-1"),
+        ]
+    );
+
+    let native = read_in_mode(&body, weavon_core::CompatMode::Native);
+    let headings: Vec<&Block> = native
+        .blocks
+        .iter()
+        .filter(|block| matches!(block, Block::Header(..)))
+        .collect();
+    assert_eq!(headings.len(), 2, "{:?}", native.blocks);
+    assert_eq!(headings[0], &heading("intro", text("Intro")));
+}
+
+/// Pandoc 3.13 keeps the edge spaces of the leading metadata paragraphs and
+/// a metadata paragraph with only a space. Native mode trims them.
+#[test]
+fn leading_metadata_paragraphs_keep_their_edges_in_compat_mode() {
+    let body = [
+        paragraph(r#"<w:pStyle w:val="Title"/>"#, "My Title "),
+        paragraph(r#"<w:pStyle w:val="Author"/>"#, " "),
+        paragraph("", "Body "),
+    ]
+    .concat();
+    let inlines = |doc: &Pandoc, key: &str| match doc.meta.0.get(key) {
+        Some(weavon_ast::MetaValue::MetaInlines(inlines)) => Some(inlines.clone()),
+        _ => None,
+    };
+    let compat = read_in_mode(&body, weavon_core::CompatMode::Pandoc3_13);
+    let mut title = text("My Title");
+    title.push(Inline::Space);
+    assert_eq!(inlines(&compat, "title"), Some(title));
+    assert_eq!(inlines(&compat, "author"), Some(vec![Inline::Space]));
+    assert_eq!(
+        compat.blocks,
+        vec![para("Body")],
+        "body paragraphs are trimmed"
+    );
+
+    let native = read_in_mode(&body, weavon_core::CompatMode::Native);
+    assert_eq!(inlines(&native, "title"), Some(text("My Title")));
+    assert_eq!(inlines(&native, "author"), None);
+}

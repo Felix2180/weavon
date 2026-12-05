@@ -17,6 +17,8 @@ static COUSINE_REGULAR: &[u8] = include_bytes!("../../weavon-data/data/fonts/cou
 
 const LIMITS: FontLimits = FontLimits {
     max_font_bytes: 32 * 1024 * 1024,
+    max_collection_bytes: 256 * 1024 * 1024,
+    max_collection_faces: 1024,
     max_glyphs: u16::MAX,
     max_composite_depth: 16,
     max_table_count: 256,
@@ -428,7 +430,7 @@ fn malformed_fonts_give_errors() {
     );
     assert_eq!(
         Face::parse(b"ttcf\0\0\0\0", &LIMITS).err(),
-        Some(FontError::Collection)
+        Some(FontError::BadCollection("the version is not 1.0 or 2.0"))
     );
     let mut many = vec![0, 1, 0, 0, 0xFF, 0xFF];
     many.extend([0; 6]);
@@ -499,4 +501,70 @@ fn truncated_and_corrupted_fonts_never_panic() {
         data[pos] = next() as u8;
         exercise(&data);
     }
+}
+
+/// Reads a system font collection, or `None` when it is not on disk.
+fn system_collection(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+#[test]
+fn system_truetype_collections_select_subset_and_extract_faces() {
+    // Menlo (macOS) has Regular, Bold, Italic and Bold Italic TrueType faces.
+    let Some(data) = system_collection(&["/System/Library/Fonts/Menlo.ttc"]) else {
+        return;
+    };
+    let collection = weavon_font::Collection::parse(&data, &LIMITS).unwrap();
+    assert!(collection.is_collection() && collection.len() >= 4);
+    let bold = collection.best_match(weavon_font::FaceStyle::BOLD).unwrap();
+    let regular = collection
+        .best_match(weavon_font::FaceStyle::REGULAR)
+        .unwrap();
+    assert_ne!(bold, regular);
+    let face = collection.face(bold).unwrap();
+    assert!(face.style().is_bold() && !face.style().italic);
+    assert_eq!(face.outline_format(), OutlineFormat::TrueType);
+    let mut used = GlyphSet::new();
+    for c in "Weavon TTC".chars() {
+        if let Some(g) = face.glyph(c) {
+            used.entry(g).or_default().push(c);
+        }
+    }
+    assert_eq!(used.len(), 9);
+    let subset = subset_truetype(&face, &used).unwrap();
+    let sub = Face::parse(&subset.bytes, &LIMITS).unwrap();
+    assert!(sub.style().is_bold());
+    let alone = face.standalone_sfnt().unwrap();
+    let alone = Face::parse(&alone, &LIMITS).unwrap();
+    assert_eq!(alone.postscript_name(), face.postscript_name());
+    assert_eq!(alone.glyph('W'), face.glyph('W'));
+}
+
+#[test]
+fn system_cid_keyed_cff_collections_map_glyphs_to_cids() {
+    // Hiragino (macOS) collections have CID-keyed CFF faces.
+    let Some(data) = system_collection(&[
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+    ]) else {
+        return;
+    };
+    let collection = weavon_font::Collection::parse(&data, &LIMITS).unwrap();
+    let face = collection
+        .face(
+            collection
+                .best_match(weavon_font::FaceStyle::REGULAR)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(face.outline_format(), OutlineFormat::Cff);
+    assert!(face.is_cid_keyed_cff());
+    let cids = face.cid_map().unwrap();
+    assert_eq!(cids.len(), usize::from(face.num_glyphs()));
+    let han = face.glyph('中').unwrap();
+    assert!(cids[usize::from(han.0)] > 0);
+    let alone = face.standalone_sfnt().unwrap();
+    assert_eq!(&alone[..4], b"OTTO");
+    let alone = Face::parse(&alone, &LIMITS).unwrap();
+    assert_eq!(alone.cid_map(), Some(cids));
 }

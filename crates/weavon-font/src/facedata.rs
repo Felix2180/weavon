@@ -44,7 +44,30 @@ impl FaceData {
     ///
     /// Returns the error of [`Face::parse`].
     pub fn from_arc(bytes: Arc<Vec<u8>>, limits: &FontLimits) -> Result<Self, FontError> {
-        let face = Face::parse(bytes.as_slice(), limits)?;
+        Self::from_arc_index(bytes, 0, limits)
+    }
+
+    /// Parses the face at `index` of a font collection from owned bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Face::parse_index`].
+    pub fn new_index(bytes: Vec<u8>, index: usize, limits: &FontLimits) -> Result<Self, FontError> {
+        Self::from_arc_index(Arc::new(bytes), index, limits)
+    }
+
+    /// Parses the face at `index` of a font collection from shared bytes.
+    /// Several faces of one collection can share the same bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Face::parse_index`].
+    pub fn from_arc_index(
+        bytes: Arc<Vec<u8>>,
+        index: usize,
+        limits: &FontLimits,
+    ) -> Result<Self, FontError> {
+        let face = Face::parse_index(bytes.as_slice(), index, limits)?;
         let idx = face.idx;
         let family_name = face.family_name();
         let postscript_name = face.postscript_name();
@@ -64,7 +87,9 @@ impl FaceData {
         }
     }
 
-    /// Returns the bytes of the font file.
+    /// Returns the bytes of the font file. For a face of a collection, these
+    /// are the bytes of the whole collection; [`Face::standalone_sfnt`]
+    /// gives the face alone.
     pub fn bytes(&self) -> &[u8] {
         self.bytes.as_slice()
     }

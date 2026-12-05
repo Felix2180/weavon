@@ -703,24 +703,40 @@ fn write_fonts(
 
 /// Writes the font program and the `/ToUnicode` CMap of a face. A
 /// TrueType face becomes a subset; a CFF face embeds whole and gives the
-/// warning `W_PDF_FONT_NOT_SUBSET`.
+/// warning `W_PDF_FONT_NOT_SUBSET`. A face of a collection embeds as a
+/// standalone font. The glyphs of a CID-keyed CFF face go into the PDF by
+/// CID, from the charset of the font.
 fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<FaceObjects> {
     let data = face.data.face();
+    let standalone = || -> Result<Vec<u8>> {
+        data.standalone_sfnt()
+            .map(std::borrow::Cow::into_owned)
+            .map_err(|error| {
+                Error::Pdf(
+                    format!("The embedded PDF engine cannot extract a font face: {error}.").into(),
+                )
+            })
+    };
     let upem = i64::from(data.units_per_em().max(1));
     let scale = |value: i64| value * 1000 / upem;
-    let identity = || -> (Vec<(u16, u16)>, Vec<u8>) {
-        let widths = face
+    // The widths and the `/ToUnicode` CMap of the used glyphs, by the code
+    // that the content stream gives for each glyph.
+    let coded = |code: &dyn Fn(GlyphId) -> u16| -> (Vec<(u16, u16)>, Vec<u8>) {
+        let mut widths: Vec<(u16, u16)> = face
             .used
             .keys()
-            .map(|glyph| (glyph.0, data.advance(*glyph)))
+            .map(|glyph| (code(*glyph), data.advance(*glyph)))
             .collect();
-        let text: Vec<(u16, String)> = face
+        let mut text: Vec<(u16, String)> = face
             .used
             .iter()
-            .map(|(glyph, chars)| (glyph.0, chars.iter().collect()))
+            .map(|(glyph, chars)| (code(*glyph), chars.iter().collect()))
             .collect();
+        widths.sort_unstable();
+        text.sort();
         (widths, to_unicode_cmap(&text))
     };
+    let identity = || coded(&|glyph| glyph.0);
     let cff = face.data.is_cff();
     let (program, map, widths, cmap) = if cff {
         context.emit_diagnostic(
@@ -733,8 +749,23 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
             )
             .with_help("Use a TrueType font to make the PDF smaller."),
         );
-        let (widths, cmap) = identity();
-        (face.data.bytes().to_vec(), None, widths, cmap)
+        match data.cid_map() {
+            // The content stream selects the glyphs of a CID-keyed face by CID.
+            Some(cids) => {
+                let cid = |glyph: GlyphId| cids.get(usize::from(glyph.0)).copied().unwrap_or(0);
+                let map = face
+                    .used
+                    .keys()
+                    .map(|glyph| (*glyph, cid(*glyph)))
+                    .collect();
+                let (widths, cmap) = coded(&cid);
+                (standalone()?, Some(map), widths, cmap)
+            }
+            None => {
+                let (widths, cmap) = identity();
+                (standalone()?, None, widths, cmap)
+            }
+        }
     } else {
         match subset_truetype(&data, &face.used) {
             Ok(subset) => (
@@ -745,7 +776,7 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
             ),
             Err(_) => {
                 let (widths, cmap) = identity();
-                (face.data.bytes().to_vec(), None, widths, cmap)
+                (standalone()?, None, widths, cmap)
             }
         }
     };
