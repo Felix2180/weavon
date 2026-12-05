@@ -570,6 +570,10 @@ pub(crate) fn native_settings(
     let plain = base.clone();
     if let Some(config) = &config {
         native::config::apply(config, &mut base);
+        // Clear repeatable CLI attachment lists before re-applying CLI native
+        // flags so attachments are not duplicated on the second pass.
+        base.native.pdf_prepend.clear();
+        base.native.pdf_append.clear();
         // The command line wins over the project file.
         for action in &parsed.native {
             native::apply(&mut base.native, action)?;

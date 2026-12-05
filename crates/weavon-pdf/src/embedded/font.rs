@@ -501,6 +501,13 @@ impl Fonts {
         extent
     }
 
+    /// Returns the width of a text at size 1 shaped in the given direction.
+    /// The call records no glyph use.
+    pub(super) fn measure_with_dir(&self, text: &str, font: Font, dir: Direction) -> f64 {
+        let (placed, _, _) = self.place(text, font, dir);
+        placed.iter().map(|glyph| glyph.advance + glyph.kern).sum()
+    }
+
     /// Returns the width of a text at size 1, from a cache.
     pub(super) fn measure(&mut self, text: &str, font: Font) -> f64 {
         if let Some(&width) = self.widths[font.index()].get(text) {

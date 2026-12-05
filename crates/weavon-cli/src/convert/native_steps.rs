@@ -242,6 +242,18 @@ pub(super) fn apply_native_metadata(doc: &mut Pandoc, native: &NativeSettings) {
             weavon::ast::MetaValue::MetaString(fallback.as_str().into()),
         );
     }
+    if let Some(watermark) = &native.pdf_watermark {
+        doc.meta.insert(
+            "pdf-watermark",
+            weavon::ast::MetaValue::MetaString(watermark.as_str().into()),
+        );
+    }
+    if let Some(bates) = &native.pdf_bates {
+        doc.meta.insert(
+            "pdf-bates",
+            weavon::ast::MetaValue::MetaString(bates.as_str().into()),
+        );
+    }
 }
 
 /// Injects native CLI DOCX/PDF option values into writer template variables so
@@ -268,6 +280,15 @@ pub(super) fn apply_native_variables(
             "pdf-fallback",
             weavon_templates::Val::text(fallback.as_str()),
         );
+    }
+    if let Some(watermark) = &native.pdf_watermark {
+        variables.insert(
+            "pdf-watermark",
+            weavon_templates::Val::text(watermark.as_str()),
+        );
+    }
+    if let Some(bates) = &native.pdf_bates {
+        variables.insert("pdf-bates", weavon_templates::Val::text(bates.as_str()));
     }
 }
 
@@ -325,13 +346,18 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             return;
         }
     };
-    if format == DiagnosticFormat::Human
-        && let Some(error) = error
-        && diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == error.to_string())
-    {
-        *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+    if let Some(error) = error {
+        let already_rendered = match format {
+            DiagnosticFormat::Human => diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message == error.to_string()),
+            DiagnosticFormat::Json | DiagnosticFormat::Sarif => diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == Severity::Error),
+        };
+        if already_rendered {
+            *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+        }
     }
     let sources = context.source_map();
     let text = match format {

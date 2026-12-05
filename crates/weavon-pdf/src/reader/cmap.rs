@@ -50,6 +50,11 @@ pub(crate) struct CMap {
 }
 
 impl CMap {
+    /// Returns `true` when no `beginbfchar` or `beginbfrange` mappings were parsed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     /// Adds the text of one code. Returns `false` when the CMap would keep
     /// more than `max_text` bytes of text.
     fn insert(&mut self, code: u32, text: String, max_text: usize) -> bool {

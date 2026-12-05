@@ -1477,6 +1477,60 @@ fn convert_with_cache(
         || output.and_then(format_from_extension) == Some("pdf");
     let standalone = settings.is_standalone() || pdf_output;
     let mode = settings.native.mode;
+    // Standalone `--pdf-check`: when the caller passes a PDF input without `-o` or `-t`,
+    // validate that PDF directly instead of converting it to HTML.
+    if mode.is_native()
+        && let Some(standard) = settings.native.pdf_check
+        && settings.output_file.is_none()
+        && settings.to.is_none()
+        && inputs.len() == 1
+        && inputs[0] != "-"
+        && inputs[0].to_ascii_lowercase().ends_with(".pdf")
+    {
+        let limit = usize::try_from(context.limits.max_input_size)
+            .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
+            .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
+        let bytes = resources::read_pdf_file(&inputs[0], limit, "--pdf-check")?;
+        let report = weavon_pdf::check_pdf_compliance(&bytes, standard);
+        let report_text = if settings.native.diagnostics == Some(weavon::DiagnosticFormat::Json) {
+            report.format_json()
+        } else {
+            report.format_human()
+        };
+        if !report.passed {
+            for check in report.checks.iter().filter(|c| !c.passed) {
+                context.emit_diagnostic(weavon::Diagnostic::error(
+                    format!(
+                        "E_PDF_CHECK_{}",
+                        check.id.replace('.', "_").to_ascii_uppercase()
+                    ),
+                    format!("{}: {}", check.id, check.message),
+                ));
+            }
+            return Err(Error::Pdf(
+                format!("PDF compliance check ({}) failed.", standard.as_str()).into(),
+            ));
+        }
+        return Ok(Converted::Bytes(report_text.into_bytes()));
+    }
+    if mode.is_native() && settings.native.pdf_check.is_some() && !pdf_output {
+        return Err(Error::Option(
+            "--pdf-check requires either PDF output (-o FILE.pdf or -t pdf) or a single .pdf input file."
+                .into(),
+        ));
+    }
+    if mode.is_native()
+        && (!settings.native.pdf_prepend.is_empty()
+            || !settings.native.pdf_append.is_empty()
+            || settings.native.pdf_watermark.is_some()
+            || settings.native.pdf_bates.is_some())
+        && !(pdf_output && settings.pdf_engine.as_deref() == Some(weavon_pdf::EMBEDDED_ENGINE))
+    {
+        return Err(Error::Option(
+            "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require PDF output with --pdf-engine=embedded."
+                .into(),
+        ));
+    }
     // Native mode clips a single http(s) URL with no `-f`, and reads standard
     // input with no `-f` first to sniff the format from its bytes (ADR 34 item 6).
     let mut clipped_page = None;
@@ -1535,6 +1589,17 @@ fn convert_with_cache(
         }
         (format_spec("latex")?, None)
     } else if pdf_output {
+        if mode.is_native()
+            && (!settings.native.pdf_prepend.is_empty()
+                || !settings.native.pdf_append.is_empty()
+                || settings.native.pdf_watermark.is_some()
+                || settings.native.pdf_bates.is_some())
+        {
+            return Err(Error::Option(
+                "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require --pdf-engine=embedded."
+                    .into(),
+            ));
+        }
         let plan =
             weavon_pdf::resolve_pdf_plan(settings.to.as_deref(), settings.pdf_engine.as_deref())?;
         (format_spec(plan.writer())?, Some(plan))
@@ -1923,7 +1988,9 @@ fn convert_with_cache(
         && (settings.native.docx_live_fields
             || settings.native.pdf_preset.is_some()
             || settings.native.pdf_standard.is_some()
-            || settings.native.pdf_fallback.is_some());
+            || settings.native.pdf_fallback.is_some()
+            || settings.native.pdf_watermark.is_some()
+            || settings.native.pdf_bates.is_some());
     let needs_variables = writer_options.template.is_some()
         || !settings.variables.is_empty()
         || has_lua_filter
@@ -2085,12 +2152,47 @@ fn convert_with_cache(
         }
     };
     if embedded_pdf {
-        let result =
-            weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, context);
+        let max_attach = usize::try_from(context.limits.max_input_size)
+            .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
+            .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
+        let mut remaining_bytes = max_attach;
+        let mut prepend_pdfs = Vec::with_capacity(settings.native.pdf_prepend.len());
+        for path in &settings.native.pdf_prepend {
+            let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
+            remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+            prepend_pdfs.push(bytes);
+        }
+        let mut append_pdfs = Vec::with_capacity(settings.native.pdf_append.len());
+        for path in &settings.native.pdf_append {
+            let bytes = resources::read_pdf_attachment(path, remaining_bytes)?;
+            remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+            append_pdfs.push(bytes);
+        }
+        let result = weavon_pdf::write_embedded_pdf_from_writer_options_with_assembly(
+            &doc,
+            &writer_options,
+            prepend_pdfs,
+            append_pdfs,
+            context,
+        );
         report_template_messages(context);
-        return result.map(Converted::Bytes);
+        let pdf_bytes = result?;
+        if let Some(standard) = settings.native.pdf_check {
+            run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
+        }
+        return Ok(Converted::Bytes(pdf_bytes));
     }
     if let Some(plan) = pdf_plan {
+        if !settings.native.pdf_prepend.is_empty()
+            || !settings.native.pdf_append.is_empty()
+            || settings.native.pdf_watermark.is_some()
+            || settings.native.pdf_bates.is_some()
+        {
+            return Err(Error::Option(
+                "--pdf-prepend, --pdf-append, --pdf-watermark, and --pdf-bates require --pdf-engine=embedded."
+                    .into(),
+            ));
+        }
         let variables = writer_options
             .variables
             .0
@@ -2125,7 +2227,11 @@ fn convert_with_cache(
             },
         );
         report_template_messages(context);
-        return result.map(Converted::Bytes);
+        let pdf_bytes = result?;
+        if let Some(standard) = settings.native.pdf_check {
+            run_pdf_compliance_gate(&pdf_bytes, standard, settings, context)?;
+        }
+        return Ok(Converted::Bytes(pdf_bytes));
     }
     // Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS
     // does not double while the Pandoc AST is still live.
@@ -2184,4 +2290,35 @@ fn convert_with_cache(
         std::mem::forget(doc);
     }
     Ok(Converted::Bytes(bytes))
+}
+
+fn run_pdf_compliance_gate(
+    pdf_bytes: &[u8],
+    standard: weavon_pdf::ComplianceStandard,
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<()> {
+    let report = weavon_pdf::check_pdf_compliance(pdf_bytes, standard);
+    if !report.passed {
+        for check in report.checks.iter().filter(|c| !c.passed) {
+            context.emit_diagnostic(weavon::Diagnostic::error(
+                format!(
+                    "E_PDF_CHECK_{}",
+                    check.id.replace('.', "_").to_ascii_uppercase()
+                ),
+                format!("{}: {}", check.id, check.message),
+            ));
+        }
+        return Err(Error::Pdf(
+            format!("PDF compliance check ({}) failed.", standard.as_str()).into(),
+        ));
+    }
+    let machine_diagnostics = matches!(
+        settings.native.diagnostics,
+        Some(weavon::DiagnosticFormat::Json | weavon::DiagnosticFormat::Sarif)
+    );
+    if !machine_diagnostics && settings.verbosity >= Verbosity::Warning {
+        let _ = std::io::stderr().write_all(report.format_human().as_bytes());
+    }
+    Ok(())
 }

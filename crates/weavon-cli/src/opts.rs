@@ -380,7 +380,7 @@ pub struct NativeDef {
     /// The name of the argument, or `None` for a flag.
     pub value: Option<&'static str>,
     /// `true` when the argument is optional. It then comes only after `=`,
-    /// for example `--loss-report=json`, as for an optional Pandoc argument.
+    /// for example `--loss-report=json` or `--pdf-check=all`, as for an optional Pandoc argument.
     pub optional: bool,
 }
 
@@ -452,17 +452,17 @@ fn parse_long<'a>(
     };
     let typed = format!("--{name}");
     if let Some(def) = native.iter().find(|def| def.long == name) {
-        let value = match (def.value, inline) {
-            (None, Some(_)) => {
+        let value = match (def.value, def.optional, inline) {
+            (None, _, Some(_)) => {
                 parsed
                     .errors
                     .push(format!("option `{typed}' doesn't allow an argument\n"));
                 return;
             }
-            (None, None) => None,
-            (Some(_), Some(value)) => Some(value),
-            (Some(_), None) if def.optional => None,
-            (Some(placeholder), None) => match rest.next() {
+            (None, _, None) => None,
+            (Some(_), _, Some(value)) => Some(value),
+            (Some(_), true, None) => None,
+            (Some(placeholder), false, None) => match rest.next() {
                 Some(value) => Some(value.clone()),
                 None => {
                     parsed.errors.push(missing(&typed, placeholder));

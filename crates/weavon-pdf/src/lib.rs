@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compliance;
 mod driver;
 mod embedded;
 mod media;
@@ -15,10 +16,15 @@ use std::io::{self, Write};
 use weavon_ast::Pandoc;
 use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
 
+pub use compliance::{
+    ComplianceCheck, ComplianceReport, ComplianceStandard, PdfAuditSurface, check_pdf_compliance,
+    extract_pdf_audit_surface,
+};
 pub use embedded::{
-    EMBEDDED_FONT_FIELDS, EmbeddedPdfOptions, PDF_FALLBACK_DOCUMENT_CODE, PageSize,
-    PdfFallbackMode, PdfPreset, PdfStandard, embedded_font_pack_paths, embedded_font_path,
-    write_embedded_pdf, write_embedded_pdf_from_writer_options,
+    BatesSpec, EMBEDDED_FONT_FIELDS, EmbeddedPdfOptions, MAX_ASSEMBLY_BYTES,
+    PDF_FALLBACK_DOCUMENT_CODE, PageSize, PdfFallbackMode, PdfPreset, PdfStandard,
+    embedded_font_pack_paths, embedded_font_path, write_embedded_pdf,
+    write_embedded_pdf_from_writer_options, write_embedded_pdf_from_writer_options_with_assembly,
 };
 pub use plan::{PDF_ENGINES, PdfPlan, resolve_pdf_plan, validate_pdf_engine};
 pub use reader::{

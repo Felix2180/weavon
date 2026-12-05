@@ -6602,9 +6602,10 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
-    /// Gives the warnings of the fonts, deferred pass diagnostics, and raw HTML.
+    /// Gives the deferred pass diagnostics and raw HTML warnings.
+    /// Font missing-glyph and complex-script diagnostics are reported by the
+    /// caller after watermark/Bates stamps have also shaped their text.
     fn report(&mut self) {
-        self.ts.fonts.report(self.ctx);
         for diagnostic in std::mem::take(&mut self.pending_diagnostics) {
             self.ctx.emit_diagnostic(diagnostic);
         }

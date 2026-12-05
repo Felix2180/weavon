@@ -21,18 +21,18 @@
 //! deadline. The reader also checks the conversion deadline in its loops.
 //! Encrypted files are not supported.
 
-mod budget;
-mod cmap;
-mod content;
-mod document;
+pub(crate) mod budget;
+pub(crate) mod cmap;
+pub(crate) mod content;
+pub(crate) mod document;
 mod encoding;
 mod filters;
 mod footnotes;
 mod layout;
-mod parser;
+pub(crate) mod parser;
 mod tables;
 mod tags;
-mod text;
+pub(crate) mod text;
 
 use std::collections::HashMap;
 

@@ -29,15 +29,73 @@ mod pdf;
 mod presets;
 mod tags;
 
+use std::fmt::Write as _;
+
 use weavon_ast::{Block, Meta, MetaValue, Pandoc};
 use weavon_core::shared::{stringify, stringify_meta};
 use weavon_core::templates::Val;
 use weavon_core::{Context, Diagnostic, Error, Result, WriterOptions};
+use weavon_font::{Direction, reorder_bidi};
 
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
 
-use font::{FontFile, Fonts, Role};
+use font::{Font, FontFile, Fonts, Role};
 use latex_boundary::Macros;
+
+/// Maximum cumulative indirect objects copied across all external prepended/appended PDFs.
+const MAX_ASSEMBLY_OBJECTS: usize = 65_536;
+
+/// Maximum byte budget (64 MiB) allowed for external prepended/appended PDFs and standalone compliance checks.
+pub const MAX_ASSEMBLY_BYTES: usize = 64 << 20;
+
+/// Legal Bates page numbering specification (prefix + zero-padded starting integer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatesSpec {
+    /// Text before the numeric sequence (for example `"CASE-"`).
+    pub prefix: String,
+    /// Starting page number (for example `1` for `"CASE-000001"`).
+    pub start: u64,
+    /// Minimum zero-padded digit width (for example `6` for `"CASE-000001"`).
+    pub width: usize,
+}
+
+impl BatesSpec {
+    /// Parses a Bates specification such as `"CASE-000001"` or `"EXH-0001"`.
+    ///
+    /// Requires at least one trailing ASCII digit. Returns `None` if the text
+    /// has no trailing digits or overflows `u64`.
+    pub fn parse(spec: &str) -> Option<Self> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let digit_start = trimmed
+            .bytes()
+            .rposition(|b| !b.is_ascii_digit())
+            .map_or(0, |pos| pos + 1);
+        let digits = &trimmed[digit_start..];
+        if digits.is_empty() {
+            return None;
+        }
+        let start = digits.parse::<u64>().ok()?;
+        Some(BatesSpec {
+            prefix: trimmed[..digit_start].to_owned(),
+            start,
+            width: digits.len(),
+        })
+    }
+
+    /// Formats the Bates stamp for the 0-based `page_index`.
+    pub fn format_page(&self, page_index: usize) -> Option<String> {
+        let num = self.start.checked_add(page_index as u64)?;
+        Some(format!(
+            "{}{:0width$}",
+            self.prefix,
+            num,
+            width = self.width
+        ))
+    }
+}
 
 /// The error code of [`PdfFallbackMode::Document`]: the document has raw
 /// LaTeX that only an external engine can typeset.
@@ -187,6 +245,14 @@ pub struct EmbeddedPdfOptions {
     /// `pdf-css` metadata field: CSS text, or in native mode the path of a
     /// `.css` file.
     pub css: Option<String>,
+    /// External PDF byte buffers to prepend BEFORE the generated body pages.
+    pub prepend_pdfs: Vec<Vec<u8>>,
+    /// External PDF byte buffers to append AFTER the generated body pages.
+    pub append_pdfs: Vec<Vec<u8>>,
+    /// Diagonal translucent watermark text stamped across every page.
+    pub watermark: Option<String>,
+    /// Legal Bates numbering specification (e.g. `"CASE-000001"`).
+    pub bates: Option<String>,
 }
 
 impl Default for EmbeddedPdfOptions {
@@ -207,6 +273,10 @@ impl Default for EmbeddedPdfOptions {
             footer_left: None,
             footer_right: None,
             css: None,
+            prepend_pdfs: Vec::new(),
+            append_pdfs: Vec::new(),
+            watermark: None,
+            bates: None,
         }
     }
 }
@@ -238,7 +308,11 @@ impl EmbeddedPdfOptions {
             header_right,
             footer_left,
             footer_right,
-            css
+            css,
+            prepend_pdfs,
+            append_pdfs,
+            watermark,
+            bates
         );
         out
     }
@@ -425,6 +499,28 @@ pub fn write_embedded_pdf_from_writer_options(
     writer_options: &WriterOptions,
     context: &mut Context,
 ) -> Result<Vec<u8>> {
+    write_embedded_pdf_from_writer_options_with_assembly(
+        doc,
+        writer_options,
+        Vec::new(),
+        Vec::new(),
+        context,
+    )
+}
+
+/// Writes a document as PDF with the embedded engine, settings from the
+/// writer options, and caller-supplied external PDF byte buffers to prepend
+/// before and append after the generated body pages.
+///
+/// External PDF bytes are passed explicitly by the caller rather than read
+/// from document metadata, preserving sandbox isolation.
+pub fn write_embedded_pdf_from_writer_options_with_assembly(
+    doc: &Pandoc,
+    writer_options: &WriterOptions,
+    prepend_pdfs: Vec<Vec<u8>>,
+    append_pdfs: Vec<Vec<u8>>,
+    context: &mut Context,
+) -> Result<Vec<u8>> {
     let all = |name: &str| {
         let variables = variable_texts(writer_options, name);
         if variables.is_empty() {
@@ -437,6 +533,8 @@ pub fn write_embedded_pdf_from_writer_options(
 
     let preset = first("pdf-preset").and_then(|text| PdfPreset::parse(&text));
     let mut options = preset.map_or_else(EmbeddedPdfOptions::default, PdfPreset::options);
+    options.prepend_pdfs = prepend_pdfs;
+    options.append_pdfs = append_pdfs;
     if let Some(size) = first("papersize").and_then(|text| PageSize::parse(&text)) {
         options.page_size = size;
     }
@@ -458,6 +556,12 @@ pub fn write_embedded_pdf_from_writer_options(
     }
     if first("pagestyle").as_deref() == Some("empty") {
         options.page_numbers = false;
+    }
+    if let Some(watermark) = first("pdf-watermark") {
+        options.watermark = Some(watermark);
+    }
+    if let Some(bates) = first("pdf-bates") {
+        options.bates = Some(bates);
     }
 
     let mut info = DocInfo::from_meta(&doc.meta);
@@ -585,8 +689,8 @@ fn render(
 ) -> Result<Vec<u8>> {
     let mut options = options.clone();
     let native = context.compat_mode().is_native();
-    let standards = match &options.standards {
-        Some(standards) => standards.clone(),
+    let (mut standards, explicit_standards) = match &options.standards {
+        Some(standards) => (standards.clone(), true),
         None => {
             let names = lookup("pdf-standard");
             let parsed: Vec<PdfStandard> = names
@@ -614,12 +718,25 @@ fn render(
                 })
                 .collect();
             if names.is_empty() {
-                PdfStandard::defaults()
+                (PdfStandard::defaults(), false)
             } else {
-                parsed
+                (parsed, true)
             }
         }
     };
+    let has_attachments = !options.prepend_pdfs.is_empty() || !options.append_pdfs.is_empty();
+    if has_attachments {
+        if explicit_standards && standards.contains(&PdfStandard::Ua1) {
+            return Err(Error::Pdf(
+                "PDF/UA-1 (--pdf-standard=ua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping."
+                    .into(),
+            ));
+        }
+        if !explicit_standards {
+            // Do not emit an invalid PDF/UA-1 claim when external pages are assembled.
+            standards.retain(|std| *std != PdfStandard::Ua1);
+        }
+    }
     let fallback = options
         .fallback
         .or_else(|| {
@@ -851,10 +968,111 @@ fn render(
                 .map(|file| (role, file)),
         );
     }
+    let watermark = options
+        .watermark
+        .clone()
+        .or_else(|| lookup("pdf-watermark").into_iter().next())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let bates_raw = options
+        .bates
+        .clone()
+        .or_else(|| lookup("pdf-bates").into_iter().next())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let bates = match bates_raw {
+        Some(raw) => Some(BatesSpec::parse(&raw).ok_or_else(|| {
+            Error::Pdf(
+                format!(
+                    "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
+                )
+                .into(),
+            )
+        })?),
+        None => None,
+    };
+
+    let mut attachments = pdf::AssemblyDocs::default();
+    let max_import_bytes = usize::try_from(context.limits.max_input_size)
+        .unwrap_or(MAX_ASSEMBLY_BYTES)
+        .min(MAX_ASSEMBLY_BYTES);
+    let mut remaining_raw_bytes = max_import_bytes;
+    let mut remaining_import_bytes = max_import_bytes;
+    let mut remaining_objects = MAX_ASSEMBLY_OBJECTS;
+    let mut attached_pages = 0usize;
+    for (kind, list, target) in [
+        ("prepended", &options.prepend_pdfs, &mut attachments.prepend),
+        ("appended", &options.append_pdfs, &mut attachments.append),
+    ] {
+        for (index, pdf_bytes) in list.iter().enumerate() {
+            context.check_deadline()?;
+            if pdf_bytes.len() > remaining_raw_bytes {
+                return Err(Error::Pdf(
+                    format!(
+                        "The {kind} PDF #{} exceeds the {max_import_bytes}-byte cumulative assembly import limit.",
+                        index + 1
+                    )
+                    .into(),
+                ));
+            }
+            remaining_raw_bytes = remaining_raw_bytes.saturating_sub(pdf_bytes.len());
+            let remaining_pages = options.max_pages.saturating_sub(attached_pages);
+            if remaining_pages == 0 {
+                return Err(Error::Pdf(
+                    format!(
+                        "The assembled PDF exceeds the {}-page limit.",
+                        options.max_pages
+                    )
+                    .into(),
+                ));
+            }
+            if remaining_objects == 0 {
+                return Err(Error::Pdf(
+                    format!(
+                        "The assembled PDF exceeds the {MAX_ASSEMBLY_OBJECTS}-object import limit."
+                    )
+                    .into(),
+                ));
+            }
+            let imported = page_import::import_all_pages(
+                pdf_bytes,
+                remaining_pages,
+                remaining_objects,
+                remaining_import_bytes,
+            )
+            .map_err(|reason| {
+                Error::Pdf(format!("Cannot import {kind} PDF #{}: {reason}.", index + 1).into())
+            })?;
+            attached_pages = attached_pages.saturating_add(imported.pages.len());
+            remaining_objects = remaining_objects.saturating_sub(imported.objects.len());
+            remaining_import_bytes = remaining_import_bytes.saturating_sub(imported.bytes_used);
+            target.push(imported);
+        }
+    }
+
     let fonts = Fonts::load(context, &explicit)?;
 
     context.check_deadline()?;
-    let rendered = layout::render(doc, info, &settings, fonts, context)?;
+    let mut rendered = layout::render(doc, info, &settings, fonts, context)?;
+    let total_pages = attached_pages.saturating_add(rendered.pages.len());
+    if total_pages > options.max_pages {
+        return Err(Error::Pdf(
+            format!(
+                "The assembled PDF has {total_pages} pages, exceeding the {}-page limit.",
+                options.max_pages
+            )
+            .into(),
+        ));
+    }
+
+    let stamps = build_page_stamps(
+        &mut rendered,
+        &attachments,
+        watermark.as_deref(),
+        bates.as_ref(),
+    )?;
+    rendered.fonts.report(context);
+
     let stamp = match context.source_date_epoch() {
         Some(seconds) => pdf::Stamp {
             seconds,
@@ -883,9 +1101,246 @@ fn render(
         // PDF/UA-1 needs a non-empty XML title in the Info dictionary and in dc:title.
         let mut titled = info.clone();
         titled.title = Some(fallback_title(&doc.blocks));
-        return pdf::assemble(&rendered, &titled, &stamp, profile, context);
+        return pdf::assemble(
+            &rendered,
+            &titled,
+            &stamp,
+            profile,
+            &attachments,
+            &stamps,
+            context,
+        );
     }
-    pdf::assemble(&rendered, info, &stamp, profile, context)
+    pdf::assemble(
+        &rendered,
+        info,
+        &stamp,
+        profile,
+        &attachments,
+        &stamps,
+        context,
+    )
+}
+
+/// Measures stamp text at size 1 using direction-aware BiDi shaping.
+fn measure_stamp_text(fonts: &mut Fonts, text: &str, font: Font) -> f64 {
+    if !text.chars().any(layout::is_rtl) {
+        return fonts.measure(text, font);
+    }
+    reorder_bidi(text, None)
+        .into_iter()
+        .map(|run| fonts.measure_with_dir(&text[run.range], font, run.direction))
+        .sum()
+}
+
+/// Emits PDF drawing operators for stamp text with direction-aware BiDi shaping.
+fn show_stamp_text(
+    fonts: &mut Fonts,
+    ops: &mut String,
+    text: &str,
+    font: Font,
+    size: f64,
+    color: [f64; 3],
+    origin: (f64, f64),
+) {
+    if !text.chars().any(layout::is_rtl) {
+        fonts.show(ops, text, font, size, color, origin, Direction::Ltr, 1.0);
+        return;
+    }
+    let mut cursor = origin.0;
+    for run in reorder_bidi(text, None) {
+        let slice = &text[run.range];
+        fonts.show(
+            ops,
+            slice,
+            font,
+            size,
+            color,
+            (cursor, origin.1),
+            run.direction,
+            1.0,
+        );
+        cursor += fonts.measure_with_dir(slice, font, run.direction) * size;
+    }
+}
+
+/// Returns `(displayed_width, displayed_height, display_to_user_cm)` mapping
+/// displayed (post-`/Rotate`) coordinates `(u, v)` with `(0, 0)` at bottom-left
+/// back into the page's unrotated PDF user space `[x1, y1, x2, y2]`.
+fn display_to_user_transform([x1, y1, x2, y2]: [f64; 4], rotate: i64) -> (f64, f64, [f64; 6]) {
+    let w = (x2 - x1).max(72.0);
+    let h = (y2 - y1).max(72.0);
+    match rotate.rem_euclid(360) {
+        90 => (h, w, [0.0, 1.0, -1.0, 0.0, x2, y1]),
+        180 => (w, h, [-1.0, 0.0, 0.0, -1.0, x2, y2]),
+        270 => (h, w, [0.0, -1.0, 1.0, 0.0, x1, y2]),
+        _ => (w, h, [1.0, 0.0, 0.0, 1.0, x1, y1]),
+    }
+}
+
+/// Builds per-page diagonal watermark and legal Bates stamp overlays for every
+/// page across the assembled PDF (prepended, body, and appended), recording all
+/// required glyphs in `rendered.fonts` before font subsetting.
+fn build_page_stamps(
+    rendered: &mut layout::Rendered,
+    attachments: &pdf::AssemblyDocs,
+    watermark: Option<&str>,
+    bates: Option<&BatesSpec>,
+) -> Result<pdf::PageStamps> {
+    if watermark.is_none() && bates.is_none() {
+        return Ok(pdf::PageStamps::default());
+    }
+    let mut boxes: Vec<([f64; 4], i64)> = Vec::new();
+    for doc in &attachments.prepend {
+        for page in &doc.pages {
+            boxes.push((
+                page.crop_box.unwrap_or(page.media_box),
+                page.rotate.unwrap_or(0),
+            ));
+        }
+    }
+    for index in 0..rendered.pages.len() {
+        let (pw, ph) = rendered
+            .page_sizes
+            .get(index)
+            .copied()
+            .unwrap_or((rendered.width, rendered.height));
+        boxes.push(([0.0, 0.0, pw, ph], 0));
+    }
+    for doc in &attachments.append {
+        for page in &doc.pages {
+            boxes.push((
+                page.crop_box.unwrap_or(page.media_box),
+                page.rotate.unwrap_or(0),
+            ));
+        }
+    }
+
+    let mut overlays = Vec::with_capacity(boxes.len());
+    let wm_unit_width =
+        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::Bold));
+    for (global_idx, (rect, rotate)) in boxes.into_iter().enumerate() {
+        let mut ops = String::new();
+        let (disp_w, disp_h, [a, b, c, d, e, f]) = display_to_user_transform(rect, rotate);
+        let needs_cm = rotate.rem_euclid(360) != 0 || e != 0.0 || f != 0.0;
+        if let (Some(text), Some(unit_w)) = (watermark, wm_unit_width) {
+            let target_w = disp_w.min(disp_h) * 0.72;
+            let font_size = if unit_w > 0.01 {
+                (target_w / unit_w).clamp(18.0, 72.0)
+            } else {
+                48.0
+            };
+            let text_w = unit_w * font_size;
+            let cx = disp_w * 0.5;
+            let cy = disp_h * 0.5;
+            let cos45 = std::f64::consts::FRAC_1_SQRT_2;
+            ops.push_str("/Artifact <</Type /Background>> BDC\nq\n");
+            if needs_cm {
+                let _ = writeln!(
+                    ops,
+                    "{} {} {} {} {} {} cm",
+                    pdf::Num(a),
+                    pdf::Num(b),
+                    pdf::Num(c),
+                    pdf::Num(d),
+                    pdf::Num(e),
+                    pdf::Num(f),
+                );
+            }
+            let _ = writeln!(
+                ops,
+                "/{} gs\n{cos45:.6} {cos45:.6} -{cos45:.6} {cos45:.6} {} {} cm",
+                pdf::WATERMARK_GS_NAME,
+                pdf::Num(cx),
+                pdf::Num(cy),
+            );
+            show_stamp_text(
+                &mut rendered.fonts,
+                &mut ops,
+                text,
+                Font::Bold,
+                font_size,
+                [0.45, 0.45, 0.48],
+                (-text_w * 0.5, -font_size * 0.35),
+            );
+            ops.push_str("Q\nEMC\n");
+        }
+        if let Some(spec) = bates {
+            let label = spec
+                .format_page(global_idx)
+                .ok_or_else(|| Error::Pdf("The Bates page counter overflowed u64.".into()))?;
+            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::Mono);
+            let margin_l = 18.0_f64.min(disp_w * 0.05);
+            let margin_r = 36.0_f64.min(disp_w * 0.1);
+            let max_w = (disp_w - margin_l - margin_r).max(36.0);
+            let size = if unit_w * 9.0 > max_w && unit_w > 0.01 {
+                (max_w / unit_w).clamp(4.0, 9.0)
+            } else {
+                9.0
+            };
+            let text_w = unit_w * size;
+            if text_w * 0.1 > max_w {
+                return Err(Error::Pdf(
+                    format!("The Bates label `{label}` is too wide to fit on the page.").into(),
+                ));
+            }
+            let scale_x = if text_w > max_w && text_w > 0.01 {
+                (max_w / text_w).clamp(0.1, 1.0)
+            } else {
+                1.0
+            };
+            let rendered_w = text_w * scale_x;
+            let bx = (disp_w - margin_r - rendered_w).max(margin_l);
+            let by = 22.0_f64.min(disp_h * 0.15);
+            ops.push_str("/Artifact <</Type /Pagination /Subtype /Footer>> BDC\nq\n");
+            if needs_cm {
+                let _ = writeln!(
+                    ops,
+                    "{} {} {} {} {} {} cm",
+                    pdf::Num(a),
+                    pdf::Num(b),
+                    pdf::Num(c),
+                    pdf::Num(d),
+                    pdf::Num(e),
+                    pdf::Num(f),
+                );
+            }
+            if scale_x < 0.9999 {
+                let _ = writeln!(
+                    ops,
+                    "{scale_x:.6} 0 0 1 {} {} cm",
+                    pdf::Num(bx),
+                    pdf::Num(by)
+                );
+                show_stamp_text(
+                    &mut rendered.fonts,
+                    &mut ops,
+                    &label,
+                    Font::Mono,
+                    size,
+                    [0.25, 0.25, 0.28],
+                    (0.0, 0.0),
+                );
+            } else {
+                show_stamp_text(
+                    &mut rendered.fonts,
+                    &mut ops,
+                    &label,
+                    Font::Mono,
+                    size,
+                    [0.25, 0.25, 0.28],
+                    (bx, by),
+                );
+            }
+            ops.push_str("Q\nEMC\n");
+        }
+        overlays.push(ops);
+    }
+
+    Ok(pdf::PageStamps {
+        overlays,
+        has_watermark: watermark.is_some(),
+    })
 }
 
 /// Returns `true` when `text` still has non-whitespace content after XML 1.0

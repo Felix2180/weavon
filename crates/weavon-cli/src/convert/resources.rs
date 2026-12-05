@@ -808,3 +808,88 @@ pub(super) fn read_include(
     context.report(LogMessage::LoadedResource(path.into(), found.into()));
     Ok(bytes)
 }
+
+/// Reads a caller-specified PDF file strictly as a regular non-symlink file,
+/// bounded by `max_bytes`.
+///
+/// Rejects symlinks, directories, FIFOs, sockets, devices, and oversized files
+/// both with and without `--sandbox`. Only explicit CLI paths are ever passed
+/// here — document YAML frontmatter can never supply paths.
+pub(super) fn read_pdf_file(path: &str, max_bytes: usize, flag_label: &str) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let file = {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+            .open(path)
+            .map_err(|err| {
+                if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) {
+                    Error::Pdf(
+                        format!("{path}: symbolic links are not permitted for {flag_label}").into(),
+                    )
+                } else {
+                    Error::Pdf(
+                        format!("{path}: cannot open PDF file for {flag_label}: {err}").into(),
+                    )
+                }
+            })?
+    };
+
+    #[cfg(not(unix))]
+    let file = {
+        let lmeta = std::fs::symlink_metadata(path).map_err(|err| {
+            Error::Pdf(format!("{path}: cannot stat PDF file for {flag_label}: {err}").into())
+        })?;
+        if lmeta.file_type().is_symlink() {
+            return Err(Error::Pdf(
+                format!("{path}: symbolic links are not permitted for {flag_label}").into(),
+            ));
+        }
+        std::fs::File::open(path).map_err(|err| {
+            Error::Pdf(format!("{path}: cannot open PDF file for {flag_label}: {err}").into())
+        })?
+    };
+
+    let meta = file.metadata().map_err(|err| {
+        Error::Pdf(format!("{path}: cannot inspect PDF file for {flag_label}: {err}").into())
+    })?;
+    if meta.is_dir() {
+        return Err(Error::Pdf(
+            format!("{path}: directories are not permitted for {flag_label}").into(),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(Error::Pdf(
+            format!("{path}: only regular files are permitted for {flag_label}").into(),
+        ));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(Error::Pdf(
+            format!("{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}").into(),
+        ));
+    }
+
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).map_err(|err| {
+        Error::Pdf(format!("{path}: cannot read PDF file for {flag_label}: {err}").into())
+    })?;
+    if bytes.len() > max_bytes {
+        return Err(Error::Pdf(
+            format!("{path}: PDF file exceeds the {max_bytes}-byte limit for {flag_label}").into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Reads a caller-specified `--pdf-prepend` / `--pdf-append` file strictly as a
+/// regular non-symlink file, bounded by `max_bytes`.
+pub(super) fn read_pdf_attachment(path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    read_pdf_file(path, max_bytes, "--pdf-prepend/--pdf-append")
+}

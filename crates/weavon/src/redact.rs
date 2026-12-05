@@ -63,6 +63,30 @@ pub struct RedactReport {
     pub comments: usize,
 }
 
+/// Result of redacting a document together with in-memory matched tokens
+/// retained exclusively for independent post-write verification (`--verify`).
+#[derive(Debug, Default)]
+pub struct RedactOutcome {
+    /// Privacy-safe counts report (contains no matched values or paths).
+    pub report: RedactReport,
+    /// Distinct sensitive spans replaced during redaction (never printed).
+    pub redacted_tokens: Vec<String>,
+    /// Distinct metadata values stripped during redaction (never printed).
+    pub removed_metadata_values: Vec<String>,
+}
+
+/// One detected leak found by [`RedactionVerifier`]. Contains only location
+/// and category details — never raw sensitive values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactionLeak {
+    /// Where the leak was detected (for example `pdf:page-1:text` or `docx:word/comments.xml`).
+    pub location: String,
+    /// Category or rule that triggered the leak (for example `EMAIL`, `TERM`, `DOCX_REVISION`, `IMAGE_EXIF`).
+    pub category: String,
+    /// Human-readable explanation without echoing sensitive text.
+    pub detail: String,
+}
+
 /// Scrubs a document and its images. Each original span is replaced once.
 ///
 /// # Errors
@@ -74,6 +98,21 @@ pub fn redact_document(
     media: &mut MediaBag,
     options: &RedactOptions,
 ) -> Result<RedactReport> {
+    redact_document_with_tokens(doc, media, options).map(|outcome| outcome.report)
+}
+
+/// Scrubs a document and its images, also returning matched tokens in memory
+/// for independent post-write verification.
+///
+/// # Errors
+///
+/// Returns an option error for an invalid pattern or an error if the pattern
+/// work limit is exceeded. The document can be partially changed on error.
+pub fn redact_document_with_tokens(
+    doc: &mut Pandoc,
+    media: &mut MediaBag,
+    options: &RedactOptions,
+) -> Result<RedactOutcome> {
     let mut scrub = Scrubber {
         options,
         terms: Terms::new(&options.terms, options.case_insensitive),
@@ -87,9 +126,16 @@ pub fn redact_document(
         renamed: BTreeMap::new(),
         removed_media: BTreeSet::new(),
         slug_tokens: BTreeSet::new(),
+        redacted_tokens: BTreeSet::new(),
+        removed_metadata_values: BTreeSet::new(),
         counts: [0; CATEGORIES.len()],
         report: RedactReport::default(),
     };
+    for term in &options.terms {
+        if !term.is_empty() {
+            scrub.redacted_tokens.insert(term.clone());
+        }
+    }
     let mut ids = IdentifierSet::new();
     let mut anchors = BTreeMap::new();
     visit_anchors(doc, |attr, label, heading| {
@@ -114,7 +160,11 @@ pub fn redact_document(
         .zip(scrub.counts)
         .filter_map(|((name, _), count)| (count != 0).then_some((name, count)))
         .collect();
-    Ok(scrub.report)
+    Ok(RedactOutcome {
+        report: scrub.report,
+        redacted_tokens: scrub.redacted_tokens.into_iter().collect(),
+        removed_metadata_values: scrub.removed_metadata_values.into_iter().collect(),
+    })
 }
 
 struct Scrubber<'a> {
@@ -126,6 +176,8 @@ struct Scrubber<'a> {
     renamed: BTreeMap<Text, Text>,
     removed_media: BTreeSet<Text>,
     slug_tokens: BTreeSet<String>,
+    redacted_tokens: BTreeSet<String>,
+    removed_metadata_values: BTreeSet<String>,
     counts: [usize; CATEGORIES.len()],
     report: RedactReport,
 }
@@ -276,6 +328,9 @@ impl Scrubber<'_> {
     }
 
     fn remember_slug(&mut self, matched: &str) {
+        if matched.trim().len() >= 3 {
+            self.redacted_tokens.insert(matched.to_owned());
+        }
         let label = [Inline::Str(format!("x {matched}").into())];
         for slug in [
             auto_identifier(&label, Default::default()),
@@ -368,6 +423,11 @@ impl Scrubber<'_> {
                 .find(|k| key.eq_ignore_ascii_case(k));
             if all {
                 self.report.metadata_keys.push(known.unwrap_or("[custom]"));
+                let text = crate::shared::stringify_meta(&value);
+                let trimmed = text.trim();
+                if trimmed.len() >= 3 {
+                    self.removed_metadata_values.insert(trimmed.to_owned());
+                }
             } else {
                 if self.scrubs_secrets() && credential_key(&key) {
                     self.credential_value(&mut value);
@@ -396,7 +456,12 @@ impl Scrubber<'_> {
     }
 
     fn credential_value(&mut self, value: &mut MetaValue) {
-        if !crate::shared::stringify_meta(value).trim().is_empty() {
+        let raw = crate::shared::stringify_meta(value);
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() >= 3 {
+                self.redacted_tokens.insert(trimmed.to_owned());
+            }
             *value = MetaValue::MetaString(self.replacement(Category::Secret).into());
         }
     }
@@ -1925,6 +1990,338 @@ fn strip_gif(bytes: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// Strips EXIF/XMP/comment metadata chunks from JPEG, PNG, or GIF bytes.
+///
+/// Returns `Some(clean_bytes)` when the input is a valid JPEG, PNG, or GIF
+/// (even if no metadata chunks were present), or `None` for unrecognized or
+/// malformed image bytes.
+pub fn scrub_image_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(b"\xff\xd8") {
+        strip_jpeg(bytes)
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        strip_png(bytes)
+    } else if bytes.starts_with(b"GIF") {
+        strip_gif(bytes)
+    } else {
+        None
+    }
+}
+
+/// Inspects raw JPEG, PNG, or GIF bytes and returns descriptions of any
+/// surviving metadata segments/chunks (EXIF, XMP, APP3-APP15, COM, PNG
+/// `tEXt`/`iTXt`/`zTXt`/`eXIf`/`tIME`, GIF comments).
+pub fn image_metadata_leaks(bytes: &[u8]) -> Vec<String> {
+    if bytes.starts_with(b"\xff\xd8") {
+        jpeg_metadata_leaks(bytes)
+    } else if bytes.starts_with(PNG_SIGNATURE) {
+        png_metadata_leaks(bytes)
+    } else if bytes.starts_with(b"GIF") {
+        gif_metadata_leaks(bytes)
+    } else {
+        Vec::new()
+    }
+}
+
+fn jpeg_metadata_leaks(bytes: &[u8]) -> Vec<String> {
+    let mut leaks = Vec::new();
+    let mut pos = 2;
+    let mut entropy = false;
+    while pos < bytes.len() {
+        if entropy {
+            let Some(rel) = bytes[pos..].iter().position(|&b| b == 0xff) else {
+                break;
+            };
+            pos += rel;
+        }
+        if bytes.get(pos) != Some(&0xff) {
+            break;
+        }
+        while bytes.get(pos) == Some(&0xff) {
+            pos += 1;
+        }
+        let Some(&marker) = bytes.get(pos) else {
+            break;
+        };
+        pos += 1;
+        if entropy && matches!(marker, 0x00 | 0x01 | 0xd0..=0xd7) {
+            continue;
+        }
+        if marker == 0xd9 {
+            break;
+        }
+        if marker == 0x01 {
+            entropy = false;
+            continue;
+        }
+        if !(0xc0..=0xfe).contains(&marker) || matches!(marker, 0xd0..=0xd8) {
+            break;
+        }
+        let Some(len_bytes) = bytes.get(pos..pos + 2) else {
+            break;
+        };
+        let size = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        if size < 2 || pos + size > bytes.len() {
+            break;
+        }
+        let segment = &bytes[pos..pos + size];
+        entropy = marker == 0xda;
+        pos += size;
+        if marker == 0xe1 {
+            if segment[2..].starts_with(b"Exif\0") {
+                leaks.push("JPEG APP1 EXIF segment".to_owned());
+            } else if segment[2..].starts_with(b"http://ns.adobe.com/xap/") {
+                leaks.push("JPEG APP1 XMP segment".to_owned());
+            } else {
+                leaks.push("JPEG APP1 metadata segment".to_owned());
+            }
+        } else if marker == 0xfe {
+            leaks.push("JPEG COM comment segment".to_owned());
+        } else if matches!(marker, 0xe3..=0xef)
+            || (marker == 0xe2 && !segment[2..].starts_with(b"ICC_PROFILE\0"))
+        {
+            leaks.push(format!("JPEG APP{} metadata segment", marker - 0xe0));
+        }
+    }
+    leaks
+}
+
+fn png_metadata_leaks(bytes: &[u8]) -> Vec<String> {
+    let mut leaks = Vec::new();
+    let Some(mut remaining) = bytes.strip_prefix(PNG_SIGNATURE) else {
+        return leaks;
+    };
+    while remaining.len() >= 12 {
+        let size = u32::from_be_bytes([remaining[0], remaining[1], remaining[2], remaining[3]]);
+        let Some(end) = (size as usize).checked_add(8) else {
+            break;
+        };
+        if end + 4 > remaining.len() {
+            break;
+        }
+        let kind = &remaining[4..8];
+        if matches!(kind, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf" | b"tIME") {
+            let name = std::str::from_utf8(kind).unwrap_or("meta");
+            leaks.push(format!("PNG {name} metadata chunk"));
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        remaining = &remaining[end + 4..];
+    }
+    leaks
+}
+
+fn gif_metadata_leaks(bytes: &[u8]) -> Vec<String> {
+    let mut leaks = Vec::new();
+    if !matches!(bytes.get(..6), Some(b"GIF87a" | b"GIF89a")) {
+        return leaks;
+    }
+    let Some(&packed) = bytes.get(10) else {
+        return leaks;
+    };
+    let table_size = |p: u8| {
+        if p & 0x80 == 0 { 0 } else { 3 << ((p & 7) + 1) }
+    };
+    let mut pos = 13 + table_size(packed);
+    while let Some(&kind) = bytes.get(pos) {
+        match kind {
+            0x3b => break,
+            0x2c => {
+                let Some(&local) = bytes.get(pos + 9) else {
+                    break;
+                };
+                pos += 11 + table_size(local);
+            }
+            0x21 => {
+                let Some(&label) = bytes.get(pos + 1) else {
+                    break;
+                };
+                pos += 2;
+                if label == 0xfe {
+                    leaks.push("GIF comment extension".to_owned());
+                }
+            }
+            _ => break,
+        }
+        loop {
+            let Some(&size) = bytes.get(pos) else {
+                return leaks;
+            };
+            pos += 1 + usize::from(size);
+            if size == 0 {
+                break;
+            }
+        }
+    }
+    leaks
+}
+
+/// Independent post-write verifier that scans written output text and metadata
+/// against the active [`RedactOptions`] and previously redacted literal tokens.
+pub struct RedactionVerifier {
+    options: RedactOptions,
+    terms: Terms,
+    patterns: Vec<Vec<Atom>>,
+    redacted_tokens: Terms,
+    removed_metadata: Terms,
+    steps: usize,
+    exceeded: bool,
+}
+
+impl RedactionVerifier {
+    /// Compiles detectors and token tries for verifying redacted outputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Option`] if any pattern in `options.patterns` is invalid.
+    pub fn new(
+        options: &RedactOptions,
+        redacted_tokens: &[String],
+        removed_metadata_values: &[String],
+    ) -> Result<Self> {
+        let patterns = options
+            .patterns
+            .iter()
+            .map(|s| pattern(s))
+            .collect::<Result<_>>()?;
+        let filtered_tokens: Vec<String> = redacted_tokens
+            .iter()
+            .filter(|t| !is_placeholder(t))
+            .cloned()
+            .collect();
+        let filtered_meta: Vec<String> = removed_metadata_values
+            .iter()
+            .filter(|t| !is_placeholder(t))
+            .cloned()
+            .collect();
+        Ok(Self {
+            options: options.clone(),
+            terms: Terms::new(&options.terms, options.case_insensitive),
+            patterns,
+            redacted_tokens: Terms::new(&filtered_tokens, options.case_insensitive),
+            removed_metadata: Terms::new(&filtered_meta, true),
+            steps: 100_000_000,
+            exceeded: false,
+        })
+    }
+
+    /// Returns `true` when metadata scrubbing is active for these options.
+    pub fn scrubs_metadata(&self) -> bool {
+        self.options.scrub_metadata
+            || matches!(
+                self.options.profile,
+                RedactProfile::Metadata | RedactProfile::All
+            )
+    }
+
+    /// Returns `true` if pattern verification exhausted its work budget.
+    pub fn budget_exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    /// Scans `text` from `location` for any surviving sensitive patterns or
+    /// previously redacted tokens, appending findings to `leaks`.
+    pub fn scan_text(&mut self, location: &str, text: &str, leaks: &mut Vec<RedactionLeak>) {
+        if text.is_empty() {
+            return;
+        }
+        if self.exceeded {
+            leaks.push(RedactionLeak {
+                location: location.to_owned(),
+                category: "VERIFIER_INCOMPLETE".to_owned(),
+                detail:
+                    "Redaction verification pattern work budget was exceeded; audit is incomplete."
+                        .to_owned(),
+            });
+            return;
+        }
+        let mut detector = Scrubber {
+            options: &self.options,
+            terms: Terms::new(&[], false),
+            patterns: Vec::new(),
+            steps: self.steps,
+            exceeded: false,
+            renamed: BTreeMap::new(),
+            removed_media: BTreeSet::new(),
+            slug_tokens: BTreeSet::new(),
+            redacted_tokens: BTreeSet::new(),
+            removed_metadata_values: BTreeSet::new(),
+            counts: [0; CATEGORIES.len()],
+            report: RedactReport::default(),
+        };
+        std::mem::swap(&mut detector.terms, &mut self.terms);
+        std::mem::swap(&mut detector.patterns, &mut self.patterns);
+        let hits = detector.hits(text);
+        self.steps = detector.steps;
+        let hit_limit = detector.exceeded;
+        std::mem::swap(&mut detector.terms, &mut self.terms);
+        std::mem::swap(&mut detector.patterns, &mut self.patterns);
+
+        if hit_limit {
+            self.exceeded = true;
+            leaks.push(RedactionLeak {
+                location: location.to_owned(),
+                category: "VERIFIER_INCOMPLETE".to_owned(),
+                detail:
+                    "Redaction verification pattern work budget was exceeded; audit is incomplete."
+                        .to_owned(),
+            });
+        }
+
+        let mut reported_categories: BTreeSet<&'static str> = BTreeSet::new();
+        for (start, end, category) in hits {
+            let matched = &text[start..end];
+            if is_placeholder(matched) {
+                continue;
+            }
+            let cat_name = CATEGORIES[category as usize].0;
+            if reported_categories.insert(cat_name) {
+                leaks.push(RedactionLeak {
+                    location: location.to_owned(),
+                    category: cat_name.to_owned(),
+                    detail: format!("Detected unredacted {cat_name} match in output."),
+                });
+            }
+        }
+
+        let mut token_hits = Vec::new();
+        self.redacted_tokens.matches(text, &mut token_hits);
+        if token_hits.iter().any(|&end| end != 0) && !reported_categories.contains("TERM") {
+            leaks.push(RedactionLeak {
+                location: location.to_owned(),
+                category: "REDACTED_TOKEN".to_owned(),
+                detail: "Previously redacted token survived in output.".to_owned(),
+            });
+        }
+    }
+
+    /// Scans metadata text (such as PDF `/Info`, XMP, or DOCX `docProps/*.xml`)
+    /// for both general sensitive patterns and stripped metadata values.
+    pub fn scan_metadata_text(
+        &mut self,
+        location: &str,
+        text: &str,
+        leaks: &mut Vec<RedactionLeak>,
+    ) {
+        self.scan_text(location, text, leaks);
+        if self.scrubs_metadata() && !text.is_empty() {
+            let mut meta_hits = Vec::new();
+            self.removed_metadata.matches(text, &mut meta_hits);
+            if meta_hits.iter().any(|&end| end != 0) {
+                leaks.push(RedactionLeak {
+                    location: location.to_owned(),
+                    category: "METADATA".to_owned(),
+                    detail: "Stripped metadata value survived in output metadata.".to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn is_placeholder(text: &str) -> bool {
+    text == "[REDACTED]" || CATEGORIES.iter().any(|(_, typed)| text == *typed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2371,6 +2768,58 @@ mod tests {
         assert!(text.contains("foo::1"), "{text}");
         assert!(text.contains("The bearer of-something"), "{text}");
         assert!(text.contains("Release: 1.2.3.4"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn literal_term_preserves_whitespace_boundaries_in_verifier() -> Result<()> {
+        let mut doc = Pandoc {
+            blocks: vec![Block::code_block(
+                Attr::default(),
+                "alphabet and alpha end".into(),
+            )],
+            ..Pandoc::default()
+        };
+        let options = RedactOptions {
+            terms: vec![" alpha ".into()],
+            profile: RedactProfile::Metadata,
+            ..RedactOptions::default()
+        };
+        let outcome = redact_document_with_tokens(&mut doc, &mut MediaBag::default(), &options)?;
+        assert_eq!(outcome.redacted_tokens, vec![" alpha ".to_owned()]);
+        let [Block::CodeBlock(block)] = doc.blocks.as_slice() else {
+            unreachable!("expected a code block");
+        };
+        assert_eq!(block.1.as_str(), "alphabet and[REDACTED]end");
+        let mut verifier = RedactionVerifier::new(
+            &options,
+            &outcome.redacted_tokens,
+            &outcome.removed_metadata_values,
+        )?;
+        let mut leaks = Vec::new();
+        verifier.scan_text("doc", block.1.as_str(), &mut leaks);
+        assert!(
+            leaks.is_empty(),
+            "exact boundary term ' alpha ' must not falsely match 'alphabet': {leaks:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verifier_fails_closed_when_pattern_budget_exceeded() -> Result<()> {
+        let options = RedactOptions {
+            patterns: vec!["?".repeat(10_001)],
+            profile: RedactProfile::Metadata,
+            ..RedactOptions::default()
+        };
+        let mut verifier = RedactionVerifier::new(&options, &[], &[])?;
+        let mut leaks = Vec::new();
+        verifier.scan_text("doc", &"a".repeat(10_001), &mut leaks);
+        assert!(verifier.budget_exceeded());
+        assert!(
+            leaks.iter().any(|l| l.category == "VERIFIER_INCOMPLETE"),
+            "expected VERIFIER_INCOMPLETE leak, got {leaks:?}"
+        );
         Ok(())
     }
 }

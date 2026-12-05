@@ -116,6 +116,16 @@ pub struct NativeSettings {
     /// `--max-image-width=PX` sets the maximum pixel width for raster image
     /// downscaling during `--optimize-assets` (default `1600`).
     pub max_image_width: Option<u32>,
+    /// `--pdf-prepend=FILE` (repeatable) prepends external PDF pages before body pages.
+    pub pdf_prepend: Vec<String>,
+    /// `--pdf-append=FILE` (repeatable) appends external PDF pages after body pages.
+    pub pdf_append: Vec<String>,
+    /// `--pdf-watermark=TEXT` stamps a translucent diagonal watermark on every page.
+    pub pdf_watermark: Option<String>,
+    /// `--pdf-bates=SPEC` stamps sequential Bates numbers (e.g. `CASE-000001`) on every page.
+    pub pdf_bates: Option<String>,
+    /// `--pdf-check[=pdfa-2u|pdfua-1|all]` runs built-in PDF/A-2u & PDF/UA-1 compliance checks.
+    pub pdf_check: Option<weavon_pdf::ComplianceStandard>,
 }
 
 /// The native options of a conversion. Compat mode does not know them.
@@ -306,6 +316,36 @@ pub const NATIVE_OPTIONS: &[NativeDef] = &[
         value: Some("PX"),
         optional: false,
     },
+    NativeDef {
+        long: "pdf-prepend",
+        short: None,
+        value: Some("FILE"),
+        optional: false,
+    },
+    NativeDef {
+        long: "pdf-append",
+        short: None,
+        value: Some("FILE"),
+        optional: false,
+    },
+    NativeDef {
+        long: "pdf-watermark",
+        short: None,
+        value: Some("TEXT"),
+        optional: false,
+    },
+    NativeDef {
+        long: "pdf-bates",
+        short: None,
+        value: Some("SPEC"),
+        optional: false,
+    },
+    NativeDef {
+        long: "pdf-check",
+        short: None,
+        value: Some("pdfa-2u|pdfua-1|all"),
+        optional: true,
+    },
 ];
 
 /// Removes each `--compat` option before `--` and returns the mode with the
@@ -433,6 +473,52 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "pdf-fallback" => native.pdf_fallback = Some(parse_pdf_fallback(&value)?),
         "optimize-assets" => native.optimize_assets = true,
         "max-image-width" => native.max_image_width = Some(parse_max_image_width(&value)?),
+        "pdf-prepend" => {
+            if value.trim().is_empty() {
+                return Err(Error::Option("--pdf-prepend requires a file path.".into()));
+            }
+            native.pdf_prepend.push(value);
+        }
+        "pdf-append" => {
+            if value.trim().is_empty() {
+                return Err(Error::Option("--pdf-append requires a file path.".into()));
+            }
+            native.pdf_append.push(value);
+        }
+        "pdf-watermark" => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(Error::Option(
+                    "--pdf-watermark requires non-empty watermark text.".into(),
+                ));
+            }
+            native.pdf_watermark = Some(trimmed.to_owned());
+        }
+        "pdf-bates" => {
+            if weavon_pdf::BatesSpec::parse(&value).is_none() {
+                return Err(Error::Option(
+                    format!(
+                        "Invalid --pdf-bates value '{value}'. Expected a trailing integer such as CASE-000001."
+                    )
+                    .into(),
+                ));
+            }
+            native.pdf_bates = Some(value.trim().to_owned());
+        }
+        "pdf-check" => {
+            let standard = match action.value.as_deref() {
+                None => weavon_pdf::ComplianceStandard::All,
+                Some(raw) => weavon_pdf::ComplianceStandard::parse(raw).ok_or_else(|| {
+                    Error::Option(
+                        format!(
+                            "Unknown --pdf-check value '{raw}'. The values are pdfa-2u, pdfua-1 and all."
+                        )
+                        .into(),
+                    )
+                })?,
+            };
+            native.pdf_check = Some(standard);
+        }
         _ => {}
     }
     Ok(())
@@ -608,6 +694,13 @@ mod tests {
                 "--pdf-preset=report",
                 "--pdf-standard=a-2u,ua-1",
                 "--pdf-fallback=fragment",
+                "--pdf-prepend=cover.pdf",
+                "--pdf-append",
+                "exhibit1.pdf",
+                "--pdf-append=exhibit2.pdf",
+                "--pdf-watermark=CONFIDENTIAL",
+                "--pdf-bates=CASE-000001",
+                "--pdf-check=pdfa-2u",
             ]),
             NATIVE_OPTIONS,
         );
@@ -626,7 +719,29 @@ mod tests {
         assert_eq!(native.pdf_preset.as_deref(), Some("report"));
         assert_eq!(native.pdf_standard.as_deref(), Some("a-2u,ua-1"));
         assert_eq!(native.pdf_fallback.as_deref(), Some("fragment"));
+        assert_eq!(native.pdf_prepend, ["cover.pdf"]);
+        assert_eq!(native.pdf_append, ["exhibit1.pdf", "exhibit2.pdf"]);
+        assert_eq!(native.pdf_watermark.as_deref(), Some("CONFIDENTIAL"));
+        assert_eq!(native.pdf_bates.as_deref(), Some("CASE-000001"));
+        assert_eq!(
+            native.pdf_check,
+            Some(weavon_pdf::ComplianceStandard::PdfA2u)
+        );
         assert!(parsed.unknown.is_empty() && parsed.errors.is_empty());
+
+        // Bare `--pdf-check` defaults to `all` and does not consume positional args.
+        let bare =
+            crate::opts::parse_with_native(&args(&["--pdf-check", "doc.md"]), NATIVE_OPTIONS);
+        assert_eq!(bare.positional, ["doc.md"]);
+        let mut bare_native = NativeSettings::default();
+        for action in &bare.native {
+            apply(&mut bare_native, action).unwrap();
+        }
+        assert_eq!(
+            bare_native.pdf_check,
+            Some(weavon_pdf::ComplianceStandard::All)
+        );
+
         for (name, val) in [
             ("resolve-citations", "always"),
             ("jobs", "0"),
@@ -639,6 +754,9 @@ mod tests {
             ("pdf-standard", "none,a-2u"),
             ("pdf-standard", "a-2u,"),
             ("pdf-fallback", "always"),
+            ("pdf-bates", "NODIGITS"),
+            ("pdf-watermark", "   "),
+            ("pdf-check", "bogus"),
         ] {
             let bad = NativeAction {
                 name,
@@ -696,6 +814,11 @@ mod tests {
             "--pdf-fallback=fragment",
             "--loss-report=json",
             "--loss-report-file=x.json",
+            "--pdf-prepend=cover.pdf",
+            "--pdf-append=exhibit.pdf",
+            "--pdf-watermark=DRAFT",
+            "--pdf-bates=CASE-0001",
+            "--pdf-check",
         ]));
         assert_eq!(
             parsed.unknown,
@@ -711,6 +834,11 @@ mod tests {
                 "--pdf-fallback",
                 "--loss-report",
                 "--loss-report-file",
+                "--pdf-prepend",
+                "--pdf-append",
+                "--pdf-watermark",
+                "--pdf-bates",
+                "--pdf-check",
             ]
         );
         assert!(parsed.native.is_empty());

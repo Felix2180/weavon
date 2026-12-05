@@ -451,6 +451,11 @@ Native options:
   --pdf-preset=article|report|book|letter|resume|slides
   --pdf-standard=none|a-2b|a-2u|ua-1
   --pdf-fallback=off|fragment|document
+  --pdf-prepend=FILE
+  --pdf-append=FILE
+  --pdf-watermark=TEXT
+  --pdf-bates=SPEC
+  --pdf-check[=pdfa-2u|pdfua-1|all]
   --docx-live-fields
   --math-svg
   --offline

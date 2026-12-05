@@ -22,7 +22,7 @@ mod lsp;
 mod mcp;
 mod merge;
 mod preview;
-mod redact;
+pub mod redact;
 mod setup;
 mod watch;
 

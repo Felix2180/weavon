@@ -26,8 +26,28 @@ use super::DocInfo;
 use super::font::{Face, Fonts};
 use super::image::{Filter, Form, Image, deflate};
 use super::layout::{Action, Outline, Rendered};
-use super::page_import::ImportedPage;
+use super::page_import::{ImportedDocument, ImportedPage};
 use super::tags::AnnotRef;
+
+/// External PDF documents to prepend before and append after the body pages.
+#[derive(Default)]
+pub(super) struct AssemblyDocs {
+    pub(super) prepend: Vec<ImportedDocument>,
+    pub(super) append: Vec<ImportedDocument>,
+}
+
+/// Per-page watermark and Bates stamp overlay content streams in global page
+/// order (prepended pages, then body pages, then appended pages).
+#[derive(Default)]
+pub(super) struct PageStamps {
+    /// One overlay content stream per global page (empty string if unstamped).
+    pub(super) overlays: Vec<String>,
+    /// Whether any overlay references the translucent watermark graphics state `/WvnWmGs`.
+    pub(super) has_watermark: bool,
+}
+
+/// The ExtGState resource name used for translucent diagonal watermarks.
+pub(super) const WATERMARK_GS_NAME: &str = "WvnWmGs";
 
 /// The standards that the file claims.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,17 +261,68 @@ pub(super) fn assemble(
     info: &DocInfo,
     stamp: &Stamp,
     profile: Profile,
+    attachments: &AssemblyDocs,
+    stamps: &PageStamps,
     context: &mut Context,
 ) -> Result<Vec<u8>> {
+    let has_attachments = !attachments.prepend.is_empty() || !attachments.append.is_empty();
+    if profile.ua && has_attachments {
+        return Err(Error::Pdf(
+            "PDF/UA-1 cannot be combined with prepended or appended PDFs because imported pages cannot preserve full /StructTreeRoot and /ParentTree remapping."
+                .into(),
+        ));
+    }
+    if profile.archive.is_some() {
+        for (kind, list) in [
+            ("prepended", &attachments.prepend),
+            ("appended", &attachments.append),
+        ] {
+            for (idx, doc) in list.iter().enumerate() {
+                if doc.uses_device_cmyk() {
+                    let message = format!(
+                        "Cannot assemble {kind} PDF #{} under PDF/A-2: it uses DeviceCMYK color space, which is incompatible with the emitted sRGB OutputIntent.",
+                        idx + 1
+                    );
+                    context.emit_diagnostic(Diagnostic::error(
+                        "E_PDF_PDFA_CMYK_ATTACHMENT",
+                        message.clone(),
+                    ));
+                    return Err(Error::Pdf(message.into()));
+                }
+            }
+        }
+    }
+
     let mut file = PdfFile::new(context.limits.max_output_size);
     let catalog = file.alloc();
     let pages = file.alloc();
     let info_id = file.alloc();
     let resources = file.alloc();
+    let watermark_gs_id = stamps.has_watermark.then(|| file.alloc());
+    let prepend_page_ids: Vec<Vec<(u32, u32)>> = attachments
+        .prepend
+        .iter()
+        .map(|doc| {
+            doc.pages
+                .iter()
+                .map(|_| (file.alloc(), file.alloc()))
+                .collect()
+        })
+        .collect();
     let page_ids: Vec<(u32, u32)> = rendered
         .pages
         .iter()
         .map(|_| (file.alloc(), file.alloc()))
+        .collect();
+    let append_page_ids: Vec<Vec<(u32, u32)>> = attachments
+        .append
+        .iter()
+        .map(|doc| {
+            doc.pages
+                .iter()
+                .map(|_| (file.alloc(), file.alloc()))
+                .collect()
+        })
         .collect();
     let annot_ids: Vec<u32> = rendered.annots.iter().map(|_| file.alloc()).collect();
     let outline_root = (!rendered.outlines.is_empty()).then(|| file.alloc());
@@ -263,8 +334,21 @@ pub(super) fn assemble(
         .collect();
     let metadata = file.alloc();
 
-    let (font_entries, maps) = write_fonts(&mut file, &rendered.fonts, context)?;
+    if let Some(gs_id) = watermark_gs_id {
+        file.object(gs_id, "<< /Type /ExtGState /ca 0.16 /CA 0.16 >>")?;
+    }
+
+    let WrittenFonts {
+        entries: font_entries,
+        maps,
+    } = write_fonts(&mut file, &rendered.fonts, context)?;
     let mut resource_dict = format!("<< /Font <<{font_entries} >>");
+    if let Some(gs_id) = watermark_gs_id {
+        let _ = write!(
+            resource_dict,
+            " /ExtGState << /{WATERMARK_GS_NAME} {gs_id} 0 R >>"
+        );
+    }
     if image_ids.is_empty() {
         resource_dict.push_str(" /ProcSet [/PDF /Text] >>");
     } else {
@@ -331,6 +415,25 @@ pub(super) fn assemble(
         annot_refs.push(tagged);
     }
 
+    let mut global_page_idx = 0usize;
+    let mut all_page_ids: Vec<u32> = Vec::new();
+
+    for (doc, doc_page_ids) in attachments.prepend.iter().zip(&prepend_page_ids) {
+        write_imported_document(
+            &mut file,
+            doc,
+            doc_page_ids,
+            pages,
+            &font_entries,
+            watermark_gs_id,
+            &maps,
+            &stamps.overlays,
+            &mut global_page_idx,
+            context,
+        )?;
+        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
+    }
+
     let mut by_page: Vec<Vec<u32>> = vec![Vec::new(); page_count];
     for (annot, &id) in rendered.annots.iter().zip(&annot_ids) {
         if let Some(ids) = by_page.get_mut(annot.page) {
@@ -345,7 +448,15 @@ pub(super) fn assemble(
         .enumerate()
     {
         context.check_deadline()?;
-        file.flate_stream(content_id, "", remap_glyphs(content, &maps).as_bytes())?;
+        let mut combined = remap_glyphs(content, &maps);
+        if let Some(overlay) = stamps.overlays.get(global_page_idx)
+            && !overlay.is_empty()
+        {
+            combined.push('\n');
+            combined.push_str(&remap_glyphs(overlay, &maps));
+        }
+        global_page_idx += 1;
+        file.flate_stream(content_id, "", combined.as_bytes())?;
         let (pw, ph) = rendered
             .page_sizes
             .get(index)
@@ -367,14 +478,32 @@ pub(super) fn assemble(
                 "<< /Type /Page /Parent {pages} 0 R /MediaBox {media_box} /Resources {resources} 0 R /Contents {content_id} 0 R{annots} /StructParents {index} /Tabs /S >>"
             ),
         )?;
+        all_page_ids.push(page_id);
     }
-    let kids: Vec<String> = page_ids.iter().map(|(id, _)| format!("{id} 0 R")).collect();
+
+    for (doc, doc_page_ids) in attachments.append.iter().zip(&append_page_ids) {
+        write_imported_document(
+            &mut file,
+            doc,
+            doc_page_ids,
+            pages,
+            &font_entries,
+            watermark_gs_id,
+            &maps,
+            &stamps.overlays,
+            &mut global_page_idx,
+            context,
+        )?;
+        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
+    }
+
+    let kids: Vec<String> = all_page_ids.iter().map(|id| format!("{id} 0 R")).collect();
     file.object(
         pages,
         &format!(
             "<< /Type /Pages /Kids [{}] /Count {} >>",
             kids.join(" "),
-            page_ids.len()
+            all_page_ids.len()
         ),
     )?;
 
@@ -447,10 +576,15 @@ pub(super) fn assemble(
     let outlines = outline_root.map_or(String::new(), |root| {
         format!(" /Outlines {root} 0 R /PageMode /UseOutlines")
     });
+    let mark_info = if has_attachments && !profile.ua {
+        ""
+    } else {
+        " /MarkInfo << /Marked true >>"
+    };
     file.object(
         catalog,
         &format!(
-            "<< /Type /Catalog /Pages {pages} 0 R{outlines} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >> /MarkInfo << /Marked true >> /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
+            "<< /Type /Catalog /Pages {pages} 0 R{outlines} /Lang {lang} /ViewerPreferences << /DisplayDocTitle true >>{mark_info} /StructTreeRoot {} 0 R /Metadata {metadata} 0 R{intents} >>",
             tree.root
         ),
     )?;
@@ -645,13 +779,14 @@ fn cid_system_info(info: Option<CidSystemInfo>) -> String {
     out
 }
 
+struct WrittenFonts {
+    entries: String,
+    maps: GlyphMaps,
+}
+
 /// Writes the fonts of each used resource. Returns the font resource
 /// entries and the glyph map of each resource name.
-fn write_fonts(
-    file: &mut PdfFile,
-    fonts: &Fonts,
-    context: &mut Context,
-) -> Result<(String, GlyphMaps)> {
+fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Result<WrittenFonts> {
     let mut entries = String::new();
     let mut maps = HashMap::new();
     let mut embedded: Vec<Option<FaceObjects>> = fonts.faces.iter().map(|_| None).collect();
@@ -725,7 +860,7 @@ fn write_fonts(
         )?;
         let _ = write!(entries, " /{} {type0} 0 R", variant.name);
     }
-    Ok((entries, maps))
+    Ok(WrittenFonts { entries, maps })
 }
 
 /// Writes the font program and the `/ToUnicode` CMap of a face. A
@@ -1021,6 +1156,141 @@ fn write_form(
             b"",
         ),
     }
+}
+
+/// Writes an imported PDF's copied objects once and emits each of its pages
+/// as a standalone `/Page` object, preserving `/Annots`, `/Group`, and `/UserUnit`.
+/// When stamped with watermark/Bates overlays, wraps the imported page's content
+/// stream inside an isolated Form XObject so unbalanced `q`/`Q` or graphics state
+/// mutations in the imported page can never corrupt the stamps.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "imported page emission coordinates document objects, stamps, and global page indexing"
+)]
+fn write_imported_document(
+    file: &mut PdfFile,
+    doc: &ImportedDocument,
+    doc_page_ids: &[(u32, u32)],
+    pages_parent: u32,
+    font_entries: &str,
+    watermark_gs_id: Option<u32>,
+    maps: &GlyphMaps,
+    overlays: &[String],
+    global_page_idx: &mut usize,
+    context: &Context,
+) -> Result<()> {
+    let imported_page_obj_ids: Vec<u32> = doc_page_ids.iter().map(|(id, _)| *id).collect();
+    let obj_ids: Vec<u32> = doc.objects.iter().map(|_| file.alloc()).collect();
+    for (object, &object_id) in doc.objects.iter().zip(&obj_ids) {
+        context.check_deadline()?;
+        file.begin(object_id);
+        match &object.stream {
+            Some(data) => {
+                let dict = doc.serialize_dict(
+                    &object.value,
+                    &obj_ids,
+                    &imported_page_obj_ids,
+                    Some(data.len()),
+                );
+                file.buf.extend(dict.as_bytes());
+                file.buf.extend(b"\nstream\n");
+                file.buf.extend(data);
+                file.buf.extend(b"\nendstream");
+            }
+            None => file.buf.extend(
+                doc.serialize(&object.value, &obj_ids, &imported_page_obj_ids)
+                    .as_bytes(),
+            ),
+        }
+        file.end()?;
+    }
+
+    for (page, &(page_id, content_id)) in doc.pages.iter().zip(doc_page_ids) {
+        context.check_deadline()?;
+        let overlay = overlays
+            .get(*global_page_idx)
+            .map(String::as_str)
+            .unwrap_or("");
+        *global_page_idx += 1;
+
+        let imported_resources = doc.serialize(&page.resources, &obj_ids, &imported_page_obj_ids);
+        let [mx1, my1, mx2, my2] = page.media_box;
+        let resources_str = if overlay.is_empty() {
+            file.flate_stream(content_id, "", &page.content)?;
+            imported_resources
+        } else {
+            // Wrap imported page content in a Form XObject so its graphics state and
+            // resource namespace are completely isolated from our watermark/Bates stamps.
+            let form_id = file.alloc();
+            let [bx1, by1, bx2, by2] = match page.crop_box {
+                Some([cx1, cy1, cx2, cy2]) => {
+                    [mx1.min(cx1), my1.min(cy1), mx2.max(cx2), my2.max(cy2)]
+                }
+                None => [mx1, my1, mx2, my2],
+            };
+            file.flate_stream(
+                form_id,
+                &format!(
+                    " /Type /XObject /Subtype /Form /BBox [{} {} {} {}] /Resources {imported_resources}",
+                    Num(bx1),
+                    Num(by1),
+                    Num(bx2),
+                    Num(by2),
+                ),
+                &page.content,
+            )?;
+
+            let remapped = remap_glyphs(overlay, maps);
+            let mut content = String::with_capacity(remapped.len() + 32);
+            content.push_str("q\n/WvnImpPage Do\nQ\n");
+            content.push_str(&remapped);
+            file.flate_stream(content_id, "", content.as_bytes())?;
+
+            let gs_entry = watermark_gs_id.map_or(String::new(), |gs_id| {
+                format!(" /ExtGState << /{WATERMARK_GS_NAME} {gs_id} 0 R >>")
+            });
+            format!(
+                "<< /XObject << /WvnImpPage {form_id} 0 R >> /Font <<{font_entries} >>{gs_entry} /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >>"
+            )
+        };
+
+        let media_box = format!("[{} {} {} {}]", Num(mx1), Num(my1), Num(mx2), Num(my2));
+        let crop_box = page.crop_box.map_or(String::new(), |[cx1, cy1, cx2, cy2]| {
+            format!(
+                " /CropBox [{} {} {} {}]",
+                Num(cx1),
+                Num(cy1),
+                Num(cx2),
+                Num(cy2)
+            )
+        });
+        let rotate = page
+            .rotate
+            .filter(|&angle| angle != 0)
+            .map_or(String::new(), |angle| format!(" /Rotate {angle}"));
+        let annots = page.annots.as_ref().map_or(String::new(), |obj| {
+            format!(
+                " /Annots {} /Tabs /S",
+                doc.serialize(obj, &obj_ids, &imported_page_obj_ids)
+            )
+        });
+        let group = page.group.as_ref().map_or(String::new(), |obj| {
+            format!(
+                " /Group {}",
+                doc.serialize(obj, &obj_ids, &imported_page_obj_ids)
+            )
+        });
+        let user_unit = page
+            .user_unit
+            .map_or(String::new(), |u| format!(" /UserUnit {}", Real(u)));
+        file.object(
+            page_id,
+            &format!(
+                "<< /Type /Page /Parent {pages_parent} 0 R /MediaBox {media_box}{crop_box}{rotate}{user_unit}{group}{annots} /Resources {resources_str} /Contents {content_id} 0 R >>"
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// Writes an imported page as a form XObject with its objects.

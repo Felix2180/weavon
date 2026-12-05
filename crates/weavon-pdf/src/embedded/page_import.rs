@@ -11,11 +11,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::Read as _;
+use std::rc::Rc;
 
 use flate2::read::ZlibDecoder;
 
 /// The deepest nesting of arrays and dictionaries.
 const MAX_DEPTH: usize = 64;
+
+/// The largest number of page tree nodes visited while importing all pages.
+const MAX_PAGE_NODES: usize = 10_000;
 
 /// A PDF object. In an imported page, a reference holds a local number.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +34,8 @@ pub(super) enum Obj {
     Array(Vec<Obj>),
     Dict(Vec<(Vec<u8>, Obj)>),
     Ref(u32),
+    /// Reference to an imported standalone page by its 0-based index in [`ImportedDocument::pages`].
+    PageRef(usize),
 }
 
 impl Obj {
@@ -75,35 +81,311 @@ pub(super) struct ImportedPage {
     pub(super) objects: Vec<Copied>,
 }
 
+/// One standalone page imported from an external PDF for page assembly.
+#[derive(Debug)]
+pub(super) struct ImportedStandalonePage {
+    /// The page `/MediaBox`: x1, y1, x2, y2.
+    pub(super) media_box: [f64; 4],
+    /// Optional `/CropBox`: x1, y1, x2, y2.
+    pub(super) crop_box: Option<[f64; 4]>,
+    /// Optional `/Rotate` angle (0, 90, 180, or 270).
+    pub(super) rotate: Option<i64>,
+    /// Optional `/Annots` array with remapped references.
+    pub(super) annots: Option<Obj>,
+    /// Optional `/Group` transparency group dictionary/reference.
+    pub(super) group: Option<Obj>,
+    /// Optional `/UserUnit` scale factor.
+    pub(super) user_unit: Option<f64>,
+    /// The decoded page content stream bytes.
+    pub(super) content: Vec<u8>,
+    /// The resource dictionary, with local references into [`ImportedDocument::objects`].
+    pub(super) resources: Obj,
+}
+
+/// All pages imported from an external PDF, sharing one remapped object table.
+#[derive(Debug)]
+pub(super) struct ImportedDocument {
+    /// Standalone pages in document order.
+    pub(super) pages: Vec<ImportedStandalonePage>,
+    /// Copied indirect objects referenced by all pages, indexed by local number.
+    pub(super) objects: Vec<Copied>,
+    /// Total stream/import budget bytes consumed while importing this document.
+    pub(super) bytes_used: usize,
+}
+
+impl ImportedDocument {
+    /// Writes an object as PDF syntax. `ids` maps local numbers to final PDF object IDs,
+    /// and `page_ids` maps imported page indices to final `/Page` object IDs.
+    pub(super) fn serialize(&self, obj: &Obj, ids: &[u32], page_ids: &[u32]) -> String {
+        let mut out = String::new();
+        write_obj(&mut out, obj, ids, page_ids);
+        out
+    }
+
+    /// Writes a stream dictionary with a new `/Length`.
+    pub(super) fn serialize_dict(
+        &self,
+        obj: &Obj,
+        ids: &[u32],
+        page_ids: &[u32],
+        length: Option<usize>,
+    ) -> String {
+        serialize_dict_with_length(obj, ids, page_ids, length)
+    }
+
+    /// Returns `true` if any imported page, resource, image, or Form XObject uses
+    /// the uncalibrated `DeviceCMYK` color space (incompatible with an sRGB PDF/A-2 OutputIntent).
+    pub(super) fn uses_device_cmyk(&self) -> bool {
+        for page in &self.pages {
+            if content_stream_uses_device_cmyk(&page.content)
+                || obj_references_device_cmyk(&page.resources, 0)
+                || page
+                    .group
+                    .as_ref()
+                    .is_some_and(|g| obj_references_device_cmyk(g, 0))
+                || page
+                    .annots
+                    .as_ref()
+                    .is_some_and(|a| obj_references_device_cmyk(a, 0))
+            {
+                return true;
+            }
+        }
+        for copied in &self.objects {
+            if obj_references_device_cmyk(&copied.value, 0) {
+                return true;
+            }
+            if copied
+                .value
+                .get("Subtype")
+                .is_some_and(|s| s.is_name("Form"))
+                && let Some(raw) = &copied.stream
+            {
+                match decode_form_stream_bounded(&copied.value, raw, 16 << 20) {
+                    Some(decoded) if content_stream_uses_device_cmyk(&decoded) => return true,
+                    Some(_) => {}
+                    // Fail closed if a Form stream uses an unsupported filter under PDF/A-2u.
+                    None => return true,
+                }
+            }
+        }
+        false
+    }
+}
+
+fn obj_references_device_cmyk(obj: &Obj, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match obj {
+        Obj::Name(name) => name == b"DeviceCMYK",
+        Obj::Array(items) => items
+            .iter()
+            .any(|item| obj_references_device_cmyk(item, depth + 1)),
+        Obj::Dict(entries) => entries.iter().any(|(key, val)| {
+            if matches!(key.as_slice(), b"ColorSpace" | b"CS") {
+                obj_references_device_cmyk(val, depth + 1)
+            } else {
+                matches!(val, Obj::Dict(_) | Obj::Array(_))
+                    && obj_references_device_cmyk(val, depth + 1)
+            }
+        }),
+        _ => false,
+    }
+}
+
+fn decode_form_stream_bounded(dict: &Obj, raw: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let filters: Vec<&Obj> = match dict.get("Filter") {
+        None | Some(Obj::Null) => Vec::new(),
+        Some(Obj::Array(items)) => items.iter().collect(),
+        Some(other) => vec![other],
+    };
+    if filters.is_empty() {
+        return (raw.len() <= limit).then(|| raw.to_vec());
+    }
+    let mut data = raw.to_vec();
+    for filter in filters {
+        if !(filter.is_name("FlateDecode") || filter.is_name("Fl")) {
+            return None;
+        }
+        let mut out = Vec::new();
+        ZlibDecoder::new(data.as_slice())
+            .take(limit as u64 + 1)
+            .read_to_end(&mut out)
+            .ok()?;
+        if out.len() > limit {
+            return None;
+        }
+        data = out;
+    }
+    Some(data)
+}
+
+/// Scans a decoded PDF content stream for `k`/`K` (DeviceCMYK color operators),
+/// `/DeviceCMYK`, or inline-image `/CS /CMYK` / `/CS /DeviceCMYK`.
+fn content_stream_uses_device_cmyk(data: &[u8]) -> bool {
+    let mut pos = 0usize;
+    let mut prev_name: Option<Vec<u8>> = None;
+    let mut in_inline_dict = false;
+    while pos < data.len() {
+        let b = data[pos];
+        if is_white(b) {
+            pos += 1;
+            continue;
+        }
+        if b == b'%' {
+            while pos < data.len() && data[pos] != b'\n' && data[pos] != b'\r' {
+                pos += 1;
+            }
+            continue;
+        }
+        if b == b'(' {
+            pos += 1;
+            let mut depth = 1usize;
+            while pos < data.len() && depth > 0 {
+                match data[pos] {
+                    b'\\' => pos = (pos + 2).min(data.len()),
+                    b'(' => {
+                        depth += 1;
+                        pos += 1;
+                    }
+                    b')' => {
+                        depth -= 1;
+                        pos += 1;
+                    }
+                    _ => pos += 1,
+                }
+            }
+            prev_name = None;
+            continue;
+        }
+        if b == b'<' {
+            if data.get(pos + 1) == Some(&b'<') {
+                pos += 2;
+            } else {
+                pos += 1;
+                while pos < data.len() && data[pos] != b'>' {
+                    pos += 1;
+                }
+                if pos < data.len() {
+                    pos += 1;
+                }
+            }
+            prev_name = None;
+            continue;
+        }
+        if b == b'>' {
+            pos += if data.get(pos + 1) == Some(&b'>') {
+                2
+            } else {
+                1
+            };
+            prev_name = None;
+            continue;
+        }
+        if b == b'[' || b == b']' {
+            pos += 1;
+            prev_name = None;
+            continue;
+        }
+        if b == b'/' {
+            pos += 1;
+            let start = pos;
+            while pos < data.len() && !is_white(data[pos]) && !is_delimiter(data[pos]) {
+                pos += 1;
+            }
+            let name = unescape_name(&data[start..pos]);
+            if name == b"DeviceCMYK"
+                || (in_inline_dict
+                    && prev_name.as_deref() == Some(b"CS")
+                    && (name == b"CMYK" || name == b"DeviceCMYK"))
+            {
+                return true;
+            }
+            prev_name = Some(name);
+            continue;
+        }
+        let start = pos;
+        while pos < data.len() && !is_white(data[pos]) && !is_delimiter(data[pos]) {
+            pos += 1;
+        }
+        if pos == start {
+            // Skip stray delimiters (e.g. unmatched `)` or `{`/`}`) to guarantee forward progress.
+            pos += 1;
+            prev_name = None;
+            continue;
+        }
+        let word = &data[start..pos];
+        if !in_inline_dict && matches!(word, b"k" | b"K") {
+            return true;
+        }
+        if word == b"BI" {
+            in_inline_dict = true;
+        } else if in_inline_dict && word == b"ID" {
+            in_inline_dict = false;
+            // Skip raw inline image bytes until whitespace + `EI` + delimiter/whitespace/EOF.
+            let mut scan = pos + 1;
+            let mut found_ei = false;
+            while scan + 2 <= data.len() {
+                if is_white(data[scan - 1])
+                    && data[scan..].starts_with(b"EI")
+                    && data
+                        .get(scan + 2)
+                        .is_none_or(|&ch| is_white(ch) || is_delimiter(ch))
+                {
+                    pos = scan + 2;
+                    found_ei = true;
+                    break;
+                }
+                scan += 1;
+            }
+            if !found_ei {
+                break;
+            }
+        }
+        prev_name = None;
+    }
+    false
+}
+
 impl ImportedPage {
     /// Writes an object as PDF syntax. `ids` has the object number of each
     /// local number.
     pub(super) fn serialize(&self, obj: &Obj, ids: &[u32]) -> String {
         let mut out = String::new();
-        write_obj(&mut out, obj, ids);
+        write_obj(&mut out, obj, ids, &[]);
         out
     }
 
     /// Writes a stream dictionary with a new `/Length`.
     pub(super) fn serialize_dict(&self, obj: &Obj, ids: &[u32], length: Option<usize>) -> String {
-        let mut out = String::from("<<");
-        if let Some(length) = length {
-            let _ = write!(out, " /Length {length}");
-        }
-        if let Obj::Dict(entries) = obj {
-            for (key, value) in entries {
-                if length.is_some() && key == b"Length" {
-                    continue;
-                }
-                out.push(' ');
-                write_name(&mut out, key);
-                out.push(' ');
-                write_obj(&mut out, value, ids);
-            }
-        }
-        out.push_str(" >>");
-        out
+        serialize_dict_with_length(obj, ids, &[], length)
     }
+}
+
+fn serialize_dict_with_length(
+    obj: &Obj,
+    ids: &[u32],
+    page_ids: &[u32],
+    length: Option<usize>,
+) -> String {
+    let mut out = String::from("<<");
+    if let Some(length) = length {
+        let _ = write!(out, " /Length {length}");
+    }
+    if let Obj::Dict(entries) = obj {
+        for (key, value) in entries {
+            if length.is_some() && key == b"Length" {
+                continue;
+            }
+            out.push(' ');
+            write_name(&mut out, key);
+            out.push(' ');
+            write_obj(&mut out, value, ids, page_ids);
+        }
+    }
+    out.push_str(" >>");
+    out
 }
 
 fn write_name(out: &mut String, name: &[u8]) {
@@ -117,7 +399,7 @@ fn write_name(out: &mut String, name: &[u8]) {
     }
 }
 
-fn write_obj(out: &mut String, obj: &Obj, ids: &[u32]) {
+fn write_obj(out: &mut String, obj: &Obj, ids: &[u32], page_ids: &[u32]) {
     match obj {
         Obj::Null => out.push_str("null"),
         Obj::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
@@ -136,7 +418,7 @@ fn write_obj(out: &mut String, obj: &Obj, ids: &[u32]) {
                 if index > 0 {
                     out.push(' ');
                 }
-                write_obj(out, item, ids);
+                write_obj(out, item, ids, page_ids);
             }
             out.push(']');
         }
@@ -146,11 +428,17 @@ fn write_obj(out: &mut String, obj: &Obj, ids: &[u32]) {
                 out.push(' ');
                 write_name(out, key);
                 out.push(' ');
-                write_obj(out, value, ids);
+                write_obj(out, value, ids, page_ids);
             }
             out.push_str(" >>");
         }
         Obj::Ref(local) => match ids.get(*local as usize) {
+            Some(id) => {
+                let _ = write!(out, "{id} 0 R");
+            }
+            None => out.push_str("null"),
+        },
+        Obj::PageRef(page_idx) => match page_ids.get(*page_idx) {
             Some(id) => {
                 let _ = write!(out, "{id} 0 R");
             }
@@ -427,6 +715,8 @@ struct Source<'a> {
     index: HashMap<u32, Location>,
     /// The decoded object streams, by object number.
     streams: HashMap<u32, ObjectStream>,
+    /// Object stream numbers currently being decoded, to break cyclic `/Length` references.
+    loading_streams: HashSet<u32>,
     /// The `/Root` entry of the newest trailer.
     root: Obj,
     /// The decoded and copied bytes that the importer can still make.
@@ -456,6 +746,7 @@ impl<'a> Source<'a> {
             data,
             index: HashMap::new(),
             streams: HashMap::new(),
+            loading_streams: HashSet::new(),
             root: Obj::Null,
             budget,
         };
@@ -629,16 +920,26 @@ impl<'a> Source<'a> {
         let mut rows = decoded.chunks_exact(row);
         let field = |bytes: &[u8]| bytes.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
         for pair in ranges.chunks(2) {
-            let (first, count) = (pair[0], pair[1]);
-            if first < 0.0 || count < 0.0 || count > (decoded.len() / row) as f64 {
+            let (first_f, count_f) = (pair[0], pair[1]);
+            if !first_f.is_finite()
+                || !count_f.is_finite()
+                || first_f < 0.0
+                || count_f < 0.0
+                || first_f.fract() != 0.0
+                || count_f.fract() != 0.0
+                || first_f > f64::from(u32::MAX)
+                || count_f > (decoded.len() / row) as f64
+            {
                 return Err(damaged());
             }
-            for k in 0..count as u64 {
+            let first = first_f as u32;
+            let count = count_f as u32;
+            for k in 0..count {
                 let entry = rows.next().ok_or_else(damaged)?;
                 let (a, rest) = entry.split_at(widths[0]);
                 let (b, c) = rest.split_at(widths[1]);
                 let kind = if widths[0] == 0 { 1 } else { field(a) };
-                let number = u32::try_from(first as u64 + k).map_err(|_| damaged())?;
+                let number = first.checked_add(k).ok_or_else(damaged)?;
                 let location = match kind {
                     1 => Some(Location::File(base.saturating_add(
                         usize::try_from(field(b)).map_err(|_| damaged())?,
@@ -669,6 +970,15 @@ impl<'a> Source<'a> {
         if self.streams.contains_key(&number) {
             return Ok(());
         }
+        if !self.loading_streams.insert(number) {
+            return Err(format!("cyclic object stream dependency on {number}"));
+        }
+        let result = self.load_object_stream_inner(number);
+        self.loading_streams.remove(&number);
+        result
+    }
+
+    fn load_object_stream_inner(&mut self, number: u32) -> Result<(), String> {
         let Some(&Location::File(at)) = self.index.get(&number) else {
             return Err(format!("the object stream {number} is missing"));
         };
@@ -714,6 +1024,16 @@ impl<'a> Source<'a> {
         location: Location,
         number: Option<u32>,
         with_stream: bool,
+    ) -> Result<(Obj, Option<&'a [u8]>), String> {
+        self.parse_at_inner(location, number, with_stream, 0)
+    }
+
+    fn parse_at_inner(
+        &mut self,
+        location: Location,
+        number: Option<u32>,
+        with_stream: bool,
+        length_depth: usize,
     ) -> Result<(Obj, Option<&'a [u8]>), String> {
         let offset = match location {
             Location::File(offset) => offset,
@@ -770,12 +1090,13 @@ impl<'a> Source<'a> {
         }
         let length = match value.get("Length") {
             Some(Obj::Ref(target)) => {
-                // A length in the file only, so an object stream never
-                // needs itself or another object stream for its length.
-                let Some(&Location::File(at)) = self.index.get(target) else {
-                    return Err("the stream length object is missing or compressed".into());
+                if length_depth >= 4 {
+                    return Err("stream /Length indirection nests too deeply".into());
+                }
+                let Some(&loc) = self.index.get(target) else {
+                    return Err("the stream length object is missing".into());
                 };
-                self.parse_at(Location::File(at), Some(*target), false)?
+                self.parse_at_inner(loc, Some(*target), false, length_depth + 1)?
                     .0
                     .number()
             }
@@ -938,17 +1259,77 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|index| index + from)
 }
 
-/// The keys that point back into the page tree or to data that a form
-/// does not need.
-const SKIPPED: [&[u8]; 7] = [
+/// Keys that point back into the page tree or document metadata/structure.
+/// Note: `/P` is NOT globally skipped — it is only omitted on annotation and
+/// structure-element dictionaries so `/P` resource names in `/Resources` are preserved.
+const SKIPPED: [&[u8]; 6] = [
     b"Parent",
-    b"P",
     b"StructParent",
     b"StructParents",
     b"PieceInfo",
     b"Metadata",
     b"Annots",
 ];
+
+/// Subdictionary keys inside a PDF `/Resources` dictionary whose keys are
+/// user-chosen resource names (never structural metadata keys).
+const RESOURCE_SUBDICTS: [&[u8]; 7] = [
+    b"Font",
+    b"XObject",
+    b"ExtGState",
+    b"ColorSpace",
+    b"Pattern",
+    b"Shading",
+    b"Properties",
+];
+
+fn parse_box(source: &mut Source<'_>, obj: Option<&Obj>) -> Result<Option<[f64; 4]>, String> {
+    let Some(Obj::Array(items)) = obj else {
+        return Ok(None);
+    };
+    if items.len() != 4 {
+        return Ok(None);
+    }
+    let mut values = [0.0f64; 4];
+    for (slot, item) in values.iter_mut().zip(items) {
+        let resolved = source.resolve(item)?;
+        let Some(num) = resolved.number().filter(|v| v.is_finite()) else {
+            return Ok(None);
+        };
+        *slot = num;
+    }
+    let [a, b, c, d] = values;
+    let rect = [a.min(c), b.min(d), a.max(c), b.max(d)];
+    Ok((rect[2] - rect[0] > 0.0 && rect[3] - rect[1] > 0.0).then_some(rect))
+}
+
+fn decode_page_contents(source: &mut Source<'_>, node: &Obj) -> Result<Vec<u8>, String> {
+    let mut content = Vec::new();
+    let parts: Vec<Obj> = match node.get("Contents") {
+        Some(Obj::Array(items)) => items.clone(),
+        Some(Obj::Ref(number)) => match source.get(*number)? {
+            (Obj::Array(items), None) => items,
+            _ => vec![Obj::Ref(*number)],
+        },
+        _ => Vec::new(),
+    };
+    for part in parts {
+        let Obj::Ref(number) = part else {
+            continue;
+        };
+        let (dict, raw) = source.get(number)?;
+        let Some(raw) = raw else {
+            continue;
+        };
+        // The budget pays for each part and its separator before the
+        // copy, so a part that `/Contents` repeats pays each time.
+        let decoded = source.decode(&dict, raw)?;
+        source.charge(1)?;
+        content.extend_from_slice(&decoded);
+        content.push(b'\n');
+    }
+    Ok(content)
+}
 
 /// Imports the first page of `data`. `max_objects` limits the copied
 /// objects. `max_bytes` limits all stream bytes that the import makes: the
@@ -996,55 +1377,17 @@ pub(super) fn import_first_page(
     if node.get("Kids").is_some() {
         return Err("the page tree nests too deeply".into());
     }
-    let numbers = |obj: Option<Obj>| -> Option<[f64; 4]> {
-        let Some(Obj::Array(items)) = obj else {
-            return None;
-        };
-        let values: Vec<f64> = items.iter().filter_map(Obj::number).collect();
-        let [a, b, c, d] = values[..] else {
-            return None;
-        };
-        Some([a.min(c), b.min(d), a.max(c), b.max(d)])
+    let bbox = match parse_box(&mut source, crop_box.as_ref())? {
+        Some(rect) => rect,
+        None => {
+            parse_box(&mut source, media_box.as_ref())?.ok_or("the page has no valid media box")?
+        }
     };
-    let bbox = numbers(crop_box)
-        .or_else(|| numbers(media_box))
-        .filter(|[x1, y1, x2, y2]| x2 - x1 > 0.0 && y2 - y1 > 0.0)
-        .ok_or("the page has no valid media box")?;
+    let content = decode_page_contents(&mut source, &node)?;
 
-    let mut content = Vec::new();
-    let parts: Vec<Obj> = match node.get("Contents") {
-        Some(Obj::Array(items)) => items.clone(),
-        Some(Obj::Ref(number)) => match source.get(*number)? {
-            (Obj::Array(items), None) => items,
-            _ => vec![Obj::Ref(*number)],
-        },
-        _ => Vec::new(),
-    };
-    for part in parts {
-        let Obj::Ref(number) = part else {
-            continue;
-        };
-        let (dict, raw) = source.get(number)?;
-        let Some(raw) = raw else {
-            continue;
-        };
-        // The budget pays for each part and its separator before the
-        // copy, so a part that `/Contents` repeats pays each time.
-        let decoded = source.decode(&dict, raw)?;
-        source.charge(1)?;
-        content.extend_from_slice(&decoded);
-        content.push(b'\n');
-    }
-
-    let mut copier = Copier {
-        source: &mut source,
-        locals: HashMap::new(),
-        queue: VecDeque::new(),
-        objects: Vec::new(),
-        max_objects,
-    };
+    let mut copier = Copier::new(&mut source, max_objects, HashMap::new());
     let resources = match resources {
-        Some(value) => copier.copy(&value, 0)?,
+        Some(value) => copier.copy_resources(&value)?,
         None => Obj::Dict(Vec::new()),
     };
     copier.drain()?;
@@ -1056,6 +1399,196 @@ pub(super) fn import_first_page(
     })
 }
 
+/// Imports every page of `data` as standalone pages sharing one remapped object table.
+///
+/// Enforces `max_pages`, `max_objects`, `max_bytes`, page-tree nesting depth,
+/// node count, and cycle detection. Rejects encrypted or malformed PDFs.
+pub(super) fn import_all_pages(
+    data: &[u8],
+    max_pages: usize,
+    max_objects: usize,
+    max_bytes: usize,
+) -> Result<ImportedDocument, String> {
+    #[derive(Clone)]
+    struct Inherited {
+        resources: Option<Rc<Obj>>,
+        media_box: Option<Rc<Obj>>,
+        crop_box: Option<Rc<Obj>>,
+        rotate: Option<i64>,
+    }
+
+    let mut source = Source::open(data, max_bytes)?;
+    let root = source.root.clone();
+    let root = source.resolve(&root)?;
+    let pages_root = root
+        .get("Pages")
+        .ok_or("the catalog has no /Pages entry")?
+        .clone();
+
+    struct RawPage {
+        media_box: [f64; 4],
+        crop_box: Option<[f64; 4]>,
+        rotate: Option<i64>,
+        annots: Option<Obj>,
+        group: Option<Obj>,
+        user_unit: Option<f64>,
+        content: Vec<u8>,
+        resources: Option<Rc<Obj>>,
+    }
+
+    let mut raw_pages = Vec::new();
+    let mut page_obj_to_index: HashMap<u32, usize> = HashMap::new();
+    let mut visited_nodes: HashSet<u32> = HashSet::new();
+    let mut nodes_seen = 0usize;
+    let mut stack: Vec<(Obj, Inherited, usize)> = vec![(
+        pages_root,
+        Inherited {
+            resources: None,
+            media_box: None,
+            crop_box: None,
+            rotate: None,
+        },
+        0,
+    )];
+
+    while let Some((node_ref, mut inherited, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err("the page tree nests too deeply".into());
+        }
+        nodes_seen += 1;
+        if nodes_seen > MAX_PAGE_NODES {
+            return Err("the page tree has too many nodes".into());
+        }
+        if let Obj::Ref(number) = node_ref
+            && !visited_nodes.insert(number)
+        {
+            return Err("the page tree has a cycle".into());
+        }
+        let node = source.resolve(&node_ref)?;
+        if let Some(value) = node.get("Resources") {
+            inherited.resources = Some(Rc::new(source.resolve(value)?));
+        }
+        if let Some(value) = node.get("MediaBox") {
+            inherited.media_box = Some(Rc::new(source.resolve(value)?));
+        }
+        if let Some(value) = node.get("CropBox") {
+            inherited.crop_box = Some(Rc::new(source.resolve(value)?));
+        }
+        if let Some(value) = node.get("Rotate") {
+            let resolved = source.resolve(value)?;
+            if let Some(angle) = resolved.number()
+                && angle.fract() == 0.0
+            {
+                let norm = (angle as i64).rem_euclid(360);
+                if matches!(norm, 0 | 90 | 180 | 270) {
+                    inherited.rotate = Some(norm);
+                }
+            }
+        }
+
+        let is_pages = node.get("Type").is_some_and(|t| t.is_name("Pages"));
+        let is_page = node.get("Type").is_some_and(|t| t.is_name("Page"));
+        if is_pages || (!is_page && node.get("Kids").is_some()) {
+            let Some(kids_val) = node.get("Kids") else {
+                continue;
+            };
+            let Obj::Array(items) = source.resolve(kids_val)? else {
+                return Err("a /Pages node has an invalid /Kids entry".into());
+            };
+            if nodes_seen + stack.len() + items.len() > MAX_PAGE_NODES {
+                return Err("the page tree has too many nodes".into());
+            }
+            for kid in items.into_iter().rev() {
+                stack.push((kid, inherited.clone(), depth + 1));
+            }
+            continue;
+        }
+
+        if raw_pages.len() >= max_pages {
+            return Err(format!("the PDF exceeds the {max_pages}-page limit"));
+        }
+        let media_box = parse_box(&mut source, inherited.media_box.as_deref())?
+            .ok_or("a page in the PDF has no valid /MediaBox")?;
+        let crop_box = parse_box(&mut source, inherited.crop_box.as_deref())?;
+        let annots = match node.get("Annots") {
+            Some(value) => match source.resolve(value)? {
+                Obj::Array(items) if !items.is_empty() => Some(Obj::Array(items)),
+                _ => None,
+            },
+            None => None,
+        };
+        let group = node.get("Group").cloned();
+        let user_unit = match node.get("UserUnit") {
+            Some(value) => source
+                .resolve(value)?
+                .number()
+                .filter(|v| v.is_finite() && *v > 0.0),
+            None => None,
+        };
+        let content = decode_page_contents(&mut source, &node)?;
+        if let Obj::Ref(page_num) = node_ref {
+            page_obj_to_index.insert(page_num, raw_pages.len());
+        }
+        raw_pages.push(RawPage {
+            media_box,
+            crop_box,
+            rotate: inherited.rotate,
+            annots,
+            group,
+            user_unit,
+            content,
+            resources: inherited.resources,
+        });
+    }
+
+    if raw_pages.is_empty() {
+        return Err("the PDF has no pages".into());
+    }
+
+    let mut copier = Copier::new(&mut source, max_objects, page_obj_to_index);
+    let mut pages = Vec::with_capacity(raw_pages.len());
+    for raw in raw_pages {
+        let resources = match raw.resources {
+            Some(value) => copier.copy_resources(&value)?,
+            None => Obj::Dict(Vec::new()),
+        };
+        let annots = match raw.annots {
+            Some(value) => Some(copier.copy_annots(&value)?),
+            None => None,
+        };
+        let group = match raw.group {
+            Some(value) => Some(copier.copy_inner(&value, 0, CopyMode::Normal)?),
+            None => None,
+        };
+        pages.push(ImportedStandalonePage {
+            media_box: raw.media_box,
+            crop_box: raw.crop_box,
+            rotate: raw.rotate,
+            annots,
+            group,
+            user_unit: raw.user_unit,
+            content: raw.content,
+            resources,
+        });
+    }
+    copier.drain()?;
+    let objects = copier.objects;
+    let bytes_used = max_bytes.saturating_sub(source.budget);
+    Ok(ImportedDocument {
+        pages,
+        objects,
+        bytes_used,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    Normal,
+    ResourcesDict,
+    ResourceMap,
+    Annotation,
+}
+
 /// Copies an object graph with local reference numbers.
 struct Copier<'s, 'a> {
     source: &'s mut Source<'a>,
@@ -1063,15 +1596,82 @@ struct Copier<'s, 'a> {
     queue: VecDeque<u32>,
     objects: Vec<Copied>,
     max_objects: usize,
+    page_obj_to_index: HashMap<u32, usize>,
+    resources_dict_refs: HashSet<u32>,
+    resource_map_refs: HashSet<u32>,
+    annot_refs: HashSet<u32>,
 }
 
-impl Copier<'_, '_> {
-    fn copy(&mut self, obj: &Obj, depth: usize) -> Result<Obj, String> {
+impl<'s, 'a> Copier<'s, 'a> {
+    fn new(
+        source: &'s mut Source<'a>,
+        max_objects: usize,
+        page_obj_to_index: HashMap<u32, usize>,
+    ) -> Self {
+        Self {
+            source,
+            locals: HashMap::new(),
+            queue: VecDeque::new(),
+            objects: Vec::new(),
+            max_objects,
+            page_obj_to_index,
+            resources_dict_refs: HashSet::new(),
+            resource_map_refs: HashSet::new(),
+            annot_refs: HashSet::new(),
+        }
+    }
+
+    fn copy_resources(&mut self, obj: &Obj) -> Result<Obj, String> {
+        if let Obj::Ref(number) = obj {
+            self.resources_dict_refs.insert(*number);
+        }
+        self.copy_inner(obj, 0, CopyMode::ResourcesDict)
+    }
+
+    fn copy_annots(&mut self, obj: &Obj) -> Result<Obj, String> {
+        match obj {
+            Obj::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    if let Obj::Ref(number) = item {
+                        self.annot_refs.insert(*number);
+                    }
+                    out.push(self.copy_inner(item, 1, CopyMode::Annotation)?);
+                }
+                Ok(Obj::Array(out))
+            }
+            other => self.copy_inner(other, 0, CopyMode::Annotation),
+        }
+    }
+
+    fn is_annot_or_struct_dict(entries: &[(Vec<u8>, Obj)], mode: CopyMode) -> bool {
+        if mode == CopyMode::Annotation {
+            return true;
+        }
+        let mut has_subtype = false;
+        let mut has_rect = false;
+        for (key, value) in entries {
+            if key == b"Type" && (value.is_name("Annot") || value.is_name("StructElem")) {
+                return true;
+            }
+            if key == b"Subtype" {
+                has_subtype = true;
+            } else if key == b"Rect" {
+                has_rect = true;
+            }
+        }
+        has_subtype && has_rect
+    }
+
+    fn copy_inner(&mut self, obj: &Obj, depth: usize, mode: CopyMode) -> Result<Obj, String> {
         if depth > MAX_DEPTH {
             return Err("the objects nest too deeply".into());
         }
         Ok(match obj {
             Obj::Ref(number) => {
+                if let Some(&page_idx) = self.page_obj_to_index.get(number) {
+                    return Ok(Obj::PageRef(page_idx));
+                }
                 if let Some(&local) = self.locals.get(number) {
                     return Ok(Obj::Ref(local));
                 }
@@ -1086,16 +1686,46 @@ impl Copier<'_, '_> {
             Obj::Array(items) => Obj::Array(
                 items
                     .iter()
-                    .map(|item| self.copy(item, depth + 1))
+                    .map(|item| self.copy_inner(item, depth + 1, CopyMode::Normal))
                     .collect::<Result<_, _>>()?,
             ),
             Obj::Dict(entries) => {
                 let mut out = Vec::with_capacity(entries.len());
+                if mode == CopyMode::ResourceMap {
+                    // Keys inside `/Font`, `/XObject`, `/ExtGState`, etc. are resource names
+                    // and must never be stripped (including `/P`).
+                    for (key, value) in entries {
+                        out.push((
+                            key.clone(),
+                            self.copy_inner(value, depth + 1, CopyMode::Normal)?,
+                        ));
+                    }
+                    return Ok(Obj::Dict(out));
+                }
+                let skip_parent_p = Self::is_annot_or_struct_dict(entries, mode);
+                let is_resources_dict = mode == CopyMode::ResourcesDict;
                 for (key, value) in entries {
                     if SKIPPED.contains(&key.as_slice()) {
                         continue;
                     }
-                    out.push((key.clone(), self.copy(value, depth + 1)?));
+                    if skip_parent_p && key == b"P" {
+                        continue;
+                    }
+                    let child_mode =
+                        if is_resources_dict && RESOURCE_SUBDICTS.contains(&key.as_slice()) {
+                            if let Obj::Ref(num) = value {
+                                self.resource_map_refs.insert(*num);
+                            }
+                            CopyMode::ResourceMap
+                        } else if key == b"Resources" {
+                            if let Obj::Ref(num) = value {
+                                self.resources_dict_refs.insert(*num);
+                            }
+                            CopyMode::ResourcesDict
+                        } else {
+                            CopyMode::Normal
+                        };
+                    out.push((key.clone(), self.copy_inner(value, depth + 1, child_mode)?));
                 }
                 Obj::Dict(out)
             }
@@ -1105,7 +1735,15 @@ impl Copier<'_, '_> {
 
     fn drain(&mut self) -> Result<(), String> {
         while let Some(number) = self.queue.pop_front() {
-            let (value, raw) = self.source.get(number).unwrap_or((Obj::Null, None));
+            if !self.source.index.contains_key(&number) {
+                // Per ISO 32000-1 §7.3.10, a reference to an absent/free object evaluates to null.
+                self.objects.push(Copied {
+                    value: Obj::Null,
+                    stream: None,
+                });
+                continue;
+            }
+            let (value, raw) = self.source.get(number)?;
             let stream = match raw {
                 Some(raw) => {
                     self.source.charge(raw.len())?;
@@ -1113,7 +1751,16 @@ impl Copier<'_, '_> {
                 }
                 None => None,
             };
-            let value = self.copy(&value, 0)?;
+            let mode = if self.resource_map_refs.contains(&number) {
+                CopyMode::ResourceMap
+            } else if self.resources_dict_refs.contains(&number) {
+                CopyMode::ResourcesDict
+            } else if self.annot_refs.contains(&number) {
+                CopyMode::Annotation
+            } else {
+                CopyMode::Normal
+            };
+            let value = self.copy_inner(&value, 0, mode)?;
             self.objects.push(Copied { value, stream });
         }
         Ok(())
@@ -1359,5 +2006,148 @@ mod tests {
         for end in (0..pdf.len()).step_by(7) {
             let _ = import_first_page(&pdf[..end], 100, 1 << 20);
         }
+    }
+
+    #[test]
+    fn resolves_indirect_box_coordinates_and_objstm_length() {
+        // Put the /Length integer (object 4) and /MediaBox coordinate (object 5) inside an /ObjStm!
+        let content = b"BT /F1 12 Tf (Hi) Tj ET";
+        let len_str = content.len().to_string();
+        let objects = [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_owned()),
+            (
+                2,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 5 0 R 120] >>".to_owned(),
+            ),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".to_owned(),
+            ),
+            (4, len_str),
+            (5, "240".to_owned()),
+        ];
+        let mut header = String::new();
+        let mut body = String::new();
+        for (num, text) in &objects {
+            let _ = write!(header, "{num} {} ", body.len());
+            body.push_str(text);
+            body.push('\n');
+        }
+        let stm_data = deflate(format!("{header}{body}").as_bytes());
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        let at6 = pdf.len();
+        pdf.extend(
+            format!(
+                "6 0 obj\n<< /Type /ObjStm /N 5 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                header.len(),
+                stm_data.len()
+            )
+            .bytes(),
+        );
+        pdf.extend(&stm_data);
+        pdf.extend(b"\nendstream\nendobj\n");
+        let at7 = pdf.len();
+        pdf.extend(b"7 0 obj\n<< /Length 4 0 R >>\nstream\n");
+        pdf.extend(content);
+        pdf.extend(b"\nendstream\nendobj\n");
+        let at8 = pdf.len();
+        let mut rows: Vec<[u8; 6]> = vec![[0, 0, 0, 0, 0xFF, 0xFF]];
+        for idx in 0..5u8 {
+            rows.push([2, 0, 0, 0, 6, idx]);
+        }
+        for offset in [at6, at7, at8] {
+            let [.., a, b, c, d] = (offset as u64).to_be_bytes();
+            rows.push([1, a, b, c, d, 0]);
+        }
+        let xref_data = rows.concat();
+        pdf.extend(
+            format!(
+                "8 0 obj\n<< /Type /XRef /Root 1 0 R /Size 9 /W [1 4 1] /Length {} >>\nstream\n",
+                xref_data.len()
+            )
+            .bytes(),
+        );
+        pdf.extend(&xref_data);
+        pdf.extend(format!("\nendstream\nendobj\nstartxref\n{at8}\n%%EOF\n").bytes());
+
+        let imported = import_all_pages(&pdf, 10, 100, 1 << 20).unwrap();
+        assert_eq!(imported.pages.len(), 1);
+        assert_eq!(imported.pages[0].media_box, [0.0, 0.0, 240.0, 120.0]);
+        assert_eq!(imported.pages[0].content, b"BT /F1 12 Tf (Hi) Tj ET\n");
+    }
+
+    #[test]
+    fn preserves_p_resource_name_annots_group_userunit_and_propagates_corrupt_resource() {
+        let pdf = table_pdf(&[
+            Some("<< /Type /Catalog /Pages 2 0 R >>".into()),
+            Some("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            Some(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /UserUnit 2.5 \
+                 /Group << /Type /Group /S /Transparency /CS /DeviceRGB >> \
+                 /Annots [5 0 R] \
+                 /Resources << /Font << /P 4 0 R >> >> >>"
+                    .into(),
+            ),
+            Some("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into()),
+            Some(
+                "<< /Type /Annot /Subtype /Link /P 3 0 R /Rect [10 10 80 30] \
+                 /A << /S /URI /URI (https://example.org) >> >>"
+                    .into(),
+            ),
+        ]);
+        let doc = import_all_pages(&pdf, 10, 100, 1 << 20).unwrap();
+        assert_eq!(doc.pages.len(), 1);
+        let page = &doc.pages[0];
+        let ids: Vec<u32> = (10..10 + doc.objects.len() as u32).collect();
+        let res_str = doc.serialize(&page.resources, &ids, &[100]);
+        assert!(
+            res_str.contains("/Font << /P "),
+            "/P font resource name must be preserved: {res_str}"
+        );
+        assert_eq!(page.user_unit, Some(2.5));
+        assert!(page.group.is_some(), "/Group must be preserved");
+        assert!(page.annots.is_some(), "/Annots must be preserved");
+        // Annotation /P parent backlink must NOT be copied into objects.
+        for copied in &doc.objects {
+            let s = doc.serialize(&copied.value, &ids, &[100]);
+            if s.contains("/Subtype /Link") {
+                assert!(
+                    !s.contains(" /P "),
+                    "annotation /P backlink must be stripped: {s}"
+                );
+            }
+        }
+
+        // Corrupt referenced resource must propagate an error instead of substituting null.
+        let corrupt = table_pdf(&[
+            Some("<< /Type /Catalog /Pages 2 0 R >>".into()),
+            Some("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            Some(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> >>"
+                    .into(),
+            ),
+            Some("<< /Type /Font /Broken".into()), // unterminated dict
+        ]);
+        assert!(
+            import_all_pages(&corrupt, 10, 100, 1 << 20).is_err(),
+            "corrupt referenced resource must return an error"
+        );
+    }
+
+    #[test]
+    fn rejects_overflowing_xref_stream_index_without_panic() {
+        let mut pdf = b"%PDF-1.5\n".to_vec();
+        let at1 = pdf.len();
+        let rows: Vec<u8> = vec![1, 0, 0, 0, 9, 0, 1, 0, 0, 0, 9, 0];
+        pdf.extend(
+            format!(
+                "1 0 obj\n<< /Type /XRef /Root 1 0 R /Size 2 /Index [4294967295 2] /W [1 4 1] /Length {} >>\nstream\n",
+                rows.len()
+            )
+            .bytes(),
+        );
+        pdf.extend(&rows);
+        pdf.extend(format!("\nendstream\nendobj\nstartxref\n{at1}\n%%EOF\n").bytes());
+        assert!(import_first_page(&pdf, 100, 1 << 20).is_err());
     }
 }

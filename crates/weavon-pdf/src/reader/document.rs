@@ -114,6 +114,16 @@ impl<'a> Document<'a> {
     /// Opens a file. Returns an error for input that is not PDF, for
     /// encrypted files and for files above the size limits.
     pub(crate) fn open(bytes: &'a [u8], context: &'a Context) -> Result<Self> {
+        let document = Self::open_raw(bytes, context)?;
+        if document.is_encrypted() {
+            return Err(parse_error("encrypted PDF files are not supported"));
+        }
+        Ok(document)
+    }
+
+    /// Opens a file without rejecting `/Encrypt`, so compliance checkers can
+    /// inspect the trailer and report encryption as a structured failure.
+    pub(crate) fn open_raw(bytes: &'a [u8], context: &'a Context) -> Result<Self> {
         if bytes.len() as u64 > context.limits.max_input_size || bytes.len() > MAX_INPUT {
             return Err(parse_error(format!(
                 "the input exceeds {} bytes",
@@ -144,17 +154,22 @@ impl<'a> Document<'a> {
         if !document.read_xref()? || !document.trailer.contains_key("Root") {
             document.reconstruct()?;
         }
-        if document
-            .trailer
-            .get("Encrypt")
-            .is_some_and(|encrypt| !encrypt.is_null())
-        {
-            return Err(parse_error("encrypted PDF files are not supported"));
-        }
         if !document.trailer.contains_key("Root") {
             return Err(parse_error("the file has no document catalog"));
         }
         Ok(document)
+    }
+
+    /// Returns `true` when the trailer contains a non-null `/Encrypt` entry.
+    pub(crate) fn is_encrypted(&self) -> bool {
+        self.trailer
+            .get("Encrypt")
+            .is_some_and(|encrypt| !encrypt.is_null())
+    }
+
+    /// Returns the raw byte slice of a stream object in the file.
+    pub(crate) fn raw_stream_bytes(&self, stream: &Stream) -> &'a [u8] {
+        self.bytes.get(stream.data.clone()).unwrap_or_default()
     }
 
     pub(crate) fn max_depth(&self) -> usize {
