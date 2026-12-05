@@ -8621,3 +8621,137 @@ fn css_display_none_geometry_landscape_invalid_papersize_assembly_warning_and_sc
         "weavon-suppress-title must suppress XMP dc:title auto-derivation"
     );
 }
+
+fn paged_doc(meta: &[(&str, MetaValue)], pages: usize) -> Pandoc {
+    let mut blocks = Vec::with_capacity(pages * 2);
+    for idx in 0..pages {
+        if idx > 0 {
+            blocks.push(Block::raw_block(Format("latex".into()), "\\newpage".into()));
+        }
+        blocks.push(para(&format!("Page {}", idx + 1)));
+    }
+    doc(meta, blocks)
+}
+
+#[test]
+fn pdf_max_pages_variable_validation_and_bounds() {
+    let one_page = doc(&[], vec![para("Hello")]);
+    for valid in ["1", "5", "1000", "10000", " 42 "] {
+        let mut opts = WriterOptions::default();
+        opts.variables
+            .insert("pdf-max-pages", weavon_core::templates::Val::text(valid));
+        let pdf = write_embedded_pdf_from_writer_options(&one_page, &opts, &mut Context::pure())
+            .unwrap_or_else(|err| panic!("expected '{valid}' to succeed, got {err:?}"));
+        assert!(pdf.starts_with(b"%PDF-1.7"));
+    }
+
+    // Repeated -V flags accumulate into a list; the last value wins.
+    let four_pages = paged_doc(&[], 4);
+    let mut repeated_opts = WriterOptions::default();
+    repeated_opts.variables.insert(
+        "pdf-max-pages",
+        weavon_core::templates::Val::List(vec![
+            weavon_core::templates::Val::text("2"),
+            weavon_core::templates::Val::text("4"),
+        ]),
+    );
+    let pdf =
+        write_embedded_pdf_from_writer_options(&four_pages, &repeated_opts, &mut Context::pure())
+            .unwrap();
+    assert_eq!(page_count(&pdf), 4);
+
+    // Lowering the limit below the document's page count produces an actionable error.
+    let mut tight_opts = WriterOptions::default();
+    tight_opts
+        .variables
+        .insert("pdf-max-pages", weavon_core::templates::Val::text("3"));
+    let err =
+        write_embedded_pdf_from_writer_options(&four_pages, &tight_opts, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("more than 3 pages"), "{err}");
+    assert!(
+        err.contains("-V pdf-max-pages=N (up to 10000)"),
+        "error should explain how to raise the page limit: {err}"
+    );
+
+    // Invalid string values are rejected.
+    for invalid in [
+        "0",
+        "10001",
+        "99999999999999999999999",
+        "-5",
+        "+5",
+        "abc",
+        "10.5",
+        "",
+    ] {
+        let mut opts = WriterOptions::default();
+        opts.variables
+            .insert("pdf-max-pages", weavon_core::templates::Val::text(invalid));
+        let err = write_embedded_pdf_from_writer_options(&one_page, &opts, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("pdf-max-pages") && err.contains("10000"),
+            "invalid '{invalid}' gave unexpected error: {err}"
+        );
+    }
+
+    // Invalid non-scalar template values are rejected.
+    for invalid_val in [
+        weavon_core::templates::Val::Bool(true),
+        weavon_core::templates::Val::Null,
+        weavon_core::templates::Val::List(Vec::new()),
+    ] {
+        let mut opts = WriterOptions::default();
+        opts.variables.insert("pdf-max-pages", invalid_val);
+        let err = write_embedded_pdf_from_writer_options(&one_page, &opts, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("pdf-max-pages"), "{err}");
+    }
+
+    // Direct EmbeddedPdfOptions also enforces 1..=10000.
+    for bad_pages in [0, 10_001] {
+        let opts = EmbeddedPdfOptions {
+            max_pages: bad_pages,
+            ..EmbeddedPdfOptions::default()
+        };
+        let err = write_embedded_pdf(&one_page, &opts, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("from 1 to 10000"), "{err}");
+    }
+}
+
+#[test]
+fn pdf_max_pages_ignores_document_metadata_and_allows_cli_variable() {
+    let over_default = paged_doc(
+        &[("pdf-max-pages", MetaValue::MetaString("5000".into()))],
+        1001,
+    );
+
+    // Neither default nor sandboxed hosts allow document YAML metadata to raise max_pages.
+    for sandboxed in [false, true] {
+        let mut ctx = Context::new(Box::new(PureHost::default().with_sandboxed(sandboxed)));
+        let err = write_embedded_pdf_from_writer_options(
+            &over_default,
+            &WriterOptions::default(),
+            &mut ctx,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("more than 1000 pages"), "{err}");
+        assert!(err.contains("-V pdf-max-pages=N (up to 10000)"), "{err}");
+    }
+
+    // Caller-supplied template variable (-V pdf-max-pages=2000) raises the limit under sandbox too.
+    let mut opts = WriterOptions::default();
+    opts.variables
+        .insert("pdf-max-pages", weavon_core::templates::Val::text("2000"));
+    let mut sandbox_ctx = Context::new(Box::new(PureHost::sandboxed()));
+    let pdf =
+        write_embedded_pdf_from_writer_options(&over_default, &opts, &mut sandbox_ctx).unwrap();
+    assert_eq!(page_count(&pdf), 1001);
+}

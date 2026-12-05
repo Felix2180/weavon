@@ -172,6 +172,7 @@ const SANDBOX_BLOCKED_ROW_KEYS: &[&str] = &[
     "mainfont",
     "monofont",
     "pdf-css",
+    "pdf-max-pages",
     "reference-doc",
     "sansfont",
 ];

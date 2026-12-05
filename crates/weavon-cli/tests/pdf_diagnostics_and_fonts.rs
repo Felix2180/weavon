@@ -763,3 +763,158 @@ const COUSINE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../weavon-data/data/fonts/cousine-regular.ttf"
 );
+
+fn write_paged_markdown(path: &Path, frontmatter: &str, pages: usize) {
+    let mut md = String::new();
+    if !frontmatter.is_empty() {
+        md.push_str("---\n");
+        md.push_str(frontmatter);
+        md.push_str("---\n\n");
+    }
+    for idx in 0..pages {
+        if idx > 0 {
+            md.push_str("\n\\newpage\n\n");
+        }
+        md.push_str("p\n");
+    }
+    fs::write(path, md).unwrap();
+}
+
+#[test]
+fn sandbox_pdf_max_pages_cli_override_and_yaml_isolation() {
+    let fixture = Fixture::new("sandbox-pdf-max-pages");
+
+    // A 1001-page document that tries to raise pdf-max-pages via untrusted YAML frontmatter.
+    let long_doc = fixture.path("long.md");
+    write_paged_markdown(&long_doc, "pdf-max-pages: 5000\n", 1001);
+
+    // Under --sandbox without CLI -V, document YAML MUST NOT raise the 1000-page limit.
+    let blocked = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args([
+            "long.md",
+            "--pdf-engine=embedded",
+            "--sandbox",
+            "-o",
+            "blocked.pdf",
+        ])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        !blocked.status.success(),
+        "document YAML pdf-max-pages must not raise the limit under --sandbox"
+    );
+    let blocked_err = stderr(&blocked);
+    assert!(
+        blocked_err.contains("more than 1000 pages"),
+        "{blocked_err}"
+    );
+    assert!(
+        blocked_err.contains("-V pdf-max-pages=N (up to 10000)"),
+        "{blocked_err}"
+    );
+
+    // Under --sandbox WITH caller-supplied -V pdf-max-pages=2000, the 1001-page document succeeds.
+    let raised = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args([
+            "long.md",
+            "--pdf-engine=embedded",
+            "--sandbox",
+            "-V",
+            "pdf-max-pages=2000",
+            "-o",
+            "raised.pdf",
+        ])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    let raised_err = stderr(&raised);
+    assert!(raised.status.success(), "{raised_err}");
+    assert!(is_pdf(&fixture.path("raised.pdf")));
+
+    // Caller-supplied -V pdf-max-pages=5 enforces a tighter limit under --sandbox.
+    let short_doc = fixture.path("short.md");
+    write_paged_markdown(&short_doc, "", 6);
+    let capped = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args([
+            "short.md",
+            "--pdf-engine=embedded",
+            "--sandbox",
+            "-V",
+            "pdf-max-pages=5",
+            "-o",
+            "capped.pdf",
+        ])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(!capped.status.success());
+    let capped_err = stderr(&capped);
+    assert!(capped_err.contains("more than 5 pages"), "{capped_err}");
+    assert!(
+        capped_err.contains("-V pdf-max-pages=N (up to 10000)"),
+        "{capped_err}"
+    );
+
+    let allowed = Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args([
+            "short.md",
+            "--pdf-engine=embedded",
+            "--sandbox",
+            "-V",
+            "pdf-max-pages=6",
+            "-o",
+            "allowed.pdf",
+        ])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(allowed.status.success(), "{}", stderr(&allowed));
+    assert!(is_pdf(&fixture.path("allowed.pdf")));
+}
+
+#[test]
+fn pdf_max_pages_cli_rejects_invalid_values() {
+    let fixture = Fixture::new("pdf-max-pages-invalid");
+    fs::write(fixture.path("one.md"), "Hello\n").unwrap();
+
+    for bad in ["0", "10001", "abc", "-1", ""] {
+        let var = format!("pdf-max-pages={bad}");
+        let output = Command::new(WEAVON)
+            .current_dir(&fixture.0)
+            .args([
+                "one.md",
+                "--pdf-engine=embedded",
+                "-V",
+                &var,
+                "-o",
+                "out.pdf",
+            ])
+            .arg("--data-dir")
+            .arg(fixture.path("data"))
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "expected -V {var} to fail validation"
+        );
+        let err = stderr(&output);
+        assert!(
+            err.contains("pdf-max-pages") && err.contains("10000"),
+            "unexpected error for -V {var}: {err}"
+        );
+    }
+}

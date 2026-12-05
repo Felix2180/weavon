@@ -288,6 +288,12 @@ pub fn restrict(mut config: ResolvedConfig) -> ResolvedConfig {
             config.origins.remove(&format!("variables.{key}"));
         }
     }
+    if config.variables.remove("pdf-max-pages").is_some() {
+        warn(&format!(
+            "{name}: 'pdf-max-pages' needs --trust-config and was skipped"
+        ));
+        config.origins.remove("variables.pdf-max-pages");
+    }
     config.from = config
         .from
         .as_deref()

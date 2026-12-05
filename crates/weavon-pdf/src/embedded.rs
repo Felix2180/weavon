@@ -48,6 +48,12 @@ const MAX_ASSEMBLY_OBJECTS: usize = 65_536;
 /// Maximum byte budget (64 MiB) allowed for external prepended/appended PDFs and standalone compliance checks.
 pub const MAX_ASSEMBLY_BYTES: usize = 64 << 20;
 
+/// Default maximum page count of the embedded PDF engine.
+pub const DEFAULT_EMBEDDED_MAX_PAGES: usize = 1000;
+
+/// Hard upper bound on the embedded PDF page limit (`-V pdf-max-pages=N`).
+pub const MAX_EMBEDDED_MAX_PAGES: usize = 10_000;
+
 /// Legal Bates page numbering specification (prefix + zero-padded starting integer).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatesSpec {
@@ -228,8 +234,8 @@ pub struct EmbeddedPdfOptions {
     /// Whether each page shows its number at the bottom. The default is
     /// `true`.
     pub page_numbers: bool,
-    /// The largest number of pages. A longer document gives an error. The
-    /// default is 1000.
+    /// The largest number of pages (`1..=10000`). A longer document gives an
+    /// error. The default is 1000.
     pub max_pages: usize,
     /// A preset for the settings that keep their default value. `None`
     /// uses the `pdf-preset` metadata field, if any.
@@ -292,7 +298,7 @@ impl Default for EmbeddedPdfOptions {
             font_size_pt: 11.0,
             line_height: 1.4,
             page_numbers: true,
-            max_pages: 1000,
+            max_pages: DEFAULT_EMBEDDED_MAX_PAGES,
             preset: None,
             standards: None,
             fallback: None,
@@ -447,6 +453,56 @@ fn clean_texts(texts: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Parses and validates a `pdf-max-pages` value (`1..=MAX_EMBEDDED_MAX_PAGES`).
+fn parse_pdf_max_pages(raw: &str) -> Result<usize> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Pdf(
+            format!(
+                "Invalid pdf-max-pages value '{trimmed}': expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+            )
+            .into(),
+        ));
+    }
+    trimmed
+        .parse::<usize>()
+        .ok()
+        .filter(|pages| (1..=MAX_EMBEDDED_MAX_PAGES).contains(pages))
+        .ok_or_else(|| {
+            Error::Pdf(
+                format!(
+                    "Invalid pdf-max-pages value '{trimmed}': must be from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+                )
+                .into(),
+            )
+        })
+}
+
+/// Parses the caller-supplied `pdf-max-pages` template variable.
+///
+/// Repeated `-V pdf-max-pages=...` flags accumulate as a [`Val::List`], so the
+/// last value wins.
+fn parse_pdf_max_pages_val(value: &Val) -> Result<usize> {
+    match value {
+        Val::Simple(doc) => parse_pdf_max_pages(&doc.render(None)),
+        Val::List(items) => match items.last() {
+            Some(Val::Simple(doc)) => parse_pdf_max_pages(&doc.render(None)),
+            _ => Err(Error::Pdf(
+                format!(
+                    "Invalid pdf-max-pages value: expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+                )
+                .into(),
+            )),
+        },
+        _ => Err(Error::Pdf(
+            format!(
+                "Invalid pdf-max-pages value: expected an integer from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+            )
+            .into(),
+        )),
+    }
+}
+
 /// Writes a document as PDF with the embedded engine.
 ///
 /// The title block and the PDF metadata come from the `title`, `subtitle`,
@@ -544,6 +600,9 @@ pub fn write_embedded_pdf(
 /// read, for example `fontsize: big`, keeps the default. A value that the
 /// engine reads but that is out of range, for example `fontsize: 2pt` or a
 /// margin that leaves less than 72 points for the content, returns an error.
+/// The `pdf-max-pages` template variable (`-V pdf-max-pages=N`, `1..=10000`)
+/// overrides `max_pages` from caller-supplied variables only; document
+/// metadata never overrides `max_pages`.
 /// See [`write_embedded_pdf`] for the errors.
 pub fn write_embedded_pdf_from_writer_options(
     doc: &Pandoc,
@@ -654,6 +713,13 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     }
     if let Some(bates) = first("pdf-bates") {
         options.bates = Some(bates);
+    }
+    // `pdf-max-pages` is a resource limit, so only caller-supplied template
+    // variables (`-V pdf-max-pages=N`) may override it — never document YAML
+    // metadata. This preserves sandbox isolation and keeps untrusted documents
+    // within the default 1,000-page safety cap.
+    if let Some(raw_max_pages) = writer_options.variables.get("pdf-max-pages") {
+        options.max_pages = parse_pdf_max_pages_val(raw_max_pages)?;
     }
 
     let mut info = DocInfo::from_meta(&doc.meta);
@@ -1132,7 +1198,7 @@ fn render(
             if remaining_pages == 0 {
                 return Err(Error::Pdf(
                     format!(
-                        "The assembled PDF exceeds the {}-page limit.",
+                        "The assembled PDF exceeds the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
                         options.max_pages
                     )
                     .into(),
@@ -1181,7 +1247,7 @@ fn render(
     if total_pages > options.max_pages {
         return Err(Error::Pdf(
             format!(
-                "The assembled PDF has {total_pages} pages, exceeding the {}-page limit.",
+                "The assembled PDF has {total_pages} pages, exceeding the {}-page limit. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
                 options.max_pages
             )
             .into(),
@@ -1525,8 +1591,10 @@ fn settings(
     if !in_range(options.line_height, 1.0, 3.0) {
         return invalid("The line height must be from 1.0 to 3.0.");
     }
-    if options.max_pages == 0 {
-        return invalid("The page limit must be at least 1.");
+    if !(1..=MAX_EMBEDDED_MAX_PAGES).contains(&options.max_pages) {
+        return Err(Error::Pdf(
+            format!("The page limit must be from 1 to {MAX_EMBEDDED_MAX_PAGES}.").into(),
+        ));
     }
     if !(1..=2).contains(&options.columns) {
         return invalid("The column count must be 1 or 2.");

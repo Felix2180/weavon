@@ -32,7 +32,6 @@ use weavon_font::{Direction, line_break_opportunities, reorder_bidi};
 use weavon_math::layout::DisplayList;
 use weavon_vector::{Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_gstates};
 
-use super::DocInfo;
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
     FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos, MarginBoxRule,
@@ -50,6 +49,7 @@ use super::parse_points;
 use super::pdf::{Num, text_string};
 use super::presets::PdfFallbackMode;
 use super::tags::{Mark, StructTree, Tagger};
+use super::{DocInfo, MAX_EMBEDDED_MAX_PAGES};
 
 pub(super) const TEXT: Rgb = [0.1, 0.1, 0.12];
 pub(super) const HEADING: Rgb = [0.06, 0.08, 0.12];
@@ -1802,7 +1802,7 @@ impl<'d> Layout<'d, '_> {
         if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
             return Err(Error::Pdf(
                 format!(
-                    "The document needs more than {} pages. Increase the page limit or shorten the document.",
+                    "The document needs more than {} pages. Increase the limit with -V pdf-max-pages=N (up to {MAX_EMBEDDED_MAX_PAGES}) or shorten the document.",
                     self.s.max_pages
                 )
                 .into(),
