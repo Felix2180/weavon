@@ -275,8 +275,6 @@ input[type="checkbox"] {
 }
 .topbar.is-scrolled {
   background: var(--glass);
-  backdrop-filter: blur(14px) saturate(1.1);
-  -webkit-backdrop-filter: blur(14px) saturate(1.1);
   border-bottom-color: var(--line-2);
 }
 .topbar-inner {
@@ -328,8 +326,6 @@ input[type="checkbox"] {
 .chapter-nav {
   position: sticky; top: var(--topbar-real, var(--topbar-h)); z-index: 40;
   background: var(--glass);
-  backdrop-filter: blur(14px) saturate(1.1);
-  -webkit-backdrop-filter: blur(14px) saturate(1.1);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line-2);
 }

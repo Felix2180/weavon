@@ -84,14 +84,23 @@ function setupHeader() {
     return;
   }
   let frame = 0;
+  let span = 0;
+  let scrolled = null;
+  const measure = () => {
+    span = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  };
   const update = () => {
     frame = 0;
+    const sy = window.scrollY;
     if (header) {
-      header.classList.toggle("is-scrolled", window.scrollY > 8);
+      const next = sy > 8;
+      if (next !== scrolled) {
+        scrolled = next;
+        header.classList.toggle("is-scrolled", next);
+      }
     }
     if (bar) {
-      const span = document.documentElement.scrollHeight - window.innerHeight;
-      const ratio = span > 0 ? Math.min(1, Math.max(0, window.scrollY / span)) : 0;
+      const ratio = span > 0 ? Math.min(1, Math.max(0, sy / span)) : 0;
       bar.style.setProperty("--scroll-progress", ratio.toFixed(4));
     }
   };
@@ -100,18 +109,27 @@ function setupHeader() {
       frame = requestAnimationFrame(update);
     }
   };
+  const onResize = () => {
+    measure();
+    onScroll();
+  };
   window.addEventListener("scroll", onScroll, { passive: true });
-  window.addEventListener("resize", onScroll, { passive: true });
+  window.addEventListener("resize", onResize, { passive: true });
+  window.addEventListener("load", onResize, { once: true });
+  measure();
   update();
 }
 
 function setupChapters() {
-  const header = document.querySelector(".topbar");
   const bar = document.querySelector(".chapter-nav");
+  if (!bar) {
+    return;
+  }
+  const header = document.querySelector(".topbar");
   const measure = () => {
     const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
     root.style.setProperty("--topbar-real", `${top}px`);
-    root.style.setProperty("--sticky-h", `${top + (bar ? bar.offsetHeight : 0)}px`);
+    root.style.setProperty("--sticky-h", `${top + bar.offsetHeight}px`);
   };
   measure();
   if ("ResizeObserver" in window) {
@@ -119,9 +137,6 @@ function setupChapters() {
     [header, bar].forEach((el) => el && ro.observe(el));
   }
   window.addEventListener("resize", measure, { passive: true });
-  if (!bar) {
-    return;
-  }
   const strip = bar.querySelector(".chapter-links");
   const links = [...strip.querySelectorAll('a[href^="#"]')];
   const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));

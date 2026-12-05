@@ -1251,7 +1251,9 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
     url = canonical(page)
     title, description = fill(title), fill(description)
     base_tag = f'<base href="{base}">\n' if base else ""
-    module_tags = "\n".join(f'<script type="module" src="./{name}"></script>' for name in ["app.js", *scripts])
+    modules = ["app.js", *scripts]
+    module_preloads = "".join(f'<link rel="modulepreload" href="./{name}">\n' for name in modules)
+    module_tags = "\n".join(f'<script type="module" src="./{name}"></script>' for name in modules)
     ld = f"\n{json_ld(graph)}" if graph else ""
     t, d = escape(title), escape(description)
     preload = "".join(f'<link rel="preload" href="./assets/fonts/{name}" as="font" type="font/woff2" crossorigin>\n' for name in fonts)
@@ -1277,7 +1279,7 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
 <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="./assets/favicon-48.png">
 <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
-{preload}{sheets}
+{preload}{module_preloads}{sheets}
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="{og_type}">
 <meta property="og:title" content="{t}">

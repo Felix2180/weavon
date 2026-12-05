@@ -251,19 +251,19 @@ def bench(data: dict) -> str:
     lanes = []
     for (key, flag), tool, value in zip(LANES, data["tools"], times):
         klass = "lane" + (f" {flag}" if flag else "") + (" na" if value is None else " done")
-        width = "0" if value is None else f"max(2px, {value / longest * 100:.2f}%)"
+        scale = "0" if value is None else f"{max(0.008, value / longest):.4f}"
         shown = "n/a" if value is None else f"{fmt(value, 2)} ms"
         extra = glider() if flag == "me" else ""
         lanes.append(
             f'<div class="{klass}"><div class="nm">{key}</div>'
-            f'<div class="track"><span class="lbar" style="width:{width}"></span>{extra}</div><div class="val num">{shown}</div></div>'
+            f'<div class="track"><span class="lbar" style="transform:scaleX({scale})"></span>{extra}</div><div class="val num">{shown}</div></div>'
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
     side = (
         f'<div class="bench-ctrl"><div class="seg" role="radiogroup" aria-label="Metric" data-seg="metric">{metric}</div>'
         f'<button class="copy" id="replay" type="button" aria-label="Replay the race">{REPLAY_SVG}<span>replay</span></button></div>'
     )
-    return f"""<section class="bench inv slab sec unfurl" id="bench" aria-labelledby="bench-h" data-bench="{attr(data)}">
+    return f"""<section class="bench inv slab sec" id="bench" aria-labelledby="bench-h" data-bench="{attr(data)}">
 <span id="benchmarks" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
 {sec_head("bench", "bench", side)}
@@ -304,7 +304,7 @@ def try_section() -> str:
         '<div class="tpane"><div class="pane-h">in.md</div><div class="pane-b">'
         f'<label class="sr" for="wb-input">Markdown input</label><textarea id="wb-input" spellcheck="false">{escape(SAMPLE_MD)}</textarea></div></div>'
         '<div class="tpane"><div class="pane-h">out.html<span class="wasm-stat num" id="wb-status" aria-live="polite"></span></div>'
-        f'<div class="pane-b frame-b"><iframe id="wb-preview" title="HTML output preview" sandbox="" referrerpolicy="no-referrer"{styles} srcdoc="{attr(preview_doc(SAMPLE_HTML))}"></iframe></div></div>'
+        f'<div class="pane-b frame-b"><iframe id="wb-preview" title="HTML output preview" loading="lazy" sandbox="" referrerpolicy="no-referrer"{styles} srcdoc="{attr(preview_doc(SAMPLE_HTML))}"></iframe></div></div>'
         "</div>"
         '<noscript><p class="nojs">The live converter needs JavaScript. The preview shows the output of the sample.</p></noscript>'
         "</div>"
@@ -432,7 +432,7 @@ def spec(facts: dict, modes: dict) -> str:
 
 def install() -> str:
     tabs = installers(["unix", "brew", "cargo", "pip", "npm", "windows"])
-    return f"""<section class="install inv slab sec unfurl" id="install" aria-labelledby="install-h">
+    return f"""<section class="install inv slab sec" id="install" aria-labelledby="install-h">
 <div class="hw">
 {sec_head("install", "install")}
 <div class="rv">
@@ -451,8 +451,7 @@ def home_main(facts: dict) -> str:
         "pandoc": [["$ pandoc in.md -o out.html", f"{fmt(pandoc[0], 2)} ms · {pandoc[1]:.1f} MiB"], ["$ pandoc in.md -o out.pdf", "needs a TeX engine"]],
         "weavon": [["$ weavon in.md -o out.html", f"{fmt(md[0], 2)} ms · {md[1]:.1f} MiB · same bytes"], ["$ weavon in.md -o out.pdf", PDF_NOTE]],
     }
-    thread = '<svg class="thread" id="thread" aria-hidden="true" focusable="false"><path class="ghost" id="tGhost" d=""/><path class="live" id="tPath" d=""/><g id="tKnots"></g></svg>'
-    return "\n".join([thread, hero(cases), bench(data), try_section(), spec(facts, modes), install()])
+    return "\n".join([hero(cases), bench(data), try_section(), spec(facts, modes), install()])
 
 
 def colophon() -> str:
@@ -481,6 +480,4 @@ def home_extras() -> str:
 <input id="palIn" type="text" placeholder="jump to" autocomplete="off" spellcheck="false" aria-label="Filter commands" aria-controls="palList">
 <ul id="palList" role="listbox" aria-label="Commands"></ul>
 </dialog>
-<div class="cur" id="cur" aria-hidden="true"></div>
-<div class="cur-dot" id="curDot" aria-hidden="true"></div>
 <svg class="defs" aria-hidden="true" focusable="false"><defs><pattern id="ht-i2" width="7" height="7" patternUnits="userSpaceOnUse"><circle class="ht-dot" cx="3.5" cy="3.5" r="1"/></pattern></defs></svg>"""
