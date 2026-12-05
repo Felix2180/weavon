@@ -284,7 +284,9 @@ pub(super) fn assemble(
         }
     }
 
-    let dest = |page: usize, y: f64| format!("[{} 0 R /XYZ 0 {} null]", page_ids[page].0, Num(y));
+    let dest = |page: usize, x: f64, y: f64| {
+        format!("[{} 0 R /XYZ {} {} null]", page_ids[page].0, Num(x), Num(y))
+    };
 
     // Each tagged annotation gets a parent tree key after the page keys.
     let page_count = rendered.pages.len();
@@ -302,7 +304,7 @@ pub(super) fn assemble(
         let [x1, y1, x2, y2] = annot.rect;
         let target = match &annot.action {
             Action::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
-            Action::Dest { page, y } => format!("/Dest {}", dest(*page, *y)),
+            Action::Dest { page, x, y } => format!("/Dest {}", dest(*page, *x, *y)),
         };
         let contents = if annot.contents.is_empty() {
             String::new()
@@ -1028,7 +1030,7 @@ fn write_outlines(
     root: u32,
     ids: &[u32],
     outlines: &[Outline],
-    dest: &dyn Fn(usize, f64) -> String,
+    dest: &dyn Fn(usize, f64, f64) -> String,
     context: &Context,
 ) -> Result<()> {
     let count = outlines.len();
@@ -1090,7 +1092,11 @@ fn write_outlines(
                 ids[first], ids[last], descendants[index]
             );
         }
-        let _ = write!(body, " /Dest {} >>", dest(outline.page, outline.y));
+        let _ = write!(
+            body,
+            " /Dest {} >>",
+            dest(outline.page, outline.x, outline.y)
+        );
         file.object(ids[index], &body)?;
     }
     let first = top.first().map_or(0, |&index| ids[index]);

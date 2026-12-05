@@ -39,7 +39,8 @@ use super::inline_html::{self, Event, Tag};
 use super::latex_boundary::{self, Macros, Tex};
 use super::math::{self, FaceMetrics, tex_to_text};
 use super::page_import;
-use super::pdf::Num;
+use super::parse_points;
+use super::pdf::{Num, text_string};
 use super::presets::PdfFallbackMode;
 use super::tags::{Mark, StructTree, Tagger};
 
@@ -67,6 +68,16 @@ const MAX_SHOWN_TAGS: usize = 8;
 
 /// The narrowest content width that an indent leaves.
 const MIN_WIDTH: f64 = 72.0;
+
+/// The default horizontal gap between side-by-side fenced-div columns, in points.
+const DEFAULT_COLUMN_GAP: f64 = 14.0;
+
+/// The narrowest width of one side-by-side fenced-div column, in points.
+const MIN_COLUMN_WIDTH: f64 = 36.0;
+
+/// The narrowest item body width beside a list marker before stacking the
+/// marker above its body.
+const MIN_LIST_BODY_WIDTH: f64 = 36.0;
 
 /// The page geometry and the text settings of one layout.
 pub(super) struct Settings {
@@ -140,7 +151,7 @@ pub(super) struct Annot {
 /// The target of a link area.
 pub(super) enum Action {
     Uri(String),
-    Dest { page: usize, y: f64 },
+    Dest { page: usize, x: f64, y: f64 },
 }
 
 /// One heading in the outline.
@@ -148,6 +159,7 @@ pub(super) struct Outline {
     pub(super) level: usize,
     pub(super) title: String,
     pub(super) page: usize,
+    pub(super) x: f64,
     pub(super) y: f64,
 }
 
@@ -241,6 +253,46 @@ impl Typeset {
     }
 }
 
+/// One Unicode ballot box drawn natively as PDF vector graphics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checkbox {
+    /// U+2610 BALLOT BOX `☐`.
+    Unchecked,
+    /// U+2611 BALLOT BOX WITH CHECK `☑`.
+    Checked,
+    /// U+2612 BALLOT BOX WITH X `☒`.
+    Crossed,
+}
+
+impl Checkbox {
+    fn from_char(c: char) -> Option<Self> {
+        match c {
+            '\u{2610}' => Some(Checkbox::Unchecked),
+            '\u{2611}' => Some(Checkbox::Checked),
+            '\u{2612}' => Some(Checkbox::Crossed),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Checkbox::Unchecked => "\u{2610}",
+            Checkbox::Checked => "\u{2611}",
+            Checkbox::Crossed => "\u{2612}",
+        }
+    }
+
+    /// The side length of the stroked square box for font size `size`.
+    fn box_size(size: f64) -> f64 {
+        size * 0.72
+    }
+
+    /// The horizontal advance width of an inline checkbox for font size `size`.
+    fn advance(size: f64) -> f64 {
+        size * 0.86
+    }
+}
+
 enum Piece {
     Text(String, StyleId),
     Space(StyleId),
@@ -250,6 +302,7 @@ enum Piece {
     Anchor(String),
     Image(ImagePiece),
     Math(MathPiece),
+    Checkbox(Checkbox, StyleId),
 }
 
 /// An image in a text flow, at the size that its attributes ask for.
@@ -300,6 +353,7 @@ struct SegImage {
 enum SegBox {
     Image(SegImage),
     Math(MathPiece),
+    Checkbox(Checkbox),
 }
 
 struct Seg {
@@ -316,6 +370,20 @@ impl Seg {
             text,
             style,
             boxed: None,
+        }
+    }
+
+    fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
+        let size = ts.style(style).font_size();
+        Self::checkbox_with_width(kind, style, Checkbox::advance(size))
+    }
+
+    fn checkbox_with_width(kind: Checkbox, style: StyleId, width: f64) -> Self {
+        Seg {
+            text: String::new(),
+            style,
+            width,
+            boxed: Some(SegBox::Checkbox(kind)),
         }
     }
 }
@@ -384,18 +452,76 @@ enum LinkTarget {
     Note(usize),
 }
 
+#[derive(Clone, Copy, Default)]
+struct DivTextStyle {
+    color: Option<Rgb>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    mono: Option<bool>,
+    underline: bool,
+    strike: bool,
+}
+
+impl DivTextStyle {
+    fn has_any(self) -> bool {
+        self.color.is_some()
+            || self.bold.is_some()
+            || self.italic.is_some()
+            || self.mono.is_some()
+            || self.underline
+            || self.strike
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DivStyle {
+    fill: Option<Rgb>,
+    border: Option<(Rgb, f64)>,
+    pad_y: Option<f64>,
+    pad_x: Option<f64>,
+    text: DivTextStyle,
+}
+
+impl DivStyle {
+    fn resolved_padding(self) -> (f64, f64) {
+        let default = if self.fill.is_some() || self.border.is_some() {
+            6.0
+        } else {
+            0.0
+        };
+        (
+            self.pad_y.unwrap_or(default).clamp(0.0, 36.0),
+            self.pad_x.unwrap_or(default).clamp(0.0, 36.0),
+        )
+    }
+
+    fn has_box(self) -> bool {
+        let (py, px) = self.resolved_padding();
+        self.fill.is_some() || self.border.is_some() || py > 0.0 || px > 0.0
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Mod {
     Inserted,
     Deleted,
     Caption,
+    Style(DivTextStyle),
 }
 
 #[derive(Clone, Copy)]
 enum FrameKind {
     Quote,
-    Callout { accent: Rgb, fill: Rgb },
+    Callout {
+        accent: Rgb,
+        fill: Rgb,
+    },
     Code,
+    Box {
+        fill: Option<Rgb>,
+        border: Option<(Rgb, f64)>,
+        pad_y: f64,
+    },
 }
 
 impl FrameKind {
@@ -404,6 +530,7 @@ impl FrameKind {
             FrameKind::Quote => 2.0,
             FrameKind::Callout { .. } => 8.0,
             FrameKind::Code => 6.0,
+            FrameKind::Box { pad_y, .. } => pad_y,
         }
     }
 }
@@ -417,12 +544,55 @@ struct Frame {
     z: usize,
 }
 
+#[derive(Clone)]
+enum MarkerKind {
+    Text(String),
+    Checkbox(Checkbox),
+}
+
+enum ListBody<'d> {
+    Blocks(&'d [Block]),
+    Task {
+        rest_str: &'d str,
+        rest_inlines: &'d [Inline],
+        is_plain: bool,
+        tail: &'d [Block],
+    },
+}
+
+#[derive(Clone, Copy)]
+enum MarkerPos {
+    /// Right-aligned to `right`, clamped so the marker never draws left of `min_x`.
+    RightAligned { right: f64, min_x: f64 },
+    /// Left-aligned starting at `x` on its own line, clamped to `max_w`.
+    LeftAligned { x: f64, max_w: f64 },
+}
+
 struct Marker {
-    text: String,
+    kind: MarkerKind,
     style: StyleId,
-    right: f64,
+    pos: MarkerPos,
     /// The `/Lbl` structure element of the marker.
     elem: usize,
+}
+
+/// A saved position in the page and column flow, for synchronizing sibling
+/// columns inside a `.columns` div.
+#[derive(Clone, Copy)]
+struct FlowPos {
+    page: usize,
+    col: usize,
+    col_dx: f64,
+    col_top: f64,
+    page_top: f64,
+    y: f64,
+}
+
+impl FlowPos {
+    fn is_after(self, other: Self) -> bool {
+        (self.page, self.col) > (other.page, other.col)
+            || ((self.page, self.col) == (other.page, other.col) && self.y < other.y)
+    }
 }
 
 #[derive(Default)]
@@ -479,9 +649,12 @@ pub(super) fn render(
         s: settings,
         ctx: context,
         pages: vec![PageBuf::default()],
+        page: 0,
         y: settings.height - settings.margin,
         pending_gap: 0.0,
         frames: Vec::new(),
+        frame_z: 0,
+        outer_frame_pad: 0.0,
         mods: Vec::new(),
         marker: None,
         list_depth: 0,
@@ -528,14 +701,20 @@ struct Layout<'d, 'c> {
     s: &'c Settings,
     ctx: &'c mut Context,
     pages: Vec<PageBuf>,
+    /// The index of the active page in `pages`.
+    page: usize,
     y: f64,
     pending_gap: f64,
     frames: Vec<Frame>,
+    /// The number of enclosing frames detached by an active `.columns` row.
+    frame_z: usize,
+    /// The top padding of detached enclosing frames on newly opened pages.
+    outer_frame_pad: f64,
     mods: Vec<Mod>,
     marker: Option<Marker>,
     list_depth: usize,
-    anchors: HashMap<String, (usize, f64)>,
-    note_anchors: Vec<Option<(usize, f64)>>,
+    anchors: HashMap<String, (usize, f64, f64)>,
+    note_anchors: Vec<Option<(usize, f64, f64)>>,
     outlines: Vec<Outline>,
     links: Vec<LinkInfo>,
     /// Each link area: page, rectangle, link and structure element.
@@ -544,6 +723,7 @@ struct Layout<'d, 'c> {
     link_elems: HashMap<usize, usize>,
     notes: Vec<&'d [Block]>,
     max_depth: usize,
+    /// The combined byte length of every page other than `self.page`.
     content_bytes: usize,
     output_limit: usize,
     /// The first line position of the current page, inside the open frames.
@@ -576,7 +756,7 @@ impl PdfTextEmitter for SvgText<'_> {
             .iter()
             .any(|word| family.contains(word));
         let font = Font::pick(item.bold, item.italic, mono);
-        let width = self.0.measure(&item.text, font) * size;
+        let width = measure_text_with_checkboxes(self.0, &item.text, font, size);
         let x = match item.anchor {
             TextAnchor::Start => 0.0,
             TextAnchor::Middle => -width / 2.0,
@@ -591,18 +771,126 @@ impl PdfTextEmitter for SvgText<'_> {
             return paint.is_none();
         };
         let rgb = [color.r, color.g, color.b].map(|c| f64::from(c) / 255.0);
-        let dir = if item.text.chars().any(is_rtl) {
-            Direction::Rtl
-        } else {
-            Direction::Ltr
-        };
-        self.0
-            .show(out, &item.text, font, size, rgb, (x, 0.0), dir, 1.0);
+        draw_text_with_checkboxes(self.0, out, &item.text, font, size, rgb, (x, 0.0), false);
         true
     }
 }
 
+/// Measures text at `size`, replacing Unicode ballot boxes (`☐`, `☑`, `☒`)
+/// with their vector checkbox advance widths.
+fn measure_text_with_checkboxes(fonts: &mut Fonts, text: &str, font: Font, size: f64) -> f64 {
+    if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
+        return fonts.measure(text, font) * size;
+    }
+    let mut total = 0.0;
+    let mut start = 0;
+    for (offset, c) in text.char_indices() {
+        if Checkbox::from_char(c).is_some() {
+            if offset > start {
+                total += fonts.measure(&text[start..offset], font) * size;
+            }
+            total += Checkbox::advance(size);
+            start = offset + c.len_utf8();
+        }
+    }
+    if start < text.len() {
+        total += fonts.measure(&text[start..], font) * size;
+    }
+    total
+}
+
+/// Draws text at `(x, y)` using embedded fonts while rendering Unicode ballot
+/// boxes (`☐`, `☑`, `☒`) as crisp vector graphics so they never fall back to
+/// `?` or emit `W_PDF_GLYPH_MISSING`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one text-with-checkboxes draw needs each value"
+)]
+fn draw_text_with_checkboxes(
+    fonts: &mut Fonts,
+    out: &mut String,
+    text: &str,
+    font: Font,
+    size: f64,
+    color: Rgb,
+    (x, y): (f64, f64),
+    artifact: bool,
+) {
+    if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
+        let dir = if text.chars().any(is_rtl) {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        };
+        fonts.show(out, text, font, size, color, (x, y), dir, 1.0);
+        return;
+    }
+    enum SvgPart<'a> {
+        Text(&'a str),
+        Box(Checkbox),
+    }
+    let runs: Vec<(Range<usize>, Direction)> = if text.chars().any(is_rtl) {
+        reorder_bidi(text, None)
+            .into_iter()
+            .map(|run| (run.range, run.direction))
+            .collect()
+    } else {
+        vec![(0..text.len(), Direction::Ltr)]
+    };
+    let mut cursor = x;
+    for (range, dir) in runs {
+        let slice = &text[range];
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for (offset, c) in slice.char_indices() {
+            if let Some(kind) = Checkbox::from_char(c) {
+                if offset > start {
+                    parts.push(SvgPart::Text(&slice[start..offset]));
+                }
+                parts.push(SvgPart::Box(kind));
+                start = offset + c.len_utf8();
+            }
+        }
+        if start < slice.len() {
+            parts.push(SvgPart::Text(&slice[start..]));
+        }
+        if dir == Direction::Rtl {
+            parts.reverse();
+        }
+        for part in parts {
+            match part {
+                SvgPart::Text(chunk) => {
+                    fonts.show(out, chunk, font, size, color, (cursor, y), dir, 1.0);
+                    cursor += fonts.measure(chunk, font) * size;
+                }
+                SvgPart::Box(kind) => {
+                    let advance = Checkbox::advance(size);
+                    write_checkbox_ops(
+                        out,
+                        fonts,
+                        kind,
+                        size,
+                        advance,
+                        color,
+                        (cursor, y),
+                        artifact,
+                    );
+                    cursor += advance;
+                }
+            }
+        }
+    }
+}
+
 /// Returns `true` for a character of a right-to-left script.
+/// Tells whether `pieces` contains at least one visible text or checkbox item,
+/// matching `Layout::raw_text`.
+fn has_visible_piece(pieces: &[Piece]) -> bool {
+    pieces
+        .iter()
+        .any(|piece| matches!(piece, Piece::Text(..) | Piece::Checkbox(..)))
+}
+
 fn is_rtl(c: char) -> bool {
     matches!(u32::from(c), 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
@@ -688,18 +976,18 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn page_index(&self) -> usize {
-        self.pages.len() - 1
+        self.page
     }
 
     fn page(&mut self) -> &mut PageBuf {
-        let index = self.pages.len() - 1;
+        let index = self.page;
         &mut self.pages[index]
     }
 
     /// Returns the foreground of the current page, with the marked-content
     /// sequence of `mark` open.
     fn fg(&mut self, mark: Mark) -> &mut String {
-        let index = self.pages.len() - 1;
+        let index = self.page;
         let page = &mut self.pages[index];
         self.tags.mark(&mut page.fg, index, mark);
         &mut page.fg
@@ -747,12 +1035,41 @@ impl<'d> Layout<'d, '_> {
         at: (f64, f64),
         dir: Direction,
     ) {
-        let index = self.pages.len() - 1;
+        let index = self.page;
         let page = &mut self.pages[index];
         self.tags.mark(&mut page.fg, index, mark);
         self.ts
             .fonts
             .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
+    }
+
+    /// Draws a vector checkbox into the foreground of the current page,
+    /// wrapped in `/ActualText` with an invisible glyph outside artifact
+    /// content so copy-paste, Poppler extraction, and accessibility preserve
+    /// the Unicode ballot-box character.
+    fn draw_checkbox(
+        &mut self,
+        mark: Mark,
+        kind: Checkbox,
+        size: f64,
+        advance: f64,
+        color: Rgb,
+        at: (f64, f64),
+    ) {
+        let artifact = self.tags.is_artifact() || mark == Mark::Artifact;
+        let index = self.page;
+        let page = &mut self.pages[index];
+        self.tags.mark(&mut page.fg, index, mark);
+        write_checkbox_ops(
+            &mut page.fg,
+            &mut self.ts.fonts,
+            kind,
+            size,
+            advance,
+            color,
+            at,
+            artifact,
+        );
     }
 
     /// Interns a style and adds the words of a text.
@@ -764,22 +1081,110 @@ impl<'d> Layout<'d, '_> {
 
     // Vertical flow.
 
+    fn flow_pos(&self) -> FlowPos {
+        FlowPos {
+            page: self.page,
+            col: self.col,
+            col_dx: self.col_dx,
+            col_top: self.col_top,
+            page_top: self.page_top,
+            y: self.y,
+        }
+    }
+
+    fn switch_page(&mut self, target: usize) {
+        let old = self.page;
+        if old != target {
+            self.tags.close(&mut self.pages[old].fg);
+            self.content_bytes = self
+                .content_bytes
+                .saturating_add(self.pages[old].len())
+                .saturating_sub(self.pages[target].len());
+            self.page = target;
+        }
+    }
+
+    fn switch_pos(&mut self, pos: FlowPos) {
+        let old = self.page;
+        self.tags.set_offset(&mut self.pages[old].fg, pos.col_dx);
+        self.switch_page(pos.page);
+        self.col = pos.col;
+        self.col_dx = pos.col_dx;
+        self.col_top = pos.col_top;
+        self.page_top = pos.page_top;
+        self.y = pos.y;
+        self.pending_gap = 0.0;
+    }
+
+    fn total_frame_pad(&self) -> f64 {
+        self.outer_frame_pad
+            + self
+                .frames
+                .iter()
+                .map(|frame| frame.kind.padding())
+                .sum::<f64>()
+    }
+
+    fn max_frame_pad(&self) -> f64 {
+        ((self.top() - self.bottom() - self.body_lh()).max(0.0)) * 0.5
+    }
+
+    fn reserved_bottom_pad(&self) -> f64 {
+        self.total_frame_pad().min(self.max_frame_pad())
+    }
+
+    fn content_bottom(&self) -> f64 {
+        self.bottom() + self.reserved_bottom_pad()
+    }
+
     fn gap(&mut self, gap: f64) {
         self.pending_gap = self.pending_gap.max(gap);
     }
 
     fn flush_gap(&mut self) {
         if !self.at_top() {
-            self.y -= self.pending_gap;
+            let floor = self.content_bottom();
+            if self.y >= floor {
+                self.y = (self.y - self.pending_gap).max(floor);
+            } else {
+                self.y -= self.pending_gap;
+            }
         }
         self.pending_gap = 0.0;
     }
 
     fn ensure(&mut self, height: f64) -> Result<()> {
-        if self.y - height < self.bottom() - 0.01 && !self.at_top() {
+        if self.y - height < self.content_bottom() - 0.01 && !self.at_top() {
             self.new_page()?;
         }
         Ok(())
+    }
+
+    /// Draws the active frames on the outgoing page or column before a break,
+    /// stepping each enclosing frame below its inner frame by its bottom padding
+    /// while staying above the content area bottom when content fit above it.
+    fn draw_outgoing_frames(&mut self) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let max_pad = self.max_frame_pad();
+        let mut prefix_pads = Vec::with_capacity(self.frames.len());
+        let mut pad_acc = self.outer_frame_pad;
+        for frame in &self.frames {
+            prefix_pads.push(pad_acc.min(max_pad));
+            pad_acc += frame.kind.padding();
+        }
+        let mut bottoms = vec![0.0; self.frames.len()];
+        let mut bottom = self.y;
+        for (idx, frame) in self.frames.iter().enumerate().rev() {
+            let floor = (self.bottom() + prefix_pads[idx]).min(self.y);
+            bottom = (bottom - frame.kind.padding()).max(floor);
+            bottoms[idx] = bottom;
+        }
+        let frames = self.frames.clone();
+        for (frame, bottom) in frames.into_iter().zip(bottoms) {
+            self.draw_frame(frame, frame.top, bottom);
+        }
     }
 
     fn new_page(&mut self) -> Result<()> {
@@ -787,7 +1192,8 @@ impl<'d> Layout<'d, '_> {
         if self.columns_on && self.col + 1 < self.s.columns {
             return self.next_column();
         }
-        if self.pages.len() >= self.s.max_pages {
+        let next = self.page + 1;
+        if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
             return Err(Error::Pdf(
                 format!(
                     "The document needs more than {} pages. Increase the page limit or shorten the document.",
@@ -796,18 +1202,19 @@ impl<'d> Layout<'d, '_> {
                 .into(),
             ));
         }
-        let bottom = self.y;
-        for frame in self.frames.clone() {
-            self.draw_frame(frame, frame.top, bottom);
+        self.draw_outgoing_frames();
+        let old = self.page;
+        self.tags.set_offset(&mut self.pages[old].fg, 0.0);
+        if next >= self.pages.len() {
+            self.pages.push(PageBuf::default());
         }
-        let index = self.page_index();
-        self.tags.set_offset(&mut self.pages[index].fg, 0.0);
-        self.track_size(index)?;
-        self.pages.push(PageBuf::default());
+        self.switch_page(next);
+        self.check_size()?;
         self.y = self.top();
         self.col = 0;
         self.col_dx = 0.0;
         self.col_top = self.y;
+        self.y -= self.outer_frame_pad.min(self.max_frame_pad());
         self.reopen_frames();
         Ok(())
     }
@@ -816,39 +1223,27 @@ impl<'d> Layout<'d, '_> {
     /// column draws with a translation, so the layout keeps the
     /// coordinates of the first column.
     fn next_column(&mut self) -> Result<()> {
-        let bottom = self.y;
-        for frame in self.frames.clone() {
-            self.draw_frame(frame, frame.top, bottom);
-        }
+        self.draw_outgoing_frames();
         let index = self.page_index();
         self.col += 1;
         let (_, w) = self.content_box();
         self.col_dx = self.col as f64 * (w + self.s.column_gap);
         self.tags.set_offset(&mut self.pages[index].fg, self.col_dx);
-        self.y = self.col_top;
+        self.y = self.col_top - self.outer_frame_pad.min(self.max_frame_pad());
         self.reopen_frames();
         Ok(())
     }
 
     fn reopen_frames(&mut self) {
-        let top = self.y;
+        let max_pad = self.max_frame_pad();
+        let mut used_pad = self.outer_frame_pad.min(max_pad);
         for frame in &mut self.frames {
-            frame.top = top;
-        }
-        if let Some(frame) = self.frames.last() {
-            self.y -= frame.kind.padding();
+            frame.top = self.y;
+            let next_used = (used_pad + frame.kind.padding()).min(max_pad);
+            self.y -= (next_used - used_pad).max(0.0);
+            used_pad = next_used;
         }
         self.page_top = self.y;
-    }
-
-    fn track_size(&mut self, page: usize) -> Result<()> {
-        self.content_bytes += self.pages[page].len();
-        if self.content_bytes > self.output_limit {
-            return Err(Error::Pdf(
-                format!("The PDF output exceeds {} bytes.", self.output_limit).into(),
-            ));
-        }
-        Ok(())
     }
 
     /// Stops the layout when the finished pages and the current page
@@ -872,7 +1267,7 @@ impl<'d> Layout<'d, '_> {
             x,
             w,
             top: self.y,
-            z: self.frames.len() + 1,
+            z: self.frame_z + self.frames.len() + 1,
         });
         self.y -= kind.padding();
         // A frame that opens at the top of a page keeps the page top inside
@@ -909,6 +1304,16 @@ impl<'d> Layout<'d, '_> {
                 fill(out, CODE_FILL, frame.x, bottom, frame.w, height);
                 stroke_rect(out, CODE_BORDER, frame.x, bottom, frame.w, height);
             }
+            FrameKind::Box {
+                fill: bg, border, ..
+            } => {
+                if let Some(color) = bg {
+                    fill(out, color, frame.x, bottom, frame.w, height);
+                }
+                if let Some((color, width)) = border {
+                    stroke_rect_width(out, color, width, frame.x, bottom, frame.w, height);
+                }
+            }
         }
     }
 
@@ -942,6 +1347,22 @@ impl<'d> Layout<'d, '_> {
                 Mod::Caption => {
                     style.color = MUTED;
                     style.italic = true;
+                }
+                Mod::Style(div_style) => {
+                    if let Some(color) = div_style.color {
+                        style.color = color;
+                    }
+                    if let Some(bold) = div_style.bold {
+                        style.bold = bold;
+                    }
+                    if let Some(italic) = div_style.italic {
+                        style.italic = italic;
+                    }
+                    if let Some(mono) = div_style.mono {
+                        style.mono = mono;
+                    }
+                    style.underline |= div_style.underline;
+                    style.strike |= div_style.strike;
                 }
             }
         }
@@ -1313,7 +1734,7 @@ impl<'d> Layout<'d, '_> {
             Align::Right => (w - line.width).max(0.0),
         };
         let page = self.page_index();
-        let pill_z = self.frames.len() + 1;
+        let pill_z = self.frame_z + self.frames.len() + 1;
         let mut areas: Vec<(usize, f64, f64)> = Vec::new();
         for (index, range, dir) in visual_order(line) {
             let seg = &line.segs[index];
@@ -1327,7 +1748,7 @@ impl<'d> Layout<'d, '_> {
                 self.ts.measure(part, seg.style)
             };
             if let Some(fill_color) = style.bg
-                && seg.boxed.is_none()
+                && matches!(seg.boxed, None | Some(SegBox::Checkbox(_)))
             {
                 let out = self.bg(pill_z);
                 fill(
@@ -1356,6 +1777,32 @@ impl<'d> Layout<'d, '_> {
                 Some(SegBox::Math(piece)) => {
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
                     self.draw_formula(piece, (cursor, baseline), style.color, parent);
+                }
+                Some(SegBox::Checkbox(kind)) => {
+                    self.draw_checkbox(mark, *kind, size, width, style.color, (cursor, y));
+                    let thickness = (size * 0.06).max(0.5);
+                    if style.underline {
+                        let fg = self.fg(mark);
+                        line_to(
+                            fg,
+                            style.color,
+                            thickness,
+                            cursor,
+                            y - size * 0.12,
+                            cursor + width,
+                        );
+                    }
+                    if style.strike {
+                        let fg = self.fg(mark);
+                        line_to(
+                            fg,
+                            style.color,
+                            thickness,
+                            cursor,
+                            y + size * 0.28,
+                            cursor + width,
+                        );
+                    }
                 }
                 None => {
                     self.show_text(
@@ -1392,7 +1839,9 @@ impl<'d> Layout<'d, '_> {
                     }
                 }
             }
-            if let Some(link) = style.link {
+            if !self.tags.is_artifact()
+                && let Some(link) = style.link
+            {
                 match areas.last_mut() {
                     Some((last, _, end)) if *last == link && (*end - cursor).abs() < 0.01 => {
                         *end = cursor + width;
@@ -1402,19 +1851,24 @@ impl<'d> Layout<'d, '_> {
             }
             cursor += width;
         }
-        let dx = self.col_dx;
-        for (link, start, end) in areas {
-            let rect = [
-                start + dx,
-                baseline - 0.25 * base,
-                end + dx,
-                baseline + 0.85 * base,
-            ];
-            let elem = self.link_elem(link);
-            self.link_areas.push((page, rect, link, elem));
-        }
-        for anchor in &line.anchors {
-            self.anchors.entry(anchor.clone()).or_insert((page, top));
+        if !self.tags.is_artifact() {
+            let dx = self.col_dx;
+            for (link, start, end) in areas {
+                if let Some(elem) = self.link_elem(link) {
+                    let rect = [
+                        start + dx,
+                        baseline - 0.25 * base,
+                        end + dx,
+                        baseline + 0.85 * base,
+                    ];
+                    self.link_areas.push((page, rect, link, Some(elem)));
+                }
+            }
+            for anchor in &line.anchors {
+                self.anchors
+                    .entry(anchor.clone())
+                    .or_insert((page, x + self.col_dx, top));
+            }
         }
         baseline
     }
@@ -1456,7 +1910,7 @@ impl<'d> Layout<'d, '_> {
             );
             Mark::Elem(elem)
         };
-        let index = self.pages.len() - 1;
+        let index = self.page;
         let page = &mut self.pages[index];
         self.tags.mark(&mut page.fg, index, mark);
         math::draw(
@@ -1524,15 +1978,26 @@ impl<'d> Layout<'d, '_> {
     /// image goes to a new page when it does not fit on the current page.
     /// An image taller than an empty page scales down to fit.
     fn block_image(&mut self, piece: &ImagePiece, x: f64, w: f64) -> Result<()> {
+        self.block_image_with_anchor(piece, x, w, "")
+    }
+
+    fn block_image_with_anchor(
+        &mut self,
+        piece: &ImagePiece,
+        x: f64,
+        w: f64,
+        anchor_id: &str,
+    ) -> Result<()> {
         self.flush_gap();
         if self.marker.is_some() {
             self.place_marker()?;
         }
-        let frame_pad = self.frames.last().map_or(0.0, |frame| frame.kind.padding());
+        let frame_pad = self.reserved_bottom_pad();
         let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
         let (mut iw, mut ih) = fit((piece.width, piece.height), w, page_room);
         self.ensure(ih)?;
-        let room = self.y - self.bottom();
+        self.anchor_at(anchor_id, x, self.y);
+        let room = self.y - self.content_bottom();
         if ih > room {
             (iw, ih) = fit((iw, ih), w, room.max(1.0));
         }
@@ -1547,14 +2012,14 @@ impl<'d> Layout<'d, '_> {
             &piece.alt,
             parent,
         );
-        if let Some(link) = link {
+        if let (Some(link), Some(elem)) = (link, link_elem) {
             let page = self.page_index();
             let dx = self.col_dx;
             self.link_areas.push((
                 page,
                 [left + dx, bottom, left + iw + dx, self.y],
                 link,
-                link_elem,
+                Some(elem),
             ));
         }
         self.y = bottom;
@@ -1585,17 +2050,46 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn draw_marker(&mut self, marker: &Marker, baseline: f64) {
-        let width = self.ts.measure(&marker.text, marker.style);
         let style = self.ts.style(marker.style).clone();
-        self.show_text(
-            Mark::Elem(marker.elem),
-            &marker.text,
-            style.font(),
-            style.font_size(),
-            style.color,
-            (marker.right - width, baseline),
-            Direction::Ltr,
-        );
+        let size = style.font_size();
+        match &marker.kind {
+            MarkerKind::Text(text) => {
+                let width = self.ts.measure(text, marker.style);
+                let draw_x = match marker.pos {
+                    MarkerPos::RightAligned { right, min_x } => (right - width).max(min_x),
+                    MarkerPos::LeftAligned { x, .. } => x,
+                };
+                self.show_text(
+                    Mark::Elem(marker.elem),
+                    text,
+                    style.font(),
+                    size,
+                    style.color,
+                    (draw_x, baseline),
+                    Direction::Ltr,
+                );
+            }
+            MarkerKind::Checkbox(kind) => {
+                let (width, draw_x) = match marker.pos {
+                    MarkerPos::RightAligned { right, min_x } => {
+                        let w = Checkbox::advance(size).min((right - min_x).max(0.01));
+                        (w, (right - w).max(min_x))
+                    }
+                    MarkerPos::LeftAligned { x, max_w } => {
+                        let w = Checkbox::advance(size).min(max_w.max(0.01));
+                        (w, x)
+                    }
+                };
+                self.draw_checkbox(
+                    Mark::Elem(marker.elem),
+                    *kind,
+                    size,
+                    width,
+                    style.color,
+                    (draw_x, baseline),
+                );
+            }
+        }
     }
 
     /// Draws a list marker that no text line took, at the current position.
@@ -1663,9 +2157,13 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
-    fn anchor_here(&mut self, id: &str) {
+    fn anchor_here(&mut self, id: &str, x: f64) {
+        self.anchor_at(id, x, self.y);
+    }
+
+    fn anchor_at(&mut self, id: &str, x: f64, y: f64) {
         if !id.is_empty() {
-            let place = (self.page_index(), self.y);
+            let place = (self.page_index(), x + self.col_dx, y);
             self.anchors.entry(id.to_owned()).or_insert(place);
         }
     }
@@ -1787,8 +2285,12 @@ impl<'d> Layout<'d, '_> {
             }
             Block::OrderedList(b) => {
                 let (attributes, items) = &**b;
-                let markers = ordered_markers(attributes, items.len());
-                self.list(items, markers, x, w, depth)?;
+                let entries: Vec<(ListBody<'d>, MarkerKind)> = items
+                    .iter()
+                    .zip(ordered_markers(attributes, items.len()))
+                    .map(|(item, marker)| (ListBody::Blocks(item), MarkerKind::Text(marker)))
+                    .collect();
+                self.list(items, entries, x, w, depth)?;
             }
             Block::BulletList(items) => {
                 let bullet = if self.list_depth.is_multiple_of(2) {
@@ -1796,8 +2298,22 @@ impl<'d> Layout<'d, '_> {
                 } else {
                     "\u{2013}"
                 };
-                let markers = vec![bullet.to_owned(); items.len()];
-                self.list(items, markers, x, w, depth)?;
+                let entries: Vec<(ListBody<'d>, MarkerKind)> = items
+                    .iter()
+                    .map(|item| match split_task_item(item) {
+                        Some((checkbox, rest_str, rest_inlines, is_plain)) => (
+                            ListBody::Task {
+                                rest_str,
+                                rest_inlines,
+                                is_plain,
+                                tail: &item[1..],
+                            },
+                            MarkerKind::Checkbox(checkbox),
+                        ),
+                        None => (ListBody::Blocks(item), MarkerKind::Text(bullet.to_owned())),
+                    })
+                    .collect();
+                self.list(items, entries, x, w, depth)?;
             }
             Block::DefinitionList(items) => {
                 self.tags.begin("L");
@@ -1843,7 +2359,7 @@ impl<'d> Layout<'d, '_> {
             Block::Figure(b) => {
                 let (attr, caption, children) = &**b;
                 self.flush_gap();
-                self.anchor_here(&attr.id);
+                self.anchor_here(&attr.id, x);
                 self.tagged("Div", |layout| {
                     layout.blocks(children, x, w, depth + 1)?;
                     if !caption.long.is_empty() {
@@ -1886,8 +2402,7 @@ impl<'d> Layout<'d, '_> {
             return Ok(false);
         };
         self.flush_gap();
-        self.anchor_here(&attr.id);
-        self.block_image(&piece, x, w)?;
+        self.block_image_with_anchor(&piece, x, w, &attr.id)?;
         if target.title.starts_with("fig:") && !alt.is_empty() {
             self.flush_gap();
             self.mods.push(Mod::Caption);
@@ -1942,10 +2457,11 @@ impl<'d> Layout<'d, '_> {
                 level: index + 1,
                 title,
                 page,
+                x: x + self.col_dx,
                 y: top,
             });
         }
-        self.anchor_here(&attr.id);
+        self.anchor_at(&attr.id, x, top);
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
         self.tagged(TAGS[index], |layout| {
             for line in &lines {
@@ -1962,16 +2478,18 @@ impl<'d> Layout<'d, '_> {
         let lh = size * 1.38;
         let pad = FrameKind::Code.padding();
         self.begin_frame(FrameKind::Code, x, w, 2.0 * pad + lh)?;
-        let inner_x = x + pad + 2.0;
-        let inner_w = w - 2.0 * (pad + 2.0);
+        let inset = (pad + 2.0).min((w - 1.0).max(0.0) / 2.0);
+        let inner_x = x + inset;
+        let inner_w = (w - 2.0 * inset).max(1.0);
         let mut style = self.style(size);
         style.mono = true;
         if self.mods.is_empty() {
             style.color = CODE_TEXT;
         }
         let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
-        let per_line = ((inner_w / char_width.max(0.01)).floor() as usize).max(1);
+        let checkbox_w = char_width.min(inner_w).max(0.01);
         let id = self.ts.intern(&style)?;
+        let mut ascii_widths = [None; 128];
         for raw in text.split('\n') {
             let chars: Vec<char> = raw
                 .trim_end_matches('\r')
@@ -1983,9 +2501,50 @@ impl<'d> Layout<'d, '_> {
                 self.emit_line(&Line::default(), inner_x, inner_w, lh, size, Align::Left)?;
                 continue;
             }
-            for chunk in chars.chunks(per_line) {
-                let mut line = Line::default();
-                line.push(Seg::text(chunk.iter().collect(), id, &mut self.ts));
+            let mut line = Line::default();
+            let mut run = String::new();
+            let mut line_w = 0.0;
+            let mut line_has_content = false;
+            for &c in &chars {
+                let cw = if Checkbox::from_char(c).is_some() {
+                    checkbox_w
+                } else if (c as u32) < 128 {
+                    let slot = &mut ascii_widths[c as usize];
+                    if let Some(cached) = *slot {
+                        cached
+                    } else {
+                        let mut buf = [0u8; 4];
+                        let measured = self.ts.measure(c.encode_utf8(&mut buf), id);
+                        *slot = Some(measured);
+                        measured
+                    }
+                } else {
+                    let mut buf = [0u8; 4];
+                    self.ts.measure(c.encode_utf8(&mut buf), id)
+                };
+                if line_has_content && line_w + cw > inner_w + 0.01 {
+                    if !run.is_empty() {
+                        line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
+                    }
+                    self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
+                    line = Line::default();
+                    line_w = 0.0;
+                }
+                if let Some(kind) = Checkbox::from_char(c) {
+                    if !run.is_empty() {
+                        line.push(Seg::text(std::mem::take(&mut run), id, &mut self.ts));
+                    }
+                    line.push(Seg::checkbox_with_width(kind, id, checkbox_w));
+                } else {
+                    run.push(c);
+                }
+                line_w += cw;
+                line_has_content = true;
+            }
+            if !run.is_empty() {
+                line.push(Seg::text(run, id, &mut self.ts));
+            }
+            if line_has_content {
                 self.emit_line(&line, inner_x, inner_w, lh, size, Align::Left)?;
             }
         }
@@ -2055,7 +2614,7 @@ impl<'d> Layout<'d, '_> {
                         Tex::VSpace(points) => {
                             self.flush_gap();
                             if !self.at_top() {
-                                self.y -= points.min(self.y - self.bottom()).max(0.0);
+                                self.y -= points.min(self.y - self.content_bottom()).max(0.0);
                             }
                         }
                         _ => {}
@@ -2084,7 +2643,7 @@ impl<'d> Layout<'d, '_> {
 
     /// Draws the text of raw LaTeX as a paragraph.
     fn raw_text(&mut self, pieces: &mut Vec<Piece>, x: f64, w: f64) -> Result<()> {
-        if !pieces.iter().any(|piece| matches!(piece, Piece::Text(..))) {
+        if !has_visible_piece(pieces) {
             pieces.clear();
             return Ok(());
         }
@@ -2133,18 +2692,28 @@ impl<'d> Layout<'d, '_> {
     fn list(
         &mut self,
         items: &'d [Vec<Block>],
-        markers: Vec<String>,
+        entries: Vec<(ListBody<'d>, MarkerKind)>,
         x: f64,
         w: f64,
         depth: usize,
     ) -> Result<()> {
         let style = self.style(self.s.font_size);
         let id = self.ts.intern(&style)?;
-        let widest = markers
+        let marker_size = self.ts.style(id).font_size();
+        let widest = entries
             .iter()
-            .map(|marker| self.ts.measure(marker, id))
+            .map(|(_, marker)| match marker {
+                MarkerKind::Text(text) => self.ts.measure(text, id),
+                MarkerKind::Checkbox(_) => Checkbox::advance(marker_size),
+            })
             .fold(0.0, f64::max);
-        let (cx, cw) = indent(x, w, (widest + 8.0).max(18.0));
+        let gutter = (widest + 8.0).max(18.0);
+        let stacked_marker = w - gutter < MIN_LIST_BODY_WIDTH;
+        let (cx, cw) = if stacked_marker {
+            (x, w)
+        } else {
+            (x + gutter, w - gutter)
+        };
         let tight = items
             .iter()
             .all(|item| !matches!(item.first(), Some(Block::Para(_))));
@@ -2155,15 +2724,91 @@ impl<'d> Layout<'d, '_> {
         };
         self.list_depth += 1;
         self.tags.begin("L");
-        for (item, marker) in items.iter().zip(markers) {
+        for (body, marker) in entries {
+            self.ctx.check_deadline()?;
             let list_item = self.tags.begin("LI");
-            self.marker = Some(Marker {
-                text: marker,
-                style: id,
-                right: cx - 6.0,
-                elem: self.tags.create("Lbl", list_item),
-            });
-            self.tagged("LBody", |layout| layout.blocks(item, cx, cw, depth + 1))?;
+            let lbl_elem = self.tags.create("Lbl", list_item);
+            if stacked_marker {
+                let (body_h, body_break) = match &body {
+                    ListBody::Blocks(blocks) => match blocks.first() {
+                        Some(first) => self.block_initial_fit_height(first, cw, 0.0, depth + 1)?,
+                        None => (0.0, false),
+                    },
+                    ListBody::Task {
+                        rest_str,
+                        rest_inlines,
+                        tail,
+                        ..
+                    } => {
+                        if !rest_str.is_empty() || !rest_inlines.is_empty() {
+                            (
+                                self.task_first_fit_height(
+                                    rest_str,
+                                    rest_inlines,
+                                    &style,
+                                    id,
+                                    cw,
+                                    0.0,
+                                )?,
+                                false,
+                            )
+                        } else {
+                            match tail.first() {
+                                Some(first) => {
+                                    self.block_initial_fit_height(first, cw, 0.0, depth + 1)?
+                                }
+                                None => (0.0, false),
+                            }
+                        }
+                    }
+                };
+                self.flush_gap();
+                if body_break && !self.at_top() {
+                    self.new_page()?;
+                    self.pending_gap = 0.0;
+                } else {
+                    self.ensure(self.body_lh() + body_h + 0.05)?;
+                }
+                self.marker = Some(Marker {
+                    kind: marker,
+                    style: id,
+                    pos: MarkerPos::LeftAligned { x, max_w: w },
+                    elem: lbl_elem,
+                });
+                self.place_marker()?;
+                self.y -= self.body_lh();
+            } else {
+                self.marker = Some(Marker {
+                    kind: marker,
+                    style: id,
+                    pos: MarkerPos::RightAligned {
+                        right: cx - 6.0,
+                        min_x: x,
+                    },
+                    elem: lbl_elem,
+                });
+            }
+            self.tagged("LBody", |layout| match body {
+                ListBody::Blocks(blocks) => layout.blocks(blocks, cx, cw, depth + 1),
+                ListBody::Task {
+                    rest_str,
+                    rest_inlines,
+                    is_plain,
+                    tail,
+                } => {
+                    if !rest_str.is_empty() || !rest_inlines.is_empty() {
+                        layout.task_first_block(
+                            rest_str,
+                            rest_inlines,
+                            is_plain,
+                            cx,
+                            cw,
+                            depth + 1,
+                        )?;
+                    }
+                    layout.blocks(tail, cx, cw, depth + 1)
+                }
+            })?;
             if self.marker.is_some() {
                 self.place_marker()?;
                 self.y -= self.body_lh();
@@ -2178,6 +2823,55 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    fn task_first_block(
+        &mut self,
+        rest_str: &str,
+        rest_inlines: &'d [Inline],
+        is_plain: bool,
+        x: f64,
+        w: f64,
+        depth: usize,
+    ) -> Result<()> {
+        self.ctx.check_deadline()?;
+        let size = self.s.font_size;
+        let lh = self.body_lh();
+        let gap = if is_plain {
+            size * 0.25
+        } else {
+            self.para_gap()
+        };
+        if depth > self.max_depth {
+            let style = self.style(size);
+            let mut pieces = Vec::new();
+            if !rest_str.is_empty() {
+                self.words(&mut pieces, rest_str, &style)?;
+            }
+            let text = stringify(rest_inlines);
+            if !text.is_empty() {
+                self.words(&mut pieces, &text, &style)?;
+            }
+            return self.tagged("P", |layout| {
+                layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
+            });
+        }
+        if rest_str.is_empty()
+            && let Some((attr, alt, target)) = single_image(rest_inlines)
+            && self.figure_image(attr, alt, target, x, w, depth)?
+        {
+            self.gap(gap);
+            return Ok(());
+        }
+        let style = self.style(size);
+        self.tagged("P", |layout| {
+            let mut pieces = Vec::new();
+            if !rest_str.is_empty() {
+                layout.words(&mut pieces, rest_str, &style)?;
+            }
+            layout.inlines(rest_inlines, &style, 0, &mut pieces)?;
+            layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
+        })
+    }
+
     fn div(
         &mut self,
         attr: &Attr,
@@ -2189,8 +2883,21 @@ impl<'d> Layout<'d, '_> {
         if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) {
             return self.callout(&callout, children, x, w, depth);
         }
+        if attr.classes.iter().any(|class| class == "columns") {
+            return self.columns_div(attr, children, x, w, depth);
+        }
+        self.styled_div(attr, children, x, w, depth)
+    }
+
+    fn styled_div(
+        &mut self,
+        attr: &Attr,
+        children: &'d [Block],
+        x: f64,
+        w: f64,
+        depth: usize,
+    ) -> Result<()> {
         self.flush_gap();
-        self.anchor_here(&attr.id);
         let change = if attr.classes.iter().any(|class| class == INSERTION_CLASS) {
             Some(Mod::Inserted)
         } else if attr.classes.iter().any(|class| class == DELETION_CLASS) {
@@ -2198,14 +2905,1012 @@ impl<'d> Layout<'d, '_> {
         } else {
             None
         };
+        let style = div_style(attr);
+        let mut pushed = 0usize;
         if let Some(change) = change {
             self.mods.push(change);
+            pushed += 1;
         }
-        let result = self.blocks(children, x, w, depth + 1);
-        if change.is_some() {
-            self.mods.pop();
+        if style.text.has_any() {
+            self.mods.push(Mod::Style(style.text));
+            pushed += 1;
         }
+        let (cx, cw, framed) = if style.has_box() {
+            let (pad_y, pad_x) = style.resolved_padding();
+            let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+            let min_height = 2.0 * pad_y + self.body_lh();
+            if let Err(err) = self.begin_frame(
+                FrameKind::Box {
+                    fill: style.fill,
+                    border: style.border,
+                    pad_y,
+                },
+                x,
+                w,
+                min_height,
+            ) {
+                self.mods.truncate(self.mods.len().saturating_sub(pushed));
+                return Err(err);
+            }
+            (x + hpad, (w - 2.0 * hpad).max(1.0), true)
+        } else {
+            (x, w, false)
+        };
+        let anchor_y = if framed {
+            self.frames.last().map_or(self.y, |frame| frame.top)
+        } else {
+            self.y
+        };
+        self.anchor_at(&attr.id, x, anchor_y);
+        let result = self.blocks(children, cx, cw, depth + 1);
+        if framed {
+            self.end_frame();
+        }
+        self.mods.truncate(self.mods.len().saturating_sub(pushed));
         result
+    }
+
+    /// Lays out a Pandoc `.columns` fenced div. Contiguous runs of two or
+    /// more `.column` child divs lay out side by side with synchronized
+    /// tops and advance below the tallest column; single `.column` children,
+    /// non-`.column` blocks, and narrow widths fall back cleanly to vertical
+    /// stacking.
+    fn columns_div(
+        &mut self,
+        attr: &Attr,
+        children: &'d [Block],
+        x: f64,
+        w: f64,
+        depth: usize,
+    ) -> Result<()> {
+        self.flush_gap();
+        let gap = column_gap(attr);
+        let change = if attr.classes.iter().any(|class| class == INSERTION_CLASS) {
+            Some(Mod::Inserted)
+        } else if attr.classes.iter().any(|class| class == DELETION_CLASS) {
+            Some(Mod::Deleted)
+        } else {
+            None
+        };
+        let style = div_style(attr);
+        let mut pushed = 0usize;
+        if let Some(change) = change {
+            self.mods.push(change);
+            pushed += 1;
+        }
+        if style.text.has_any() {
+            self.mods.push(Mod::Style(style.text));
+            pushed += 1;
+        }
+        let (pad_y, hpad, cw, has_box) = if style.has_box() {
+            let (pad_y, pad_x) = style.resolved_padding();
+            let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+            (pad_y, hpad, (w - 2.0 * hpad).max(1.0), true)
+        } else {
+            (0.0, 0.0, w, false)
+        };
+        let (initial_h, force_break) =
+            match self.columns_first_unit_fit_height(children, gap, cw, pad_y, depth + 1) {
+                Ok(fit) => fit,
+                Err(err) => {
+                    self.mods.truncate(self.mods.len().saturating_sub(pushed));
+                    return Err(err);
+                }
+            };
+        if force_break && !self.at_top() {
+            if let Err(err) = self.new_page() {
+                self.mods.truncate(self.mods.len().saturating_sub(pushed));
+                return Err(err);
+            }
+            self.pending_gap = 0.0;
+        }
+        let (cx, cw, framed) = if has_box {
+            let min_height = (2.0 * pad_y + initial_h).max(2.0 * pad_y + self.body_lh()) + 0.05;
+            if let Err(err) = self.begin_frame(
+                FrameKind::Box {
+                    fill: style.fill,
+                    border: style.border,
+                    pad_y,
+                },
+                x,
+                w,
+                min_height,
+            ) {
+                self.mods.truncate(self.mods.len().saturating_sub(pushed));
+                return Err(err);
+            }
+            (x + hpad, cw, true)
+        } else {
+            if initial_h > 0.0
+                && let Err(err) = self.ensure(initial_h + 0.05)
+            {
+                self.mods.truncate(self.mods.len().saturating_sub(pushed));
+                return Err(err);
+            }
+            (x, cw, false)
+        };
+        let anchor_y = if framed {
+            self.frames.last().map_or(self.y, |frame| frame.top)
+        } else {
+            self.y
+        };
+        self.anchor_at(&attr.id, x, anchor_y);
+        let result = self.tagged("Div", |layout| {
+            let mut index = 0;
+            while index < children.len() {
+                layout.ctx.check_deadline()?;
+                let mut end = index;
+                while end < children.len() && is_column_div(&children[end]) {
+                    if (end - index).is_multiple_of(256) {
+                        layout.ctx.check_deadline()?;
+                    }
+                    end += 1;
+                }
+                if end - index >= 2 {
+                    let cols: Vec<(&Attr, &'d [Block])> = children[index..end]
+                        .iter()
+                        .filter_map(|block| match block {
+                            Block::Div(b) => Some((&b.0, b.1.as_slice())),
+                            _ => None,
+                        })
+                        .collect();
+                    layout.columns_row(&cols, gap, cx, cw, depth + 1)?;
+                    index = end;
+                } else {
+                    layout.block(&children[index], cx, cw, depth + 1)?;
+                    index += 1;
+                }
+            }
+            Ok(())
+        });
+        if framed {
+            self.end_frame();
+        }
+        self.mods.truncate(self.mods.len().saturating_sub(pushed));
+        result
+    }
+
+    /// Lays out one synchronized row of two or more `.column` divs.
+    fn columns_row(
+        &mut self,
+        cols: &[(&Attr, &'d [Block])],
+        gap: f64,
+        x: f64,
+        w: f64,
+        depth: usize,
+    ) -> Result<()> {
+        let count = cols.len();
+        if count < 2 || w < count as f64 * MIN_COLUMN_WIDTH {
+            for &(col_attr, col_children) in cols {
+                self.ctx.check_deadline()?;
+                self.tagged("Div", |layout| {
+                    layout.column_item(col_attr, col_children, x, w, depth)
+                })?;
+            }
+            return Ok(());
+        }
+        let max_gap = ((w - count as f64 * MIN_COLUMN_WIDTH) / (count - 1) as f64).max(0.0);
+        let gap = gap.min(max_gap);
+        let available = w - gap * (count - 1) as f64;
+        let specs: Vec<Option<f64>> = cols
+            .iter()
+            .map(|(col_attr, _)| column_width_spec(col_attr, available))
+            .collect();
+        let widths = resolve_column_widths(&specs, available, MIN_COLUMN_WIDTH);
+
+        self.flush_gap();
+        let lh = self.body_lh();
+        let mut min_height = lh;
+        let mut force_break = false;
+        for (&(col_attr, col_children), &col_w) in cols.iter().zip(&widths) {
+            self.ctx.check_deadline()?;
+            let (col_h, col_break) =
+                self.column_initial_fit_height(col_attr, col_children, col_w, 0.0, depth)?;
+            min_height = min_height.max(col_h);
+            force_break |= col_break;
+        }
+        if force_break && !self.at_top() {
+            self.new_page()?;
+            self.pending_gap = 0.0;
+        } else {
+            self.ensure(min_height + 0.05)?;
+        }
+
+        let start_pos = self.flow_pos();
+        let mut furthest = start_pos;
+        let outer_frames = std::mem::take(&mut self.frames);
+        let prev_frame_z = self.frame_z;
+        let prev_outer_pad = self.outer_frame_pad;
+        let detached_pad: f64 = outer_frames.iter().map(|f| f.kind.padding()).sum();
+        self.frame_z += outer_frames.len();
+        self.outer_frame_pad = prev_outer_pad + detached_pad;
+
+        let mut col_x = x;
+        for (idx, (&(col_attr, col_children), &col_w)) in cols.iter().zip(&widths).enumerate() {
+            self.ctx.check_deadline()?;
+            if idx > 0 {
+                self.switch_pos(start_pos);
+            }
+            self.tagged("Div", |layout| {
+                layout.column_item(col_attr, col_children, col_x, col_w, depth)
+            })?;
+            let end = self.flow_pos();
+            if end.is_after(furthest) {
+                furthest = end;
+            }
+            col_x += col_w + gap;
+        }
+
+        self.frame_z = prev_frame_z;
+        self.outer_frame_pad = prev_outer_pad;
+        let restored =
+            self.draw_outer_frames_across(outer_frames, prev_outer_pad, start_pos, furthest);
+        self.switch_pos(furthest);
+        self.frames = restored;
+        if furthest.is_after(start_pos) {
+            let after_gap = self.para_gap();
+            self.gap(after_gap);
+        }
+        Ok(())
+    }
+
+    /// Computes the initial fit height of the first visible child or
+    /// synchronized `.column` row inside a `.columns` wrapper before recording
+    /// its anchor, skipping leading zero-height blocks such as HTML comments.
+    fn columns_first_unit_fit_height(
+        &mut self,
+        children: &'d [Block],
+        gap: f64,
+        cw: f64,
+        extra_pad: f64,
+        depth: usize,
+    ) -> Result<(f64, bool)> {
+        let mut index = 0;
+        while index < children.len() {
+            if is_column_div(&children[index]) {
+                let mut end = index;
+                while end < children.len() && is_column_div(&children[end]) {
+                    end += 1;
+                }
+                if end - index >= 2 && cw >= (end - index) as f64 * MIN_COLUMN_WIDTH {
+                    let count = end - index;
+                    let max_gap =
+                        ((cw - count as f64 * MIN_COLUMN_WIDTH) / (count - 1) as f64).max(0.0);
+                    let gap = gap.min(max_gap);
+                    let available = cw - gap * (count - 1) as f64;
+                    let cols: Vec<(&Attr, &'d [Block])> = children[index..end]
+                        .iter()
+                        .filter_map(|blk| match blk {
+                            Block::Div(d) => Some((&d.0, d.1.as_slice())),
+                            _ => None,
+                        })
+                        .collect();
+                    let specs: Vec<Option<f64>> = cols
+                        .iter()
+                        .map(|(a, _)| column_width_spec(a, available))
+                        .collect();
+                    let widths = resolve_column_widths(&specs, available, MIN_COLUMN_WIDTH);
+                    let mut max_h = self.body_lh();
+                    let mut fb = false;
+                    for (&(a, c), &col_w) in cols.iter().zip(&widths) {
+                        let (h, b) =
+                            self.column_initial_fit_height(a, c, col_w, extra_pad, depth)?;
+                        max_h = max_h.max(h);
+                        fb |= b;
+                    }
+                    return Ok((max_h, fb));
+                }
+            }
+            let (h, fb) = self.block_initial_fit_height(&children[index], cw, extra_pad, depth)?;
+            if h > 0.0 || fb {
+                return Ok((h, fb));
+            }
+            index += 1;
+        }
+        Ok((0.0, false))
+    }
+
+    /// Computes the side-effect-free initial fit height of a task list item's
+    /// first paragraph or single-image body at width `cw`.
+    fn task_first_fit_height(
+        &mut self,
+        rest_str: &str,
+        rest_inlines: &[Inline],
+        style: &RunStyle,
+        id: StyleId,
+        cw: f64,
+        extra_pad: f64,
+    ) -> Result<f64> {
+        let lh = self.body_lh();
+        if rest_str.is_empty()
+            && let Some((attr, _, target)) = single_image(rest_inlines)
+            && let Some(ih) = self.measure_block_image_height(attr, &target.url, cw, extra_pad)?
+        {
+            return Ok(ih);
+        }
+        let lines = if rest_str.is_empty() {
+            self.measure_inlines_lines(rest_inlines, style, cw, 0)?
+        } else {
+            let mut pieces = Vec::new();
+            push_words(&mut pieces, rest_str, id, style.caps);
+            self.measure_inlines_into(rest_inlines, style, 0, &mut pieces)?;
+            wrap(&pieces, cw, &mut self.ts).len()
+        };
+        Ok(if lines >= 2 { 2.0 * lh } else { lh })
+    }
+
+    /// Pure equivalent of `flow` for measuring table cells without mutating
+    /// links, notes, formulas, anchors, or structure tags.
+    fn measure_flow(
+        &mut self,
+        blocks: &[Block],
+        style: &RunStyle,
+        depth: usize,
+    ) -> Result<Vec<Piece>> {
+        let mut out = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                out.push(Piece::Break);
+            }
+            match block {
+                Block::Plain(inlines) | Block::Para(inlines) => {
+                    self.measure_inlines_into(inlines, style, depth + 1, &mut out)?;
+                }
+                Block::LineBlock(lines) => {
+                    for (number, line) in lines.iter().enumerate() {
+                        if number > 0 {
+                            out.push(Piece::Break);
+                        }
+                        self.measure_inlines_into(line, style, depth + 1, &mut out)?;
+                    }
+                }
+                other => self.words(&mut out, &stringify_blocks(slice::from_ref(other)), style)?,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Side-effect-free height of a table's first unbreakable row unit at width
+    /// `w`, matching `table_row`'s whole-row page-break rule.
+    fn measure_table_first_row_height(
+        &mut self,
+        table: &Table,
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+    ) -> Result<f64> {
+        let size = self.s.font_size * 0.9;
+        let table_lh = size * 1.35;
+        let pad = 4.0;
+        let mut rows: Vec<(&Row, bool)> = Vec::new();
+        rows.extend(table.head.rows.iter().map(|row| (row, true)));
+        for body in &table.bodies {
+            rows.extend(body.head.iter().map(|row| (row, true)));
+            rows.extend(body.body.iter().map(|row| (row, false)));
+        }
+        rows.extend(table.foot.rows.iter().map(|row| (row, false)));
+        let row_width = |row: &Row| -> usize {
+            row.cells
+                .iter()
+                .map(|cell| usize::try_from(cell.col_span.max(1)).unwrap_or(1))
+                .sum()
+        };
+        let columns = rows
+            .iter()
+            .map(|(row, _)| row_width(row))
+            .chain([table.col_specs.len()])
+            .max()
+            .unwrap_or(0)
+            .min(64);
+        if columns == 0 || rows.is_empty() {
+            return Ok(0.0);
+        }
+        let mut natural = vec![0.0f64; columns];
+        let mut minimum = vec![0.0f64; columns];
+        let mut first_cells: Vec<(usize, usize, Vec<Piece>)> = Vec::new();
+        for (row_idx, (row, header)) in rows.iter().enumerate() {
+            self.ctx.check_deadline()?;
+            let mut style = self.style(size);
+            style.bold = *header;
+            let mut col = 0;
+            for cell in &row.cells {
+                if col >= columns {
+                    break;
+                }
+                let span = usize::try_from(cell.col_span.max(1))
+                    .unwrap_or(1)
+                    .min(columns - col);
+                let pieces = self.measure_flow(&cell.content, &style, depth)?;
+                if span == 1 {
+                    let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
+                    let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+                    natural[col] = natural[col].max(wide);
+                    minimum[col] = minimum[col].max(widest_word(&pieces, &mut self.ts));
+                }
+                if row_idx == 0 {
+                    first_cells.push((col, span, pieces));
+                }
+                col += span;
+            }
+        }
+        let widths = column_widths(table, &natural, &minimum, w, 2.0 * pad);
+        let total = first_cells
+            .into_iter()
+            .map(|(col, span, pieces)| {
+                let width: f64 = widths[col..col + span].iter().sum();
+                wrap(&pieces, (width - 2.0 * pad).max(1.0), &mut self.ts).len()
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let page_lines = ((self.top()
+            - self.bottom()
+            - 2.0 * (self.reserved_bottom_pad() + extra_pad)
+            - 2.0 * pad)
+            / table_lh)
+            .floor();
+        if (total as f64) <= page_lines {
+            Ok(total as f64 * table_lh + 2.0 * pad)
+        } else {
+            Ok(table_lh + 2.0 * pad)
+        }
+    }
+
+    /// Computes the minimum initial vertical height required by a `.column`
+    /// item's first unbreakable unit (without mutating links, notes, formulas,
+    /// or structure tags), plus whether it requires a fresh page.
+    fn column_initial_fit_height(
+        &mut self,
+        attr: &Attr,
+        children: &'d [Block],
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+    ) -> Result<(f64, bool)> {
+        let lh = self.body_lh();
+        if Callout::from_block(&Block::div(attr.clone(), Vec::new())).is_some() {
+            let pad = FrameKind::Callout {
+                accent: TEXT,
+                fill: TEXT,
+            }
+            .padding();
+            return Ok((2.0 * pad + 2.0 * lh, false));
+        }
+        let style = div_style(attr);
+        let pushed = if style.text.has_any() {
+            self.mods.push(Mod::Style(style.text));
+            1
+        } else {
+            0
+        };
+        let result = (|| -> Result<(f64, bool)> {
+            let (pad_y, cw, box_min) = if style.has_box() {
+                let (pad_y, pad_x) = style.resolved_padding();
+                let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+                (pad_y, (w - 2.0 * hpad).max(1.0), 2.0 * pad_y + lh)
+            } else {
+                (0.0, w, 0.0)
+            };
+            let mut child_h = 0.0;
+            let mut force_break = false;
+            for child in children {
+                let (h, fb) =
+                    self.block_initial_fit_height(child, cw, extra_pad + pad_y, depth + 1)?;
+                if h > 0.0 || fb {
+                    child_h = h;
+                    force_break = fb;
+                    break;
+                }
+            }
+            Ok(((2.0 * pad_y + child_h).max(box_min), force_break))
+        })();
+        self.mods.truncate(self.mods.len().saturating_sub(pushed));
+        result
+    }
+
+    /// Side-effect-free estimate of the initial unbreakable fit height of
+    /// `block` at width `w` when `extra_pad` of vertical frame padding will be
+    /// opened around it.
+    fn block_initial_fit_height(
+        &mut self,
+        block: &'d Block,
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+    ) -> Result<(f64, bool)> {
+        let lh = self.body_lh();
+        if depth > self.max_depth {
+            return Ok((lh, false));
+        }
+        match block {
+            Block::Header(b) => {
+                let (level, _, inlines) = &**b;
+                let idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
+                let heading = self.s.headings[idx].clone();
+                let force_break = idx < self.s.heading_break;
+                let heading_lh = heading.size * heading.line_height;
+                let mut style = self.style(heading.size);
+                style.bold = true;
+                style.color = heading.color;
+                style.mono = heading.mono;
+                let line_count = self.measure_inlines_lines(inlines, &style, w, 0)?.max(1);
+                let keep = line_count as f64 * heading_lh + 2.5 * lh;
+                let before = if self.at_top() && extra_pad == 0.0 {
+                    0.0
+                } else {
+                    heading.before
+                };
+                Ok((before + keep, force_break))
+            }
+            Block::Para(inlines) | Block::Plain(inlines) => {
+                if let Some((attr, _, target)) = single_image(inlines)
+                    && let Some(ih) =
+                        self.measure_block_image_height(attr, &target.url, w, extra_pad)?
+                {
+                    return Ok((ih, false));
+                }
+                // Check for a leading block-sized inline image before any text.
+                if let Some(Inline::Image(b)) = inlines
+                    .iter()
+                    .find(|i| !matches!(i, Inline::Space | Inline::SoftBreak))
+                {
+                    let (attr, _, target) = &**b;
+                    if let Some(ih) =
+                        self.measure_block_image_height(attr, &target.url, w, extra_pad)?
+                        && ih > self.s.font_size * 1.15
+                    {
+                        return Ok((ih, false));
+                    }
+                }
+                let style = self.style(self.s.font_size);
+                let lines = self.measure_inlines_lines(inlines, &style, w, 0)?;
+                Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
+            }
+            Block::Figure(b) => {
+                let (_, _, children) = &**b;
+                match children.first() {
+                    Some(first) => self.block_initial_fit_height(first, w, extra_pad, depth + 1),
+                    None => Ok((0.0, false)),
+                }
+            }
+            Block::CodeBlock(_) => {
+                let size = self.s.font_size * 0.86;
+                let code_lh = size * 1.38;
+                let pad = FrameKind::Code.padding();
+                Ok((2.0 * pad + code_lh, false))
+            }
+            Block::BlockQuote(children) => {
+                let pad = FrameKind::Quote.padding();
+                let (_, cw) = indent(0.0, w, 14.0);
+                let (child_h, fb) = match children.first() {
+                    Some(first) => {
+                        self.block_initial_fit_height(first, cw, extra_pad + pad, depth + 1)?
+                    }
+                    None => (0.0, false),
+                };
+                Ok(((2.0 * pad + child_h).max(2.0 * lh), fb))
+            }
+            Block::BulletList(items) => {
+                let Some(first_item) = items.first() else {
+                    return Ok((0.0, false));
+                };
+                let style = self.style(self.s.font_size);
+                let id = self.ts.intern(&style)?;
+                let marker_size = self.ts.style(id).font_size();
+                let bullet = if self.list_depth.is_multiple_of(2) {
+                    "\u{2022}"
+                } else {
+                    "\u{2013}"
+                };
+                let bullet_w = self.ts.measure(bullet, id);
+                let cb_w = Checkbox::advance(marker_size);
+                let widest = items
+                    .iter()
+                    .map(|item| {
+                        if split_task_item(item).is_some() {
+                            cb_w
+                        } else {
+                            bullet_w
+                        }
+                    })
+                    .fold(0.0, f64::max);
+                let gutter = (widest + 8.0).max(18.0);
+                let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
+                let cw = if stacked { w } else { w - gutter };
+                let (body_h, fb) =
+                    if let Some((_, rest_str, rest_inlines, _)) = split_task_item(first_item) {
+                        if !rest_str.is_empty() || !rest_inlines.is_empty() {
+                            (
+                                self.task_first_fit_height(
+                                    rest_str,
+                                    rest_inlines,
+                                    &style,
+                                    id,
+                                    cw,
+                                    extra_pad,
+                                )?,
+                                false,
+                            )
+                        } else {
+                            match first_item.get(1) {
+                                Some(first) => {
+                                    self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
+                                }
+                                None => (0.0, false),
+                            }
+                        }
+                    } else {
+                        match first_item.first() {
+                            Some(first) => {
+                                self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
+                            }
+                            None => (if stacked { 0.0 } else { lh }, false),
+                        }
+                    };
+                if stacked {
+                    Ok((lh + body_h, fb))
+                } else {
+                    Ok((body_h, fb))
+                }
+            }
+            Block::OrderedList(b) => {
+                let (attributes, items) = &**b;
+                let Some(first_item) = items.first() else {
+                    return Ok((0.0, false));
+                };
+                let style = self.style(self.s.font_size);
+                let id = self.ts.intern(&style)?;
+                let widest = ordered_markers(attributes, items.len())
+                    .iter()
+                    .map(|text| self.ts.measure(text, id))
+                    .fold(0.0, f64::max);
+                let gutter = (widest + 8.0).max(18.0);
+                let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
+                let cw = if stacked { w } else { w - gutter };
+                let (body_h, fb) = match first_item.first() {
+                    Some(first) => {
+                        self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
+                    }
+                    None => (if stacked { 0.0 } else { lh }, false),
+                };
+                if stacked {
+                    Ok((lh + body_h, fb))
+                } else {
+                    Ok((body_h, fb))
+                }
+            }
+            Block::DefinitionList(items) => {
+                let Some((term, _)) = items.first() else {
+                    return Ok((0.0, false));
+                };
+                let mut style = self.style(self.s.font_size);
+                style.bold = true;
+                let lines = self.measure_inlines_lines(term, &style, w, 0)?;
+                Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
+            }
+            Block::HorizontalRule => Ok((self.s.font_size, false)),
+            Block::Table(table) => {
+                if !table.caption.long.is_empty() {
+                    return match table.caption.long.first() {
+                        Some(first) => {
+                            self.block_initial_fit_height(first, w, extra_pad, depth + 1)
+                        }
+                        None => Ok((lh, false)),
+                    };
+                }
+                Ok((
+                    self.measure_table_first_row_height(table, w, extra_pad, depth)?,
+                    false,
+                ))
+            }
+            Block::Div(b) => {
+                let (attr, children) = &**b;
+                if attr.classes.iter().any(|c| c == "columns") {
+                    let style = div_style(attr);
+                    let (pad_y, cw, box_min) = if style.has_box() {
+                        let (pad_y, pad_x) = style.resolved_padding();
+                        let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+                        (pad_y, (w - 2.0 * hpad).max(1.0), 2.0 * pad_y + lh)
+                    } else {
+                        (0.0, w, 0.0)
+                    };
+                    let (child_h, fb) = self.columns_first_unit_fit_height(
+                        children,
+                        column_gap(attr),
+                        cw,
+                        extra_pad + pad_y,
+                        depth + 1,
+                    )?;
+                    return Ok(((2.0 * pad_y + child_h).max(box_min), fb));
+                }
+                self.column_initial_fit_height(attr, children, w, extra_pad, depth)
+            }
+            Block::LineBlock(lines) => Ok((if lines.len() >= 2 { 2.0 * lh } else { lh }, false)),
+            Block::RawBlock(b) => {
+                let (format, text) = &**b;
+                if !latex_boundary::is_latex(&format.0) {
+                    return Ok((0.0, false));
+                }
+                let items = latex_boundary::parse(text, self.s.font_size);
+                let unsupported = items.iter().any(|item| match item {
+                    Tex::Env { .. } | Tex::Unknown(_) => true,
+                    Tex::Package { name, .. } => !latex_boundary::is_supported_package(name),
+                    _ => false,
+                });
+                if unsupported && self.s.fallback == PdfFallbackMode::Fragment {
+                    return Ok((lh, false));
+                }
+                let mut pieces = Vec::new();
+                let base = self.style(self.s.font_size);
+                for item in items {
+                    match item {
+                        Tex::Run(run) => {
+                            let mut style = base.clone();
+                            style.bold = run.bold;
+                            style.italic = run.italic;
+                            style.mono = run.mono;
+                            self.words(&mut pieces, &run.text, &style)?;
+                        }
+                        Tex::Break => pieces.push(Piece::Break),
+                        Tex::PageBreak => {
+                            if has_visible_piece(&pieces) {
+                                let lines = wrap(&pieces, w, &mut self.ts).len();
+                                return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
+                            }
+                            return Ok((0.0, true));
+                        }
+                        Tex::VSpace(pts) => {
+                            if has_visible_piece(&pieces) {
+                                let lines = wrap(&pieces, w, &mut self.ts).len();
+                                return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
+                            }
+                            if pts > 0.0 {
+                                return Ok((pts, false));
+                            }
+                        }
+                        Tex::Package { .. }
+                        | Tex::Define { .. }
+                        | Tex::Env { .. }
+                        | Tex::Unknown(_) => {}
+                    }
+                }
+                if !has_visible_piece(&pieces) {
+                    Ok((0.0, false))
+                } else {
+                    let lines = wrap(&pieces, w, &mut self.ts).len();
+                    Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
+                }
+            }
+        }
+    }
+
+    fn measure_block_image_height(
+        &mut self,
+        attr: &Attr,
+        url: &str,
+        w: f64,
+        extra_pad: f64,
+    ) -> Result<Option<f64>> {
+        let Some(index) = self.images.load(self.ctx, url)? else {
+            return Ok(None);
+        };
+        let (_, content_w) = self.content_box();
+        let content_h = self.top() - self.bottom();
+        let natural = self.images.get(index).natural;
+        let (req_w, req_h) = requested_size(attr, natural, (content_w, content_h));
+        let frame_pad = (self.total_frame_pad() + extra_pad).min(self.max_frame_pad());
+        let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
+        let (_, ih) = fit((req_w, req_h), w, page_room);
+        Ok(Some(ih))
+    }
+
+    fn measure_inlines_lines(
+        &mut self,
+        inlines: &[Inline],
+        style: &RunStyle,
+        w: f64,
+        depth: usize,
+    ) -> Result<usize> {
+        let mut pieces = Vec::new();
+        self.measure_inlines_into(inlines, style, depth, &mut pieces)?;
+        Ok(wrap(&pieces, w, &mut self.ts).len())
+    }
+
+    /// Flattens inlines into `Piece`s for pure width/line-count measurement
+    /// without mutating links, notes, formulas, anchors, or diagnostics.
+    fn measure_inlines_into(
+        &mut self,
+        inlines: &[Inline],
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+    ) -> Result<()> {
+        if depth > self.max_depth {
+            return self.words(out, &stringify(inlines), style);
+        }
+        let mut current = style.clone();
+        let mut open: Vec<(String, RunStyle)> = Vec::new();
+        for inline in inlines {
+            if let Inline::RawInline(b) = inline
+                && inline_html::is_html(&b.0.0)
+            {
+                for event in inline_html::events(&b.1) {
+                    match event {
+                        Event::Open(name, tag) => {
+                            let mut next = current.clone();
+                            apply_tag(&tag, &mut next);
+                            open.push((name, std::mem::replace(&mut current, next)));
+                        }
+                        Event::Close(name) => {
+                            if let Some(position) = open.iter().rposition(|(tag, _)| *tag == name) {
+                                current = open[position].1.clone();
+                                open.truncate(position);
+                            }
+                        }
+                        Event::Break => out.push(Piece::Break),
+                        Event::Text(text) => self.words(out, &text, &current)?,
+                        Event::Ignored(_) => {}
+                    }
+                }
+                continue;
+            }
+            let mut inner = current.clone();
+            match inline {
+                Inline::Str(text) => self.words(out, text, &current)?,
+                Inline::Space | Inline::SoftBreak => {
+                    out.push(Piece::Space(self.ts.intern(&current)?));
+                }
+                Inline::LineBreak => out.push(Piece::Break),
+                Inline::Emph(children) => {
+                    inner.italic = !inner.italic;
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::Strong(children) => {
+                    inner.bold = true;
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::Underline(children) | Inline::Strikeout(children) => {
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::Superscript(children) => {
+                    inner.rise += 0.33 * inner.scale;
+                    inner.scale *= 0.7;
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::Subscript(children) => {
+                    inner.rise -= 0.15 * inner.scale;
+                    inner.scale *= 0.7;
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::SmallCaps(children) => {
+                    inner.caps = true;
+                    self.measure_inlines_into(children, &inner, depth + 1, out)?;
+                }
+                Inline::Quoted(kind, children) => {
+                    let (open, close) = match kind {
+                        QuoteType::SingleQuote => ("\u{2018}", "\u{2019}"),
+                        QuoteType::DoubleQuote => ("\u{201C}", "\u{201D}"),
+                    };
+                    self.words(out, open, &current)?;
+                    self.measure_inlines_into(children, &current, depth + 1, out)?;
+                    self.words(out, close, &current)?;
+                }
+                Inline::Cite(b) => {
+                    self.measure_inlines_into(&b.1, &current, depth + 1, out)?;
+                }
+                Inline::Code(b) => {
+                    inner.mono = true;
+                    inner.scale *= 0.92;
+                    self.words(out, &b.1, &inner)?;
+                }
+                Inline::Math(_, text) => {
+                    inner.italic = true;
+                    self.words(out, &tex_to_text(text), &inner)?;
+                }
+                Inline::Link(b) => {
+                    self.measure_inlines_into(&b.1, &inner, depth + 1, out)?;
+                }
+                Inline::Note(_) => {
+                    inner.scale *= 0.7;
+                    self.words(out, "9", &inner)?;
+                }
+                Inline::Span(b) => {
+                    apply_classes(&b.0, &mut inner);
+                    self.measure_inlines_into(&b.1, &inner, depth + 1, out)?;
+                }
+                Inline::Image(b) => {
+                    let (attr, alt, target) = &**b;
+                    let alt = image_alt(alt, &target.title);
+                    if let Some(piece) = self.image_piece(attr, &alt, &target.url, &current)? {
+                        out.push(Piece::Image(piece));
+                    } else {
+                        let label = if alt.is_empty() {
+                            "[image]".to_owned()
+                        } else {
+                            format!("[{alt}]")
+                        };
+                        self.words(out, &label, &inner)?;
+                    }
+                }
+                Inline::RawInline(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn column_item(
+        &mut self,
+        attr: &Attr,
+        children: &'d [Block],
+        x: f64,
+        w: f64,
+        depth: usize,
+    ) -> Result<()> {
+        if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new())) {
+            return self.callout_body(&callout, children, x, w, depth);
+        }
+        self.styled_div(attr, children, x, w, depth)
+    }
+
+    /// Draws detached enclosing frames once on every page or newspaper column
+    /// spanned between `start_pos` and `furthest`, and returns them ready to
+    /// resume on `furthest` with each frame positioned inside its enclosing
+    /// frames' top padding.
+    fn draw_outer_frames_across(
+        &mut self,
+        mut outer_frames: Vec<Frame>,
+        prev_outer_pad: f64,
+        start_pos: FlowPos,
+        furthest: FlowPos,
+    ) -> Vec<Frame> {
+        if outer_frames.is_empty()
+            || (furthest.page, furthest.col) <= (start_pos.page, start_pos.col)
+        {
+            return outer_frames;
+        }
+        let max_pad = self.max_frame_pad();
+        let mut prefix_pads = Vec::with_capacity(outer_frames.len());
+        let mut pad_acc = prev_outer_pad;
+        for frame in &outer_frames {
+            prefix_pads.push(pad_acc.min(max_pad));
+            pad_acc += frame.kind.padding();
+        }
+        let base_bottom = self.bottom();
+        let (_, content_w) = self.content_box();
+        let saved_dx = self.col_dx;
+        self.switch_page(start_pos.page);
+        self.col_dx = start_pos.col_dx;
+        for (&frame, &prefix_pad) in outer_frames.iter().zip(&prefix_pads) {
+            self.draw_frame(frame, frame.top, base_bottom + prefix_pad);
+        }
+        let (mut p, mut c) = (start_pos.page, start_pos.col);
+        while (p, c) < (furthest.page, furthest.col) {
+            let (slot_top, dx) = if self.columns_on && c + 1 < self.s.columns {
+                c += 1;
+                let top = if p == start_pos.page {
+                    start_pos.col_top
+                } else {
+                    self.top()
+                };
+                (top, c as f64 * (content_w + self.s.column_gap))
+            } else {
+                p += 1;
+                c = 0;
+                (self.top(), 0.0)
+            };
+            if (p, c) < (furthest.page, furthest.col) {
+                self.switch_page(p);
+                self.col_dx = dx;
+                for (&frame, &prefix_pad) in outer_frames.iter().zip(&prefix_pads) {
+                    self.draw_frame(frame, slot_top - prefix_pad, base_bottom + prefix_pad);
+                }
+            }
+        }
+        self.col_dx = saved_dx;
+        for (frame, &prefix_pad) in outer_frames.iter_mut().zip(&prefix_pads) {
+            frame.top = furthest.col_top - prefix_pad;
+        }
+        outer_frames
     }
 
     fn callout(
@@ -2239,7 +3944,8 @@ impl<'d> Layout<'d, '_> {
             w,
             2.0 * pad + 2.0 * lh,
         )?;
-        self.anchor_here(&callout.id);
+        let anchor_y = self.frames.last().map_or(self.y, |frame| frame.top);
+        self.anchor_at(&callout.id, x, anchor_y);
         let (cx, cw) = if w - 20.0 >= MIN_WIDTH {
             (x + 12.0, w - 20.0)
         } else {
@@ -2264,7 +3970,7 @@ impl<'d> Layout<'d, '_> {
 
     fn table(&mut self, table: &'d Table, x: f64, w: f64, depth: usize) -> Result<()> {
         self.flush_gap();
-        self.anchor_here(&table.attr.id);
+        self.anchor_here(&table.attr.id, x);
         if !table.caption.long.is_empty() {
             self.caption(&table.caption.long, x, w, depth)?;
             self.flush_gap();
@@ -2383,8 +4089,8 @@ impl<'d> Layout<'d, '_> {
                 lines.unwrap_or(0).max(1) as f64 * lh + 2.0 * pad
             })
             .sum();
-        let frame_pad = self.frames.last().map_or(0.0, |frame| frame.kind.padding());
-        let page_room = self.top() - self.bottom() - frame_pad;
+        let frame_pad = self.reserved_bottom_pad();
+        let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
         let repeat_count = if page_room - head_height >= lh + 2.0 * pad {
             head_count
         } else {
@@ -2429,13 +4135,15 @@ impl<'d> Layout<'d, '_> {
             .max()
             .unwrap_or(0)
             .max(1);
-        let page_lines = ((self.top() - self.bottom() - 2.0 * pad) / lh).floor();
+        let page_lines =
+            ((self.top() - self.bottom() - 2.0 * self.reserved_bottom_pad() - 2.0 * pad) / lh)
+                .floor();
         let mut start = 0;
         // After a page break, the row draws at least one line, so the loop
         // always ends.
         let mut fresh = false;
         loop {
-            let fit = ((self.y - self.bottom() - 2.0 * pad) / lh).floor();
+            let fit = ((self.y - self.content_bottom() - 2.0 * pad) / lh).floor();
             let remaining = total - start;
             if remaining as f64 <= fit {
                 return self.table_segment(row, geometry, start, total);
@@ -2487,7 +4195,7 @@ impl<'d> Layout<'d, '_> {
         let top = self.y;
         let total_width: f64 = widths.iter().sum();
         if row.header {
-            let z = self.frames.len() + 1;
+            let z = self.frame_z + self.frames.len() + 1;
             let out = self.bg(z);
             fill(out, TABLE_HEAD, lefts[0], top - height, total_width, height);
         }
@@ -2537,24 +4245,45 @@ impl<'d> Layout<'d, '_> {
         self.tagged("P", |layout| {
             layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.4)
         })?;
-        let (cx, cw) = indent(x, w, 22.0);
+        let gutter = 22.0;
+        let stacked_marker = w - gutter < MIN_LIST_BODY_WIDTH;
+        let (cx, cw) = if stacked_marker {
+            (x, w)
+        } else {
+            (x + gutter, w - gutter)
+        };
         let mut index = 0;
         while index < self.notes.len() {
             let blocks = self.notes[index];
             self.flush_gap();
-            self.ensure(lh)?;
+            self.ensure(if stacked_marker { 2.0 * lh } else { lh })?;
             if self.note_anchors.len() <= index {
                 self.note_anchors.resize(index + 1, None);
             }
-            self.note_anchors[index] = Some((self.page_index(), self.y));
+            self.note_anchors[index] = Some((self.page_index(), x + self.col_dx, self.y));
             let note = self.tags.begin("Note");
             let style = self.style(size);
-            self.marker = Some(Marker {
-                text: format!("{}.", index + 1),
-                style: self.ts.intern(&style)?,
-                right: cx - 6.0,
-                elem: self.tags.create("Lbl", note),
-            });
+            let lbl_elem = self.tags.create("Lbl", note);
+            if stacked_marker {
+                self.marker = Some(Marker {
+                    kind: MarkerKind::Text(format!("{}.", index + 1)),
+                    style: self.ts.intern(&style)?,
+                    pos: MarkerPos::LeftAligned { x, max_w: w },
+                    elem: lbl_elem,
+                });
+                self.place_marker()?;
+                self.y -= lh;
+            } else {
+                self.marker = Some(Marker {
+                    kind: MarkerKind::Text(format!("{}.", index + 1)),
+                    style: self.ts.intern(&style)?,
+                    pos: MarkerPos::RightAligned {
+                        right: cx - 6.0,
+                        min_x: x,
+                    },
+                    elem: lbl_elem,
+                });
+            }
             self.blocks(blocks, cx, cw, 1)?;
             if self.marker.is_some() {
                 self.place_marker()?;
@@ -2626,37 +4355,40 @@ impl<'d> Layout<'d, '_> {
             }
             let _ = writeln!(out, "/Artifact <</Type /Pagination /Subtype /{kind}>> BDC");
             for (text, align) in items {
-                let width = self.ts.fonts.measure(&text, Font::Regular) * size;
+                let width = self.decoration_width(&text, size);
                 let x = match align {
                     Align::Left => self.s.margin,
                     Align::Center => (self.s.width - width) / 2.0,
                     Align::Right => self.s.width - self.s.margin - width,
                 };
-                let dir = if text.chars().any(is_rtl) {
-                    Direction::Rtl
-                } else {
-                    Direction::Ltr
-                };
-                self.ts.fonts.show(
-                    &mut out,
-                    &text,
-                    Font::Regular,
-                    size,
-                    MUTED,
-                    (x, y),
-                    dir,
-                    1.0,
-                );
+                self.draw_decoration_text(&mut out, &text, size, (x, y));
             }
             out.push_str("EMC\n");
         }
         out
     }
 
+    fn decoration_width(&mut self, text: &str, size: f64) -> f64 {
+        measure_text_with_checkboxes(&mut self.ts.fonts, text, Font::Regular, size)
+    }
+
+    fn draw_decoration_text(&mut self, out: &mut String, text: &str, size: f64, at: (f64, f64)) {
+        draw_text_with_checkboxes(
+            &mut self.ts.fonts,
+            out,
+            text,
+            Font::Regular,
+            size,
+            MUTED,
+            at,
+            true,
+        );
+    }
+
     fn finish(mut self) -> Result<Rendered> {
         let last = self.page_index();
         self.tags.set_offset(&mut self.pages[last].fg, 0.0);
-        self.track_size(last)?;
+        self.check_size()?;
         let count = self.pages.len();
         let mut pages = Vec::with_capacity(count);
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
@@ -2699,7 +4431,7 @@ impl<'d> Layout<'d, '_> {
         }
         let mut annots = Vec::new();
         for (page, rect, link, elem) in self.link_areas {
-            let dest = |(page, y): (usize, f64)| Action::Dest { page, y };
+            let dest = |(page, x, y): (usize, f64, f64)| Action::Dest { page, x, y };
             let action = match &self.links[link].target {
                 LinkTarget::Uri(uri) => Some(Action::Uri(uri.clone())),
                 LinkTarget::Anchor(id) => self.anchors.get(id).copied().map(dest),
@@ -2800,13 +4532,31 @@ fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bool) {
         if !word.is_ascii() || word.contains(['-', '/']) {
             for opportunity in line_break_opportunities(&word) {
                 if opportunity.offset > start && opportunity.offset < word.len() {
-                    out.push(Piece::Text(word[start..opportunity.offset].to_owned(), id));
+                    push_chunk(out, &word[start..opportunity.offset], id);
                     out.push(Piece::Soft);
                     start = opportunity.offset;
                 }
             }
         }
-        out.push(Piece::Text(word[start..].to_owned(), id));
+        push_chunk(out, &word[start..], id);
+    }
+}
+
+/// Splits any Unicode ballot-box characters (`☐`, `☑`, `☒`) out of `chunk`
+/// into [`Piece::Checkbox`] items before text reaches the font shaper.
+fn push_chunk(out: &mut Vec<Piece>, chunk: &str, id: StyleId) {
+    let mut text_start = 0;
+    for (offset, c) in chunk.char_indices() {
+        if let Some(kind) = Checkbox::from_char(c) {
+            if offset > text_start {
+                out.push(Piece::Text(chunk[text_start..offset].to_owned(), id));
+            }
+            out.push(Piece::Checkbox(kind, id));
+            text_start = offset + c.len_utf8();
+        }
+    }
+    if text_start < chunk.len() {
+        out.push(Piece::Text(chunk[text_start..].to_owned(), id));
     }
 }
 
@@ -2865,12 +4615,6 @@ fn apply_classes(attr: &Attr, style: &mut RunStyle) {
     }
     if let Some((_, value)) = attr.attributes.iter().find(|(key, _)| key == "style") {
         let css = css::inline_style(value);
-        if let Some(color) = css.color {
-            style.color = color;
-        }
-        if css.background.is_some() {
-            style.bg = css.background;
-        }
         if let Some(bold) = css.bold {
             style.bold = bold;
         }
@@ -2882,6 +4626,25 @@ fn apply_classes(attr: &Attr, style: &mut RunStyle) {
         }
         style.underline |= css.underline;
         style.strike |= css.strike;
+        for decl in value.split(';') {
+            let Some((name, val)) = decl.split_once(':') else {
+                continue;
+            };
+            let val = val.trim().trim_end_matches("!important").trim();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "color" => {
+                    if let Some(color) = parse_color(val) {
+                        style.color = color;
+                    }
+                }
+                "background" | "background-color" => {
+                    if let Some(bg) = split_css_tokens(val).into_iter().find_map(parse_color) {
+                        style.bg = Some(bg);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -2932,6 +4695,7 @@ fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> {
                 width: math.width,
                 boxed: Some(SegBox::Math(*math)),
             }),
+            Piece::Checkbox(kind, style) => word.push(Seg::checkbox(*kind, *style, ts)),
             Piece::Space(style) => {
                 place_word(&mut word, &mut space, &mut line, &mut lines, width, ts);
                 if !line.segs.is_empty() && space.is_none() {
@@ -2978,8 +4742,9 @@ fn place_word(
     }
     if line.segs.is_empty() && word_width > width + 0.01 {
         // A word wider than the line breaks between characters.
-        for seg in word.drain(..) {
+        for mut seg in word.drain(..) {
             if seg.boxed.is_some() {
+                seg.width = seg.width.min(width.max(0.01));
                 if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
                     lines.push(std::mem::take(line));
                 }
@@ -3019,6 +4784,9 @@ fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
                     .min(image.inline_cap() * image.width / image.height.max(0.01))
             }
             Piece::Math(math) => current += math.width,
+            Piece::Checkbox(_, style) => {
+                current += Checkbox::advance(ts.style(*style).font_size());
+            }
             Piece::Space(_) | Piece::Break | Piece::Soft => {
                 widest = widest.max(current);
                 current = 0.0;
@@ -3212,6 +4980,675 @@ fn callout_colors(kind: &CalloutKind) -> (Rgb, Rgb) {
     }
 }
 
+/// Checks whether a bullet-list item starts with a task checkbox
+/// (`☐`, `☑`, or `☒`) followed by end-of-text or a space.
+///
+/// Returns the checkbox kind, any remaining text of the first `Str` after
+/// trimming one leading space, the remaining inlines of the first block, and
+/// whether that block is `Block::Plain`.
+fn split_task_item(item: &[Block]) -> Option<(Checkbox, &str, &[Inline], bool)> {
+    let (inlines, is_plain) = match item.first()? {
+        Block::Plain(inlines) => (inlines.as_slice(), true),
+        Block::Para(inlines) => (inlines.as_slice(), false),
+        _ => return None,
+    };
+    let Inline::Str(first) = inlines.first()? else {
+        return None;
+    };
+    let mut chars = first.chars();
+    let checkbox = Checkbox::from_char(chars.next()?)?;
+    let rest_str = chars.as_str();
+    if rest_str.is_empty() {
+        let rest_inlines = match inlines.get(1) {
+            None => &inlines[1..],
+            Some(Inline::Space | Inline::SoftBreak) => &inlines[2..],
+            Some(_) => return None,
+        };
+        Some((checkbox, "", rest_inlines, is_plain))
+    } else if let Some(after_space) = rest_str.strip_prefix(' ') {
+        Some((checkbox, after_space, &inlines[1..], is_plain))
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `block` is a `Div` with the `column` class.
+fn is_column_div(block: &Block) -> bool {
+    matches!(block, Block::Div(b) if b.0.classes.iter().any(|class| class == "column"))
+}
+
+/// Splits CSS tokens on whitespace while keeping parenthesized functions such
+/// as `rgb(10, 20, 30)` together.
+fn split_css_tokens(value: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (idx, c) in value.char_indices() {
+        match c {
+            '(' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            ')' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if let Some(from) = start.take() {
+                    out.push(&value[from..idx]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
+        }
+    }
+    if let Some(from) = start {
+        out.push(&value[from..]);
+    }
+    out
+}
+
+fn parse_non_negative_points(value: &str) -> Option<f64> {
+    parse_points(value).filter(|pts| pts.is_finite() && *pts >= 0.0)
+}
+
+/// Parses a finite numeric or percentage CSS color channel with no embedded
+/// whitespace.
+fn parse_finite_channel(part: &str) -> Option<f64> {
+    if part.is_empty() || part.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let num = part.strip_suffix('%').unwrap_or(part);
+    let parsed: f64 = num.parse().ok()?;
+    parsed.is_finite().then_some(parsed)
+}
+
+/// Parses a CSS color while strictly validating `rgb(...)` / `rgba(...)`
+/// syntax (rejecting empty channels, extra arguments, mixed `,`/`/` separators,
+/// and non-finite components like `NaN` or `inf` in any channel including alpha).
+fn parse_color(value: &str) -> Option<Rgb> {
+    let lower = value.trim().to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        if inner.contains(',') {
+            if inner.contains('/') {
+                return None;
+            }
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() != 3 && parts.len() != 4 {
+                return None;
+            }
+            for part in parts {
+                parse_finite_channel(part)?;
+            }
+        } else {
+            let mut slash = inner.split('/');
+            let rgb_part = slash.next()?.trim();
+            let alpha_part = slash.next().map(str::trim);
+            if slash.next().is_some() {
+                return None;
+            }
+            let channels: Vec<&str> = rgb_part.split_ascii_whitespace().collect();
+            if channels.len() != 3 {
+                return None;
+            }
+            for channel in channels {
+                parse_finite_channel(channel)?;
+            }
+            if let Some(alpha) = alpha_part {
+                parse_finite_channel(alpha)?;
+            }
+        }
+    }
+    css::parse_color(&lower).filter(|rgb| rgb.iter().all(|c| c.is_finite()))
+}
+
+/// Parses a CSS `border` shorthand or Pandoc `border` attribute value into an
+/// optional `(color, width_pt)` pair. `none` or `0` returns `Some(None)` to
+/// explicitly clear a border; unparseable input returns `None`.
+fn parse_border_shorthand(value: &str) -> Option<Option<(Rgb, f64)>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "none" | "hidden" | "false") {
+        return Some(None);
+    }
+    if matches!(lower.as_str(), "true" | "yes") {
+        return Some(Some((CODE_BORDER, 0.75)));
+    }
+    let mut width: Option<f64> = None;
+    let mut color: Option<Rgb> = None;
+    let mut saw_style = false;
+    for token in split_css_tokens(trimmed) {
+        let lower_tok = token.to_ascii_lowercase();
+        if matches!(lower_tok.as_str(), "none" | "hidden") {
+            return Some(None);
+        }
+        if matches!(
+            lower_tok.as_str(),
+            "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"
+        ) {
+            saw_style = true;
+            continue;
+        }
+        match lower_tok.as_str() {
+            "thin" => {
+                width = Some(0.5);
+                continue;
+            }
+            "medium" => {
+                width = Some(1.0);
+                continue;
+            }
+            "thick" => {
+                width = Some(2.0);
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(pts) = parse_non_negative_points(token) {
+            width = Some(pts);
+            continue;
+        }
+        if let Some(rgb) = parse_color(token) {
+            color = Some(rgb);
+        }
+    }
+    if width == Some(0.0) {
+        return Some(None);
+    }
+    if width.is_none() && color.is_none() && !saw_style {
+        return None;
+    }
+    let w = width.unwrap_or(0.75).clamp(0.25, 6.0);
+    let c = color.unwrap_or(CODE_BORDER);
+    Some(Some((c, w)))
+}
+
+fn parse_padding_shorthand(value: &str) -> Option<(f64, f64)> {
+    let tokens = split_css_tokens(value);
+    if tokens.is_empty() || tokens.len() > 4 {
+        return None;
+    }
+    let parts: Vec<f64> = tokens
+        .into_iter()
+        .map(parse_non_negative_points)
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [all] => Some((all, all)),
+        [vert, horiz] => Some((vert, horiz)),
+        [top, horiz, bottom] => Some(((top + bottom) / 2.0, horiz)),
+        [top, right, bottom, left] => Some(((top + bottom) / 2.0, (left + right) / 2.0)),
+        _ => None,
+    }
+}
+
+/// Parses box and text styling from a `Div`'s `style` and direct attributes.
+fn div_style(attr: &Attr) -> DivStyle {
+    let mut out = DivStyle::default();
+    let mut border_color: Option<Rgb> = None;
+    let mut border_width: Option<f64> = None;
+    let mut border_none = false;
+
+    for (key, value) in &attr.attributes {
+        match key.to_ascii_lowercase().as_str() {
+            "background" | "background-color" => {
+                if let Some(color) = split_css_tokens(value).into_iter().find_map(parse_color) {
+                    out.fill = Some(color);
+                }
+            }
+            "border" => {
+                if let Some(parsed) = parse_border_shorthand(value) {
+                    out.border = parsed;
+                    border_none = parsed.is_none();
+                }
+            }
+            "border-color" => {
+                if let Some(color) = parse_color(value) {
+                    border_color = Some(color);
+                }
+            }
+            "border-width" => {
+                if let Some(pts) = parse_non_negative_points(value) {
+                    if pts == 0.0 {
+                        border_none = true;
+                        out.border = None;
+                    } else {
+                        border_width = Some(pts.clamp(0.25, 6.0));
+                        border_none = false;
+                    }
+                }
+            }
+            "padding" => {
+                if let Some((py, px)) = parse_padding_shorthand(value) {
+                    out.pad_y = Some(py);
+                    out.pad_x = Some(px);
+                }
+            }
+            "color" => {
+                if let Some(color) = parse_color(value) {
+                    out.text.color = Some(color);
+                }
+            }
+            "style" => {
+                let inline = css::inline_style(value);
+                if let Some(bold) = inline.bold {
+                    out.text.bold = Some(bold);
+                }
+                if let Some(italic) = inline.italic {
+                    out.text.italic = Some(italic);
+                }
+                if let Some(mono) = inline.mono {
+                    out.text.mono = Some(mono);
+                }
+                out.text.underline |= inline.underline;
+                out.text.strike |= inline.strike;
+
+                for decl in value.split(';') {
+                    let Some((name, val)) = decl.split_once(':') else {
+                        continue;
+                    };
+                    let val = val.trim().trim_end_matches("!important").trim();
+                    match name.trim().to_ascii_lowercase().as_str() {
+                        "color" => {
+                            if let Some(color) = parse_color(val) {
+                                out.text.color = Some(color);
+                            }
+                        }
+                        "background" | "background-color" => {
+                            if let Some(color) =
+                                split_css_tokens(val).into_iter().find_map(parse_color)
+                            {
+                                out.fill = Some(color);
+                            }
+                        }
+                        "border" => {
+                            if let Some(parsed) = parse_border_shorthand(val) {
+                                out.border = parsed;
+                                border_none = parsed.is_none();
+                            }
+                        }
+                        "border-color" => {
+                            if let Some(color) = parse_color(val) {
+                                border_color = Some(color);
+                            }
+                        }
+                        "border-width" => {
+                            if let Some(pts) = parse_non_negative_points(val) {
+                                if pts == 0.0 {
+                                    border_none = true;
+                                    out.border = None;
+                                } else {
+                                    border_width = Some(pts.clamp(0.25, 6.0));
+                                    border_none = false;
+                                }
+                            }
+                        }
+                        "border-style" => {
+                            let lower = val.to_ascii_lowercase();
+                            if matches!(lower.as_str(), "none" | "hidden") {
+                                border_none = true;
+                                out.border = None;
+                            } else if !lower.is_empty() && out.border.is_none() {
+                                border_none = false;
+                                out.border = Some((CODE_BORDER, 0.75));
+                            }
+                        }
+                        "padding" => {
+                            if let Some((py, px)) = parse_padding_shorthand(val) {
+                                out.pad_y = Some(py);
+                                out.pad_x = Some(px);
+                            }
+                        }
+                        "padding-top" | "padding-bottom" => {
+                            if let Some(pts) = parse_non_negative_points(val) {
+                                out.pad_y = Some(pts);
+                            }
+                        }
+                        "padding-left" | "padding-right" => {
+                            if let Some(pts) = parse_non_negative_points(val) {
+                                out.pad_x = Some(pts);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !border_none && (border_color.is_some() || border_width.is_some()) {
+        let (base_c, base_w) = out.border.unwrap_or((CODE_BORDER, 0.75));
+        out.border = Some((
+            border_color.unwrap_or(base_c),
+            border_width.unwrap_or(base_w),
+        ));
+    }
+    out
+}
+
+/// Reads the optional `gap` or `column-gap` attribute (or inline CSS) on a
+/// `.columns` div, defaulting to [`DEFAULT_COLUMN_GAP`].
+fn column_gap(attr: &Attr) -> f64 {
+    let mut found: Option<f64> = None;
+    for (key, value) in &attr.attributes {
+        match key.to_ascii_lowercase().as_str() {
+            "gap" | "column-gap" => {
+                if let Some(pts) = parse_non_negative_points(value) {
+                    found = Some(pts);
+                }
+            }
+            "style" => {
+                for decl in value.split(';') {
+                    let Some((name, val)) = decl.split_once(':') else {
+                        continue;
+                    };
+                    let val = val.trim().trim_end_matches("!important").trim();
+                    if matches!(
+                        name.trim().to_ascii_lowercase().as_str(),
+                        "gap" | "column-gap"
+                    ) && let Some(pts) = parse_non_negative_points(val)
+                    {
+                        found = Some(pts);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found.unwrap_or(DEFAULT_COLUMN_GAP)
+}
+
+/// Parses a `.column` div's `width` attribute (or inline `style="width: ..."`).
+/// Returns a positive finite fraction of `available`, or `None` when omitted
+/// or invalid (`0%`, negative, NaN, infinite, non-numeric).
+fn column_width_spec(attr: &Attr, available: f64) -> Option<f64> {
+    let mut raw: Option<&str> = None;
+    for (key, value) in &attr.attributes {
+        if key.eq_ignore_ascii_case("width") {
+            raw = Some(value.as_str());
+        } else if raw.is_none() && key.eq_ignore_ascii_case("style") {
+            for decl in value.split(';') {
+                let Some((name, val)) = decl.split_once(':') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("width") {
+                    raw = Some(val.trim().trim_end_matches("!important").trim());
+                }
+            }
+        }
+    }
+    let raw = raw?.trim();
+    if let Some(percent) = raw.strip_suffix('%') {
+        let value: f64 = percent.trim().parse().ok()?;
+        return (value.is_finite() && value > 0.0).then_some(value / 100.0);
+    }
+    if let Ok(value) = raw.parse::<f64>() {
+        if value.is_finite() && value > 0.0 && value <= 1.0 {
+            return Some(value);
+        }
+        return None;
+    }
+    let pts = parse_points(raw).filter(|pts| pts.is_finite() && *pts > 0.0)?;
+    (available.is_finite() && available > 0.0).then_some(pts / available)
+}
+
+/// Normalizes non-negative finite weights to fractions summing to `1.0`
+/// without overflowing intermediate sums or products even for `1e308`-scale
+/// weights.
+fn normalize_weights(weights: &[f64]) -> Option<Vec<f64>> {
+    let max_w = weights
+        .iter()
+        .copied()
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .fold(0.0f64, f64::max);
+    if !(max_w.is_finite() && max_w > 0.0) {
+        return None;
+    }
+    let scaled: Vec<f64> = weights
+        .iter()
+        .map(|&w| {
+            if w.is_finite() && w > 0.0 {
+                w / max_w
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let sum: f64 = scaled.iter().sum();
+    if !(sum.is_finite() && sum > 0.0) {
+        return None;
+    }
+    Some(scaled.into_iter().map(|w| w / sum).collect())
+}
+
+/// Resolves column width specifications into positive finite widths summing
+/// to `available`, with each column clamped to at least `min_w`.
+fn resolve_column_widths(specs: &[Option<f64>], available: f64, min_w: f64) -> Vec<f64> {
+    let n = specs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let equal = || vec![available / n as f64; n];
+    if !available.is_finite() || available <= 0.0 {
+        return equal();
+    }
+    let specified_sum: f64 = specs.iter().flatten().sum();
+    let missing = specs.iter().filter(|s| s.is_none()).count();
+    let fallback_weight = if missing == 0 {
+        0.0
+    } else if specified_sum.is_finite() && specified_sum < 1.0 - 1e-9 {
+        (1.0 - specified_sum) / missing as f64
+    } else {
+        1.0 / n as f64
+    };
+    let weights: Vec<f64> = specs
+        .iter()
+        .map(|spec| spec.unwrap_or(fallback_weight))
+        .collect();
+    let Some(norm) = normalize_weights(&weights) else {
+        return equal();
+    };
+    let floor = min_w.min(available / n as f64);
+    let mut locked = vec![false; n];
+    let mut widths: Vec<f64> = norm.iter().map(|&frac| available * frac).collect();
+    for _ in 0..n {
+        let mut changed = false;
+        for (idx, width) in widths.iter_mut().enumerate() {
+            if !locked[idx] && (!width.is_finite() || *width < floor) {
+                *width = floor;
+                locked[idx] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+        let locked_total: f64 = widths
+            .iter()
+            .zip(&locked)
+            .filter_map(|(&w, &is_locked)| is_locked.then_some(w))
+            .sum();
+        let remaining = (available - locked_total).max(0.0);
+        let unlocked_indices: Vec<usize> = locked
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &is_locked)| (!is_locked).then_some(idx))
+            .collect();
+        if unlocked_indices.is_empty() {
+            break;
+        }
+        let free_weights: Vec<f64> = unlocked_indices.iter().map(|&idx| weights[idx]).collect();
+        if let Some(free_norm) = normalize_weights(&free_weights) {
+            for (idx, frac) in unlocked_indices.into_iter().zip(free_norm) {
+                widths[idx] = remaining * frac;
+            }
+        } else {
+            let share = remaining / unlocked_indices.len() as f64;
+            for idx in unlocked_indices {
+                widths[idx] = share;
+            }
+        }
+    }
+    let width_sum: f64 = widths.iter().sum();
+    if widths
+        .iter()
+        .all(|width| width.is_finite() && *width >= floor - 0.01)
+        && (width_sum - available).abs() <= 0.1
+    {
+        widths
+    } else {
+        equal()
+    }
+}
+
+/// Computes the crisp vector stroke width for a checkbox square of side `side`
+/// at font size `size`, capped as a fraction of `side` so tiny superscripts
+/// remain hollow and distinct.
+fn checkbox_stroke_width(size: f64, side: f64) -> f64 {
+    (size * 0.08).max(0.45).min(side * 0.14)
+}
+
+/// Emits crisp vector PDF operators for one ballot-box checkbox (`☐`, `☑`, `☒`).
+///
+/// The entire drawing stays on one content-stream line inside `q ... Q` and,
+/// when not inside artifact content, wraps the vector strokes AND an invisible
+/// (`3 Tr`) space glyph in `/Span << /ActualText <FEFF261X> >> BDC ... EMC`
+/// for PDF/UA accessibility, Poppler `pdftotext` extraction, and copy-paste.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "checkbox drawing requires geometry, font table, color, and artifact state"
+)]
+fn write_checkbox_ops(
+    out: &mut String,
+    fonts: &mut Fonts,
+    kind: Checkbox,
+    size: f64,
+    advance: f64,
+    [r, g, b]: Rgb,
+    (x, y): (f64, f64),
+    artifact: bool,
+) {
+    let advance = advance.max(0.01);
+    let side = Checkbox::box_size(size).min(advance * 0.84).max(0.01);
+    let pad = (advance - side) / 2.0;
+    let bx = x + pad;
+    let by = y + size * 0.04 + (Checkbox::box_size(size) - side) * 0.5;
+    let stroke = checkbox_stroke_width(size, side);
+    let invisible = if !artifact {
+        let runs = fonts.runs(" ", Font::Regular, Direction::Ltr);
+        let fallback;
+        let active = if runs.is_empty() {
+            fallback = fonts.runs(".", Font::Regular, Direction::Ltr);
+            &fallback
+        } else {
+            &runs
+        };
+        active.first().and_then(|run| {
+            run.glyphs.first().map(|&(gid, _)| {
+                let name = fonts.variants[run.variant].name.clone();
+                let glyph_em = if !runs.is_empty() {
+                    fonts.measure(" ", Font::Regular)
+                } else {
+                    fonts.measure(".", Font::Regular)
+                };
+                let sx = if glyph_em > 0.0 && size > 0.0 {
+                    (advance / (glyph_em * size)).clamp(0.1, 10.0)
+                } else {
+                    1.0
+                };
+                (name, gid, sx)
+            })
+        })
+    } else {
+        None
+    };
+    out.push_str("q ");
+    if !artifact {
+        let _ = write!(
+            out,
+            "/Span << /ActualText {} >> BDC ",
+            text_string(kind.as_str())
+        );
+    }
+    let _ = write!(
+        out,
+        "{} {} {} RG {} w 0 J 0 j {} {} {} {} re S",
+        Num(r),
+        Num(g),
+        Num(b),
+        Num(stroke),
+        Num(bx),
+        Num(by),
+        Num(side),
+        Num(side),
+    );
+    match kind {
+        Checkbox::Unchecked => {}
+        Checkbox::Checked => {
+            let x1 = bx + side * 0.20;
+            let y1 = by + side * 0.50;
+            let x2 = bx + side * 0.42;
+            let y2 = by + side * 0.24;
+            let x3 = bx + side * 0.80;
+            let y3 = by + side * 0.74;
+            let _ = write!(
+                out,
+                " 1 J 1 j {} {} m {} {} l {} {} l S",
+                Num(x1),
+                Num(y1),
+                Num(x2),
+                Num(y2),
+                Num(x3),
+                Num(y3),
+            );
+        }
+        Checkbox::Crossed => {
+            let lo = side * 0.22;
+            let hi = side * 0.78;
+            let _ = write!(
+                out,
+                " 1 J {} {} m {} {} l {} {} m {} {} l S",
+                Num(bx + lo),
+                Num(by + lo),
+                Num(bx + hi),
+                Num(by + hi),
+                Num(bx + lo),
+                Num(by + hi),
+                Num(bx + hi),
+                Num(by + lo),
+            );
+        }
+    }
+    if let Some((font_name, gid, sx)) = invisible {
+        let _ = write!(
+            out,
+            " BT 3 Tr /{font_name} {} Tf {} 0 0 1 {} {} Tm <{gid:04X}> Tj ET",
+            Num(size),
+            Num(sx),
+            Num(x),
+            Num(y),
+        );
+    }
+    if !artifact {
+        out.push_str(" EMC");
+    }
+    out.push_str(" Q\n");
+}
+
 fn fill(out: &mut String, [r, g, b]: Rgb, x: f64, y: f64, w: f64, h: f64) {
     let _ = writeln!(
         out,
@@ -3226,13 +5663,18 @@ fn fill(out: &mut String, [r, g, b]: Rgb, x: f64, y: f64, w: f64, h: f64) {
     );
 }
 
-fn stroke_rect(out: &mut String, [r, g, b]: Rgb, x: f64, y: f64, w: f64, h: f64) {
+fn stroke_rect(out: &mut String, color: Rgb, x: f64, y: f64, w: f64, h: f64) {
+    stroke_rect_width(out, color, 0.5, x, y, w, h);
+}
+
+fn stroke_rect_width(out: &mut String, [r, g, b]: Rgb, width: f64, x: f64, y: f64, w: f64, h: f64) {
     let _ = writeln!(
         out,
-        "{} {} {} RG 0.5 w {} {} {} {} re S",
+        "{} {} {} RG {} w {} {} {} {} re S",
         Num(r),
         Num(g),
         Num(b),
+        Num(width),
         Num(x),
         Num(y),
         Num(w),
@@ -3253,4 +5695,142 @@ fn line_to(out: &mut String, [r, g, b]: Rgb, width: f64, x1: f64, y: f64, x2: f6
         Num(x2),
         Num(y)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_task_item_requires_explicit_space_or_end() {
+        let followed_by_strong = vec![Block::Plain(vec![
+            Inline::Str("\u{2610}".into()),
+            Inline::Strong(vec![Inline::Str("bold".into())]),
+        ])];
+        assert!(split_task_item(&followed_by_strong).is_none());
+
+        let followed_by_space = vec![Block::Plain(vec![
+            Inline::Str("\u{2610}".into()),
+            Inline::Space,
+            Inline::Strong(vec![Inline::Str("bold".into())]),
+        ])];
+        let (cb, rest_str, rest_inlines, is_plain) =
+            split_task_item(&followed_by_space).expect("task with space");
+        assert_eq!(cb, Checkbox::Unchecked);
+        assert_eq!(rest_str, "");
+        assert_eq!(rest_inlines.len(), 1);
+        assert!(is_plain);
+
+        let standalone = vec![Block::Plain(vec![Inline::Str("\u{2611}".into())])];
+        let (cb, rest_str, rest_inlines, _) =
+            split_task_item(&standalone).expect("standalone checkbox task");
+        assert_eq!(cb, Checkbox::Checked);
+        assert_eq!(rest_str, "");
+        assert!(rest_inlines.is_empty());
+
+        let soft_break = vec![Block::Para(vec![
+            Inline::Str("\u{2612}".into()),
+            Inline::SoftBreak,
+            Inline::Str("next".into()),
+        ])];
+        let (cb, rest_str, rest_inlines, is_plain) =
+            split_task_item(&soft_break).expect("task with soft break");
+        assert_eq!(cb, Checkbox::Crossed);
+        assert_eq!(rest_str, "");
+        assert_eq!(rest_inlines.len(), 1);
+        assert!(!is_plain);
+    }
+
+    #[test]
+    fn resolve_column_widths_handles_extreme_weights_without_overflow() {
+        let attr_huge = Attr::new(
+            "",
+            vec!["column".into()],
+            vec![("width".into(), "1e308%".into())],
+        );
+        let attr_small = Attr::new(
+            "",
+            vec!["column".into()],
+            vec![("width".into(), "1%".into())],
+        );
+        let avail = 454.0;
+        let specs = [
+            column_width_spec(&attr_huge, avail),
+            column_width_spec(&attr_small, avail),
+        ];
+        let widths = resolve_column_widths(&specs, avail, MIN_COLUMN_WIDTH);
+        assert_eq!(widths.len(), 2);
+        assert!(
+            widths
+                .iter()
+                .all(|w| w.is_finite() && *w >= MIN_COLUMN_WIDTH - 0.01)
+        );
+        assert!(
+            (widths.iter().sum::<f64>() - avail).abs() < 0.01,
+            "{widths:?}"
+        );
+        assert!((widths[1] - MIN_COLUMN_WIDTH).abs() < 0.01, "{widths:?}");
+        assert!(
+            (widths[0] - (avail - MIN_COLUMN_WIDTH)).abs() < 0.01,
+            "{widths:?}"
+        );
+
+        let equal_huge =
+            resolve_column_widths(&[Some(1e308), Some(1e308)], avail, MIN_COLUMN_WIDTH);
+        assert!((equal_huge[0] - avail / 2.0).abs() < 0.01, "{equal_huge:?}");
+        assert!((equal_huge[1] - avail / 2.0).abs() < 0.01, "{equal_huge:?}");
+    }
+
+    #[test]
+    fn rejects_malformed_padding_and_non_finite_rgb() {
+        assert_eq!(parse_padding_shorthand("10pt junk"), None);
+        assert_eq!(parse_padding_shorthand("10pt 20pt junk"), None);
+        assert_eq!(parse_padding_shorthand("10pt -5pt"), None);
+        assert_eq!(parse_padding_shorthand("1pt 2pt 3pt 4pt 5pt"), None);
+        assert_eq!(parse_padding_shorthand("10pt 20pt"), Some((10.0, 20.0)));
+
+        assert_eq!(parse_color("rgb(NaN, 0, 0)"), None);
+        assert_eq!(parse_color("rgb(inf, 0, 0)"), None);
+        assert_eq!(parse_color("rgb(-inf, 0, 0)"), None);
+        assert_eq!(parse_color("rgba(NaN%, 50%, 0%, 1)"), None);
+        assert_eq!(
+            parse_color("rgb(255, 0, 128)"),
+            Some([1.0, 0.0, 128.0 / 255.0])
+        );
+
+        let bad_attr = Attr::new(
+            "",
+            vec![],
+            vec![
+                ("padding".into(), "10pt junk".into()),
+                ("color".into(), "rgb(NaN, 0, 0)".into()),
+                ("background".into(), "rgb(inf, 0, 0)".into()),
+                (
+                    "style".into(),
+                    "padding: 8pt bad; color: rgb(NaN, 10, 20); background-color: rgb(-inf, 0, 0); border-color: rgb(NaN, 0, 0)".into(),
+                ),
+            ],
+        );
+        let style = div_style(&bad_attr);
+        assert_eq!(style.pad_y, None);
+        assert_eq!(style.pad_x, None);
+        assert_eq!(style.fill, None);
+        assert_eq!(style.text.color, None);
+        assert_eq!(style.border, None);
+    }
+
+    #[test]
+    fn checkbox_stroke_caps_proportionally_for_tiny_sizes() {
+        for size in [0.5, 1.0, 2.0, 3.0, 5.0, 11.0, 24.0] {
+            let side = Checkbox::box_size(size);
+            let stroke = checkbox_stroke_width(size, side);
+            assert!(stroke.is_finite() && stroke > 0.0);
+            assert!(
+                stroke <= side * 0.14 + 1e-9,
+                "size={size}, side={side}, stroke={stroke}"
+            );
+        }
+        assert!(checkbox_stroke_width(0.5, Checkbox::box_size(0.5)) < 0.1);
+        assert!((checkbox_stroke_width(11.0, Checkbox::box_size(11.0)) - 0.88).abs() < 1e-6);
+    }
 }
