@@ -25,11 +25,38 @@ const MAX_FORM_DEPTH: usize = 8;
 const MAX_OPERANDS: usize = 128;
 /// The largest depth of the marked-content stack.
 const MAX_MARKED_DEPTH: usize = 256;
+/// The largest number of vector rules kept per page.
+const MAX_PAGE_RULES: usize = 4096;
+/// The largest number of image or vector graphic bounding boxes kept per page.
+const MAX_PAGE_GRAPHICS: usize = 512;
+/// The largest number of segments or rectangles kept in one open path.
+const MAX_PATH_ITEMS: usize = 1024;
 
 /// A 2D affine matrix `[a b c d e f]`.
 type Matrix = [f64; 6];
 
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Transforms a 2D point `(x, y)` through affine matrix `m`.
+fn transform(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// Extends an optional bounding box `[x0, y0, x1, y1]` with point `(x, y)`.
+fn extend_bbox(bbox: &mut Option<[f64; 4]>, x: f64, y: f64) {
+    if !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    match bbox {
+        Some([x0, y0, x1, y1]) => {
+            *x0 = x0.min(x);
+            *y0 = y0.min(y);
+            *x1 = x1.max(x);
+            *y1 = y1.max(y);
+        }
+        None => *bbox = Some([x, y, x, y]),
+    }
+}
 
 /// Returns `first × second`: the transform of `first`, then `second`.
 fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
@@ -63,10 +90,38 @@ pub(crate) struct TextRun {
     pub(crate) is_artifact: bool,
 }
 
+/// A horizontal or vertical vector rule in page space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PageRule {
+    /// Left coordinate (`x0 <= x1`).
+    pub(crate) x0: f64,
+    /// Bottom coordinate (`y0 <= y1`).
+    pub(crate) y0: f64,
+    /// Right coordinate.
+    pub(crate) x1: f64,
+    /// Top coordinate.
+    pub(crate) y1: f64,
+    /// `true` for a horizontal rule, `false` for a vertical rule.
+    pub(crate) horizontal: bool,
+}
+
+/// A non-artifact image or vector graphic bounding box in page space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PageGraphic {
+    /// Bounding box `[x0, y0, x1, y1]` in page space (y increases upward).
+    pub(crate) bbox: [f64; 4],
+    /// `true` when drawn by an image XObject or inline image.
+    pub(crate) is_image: bool,
+}
+
 /// The content of one page.
 #[derive(Debug, Default)]
 pub(crate) struct PageContent {
     pub(crate) runs: Vec<TextRun>,
+    /// Horizontal and vertical vector rules in page space.
+    pub(crate) rules: Vec<PageRule>,
+    /// Image and vector graphic bounding boxes in page space.
+    pub(crate) graphics: Vec<PageGraphic>,
     /// The number of images that are not artifacts.
     pub(crate) image_count: usize,
     /// `true` when the page has more content than a limit of the page or
@@ -117,6 +172,27 @@ pub(crate) struct ResourceCache {
     forms: HashMap<u32, Rc<Vec<u8>>>,
 }
 
+#[derive(Default)]
+struct PathState {
+    cur: Option<(f64, f64)>,
+    start: Option<(f64, f64)>,
+    segments: Vec<(f64, f64, f64, f64)>,
+    rects: Vec<[f64; 4]>,
+    bbox: Option<[f64; 4]>,
+    has_curve: bool,
+}
+
+impl PathState {
+    fn clear(&mut self) {
+        self.cur = None;
+        self.start = None;
+        self.segments.clear();
+        self.rects.clear();
+        self.bbox = None;
+        self.has_curve = false;
+    }
+}
+
 struct Interpreter<'d, 'a> {
     document: &'d mut Document<'a>,
     cache: &'d mut ResourceCache,
@@ -128,6 +204,7 @@ struct Interpreter<'d, 'a> {
     overflow: usize,
     text_matrix: Matrix,
     line_matrix: Matrix,
+    path: PathState,
     marked: Vec<Marked>,
     marked_overflow: usize,
     forms: Vec<u32>,
@@ -155,6 +232,7 @@ pub(crate) fn interpret(
         overflow: 0,
         text_matrix: IDENTITY,
         line_matrix: IDENTITY,
+        path: PathState::default(),
         marked: Vec::new(),
         marked_overflow: 0,
         forms: Vec::new(),
@@ -399,6 +477,104 @@ impl Interpreter<'_, '_> {
                     self.draw_xobject(name, resources, depth)?;
                 }
             }
+            b"m" => {
+                if let (Some(x), Some(y)) = (number(0), number(1)) {
+                    let pt = transform(&self.state.ctm, x, y);
+                    self.path.cur = Some(pt);
+                    self.path.start = Some(pt);
+                    extend_bbox(&mut self.path.bbox, pt.0, pt.1);
+                }
+            }
+            b"l" => {
+                if let (Some(x), Some(y)) = (number(0), number(1)) {
+                    let pt = transform(&self.state.ctm, x, y);
+                    if let Some(cur) = self.path.cur
+                        && self.path.segments.len() < MAX_PATH_ITEMS
+                    {
+                        self.path.segments.push((cur.0, cur.1, pt.0, pt.1));
+                    }
+                    self.path.cur = Some(pt);
+                    extend_bbox(&mut self.path.bbox, pt.0, pt.1);
+                }
+            }
+            b"c" => {
+                if let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    number(0),
+                    number(1),
+                    number(2),
+                    number(3),
+                    number(4),
+                    number(5),
+                ) {
+                    let p1 = transform(&self.state.ctm, x1, y1);
+                    let p2 = transform(&self.state.ctm, x2, y2);
+                    let p3 = transform(&self.state.ctm, x3, y3);
+                    extend_bbox(&mut self.path.bbox, p1.0, p1.1);
+                    extend_bbox(&mut self.path.bbox, p2.0, p2.1);
+                    extend_bbox(&mut self.path.bbox, p3.0, p3.1);
+                    self.path.cur = Some(p3);
+                    self.path.has_curve = true;
+                }
+            }
+            b"v" | b"y" => {
+                if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+                    (number(0), number(1), number(2), number(3))
+                {
+                    let p1 = transform(&self.state.ctm, x1, y1);
+                    let p2 = transform(&self.state.ctm, x2, y2);
+                    extend_bbox(&mut self.path.bbox, p1.0, p1.1);
+                    extend_bbox(&mut self.path.bbox, p2.0, p2.1);
+                    self.path.cur = Some(p2);
+                    self.path.has_curve = true;
+                }
+            }
+            b"h" => {
+                if let (Some(cur), Some(start)) = (self.path.cur, self.path.start) {
+                    if self.path.segments.len() < MAX_PATH_ITEMS {
+                        self.path.segments.push((cur.0, cur.1, start.0, start.1));
+                    }
+                    self.path.cur = Some(start);
+                }
+            }
+            b"re" => {
+                if let (Some(x), Some(y), Some(w), Some(h)) =
+                    (number(0), number(1), number(2), number(3))
+                {
+                    let corners = [
+                        transform(&self.state.ctm, x, y),
+                        transform(&self.state.ctm, x + w, y),
+                        transform(&self.state.ctm, x, y + h),
+                        transform(&self.state.ctm, x + w, y + h),
+                    ];
+                    let mut x0 = f64::INFINITY;
+                    let mut y0 = f64::INFINITY;
+                    let mut x1 = f64::NEG_INFINITY;
+                    let mut y1 = f64::NEG_INFINITY;
+                    for (cx, cy) in corners {
+                        x0 = x0.min(cx);
+                        y0 = y0.min(cy);
+                        x1 = x1.max(cx);
+                        y1 = y1.max(cy);
+                        extend_bbox(&mut self.path.bbox, cx, cy);
+                    }
+                    if x0.is_finite()
+                        && y0.is_finite()
+                        && x1.is_finite()
+                        && y1.is_finite()
+                        && self.path.rects.len() < MAX_PATH_ITEMS
+                    {
+                        self.path.rects.push([x0, y0, x1, y1]);
+                    }
+                    self.path.cur = Some(corners[0]);
+                    self.path.start = Some(corners[0]);
+                }
+            }
+            b"S" => self.paint_path(false, true),
+            b"s" => self.paint_path(true, true),
+            b"f" | b"F" | b"f*" => self.paint_path(false, false),
+            b"B" | b"B*" => self.paint_path(false, true),
+            b"b" | b"b*" => self.paint_path(true, true),
+            b"n" => self.path.clear(),
             _ => {}
         }
         Ok(())
@@ -571,9 +747,114 @@ impl Interpreter<'_, '_> {
         self.out.runs.push(run);
     }
 
+    fn push_rule(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, horizontal: bool) {
+        if self.out.rules.len() >= MAX_PAGE_RULES {
+            return;
+        }
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return;
+        }
+        self.out.rules.push(PageRule {
+            x0: x0.min(x1),
+            y0: y0.min(y1),
+            x1: x0.max(x1),
+            y1: y0.max(y1),
+            horizontal,
+        });
+    }
+
+    fn push_graphic(&mut self, bbox: [f64; 4], is_image: bool) {
+        if self.out.graphics.len() >= MAX_PAGE_GRAPHICS {
+            return;
+        }
+        if !bbox.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let w = bbox[2] - bbox[0];
+        let h = bbox[3] - bbox[1];
+        if (is_image && w >= 4.0 && h >= 4.0) || (!is_image && w >= 20.0 && h >= 16.0) {
+            self.out.graphics.push(PageGraphic { bbox, is_image });
+        }
+    }
+
+    fn paint_path(&mut self, close: bool, stroke: bool) {
+        if !self.is_artifact() {
+            if close
+                && let (Some(cur), Some(start)) = (self.path.cur, self.path.start)
+                && self.path.segments.len() < MAX_PATH_ITEMS
+            {
+                self.path.segments.push((cur.0, cur.1, start.0, start.1));
+            }
+            let segments = std::mem::take(&mut self.path.segments);
+            let rects = std::mem::take(&mut self.path.rects);
+            let bbox = self.path.bbox;
+            let has_curve = self.path.has_curve;
+
+            let mut had_non_axis_segment = false;
+            for (x0, y0, x1, y1) in segments {
+                let dx = (x1 - x0).abs();
+                let dy = (y1 - y0).abs();
+                if dy <= 1.5 && dx >= 10.0 {
+                    self.push_rule(x0, y0, x1, y1, true);
+                } else if dx <= 1.5 && dy >= 8.0 {
+                    self.push_rule(x0, y0, x1, y1, false);
+                } else if dx > 1.5 && dy > 1.5 {
+                    had_non_axis_segment = true;
+                }
+            }
+            let mut emitted_rect_graphic = false;
+            for [x0, y0, x1, y1] in rects {
+                let w = x1 - x0;
+                let h = y1 - y0;
+                if h <= 4.0 && w >= 10.0 {
+                    let ym = (y0 + y1) * 0.5;
+                    self.push_rule(x0, ym, x1, ym, true);
+                } else if w <= 4.0 && h >= 8.0 {
+                    let xm = (x0 + x1) * 0.5;
+                    self.push_rule(xm, y0, xm, y1, false);
+                } else {
+                    if stroke {
+                        self.push_rule(x0, y1, x1, y1, true);
+                        self.push_rule(x0, y0, x1, y0, true);
+                        self.push_rule(x0, y0, x0, y1, false);
+                        self.push_rule(x1, y0, x1, y1, false);
+                    }
+                    if w >= 20.0 && h >= 16.0 {
+                        self.push_graphic([x0, y0, x1, y1], false);
+                        emitted_rect_graphic = true;
+                    }
+                }
+            }
+            if (has_curve || had_non_axis_segment)
+                && !emitted_rect_graphic
+                && let Some(path_bbox) = bbox
+            {
+                self.push_graphic(path_bbox, false);
+            }
+        }
+        self.path.clear();
+    }
+
     fn image(&mut self) {
         if !self.is_artifact() {
             self.out.image_count += 1;
+            let corners = [
+                transform(&self.state.ctm, 0.0, 0.0),
+                transform(&self.state.ctm, 1.0, 0.0),
+                transform(&self.state.ctm, 0.0, 1.0),
+                transform(&self.state.ctm, 1.0, 1.0),
+            ];
+            let mut x0 = f64::INFINITY;
+            let mut y0 = f64::INFINITY;
+            let mut x1 = f64::NEG_INFINITY;
+            let mut y1 = f64::NEG_INFINITY;
+            for (cx, cy) in corners {
+                x0 = x0.min(cx);
+                y0 = y0.min(cy);
+                x1 = x1.max(cx);
+                y1 = y1.max(cy);
+            }
+            self.push_graphic([x0, y0, x1, y1], true);
         }
     }
 
@@ -625,6 +906,7 @@ impl Interpreter<'_, '_> {
                 let saved_stack = self.stack.len();
                 let saved_marked = self.marked.len();
                 let saved_text = (self.text_matrix, self.line_matrix);
+                let saved_path = std::mem::take(&mut self.path);
                 if let Some(matrix) = self
                     .document
                     .lookup(&stream.dict, "Matrix")?
@@ -644,6 +926,7 @@ impl Interpreter<'_, '_> {
                 self.stack.truncate(saved_stack);
                 self.marked.truncate(saved_marked);
                 (self.text_matrix, self.line_matrix) = saved_text;
+                self.path = saved_path;
                 result?;
             }
             _ => {}

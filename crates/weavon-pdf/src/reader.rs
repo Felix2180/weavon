@@ -27,8 +27,10 @@ mod content;
 mod document;
 mod encoding;
 mod filters;
+mod footnotes;
 mod layout;
 mod parser;
+mod tables;
 mod tags;
 mod text;
 
@@ -198,11 +200,8 @@ pub fn read_pdf_with_fallback(
     }
 
     // Identify repeated running headers/footers across pages (>= 3 pages).
-    let page_heights: Vec<f64> = pages
-        .iter()
-        .map(|page| (page.media_box[3] - page.media_box[1]).abs())
-        .collect();
-    let running_margins = layout::running_header_footer_runs(&contents, &page_heights, body);
+    let page_boxes: Vec<[f64; 4]> = pages.iter().map(|page| page.media_box).collect();
+    let running_margins = layout::running_header_footer_runs(&contents, &page_boxes, body);
 
     // The blocks of each page that the structure tree does not cover.
     let mut page_blocks: Vec<(usize, Vec<Block>)> = Vec::new();
@@ -221,8 +220,14 @@ pub fn read_pdf_with_fallback(
             continue;
         }
         let ignored = running_margins.get(index);
-        let blocks =
-            layout::page_blocks_filtered(&content.runs, ignored, body, &mut cells_left, shared)?;
+        let blocks = layout::page_blocks_content(
+            content,
+            page.media_box,
+            ignored,
+            body,
+            &mut cells_left,
+            shared,
+        )?;
         if !blocks.is_empty() {
             page_blocks.push((index, blocks));
         }

@@ -126,24 +126,49 @@ struct Style {
     bold: bool,
     italic: bool,
     monospace: bool,
+    superscript: bool,
 }
 
 /// Joins runs in reading order into inlines. Bold runs become `Strong`,
 /// italic runs `Emph` and monospace runs `Code`.
 pub(crate) fn assemble(runs: &[&TextRun], ignore: Ignore) -> Vec<Inline> {
+    let tagged: Vec<(&TextRun, bool)> = runs.iter().copied().map(|r| (r, false)).collect();
+    assemble_with_scripts(&tagged, ignore)
+}
+
+/// Joins runs in reading order into inlines, wrapping superscript runs in
+/// `Inline::Superscript` while keeping inline spacing accurate across baseline
+/// rises.
+pub(crate) fn assemble_with_scripts(runs: &[(&TextRun, bool)], ignore: Ignore) -> Vec<Inline> {
     let mut segments: Vec<(Style, String)> = Vec::new();
-    let mut previous: Option<&TextRun> = None;
-    for run in runs {
+    let mut previous: Option<(&TextRun, bool)> = None;
+    for &(run, superscript) in runs {
         let style = Style {
             bold: run.bold && !ignore.bold,
             italic: run.italic && !ignore.italic,
             monospace: run.monospace && !ignore.monospace,
+            superscript,
         };
-        if let Some(previous) = previous
+        if let Some((prev_run, prev_sup)) = previous
             && let Some((_, text)) = segments.last_mut()
         {
-            match separator(previous, run) {
-                Separator::Space => text.push(' '),
+            let sep = script_separator(prev_run, prev_sup, run, superscript);
+            match sep {
+                Separator::Space => {
+                    if prev_sup && !superscript {
+                        segments.push((
+                            Style {
+                                bold: false,
+                                italic: false,
+                                monospace: false,
+                                superscript: false,
+                            },
+                            " ".to_owned(),
+                        ));
+                    } else {
+                        text.push(' ');
+                    }
+                }
                 Separator::Dehyphen => {
                     text.pop();
                 }
@@ -154,13 +179,45 @@ pub(crate) fn assemble(runs: &[&TextRun], ignore: Ignore) -> Vec<Inline> {
             Some((last, text)) if *last == style => text.push_str(&run.text),
             _ => segments.push((style, run.text.clone())),
         }
-        previous = Some(run);
+        previous = Some((run, superscript));
     }
     let mut out = Vec::new();
     for (style, text) in segments {
         styled(&mut out, style, &text);
     }
     clean(out)
+}
+
+fn script_separator(
+    first: &TextRun,
+    first_sup: bool,
+    second: &TextRun,
+    second_sup: bool,
+) -> Separator {
+    if first_sup != second_sup {
+        let size = first.font_size.max(second.font_size).max(0.1);
+        if (first.y - second.y).abs() <= 0.9 * size {
+            let boundary_space = first.text.ends_with(char::is_whitespace)
+                || second.text.starts_with(char::is_whitespace);
+            if boundary_space {
+                return Separator::None;
+            }
+            let gap = second.x - first.end_x;
+            if second_sup {
+                return if gap > 0.35 * size || second.x + size < first.x {
+                    Separator::Space
+                } else {
+                    Separator::None
+                };
+            }
+            return if gap > 0.18 * size || second.x + size < first.x {
+                Separator::Space
+            } else {
+                Separator::None
+            };
+        }
+    }
+    separator(first, second)
 }
 
 /// Adds styled text. Spaces at the ends stay outside the markup.
@@ -176,7 +233,12 @@ fn styled(out: &mut Vec<Inline>, style: Style, text: &str) {
         out.push(Inline::Space);
     }
     if style.monospace {
-        out.push(Inline::code(Attr::default(), core.into()));
+        let code = Inline::code(Attr::default(), core.into());
+        if style.superscript {
+            out.push(Inline::Superscript(vec![code]));
+        } else {
+            out.push(code);
+        }
     } else {
         let mut inner = words(core);
         if style.italic {
@@ -184,6 +246,9 @@ fn styled(out: &mut Vec<Inline>, style: Style, text: &str) {
         }
         if style.bold {
             inner = vec![Inline::Strong(inner)];
+        }
+        if style.superscript {
+            inner = vec![Inline::Superscript(inner)];
         }
         out.extend(inner);
     }

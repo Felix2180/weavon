@@ -1502,3 +1502,431 @@ fn m2_tagged_table_spans_take_from_the_cell_budget() {
     };
     assert_eq!(table.col_specs.len(), 2000);
 }
+
+// Layout-aware untagged PDF reading: multi-column order, running headers/footers,
+// footnote reattachment, figure/table caption pairing, and merged-cell tables.
+
+/// Builds a multi-page PDF with Helvetica (`/F1`), Helvetica-Bold (`/F2`), and
+/// a 1x1 grayscale image XObject (`/Im1`) available on every page.
+fn layout_pages_pdf(contents: &[String]) -> Vec<u8> {
+    let count = contents.len();
+    let kids: Vec<String> = (0..count)
+        .map(|index| format!("{} 0 R", 6 + 2 * index))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {count} /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im1 5 0 R >> >> /MediaBox [0 0 612 792] >>",
+            kids.join(" ")
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &[128],
+        ),
+    ];
+    for (index, content) in contents.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>",
+                7 + 2 * index
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("/Filter /FlateDecode", &zlib(content.as_bytes())));
+    }
+    classic_pdf(&objects, "/Root 1 0 R")
+}
+
+/// Collects all `Inline::Note` bodies in document order.
+fn collect_notes(blocks: &[Block], out: &mut Vec<String>) {
+    fn walk_inlines(inlines: &[Inline], out: &mut Vec<String>) {
+        for inline in inlines {
+            match inline {
+                Inline::Note(note_blocks) => {
+                    out.push(block_text(note_blocks).trim().to_owned());
+                }
+                Inline::Emph(inner)
+                | Inline::Strong(inner)
+                | Inline::Superscript(inner)
+                | Inline::Subscript(inner) => walk_inlines(inner, out),
+                Inline::Span(b) => walk_inlines(&b.1, out),
+                Inline::Link(b) => walk_inlines(&b.1, out),
+                _ => {}
+            }
+        }
+    }
+    for block in blocks {
+        match block {
+            Block::Plain(inlines) | Block::Para(inlines) => walk_inlines(inlines, out),
+            Block::Header(b) => walk_inlines(&b.2, out),
+            Block::BlockQuote(inner) => collect_notes(inner, out),
+            Block::Div(b) => collect_notes(&b.1, out),
+            Block::Figure(b) => {
+                collect_notes(&b.1.long, out);
+                collect_notes(&b.2, out);
+            }
+            Block::BulletList(items) => {
+                for item in items {
+                    collect_notes(item, out);
+                }
+            }
+            Block::OrderedList(b) => {
+                for item in &b.1 {
+                    collect_notes(item, out);
+                }
+            }
+            Block::Table(table) => {
+                collect_notes(&table.caption.long, out);
+                for row in table
+                    .head
+                    .rows
+                    .iter()
+                    .chain(table.bodies.iter().flat_map(|body| &body.body))
+                {
+                    for cell in &row.cells {
+                        collect_notes(&cell.content, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn academic_paper_layout_two_columns_headers_footers_footnotes_figure_and_table() {
+    // Page 1: running header/footer, full-width title + abstract, 2 columns with
+    // superscript footnotes, horizontal footnote rules, and an image + Figure 1 caption.
+    let page1 = "\
+        BT /F1 9 Tf 72 762 Td (Journal of Pure Rust Layout) Tj ET\n\
+        BT /F1 9 Tf 288 36 Td (Page i) Tj ET\n\
+        BT /F2 18 Tf 72 722 Td (Layout-Aware Reading of Academic Papers) Tj ET\n\
+        BT /F1 10 Tf 72 694 Td (Abstract: We recover multi-column reading order, footnotes, figures, and merged tables cleanly.) Tj ET\n\
+        BT /F2 12 Tf 72 648 Td (1. Introduction) Tj ET\n\
+        BT /F1 10 Tf 72 630 Td (LEFT-1 Papers flow across two columns.) Tj ET\n\
+        BT /F1 10 Tf 72 616 Td (True reading order) Tj ET\n\
+        BT /F1 6.5 Tf 162 620.5 Td (1) Tj ET\n\
+        BT /F1 10 Tf 168 616 Td ( avoids interleaving.) Tj ET\n\
+        BT /F1 10 Tf 72 602 Td (LEFT-2 Left prose ends before right.) Tj ET\n\
+        BT /F1 10 Tf 72 588 Td (LEFT-3 Paragraphs stay in one column.) Tj ET\n\
+        72 140 m 190 140 l S\n\
+        BT /F1 6 Tf 72 128.5 Td (1) Tj ET\n\
+        BT /F1 8 Tf 78 126 Td (Superscript footnotes reattach cleanly as Pandoc notes.) Tj ET\n\
+        BT /F2 12 Tf 320 648 Td (2. Architecture) Tj ET\n\
+        BT /F1 10 Tf 320 630 Td (RIGHT-1 Our layout pipeline) Tj ET\n\
+        BT /F1 6.5 Tf 456 634.5 Td (*) Tj ET\n\
+        BT /F1 10 Tf 462 630 Td ( splits bands.) Tj ET\n\
+        BT /F1 10 Tf 320 616 Td (RIGHT-2 Graphics pair with captions.) Tj ET\n\
+        BT /F1 10 Tf 320 602 Td (RIGHT-3 Running headers disappear.) Tj ET\n\
+        q 190 0 0 75 320 490 cm /Im1 Do Q\n\
+        BT /F1 9.5 Tf 320 472 Td (Figure 1: Layout segmentation pipeline.) Tj ET\n\
+        320 140 m 440 140 l S\n\
+        BT /F1 6 Tf 320 128.5 Td (*) Tj ET\n\
+        BT /F1 8 Tf 326 126 Td (Equal contribution by both authors.) Tj ET\n";
+
+    // Page 2: two-column section above a mid-page full-width figure + caption,
+    // followed by a two-column section below it.
+    let page2 = "\
+        BT /F1 9 Tf 72 762 Td (Journal of Pure Rust Layout) Tj ET\n\
+        BT /F1 9 Tf 288 36 Td (Page ii) Tj ET\n\
+        BT /F1 10 Tf 72 680 Td (TOP-LEFT-1 Top-left prose sentence one.) Tj ET\n\
+        BT /F1 10 Tf 72 666 Td (TOP-LEFT-2 Top-left prose sentence two.) Tj ET\n\
+        BT /F1 10 Tf 72 652 Td (TOP-LEFT-3 Top-left prose sentence three.) Tj ET\n\
+        BT /F1 10 Tf 320 680 Td (TOP-RIGHT-1 Top-right prose sentence one.) Tj ET\n\
+        BT /F1 10 Tf 320 666 Td (TOP-RIGHT-2 Top-right prose sentence two.) Tj ET\n\
+        BT /F1 10 Tf 320 652 Td (TOP-RIGHT-3 Top-right prose sentence three.) Tj ET\n\
+        q 440 0 0 80 72 520 cm /Im1 Do Q\n\
+        BT /F1 10 Tf 72 500 Td (Fig. 2. Full-width diagram splitting two-column bands cleanly across the page.) Tj ET\n\
+        BT /F1 10 Tf 72 440 Td (BOT-LEFT-1 Bottom-left prose sentence one.) Tj ET\n\
+        BT /F1 10 Tf 72 426 Td (BOT-LEFT-2 Bottom-left prose sentence two.) Tj ET\n\
+        BT /F1 10 Tf 72 412 Td (BOT-LEFT-3 Bottom-left prose sentence three.) Tj ET\n\
+        BT /F1 10 Tf 320 440 Td (BOT-RIGHT-1 Bottom-right prose line one.) Tj ET\n\
+        BT /F1 10 Tf 320 426 Td (BOT-RIGHT-2 Bottom-right prose line two.) Tj ET\n\
+        BT /F1 10 Tf 320 412 Td (BOT-RIGHT-3 Bottom-right prose line three.) Tj ET\n";
+
+    // Page 3: Table 1 caption above a ruled 3-column, 4-row grid table with
+    // header row_span=2 (Model), header col_span=2 (Scores), and body row_span=2 (Alpha).
+    let page3 = "\
+        BT /F1 9 Tf 72 762 Td (Journal of Pure Rust Layout) Tj ET\n\
+        BT /F1 9 Tf 288 36 Td (Page iii) Tj ET\n\
+        BT /F1 10 Tf 72 670 Td (Table 1: Benchmark results with merged headers and rows.) Tj ET\n\
+        72 650 m 440 650 l S\n\
+        200 626 m 440 626 l S\n\
+        72 602 m 440 602 l S\n\
+        200 578 m 440 578 l S\n\
+        72 554 m 440 554 l S\n\
+        72 554 m 72 650 l S\n\
+        200 554 m 200 650 l S\n\
+        320 554 m 320 626 l S\n\
+        440 554 m 440 650 l S\n\
+        BT /F2 10 Tf 90 622 Td (Model) Tj ET\n\
+        BT /F2 10 Tf 295 634 Td (Scores) Tj ET\n\
+        BT /F2 10 Tf 220 610 Td (Precision) Tj ET\n\
+        BT /F2 10 Tf 340 610 Td (Recall) Tj ET\n\
+        BT /F1 10 Tf 90 574 Td (Alpha) Tj ET\n\
+        BT /F1 10 Tf 220 586 Td (94.1) Tj ET\n\
+        BT /F1 10 Tf 340 586 Td (91.8) Tj ET\n\
+        BT /F1 10 Tf 220 562 Td (95.2) Tj ET\n\
+        BT /F1 10 Tf 340 562 Td (93.0) Tj ET\n\
+        BT /F1 10 Tf 72 520 Td (Concluding remarks follow the benchmark table.) Tj ET\n";
+
+    let pdf = layout_pages_pdf(&[page1.to_owned(), page2.to_owned(), page3.to_owned()]);
+    let (doc, context) = read(&pdf);
+    assert!(
+        context.diagnostics().is_empty(),
+        "{:?}",
+        context.diagnostics()
+    );
+
+    let full_text = block_text(&doc.blocks);
+    // 1. Running headers and roman-numeral footers must be stripped cleanly.
+    assert!(
+        !full_text.contains("Journal of Pure Rust Layout"),
+        "running header leaked:\n{full_text}"
+    );
+    assert!(
+        !full_text.contains("Page i"),
+        "running footer leaked:\n{full_text}"
+    );
+
+    // 2. Reading order across Page 1 (full-width -> left col -> right col) and
+    //    Page 2 (top-left -> top-right -> mid-page Figure 2 -> bot-left -> bot-right).
+    let milestones = [
+        "Layout-Aware Reading of Academic Papers",
+        "Abstract:",
+        "1. Introduction",
+        "LEFT-1",
+        "LEFT-3",
+        "2. Architecture",
+        "RIGHT-1",
+        "Figure 1: Layout segmentation pipeline.",
+        "TOP-LEFT-1",
+        "TOP-RIGHT-1",
+        "Fig. 2. Full-width diagram",
+        "BOT-LEFT-1",
+        "BOT-RIGHT-1",
+        "Concluding remarks",
+    ];
+    let mut prev_pos = 0usize;
+    for needle in milestones {
+        let pos = full_text
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{full_text}"));
+        assert!(
+            pos >= prev_pos,
+            "out-of-order milestone `{needle}` at {pos} < {prev_pos} in:\n{full_text}"
+        );
+        prev_pos = pos;
+    }
+
+    // 3. Footnotes on Page 1 must be reattached as Inline::Note and not leaked
+    //    into raw body prose between left and right columns.
+    let mut notes = Vec::new();
+    collect_notes(&doc.blocks, &mut notes);
+    assert_eq!(
+        notes.len(),
+        2,
+        "expected 2 Inline::Note footnotes: {notes:?}"
+    );
+    assert!(notes[0].contains("Superscript footnotes reattach cleanly"));
+    assert!(notes[1].contains("Equal contribution by both authors"));
+    assert!(
+        !full_text.contains("Superscript footnotes reattach cleanly"),
+        "reattached footnote should only live inside Inline::Note, not body prose"
+    );
+
+    // 4. Both figures must be recovered as Block::Figure with captions.
+    let figures: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Figure(fig) => Some(block_text(&fig.1.long).trim().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        figures.len(),
+        2,
+        "expected 2 Block::Figure blocks: {figures:?}"
+    );
+    assert!(figures[0].contains("Figure 1: Layout segmentation pipeline."));
+    assert!(figures[1].contains("Fig. 2. Full-width diagram"));
+
+    // 5. Ruled table on Page 3 must recover Table 1 caption + col_span=2 + row_span=2.
+    let Some(Block::Table(table)) = find_block(&doc.blocks, &|b| matches!(b, Block::Table(_)))
+    else {
+        panic!("expected Block::Table in {:?}", doc.blocks);
+    };
+    assert!(
+        block_text(&table.caption.long).contains("Table 1: Benchmark results"),
+        "missing table caption: {:?}",
+        table.caption
+    );
+    assert_eq!(table.col_specs.len(), 3);
+    assert_eq!(table.head.rows.len(), 2, "head={:?}", table.head.rows);
+    assert_eq!(cell_text(&table.head.rows[0].cells[0]), "Model");
+    assert_eq!(table.head.rows[0].cells[0].row_span, 2);
+    assert_eq!(table.head.rows[0].cells[0].col_span, 1);
+    assert_eq!(cell_text(&table.head.rows[0].cells[1]), "Scores");
+    assert_eq!(table.head.rows[0].cells[1].col_span, 2);
+    assert_eq!(table.head.rows[0].cells[1].row_span, 1);
+    assert_eq!(cell_text(&table.head.rows[1].cells[0]), "Precision");
+    assert_eq!(cell_text(&table.head.rows[1].cells[1]), "Recall");
+
+    let body = &table.bodies[0].body;
+    assert_eq!(body.len(), 2, "body={body:?}");
+    assert_eq!(cell_text(&body[0].cells[0]), "Alpha");
+    assert_eq!(body[0].cells[0].row_span, 2);
+    assert_eq!(cell_text(&body[0].cells[1]), "94.1");
+    assert_eq!(cell_text(&body[0].cells[2]), "91.8");
+    assert_eq!(cell_text(&body[1].cells[0]), "95.2");
+    assert_eq!(cell_text(&body[1].cells[1]), "93.0");
+}
+
+#[test]
+fn running_headers_preserve_chapter_headings_and_strip_multi_digit_and_roman() {
+    let romans = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+    let pages: Vec<String> = (1..=10)
+        .map(|p| {
+            let roman = romans[p - 1];
+            format!(
+                "BT /F1 9 Tf 72 762 Td (Proceedings of Weavon {p}) Tj ET\n\
+                 BT /F2 16 Tf 72 710 Td (Chapter {p}) Tj ET\n\
+                 BT /F1 10 Tf 72 670 Td (Unique discussion paragraph for section {p}.) Tj ET\n\
+                 BT /F1 9 Tf 290 32 Td (- {roman} -) Tj ET\n"
+            )
+        })
+        .collect();
+    let (doc, context) = read(&layout_pages_pdf(&pages));
+    assert!(context.diagnostics().is_empty());
+    let text = block_text(&doc.blocks);
+    assert!(
+        !text.contains("Proceedings of Weavon"),
+        "multi-digit running headers must be stripped:\n{text}"
+    );
+    assert!(
+        !text.contains("- ix -") && !text.contains("- x -"),
+        "roman-numeral footers must be stripped:\n{text}"
+    );
+    for p in 1..=10 {
+        let heading = format!("Chapter {p}");
+        assert!(
+            text.contains(&heading),
+            "legitimate large heading `{heading}` must be preserved:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn whitespace_aligned_merged_cell_table_recovers_colspan_and_rowspan() {
+    // Unruled whitespace-aligned table with a centered spanning header (col_span=2),
+    // a multi-row header cell (row_span=2), a grouped body first-column cell (row_span=2),
+    // and a Table 2 caption below the table.
+    let content = "\
+        BT /F1 10 Tf 72 710 Td (We compare latency quantiles below.) Tj ET\n\
+        BT /F2 10 Tf 72 660 Td (System) Tj ET\n\
+        BT /F2 10 Tf 232 660 Td (Latency) Tj ET\n\
+        BT /F2 10 Tf 190 644 Td (P50) Tj ET\n\
+        BT /F2 10 Tf 290 644 Td (P99) Tj ET\n\
+        BT /F1 10 Tf 72 626 Td (Weavon) Tj ET\n\
+        BT /F1 10 Tf 190 626 Td (1.2) Tj ET\n\
+        BT /F1 10 Tf 290 626 Td (2.8) Tj ET\n\
+        BT /F1 10 Tf 190 610 Td (1.1) Tj ET\n\
+        BT /F1 10 Tf 290 610 Td (2.5) Tj ET\n\
+        BT /F1 10 Tf 72 594 Td (Other) Tj ET\n\
+        BT /F1 10 Tf 190 594 Td (8.4) Tj ET\n\
+        BT /F1 10 Tf 290 594 Td (19.2) Tj ET\n\
+        BT /F1 10 Tf 72 566 Td (Table 2. Whitespace table latency comparison.) Tj ET\n";
+
+    let (doc, context) = read(&layout_pages_pdf(&[content.to_owned()]));
+    assert!(context.diagnostics().is_empty());
+    let Some(Block::Table(table)) = find_block(&doc.blocks, &|b| matches!(b, Block::Table(_)))
+    else {
+        panic!("expected Block::Table in {:?}", doc.blocks);
+    };
+    assert!(
+        block_text(&table.caption.long).contains("Table 2. Whitespace table latency comparison."),
+        "missing caption: {:?}",
+        table.caption
+    );
+    assert_eq!(table.col_specs.len(), 3);
+    assert_eq!(table.head.rows.len(), 2, "head={:?}", table.head.rows);
+    assert_eq!(cell_text(&table.head.rows[0].cells[0]), "System");
+    assert_eq!(table.head.rows[0].cells[0].row_span, 2);
+    assert_eq!(cell_text(&table.head.rows[0].cells[1]), "Latency");
+    assert_eq!(table.head.rows[0].cells[1].col_span, 2);
+    assert_eq!(cell_text(&table.head.rows[1].cells[0]), "P50");
+    assert_eq!(cell_text(&table.head.rows[1].cells[1]), "P99");
+
+    let body = &table.bodies[0].body;
+    assert_eq!(body.len(), 3, "body={body:?}");
+    assert_eq!(cell_text(&body[0].cells[0]), "Weavon");
+    assert_eq!(body[0].cells[0].row_span, 2);
+    assert_eq!(cell_text(&body[0].cells[1]), "1.2");
+    assert_eq!(cell_text(&body[0].cells[2]), "2.8");
+    assert_eq!(cell_text(&body[1].cells[0]), "1.1");
+    assert_eq!(cell_text(&body[1].cells[1]), "2.5");
+    assert_eq!(cell_text(&body[2].cells[0]), "Other");
+    assert_eq!(body[2].cells[0].row_span, 1);
+}
+
+#[test]
+fn three_column_paper_with_centered_title_and_unmatched_footnote() {
+    let mut content = String::from("BT /F2 18 Tf 225 730 Td (Three Column Review) Tj ET\n");
+    for (tag, x) in [("COL1", 40.0), ("COL2", 220.0), ("COL3", 400.0)] {
+        for (i, y) in [680.0, 666.0, 652.0, 638.0].into_iter().enumerate() {
+            content.push_str(&format!(
+                "BT /F1 10 Tf {x} {y} Td ({tag}-{i} Column prose words here.) Tj ET\n"
+            ));
+        }
+    }
+    content.push_str(
+        "40 120 m 200 120 l S\n\
+         BT /F1 8 Tf 40 106 Td (* Unmatched correspondence footnote at page bottom.) Tj ET\n",
+    );
+    let (doc, context) = read(&layout_pages_pdf(&[content]));
+    assert!(context.diagnostics().is_empty());
+    let text = block_text(&doc.blocks);
+    let order = [
+        "Three Column Review",
+        "COL1-0",
+        "COL1-3",
+        "COL2-0",
+        "COL2-3",
+        "COL3-0",
+        "COL3-3",
+        "Unmatched correspondence footnote",
+    ];
+    let mut prev = 0usize;
+    for needle in order {
+        let pos = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{text}"));
+        assert!(pos >= prev, "`{needle}` out of order in:\n{text}");
+        prev = pos;
+    }
+}
+
+#[test]
+fn hostile_dense_vector_rules_stay_bounded_and_fast() {
+    let mut content = String::from("BT /F1 12 Tf 72 700 Td (Survives dense vector art.) Tj ET\n");
+    for i in 0..5000 {
+        let y = 100.0 + (i % 500) as f64;
+        content.push_str(&format!("72 {y} m 540 {y} l S\n"));
+    }
+    for i in 0..2000 {
+        let x = 72.0 + (i % 400) as f64;
+        content.push_str(&format!("{x} 100 30 30 re S\n"));
+    }
+    let pdf = layout_pages_pdf(&[content]);
+    let mut context = Context::pure();
+    let (result, elapsed) = timed_read(&pdf, &mut context);
+    let doc = result.unwrap();
+    assert_within(elapsed, Duration::from_secs(2));
+    assert!(block_text(&doc.blocks).contains("Survives dense vector art."));
+}

@@ -11,15 +11,17 @@
 //! A table scan that the cell budget refuses marks its lines, so no later
 //! scan reads them again.
 
-use weavon_ast::{
-    Attr, Block, Caption, Cell, ColSpec, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
-    Row, Table, TableBody, TableFoot, TableHead,
-};
+use weavon_ast::{Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
 use weavon_core::{Context, Result};
 
-use super::content::{PageContent, TextRun};
+use super::content::{PageContent, PageGraphic, PageRule, TextRun};
+use super::footnotes::{
+    FootnoteEntry, attach_footnotes, is_caption_text, pair_captions, parse_footnotes,
+    split_footnote_lines,
+};
+use super::tables::{TableScan, extract_ruled_tables, scan_whitespace_table};
 use super::tags::tighten;
-use super::text::{Ignore, assemble};
+use super::text::{Ignore, assemble_with_scripts};
 
 /// The characters that start a bullet list item.
 const BULLETS: &[char] = &[
@@ -55,6 +57,14 @@ pub(crate) enum RegionKind {
     Footnote,
 }
 
+/// One recovered block together with its bounding box `[x0, y0, x1, y1]`.
+pub(crate) struct PositionedBlock {
+    /// The recovered Pandoc block.
+    pub(crate) block: Block,
+    /// Bounding box `[x0, y0, x1, y1]` in PDF user space (y increases upward).
+    pub(crate) bbox: [f64; 4],
+}
+
 /// One segmented region of text runs in reading order.
 pub(crate) struct Region<'r> {
     /// Bounding box `[x0, y0, x1, y1]` in PDF user space (y increases upward).
@@ -63,7 +73,6 @@ pub(crate) struct Region<'r> {
     /// Text runs belonging to this region.
     pub(crate) runs: Vec<&'r TextRun>,
     /// Semantic kind of this region.
-    #[allow(dead_code)]
     pub(crate) kind: RegionKind,
 }
 
@@ -71,7 +80,7 @@ pub(crate) struct Region<'r> {
 /// headers or footers across documents with 3 or more pages.
 pub(crate) fn running_header_footer_runs(
     contents: &[PageContent],
-    page_heights: &[f64],
+    page_boxes: &[[f64; 4]],
     body: f64,
 ) -> Vec<std::collections::HashSet<usize>> {
     use std::collections::{HashMap, HashSet};
@@ -88,11 +97,13 @@ pub(crate) fn running_header_footer_runs(
     let bucket_size = (body * 0.9).max(6.0);
 
     for (page_idx, content) in contents.iter().enumerate() {
-        let height = page_heights
+        let [_, box_y0, _, box_y1] = page_boxes
             .get(page_idx)
             .copied()
-            .unwrap_or(792.0)
-            .max(1.0);
+            .unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let y_min = box_y0.min(box_y1);
+        let height = (box_y1 - box_y0).abs().max(1.0);
+
         let mut indexed: Vec<(usize, &TextRun)> = content
             .runs
             .iter()
@@ -114,9 +125,13 @@ pub(crate) fn running_header_footer_runs(
             line_groups.push((run.y, run.font_size, vec![(run_idx, run)]));
         }
 
-        let top_cut = height * 0.88;
-        let bot_cut = height * 0.12;
-        for (y, _size, mut group) in line_groups {
+        let top_cut = y_min + height * 0.88;
+        let bot_cut = y_min + height * 0.12;
+        for (y, size, mut group) in line_groups {
+            // Never strip heading-sized lines or first-page titles.
+            if size > body * 1.15 || (page_idx == 0 && size > body * 1.10) {
+                continue;
+            }
             let band = if y >= top_cut {
                 1u8
             } else if y <= bot_cut {
@@ -134,7 +149,8 @@ pub(crate) fn running_header_footer_runs(
             if norm.is_empty() || norm.chars().count() > 140 {
                 continue;
             }
-            let y_bucket = (y / bucket_size).round() as i32;
+            let rel_y = y - y_min;
+            let y_bucket = (rel_y / bucket_size).round() as i32;
             let run_indices: Vec<usize> = group.into_iter().map(|(idx, _)| idx).collect();
             occurrences
                 .entry((band, y_bucket, norm))
@@ -149,7 +165,18 @@ pub(crate) fn running_header_footer_runs(
         for (page_idx, _) in entries {
             distinct_pages.insert(*page_idx);
         }
-        if distinct_pages.len() >= min_pages {
+        let standard_match = distinct_pages.len() >= min_pages;
+        // On a 3-page paper whose title page (page 0) omits the running header,
+        // pages 1 and 2 carry the identical margin line.
+        let title_page_omit =
+            page_count == 3 && distinct_pages.len() == 2 && !distinct_pages.contains(&0);
+        // Alternating verso/recto headers on 6+ page documents (all even or all odd).
+        let alternating = page_count >= 6
+            && distinct_pages.len() >= 3
+            && distinct_pages.len() * 2 >= page_count.saturating_sub(2)
+            && (distinct_pages.iter().all(|p| p % 2 == 0)
+                || distinct_pages.iter().all(|p| p % 2 == 1));
+        if standard_match || title_page_omit || alternating {
             for (page_idx, run_indices) in entries {
                 ignored[*page_idx].extend(run_indices.iter().copied());
             }
@@ -158,26 +185,101 @@ pub(crate) fn running_header_footer_runs(
     ignored
 }
 
-/// Replaces digits with `#` and collapses whitespace so page numbers
-/// (`"Page 1"`, `"Page 2"`) match across pages.
+/// Returns `true` when `token` (already lowercase ASCII) is a valid canonical
+/// Roman numeral in `1..=3999`.
+fn is_roman_numeral(token: &str) -> bool {
+    if token.is_empty() || token.len() > 12 {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    if !bytes
+        .iter()
+        .all(|&b| matches!(b, b'i' | b'v' | b'x' | b'l' | b'c' | b'd' | b'm'))
+    {
+        return false;
+    }
+    let mut i = 0usize;
+    let mut consume = |patterns: &[&[u8]]| -> bool {
+        for pat in patterns {
+            if bytes[i..].starts_with(pat) {
+                i += pat.len();
+                return true;
+            }
+        }
+        false
+    };
+    let _ = consume(&[b"mmm", b"mm", b"m"]);
+    let _ = consume(&[
+        b"cm", b"dccc", b"dcc", b"dc", b"d", b"cd", b"ccc", b"cc", b"c",
+    ]);
+    let _ = consume(&[
+        b"xc", b"lxxx", b"lxx", b"lx", b"l", b"xl", b"xxx", b"xx", b"x",
+    ]);
+    let _ = consume(&[
+        b"ix", b"viii", b"vii", b"vi", b"v", b"iv", b"iii", b"ii", b"i",
+    ]);
+    i == bytes.len()
+}
+
+/// Normalizes running header/footer text so page numbers match across pages:
+/// contiguous digit runs and standalone Roman numeral page numbers normalize to
+/// `#`, and whitespace is collapsed.
 fn normalize_running_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut collapsed = String::with_capacity(text.len());
     let mut prev_space = true;
+    let mut prev_digit = false;
     for ch in text.chars() {
         if ch.is_whitespace() {
             if !prev_space {
-                out.push(' ');
+                collapsed.push(' ');
                 prev_space = true;
             }
+            prev_digit = false;
         } else if ch.is_ascii_digit() {
-            out.push('#');
+            if !prev_digit {
+                collapsed.push('#');
+                prev_digit = true;
+            }
             prev_space = false;
         } else {
-            out.push(ch.to_ascii_lowercase());
+            collapsed.push(ch.to_ascii_lowercase());
             prev_space = false;
+            prev_digit = false;
         }
     }
-    out.trim_end().to_owned()
+    let collapsed = collapsed.trim_end();
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    // Tokenize on whitespace to normalize standalone Roman numeral page numbers.
+    let tokens: Vec<&str> = collapsed.split(' ').collect();
+    let total = tokens.len();
+    let mut out = Vec::with_capacity(total);
+    for (idx, &tok) in tokens.iter().enumerate() {
+        let stripped = tok.trim_matches(|c: char| {
+            matches!(c, '-' | '–' | '—' | '|' | '/' | '(' | ')' | '[' | ']' | '.')
+        });
+        let prev_is_page_ctx = idx > 0
+            && matches!(
+                tokens[idx - 1],
+                "page" | "p." | "pp." | "-" | "–" | "—" | "|" | "/"
+            );
+        let next_is_page_ctx =
+            idx + 1 < total && matches!(tokens[idx + 1], "-" | "–" | "—" | "|" | "/");
+        if !stripped.is_empty()
+            && is_roman_numeral(stripped)
+            && (total == 1
+                || stripped.len() >= 2
+                || prev_is_page_ctx
+                || next_is_page_ctx
+                || (idx == total - 1 && total <= 6))
+        {
+            out.push(tok.replacen(stripped, "#", 1));
+        } else {
+            out.push(tok.to_owned());
+        }
+    }
+    out.join(" ")
 }
 
 /// Returns `true` when strong RTL script characters outnumber strong LTR
@@ -211,7 +313,7 @@ fn is_mostly_rtl(runs: &[&TextRun]) -> bool {
 }
 
 /// Bounding box `[x0, y0, x1, y1]` of `runs`.
-fn runs_bbox(runs: &[&TextRun]) -> [f64; 4] {
+pub(crate) fn runs_bbox(runs: &[&TextRun]) -> [f64; 4] {
     let mut x0 = f64::INFINITY;
     let mut y0 = f64::INFINITY;
     let mut x1 = f64::NEG_INFINITY;
@@ -229,8 +331,10 @@ fn runs_bbox(runs: &[&TextRun]) -> [f64; 4] {
     }
 }
 
-/// Groups borrowed runs into baseline-sorted lines.
-fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
+/// Groups borrowed runs into baseline-sorted lines, keeping raised small-font
+/// superscript runs attached to their host baseline instead of splitting them
+/// into separate lines.
+pub(crate) fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
     let mut sorted: Vec<&'r TextRun> = runs
         .iter()
         .copied()
@@ -242,7 +346,13 @@ fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
         match lines.last_mut() {
             Some(line) if (line.y - run.y).abs() <= 0.4 * line.size.max(run.font_size).max(0.1) => {
                 line.runs.push(run);
-                line.size = line.size.max(run.font_size);
+                if run.font_size > line.size * 1.12 {
+                    // Dominant body run arrived after a raised superscript run.
+                    line.y = run.y;
+                    line.size = run.font_size;
+                } else {
+                    line.size = line.size.max(run.font_size);
+                }
             }
             _ => lines.push(Line {
                 runs: vec![run],
@@ -253,8 +363,77 @@ fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
             }),
         }
     }
-    for line in &mut lines {
+
+    // Merge orphaned tiny superscript lines into the body line directly beneath
+    // them (for example when a superscript footnote marker rises > 0.4 * size).
+    let mut merged: Vec<Line<'r>> = Vec::with_capacity(lines.len());
+    let mut i = 0usize;
+    while i < lines.len() {
+        if i + 1 < lines.len() {
+            let upper = &lines[i];
+            let lower = &lines[i + 1];
+            let upper_chars: usize = upper
+                .runs
+                .iter()
+                .map(|r| r.text.trim().chars().count())
+                .sum();
+            let all_small = upper.runs.len() <= 3
+                && upper_chars > 0
+                && upper_chars <= 6
+                && upper.runs.iter().all(|r| r.font_size <= 0.85 * lower.size);
+            let dy = upper.y - lower.y;
+            let lower_x0 = lower.runs.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
+            let lower_x1 = lower
+                .runs
+                .iter()
+                .map(|r| r.end_x.max(r.x))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let within_x = upper
+                .runs
+                .iter()
+                .all(|r| r.x >= lower_x0 - lower.size && r.end_x <= lower_x1 + 2.0 * lower.size);
+            if all_small && dy > 0.08 * lower.size && dy <= 0.90 * lower.size && within_x {
+                let mut combined = lines[i + 1].runs.clone();
+                combined.extend(upper.runs.iter().copied());
+                merged.push(Line {
+                    runs: combined,
+                    y: lower.y,
+                    x0: lower.x0,
+                    size: lower.size,
+                    spans: Vec::new(),
+                });
+                i += 2;
+                continue;
+            }
+        }
+        let cur = &lines[i];
+        merged.push(Line {
+            runs: cur.runs.clone(),
+            y: cur.y,
+            x0: cur.x0,
+            size: cur.size,
+            spans: Vec::new(),
+        });
+        i += 1;
+    }
+
+    for line in &mut merged {
         line.runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        // Anchor baseline y to the dominant non-superscript runs of the line.
+        let max_size = line.runs.iter().map(|r| r.font_size).fold(0.0f64, f64::max);
+        if max_size > 0.0 {
+            line.size = max_size;
+            let mut best_len = 0usize;
+            for r in &line.runs {
+                if r.font_size >= max_size * 0.90 {
+                    let len = r.text.trim().chars().count();
+                    if len > best_len {
+                        best_len = len;
+                        line.y = r.y;
+                    }
+                }
+            }
+        }
         line.x0 = line.runs[0].x;
         let mut start = 0;
         for index in 1..line.runs.len() {
@@ -266,11 +445,11 @@ fn lines_of_refs<'r>(runs: &[&'r TextRun]) -> Vec<Line<'r>> {
         }
         line.spans.push(start..line.runs.len());
     }
-    lines
+    merged
 }
 
 /// Computes the median vertical pitch between consecutive lines.
-fn median_line_pitch(lines: &[Line<'_>], body: f64) -> f64 {
+pub(crate) fn median_line_pitch(lines: &[Line<'_>], body: f64) -> f64 {
     let mut deltas: Vec<f64> = lines
         .windows(2)
         .map(|pair| pair[0].y - pair[1].y)
@@ -418,13 +597,15 @@ fn find_vertical_cut(runs: &[&TextRun], body: f64) -> Option<f64> {
     }
 }
 
-/// Detects a primary vertical gutter that covers `>= 60%` of the page height
-/// even when full-width lines (titles, abstracts, figures) cross it above or
-/// below. Returns `(cut_x, y_bands)` separating full-width spanning bands from
-/// column bands.
+/// Detects a primary vertical gutter that covers `>= 35%` of the region height
+/// even when full-width lines (titles, abstracts, figures) or wide graphics
+/// cross it above, between, or below column zones. Returns horizontal bands in
+/// top-to-bottom order separating full-width bands from column bands.
 fn find_spanning_band_split<'r>(
     runs: &[&'r TextRun],
     lines: &[Line<'r>],
+    graphics: &[PageGraphic],
+    media_box: [f64; 4],
     body: f64,
 ) -> Option<Vec<Vec<&'r TextRun>>> {
     if lines.len() < 5 {
@@ -471,6 +652,9 @@ fn find_spanning_band_split<'r>(
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
     ranked.truncate(4);
 
+    let full_w = (media_box[2] - media_box[0]).abs().max(page_w);
+    let full_h = (media_box[3] - media_box[1]).abs().max(page_h);
+
     let mut best_cut: Option<(f64, usize)> = None;
     for (_, cut_x) in ranked {
         // Check how many lines have NO run crossing `cut_x` (with half-gutter margin).
@@ -492,31 +676,60 @@ fn find_spanning_band_split<'r>(
                 clear_y_max = clear_y_max.max(line.y + line.size);
             }
         }
-        if spanning_lines == 0 || clear_lines < 4 {
+        let spanning_graphic = graphics.iter().any(|g| {
+            let gw = g.bbox[2] - g.bbox[0];
+            let gh = g.bbox[3] - g.bbox[1];
+            !(gw >= 0.90 * full_w && gh >= 0.90 * full_h)
+                && g.bbox[0] < cut_x - half
+                && g.bbox[2] > cut_x + half
+                && g.bbox[1] > bbox[1]
+                && g.bbox[3] < bbox[3]
+        });
+        if (spanning_lines == 0 && !spanning_graphic) || clear_lines < 4 {
             continue;
         }
         let clear_frac = (clear_y_max - clear_y_min).max(0.0) / page_h;
-        if clear_frac >= 0.60 && best_cut.is_none_or(|(_, best_count)| clear_lines > best_count) {
+        if clear_frac >= 0.35 && best_cut.is_none_or(|(_, best_count)| clear_lines > best_count) {
             best_cut = Some((cut_x, clear_lines));
         }
     }
 
     let (cut_x, _) = best_cut?;
     let half = min_gutter * 0.5;
-    // Partition lines in top-to-bottom order into contiguous full-width vs non-crossing bands.
-    let mut bands: Vec<(bool, Vec<&'r TextRun>)> = Vec::new();
+    // Collect Y intervals of full-width non-background graphics crossing `cut_x`.
+    let graphic_barriers: Vec<(f64, f64)> = graphics
+        .iter()
+        .filter(|g| {
+            let gw = g.bbox[2] - g.bbox[0];
+            let gh = g.bbox[3] - g.bbox[1];
+            !(gw >= 0.90 * full_w && gh >= 0.90 * full_h)
+                && g.bbox[0] < cut_x - half
+                && g.bbox[2] > cut_x + half
+        })
+        .map(|g| (g.bbox[1], g.bbox[3]))
+        .collect();
+
+    // Partition lines in top-to-bottom order into contiguous full-width vs non-crossing bands,
+    // also breaking non-crossing bands when a full-width graphic sits vertically between them.
+    let mut bands: Vec<(bool, f64, Vec<&'r TextRun>)> = Vec::new();
     for line in lines {
         let crosses = line
             .runs
             .iter()
             .any(|r| r.x < cut_x + half && r.end_x > cut_x - half);
-        if let Some((last_crosses, last_runs)) = bands.last_mut()
-            && *last_crosses == crosses
-        {
-            last_runs.extend(line.runs.iter().copied());
-            continue;
+        if let Some((last_crosses, last_y, last_runs)) = bands.last_mut() {
+            let graphic_between = !crosses
+                && !*last_crosses
+                && graphic_barriers
+                    .iter()
+                    .any(|&(gy0, gy1)| gy1 < *last_y && gy0 > line.y + line.size);
+            if *last_crosses == crosses && !graphic_between {
+                *last_y = line.y;
+                last_runs.extend(line.runs.iter().copied());
+                continue;
+            }
         }
-        bands.push((crosses, line.runs.clone()));
+        bands.push((crosses, line.y, line.runs.clone()));
     }
     if bands.len() <= 1 {
         return None;
@@ -524,18 +737,22 @@ fn find_spanning_band_split<'r>(
     // Verify at least one non-crossing band actually splits into prose columns!
     let has_column_band = bands
         .iter()
-        .any(|(crosses, band_runs)| !*crosses && find_vertical_cut(band_runs, body).is_some());
+        .any(|(crosses, _, band_runs)| !*crosses && find_vertical_cut(band_runs, body).is_some());
     if !has_column_band {
         return None;
     }
-    Some(bands.into_iter().map(|(_, r)| r).collect())
+    Some(bands.into_iter().map(|(_, _, r)| r).collect())
 }
 
-/// Finds a clean horizontal whitespace gap (`>= 1.5 * line_pitch`) that splits
-/// `runs` into top and bottom sub-regions when it separates a column zone from
-/// a non-column zone (or a footnote block). Evaluates at most the 3 largest
-/// gaps so total work stays O(N log N) per recursion level.
-fn find_horizontal_cut(runs: &[&TextRun], lines: &[Line<'_>], body: f64) -> Option<f64> {
+/// Finds a clean horizontal whitespace gap (`>= 1.5 * line_pitch`) or footnote
+/// separator rule that splits `runs` into top and bottom sub-regions when it
+/// separates a column zone from a non-column zone (or a footnote block).
+fn find_horizontal_cut(
+    runs: &[&TextRun],
+    lines: &[Line<'_>],
+    rules: &[PageRule],
+    body: f64,
+) -> Option<f64> {
     if lines.len() < 3 {
         return None;
     }
@@ -548,6 +765,37 @@ fn find_horizontal_cut(runs: &[&TextRun], lines: &[Line<'_>], body: f64) -> Opti
         cur_max = cur_max.max(lines[idx].size);
         suffix_max_size[idx] = cur_max;
     }
+
+    // When the whole region already has a clean prose gutter, the columns
+    // continue across the gap: cut vertically into columns first so per-column
+    // footnotes and small tables stay inside their own column.
+    let mut whole_has_columns: Option<bool> = None;
+
+    // Check for a horizontal footnote separator rule in the lower portion of the region.
+    let bbox = runs_bbox(runs);
+    let reg_h = (bbox[3] - bbox[1]).max(1.0);
+    for rule in rules {
+        if !rule.horizontal {
+            continue;
+        }
+        if rule.x1 - rule.x0 < 20.0
+            || rule.x1 < bbox[0] - 10.0
+            || rule.x0 > bbox[2] + 10.0
+            || rule.y0 > bbox[3] - 0.25 * reg_h
+            || rule.y0 < bbox[1]
+        {
+            continue;
+        }
+        if let Some(idx) = lines.iter().position(|l| l.y < rule.y0)
+            && idx >= 1
+            && suffix_max_size[idx] <= body * 0.90
+            && suffix_max_size[idx] > 0.0
+            && !*whole_has_columns.get_or_insert_with(|| find_vertical_cut(runs, body).is_some())
+        {
+            return Some(rule.y0);
+        }
+    }
+
     // Collect gaps >= min_gap and inspect only the top 3 largest gaps.
     let mut gaps: Vec<(f64, usize)> = Vec::new();
     for idx in 1..lines.len() {
@@ -562,14 +810,12 @@ fn find_horizontal_cut(runs: &[&TextRun], lines: &[Line<'_>], body: f64) -> Opti
     gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
     gaps.truncate(3);
 
-    // When the whole region already has a clean prose gutter, the columns
-    // continue across the gap: a band with only a small table or a few
-    // lines on one side must not cut the columns into interleaved bands.
-    let mut whole_has_columns: Option<bool> = None;
     for (_, idx) in gaps {
         let cut_y = (lines[idx - 1].y + lines[idx].y) * 0.5;
         let bottom_is_footnote = suffix_max_size[idx] <= body * 0.88 && suffix_max_size[idx] > 0.0;
-        if bottom_is_footnote {
+        if bottom_is_footnote
+            && !*whole_has_columns.get_or_insert_with(|| find_vertical_cut(runs, body).is_some())
+        {
             return Some(cut_y);
         }
         let top: Vec<&TextRun> = runs.iter().copied().filter(|r| r.y >= cut_y).collect();
@@ -579,29 +825,56 @@ fn find_horizontal_cut(runs: &[&TextRun], lines: &[Line<'_>], body: f64) -> Opti
         }
         let top_cols = find_vertical_cut(&top, body).is_some();
         let bot_cols = find_vertical_cut(&bottom, body).is_some();
-        if top_cols != bot_cols
-            && !*whole_has_columns.get_or_insert_with(|| find_vertical_cut(runs, body).is_some())
-        {
-            return Some(cut_y);
+        if top_cols != bot_cols {
+            let whole =
+                *whole_has_columns.get_or_insert_with(|| find_vertical_cut(runs, body).is_some());
+            // Also allow cutting a top title banner above a 3-column body even
+            // when a short centered title sits inside the middle column track.
+            let top_is_banner_title = !top_cols
+                && bot_cols
+                && idx <= 4
+                && lines[..idx].iter().any(|l| l.size >= body * 1.25);
+            if !whole || top_is_banner_title {
+                return Some(cut_y);
+            }
         }
     }
     None
 }
 
-/// Recursively segments page runs into reading-order regions via XY-cut.
-pub(crate) fn segment_regions<'r>(
+/// Recursively segments page runs into reading-order regions via XY-cut,
+/// incorporating vector rules and full-width graphic barriers.
+pub(crate) fn segment_regions_with_layout<'r>(
     runs: &[&'r TextRun],
+    rules: &[PageRule],
+    graphics: &[PageGraphic],
+    media_box: [f64; 4],
     body: f64,
     rtl: bool,
     context: &Context,
 ) -> Result<Vec<Region<'r>>> {
     let mut out = Vec::new();
-    segment_rec(runs, body, rtl, 0, RegionKind::FullWidth, context, &mut out)?;
+    segment_rec(
+        runs,
+        rules,
+        graphics,
+        media_box,
+        body,
+        rtl,
+        0,
+        RegionKind::FullWidth,
+        context,
+        &mut out,
+    )?;
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn segment_rec<'r>(
     runs: &[&'r TextRun],
+    rules: &[PageRule],
+    graphics: &[PageGraphic],
+    media_box: [f64; 4],
     body: f64,
     rtl: bool,
     depth: usize,
@@ -624,12 +897,16 @@ fn segment_rec<'r>(
 
     let lines = lines_of_refs(runs);
 
-    // 1. If full-width lines sit above/below a clean vertical gutter, split into
-    //    horizontal bands first so titles/abstracts read before columns.
-    if let Some(bands) = find_spanning_band_split(runs, &lines, body) {
+    // 1. If full-width lines or graphics sit above/between/below a clean
+    //    vertical gutter, split into horizontal bands first so titles/abstracts
+    //    and mid-page full-width figures read in true order.
+    if let Some(bands) = find_spanning_band_split(runs, &lines, graphics, media_box, body) {
         for band in bands {
             segment_rec(
                 &band,
+                rules,
+                graphics,
+                media_box,
                 body,
                 rtl,
                 depth + 1,
@@ -643,19 +920,41 @@ fn segment_rec<'r>(
 
     // 2. Clean horizontal split separating a column zone from a single-column zone
     //    or separating small-print footnotes at the bottom.
-    if let Some(cut_y) = find_horizontal_cut(runs, &lines, body) {
+    if let Some(cut_y) = find_horizontal_cut(runs, &lines, rules, body) {
         let top: Vec<&TextRun> = runs.iter().copied().filter(|r| r.y >= cut_y).collect();
         let bottom: Vec<&TextRun> = runs.iter().copied().filter(|r| r.y < cut_y).collect();
         let bottom_kind = if bottom
             .iter()
-            .all(|r| r.font_size <= body * 0.88 && r.font_size > 0.0)
+            .all(|r| r.font_size <= body * 0.90 && r.font_size > 0.0)
         {
             RegionKind::Footnote
         } else {
             kind
         };
-        segment_rec(&top, body, rtl, depth + 1, kind, context, out)?;
-        segment_rec(&bottom, body, rtl, depth + 1, bottom_kind, context, out)?;
+        segment_rec(
+            &top,
+            rules,
+            graphics,
+            media_box,
+            body,
+            rtl,
+            depth + 1,
+            kind,
+            context,
+            out,
+        )?;
+        segment_rec(
+            &bottom,
+            rules,
+            graphics,
+            media_box,
+            body,
+            rtl,
+            depth + 1,
+            bottom_kind,
+            context,
+            out,
+        )?;
         return Ok(());
     }
 
@@ -674,6 +973,9 @@ fn segment_rec<'r>(
         if rtl {
             segment_rec(
                 &right,
+                rules,
+                graphics,
+                media_box,
                 body,
                 rtl,
                 depth + 1,
@@ -683,6 +985,9 @@ fn segment_rec<'r>(
             )?;
             segment_rec(
                 &left,
+                rules,
+                graphics,
+                media_box,
                 body,
                 rtl,
                 depth + 1,
@@ -693,6 +998,9 @@ fn segment_rec<'r>(
         } else {
             segment_rec(
                 &left,
+                rules,
+                graphics,
+                media_box,
                 body,
                 rtl,
                 depth + 1,
@@ -702,6 +1010,9 @@ fn segment_rec<'r>(
             )?;
             segment_rec(
                 &right,
+                rules,
+                graphics,
+                media_box,
                 body,
                 rtl,
                 depth + 1,
@@ -752,17 +1063,17 @@ pub(crate) fn body_size(contents: &[PageContent]) -> f64 {
 }
 
 /// One line of text.
-struct Line<'r> {
-    runs: Vec<&'r TextRun>,
-    y: f64,
-    x0: f64,
-    size: f64,
+pub(crate) struct Line<'r> {
+    pub(crate) runs: Vec<&'r TextRun>,
+    pub(crate) y: f64,
+    pub(crate) x0: f64,
+    pub(crate) size: f64,
     /// The column spans: each is a range of `runs`.
-    spans: Vec<std::ops::Range<usize>>,
+    pub(crate) spans: Vec<std::ops::Range<usize>>,
 }
 
-impl Line<'_> {
-    fn text(&self) -> String {
+impl<'r> Line<'r> {
+    pub(crate) fn text(&self) -> String {
         self.runs
             .iter()
             .map(|run| run.text.as_str())
@@ -770,24 +1081,76 @@ impl Line<'_> {
             .join(" ")
     }
 
-    fn bold(&self) -> bool {
+    pub(crate) fn bold(&self) -> bool {
         self.runs
             .iter()
             .all(|run| run.bold || run.text.trim().is_empty())
     }
 
-    fn monospace(&self) -> bool {
+    pub(crate) fn monospace(&self) -> bool {
         self.runs
             .iter()
             .all(|run| run.monospace || run.text.trim().is_empty())
     }
 
-    fn span_start(&self, index: usize) -> f64 {
+    pub(crate) fn span_start(&self, index: usize) -> f64 {
         self.runs[self.spans[index].start].x
     }
 
-    fn span_end(&self, index: usize) -> f64 {
+    pub(crate) fn span_end(&self, index: usize) -> f64 {
         self.runs[self.spans[index].end - 1].end_x
+    }
+
+    /// Returns `true` when `run` is a raised superscript relative to this line's
+    /// dominant baseline and font size.
+    pub(crate) fn is_superscript(&self, run: &TextRun) -> bool {
+        let size = self.size.max(0.1);
+        let rise = run.y - self.y;
+        (rise > 0.12 * size && run.font_size <= 0.88 * size) || rise > 0.22 * size
+    }
+
+    /// Returns this line's runs paired with their superscript flags.
+    pub(crate) fn tagged_runs(&self) -> Vec<(&'r TextRun, bool)> {
+        self.runs
+            .iter()
+            .copied()
+            .map(|run| (run, self.is_superscript(run)))
+            .collect()
+    }
+
+    /// Returns the runs of column span `span_idx` paired with their superscript
+    /// flags.
+    pub(crate) fn tagged_span_runs(&self, span_idx: usize) -> Vec<(&'r TextRun, bool)> {
+        self.runs[self.spans[span_idx].clone()]
+            .iter()
+            .copied()
+            .map(|run| (run, self.is_superscript(run)))
+            .collect()
+    }
+
+    /// Bounding box `[x0, y0, x1, y1]` of this line.
+    fn bbox(&self) -> [f64; 4] {
+        runs_bbox(&self.runs)
+    }
+}
+
+/// Computes the union bounding box of a contiguous slice of lines.
+fn lines_bbox(lines: &[Line<'_>]) -> [f64; 4] {
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for line in lines {
+        let b = line.bbox();
+        x0 = x0.min(b[0]);
+        y0 = y0.min(b[1]);
+        x1 = x1.max(b[2]);
+        y1 = y1.max(b[3]);
+    }
+    if !x0.is_finite() {
+        [0.0, 0.0, 0.0, 0.0]
+    } else {
+        [x0, y0, x1, y1]
     }
 }
 
@@ -852,6 +1215,7 @@ fn strip_marker(inlines: &mut Vec<Inline>) {
 
 struct Reader<'l, 'r> {
     lines: &'l [Line<'r>],
+    rules: &'l [PageRule],
     body: f64,
     /// The largest baseline distance between two lines of a paragraph.
     paragraph_gap: f64,
@@ -860,17 +1224,6 @@ struct Reader<'l, 'r> {
     /// budget refused read them.
     no_table_until: usize,
     context: &'l Context,
-}
-
-/// The result of a table scan.
-enum Scan {
-    /// A table and its number of lines.
-    Table(Block, usize),
-    /// No table starts at the line.
-    None,
-    /// The lines from the start to this index have aligned columns, but
-    /// the table needs more cells than the budget has.
-    Refused(usize),
 }
 
 /// Returns the blocks of one untagged page. `body` is the body font size
@@ -883,20 +1236,35 @@ pub(crate) fn page_blocks(
     cells_left: &mut usize,
     context: &Context,
 ) -> Result<Vec<Block>> {
-    page_blocks_filtered(runs, None, body, cells_left, context)
+    let content = PageContent {
+        runs: runs.to_vec(),
+        ..PageContent::default()
+    };
+    page_blocks_content(
+        &content,
+        [0.0, 0.0, 612.0, 792.0],
+        None,
+        body,
+        cells_left,
+        context,
+    )
 }
 
 /// Returns the blocks of one untagged page after skipping any run indices in
-/// `ignored` and segmenting multi-column regions into reading order.
-pub(crate) fn page_blocks_filtered(
-    runs: &[TextRun],
+/// `ignored`, segmenting multi-column regions into reading order, recovering
+/// ruled and whitespace-aligned merged-cell tables, pairing figure/table
+/// captions, and reattaching footnotes.
+pub(crate) fn page_blocks_content(
+    content: &PageContent,
+    media_box: [f64; 4],
     ignored: Option<&std::collections::HashSet<usize>>,
     body: f64,
     cells_left: &mut usize,
     context: &Context,
 ) -> Result<Vec<Block>> {
     context.check_deadline()?;
-    let active: Vec<&TextRun> = runs
+    let active: Vec<&TextRun> = content
+        .runs
         .iter()
         .enumerate()
         .filter(|(idx, run)| {
@@ -910,34 +1278,86 @@ pub(crate) fn page_blocks_filtered(
         return Ok(Vec::new());
     }
     let rtl = is_mostly_rtl(&active);
-    let regions = segment_regions(&active, body, rtl, context)?;
-    let mut out = Vec::new();
+    let regions = segment_regions_with_layout(
+        &active,
+        &content.rules,
+        &content.graphics,
+        media_box,
+        body,
+        rtl,
+        context,
+    )?;
+
+    let mut positioned: Vec<PositionedBlock> = Vec::new();
+    let mut page_footnotes: Vec<FootnoteEntry> = Vec::new();
+
     for region in &regions {
-        let lines = lines_of_refs(&region.runs);
-        if lines.is_empty() {
-            continue;
-        }
-        let mut deltas: Vec<f64> = lines
-            .windows(2)
-            .map(|pair| pair[0].y - pair[1].y)
-            .filter(|delta| *delta > 0.0 && *delta < 3.0 * body)
+        let (ruled_tables, consumed) =
+            extract_ruled_tables(&region.runs, &content.rules, body, cells_left, context)?;
+        let remaining_runs: Vec<&TextRun> = region
+            .runs
+            .iter()
+            .copied()
+            .zip(&consumed)
+            .filter_map(|(r, &used)| (!used).then_some(r))
             .collect();
-        deltas.sort_by(f64::total_cmp);
-        let median = deltas.get(deltas.len() / 2).copied();
-        let paragraph_gap = match median {
-            Some(median) => (1.3 * median).min(1.55 * body).max(1.1 * body),
-            None => 1.55 * body,
-        };
-        let mut reader = Reader {
-            lines: &lines,
+
+        let lines = lines_of_refs(&remaining_runs);
+        let (body_lines, footnote_lines) = split_footnote_lines(
+            lines,
+            &content.rules,
             body,
-            paragraph_gap,
-            cells_left,
-            no_table_until: 0,
-            context,
-        };
-        out.extend(reader.blocks()?);
+            region.kind == RegionKind::Footnote,
+        );
+        if !footnote_lines.is_empty() {
+            page_footnotes.extend(parse_footnotes(&footnote_lines));
+        }
+
+        let mut region_blocks: Vec<PositionedBlock> = Vec::new();
+        if !body_lines.is_empty() {
+            let mut deltas: Vec<f64> = body_lines
+                .windows(2)
+                .map(|pair| pair[0].y - pair[1].y)
+                .filter(|delta| *delta > 0.0 && *delta < 3.0 * body)
+                .collect();
+            deltas.sort_by(f64::total_cmp);
+            let median = deltas.get(deltas.len() / 2).copied();
+            let paragraph_gap = match median {
+                Some(median) => (1.3 * median).min(1.55 * body).max(1.1 * body),
+                None => 1.55 * body,
+            };
+            let mut reader = Reader {
+                lines: &body_lines,
+                rules: &content.rules,
+                body,
+                paragraph_gap,
+                cells_left,
+                no_table_until: 0,
+                context,
+            };
+            region_blocks = reader.blocks()?;
+        }
+
+        if !ruled_tables.is_empty() {
+            for rt in ruled_tables {
+                region_blocks.push(PositionedBlock {
+                    block: rt.block,
+                    bbox: rt.bbox,
+                });
+            }
+            // Keep blocks inside this single column/band in strict top-to-bottom order.
+            region_blocks.sort_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
+        }
+        positioned.extend(region_blocks);
     }
+
+    // Pair nearby `Table N:` captions and `Figure N:` / `Fig. N.` captions with
+    // extracted tables and image/graphic bounding boxes.
+    pair_captions(&mut positioned, &content.graphics, media_box, body);
+
+    let mut out: Vec<Block> = positioned.into_iter().map(|pb| pb.block).collect();
+    // Reattach footnotes to matching inline references on the page as Inline::Note.
+    attach_footnotes(&mut out, page_footnotes);
     Ok(out)
 }
 
@@ -951,7 +1371,7 @@ impl Reader<'_, '_> {
 
     fn heading_level(&self, line: &Line<'_>) -> Option<i64> {
         let text = line.text();
-        if text.chars().count() > 200 || marker(&text).is_some() {
+        if text.chars().count() > 200 || marker(&text).is_some() || is_caption_text(&text) {
             return None;
         }
         let ratio = line.size / self.body.max(0.1);
@@ -966,7 +1386,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn blocks(&mut self) -> Result<Vec<Block>> {
+    fn blocks(&mut self) -> Result<Vec<PositionedBlock>> {
         let mut out = Vec::new();
         let mut index = 0;
         let mut steps = 0usize;
@@ -976,14 +1396,21 @@ impl Reader<'_, '_> {
                 self.context.check_deadline()?;
             }
             if index >= self.no_table_until {
-                match self.table(index) {
-                    Scan::Table(block, count) => {
-                        out.push(block);
+                match scan_whitespace_table(
+                    self.lines,
+                    index,
+                    self.body,
+                    self.rules,
+                    self.cells_left,
+                ) {
+                    TableScan::Table(block, count) => {
+                        let bbox = lines_bbox(&self.lines[index..index + count]);
+                        out.push(PositionedBlock { block, bbox });
                         index += count;
                         continue;
                     }
-                    Scan::Refused(end) => self.no_table_until = end,
-                    Scan::None => {}
+                    TableScan::Refused(end) => self.no_table_until = end,
+                    TableScan::None => {}
                 }
             }
             let line = &self.lines[index];
@@ -1001,6 +1428,13 @@ impl Reader<'_, '_> {
         Ok(out)
     }
 
+    fn tagged_runs(&self, lines: std::ops::Range<usize>) -> Vec<(&TextRun, bool)> {
+        self.lines[lines]
+            .iter()
+            .flat_map(Line::tagged_runs)
+            .collect()
+    }
+
     fn runs(&self, lines: std::ops::Range<usize>) -> Vec<&TextRun> {
         self.lines[lines]
             .iter()
@@ -1008,7 +1442,7 @@ impl Reader<'_, '_> {
             .collect()
     }
 
-    fn code(&self, start: usize, out: &mut Vec<Block>) -> usize {
+    fn code(&self, start: usize, out: &mut Vec<PositionedBlock>) -> usize {
         let mut end = start + 1;
         while end < self.lines.len()
             && self.lines[end].monospace()
@@ -1042,11 +1476,14 @@ impl Reader<'_, '_> {
                 previous = Some(run);
             }
         }
-        out.push(Block::code_block(Attr::default(), text.into()));
+        out.push(PositionedBlock {
+            block: Block::code_block(Attr::default(), text.into()),
+            bbox: lines_bbox(&self.lines[start..end]),
+        });
         end - start
     }
 
-    fn heading(&self, start: usize, level: i64, out: &mut Vec<Block>) -> usize {
+    fn heading(&self, start: usize, level: i64, out: &mut Vec<PositionedBlock>) -> usize {
         let mut end = start + 1;
         while end < self.lines.len()
             && end - start < 3
@@ -1056,15 +1493,19 @@ impl Reader<'_, '_> {
         {
             end += 1;
         }
-        let runs = self.runs(start..end);
-        let inlines = assemble(&runs, Ignore::uniform(&runs));
+        let plain = self.runs(start..end);
+        let tagged = self.tagged_runs(start..end);
+        let inlines = assemble_with_scripts(&tagged, Ignore::uniform(&plain));
         if !inlines.is_empty() {
-            out.push(Block::header(level, Attr::default(), inlines));
+            out.push(PositionedBlock {
+                block: Block::header(level, Attr::default(), inlines),
+                bbox: lines_bbox(&self.lines[start..end]),
+            });
         }
         end - start
     }
 
-    fn list(&self, start: usize, first: Marker, out: &mut Vec<Block>) -> usize {
+    fn list(&self, start: usize, first: Marker, out: &mut Vec<PositionedBlock>) -> usize {
         let ordered = matches!(first, Marker::Number(..));
         let mut items: Vec<std::ops::Range<usize>> = Vec::new();
         let mut index = start;
@@ -1097,13 +1538,14 @@ impl Reader<'_, '_> {
         let mut bodies: Vec<Vec<Block>> = items
             .iter()
             .map(|range| {
-                let mut inlines = assemble(&self.runs(range.clone()), Ignore::default());
+                let mut inlines =
+                    assemble_with_scripts(&self.tagged_runs(range.clone()), Ignore::default());
                 strip_marker(&mut inlines);
                 vec![Block::Para(inlines)]
             })
             .collect();
         tighten(&mut bodies);
-        out.push(match first {
+        let block = match first {
             Marker::Number(start_number, delim) => Block::ordered_list(
                 ListAttributes {
                     start: start_number,
@@ -1113,6 +1555,10 @@ impl Reader<'_, '_> {
                 bodies,
             ),
             Marker::Bullet => Block::BulletList(bodies),
+        };
+        out.push(PositionedBlock {
+            block,
+            bbox: lines_bbox(&self.lines[start..index]),
         });
         index - start
     }
@@ -1124,7 +1570,7 @@ impl Reader<'_, '_> {
         delta > 0.0 && delta <= 2.0 * self.paragraph_gap
     }
 
-    fn paragraph(&self, start: usize, out: &mut Vec<Block>) -> usize {
+    fn paragraph(&self, start: usize, out: &mut Vec<PositionedBlock>) -> usize {
         let mut end = start + 1;
         while end < self.lines.len() {
             let next = &self.lines[end];
@@ -1135,104 +1581,21 @@ impl Reader<'_, '_> {
                 || next.monospace()
                 || self.heading_level(next).is_some()
                 || marker(&next.text()).is_some()
+                || is_caption_text(&next.text())
                 || next.spans.len() > 1
             {
                 break;
             }
             end += 1;
         }
-        let inlines = assemble(&self.runs(start..end), Ignore::default());
+        let inlines = assemble_with_scripts(&self.tagged_runs(start..end), Ignore::default());
         if !inlines.is_empty() {
-            out.push(Block::Para(inlines));
+            out.push(PositionedBlock {
+                block: Block::Para(inlines),
+                bbox: lines_bbox(&self.lines[start..end]),
+            });
         }
         end - start
-    }
-
-    /// Returns a table that starts at line `start`, and the number of
-    /// lines, when two or more lines have the same aligned columns. A
-    /// table that needs more cells than the budget has gives the end of
-    /// its lines, so the caller does not scan them again.
-    fn table(&mut self, start: usize) -> Scan {
-        let first = &self.lines[start];
-        let columns = first.spans.len();
-        if columns < 2 {
-            return Scan::None;
-        }
-        let mut end = start + 1;
-        while end < self.lines.len() {
-            let line = &self.lines[end];
-            let previous = &self.lines[end - 1];
-            if line.spans.len() != columns
-                || previous.y - line.y > 2.5 * line.size.max(previous.size)
-                || !(0..columns).all(|column| {
-                    let start_near = (line.span_start(column) - first.span_start(column)).abs()
-                        <= 2.0 * line.size;
-                    let overlaps = line.span_start(column) < first.span_end(column)
-                        && line.span_end(column) > first.span_start(column);
-                    start_near || overlaps
-                })
-            {
-                break;
-            }
-            end += 1;
-        }
-        let count = end - start;
-        if count < 2 {
-            return Scan::None;
-        }
-        if count * columns > *self.cells_left {
-            return Scan::Refused(end);
-        }
-        *self.cells_left -= count * columns;
-        let header = self.lines[start].bold() && !self.lines[start + 1..end].iter().all(Line::bold);
-        let row = |line: &Line<'_>, header: bool| Row {
-            attr: Attr::default(),
-            cells: line
-                .spans
-                .iter()
-                .map(|span| {
-                    let runs = &line.runs[span.clone()];
-                    let ignore = if header {
-                        Ignore::uniform(runs)
-                    } else {
-                        Ignore::default()
-                    };
-                    let inlines = assemble(runs, ignore);
-                    Cell {
-                        content: if inlines.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![Block::Plain(inlines)]
-                        },
-                        ..Cell::default()
-                    }
-                })
-                .collect(),
-        };
-        let mut rows = self.lines[start..end].iter();
-        let head = if header {
-            rows.next()
-                .map(|line| vec![row(line, true)])
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let body: Vec<Row> = rows.map(|line| row(line, false)).collect();
-        let table = Table {
-            attr: Attr::default(),
-            caption: Caption::default(),
-            col_specs: vec![ColSpec::default(); columns],
-            head: TableHead {
-                attr: Attr::default(),
-                rows: head,
-            },
-            bodies: vec![TableBody {
-                body,
-                ..TableBody::default()
-            }],
-            foot: TableFoot::default(),
-        };
-        Scan::Table(Block::Table(Box::new(table)), count)
     }
 }
 
@@ -1625,8 +1988,8 @@ mod tests {
                 ..PageContent::default()
             })
             .collect();
-        let heights = vec![792.0; 4];
-        let ignored = running_header_footer_runs(&pages, &heights, 10.0);
+        let boxes = vec![[0.0, 0.0, 612.0, 792.0]; 4];
+        let ignored = running_header_footer_runs(&pages, &boxes, 10.0);
         for set in &ignored {
             assert!(set.contains(&0), "running header should be ignored");
             assert!(!set.contains(&1), "body text must be kept");

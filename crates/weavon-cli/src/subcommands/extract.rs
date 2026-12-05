@@ -25,7 +25,7 @@ Usage: weavon extract INPUT [OPTIONS]
 
   -f, --from FORMAT       Set the input format.
   -o, --output PATH       Write the result to PATH.
-      --format FORMAT     Use markdown, json or chunks. The default is markdown.
+  -t, --to, --format FMT  Use markdown, llm-markdown, json or chunks. The default is markdown.
       --max-tokens N      Set the largest chunk size estimate.
       --overlap N         Set the number of tokens that a chunk repeats.
       --clean             Remove markup from the document.
@@ -40,6 +40,7 @@ Usage: weavon extract INPUT [OPTIONS]
 const OPTIONS: &[&str] = &[
     "from",
     "output",
+    "to",
     "format",
     "max-tokens",
     "overlap",
@@ -64,7 +65,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             Arg::Option(name, value) => match name.as_str() {
                 "-f" | "--from" => load.from = Some(args.value(&name, value)?),
                 "-o" | "--output" => output = Some(args.value(&name, value)?),
-                "--format" => format = args.value(&name, value)?,
+                "-t" | "--to" | "--format" => format = args.value(&name, value)?,
                 "--max-tokens" => chunks.max_tokens = args.number(&name, value)?,
                 "--overlap" => chunks.overlap_tokens = args.number(&name, value)?,
                 "--timeout" => timeout = args.number(&name, value)?,
@@ -81,9 +82,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             },
         }
     }
-    if !matches!(format.as_str(), "markdown" | "json" | "chunks") {
+    if !matches!(
+        format.as_str(),
+        "markdown" | "llm-markdown" | "json" | "chunks"
+    ) {
         return Err(Error::Option(
-            "Use markdown, json or chunks with --format.".into(),
+            "Use markdown, llm-markdown, json or chunks with --format.".into(),
         ));
     }
     let input = input.ok_or_else(|| Error::Option("Specify an input for extract.".into()))?;
@@ -115,10 +119,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let result = match format.as_str() {
         "chunks" => chunks_to_jsonl(&chunk_document(&doc, &chunks, &mut context)?),
         "json" => {
-            let markdown = markdown(&doc, load.clean, &mut context)?;
+            let markdown = markdown(&doc, "markdown", load.clean, &mut context)?;
             extraction_json(&doc, &source_format, &markdown, &context)
         }
-        _ => markdown(&doc, load.clean, &mut context)?,
+        "llm-markdown" => markdown(&doc, "llm-markdown", load.clean, &mut context)?,
+        _ => markdown(&doc, "markdown", load.clean, &mut context)?,
     };
     context.check_deadline()?;
     if format != "json" && !context.diagnostics().is_empty() {
@@ -338,7 +343,7 @@ fn command_words(command: &str) -> Result<Vec<Text>> {
     Ok(words)
 }
 
-fn markdown(doc: &Pandoc, clean: bool, context: &mut Context) -> Result<String> {
+fn markdown(doc: &Pandoc, writer_name: &str, clean: bool, context: &mut Context) -> Result<String> {
     let mut copy;
     let doc = if clean {
         doc
@@ -348,10 +353,11 @@ fn markdown(doc: &Pandoc, clean: bool, context: &mut Context) -> Result<String> 
         &copy
     };
     let mode = CompatMode::Native;
-    let writer = formats::writer_with_mode("markdown", mode)
-        .ok_or_else(|| Error::UnknownWriter("markdown".into()))?;
+    let writer = formats::writer_with_mode(writer_name, mode)
+        .ok_or_else(|| Error::UnknownWriter(writer_name.into()))?;
     let mut options = WriterOptions::default();
-    options.extensions = weavon::FormatSpec::parse("markdown").extensions_with_mode(mode)?;
+    options.extensions =
+        formats::format_spec_with_mode(writer_name, mode).extensions_with_mode(mode)?;
     options.wrap_text = weavon::WrapOption::WrapNone;
     let bytes = writer.write(doc, &options, context)?.into_bytes();
     String::from_utf8(bytes)
@@ -478,4 +484,33 @@ fn rows<'a>(w: &mut JsonWriter, rows: impl Iterator<Item = &'a Row>) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_markdown_writer_produces_clean_markdown() {
+        let mut context = Context::pure();
+        context.set_compat_mode(CompatMode::Native);
+        let doc = Pandoc {
+            meta: weavon::ast::Meta::default(),
+            blocks: vec![
+                Block::header(
+                    1,
+                    weavon::ast::Attr::new("sec", vec!["cls".into()], vec![]),
+                    vec![Inline::Str("Title".into())],
+                ),
+                Block::Para(vec![Inline::Str("Body".into())]),
+            ],
+        };
+        let out = markdown(&doc, "llm-markdown", false, &mut context);
+        assert!(out.is_ok(), "{out:?}");
+        if let Ok(rendered) = out {
+            assert!(rendered.contains("# Title"));
+            assert!(!rendered.contains("#sec"));
+            assert!(rendered.contains("Body"));
+        }
+    }
 }
