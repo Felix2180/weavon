@@ -1833,3 +1833,175 @@ fn pptx_edit_keeps_slide_ids_and_core_properties_and_prunes_sections() {
     }
     assert!(!zip.contains("ppt/slides/slide2.xml"));
 }
+
+fn words(text: &str) -> Vec<Inline> {
+    let mut inlines = Vec::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            inlines.push(Inline::Space);
+        }
+        inlines.push(Inline::Str(word.into()));
+    }
+    inlines
+}
+
+fn plain_item(text: &str) -> Vec<Block> {
+    vec![Block::Plain(words(text))]
+}
+
+/// Regression: native mode dropped each shape and table in
+/// `mc:AlternateContent` (the wrapper of math), with all its text.
+#[test]
+fn pptx_native_reads_math_shapes_and_tables() {
+    let x_squared = Inline::Math(MathType::InlineMath, "x^{2}".into());
+    let table = crate::package::table(
+        2,
+        [Row {
+            cells: vec![
+                Cell {
+                    content: vec![Block::Plain(vec![x_squared.clone()])],
+                    ..Cell::default()
+                },
+                Cell {
+                    content: vec![Block::Plain(words("b"))],
+                    ..Cell::default()
+                },
+            ],
+            ..Row::default()
+        }],
+    );
+    let doc = Pandoc {
+        blocks: vec![
+            header(2, "Math"),
+            Block::Para(words("Before math.")),
+            Block::Para(vec![Inline::Math(
+                MathType::DisplayMath,
+                "x^{2} + y^{2} = z^{2}".into(),
+            )]),
+            Block::Para(words("After math.")),
+            header(2, "Table"),
+            table,
+        ],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let slide = String::from_utf8(pptx_parts(&bytes)["ppt/slides/slide1.xml"].clone()).unwrap();
+    assert!(slide.contains("<mc:AlternateContent>"), "{slide}");
+    let read_back = read("pptx", &bytes, &mut native()).unwrap();
+    assert_eq!(read_back.blocks[1..4], doc.blocks[1..4]);
+    let Block::Table(table) = &read_back.blocks[5] else {
+        panic!("Expected a table: {:?}", read_back.blocks)
+    };
+    let cells: Vec<_> = table.bodies[0]
+        .body
+        .iter()
+        .chain(&table.head.rows)
+        .flat_map(|row| row.cells.iter().map(|cell| cell.content.clone()))
+        .collect();
+    assert!(
+        cells.contains(&vec![Block::Plain(vec![x_squared])]),
+        "{cells:?}"
+    );
+    // Compat mode skips the wrapper, as Pandoc 3.13 does.
+    let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
+    assert_eq!(compat.blocks.len(), 2, "{:?}", compat.blocks);
+}
+
+/// Regression: native mode flattened each run to plain text with a space
+/// between runs, and read list items as paragraphs.
+#[test]
+fn pptx_native_keeps_run_formatting_links_and_lists() {
+    let mut first = words("Hello ");
+    first.pop();
+    first.extend([
+        Inline::Emph(words("italic")),
+        Inline::Space,
+        Inline::Str("and".into()),
+        Inline::Space,
+        Inline::Strong(words("bold")),
+        Inline::Space,
+        Inline::code(Attr::default(), "code".into()),
+        Inline::Space,
+        Inline::Strikeout(words("gone")),
+        Inline::Space,
+        Inline::link(
+            Attr::default(),
+            words("a link"),
+            Target::new("https://example.com", ""),
+        ),
+        Inline::Str(".".into()),
+    ]);
+    let doc = Pandoc {
+        blocks: vec![
+            header(2, "Formats"),
+            Block::Para(first),
+            Block::BulletList(vec![
+                vec![
+                    Block::Plain(words("One")),
+                    Block::BulletList(vec![plain_item("Nested item")]),
+                ],
+                plain_item("Two"),
+            ]),
+            Block::ordered_list(
+                ListAttributes {
+                    start: 3,
+                    style: weavon_ast::ListNumberStyle::UpperAlpha,
+                    delim: weavon_ast::ListNumberDelim::OneParen,
+                },
+                vec![plain_item("Third"), plain_item("Fourth")],
+            ),
+        ],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let read_back = read("pptx", &bytes, &mut native()).unwrap();
+    assert_eq!(read_back.blocks[1..], doc.blocks[1..]);
+    // Compat mode keeps the flat text of Pandoc 3.13.
+    let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
+    assert_eq!(
+        compat.blocks[1],
+        para("Hello  italic  and  bold   code   gone   a link .")
+    );
+}
+
+#[test]
+fn pptx_native_reads_slide_jump_links_breaks_and_fallbacks() {
+    let tree = format!(
+        concat!(
+            r#"<p:sp><p:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="self" action="ppaction://hlinksldjump" /></a:rPr><a:t>Back</a:t></a:r>"#,
+            r#"<a:br /><a:r><a:rPr baseline="30000" /><a:t>up</a:t></a:r></a:p></p:txBody></p:sp>"#,
+            r#"<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice Requires="cx1">{unknown}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
+        ),
+        mc = "http://schemas.openxmlformats.org/markup-compatibility/2006",
+        unknown = text_shape("choice"),
+        fallback = text_shape("fallback"),
+    );
+    let mut parts = pptx_parts(&grouped_pptx(&tree));
+    let slide = std::str::from_utf8(&parts["ppt/slides/slide1.xml"])
+        .unwrap()
+        .replace(r#"xmlns:a="#, &format!(r#"xmlns:r="{R}" xmlns:a="#));
+    parts.insert("ppt/slides/slide1.xml".into(), slide.into_bytes());
+    parts.insert(
+        "ppt/slides/_rels/slide1.xml.rels".into(),
+        format!(
+            r#"<Relationships xmlns="{RELS}"><Relationship Id="self" Type="{R}/slide" Target="slide1.xml" /></Relationships>"#
+        )
+        .into_bytes(),
+    );
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let doc = read("pptx", &zip.finish().unwrap(), &mut native()).unwrap();
+    assert_eq!(
+        doc.blocks[1..],
+        [
+            Block::Para(vec![
+                Inline::link(Attr::default(), words("Back"), Target::new("#slide-1", "")),
+                Inline::LineBreak,
+                Inline::Superscript(words("up")),
+            ]),
+            para("fallback"),
+        ]
+    );
+}

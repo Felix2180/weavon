@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use weavon_archive::media::{image_size_and_mime, sanitize_media_path};
@@ -10,7 +11,13 @@ use weavon_core::{
     SlideShadow, SourcePackage,
 };
 
-use crate::package::{A, P, Package, internal_target, rel_attr, rel_index, rel_kind, table};
+use crate::package::{
+    A, P, Package, internal_target, rel_attr, rel_index, rel_kind, table, xml_limits,
+};
+
+mod rich;
+
+use rich::RichText;
 
 const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 
@@ -52,6 +59,23 @@ impl BinaryReader for PptxReader {
             .unwrap_or_else(|| "ppt/presentation.xml".into());
         let presentation = package.xml(&part)?;
         let rels = rel_index(package.relationships(&part)?);
+        let paths = presentation
+            .root
+            .child(P, "sldIdLst")
+            .into_iter()
+            .flat_map(|list| list.children_ns(P, "sldId"))
+            .map(|slide| {
+                rel_attr(slide, "id")
+                    .and_then(|id| rels.get(id))
+                    .and_then(|rel| internal_target(&part, rel))
+                    .ok_or_else(|| package.error("Invalid slide relationship"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let slide_numbers = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.clone(), index + 1))
+            .collect();
         let mut reader = SlideReader {
             package,
             context,
@@ -60,21 +84,12 @@ impl BinaryReader for PptxReader {
             groups: native || options.native_features,
             native,
             preserve_shadow,
+            slide_numbers: Rc::new(slide_numbers),
         };
         let mut blocks = Vec::new();
         let mut slide_shadows = Vec::new();
-        for (number, slide) in presentation
-            .root
-            .child(P, "sldIdLst")
-            .into_iter()
-            .flat_map(|list| list.children_ns(P, "sldId"))
-            .enumerate()
-        {
-            let path = rel_attr(slide, "id")
-                .and_then(|id| rels.get(id))
-                .and_then(|rel| internal_target(&part, rel))
-                .ok_or_else(|| reader.package.error("Invalid slide relationship"))?;
-            let slide = reader.slide(&path, number + 1, &mut blocks)?;
+        for (number, path) in paths.iter().enumerate() {
+            let slide = reader.slide(path, number + 1, &mut blocks)?;
             if let Some(slide) = slide {
                 slide_shadows.push(slide);
             }
@@ -100,9 +115,27 @@ struct SlideReader<'a, 'b> {
     groups: bool,
     native: bool,
     preserve_shadow: bool,
+    /// The slide number for each slide part, for slide-jump links.
+    slide_numbers: Rc<HashMap<String, usize>>,
 }
 
 impl SlideReader<'_, '_> {
+    /// Returns the native-mode text reader for the slide part `path`.
+    fn rich<'r>(
+        &self,
+        path: &'r str,
+        rels: &'r HashMap<String, Relationship>,
+        slides: &'r HashMap<String, usize>,
+    ) -> RichText<'r> {
+        RichText {
+            path,
+            rels,
+            slides,
+            xml_limits: xml_limits(&self.context.limits),
+            max_depth: self.context.limits.max_nesting_depth,
+        }
+    }
+
     fn slide(
         &mut self,
         path: &str,
@@ -132,12 +165,20 @@ impl SlideReader<'_, '_> {
             .as_ref()
             .and_then(|layout| layout.root.child(P, "cSld"))
             .and_then(|slide| slide.attr_unqualified("name"));
-        let title = tree
+        let slides = Rc::clone(&self.slide_numbers);
+        let title_body = tree
             .and_then(|tree| tree.children_ns(P, "sp").find(|shape| is_title(shape)))
-            .and_then(|shape| shape.child(P, "txBody"))
-            .map(body_text)
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| format!("Slide {number}"));
+            .and_then(|shape| shape.child(P, "txBody"));
+        let title = if self.native {
+            title_body.map(|body| self.rich(path, &rels, &slides).line(body))
+        } else {
+            title_body
+                .map(body_text)
+                .filter(|title| !title.is_empty())
+                .map(|title| vec![Inline::Str(title.into())])
+        }
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| vec![Inline::Str(format!("Slide {number}").into())]);
         let start = output.len();
         output.push(Block::header(
             2,
@@ -149,7 +190,7 @@ impl SlideReader<'_, '_> {
                     .map(|name| ("layout".into(), name.into()))
                     .collect(),
             ),
-            vec![Inline::Str(title.into())],
+            title,
         ));
         if let Some(tree) = tree {
             self.shapes(path, &rels, tree, output)?;
@@ -169,7 +210,10 @@ impl SlideReader<'_, '_> {
                 for shape in tree.children_ns(P, "sp").filter(|shape| {
                     placeholder(shape).and_then(|ph| ph.attr_unqualified("type")) == Some("body")
                 }) {
-                    shape_text(shape, &mut content);
+                    if let Some(body) = shape.child(P, "txBody") {
+                        self.rich(path, &rels, &slides)
+                            .body(body, false, &mut content);
+                    }
                 }
             }
             output.push(Block::div(
@@ -199,9 +243,15 @@ impl SlideReader<'_, '_> {
         output: &mut Vec<Block>,
     ) -> Result<()> {
         let groups = self.groups;
-        let multi_column = self.native
+        let native = self.native;
+        let slides = Rc::clone(&self.slide_numbers);
+        let multi_column = native
             && tree
                 .elements()
+                .flat_map(|shape| match rich::chosen_shapes(shape) {
+                    Some(chosen) => chosen.elements().collect(),
+                    None => vec![shape],
+                })
                 .filter_map(body_slot)
                 .collect::<HashSet<_>>()
                 .len()
@@ -215,6 +265,12 @@ impl SlideReader<'_, '_> {
                 open.pop();
                 continue;
             };
+            // Pandoc and PowerPoint put a shape with math in
+            // `mc:AlternateContent`. Compat mode skips it, as Pandoc does.
+            if native && let Some(chosen) = rich::chosen_shapes(shape) {
+                open.push(chosen.elements());
+                continue;
+            }
             if shape.name.ns.as_deref() != Some(P) {
                 continue;
             }
@@ -230,8 +286,13 @@ impl SlideReader<'_, '_> {
             };
             match shape.name.local.as_str() {
                 "grpSp" if groups => open.push(shape.elements()),
-                "sp" if !is_title(shape) && (!self.native || !is_auxiliary_placeholder(shape)) => {
-                    shape_text(shape, target)
+                "sp" if !is_title(shape) && !native => shape_text(shape, target),
+                "sp" if !is_title(shape) && !is_auxiliary_placeholder(shape) => {
+                    if let Some(body) = shape.child(P, "txBody") {
+                        let list_default = is_body_placeholder(shape);
+                        self.rich(path, rels, &slides)
+                            .body(body, list_default, target);
+                    }
                 }
                 "pic" => {
                     if let Some(image) = self.image(path, rels, shape)? {
@@ -246,7 +307,9 @@ impl SlideReader<'_, '_> {
                         continue;
                     };
                     if let Some(table) = data.child(A, "tbl") {
-                        target.push(self.read_table(table)?);
+                        let rich = self.rich(path, rels, &slides);
+                        let block = self.read_table(table, &rich)?;
+                        target.push(block);
                     } else if let Some(ids) = data.child(DGM, "relIds")
                         && let Some(block) = self.diagram(path, rels, ids)?
                     {
@@ -321,7 +384,7 @@ impl SlideReader<'_, '_> {
         )))
     }
 
-    fn read_table(&mut self, element: &XmlElement) -> Result<Block> {
+    fn read_table(&mut self, element: &XmlElement, rich: &RichText<'_>) -> Result<Block> {
         let grid_width = element
             .child(A, "tblGrid")
             .map_or(0, |grid| grid.children_ns(A, "gridCol").count());
@@ -353,7 +416,10 @@ impl SlideReader<'_, '_> {
                     .map(|cell| Cell {
                         col_span: cell_span(cell, "gridSpan", width),
                         row_span: cell_span(cell, "rowSpan", height),
-                        ..plain_cell(cell.child(A, "txBody").map_or_else(String::new, body_text))
+                        content: cell
+                            .child(A, "txBody")
+                            .map_or_else(Vec::new, |body| rich.cell(body)),
+                        ..Cell::default()
                     })
                     .collect(),
                 ..Row::default()
@@ -549,6 +615,13 @@ fn body_slot(shape: &XmlElement) -> Option<&str> {
         None => ph.attr_unqualified("idx"),
         _ => None,
     }
+}
+
+/// Returns `true` for a body placeholder: its paragraphs inherit the bullets
+/// of the layout.
+fn is_body_placeholder(shape: &XmlElement) -> bool {
+    placeholder(shape)
+        .is_some_and(|ph| matches!(ph.attr_unqualified("type"), None | Some("body" | "obj")))
 }
 
 fn is_auxiliary_placeholder(shape: &XmlElement) -> bool {
