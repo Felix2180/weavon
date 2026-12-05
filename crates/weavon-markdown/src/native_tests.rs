@@ -690,8 +690,10 @@ fn obsidian_extensions_is_markdown_with_the_obsidian_set() {
     assert!(
         default_extensions("markdown")
             .iter()
+            .filter(|e| *e != Extension::BlankBeforeBlockquote)
             .all(|e| extensions.contains(e))
     );
+    assert!(!extensions.contains(Extension::BlankBeforeBlockquote));
 }
 
 #[test]
@@ -789,4 +791,56 @@ fn x_extensions_keep_text_without_constructs() {
             "{source}"
         );
     }
+}
+
+fn obsidian(source: &str) -> Pandoc {
+    let mut context = Context::pure();
+    read_obsidian(source, "", &ReaderOptions::default(), &mut context).unwrap()
+}
+
+/// Regression: the Obsidian reader kept `%%comments%%` as text.
+#[test]
+fn obsidian_removes_comments_but_not_code() {
+    let doc = obsidian(
+        "Text %%hidden comment%% more.\n\n%%\nblock\ncomment\n%%\n\nCode `%%keep%%`.\n\n```\n%%keep%%\n```\n\nOpen %% only.\n",
+    );
+    assert_eq!(
+        doc.blocks,
+        [
+            para("Text more."),
+            Block::Para(vec![
+                Inline::Str("Code".into()),
+                Inline::Space,
+                Inline::code(Attr::default(), "%%keep%%".into()),
+                Inline::Str(".".into()),
+            ]),
+            Block::code_block(Attr::default(), "%%keep%%".into()),
+            para("Open %% only."),
+        ]
+    );
+    // A comment over many lines keeps the line numbers of what follows.
+    assert_eq!(strip_comments_for_test("a %%x\ny%% b\nc"), "a \n b\nc");
+    assert_eq!(strip_comments_for_test("a %%x%% b %%c\nd"), "a  b %%c\nd");
+}
+
+/// Regression: a nested quote in a callout (`> > Nested quote`) became text.
+#[test]
+fn obsidian_keeps_a_nested_quote_in_a_callout() {
+    let doc = obsidian("> [!warning]- Title\n> Callout text\n> > Nested quote\n");
+    assert_eq!(
+        doc.blocks,
+        [callout(
+            CalloutKind::Warning,
+            Some("Title"),
+            CalloutCollapse::Closed,
+            vec![
+                para("Callout text"),
+                Block::BlockQuote(vec![para("Nested quote")]),
+            ],
+        )]
+    );
+}
+
+fn strip_comments_for_test(text: &str) -> String {
+    crate::native::strip_comments(text).into_owned()
 }

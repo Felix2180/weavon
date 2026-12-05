@@ -25,7 +25,9 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp", 
 /// The set is the default set of `markdown`, with `wikilinks_title_after_pipe`,
 /// `autolink_bare_uris` and `mark` (Obsidian `==highlight==`), and the
 /// native extensions `x_callouts`, `x_alerts`, `x_embeds`, `x_block_refs` and
-/// `x_tags`.
+/// `x_tags`. As in Obsidian, a block quote can start directly after a
+/// paragraph line (no `blank_before_blockquote`), so `> > Nested` in a
+/// callout is a nested quote.
 pub fn obsidian_extensions() -> Extensions {
     let mut extensions = default_extensions("markdown");
     for extension in [
@@ -50,13 +52,15 @@ pub fn obsidian_extensions() -> Extensions {
     ] {
         extensions.enable(extension);
     }
+    extensions.disable(Extension::BlankBeforeBlockquote);
     extensions
 }
 
 /// Reads Obsidian Markdown text into a document.
 ///
 /// The function replaces the extensions of `options` with
-/// [`obsidian_extensions`]. `source_name` is the name for messages.
+/// [`obsidian_extensions`], and removes the Obsidian comments (`%%text%%`).
+/// `source_name` is the name for messages.
 pub fn read_obsidian(
     text: &str,
     source_name: &str,
@@ -65,7 +69,110 @@ pub fn read_obsidian(
 ) -> Result<Pandoc> {
     let mut options = options.clone();
     options.extensions = obsidian_extensions();
-    crate::read_markdown(text, source_name, &options, context)
+    crate::read_markdown(&strip_comments(text), source_name, &options, context)
+}
+
+/// Removes each Obsidian comment: the text from `%%` to the next `%%`, also
+/// over many lines. The line ends of a comment stay, so the line numbers of
+/// the messages do not change. Fenced code and code spans keep their text.
+/// A `%%` with no closing `%%` stays text.
+pub(crate) fn strip_comments(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("%%") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    // The fence character and length of the open code block.
+    let mut fence: Option<(char, usize)> = None;
+    let mut in_comment = false;
+    // The source offset of the open comment and the length of `out` there.
+    let mut opened = (0, 0);
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let offset = line_start;
+        line_start += line.len();
+        let trimmed = line.trim_start_matches(' ');
+        let marker = trimmed.chars().next().filter(|ch| matches!(ch, '`' | '~'));
+        let run = marker.map_or(0, |ch| trimmed.chars().take_while(|c| *c == ch).count());
+        if !in_comment && line.len() - trimmed.len() <= 3 && run >= 3 {
+            match fence {
+                None => fence = marker.map(|ch| (ch, run)),
+                Some((ch, length)) if marker == Some(ch) && run >= length => fence = None,
+                Some(_) => {}
+            }
+            out.push_str(line);
+            continue;
+        }
+        if fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        while !rest.is_empty() {
+            if in_comment {
+                match rest.find("%%") {
+                    Some(end) => {
+                        rest = &rest[end + 2..];
+                        in_comment = false;
+                    }
+                    None => {
+                        out.extend(rest.chars().filter(|ch| *ch == '\n'));
+                        rest = "";
+                    }
+                }
+                continue;
+            }
+            let next_code = rest.find('`');
+            let next_comment = rest.find("%%");
+            match (next_code, next_comment) {
+                (Some(code), Some(comment)) if comment < code => {
+                    out.push_str(&rest[..comment]);
+                    opened = (offset + line.len() - rest.len() + comment, out.len());
+                    rest = &rest[comment + 2..];
+                    in_comment = true;
+                }
+                (Some(code), _) => {
+                    // A code span keeps its text up to its closing backticks.
+                    let end = code + code_span_len(&rest[code..]);
+                    out.push_str(&rest[..end]);
+                    rest = &rest[end..];
+                }
+                (None, Some(comment)) => {
+                    out.push_str(&rest[..comment]);
+                    opened = (offset + line.len() - rest.len() + comment, out.len());
+                    rest = &rest[comment + 2..];
+                    in_comment = true;
+                }
+                (None, None) => {
+                    out.push_str(rest);
+                    rest = "";
+                }
+            }
+        }
+    }
+    if in_comment {
+        // No closing `%%`: the text from the open `%%` stays as it is.
+        let (source, written) = opened;
+        out.truncate(written);
+        out.push_str(&text[source..]);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Returns the length of the code span at the start of `text`, which starts
+/// with a run of backticks: up to the end of the next run of the same
+/// length, else only the opening run.
+fn code_span_len(text: &str) -> usize {
+    let ticks = text.len() - text.trim_start_matches('`').len();
+    let mut index = ticks;
+    while let Some(offset) = text[index..].find('`') {
+        let start = index + offset;
+        let run = text[start..].len() - text[start..].trim_start_matches('`').len();
+        if run == ticks {
+            return start + run;
+        }
+        index = start + run;
+    }
+    ticks
 }
 
 /// Reads the first line of a block quote as a callout header, for example
