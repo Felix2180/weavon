@@ -2190,7 +2190,24 @@ fn render_html_book(
     // Split top-level blocks into chapter sections at level-1 headings.
     let chapter_slices = split_chapters(&doc.blocks);
     let mut body_html = String::new();
+    // Each chapter is written alone, so the numbers of the earlier chapters
+    // become the offset of the top-level section number. The numbers then
+    // agree with the cross-references (`sec. 2`).
+    let mut numbered_chapters = 0i64;
     for (idx, slice) in chapter_slices.iter().enumerate() {
+        if let Some(first) = opts.number_offset.first_mut() {
+            *first = numbered_chapters;
+        } else {
+            opts.number_offset.push(numbered_chapters);
+        }
+        numbered_chapters += slice
+            .iter()
+            .filter(|block| {
+                matches!(block, Block::Header(header) if header.0 == 1
+                    && !header.1.has_class("unnumbered")
+                    && !header.1.has_class("-"))
+            })
+            .count() as i64;
         let chunk = Pandoc {
             meta: doc.meta.clone(),
             blocks: slice.to_vec(),

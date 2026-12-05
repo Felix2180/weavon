@@ -1028,3 +1028,29 @@ fn cli_handles_utf16_csv_ragged_csv_and_offset_xlsx_coordinates() {
         res.stdout
     );
 }
+
+/// Regression: the HTML target wrote each chapter alone and numbered each
+/// chapter "1", while the cross-references said "sec. 2".
+#[test]
+fn book_html_numbers_chapters_in_sequence() {
+    let work = Work::new("book-numbers");
+    let init = run_in(&work.0, &["init", "--template", "book", "--dir", "book"]);
+    assert_eq!(init.code, 0, "{}", init.stderr);
+    let book = work.path("book");
+    std::fs::write(
+        book.join("ch02.md"),
+        "# Metrics {#sec:metrics}\n\nSee @sec:foundations.\n\n## Method {#sec:method}\n\nText.\n",
+    )
+    .expect("write chapter");
+    let built = run_in(&book, &["build", "--trust-config"]);
+    assert_eq!(built.code, 0, "{}", built.stderr);
+    let html = std::fs::read_to_string(book.join("dist/index.html")).expect("read html");
+    for marker in [
+        r#"<h1 data-number="1" id="sec:foundations">"#,
+        r#"<h1 data-number="2" id="sec:metrics">"#,
+        r#"<h2 data-number="2.1" id="sec:method">"#,
+    ] {
+        assert!(html.contains(marker), "missing {marker}: {html}");
+    }
+    assert!(!html.contains(r#"data-number="1" id="sec:metrics""#));
+}
