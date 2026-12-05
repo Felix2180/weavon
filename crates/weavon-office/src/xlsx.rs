@@ -613,11 +613,7 @@ fn decode_cell(
     let mut inlines = if native && cell.attr_unqualified("t") == Some("inlineStr") {
         inline_string(package, cell, ns, remaining_text)?
     } else if native && cell.attr_unqualified("t") == Some("b") {
-        match parse_excel_bool(&value) {
-            Some(true) => vec![Inline::Str("TRUE".into())],
-            Some(false) => vec![Inline::Str("FALSE".into())],
-            None => text_inlines(&value),
-        }
+        bool_inlines(&value)
     } else {
         read_value(package, cell, &value, strings, remaining_text)?
     };
@@ -842,10 +838,13 @@ fn sheet_table(
             .child(ns, "v")
             .map(XmlElement::text)
             .unwrap_or_default();
-        let mut inlines = if native && cell.attr_unqualified("t") == Some("inlineStr") {
-            inline_string(package, cell, ns, remaining_text)?
-        } else {
-            read_value(package, cell, &value, strings, remaining_text)?
+        let mut inlines = match (native, cell.attr_unqualified("t")) {
+            (true, Some("inlineStr")) => inline_string(package, cell, ns, remaining_text)?,
+            (true, Some("b")) => bool_inlines(&value),
+            (true, None | Some("n")) if let Some(number) = integral_number(&value) => {
+                vec![Inline::Str(number.into())]
+            }
+            _ => read_value(package, cell, &value, strings, remaining_text)?,
         };
         if inlines
             .iter()
@@ -895,6 +894,26 @@ fn inline_string(
         .checked_sub(text.bytes)
         .ok_or_else(|| package.error("Cell text exceeds the output limit"))?;
     Ok(text_inlines(&text.text))
+}
+
+/// Returns the inlines of a boolean cell (`t="b"`): `TRUE` or `FALSE`, as
+/// spreadsheet programs show them. Pandoc shows the number (`1.0`).
+fn bool_inlines(value: &str) -> Vec<Inline> {
+    match parse_excel_bool(value) {
+        Some(true) => vec![Inline::Str("TRUE".into())],
+        Some(false) => vec![Inline::Str("FALSE".into())],
+        None => text_inlines(value),
+    }
+}
+
+/// Returns the text of a number cell with an integral value, without the
+/// `.0` of Pandoc (`10`, not `10.0`). Only native mode reads the sheet so.
+fn integral_number(value: &str) -> Option<String> {
+    // The largest integer that a double holds exactly.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let number = read_double(value)?;
+    (number.is_finite() && number.fract() == 0.0 && number.abs() <= EXACT)
+        .then(|| format!("{}", number as i64))
 }
 
 fn read_value(

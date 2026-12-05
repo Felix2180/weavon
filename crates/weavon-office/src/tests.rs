@@ -1235,7 +1235,7 @@ fn plain(words: &[&str]) -> Vec<Block> {
 fn xlsx_native_resolves_absolute_targets() {
     let bytes = xlsx(r#"<c r="A1"><v>1</v></c>"#, "", "/xl/worksheets/sheet.xml");
     let doc = read("xlsx", &bytes, &mut native()).unwrap();
-    assert_eq!(first_row(&doc), [plain(&["1.0"])]);
+    assert_eq!(first_row(&doc), [plain(&["1"])]);
     // An absolute target outside the package root is still an error.
     let bytes = xlsx("", "", "/../sheet.xml");
     assert!(read("xlsx", &bytes, &mut native()).is_err());
@@ -2002,6 +2002,44 @@ fn pptx_native_reads_slide_jump_links_breaks_and_fallbacks() {
                 Inline::Superscript(words("up")),
             ]),
             para("fallback"),
+        ]
+    );
+}
+
+/// Regression: native mode read a boolean cell as `1.0` or `0.0` and an
+/// integral number as `10.0`. Compat mode keeps the Pandoc 3.13 text.
+#[test]
+fn xlsx_native_reads_booleans_and_integral_numbers() {
+    let cells = concat!(
+        r#"<c r="A1" t="b"><v>1</v></c><c r="B1" t="b"><v>0</v></c>"#,
+        r#"<c r="C1"><v>10</v></c><c r="D1" t="n"><v>-3</v></c><c r="E1"><v>2.5</v></c>"#,
+        r#"<c r="F1"><v>1E3</v></c><c r="G1"><v>1E20</v></c>"#,
+    );
+    let bytes = xlsx(cells, "", "worksheets/sheet.xml");
+    let doc = read("xlsx", &bytes, &mut native()).unwrap();
+    assert_eq!(
+        first_row(&doc),
+        [
+            plain(&["TRUE"]),
+            plain(&["FALSE"]),
+            plain(&["10"]),
+            plain(&["-3"]),
+            plain(&["2.5"]),
+            plain(&["1000"]),
+            plain(&["1.0e20"]),
+        ]
+    );
+    let compat = read("xlsx", &bytes, &mut Context::pure()).unwrap();
+    assert_eq!(
+        first_row(&compat),
+        [
+            plain(&["1.0"]),
+            plain(&["0.0"]),
+            plain(&["10.0"]),
+            plain(&["-3.0"]),
+            plain(&["2.5"]),
+            plain(&["1000.0"]),
+            plain(&["1.0e20"]),
         ]
     );
 }
