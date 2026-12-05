@@ -7,6 +7,8 @@
 //! `font-weight`, `font-style`, `font-family` and `text-decoration`.
 
 use super::font::Rgb;
+use super::hyphen::Hyphens;
+use super::layout::Align;
 use super::{PageSize, parse_points};
 
 /// A font size: points, or a factor of the body size.
@@ -36,6 +38,10 @@ pub(super) struct Rule {
     pub(super) color: Option<Rgb>,
     pub(super) mono: Option<bool>,
     pub(super) columns: Option<usize>,
+    pub(super) text_align: Option<Align>,
+    pub(super) hyphens: Option<Hyphens>,
+    pub(super) protrusion: Option<bool>,
+    pub(super) expansion: Option<bool>,
 }
 
 /// The parsed style sheet.
@@ -45,6 +51,7 @@ pub(super) struct Sheet {
     /// The first value of the `@page` margin, in points.
     pub(super) margin: Option<f64>,
     pub(super) body: Rule,
+    pub(super) para: Rule,
     pub(super) headings: [Rule; 6],
 }
 
@@ -63,12 +70,13 @@ const MAX_DECLARATIONS: usize = 256;
 struct Targets {
     page: bool,
     body: bool,
+    para: bool,
     headings: [bool; 6],
 }
 
 impl Targets {
     fn any(&self) -> bool {
-        self.page || self.body || self.headings.contains(&true)
+        self.page || self.body || self.para || self.headings.contains(&true)
     }
 
     fn add(&mut self, selector: &str) {
@@ -80,6 +88,8 @@ impl Targets {
             .any(|name| selector.eq_ignore_ascii_case(name))
         {
             self.body = true;
+        } else if selector.eq_ignore_ascii_case("p") {
+            self.para = true;
         } else if let [b'h' | b'H', digit @ b'1'..=b'6'] = selector.as_bytes()
             && let Some(slot) = self.headings.get_mut(usize::from(digit - b'1'))
         {
@@ -136,6 +146,9 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
         }
         if targets.body {
             apply(&mut sheet.body, &declarations);
+        }
+        if targets.para {
+            apply(&mut sheet.para, &declarations);
         }
         for (rule, set) in sheet.headings.iter_mut().zip(targets.headings) {
             if set {
@@ -201,8 +214,47 @@ fn apply(rule: &mut Rule, declarations: &[(String, String)]) {
                     .map(|count| count.clamp(1, 2))
                     .or(rule.columns);
             }
+            "text-align" => {
+                rule.text_align = Align::parse(value).or(rule.text_align);
+            }
+            "hyphens" | "-webkit-hyphens" => {
+                rule.hyphens = Hyphens::parse(value).or(rule.hyphens);
+            }
+            "hanging-punctuation" => {
+                rule.protrusion = parse_hanging_punctuation(value).or(rule.protrusion);
+            }
+            "microtype" | "-weavon-microtype" => {
+                if let Some(enabled) = parse_bool_flag(value) {
+                    rule.protrusion = Some(enabled);
+                    rule.expansion = Some(enabled);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+fn parse_hanging_punctuation(value: &str) -> Option<bool> {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower == "none" || lower == "false" || lower == "off" {
+        return Some(false);
+    }
+    if lower.split_whitespace().any(|tok| {
+        matches!(
+            tok,
+            "first" | "last" | "force-end" | "allow-end" | "auto" | "true" | "on"
+        )
+    }) {
+        return Some(true);
+    }
+    None
+}
+
+pub(super) fn parse_bool_flag(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" | "auto" => Some(true),
+        "false" | "no" | "off" | "0" | "none" => Some(false),
+        _ => None,
     }
 }
 
@@ -417,5 +469,21 @@ mod tests {
         assert_eq!(style.italic, Some(true));
         assert!(style.underline && style.strike);
         assert_eq!(parse_color("nonsense"), None);
+    }
+
+    #[test]
+    fn parses_typography_rules_for_body_paragraphs_and_headings() {
+        let sheet = parse_sheet(
+            "body { text-align: justify; hyphens: auto; microtype: on } \
+             p { hyphens: manual; hanging-punctuation: none } \
+             h1 { text-align: center }",
+        );
+        assert_eq!(sheet.body.text_align, Some(Align::Justify));
+        assert_eq!(sheet.body.hyphens, Some(Hyphens::Auto));
+        assert_eq!(sheet.body.protrusion, Some(true));
+        assert_eq!(sheet.body.expansion, Some(true));
+        assert_eq!(sheet.para.hyphens, Some(Hyphens::Manual));
+        assert_eq!(sheet.para.protrusion, Some(false));
+        assert_eq!(sheet.headings[0].text_align, Some(Align::Center));
     }
 }

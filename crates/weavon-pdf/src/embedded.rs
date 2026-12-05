@@ -16,8 +16,10 @@
 
 mod css;
 pub(crate) mod font;
+mod hyphen;
 mod image;
 mod inline_html;
+mod knuth_plass;
 mod latex_boundary;
 mod layout;
 mod math;
@@ -279,6 +281,16 @@ fn meta_texts(meta: &Meta, name: &str) -> Vec<String> {
     clean_texts(texts)
 }
 
+/// Returns a metadata field as a string, including YAML booleans (`true`/`false`).
+fn meta_flag(meta: &Meta, name: &str) -> Option<String> {
+    match meta.0.get(name)? {
+        MetaValue::MetaBool(flag) => Some(if *flag { "true" } else { "false" }.to_owned()),
+        other => clean_texts(vec![stringify_meta(other).into_string()])
+            .into_iter()
+            .next(),
+    }
+}
+
 /// Returns the text of each value of a template variable.
 fn variable_texts(options: &WriterOptions, name: &str) -> Vec<String> {
     let simple = |value: &Val| match value {
@@ -291,6 +303,15 @@ fn variable_texts(options: &WriterOptions, name: &str) -> Vec<String> {
         None => Vec::new(),
     };
     clean_texts(texts)
+}
+
+/// Returns a template variable as a string, including booleans (`true`/`false`).
+fn variable_flag(options: &WriterOptions, name: &str) -> Option<String> {
+    match options.variables.get(name)? {
+        Val::Bool(flag) => Some(if *flag { "true" } else { "false" }.to_owned()),
+        Val::Simple(doc) => clean_texts(vec![doc.render(None)]).into_iter().next(),
+        _ => None,
+    }
 }
 
 fn clean_texts(texts: Vec<String>) -> Vec<String> {
@@ -363,6 +384,7 @@ pub fn write_embedded_pdf(
     context: &mut Context,
 ) -> Result<Vec<u8>> {
     let lookup = |name: &str| meta_texts(&doc.meta, name);
+    let flag = |name: &str| meta_flag(&doc.meta, name);
     let preset = options.preset.or_else(|| {
         lookup("pdf-preset")
             .first()
@@ -379,6 +401,7 @@ pub fn write_embedded_pdf(
         preset,
         &DocInfo::from_meta(&doc.meta),
         &lookup,
+        &flag,
         &header,
         context,
     )
@@ -452,8 +475,10 @@ pub fn write_embedded_pdf_from_writer_options(
     if let Some(lang) = variable_texts(writer_options, "lang").into_iter().next() {
         info.lang = lang;
     }
+    let flag =
+        |name: &str| variable_flag(writer_options, name).or_else(|| meta_flag(&doc.meta, name));
     let header = header_includes(doc, Some(writer_options));
-    render(doc, &options, preset, &info, &all, &header, context)
+    render(doc, &options, preset, &info, &all, &flag, &header, context)
 }
 
 /// Returns the LaTeX of the `header-includes` variable or metadata field.
@@ -485,12 +510,17 @@ fn is_font_path(text: &str) -> bool {
 }
 
 /// Reads the metadata settings of the new features and renders.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "render carries metadata and flag lookups separately"
+)]
 fn render(
     doc: &Pandoc,
     options: &EmbeddedPdfOptions,
     preset: Option<PdfPreset>,
     info: &DocInfo,
     lookup: &dyn Fn(&str) -> Vec<String>,
+    flag: &dyn Fn(&str) -> Option<String>,
     header: &[String],
     context: &mut Context,
 ) -> Result<Vec<u8>> {
@@ -648,6 +678,55 @@ fn render(
         .any(|standard| matches!(standard, PdfStandard::A2b | PdfStandard::A2u));
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
+    settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
+    settings.text_align = preset.map_or(layout::Align::Justify, PdfPreset::text_align);
+    settings.hyphens = preset.map_or(hyphen::Hyphens::Auto, PdfPreset::hyphens);
+    let default_microtype = preset.is_none_or(PdfPreset::microtype);
+    settings.protrusion = default_microtype;
+    settings.expansion = default_microtype;
+    if let Some(align) = sheet.para.text_align.or(sheet.body.text_align) {
+        settings.text_align = align;
+    }
+    if let Some(hyphens) = sheet.para.hyphens.or(sheet.body.hyphens) {
+        settings.hyphens = hyphens;
+    }
+    if let Some(protrusion) = sheet.para.protrusion.or(sheet.body.protrusion) {
+        settings.protrusion = protrusion;
+    }
+    if let Some(expansion) = sheet.para.expansion.or(sheet.body.expansion) {
+        settings.expansion = expansion;
+    }
+    if let Some(align) = flag("text-align")
+        .or_else(|| flag("pdf-align"))
+        .and_then(|v| layout::Align::parse(&v))
+    {
+        settings.text_align = align;
+    }
+    if let Some(hyphens) = flag("hyphens")
+        .or_else(|| flag("hyphenate"))
+        .and_then(|v| hyphen::Hyphens::parse(&v))
+    {
+        settings.hyphens = hyphens;
+    }
+    if let Some(microtype) = flag("microtype")
+        .or_else(|| flag("pdf-microtype"))
+        .and_then(|v| css::parse_bool_flag(&v))
+    {
+        settings.protrusion = microtype;
+        settings.expansion = microtype;
+    }
+    if let Some(protrusion) = flag("hanging-punctuation")
+        .or_else(|| flag("protrusion"))
+        .and_then(|v| css::parse_bool_flag(&v))
+    {
+        settings.protrusion = protrusion;
+    }
+    if let Some(expansion) = flag("font-expansion")
+        .or_else(|| flag("expansion"))
+        .and_then(|v| css::parse_bool_flag(&v))
+    {
+        settings.expansion = expansion;
+    }
     if let Some(color) = sheet.body.color {
         settings.color = color;
     }
@@ -672,6 +751,12 @@ fn render(
         }
         if let Some(mono) = rule.mono {
             style.mono = mono;
+        }
+        if let Some(align) = rule.text_align {
+            style.align = match align {
+                layout::Align::Justify => layout::Align::Left,
+                other => other,
+            };
         }
     }
     let title = info.title.clone().unwrap_or_default();
@@ -793,6 +878,7 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
             after: size * 0.45,
             color: layout::HEADING,
             mono: false,
+            align: layout::Align::Left,
         }
     });
     Ok(layout::Settings {
@@ -814,6 +900,11 @@ fn settings(options: &EmbeddedPdfOptions) -> Result<layout::Settings> {
         macros: Macros::default(),
         preamble: String::new(),
         pdfa: false,
+        text_align: layout::Align::Justify,
+        hyphens: hyphen::Hyphens::Auto,
+        lang: Some(hyphen::HyphenLang::EnUs),
+        protrusion: true,
+        expansion: true,
     })
 }
 

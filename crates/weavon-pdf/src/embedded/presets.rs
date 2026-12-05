@@ -1,5 +1,7 @@
 //! Page presets, archival standards and the LaTeX fallback mode.
 
+use super::hyphen::Hyphens;
+use super::layout::Align;
 use super::{EmbeddedPdfOptions, PageSize};
 
 /// A named set of page and type settings.
@@ -79,6 +81,33 @@ impl PdfPreset {
     /// The deepest heading level that starts a new page, or 0.
     pub(super) fn heading_break(self) -> usize {
         if self == PdfPreset::Slides { 2 } else { 0 }
+    }
+
+    /// The default body paragraph alignment of this preset.
+    pub(super) fn text_align(self) -> Align {
+        match self {
+            PdfPreset::Resume | PdfPreset::Slides => Align::Left,
+            PdfPreset::Article | PdfPreset::Report | PdfPreset::Book | PdfPreset::Letter => {
+                Align::Justify
+            }
+        }
+    }
+
+    /// The default hyphenation mode of this preset.
+    pub(super) fn hyphens(self) -> Hyphens {
+        match self {
+            PdfPreset::Slides => Hyphens::None,
+            PdfPreset::Resume => Hyphens::Manual,
+            PdfPreset::Article | PdfPreset::Report | PdfPreset::Book | PdfPreset::Letter => {
+                Hyphens::Auto
+            }
+        }
+    }
+
+    /// Whether microtypography (optical protrusion and bounded expansion) is
+    /// enabled by default for this preset.
+    pub(super) fn microtype(self) -> bool {
+        !matches!(self, PdfPreset::Slides)
     }
 }
 
@@ -164,5 +193,13 @@ mod tests {
             PdfFallbackMode::parse("fragment"),
             Some(PdfFallbackMode::Fragment)
         );
+        assert_eq!(PdfPreset::Book.text_align(), Align::Justify);
+        assert_eq!(PdfPreset::Book.hyphens(), Hyphens::Auto);
+        assert!(PdfPreset::Book.microtype());
+        assert_eq!(PdfPreset::Slides.text_align(), Align::Left);
+        assert_eq!(PdfPreset::Slides.hyphens(), Hyphens::None);
+        assert!(!PdfPreset::Slides.microtype());
+        assert_eq!(PdfPreset::Resume.text_align(), Align::Left);
+        assert_eq!(PdfPreset::Resume.hyphens(), Hyphens::Manual);
     }
 }

@@ -34,8 +34,10 @@ use weavon_vector::{Paint, PdfTextEmitter, TextAnchor, TextItem, emit_pdf_with_g
 use super::DocInfo;
 use super::css;
 use super::font::{Font, Fonts, Rgb};
+use super::hyphen::{self, HyphenLang, Hyphens};
 use super::image::{Form, Image, ImageStore, fit, requested_size};
 use super::inline_html::{self, Event, Tag};
+use super::knuth_plass::{self, BreakConfig};
 use super::latex_boundary::{self, Macros, Tex};
 use super::math::{self, FaceMetrics, tex_to_text};
 use super::page_import;
@@ -107,6 +109,16 @@ pub(super) struct Settings {
     pub(super) preamble: String,
     /// PDF/A is active, so the images must fit the sRGB output intent.
     pub(super) pdfa: bool,
+    /// Horizontal alignment of body paragraphs.
+    pub(super) text_align: Align,
+    /// Hyphenation policy (`none`, `manual`, `auto`).
+    pub(super) hyphens: Hyphens,
+    /// Document hyphenation language resolved from BCP-47 `lang`.
+    pub(super) lang: Option<HyphenLang>,
+    /// Optical margin alignment (hanging punctuation).
+    pub(super) protrusion: bool,
+    /// Bounded subtle horizontal glyph expansion (`Tz` in 98..=102).
+    pub(super) expansion: bool,
 }
 
 /// The style of one heading level.
@@ -120,6 +132,7 @@ pub(super) struct HeadingStyle {
     pub(super) after: f64,
     pub(super) color: Rgb,
     pub(super) mono: bool,
+    pub(super) align: Align,
 }
 
 /// The pages and the navigation data of a finished layout.
@@ -165,30 +178,30 @@ pub(super) struct Outline {
 
 /// The style of a run of text. The layout interns each style once.
 #[derive(Clone, Debug, PartialEq)]
-struct RunStyle {
-    size: f64,
-    bold: bool,
-    italic: bool,
-    mono: bool,
-    caps: bool,
-    color: Rgb,
-    underline: bool,
-    strike: bool,
+pub(super) struct RunStyle {
+    pub(super) size: f64,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) mono: bool,
+    pub(super) caps: bool,
+    pub(super) color: Rgb,
+    pub(super) underline: bool,
+    pub(super) strike: bool,
     /// A fill behind the text, for code and marked text.
-    bg: Option<Rgb>,
+    pub(super) bg: Option<Rgb>,
     /// The size factor of superscript and subscript text.
-    scale: f64,
+    pub(super) scale: f64,
     /// The baseline shift, as a fraction of `size`.
-    rise: f64,
-    link: Option<usize>,
+    pub(super) rise: f64,
+    pub(super) link: Option<usize>,
 }
 
 impl RunStyle {
-    fn font(&self) -> Font {
+    pub(super) fn font(&self) -> Font {
         Font::pick(self.bold, self.italic, self.mono)
     }
 
-    fn font_size(&self) -> f64 {
+    pub(super) fn font_size(&self) -> f64 {
         self.size * self.scale * if self.caps { 0.85 } else { 1.0 }
     }
 
@@ -219,17 +232,26 @@ impl RunStyle {
 
 /// The index of an interned [`RunStyle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct StyleId(u16);
+pub(super) struct StyleId(u16);
 
 /// The fonts and the interned run styles of one layout.
-struct Typeset {
+pub(super) struct Typeset {
     fonts: Fonts,
     styles: Vec<RunStyle>,
     index: HashMap<[u64; 11], StyleId>,
 }
 
 impl Typeset {
-    fn intern(&mut self, style: &RunStyle) -> Result<StyleId> {
+    #[cfg(test)]
+    pub(super) fn new(fonts: Fonts) -> Self {
+        Self {
+            fonts,
+            styles: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    pub(super) fn intern(&mut self, style: &RunStyle) -> Result<StyleId> {
         let key = style.key();
         if let Some(&id) = self.index.get(&key) {
             return Ok(id);
@@ -242,11 +264,11 @@ impl Typeset {
         Ok(id)
     }
 
-    fn style(&self, id: StyleId) -> &RunStyle {
+    pub(super) fn style(&self, id: StyleId) -> &RunStyle {
         &self.styles[usize::from(id.0)]
     }
 
-    fn measure(&mut self, text: &str, id: StyleId) -> f64 {
+    pub(super) fn measure(&mut self, text: &str, id: StyleId) -> f64 {
         let style = &self.styles[usize::from(id.0)];
         let (font, size) = (style.font(), style.font_size());
         self.fonts.measure(text, font) * size
@@ -255,7 +277,7 @@ impl Typeset {
 
 /// One Unicode ballot box drawn natively as PDF vector graphics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Checkbox {
+pub(super) enum Checkbox {
     /// U+2610 BALLOT BOX `☐`.
     Unchecked,
     /// U+2611 BALLOT BOX WITH CHECK `☑`.
@@ -288,12 +310,12 @@ impl Checkbox {
     }
 
     /// The horizontal advance width of an inline checkbox for font size `size`.
-    fn advance(size: f64) -> f64 {
+    pub(super) fn advance(size: f64) -> f64 {
         size * 0.86
     }
 }
 
-enum Piece {
+pub(super) enum Piece {
     Text(String, StyleId),
     Space(StyleId),
     /// A line break opportunity without a space.
@@ -306,33 +328,33 @@ enum Piece {
 }
 
 /// An image in a text flow, at the size that its attributes ask for.
-struct ImagePiece {
-    index: usize,
-    width: f64,
-    height: f64,
-    alt: String,
-    style: StyleId,
+pub(super) struct ImagePiece {
+    pub(super) index: usize,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) alt: String,
+    pub(super) style: StyleId,
     /// The font size of the text around the image.
-    size: f64,
+    pub(super) size: f64,
 }
 
 impl ImagePiece {
     /// The tallest image that stays in a text line. A taller image in a
     /// paragraph goes on its own line.
-    fn inline_cap(&self) -> f64 {
+    pub(super) fn inline_cap(&self) -> f64 {
         self.size * 1.15
     }
 }
 
 /// A laid-out formula in a text flow, in points.
 #[derive(Clone, Copy)]
-struct MathPiece {
-    index: usize,
-    width: f64,
-    ascent: f64,
-    descent: f64,
-    display: bool,
-    style: StyleId,
+pub(super) struct MathPiece {
+    pub(super) index: usize,
+    pub(super) width: f64,
+    pub(super) ascent: f64,
+    pub(super) descent: f64,
+    pub(super) display: bool,
+    pub(super) style: StyleId,
 }
 
 /// A formula of the document.
@@ -343,65 +365,95 @@ struct Formula {
 }
 
 /// An image in a line: its index, its height and its alt text.
-struct SegImage {
-    index: usize,
-    height: f64,
-    alt: String,
+pub(super) struct SegImage {
+    pub(super) index: usize,
+    pub(super) height: f64,
+    pub(super) alt: String,
 }
 
 /// A box in a line instead of text.
-enum SegBox {
+pub(super) enum SegBox {
     Image(SegImage),
     Math(MathPiece),
     Checkbox(Checkbox),
 }
 
-struct Seg {
-    text: String,
-    style: StyleId,
-    width: f64,
-    boxed: Option<SegBox>,
+pub(super) struct Seg {
+    pub(super) text: String,
+    pub(super) style: StyleId,
+    pub(super) width: f64,
+    /// Extra horizontal advance added after this segment (e.g. justified glue).
+    pub(super) extra_advance: f64,
+    /// Whether bounded horizontal glyph scaling (`Tz`) applies to this segment.
+    pub(super) expandable: bool,
+    pub(super) boxed: Option<SegBox>,
 }
 
 impl Seg {
-    fn text(text: String, style: StyleId, ts: &mut Typeset) -> Self {
+    pub(super) fn text(text: String, style: StyleId, ts: &mut Typeset) -> Self {
+        let expandable = !ts.style(style).mono;
         Seg {
             width: ts.measure(&text, style),
             text,
             style,
+            extra_advance: 0.0,
+            expandable,
             boxed: None,
         }
     }
 
-    fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
+    pub(super) fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
         let size = ts.style(style).font_size();
         Self::checkbox_with_width(kind, style, Checkbox::advance(size))
     }
 
-    fn checkbox_with_width(kind: Checkbox, style: StyleId, width: f64) -> Self {
+    pub(super) fn checkbox_with_width(kind: Checkbox, style: StyleId, width: f64) -> Self {
         Seg {
             text: String::new(),
             style,
             width,
+            extra_advance: 0.0,
+            expandable: false,
             boxed: Some(SegBox::Checkbox(kind)),
         }
     }
 }
 
-#[derive(Default)]
-struct Line {
-    segs: Vec<Seg>,
-    width: f64,
-    anchors: Vec<String>,
+pub(super) struct Line {
+    pub(super) segs: Vec<Seg>,
+    pub(super) width: f64,
+    pub(super) anchors: Vec<String>,
+    /// Left optical margin protrusion shift (in points, >= 0).
+    pub(super) left_protrusion: f64,
+    /// PDF horizontal text scaling percentage (`Tz`), 100.0 when unscaled.
+    pub(super) tz: f64,
+    /// `true` when spaces were justified across the full line width.
+    pub(super) justified: bool,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self {
+            segs: Vec::new(),
+            width: 0.0,
+            anchors: Vec::new(),
+            left_protrusion: 0.0,
+            tz: 100.0,
+            justified: false,
+        }
+    }
 }
 
 impl Line {
-    fn push(&mut self, seg: Seg) {
-        self.width += seg.width;
+    pub(super) fn push(&mut self, seg: Seg) {
+        self.width += seg.width + seg.extra_advance;
         if let Some(last) = self.segs.last_mut()
             && last.style == seg.style
             && last.boxed.is_none()
             && seg.boxed.is_none()
+            && last.extra_advance == 0.0
+            && seg.extra_advance == 0.0
+            && last.expandable == seg.expandable
         {
             last.text.push_str(&seg.text);
             last.width += seg.width;
@@ -429,14 +481,25 @@ impl Line {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Align {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Align {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 impl Align {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "left" | "start" => Some(Align::Left),
+            "center" | "centre" => Some(Align::Center),
+            "right" | "end" => Some(Align::Right),
+            "justify" | "justified" => Some(Align::Justify),
+            _ => None,
+        }
+    }
+
     fn from_alignment(alignment: &Alignment) -> Self {
         match alignment {
             Alignment::AlignRight => Align::Right,
@@ -891,7 +954,35 @@ fn has_visible_piece(pieces: &[Piece]) -> bool {
         .any(|piece| matches!(piece, Piece::Text(..) | Piece::Checkbox(..)))
 }
 
-fn is_rtl(c: char) -> bool {
+/// Splits a single-font `Fonts::show` output (`BT ... /Fn sz Tf <hex> Tj ET\n`
+/// or `[...] TJ ET\n`) into `(prefix_including_Tf_space, font_spec, glyph_body)`
+/// so consecutive justified words can be merged into one `TJ` array.
+fn parse_simple_show(raw: &str) -> Option<(&str, &str, &str)> {
+    let body = raw.strip_prefix("BT ")?.strip_suffix(" ET\n")?;
+    if body.contains("/Span") || body.contains(" Tr ") {
+        return None;
+    }
+    let tf_idx = body.find(" Tf ")?;
+    let after_tf = &body[tf_idx + 4..];
+    if after_tf.contains(" Tf ") {
+        return None;
+    }
+    let before_tf = &body[..tf_idx];
+    let font_start = before_tf.rfind('/')?;
+    let font_spec = &before_tf[font_start..];
+    // Include `"BT "` (3 bytes) plus everything through `" Tf "` (4 bytes).
+    let prefix = &raw[..3 + tf_idx + 4];
+    let glyphs = if let Some(hex) = after_tf.strip_suffix(" Tj") {
+        hex
+    } else {
+        after_tf
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix("] TJ"))?
+    };
+    Some((prefix, font_spec, glyphs))
+}
+
+pub(super) fn is_rtl(c: char) -> bool {
     matches!(u32::from(c), 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
@@ -1041,6 +1132,96 @@ impl<'d> Layout<'d, '_> {
         self.ts
             .fonts
             .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
+    }
+
+    /// Writes a sequence of same-style LTR justified pieces `(text, x, extra_advance)`
+    /// as a single PDF `TJ` array when all pieces share one embedded font run,
+    /// falling back to individual text objects when fallback fonts or `/ActualText`
+    /// are involved.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one justified text run needs each value"
+    )]
+    fn show_justified_text(
+        &mut self,
+        mark: Mark,
+        pieces: &[(String, f64, f64)],
+        font: Font,
+        size: f64,
+        color: Rgb,
+        y: f64,
+        tz: f64,
+    ) {
+        let index = self.page;
+        let page = &mut self.pages[index];
+        self.tags.mark(&mut page.fg, index, mark);
+
+        let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
+        for (text, x, _) in pieces {
+            let mut buf = String::new();
+            self.ts.fonts.show(
+                &mut buf,
+                text,
+                font,
+                size,
+                color,
+                (*x, y),
+                Direction::Ltr,
+                1.0,
+            );
+            rendered.push(buf);
+        }
+
+        let mut first_prefix: Option<&str> = None;
+        let mut expected_font: Option<&str> = None;
+        let mut parts: Vec<(&str, f64)> = Vec::with_capacity(rendered.len());
+        let mut can_merge = true;
+
+        for (raw, (_, _, extra)) in rendered.iter().zip(pieces) {
+            if raw.is_empty() {
+                continue;
+            }
+            let Some((prefix, font_spec, glyph_body)) = parse_simple_show(raw) else {
+                can_merge = false;
+                break;
+            };
+            if let Some(prev_font) = expected_font {
+                if prev_font != font_spec {
+                    can_merge = false;
+                    break;
+                }
+            } else {
+                first_prefix = Some(prefix);
+                expected_font = Some(font_spec);
+            }
+            parts.push((glyph_body, *extra));
+        }
+
+        if can_merge
+            && let Some(prefix) = first_prefix
+            && !parts.is_empty()
+        {
+            let denom = (size * (tz / 100.0)).max(1e-6);
+            page.fg.push_str(prefix);
+            page.fg.push('[');
+            for (idx, &(body, extra)) in parts.iter().enumerate() {
+                if idx > 0 {
+                    page.fg.push(' ');
+                }
+                page.fg.push_str(body);
+                if idx + 1 < parts.len() {
+                    let adjust = (-extra / denom * 1000.0).round() as i32;
+                    if adjust != 0 {
+                        let _ = write!(page.fg, " {adjust}");
+                    }
+                }
+            }
+            page.fg.push_str("] TJ ET\n");
+        } else {
+            for raw in rendered {
+                page.fg.push_str(&raw);
+            }
+        }
     }
 
     /// Draws a vector checkbox into the foreground of the current page,
@@ -1729,24 +1910,160 @@ impl<'d> Layout<'d, '_> {
         let baseline = top - (lh - base) / 2.0 - 0.78 * base;
         let align = if line.display() { Align::Center } else { align };
         let mut cursor = x + match align {
-            Align::Left => 0.0,
+            Align::Left | Align::Justify => -line.left_protrusion,
             Align::Center => ((w - line.width) / 2.0).max(0.0),
             Align::Right => (w - line.width).max(0.0),
         };
         let page = self.page_index();
         let pill_z = self.frame_z + self.frames.len() + 1;
         let mut areas: Vec<(usize, f64, f64)> = Vec::new();
-        for (index, range, dir) in visual_order(line) {
+        let mut active_tz = 100.0f64;
+        let ordered = visual_order(line);
+        let mut pos = 0usize;
+        while pos < ordered.len() {
+            let (index, ref range, dir) = ordered[pos];
             let seg = &line.segs[index];
             let style = self.ts.style(seg.style).clone();
             let size = style.font_size();
             let y = baseline + style.rise * style.size;
+            let want_tz = if seg.boxed.is_none() && seg.expandable {
+                line.tz
+            } else {
+                100.0
+            };
+            let link_elem = style.link.and_then(|link| self.link_elem(link));
+            let mark = link_elem.map_or(Mark::Content, Mark::Elem);
+
+            // Coalesce consecutive LTR text segments of the same style on a
+            // justified line into one PDF `TJ` array so the line emits a single
+            // text object (compact streams and seamless text extraction).
+            if line.justified
+                && seg.boxed.is_none()
+                && dir == Direction::Ltr
+                && pos + 1 < ordered.len()
+            {
+                let mut end_pos = pos + 1;
+                while end_pos < ordered.len() {
+                    let (n_idx, _, n_dir) = ordered[end_pos];
+                    let n_seg = &line.segs[n_idx];
+                    if n_seg.boxed.is_some()
+                        || n_dir != Direction::Ltr
+                        || n_seg.style != seg.style
+                        || n_seg.expandable != seg.expandable
+                    {
+                        break;
+                    }
+                    end_pos += 1;
+                }
+                if end_pos > pos + 1 {
+                    if (want_tz - active_tz).abs() >= 0.005 {
+                        let fg = self.fg(mark);
+                        let _ = writeln!(fg, "{} Tz", Num(want_tz));
+                        active_tz = want_tz;
+                    }
+                    let start_cursor = cursor;
+                    let mut group_total = 0.0;
+                    let mut pieces_to_show: Vec<(String, f64, f64)> =
+                        Vec::with_capacity(end_pos - pos);
+                    for &(g_idx, ref g_range, _) in &ordered[pos..end_pos] {
+                        let g_seg = &line.segs[g_idx];
+                        let g_part = &g_seg.text[g_range.clone()];
+                        let g_width = if g_range.len() == g_seg.text.len() {
+                            g_seg.width
+                        } else {
+                            self.ts.measure(g_part, g_seg.style)
+                        };
+                        let g_scaled = if g_seg.expandable {
+                            g_width * (want_tz / 100.0)
+                        } else {
+                            g_width
+                        };
+                        let g_extra = if g_range.end == g_seg.text.len() {
+                            g_seg.extra_advance
+                        } else {
+                            0.0
+                        };
+                        pieces_to_show.push((g_part.to_owned(), cursor, g_extra));
+                        cursor += g_scaled + g_extra;
+                        group_total += g_scaled + g_extra;
+                    }
+                    if let Some(fill_color) = style.bg {
+                        let out = self.bg(pill_z);
+                        fill(
+                            out,
+                            fill_color,
+                            start_cursor - 1.5,
+                            baseline - 0.28 * size,
+                            group_total + 3.0,
+                            size * 1.12,
+                        );
+                    }
+                    self.show_justified_text(
+                        mark,
+                        &pieces_to_show,
+                        style.font(),
+                        size,
+                        style.color,
+                        y,
+                        want_tz,
+                    );
+                    let thickness = (size * 0.06).max(0.5);
+                    if style.underline {
+                        let fg = self.fg(mark);
+                        line_to(
+                            fg,
+                            style.color,
+                            thickness,
+                            start_cursor,
+                            y - size * 0.12,
+                            start_cursor + group_total,
+                        );
+                    }
+                    if style.strike {
+                        let fg = self.fg(mark);
+                        line_to(
+                            fg,
+                            style.color,
+                            thickness,
+                            start_cursor,
+                            y + size * 0.28,
+                            start_cursor + group_total,
+                        );
+                    }
+                    if !self.tags.is_artifact()
+                        && let Some(link) = style.link
+                    {
+                        match areas.last_mut() {
+                            Some((last, _, end))
+                                if *last == link && (*end - start_cursor).abs() < 0.01 =>
+                            {
+                                *end = start_cursor + group_total;
+                            }
+                            _ => areas.push((link, start_cursor, start_cursor + group_total)),
+                        }
+                    }
+                    pos = end_pos;
+                    continue;
+                }
+            }
+
             let part = &seg.text[range.clone()];
             let width = if range.len() == seg.text.len() {
                 seg.width
             } else {
                 self.ts.measure(part, seg.style)
             };
+            let scaled_width = if seg.boxed.is_none() && seg.expandable {
+                width * (want_tz / 100.0)
+            } else {
+                width
+            };
+            let extra = if range.end == seg.text.len() {
+                seg.extra_advance
+            } else {
+                0.0
+            };
+            let advance = scaled_width + extra;
             if let Some(fill_color) = style.bg
                 && matches!(seg.boxed, None | Some(SegBox::Checkbox(_)))
             {
@@ -1756,12 +2073,15 @@ impl<'d> Layout<'d, '_> {
                     fill_color,
                     cursor - 1.5,
                     baseline - 0.28 * size,
-                    width + 3.0,
+                    advance + 3.0,
                     size * 1.12,
                 );
             }
-            let link_elem = style.link.and_then(|link| self.link_elem(link));
-            let mark = link_elem.map_or(Mark::Content, Mark::Elem);
+            if (want_tz - active_tz).abs() >= 0.005 {
+                let fg = self.fg(mark);
+                let _ = writeln!(fg, "{} Tz", Num(want_tz));
+                active_tz = want_tz;
+            }
             match &seg.boxed {
                 Some(SegBox::Image(image)) => {
                     let bottom = (baseline - 0.2 * size).max(top - lh);
@@ -1771,7 +2091,7 @@ impl<'d> Layout<'d, '_> {
                         bottom
                     };
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
-                    let rect = [cursor, bottom, cursor + width, bottom + image.height];
+                    let rect = [cursor, bottom, cursor + advance, bottom + image.height];
                     self.draw_image(image.index, rect, &image.alt, parent);
                 }
                 Some(SegBox::Math(piece)) => {
@@ -1779,7 +2099,7 @@ impl<'d> Layout<'d, '_> {
                     self.draw_formula(piece, (cursor, baseline), style.color, parent);
                 }
                 Some(SegBox::Checkbox(kind)) => {
-                    self.draw_checkbox(mark, *kind, size, width, style.color, (cursor, y));
+                    self.draw_checkbox(mark, *kind, size, advance, style.color, (cursor, y));
                     let thickness = (size * 0.06).max(0.5);
                     if style.underline {
                         let fg = self.fg(mark);
@@ -1789,7 +2109,7 @@ impl<'d> Layout<'d, '_> {
                             thickness,
                             cursor,
                             y - size * 0.12,
-                            cursor + width,
+                            cursor + advance,
                         );
                     }
                     if style.strike {
@@ -1800,7 +2120,7 @@ impl<'d> Layout<'d, '_> {
                             thickness,
                             cursor,
                             y + size * 0.28,
-                            cursor + width,
+                            cursor + advance,
                         );
                     }
                 }
@@ -1823,7 +2143,7 @@ impl<'d> Layout<'d, '_> {
                             thickness,
                             cursor,
                             y - size * 0.12,
-                            cursor + width,
+                            cursor + advance,
                         );
                     }
                     if style.strike {
@@ -1834,7 +2154,7 @@ impl<'d> Layout<'d, '_> {
                             thickness,
                             cursor,
                             y + size * 0.28,
-                            cursor + width,
+                            cursor + advance,
                         );
                     }
                 }
@@ -1844,12 +2164,16 @@ impl<'d> Layout<'d, '_> {
             {
                 match areas.last_mut() {
                     Some((last, _, end)) if *last == link && (*end - cursor).abs() < 0.01 => {
-                        *end = cursor + width;
+                        *end = cursor + advance;
                     }
-                    _ => areas.push((link, cursor, cursor + width)),
+                    _ => areas.push((link, cursor, cursor + advance)),
                 }
             }
-            cursor += width;
+            cursor += advance;
+            pos += 1;
+        }
+        if (active_tz - 100.0).abs() >= 0.005 {
+            self.pages[page].fg.push_str("100 Tz\n");
         }
         if !self.tags.is_artifact() {
             let dx = self.col_dx;
@@ -2138,6 +2462,22 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    fn wrap_prose(&mut self, pieces: &[Piece], w: f64, base: f64, align: Align) -> Vec<Line> {
+        knuth_plass::break_paragraph(
+            pieces,
+            BreakConfig {
+                width: w,
+                base_size: base,
+                align,
+                hyphens: self.s.hyphens,
+                lang: self.s.lang,
+                protrusion: self.s.protrusion,
+                expansion: self.s.expansion,
+            },
+            &mut self.ts,
+        )
+    }
+
     fn text_lines(
         &mut self,
         pieces: &[Piece],
@@ -2147,7 +2487,7 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         align: Align,
     ) -> Result<()> {
-        let lines = wrap(pieces, w, &mut self.ts);
+        let lines = self.wrap_prose(pieces, w, base, align);
         if lines.len() >= 2 {
             self.ensure(2.0 * lh)?;
         }
@@ -2252,10 +2592,11 @@ impl<'d> Layout<'d, '_> {
                     return Ok(());
                 }
                 let style = self.style(size);
+                let align = self.s.text_align;
                 self.tagged("P", |layout| {
                     let mut pieces = Vec::new();
                     layout.inlines(inlines, &style, 0, &mut pieces)?;
-                    layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
+                    layout.paragraph(&pieces, x, w, size, lh, align, gap)
                 })?;
             }
             Block::LineBlock(_) => {
@@ -2463,9 +2804,10 @@ impl<'d> Layout<'d, '_> {
         }
         self.anchor_at(&attr.id, x, top);
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
+        let heading_align = heading.align;
         self.tagged(TAGS[index], |layout| {
             for line in &lines {
-                layout.emit_line(line, x, w, lh, size, Align::Left)?;
+                layout.emit_line(line, x, w, lh, size, heading_align)?;
             }
             Ok(())
         })?;
@@ -2862,13 +3204,14 @@ impl<'d> Layout<'d, '_> {
             return Ok(());
         }
         let style = self.style(size);
+        let align = self.s.text_align;
         self.tagged("P", |layout| {
             let mut pieces = Vec::new();
             if !rest_str.is_empty() {
                 layout.words(&mut pieces, rest_str, &style)?;
             }
             layout.inlines(rest_inlines, &style, 0, &mut pieces)?;
-            layout.paragraph(&pieces, x, w, size, lh, Align::Left, gap)
+            layout.paragraph(&pieces, x, w, size, lh, align, gap)
         })
     }
 
@@ -3234,7 +3577,8 @@ impl<'d> Layout<'d, '_> {
             let mut pieces = Vec::new();
             push_words(&mut pieces, rest_str, id, style.caps);
             self.measure_inlines_into(rest_inlines, style, 0, &mut pieces)?;
-            wrap(&pieces, cw, &mut self.ts).len()
+            self.wrap_prose(&pieces, cw, self.s.font_size, self.s.text_align)
+                .len()
         };
         Ok(if lines >= 2 { 2.0 * lh } else { lh })
     }
@@ -3654,14 +3998,18 @@ impl<'d> Layout<'d, '_> {
                         Tex::Break => pieces.push(Piece::Break),
                         Tex::PageBreak => {
                             if has_visible_piece(&pieces) {
-                                let lines = wrap(&pieces, w, &mut self.ts).len();
+                                let lines = self
+                                    .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                                    .len();
                                 return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
                             }
                             return Ok((0.0, true));
                         }
                         Tex::VSpace(pts) => {
                             if has_visible_piece(&pieces) {
-                                let lines = wrap(&pieces, w, &mut self.ts).len();
+                                let lines = self
+                                    .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                                    .len();
                                 return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
                             }
                             if pts > 0.0 {
@@ -3677,7 +4025,9 @@ impl<'d> Layout<'d, '_> {
                 if !has_visible_piece(&pieces) {
                     Ok((0.0, false))
                 } else {
-                    let lines = wrap(&pieces, w, &mut self.ts).len();
+                    let lines = self
+                        .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                        .len();
                     Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
                 }
             }
@@ -3713,7 +4063,9 @@ impl<'d> Layout<'d, '_> {
     ) -> Result<usize> {
         let mut pieces = Vec::new();
         self.measure_inlines_into(inlines, style, depth, &mut pieces)?;
-        Ok(wrap(&pieces, w, &mut self.ts).len())
+        Ok(self
+            .wrap_prose(&pieces, w, style.size, self.s.text_align)
+            .len())
     }
 
     /// Flattens inlines into `Piece`s for pure width/line-count measurement
@@ -4357,7 +4709,7 @@ impl<'d> Layout<'d, '_> {
             for (text, align) in items {
                 let width = self.decoration_width(&text, size);
                 let x = match align {
-                    Align::Left => self.s.margin,
+                    Align::Left | Align::Justify => self.s.margin,
                     Align::Center => (self.s.width - width) / 2.0,
                     Align::Right => self.s.width - self.s.margin - width,
                 };
@@ -4513,7 +4865,7 @@ fn single_image(inlines: &[Inline]) -> Option<(&Attr, &[Inline], &Target)> {
 /// Splits text into word and space pieces. A word with a line break
 /// opportunity of UAX #14 inside, such as after a hyphen or between two CJK
 /// characters, gets a [`Piece::Soft`] there.
-fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bool) {
+pub(super) fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bool) {
     let mut first = true;
     for word in text.split([' ', '\t', '\n', '\r']) {
         if !first {
@@ -4531,7 +4883,10 @@ fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bool) {
         let mut start = 0;
         if !word.is_ascii() || word.contains(['-', '/']) {
             for opportunity in line_break_opportunities(&word) {
-                if opportunity.offset > start && opportunity.offset < word.len() {
+                if opportunity.offset > start
+                    && opportunity.offset < word.len()
+                    && !word[..opportunity.offset].ends_with('\u{00AD}')
+                {
                     push_chunk(out, &word[start..opportunity.offset], id);
                     out.push(Piece::Soft);
                     start = opportunity.offset;
@@ -4668,20 +5023,27 @@ fn link_target(url: &str) -> Option<LinkTarget> {
 }
 
 /// Wraps pieces greedily into lines of at most `width` points.
-fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> {
+pub(super) fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut word: Vec<Seg> = Vec::new();
     let mut space: Option<Seg> = None;
     for piece in pieces {
         match piece {
-            Piece::Text(text, style) => word.push(Seg::text(text.clone(), *style, ts)),
+            Piece::Text(text, style) => {
+                let (clean, _) = hyphen::strip_soft_hyphens(text);
+                if !clean.is_empty() {
+                    word.push(Seg::text(clean, *style, ts));
+                }
+            }
             Piece::Image(image) => {
                 let (w, h) = fit((image.width, image.height), width, image.inline_cap());
                 word.push(Seg {
                     text: String::new(),
                     style: image.style,
                     width: w,
+                    extra_advance: 0.0,
+                    expandable: false,
                     boxed: Some(SegBox::Image(SegImage {
                         index: image.index,
                         height: h,
@@ -4693,6 +5055,8 @@ fn wrap(pieces: &[Piece], width: f64, ts: &mut Typeset) -> Vec<Line> {
                 text: String::new(),
                 style: math.style,
                 width: math.width,
+                extra_advance: 0.0,
+                expandable: false,
                 boxed: Some(SegBox::Math(*math)),
             }),
             Piece::Checkbox(kind, style) => word.push(Seg::checkbox(*kind, *style, ts)),
@@ -4761,6 +5125,8 @@ fn place_word(
                     text,
                     style: seg.style,
                     width: char_width,
+                    extra_advance: 0.0,
+                    expandable: seg.expandable,
                     boxed: None,
                 });
             }

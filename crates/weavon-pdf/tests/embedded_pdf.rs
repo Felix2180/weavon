@@ -6082,3 +6082,367 @@ fn table_header_and_task_label_with_raw_br_and_leading_comment_columns_fit_toget
     );
     assert_jump_link_page(&pdf6, wide_p6, "leading standalone LaTeX break");
 }
+
+// =========================================================================
+// Track B: Knuth–Plass line breaking, hyphenation, and microtypography
+// =========================================================================
+
+/// Extracts all `Tz` horizontal-scaling operands emitted in a content stream
+/// and checks that every value stays strictly within `98.0..=102.0` and ends
+/// reset at `100.0`.
+fn check_tz_invariants(stream: &str) -> Vec<f64> {
+    let mut values = Vec::new();
+    let mut current = 100.0f64;
+    for line in stream.lines() {
+        let trimmed = line.trim();
+        if let Some(num_str) = trimmed.strip_suffix(" Tz")
+            && let Ok(val) = num_str.trim().parse::<f64>()
+        {
+            assert!(
+                (98.0..=102.0).contains(&val),
+                "Tz operand out of ±2% bounds: {val} in line {trimmed:?}"
+            );
+            values.push(val);
+            current = val;
+        }
+    }
+    assert!(
+        (current - 100.0).abs() < 1e-6,
+        "Tz must be reset to 100 at end of stream, ended at {current}"
+    );
+    values
+}
+
+#[test]
+fn justified_microtypography_geometry_protrusion_and_tz_reset() -> weavon_core::Result<()> {
+    let prose = "\u{201C}Typography exists to honor content,\u{201D} wrote Bringhurst in his celebrated guide to proportion, rhythm, and internationalization across narrow columns of printed pages, where careful hyphenation and optical margin alignment eliminate loose spacing rivers.";
+    let mut with_br = words(
+        "First line of a justified paragraph with enough words to wrap across multiple lines before a hard break arrives.",
+    );
+    with_br.push(Inline::LineBreak);
+    with_br.extend(words("Short trailing line after break."));
+
+    let document = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![para(prose), Block::Para(with_br)],
+    );
+    let options = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 280.0,
+            height_pt: 600.0,
+        },
+        margin_pt: 40.0, // content width = 200pt
+        ..EmbeddedPdfOptions::default()
+    };
+
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &options, &mut ctx)?;
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+
+    // Inspect raw (un-decoded) content streams to verify `TJ` arrays and `Tz` bounds.
+    let raw_inflated = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    assert!(
+        raw_inflated.contains("] TJ ET"),
+        "justified prose should emit compact PDF TJ arrays"
+    );
+    let tz_values = check_tz_invariants(&raw_inflated);
+    assert!(
+        tz_values.iter().any(|&v| (v - 100.0).abs() >= 0.05),
+        "expected subtle bounded Tz expansion on justified narrow prose: {tz_values:?}"
+    );
+
+    // Opening quote on line 1 must protrude slightly left of margin (40.0pt).
+    let streams = content_streams(&pdf);
+    assert!(!streams.is_empty());
+    let first_line = streams[0]
+        .lines()
+        .find(|line| line.contains("\u{201C}Typography"))
+        .ok_or_else(|| Error::Pdf("missing opening quote line".into()))?;
+    let td_idx = first_line
+        .find(" Td ")
+        .ok_or_else(|| Error::Pdf("missing Td on first line".into()))?;
+    let before_td: Vec<&str> = first_line[..td_idx].split_whitespace().collect();
+    let first_x: f64 = before_td
+        .get(before_td.len().saturating_sub(2))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| Error::Pdf("cannot parse x".into()))?;
+    assert!(
+        first_x < 40.0 && first_x > 36.0,
+        "opening double quote should protrude left of 40pt margin, got x={first_x}"
+    );
+
+    // Last line after <br> must be flush-left at x=40 with no TJ array.
+    let trailing_line = streams[0]
+        .lines()
+        .find(|line| line.contains("(Short trailing line after break.) Tj"))
+        .ok_or_else(|| {
+            Error::Pdf("trailing line after <br> should be flush-left single Tj".into())
+        })?;
+    assert!(
+        trailing_line.contains(" 40 "),
+        "flush-left trailing line should start at left margin 40pt: {trailing_line}"
+    );
+
+    // Disabling microtype via metadata removes all Tz operators and left protrusion.
+    let no_micro_doc = doc(
+        &[
+            ("lang", MetaValue::MetaString("en-US".into())),
+            ("microtype", MetaValue::MetaBool(false)),
+        ],
+        vec![para(prose)],
+    );
+    let mut ctx_nomicro = Context::pure();
+    let pdf_nomicro = write_embedded_pdf(&no_micro_doc, &options, &mut ctx_nomicro)?;
+    check_structure(&pdf_nomicro);
+    let raw_nomicro = String::from_utf8_lossy(&inflate_streams(&pdf_nomicro)).into_owned();
+    assert!(
+        check_tz_invariants(&raw_nomicro).is_empty(),
+        "microtype: false must emit no Tz operators"
+    );
+    let nomicro_streams = content_streams(&pdf_nomicro);
+    let nomicro_first = nomicro_streams[0]
+        .lines()
+        .find(|line| line.contains("\u{201C}Typography"))
+        .ok_or_else(|| Error::Pdf("missing opening quote line without microtype".into()))?;
+    assert!(
+        nomicro_first.contains(" 40 "),
+        "microtype: false must align opening quote at exact 40pt margin: {nomicro_first}"
+    );
+
+    // CSS `text-align: left` disables justification TJ stretching and Tz.
+    let left_opts = EmbeddedPdfOptions {
+        css: Some("p { text-align: left; }".into()),
+        ..options
+    };
+    let mut ctx_left = Context::pure();
+    let pdf_left = write_embedded_pdf(&document, &left_opts, &mut ctx_left)?;
+    check_structure(&pdf_left);
+    let raw_left = String::from_utf8_lossy(&inflate_streams(&pdf_left)).into_owned();
+    assert!(check_tz_invariants(&raw_left).is_empty());
+    Ok(())
+}
+
+#[test]
+fn hyphenation_lang_routing_overrides_soft_hyphens_and_exclusions() -> weavon_core::Result<()> {
+    let narrow = EmbeddedPdfOptions {
+        page_size: PageSize::Custom {
+            width_pt: 230.0,
+            height_pt: 600.0,
+        },
+        margin_pt: 40.0, // content width = 150pt
+        ..EmbeddedPdfOptions::default()
+    };
+
+    // 1. German language routing (`de-DE`) hyphenates long German compound words.
+    let de_doc = doc(
+        &[("lang", MetaValue::MetaString("de-DE".into()))],
+        vec![para(
+            "Die Wahrscheinlichkeit einer bemerkenswerten Verantwortungsbewusstsein Entwicklung bleibt entscheidend.",
+        )],
+    );
+    let mut ctx = Context::pure();
+    let de_pdf = write_embedded_pdf(&de_doc, &narrow, &mut ctx)?;
+    check_structure(&de_pdf);
+    check_pdfa2u_pdfua1(&de_pdf);
+    let de_stream = content_streams(&de_pdf).join("\n");
+    assert!(
+        de_stream.contains("-) Tj"),
+        "German prose in narrow column should hyphenate: {de_stream}"
+    );
+
+    // 2. Metadata `hyphenate: false` (YAML boolean) disables hyphenation.
+    let de_no_hyph = doc(
+        &[
+            ("lang", MetaValue::MetaString("de-DE".into())),
+            ("hyphenate", MetaValue::MetaBool(false)),
+        ],
+        vec![para(
+            "Die Wahrscheinlichkeit einer bemerkenswerten Verantwortungsbewusstsein Entwicklung bleibt entscheidend.",
+        )],
+    );
+    let de_no_hyph_pdf = write_embedded_pdf(&de_no_hyph, &narrow, &mut Context::pure())?;
+    let de_no_hyph_stream = content_streams(&de_no_hyph_pdf).join("\n");
+    assert!(
+        !de_no_hyph_stream.contains("-) Tj"),
+        "hyphenate: false must suppress automatic hyphenation"
+    );
+
+    // 3. Template variable `-V hyphenate=false` disables hyphenation.
+    let mut writer_opts = WriterOptions::default();
+    writer_opts
+        .variables
+        .insert("hyphenate", weavon_core::templates::Val::Bool(false));
+    writer_opts.variables.insert("papersize", "230pt x 600pt");
+    writer_opts.variables.insert("margin", "40pt");
+    let var_pdf =
+        write_embedded_pdf_from_writer_options(&de_doc, &writer_opts, &mut Context::pure())?;
+    check_structure(&var_pdf);
+    let var_stream = content_streams(&var_pdf).join("\n");
+    assert!(
+        !var_stream.contains("-) Tj"),
+        "-V hyphenate=false must suppress automatic hyphenation"
+    );
+
+    // 4. CSS `hyphens: manual` honors explicit soft hyphens (U+00AD) and strips them.
+    let soft_doc = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![para(
+            "Explicit soft hyphens allow super\u{00AD}cali\u{00AD}fragilistic\u{00AD}expialidocious words to break cleanly while never auto-hyphenating internationalization.",
+        )],
+    );
+    let manual_opts = EmbeddedPdfOptions {
+        css: Some("body { hyphens: manual; }".into()),
+        ..narrow.clone()
+    };
+    let manual_pdf = write_embedded_pdf(&soft_doc, &manual_opts, &mut Context::pure())?;
+    check_structure(&manual_pdf);
+    check_pdfa2u_pdfua1(&manual_pdf);
+    let manual_stream = content_streams(&manual_pdf).join("\n");
+    assert!(
+        !manual_stream.contains('\u{00AD}'),
+        "U+00AD must never leak into rendered PDF glyphs"
+    );
+    assert!(
+        manual_stream.contains("-) Tj"),
+        "hyphens: manual should break at explicit U+00AD soft hyphens: {manual_stream}"
+    );
+    assert!(
+        manual_stream.contains("internationalization."),
+        "hyphens: manual must not auto-hyphenate words without soft hyphens: {manual_stream}"
+    );
+
+    // 5. Never hyphenate inline code, URLs, emails, or all-caps acronyms.
+    let mut protected = words("Check");
+    protected.extend([
+        Inline::Space,
+        Inline::code(Attr::default(), "internationalization".into()),
+        Inline::Space,
+        Inline::Str("and".into()),
+        Inline::Space,
+        Inline::Str("INTERNATIONALIZATION".into()),
+        Inline::Space,
+        Inline::Str("at".into()),
+        Inline::Space,
+        Inline::Str("https://example.org/internationalization".into()),
+        Inline::Space,
+        Inline::Str("or".into()),
+        Inline::Space,
+        Inline::Str("alice@internationalization.org".into()),
+        Inline::Space,
+        Inline::Str("today.".into()),
+    ]);
+    let prot_doc = doc(
+        &[("lang", MetaValue::MetaString("en-US".into()))],
+        vec![Block::Para(protected)],
+    );
+    let prot_pdf = write_embedded_pdf(&prot_doc, &narrow, &mut Context::pure())?;
+    check_structure(&prot_pdf);
+    let prot_stream = content_streams(&prot_pdf).join("\n");
+    assert!(
+        !prot_stream.contains("-) Tj"),
+        "inline code, acronyms, URLs, and emails must never be hyphenated: {prot_stream}"
+    );
+    Ok(())
+}
+
+#[test]
+fn justified_knuth_plass_preserves_links_footnotes_math_bidi_columns_and_round_trip()
+-> weavon_core::Result<()> {
+    let mut mixed = words(
+        "In scholarly typography, Knuth and Plass demonstrated how paragraph-wide optimization balances",
+    );
+    mixed.extend([
+        Inline::Space,
+        Inline::Strong(words("interword spacing")),
+        Inline::Space,
+        Inline::Emph(words("and subtle microtypography")),
+        Inline::Space,
+        Inline::Str("around".into()),
+        Inline::Space,
+        Inline::code(Attr::default(), "inline_code".into()),
+        Inline::Space,
+        Inline::Str("formulas like".into()),
+        Inline::Space,
+        Inline::Math(weavon_ast::MathType::InlineMath, "E = mc^2".into()),
+        Inline::Space,
+        Inline::Str("with".into()),
+        Inline::Space,
+        link("https://example.org/typography", "clickable external links"),
+        Inline::Space,
+        Inline::Str("and notes.".into()),
+        Inline::Note(vec![para(
+            "Footnotes also benefit from clean paragraph-wide line breaking and readable spacing.",
+        )]),
+    ]);
+
+    let bidi_para = para(
+        "Mixed directional prose combines English justification with \u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{05E2}\u{05D5}\u{05DC}\u{05DD} and continues smoothly across the remainder of the paragraph without corrupting visual order.",
+    );
+
+    let side_by_side = columns_div(
+        &[],
+        vec![
+            column_div(
+                &[("width", "50%")],
+                vec![para(
+                    "Left column prose demonstrates optimal Knuth-Plass line breaking with internationalization and balanced spacing.",
+                )],
+            ),
+            column_div(
+                &[("width", "50%")],
+                vec![para(
+                    "Right column prose verifies side-by-side column synchronization alongside justified microtypography.",
+                )],
+            ),
+        ],
+    );
+
+    let document = doc(
+        &[
+            ("title", meta_text("Typography Verification")),
+            ("lang", MetaValue::MetaString("en-US".into())),
+        ],
+        vec![
+            header(1, "intro", "Typography"),
+            Block::Para(mixed),
+            Block::Para(vec![Inline::Math(
+                weavon_ast::MathType::DisplayMath,
+                "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}".into(),
+            )]),
+            bidi_para,
+            side_by_side,
+        ],
+    );
+
+    let options = EmbeddedPdfOptions {
+        columns: 2,
+        ..EmbeddedPdfOptions::default()
+    };
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &options, &mut ctx)?;
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+
+    // Check Tz state invariants across all pages.
+    let raw_inflated = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    check_tz_invariants(&raw_inflated);
+
+    // Check link annotations (external URI + footnote internal dest) survived.
+    let decoded = text(&pdf);
+    assert!(decoded.contains("/URI (https://example.org/typography)"));
+    assert!(decoded.contains("/Subtype /Link"));
+    assert!(decoded.contains("/S /Formula"));
+
+    // Round-trip text extraction via `weavon-pdf`'s own reader.
+    let mut read_ctx = Context::pure();
+    let extracted =
+        weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx)?;
+    let plain = weavon_core::shared::stringify_blocks(&extracted.blocks);
+    assert!(plain.contains("Typography"));
+    assert!(plain.contains("inline_code"));
+    assert!(plain.contains("clickable external links"));
+    assert!(plain.contains("Left column prose"));
+    assert!(plain.contains("Right column prose"));
+    Ok(())
+}
