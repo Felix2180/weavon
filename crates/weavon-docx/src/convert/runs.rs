@@ -460,7 +460,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
             } else if ns.is_w(child, "instrText")
                 || (in_deleted
-                    && self.options.track_changes == TrackChanges::RejectChanges
+                    && self.options.track_changes != TrackChanges::AcceptChanges
                     && ns.is_w(child, "delInstrText"))
             {
                 let text = self.run_text(child)?;

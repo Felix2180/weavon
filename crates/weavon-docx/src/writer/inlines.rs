@@ -408,7 +408,7 @@ impl Renderer<'_> {
             &texts,
             &display,
             &self.citation_items,
-            self.budget.remaining(),
+            self.budget.remaining().min(csl::MAX_INSTRUCTION_BYTES),
         )
         .ok_or_else(size_error)
     }

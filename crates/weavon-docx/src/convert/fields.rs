@@ -308,6 +308,10 @@ impl<'a, 'b> Converter<'a, 'b> {
         for item in items {
             if let Some(data) = &item.item_data {
                 self.add_reference(&item.id, data, &item.uris);
+            } else if matches!(rules, csl::Rules::Native)
+                && item.uris.iter().any(|uri| !uri.starts_with(csl::LOCAL_URI))
+            {
+                self.add_uris_only_reference(&item.id, &item.uris);
             }
             let prefix = item
                 .prefix
@@ -375,6 +379,26 @@ impl<'a, 'b> Converter<'a, 'b> {
                 self.references.insert(Text::new(&r.id), meta);
             }
         }
+    }
+
+    /// Preserves a citation item's Zotero `uris` in native mode even when
+    /// `itemData` is absent, so live re-export keeps the original Zotero URI.
+    fn add_uris_only_reference(&mut self, id: &str, uris: &[String]) {
+        if self.references.contains_key(id) {
+            return;
+        }
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("id".into(), MetaValue::MetaString(id.into()));
+        map.insert(
+            csl::URIS_KEY.into(),
+            MetaValue::MetaList(
+                uris.iter()
+                    .map(|uri| MetaValue::MetaString(uri.as_str().into()))
+                    .collect(),
+            ),
+        );
+        self.references
+            .insert(Text::new(id), MetaValue::MetaMap(map));
     }
 }
 

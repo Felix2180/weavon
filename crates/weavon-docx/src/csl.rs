@@ -22,7 +22,7 @@ pub(crate) const MAX_INSTRUCTION_BYTES: usize = 4 << 20;
 
 /// The start of the URI that the writer gives a reference with no Zotero
 /// URI. Zotero then uses the `itemData` of the item.
-const LOCAL_URI: &str = "http://zotero.org/users/local/weavon/items/";
+pub(crate) const LOCAL_URI: &str = "http://zotero.org/users/local/weavon/items/";
 
 /// The URL of the CSL citation schema that Zotero writes.
 const SCHEMA: &str =

@@ -1374,7 +1374,11 @@ impl W<'_> {
             }
             range => range,
         };
-        let range = self.inline_list(range, false)?;
+        let prev_highlight = self.in_critic_highlight;
+        self.in_critic_highlight = true;
+        let rendered = self.inline_list(range, false);
+        self.in_critic_highlight = prev_highlight;
+        let range = rendered?;
         Ok(literal("{==") + range + literal("==}") + note)
     }
 
@@ -1394,8 +1398,10 @@ impl W<'_> {
             return Ok(before + self.inline_list(content, false)?);
         }
         if self.has(Extension::XCriticmarkup)
-            && let Some((open, close)) = critic_kind(attr).map(critic_marks)
+            && let Some(kind) = critic_kind(attr)
+            && !(kind == "mark" && self.in_critic_highlight)
         {
+            let (open, close) = critic_marks(kind);
             let inner = self.inline_list(content, false)?;
             return Ok(literal(open) + inner + literal(close));
         }

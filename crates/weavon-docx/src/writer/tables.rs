@@ -531,15 +531,24 @@ fn has_seq_field(blocks: &[Block]) -> bool {
     })
 }
 
-/// Returns `true` for a `word-field` span of a `SEQ` field.
+/// Returns `true` for a `word-field` span of a `SEQ` field, or a wrapper span
+/// (such as a tracked-change revision) that contains one.
 fn is_seq_field(inline: &Inline) -> bool {
-    matches!(inline, Inline::Span(b) if b.0.has_class("word-field")
-    && b.0.get("instruction").is_some_and(|instruction| {
-        instruction
-            .split_whitespace()
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
-    }))
+    match inline {
+        Inline::Span(b)
+            if b.0.has_class("word-field")
+                && b.0.get("instruction").is_some_and(|instruction| {
+                    instruction
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
+                }) =>
+        {
+            true
+        }
+        Inline::Span(b) => b.1.iter().any(is_seq_field),
+        _ => false,
+    }
 }
 
 fn alignment(align: Alignment) -> Option<&'static str> {

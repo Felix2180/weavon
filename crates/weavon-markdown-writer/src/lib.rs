@@ -250,6 +250,10 @@ pub(crate) struct W<'a> {
     /// The keys of `edge_memo` in the order of insertion, so that each
     /// delimited element removes its own keys at its end.
     pub edge_keys: Vec<(usize, usize, bool)>,
+    /// True while rendering the body of a CriticMarkup `{==…==}` comment
+    /// highlight, so an inner partial `.mark` span stays `[…]{.mark}` instead
+    /// of emitting nested `{==…==}` delimiters.
+    pub in_critic_highlight: bool,
     /// The number of lists that the edge-space walk visited.
     #[cfg(test)]
     pub edge_steps: usize,
@@ -293,6 +297,7 @@ impl<'a> W<'a> {
             heading_ids: weavon_core::shared::IdentifierSet::new(),
             edge_memo: std::collections::HashMap::new(),
             edge_keys: Vec::new(),
+            in_critic_highlight: false,
             #[cfg(test)]
             edge_steps: 0,
             #[cfg(test)]
