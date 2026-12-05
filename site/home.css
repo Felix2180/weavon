@@ -218,7 +218,6 @@ html.js .rv:not(.in) { transform: translateY(30px); }
 .lanes { position: relative; display: grid; border-top: 1px solid var(--rule); }
 .lane { display: grid; grid-template-columns: 140px 1fr 120px; align-items: center; gap: 20px; padding: 22px 0; border-bottom: 1px solid var(--rule); }
 .lane .nm { font: 500 var(--t-md)/1.1 var(--sans); letter-spacing: -.01em; color: var(--muted); transition: color .3s var(--ease); }
-.lane .nm small { display: block; margin-top: 5px; font: 400 13px/1 var(--mono); color: var(--muted); }
 .lane.done .nm, .lane.me .nm { color: var(--ink); }
 .track { height: 12px; position: relative; }
 .track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--rule); }
@@ -245,8 +244,6 @@ html.js .rv:not(.in) { transform: translateY(30px); }
 .mrule { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; pointer-events: none; visibility: hidden; background: repeating-linear-gradient(var(--ink) 0 3px, transparent 3px 7px); }
 .lanes.meas .mrule { visibility: visible; }
 .mrule span { position: absolute; top: -36px; left: 0; white-space: nowrap; padding: 6px 9px; border-radius: 6px; background: var(--ink); color: var(--paper); font: 400 var(--t-sm)/1 var(--mono); font-variant-numeric: tabular-nums; }
-.foot { margin-top: 32px; font: 400 var(--t-sm)/1.5 var(--mono); color: var(--muted); display: flex; gap: 10px 22px; flex-wrap: wrap; align-items: baseline; }
-.caveat { margin: 14px 0 0; max-width: 62ch; font: 400 var(--t-sm)/1.5 var(--mono); color: var(--muted); }
 
 /* Try */
 .frame { border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; background: var(--paper); }
@@ -326,7 +323,6 @@ html:not(.js) .home .seg button[aria-selected="true"], html:not(.js) .home .seg 
 .srow.on .k::before { width: 22px; }
 .srow .v { font-weight: 500; font-size: var(--t-lg); letter-spacing: -.03em; line-height: 1.15; color: var(--muted); transition: color .5s var(--ease), transform .6s var(--spring); transform-origin: 0 50%; }
 .srow.on .v { color: var(--ink); transform: translateX(6px); }
-.srow .sub { font: 400 var(--t-sm)/1.5 var(--mono); color: var(--muted); }
 .modes { margin-top: 48px; border-radius: 12px; overflow: hidden; }
 .modes .term-head { padding: 8px 10px 0 14px; }
 .mbody { padding: 8px 0; }
@@ -342,15 +338,6 @@ html:not(.js) .home .seg button[aria-selected="true"], html:not(.js) .home .seg 
 .inst-ctl { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .home .install .seg { flex-wrap: wrap; font: 400 var(--t-sm)/1 var(--mono); border: 1px solid var(--rule); border-radius: 8px; padding: 3px; width: max-content; }
 .install .switch { font: 400 var(--t-sm)/1 var(--mono); }
-
-/* FAQ */
-.faq-sec .faq-list { max-width: 880px; border-top: 1px solid var(--rule); }
-.faq-sec .faq-item { border-bottom: 1px solid var(--rule); }
-.faq-sec .faq-item summary { padding: 22px 0; font: 500 clamp(17px, 1.5vw, 20px)/1.35 var(--sans); letter-spacing: -.015em; color: var(--ink); }
-.faq-sec .faq-item summary:hover { color: var(--ink); }
-.faq-sec .faq-item summary::after { border-color: var(--rule); background-image: linear-gradient(var(--ink), var(--ink)), linear-gradient(var(--ink), var(--ink)); }
-.faq-sec .faq-item summary:hover::after, .faq-sec .faq-item.is-open summary::after { border-color: var(--ink); }
-.faq-sec .faq-inner p { color: var(--muted); font-size: var(--t-md); line-height: 1.6; max-width: 68ch; }
 
 /* Colophon and footer */
 .home .footer { margin-top: 0; padding: 120px 0 56px; border-top: 0; color: var(--muted); }

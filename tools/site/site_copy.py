@@ -87,9 +87,8 @@ def _related(items: list[tuple[str, str, str]]) -> str:
     """Three related guide cards at the end of a guide page."""
     cells = "".join(
         f'<li style="--i:{index}"><a class="related-card" href="{href}">'
-        f'<span class="related-title">{title}<!--icon-arrow--></span>'
-        f'<span class="related-note">{_code(note)}</span></a></li>'
-        for index, (href, title, note) in enumerate(items)
+        f'<span class="related-title">{title}<!--icon-arrow--></span></a></li>'
+        for index, (href, title, _note) in enumerate(items)
     )
     return (
         '<section class="related" id="related" aria-labelledby="related-title">'
@@ -302,7 +301,7 @@ PANDOC_REPLACEMENT = {
 <h2 id="differences-title">Where the output can differ</h2>
 <p class="prose">Some Pandoc data files are GPL text, so Weavon ships its own citation style, office styles, EPUB stylesheet, and translated labels.</p>
 <details class="fold"><summary>Every user-visible difference and workaround</summary>
-<div class="table-scroll"><table id="replacement-differences"><caption>Differences from Pandoc 3.13, and what to do about each one.</caption>
+<div class="table-scroll"><table id="replacement-differences"><caption class="sr-only">Differences from Pandoc 3.13, and what to do about each one.</caption>
 <thead><tr><th scope="col">Area</th><th scope="col">Difference</th><th scope="col">What to do</th></tr></thead>
 <tbody>{"".join(f'<tr><th scope="row">{_code(a)}</th><td>{_code(b)}</td><td>{_code(c)}</td></tr>' for a, b, c in D.DIFFERENCES)}</tbody></table></div>
 </details>
@@ -414,7 +413,7 @@ BEST_ALTERNATIVE = {
 </section>
 <section id="fit" aria-labelledby="fit-title">
 <h2 id="fit-title">Where Weavon fits</h2>
-<div class="table-scroll"><table id="alternative-fit"><caption>Weavon 0.2.0 against the questions above.</caption>
+<div class="table-scroll"><table id="alternative-fit"><caption class="sr-only">Weavon 0.2.0 against the questions above.</caption>
 <thead><tr><th scope="col">Question</th><th scope="col">Weavon 0.2.0</th></tr></thead>
 <tbody>
 <tr><th scope="row">Output parity</th><td>[[units_pass]] of [[units_total]] conformance units equal to Pandoc 3.13 ([[units_pct]])</td></tr>
@@ -464,7 +463,7 @@ VERSUS = {
 </section>
 <section id="table" aria-labelledby="table-title">
 <h2 id="table-title">Feature comparison</h2>
-<div class="table-scroll"><table id="versus-table"><caption>Pandoc 3.13 and Weavon [[weavon_version]], with quiet Apple Silicon ARM64 medians.</caption>
+<div class="table-scroll"><table id="versus-table"><caption class="sr-only">Pandoc 3.13 and Weavon [[weavon_version]], with quiet Apple Silicon ARM64 medians.</caption>
 <thead><tr><th scope="col">Item</th><th scope="col">Pandoc 3.13</th><th scope="col">Weavon 0.2.0</th></tr></thead>
 <tbody>
 <tr><th scope="row">Language</th><td>Haskell</td><td>Rust (47 of 50 crates forbid <code>unsafe_code</code>)</td></tr>
@@ -488,7 +487,7 @@ VERSUS = {
 <section id="rust-converters" aria-labelledby="rust-converters-title">
 <h2 id="rust-converters-title">Weavon, Carta, and ferrodoc at a glance</h2>
 <p class="prose">Measured on quiet Apple Silicon ARM64 medians across 11 conversions. Read the full <a href="./weavon-vs-carta.html">Carta comparison</a> or <a href="./weavon-vs-ferrodoc.html">ferrodoc comparison</a> for per-workload notes.</p>
-<div class="table-scroll"><table id="rust-versus-table"><caption>Quiet Apple Silicon comparison of Weavon 0.2.0, Carta 0.0.16, and ferrodoc 1.0.1 against Pandoc 3.13.</caption>
+<div class="table-scroll"><table id="rust-versus-table"><caption class="sr-only">Quiet Apple Silicon comparison of Weavon 0.2.0, Carta 0.0.16, and ferrodoc 1.0.1 against Pandoc 3.13.</caption>
 <thead><tr><th scope="col">Metric</th><th scope="col">Weavon 0.2.0</th><th scope="col">Carta 0.0.16</th><th scope="col">ferrodoc 1.0.1</th></tr></thead>
 <tbody>
 <tr><th scope="row">Byte-equal to Pandoc 3.13</th><td>11 of 11 cases</td><td>4 of 11 default</td><td>3 of 6 measured (no LaTeX reader)</td></tr>
@@ -661,7 +660,7 @@ PDF_NO_LATEX = {
 </section>
 <section id="compare-engines" aria-labelledby="compare-engines-title">
 <h2 id="compare-engines-title">PDF engine tradeoffs</h2>
-<div class="table-scroll"><table id="pdf-engine-table"><caption>How Weavon embedded PDF compares with external PDF engines.</caption>
+<div class="table-scroll"><table id="pdf-engine-table"><caption class="sr-only">How Weavon embedded PDF compares with external PDF engines.</caption>
 <thead><tr><th scope="col">Engine</th><th scope="col">Extra install</th><th scope="col">Runs in sandbox</th><th scope="col">Best fit</th></tr></thead>
 <tbody>
 <tr><th scope="row">Weavon <code>embedded</code></th><td>None (9.26 MB total, optional font packs)</td><td>Yes, empty PATH</td><td>CI, Docker, browser WASM, reports, resumes, books, slides</td></tr>
@@ -1050,18 +1049,16 @@ INSTALL = {
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 {_checks(["macOS on arm64 and x86_64 (1 dynamic library)", "Linux on x86_64 and arm64", "Windows on x86_64", "SHA-256 verification before install"])}
-<p class="prose">Installers download from the <a href="https://github.com/weavon/weavon/releases">v{D.WEAVON_VERSION} release</a>. Run <code>sh install.sh --help</code> for options, or <code>weavon setup --fonts</code> for CJK and Arabic PDF packs.</p>
 </section>
 <section id="source" aria-labelledby="source-title">
 <h2 id="source-title">Build from source</h2>
-<p class="prose">Requires Rust 1.99 or later and a C compiler for bundled Lua 5.4.8 and LPeg 1.1.0.</p>
+<p class="prose">Requires Rust 1.99 or later and a C compiler.</p>
 <pre><code>git clone https://github.com/weavon/weavon
 cd weavon
 cargo build --release -p weavon-cli</code></pre>
 </section>
 <section id="completions" aria-labelledby="completions-title">
 <h2 id="completions-title">Shell completions</h2>
-<p class="prose">Generate completion scripts for zsh, bash, fish, and PowerShell.</p>
 <pre><code>weavon completions zsh &gt; "${{fpath[1]}}/_weavon"</code></pre>
 </section>""",
     "howto": {

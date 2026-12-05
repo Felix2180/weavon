@@ -68,7 +68,7 @@ EXPECTED_PAGES = {
 }
 
 EXPECTED_GRAPHS = {
-    "index.html": ["WebSite", "Organization", "SoftwareApplication", "FAQPage"],
+    "index.html": ["WebSite", "Organization", "SoftwareApplication"],
     "pandoc-rust.html": ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"],
     "weavon-vs-carta.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
     "weavon-vs-ferrodoc.html": ["TechArticle", "BreadcrumbList", "FAQPage"],
@@ -97,7 +97,6 @@ EXPECTED_GRAPHS = {
 }
 
 FAQ_COUNTS = {
-    "index.html": 7,
     "pandoc-rust.html": 4,
     "weavon-vs-carta.html": 4,
     "weavon-vs-ferrodoc.html": 4,
@@ -733,10 +732,9 @@ class SiteSeoTests(unittest.TestCase):
                     self.assertEqual(article["publisher"], {"@id": f"{ORIGIN}#organization"})
                     self.assertEqual(article["isPartOf"], {"@id": f"{ORIGIN}#website"})
                     self.assertIn({"@id": f"{ORIGIN}#software"}, article["mentions"])
-                    self.assertEqual(article["speakable"]["cssSelector"], ["h1", ".direct-answer"])
+                    self.assertEqual(article["speakable"]["cssSelector"], ["h1"])
                     self.assertEqual(article["image"], OG_IMAGE)
                     date.fromisoformat(article["dateModified"])
-                    self.assertTrue(page.direct_answers and all(page.direct_answers))
                 if "Dataset" in by_type:
                     dataset = by_type["Dataset"]
                     self.assertEqual(dataset["license"], LICENSES)
@@ -1129,7 +1127,7 @@ class SiteSeoTests(unittest.TestCase):
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
         span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
         self.assertEqual(span, "15.3 to 49.7 times")
-        for name in ("benchmarks.html", "index.html", "faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
+        for name in ("faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
         for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
             self.assertIn("Carta 0.0.16", (SITE / name).read_text(encoding="utf-8"), name)
@@ -1145,12 +1143,11 @@ class SiteSeoTests(unittest.TestCase):
                 rows = page.tables[f"table-{key}"]
                 self.assertEqual([row[:2] for row in rows], [[entry["name"], labels[entry["status"]]] for entry in latest[key]])
         text = (SITE / "dashboard.html").read_text(encoding="utf-8")
-        for needle in ("46 conformance units differ on purpose", "The 15 other units are deliberate", "I-JSON-01", "I-SERVER-04", "I-CLI-09"):
+        for needle in ("I-JSON-01", "I-SERVER-04", "I-CLI-09"):
             self.assertIn(needle, text)
 
     def test_honest_caveats_are_visible(self) -> None:
         checks = {
-            "index.html": ("46 of 65,937 conformance units", "weavon setup --fonts", "1.2 to 3.0 ms faster"),
             "embedded-pdf.html": ("weavon setup --fonts", "W_PDF_UNSUPPORTED_RAW_LATEX"),
             "faster-pandoc.html": ("ferrodoc 1.0.1 runs in 2.20 ms", "Carta 0.0.16"),
             "weavon-vs-carta.html": ("Where Carta is the better choice", "opt-level"),
@@ -1286,11 +1283,10 @@ class SiteSeoTests(unittest.TestCase):
     def test_homepage_structure_and_race_data(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
         self.assertEqual(raw.count('class="chapter-nav"'), 0, "homepage uses one single fixed header with no duplicate chapter nav")
-        for widget in ('id="hero"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="faq"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="peek"', 'id="palBtn"'):
+        for widget in ('id="hero"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="peek"', 'id="palBtn"'):
             self.assertEqual(raw.count(widget), 1, widget)
         self.assertEqual(re.findall(r'<a href="#([a-z]+)" data-sec=', raw), ["hero", "bench", "try", "spec", "install"])
         self.assertIn("Pandoc 3.13", raw)
-        self.assertIn('href="./playground.html">full playground</a>', raw)
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
         bench = load("data/benchmarks-0.2.0.json")

@@ -74,8 +74,7 @@
       "speakable": {
         "@type": "SpeakableSpecification",
         "cssSelector": [
-          "h1",
-          ".direct-answer"
+          "h1"
         ]
       }
     },
@@ -193,7 +192,6 @@
 <header class="page-head has-art">
 <div class="page-head-copy">
 <h1>Convert Word DOCX to Markdown in 55 ms</h1>
-<p class="direct-answer">Weavon converts a 106 KB Word DOCX file in 54.65 ms and 35.9 MiB RSS, 33.0 times faster than Pandoc 3.13, with lossless round-trip and tracked changes support.</p>
 </div>
 <div class="page-art"><span class="panda-scene panda-diff" aria-hidden="true"><span class="panda-motion"><img src="./assets/panda-diff.png" alt="" width="512" height="512" loading="lazy" decoding="async"></span></span></div>
 </header>
@@ -222,7 +220,7 @@
 <li id="step-git"><h3>Enable Git diffs for Office files</h3><p>Run <code>weavon git-setup</code> once so <code>git diff</code> shows readable changes for <code>.docx</code>, <code>.pptx</code>, and <code>.pdf</code>.</p><pre><code>weavon git-setup</code></pre></li>
 </ol>
 </section>
-<section class="related" id="related" aria-labelledby="related-title"><h2 id="related-title">Related guides</h2><ul class="related-grid"><li style="--i:0"><a class="related-card" href="./docx-diff-tracked-changes.html"><span class="related-title">Word DOCX diff<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">Compare two Word files and export native tracked changes.</span></a></li><li style="--i:1"><a class="related-card" href="./pdf-to-markdown-rust.html"><span class="related-title">PDF to Markdown<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">Extract multi-column PDFs into clean Markdown in Rust.</span></a></li><li style="--i:2"><a class="related-card" href="./llm-rag-pipeline.html"><span class="related-title">LLM and RAG<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span><span class="related-note">Chunk Word handbooks into JSON Lines with heading breadcrumbs.</span></a></li></ul></section>
+<section class="related" id="related" aria-labelledby="related-title"><h2 id="related-title">Related guides</h2><ul class="related-grid"><li style="--i:0"><a class="related-card" href="./docx-diff-tracked-changes.html"><span class="related-title">Word DOCX diff<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li><li style="--i:1"><a class="related-card" href="./pdf-to-markdown-rust.html"><span class="related-title">PDF to Markdown<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li><li style="--i:2"><a class="related-card" href="./llm-rag-pipeline.html"><span class="related-title">LLM and RAG<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li></ul></section>
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Common questions</h2>
 <div class="faq-list faq">
@@ -237,7 +235,7 @@
 </main>
 <footer class="footer site-footer">
 <div class="container footer-inner">
-<p class="brand brand-sm"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg><span>Weavon</span></p>
+<p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
 <nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold">
 <summary>Guides and feeds</summary>
@@ -245,8 +243,7 @@
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
-<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 </body>

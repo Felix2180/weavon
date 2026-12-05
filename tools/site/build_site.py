@@ -375,7 +375,7 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
         f'<label class="field compare-case"><span>Conversion</span><span class="select-wrap"><select data-compare-case>{options}</select>{icons.icon("chevron", "icon select-chevron")}</span></label></div>'
         f'<ul class="compare-legend">{legend}</ul>'
         f'{"".join(panels)}'
-        '<figcaption>Apple Silicon ARM64 medians. Shorter bars win for speed, memory, and size.</figcaption></figure>'
+        '</figure>'
     )
 
 
@@ -459,7 +459,6 @@ def efficiency_plot_svg() -> str:
         f'<text x="22" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 22 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Peak RSS in MiB (lower is leaner)</text>'
         f'{"".join(points)}'
         "</svg></div>"
-        "<figcaption>1 MB CommonMark to JSON on Apple Silicon ARM64, the workload where all four tools ran in v0.2.0.</figcaption>"
         "</figure>"
     )
 
@@ -541,7 +540,6 @@ def binary_coverage_svg() -> str:
         f'<text x="24" y="{(y0 + y1) / 2:.0f}" text-anchor="middle" font-size="12.5" transform="rotate(-90 24 {(y0 + y1) / 2:.0f})" class="svg-axis-title">Byte-equal cases (higher is better)</text>'
         f'{"".join(points)}'
         "</svg></div>"
-        "<figcaption>Weavon 0.2.0 pairs a 9.26 MB stripped binary (1 macOS dylib) with 52 readers, 77 writers, and 11 of 11 byte-equal cases.</figcaption>"
         "</figure>"
     )
 
@@ -589,7 +587,6 @@ def workload_speedup_svg(compact: bool = False) -> str:
         f'{"".join(bars)}'
         f'<text x="{(x0 + x1) / 2:.0f}" y="{height - 6}" text-anchor="middle" font-size="12.5" class="svg-axis-title">Median wall-time speedup over Pandoc 3.13 (higher is faster)</text>'
         "</svg></div>"
-        "<figcaption>Quiet Apple Silicon ARM64 medians across 11 workloads (1 MB inputs, 106 KB DOCX). Every output matches Pandoc 3.13 byte for byte.</figcaption>"
         "</figure>"
     )
 
@@ -1181,7 +1178,7 @@ def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, 
             f'<button type="button" role="tab" id="{widget_id}-tab-{key}" aria-controls="{widget_id}-{key}" aria-selected="{selected}"{os_attr}>'
             f'{escape(label)}</button>'
         )
-        note_html = f'<p class="panel-note">{inline(note)}</p>' if note and not compact else ""
+        note_html = ""
         prompt = "PS&gt; " if key == "windows" else "$ "
         panels.append(
             f'<div role="tabpanel" class="install-panel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}">'
@@ -1238,7 +1235,7 @@ def footer(lead: str = "") -> str:
     top = f"{lead}\n" if lead else ""
     return f"""<footer class="{klass}">
 {top}<div class="container footer-inner">
-<p class="brand brand-sm">{INLINE_MARK}<span>Weavon</span></p>
+<p class="brand brand-sm" aria-label="Weavon">{INLINE_MARK}</p>
 <nav class="footer-nav" aria-label="Footer">{primary}</nav>
 <details class="footer-more fold">
 <summary>Guides and feeds</summary>
@@ -1246,8 +1243,7 @@ def footer(lead: str = "") -> str:
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon {D.WEAVON_VERSION}. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
-<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon {D.WEAVON_VERSION}, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>"""
 
@@ -1439,7 +1435,7 @@ def tech_article(page: str, spec: dict) -> dict:
         "about": {"@id": SOFTWARE_ID},
         "mentions": [{"@id": SOFTWARE_ID}],
         "image": OG_IMAGE,
-        "speakable": {"@type": "SpeakableSpecification", "cssSelector": ["h1", ".direct-answer"]},
+        "speakable": {"@type": "SpeakableSpecification", "cssSelector": ["h1"]},
     }
 
 
@@ -1503,7 +1499,6 @@ def article_main(spec: dict, body: str) -> str:
     if "widget" in spec:
         head_html = f"""<header class="page-head install-head">
 <h1>{spec["h1"]}</h1>
-<p class="direct-answer">{inline(fill(spec["answer"]))}</p>
 <div class="install-stage">{peek()}{install_widget("install-widget", spec["widget"])}</div>
 </header>"""
     else:
@@ -1512,7 +1507,6 @@ def article_main(spec: dict, body: str) -> str:
         head_html = f"""<header class="{klass}">
 <div class="page-head-copy">
 <h1>{spec["h1"]}</h1>
-<p class="direct-answer">{inline(fill(spec["answer"]))}</p>
 </div>
 {art}
 </header>"""
@@ -1603,7 +1597,7 @@ def table(table_id: str, caption: str, headers: list[tuple[str, bool]], rows: li
             cells.append(f"<{tag}{scope}{klass}>{cell}</{tag}>")
         body_rows.append("<tr>" + "".join(cells) + "</tr>")
     return (
-        f'<div class="table-scroll"><table id="{table_id}"{attrs}><caption>{caption}</caption>'
+        f'<div class="table-scroll"><table id="{table_id}"{attrs}><caption class="sr-only">{caption}</caption>'
         f"<thead><tr>{head_cells}</tr></thead><tbody>" + "".join(body_rows) + "</tbody></table></div>"
     )
 
@@ -1664,7 +1658,6 @@ def benchmarks_body(data: dict) -> str:
     ])
     return f"""<section id="compare" aria-labelledby="compare-title">
 <h2 id="compare-title">Weavon 0.2.0, Carta, ferrodoc, and Pandoc on one computer</h2>
-<p class="prose">Weavon 0.2.0 matches Pandoc 3.13 bytes in all 11 workloads, lowers peak RSS against every rival, and beats Carta on 9 of 11 workloads.</p>
 <!--compare-->
 <details class="fold"><summary>Full table and method</summary>
 <p class="prose">All tools ran in one quiet Apple Silicon ARM64 session, and each output was compared byte for byte against Pandoc 3.13. Carta matched Pandoc in [[carta_equal]] of 11 cases, and ferrodoc matched in [[ferrodoc_equal]] of [[ferrodoc_ran]] measured cases.</p>
@@ -1674,7 +1667,6 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="wall-time" aria-labelledby="wall-time-title">
 <h2 id="wall-time-title">Wall time on 1 MB documents</h2>
-<p class="prose">Weavon 0.2.0 is [[speed_span]] faster than Pandoc 3.13 in median wall time, with process start included.</p>
 <!--svg-speedup-->
 {bars_html(D.WALL_ROWS)}
 <details class="fold"><summary>Table and method</summary>
@@ -1684,7 +1676,6 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="corpus" aria-labelledby="corpus-title">
 <h2 id="corpus-title">Real-document corpus</h2>
-<p class="prose">230 real documents in 3 formats, built in parallel and checked byte for byte.</p>
 {table("bench-corpus", "The real-document corpus of 230 documents and 3 output formats, with 690 conversions in each pass.", [("Mode", False), ("Jobs", True), ("Program", False), ("CPU seconds", True), ("Elapsed wall seconds", True), ("Documents per second", True), ("Max peak MiB", True), ("Equal outputs", True)], corpus_rows)}
 <details class="fold"><summary>How the corpus counts errors</summary>
 <p class="prose small muted">{escape(rel["corpusNote"])}</p>
@@ -1692,7 +1683,6 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="memory" aria-labelledby="memory-title">
 <h2 id="memory-title">Peak memory</h2>
-<p class="prose">Weavon 0.2.0 uses [[rss_weavon]] of peak memory on 1 MB inputs, and Pandoc uses [[rss_pandoc]].</p>
 <div class="svg-charts is-wide">
 <!--svg-efficiency-->
 </div>
@@ -1712,12 +1702,10 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="in-process" aria-labelledby="in-process-title">
 <h2 id="in-process-title">Conversion in one process</h2>
-<p class="prose">Paired library calls of <code>weavon::pipeline::convert_bytes</code> show about 9 ms of process-start and file-read overhead avoided inside a host process.</p>
 {table("bench-process", "Median of 15 paired library calls and command-line runs on 1 MB inputs.", [("Conversion", False), ("In one process", True), ("Command line", True)], proc_rows)}
 </section>
 <section id="release" aria-labelledby="release-title">
 <h2 id="release-title">Historical release 0.1.0 CPU baseline</h2>
-<p class="prose">CPU time is user plus system time from the 0.1.0 release dataset, preserved here for longitudinal comparison.</p>
 {table("bench-release-summary", f"Release 0.1.0 summary, {escape(rm['date'])}.", [("Measurement", False), ("Weavon", True), ("Pandoc", True), ("Weavon to Pandoc ratio", True)], summary_rows)}
 <details class="fold"><summary>Each benchmark</summary>
 <p class="prose">{escape(rm["load"])} Each benchmark has at least 15 timed runs of each program in alternating order. The input <code>doc-xN</code> repeats one Markdown section N times, and the tool reports a ratio with its 95% confidence interval only when the two outputs are equal.</p>
@@ -1727,7 +1715,6 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="method" aria-labelledby="method-title">
 <h2 id="method-title">Run the benchmarks yourself</h2>
-<p class="prose"><code>docs/BENCHMARKS.md</code> has the commands, statistics, and raw data, and <a href="./data/benchmarks-{D.WEAVON_VERSION}.json">benchmarks-{D.WEAVON_VERSION}.json</a> holds the machine-readable tables.</p>
 {code_block(f'''python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs
 cp benchmarks/launch.toml BENCH/launch.toml
 cargo build --profile dist -p weavon-cli
@@ -1776,12 +1763,9 @@ def dashboard_body(latest: dict) -> str:
                 f'<tr data-status="{slug}"><th scope="row"><code>{escape(entry["name"])}</code></th>'
                 f'<td class="status status-{slug}">{label}</td><td>{checks(entry)}</td></tr>'
             )
-        c = s[key]
-        detail = f'{c["passing"]} pass, {c["partial"]} partial, {c["failing"]} fail, {c["notApplicable"]} not applicable.'
         return (
             f'<section id="{key}" aria-labelledby="{key}-title"><h2 id="{key}-title">{title}</h2>'
-            f'<p class="prose muted">{detail}</p>'
-            f'<div class="table-scroll"><table id="table-{key}" data-filterable><caption>{caption}</caption>'
+            f'<div class="table-scroll"><table id="table-{key}" data-filterable><caption class="sr-only">{caption}</caption>'
             '<thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Units equal to Pandoc 3.13</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div></section>'
         )
@@ -1796,7 +1780,6 @@ def dashboard_body(latest: dict) -> str:
 <h2 id="summary-title">Summary</h2>
 <!--rings-->
 <dl class="summary-figures">{figures}</dl>
-<p class="prose muted small">Measured for Weavon {latest["measuredRelease"]} on {latest["measuredDate"]}. Equal means the same output, warnings, and exit code. Data lives in <a href="./data/latest.json">latest.json</a> and <a href="./data/dashboard.schema.json">dashboard.schema.json</a>.</p>
 </section>
 <section id="filter" aria-labelledby="filter-title">
 <h2 id="filter-title">Filter the tables</h2>
@@ -1813,8 +1796,6 @@ def dashboard_body(latest: dict) -> str:
 {section("options", "Options", "Command-line options and their parity units.")}
 <section id="deliberate" aria-labelledby="deliberate-title">
 <h2 id="deliberate-title">Deliberate differences</h2>
-<p class="prose">{D.CONFORMANCE["deliberate"]} conformance units differ on purpose, and {D.CONFORMANCE["regressions"]} units regress. Each deliberate unit has a GPL data part or an oracle crash.</p>
-<p class="prose">The full server matrix has {fmt_int(server["matrixEqual"])} of {fmt_int(server["matrixTotal"])} equal units. The {server["deliberate"]} other units are deliberate, and they fall into three groups.</p>
 <ul class="prose">{server_rows}</ul>
 {table("table-differences", "Differences that a user can see, and what to do.", [("Area", False), ("Difference", False), ("What to do", False)], diff_rows)}
 </section>"""
@@ -1831,7 +1812,6 @@ def playground_main() -> str:
 <header class="tool-head">
 <div class="tool-head-copy">
 <h1>{site_copy.PLAYGROUND["h1"]}</h1>
-<p class="direct-answer">{inline(site_copy.PLAYGROUND["answer"])}</p>
 </div>
 {panda("coding", "tool-panda")}
 </header>
@@ -1866,7 +1846,6 @@ def playground_main() -> str:
 <label class="field"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select>{chevron}</span></label>
 </div>
 <div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff">
-<p class="small muted">Weavon reads the first bytes and names the input format.</p>
 </div>
 <div class="tool-status-bar"><p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p></div>
 </div>
@@ -1878,8 +1857,7 @@ def playground_main() -> str:
 <button type="button" class="pane-button" id="pg-clear">Clear</button>
 <input id="pg-file" type="file" accept=".md,.markdown,.html,.htm,.json,.txt,.pdf" hidden>
 </div></div>
-<div class="drop-zone" data-drop="pg-input"><textarea id="pg-input" class="code" spellcheck="false" aria-labelledby="pg-input-title" aria-describedby="pg-drop-hint"></textarea>
-<p class="drop-hint" id="pg-drop-hint">Drop a Markdown, HTML, JSON, text, or PDF file here. Your file stays in this tab.</p></div>
+<div class="drop-zone" data-drop="pg-input"><textarea id="pg-input" class="code" spellcheck="false" aria-labelledby="pg-input-title" placeholder="Type or drop a file here"></textarea></div>
 </section>
 <section class="pane" id="pg-pane-pair" aria-labelledby="pg-pair-title" hidden>
 <div class="pane-head"><h2 id="pg-pair-title">Old and new</h2></div>
@@ -1906,16 +1884,15 @@ def playground_main() -> str:
 <p class="pane-foot"><span id="pg-meta" class="meta" aria-live="polite"></span></p>
 </section>
 </div>
-<p class="small muted">The module is the <code>weavon-wasm</code> crate with the <code>pdf</code> feature. It reads Markdown, HTML, JSON, and PDF, and writes those formats plus plain text and PDF 1.7. Press Ctrl+Enter or Command+Enter to run.</p>
 </div>
 </div>"""
 
 
 def render_index() -> str:
-    """The homepage: hero deck, benchmark race, live WebAssembly converter, spec, install, FAQ, and colophon."""
+    """The homepage: hero deck, benchmark race, live WebAssembly converter, spec, install, and colophon."""
     spec = site_copy.INDEX
-    graph = [organization(), website(), software(), faq_page("index.html", spec["faqs"])]
-    main = site_home.home_main(facts_tokens(), faq_items(spec["faqs"]))
+    graph = [organization(), website(), software()]
+    main = site_home.home_main(facts_tokens())
     return (
         head("index.html", spec["title"], spec["description"], "website", graph, ["home.js"], styles=("styles.css", "home.css"), fonts=("instrument-sans-latin.woff2",))
         + '\n<body class="home">\n'

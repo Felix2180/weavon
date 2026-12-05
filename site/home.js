@@ -553,14 +553,12 @@ const wl = $("#wl");
 const lanesEl = $("#lanes");
 const ro = $("#ro");
 const roLbl = $("#roLbl");
-const benchNote = $("#benchNote");
 const lanes = $$(".lane", lanesEl);
 const glider = $(".glider", lanesEl);
 const glBody = $(".gl-body", glider);
 const glSpark = $(".gl-spark", glider);
 const bench = { mode: "time", w: Number($('[aria-checked="true"]', wl).dataset.i), run: 0, seen: false, racing: false };
 const UNIT = { time: " ms", rss: " MiB", size: " MB" };
-const NOTE = { time: "median wall time · 1 MB input · Apple Silicon", rss: "peak resident memory · 1 MB input · Apple Silicon", size: "stripped ARM64 binary" };
 const LABEL = { time: "faster than pandoc", rss: "less memory than pandoc", size: "smaller than pandoc" };
 function ratio(i, mode) {
   const c = BENCH.cases[i];
@@ -640,7 +638,6 @@ function runRace(instant) {
   const dec = bench.mode === "rss" ? 1 : 2;
   const target = ratio(bench.w, bench.mode);
   roLbl.textContent = LABEL[bench.mode];
-  benchNote.textContent = NOTE[bench.mode];
   const plan = vals.map((v) => (v == null ? null : { v, pct: (v / max) * 100, dur: bench.mode === "time" ? Math.max(160, (v / max) * 2600) : 1300 }));
   glider.classList.remove("go", "idle");
   lanes.forEach((lane, i) => {
@@ -1243,7 +1240,7 @@ function onScroll() {
       current = section.id;
     }
   });
-  if (sy >= max - 4 || $("#faq").getBoundingClientRect().top <= vh * 0.45) {
+  if (sy >= max - 4) {
     current = "install";
   }
   setActive(current);
@@ -1294,7 +1291,6 @@ const COMMANDS = [
   { t: "try", k: "2", f: () => go("try") },
   { t: "spec", k: "3", f: () => go("spec") },
   { t: "install", k: "4", f: () => go("install") },
-  { t: "faq", k: "", f: () => go("faq") },
   { t: "replay bench", k: "r", f: () => { go("bench"); runRace(); } },
   { t: "invert colors", k: "d", f: () => toggleTheme() },
   { t: "shuffle format deck", k: "", f: () => { go("hero"); setTimeout(() => bringFront(D.order[0], "cmd"), 300); } },

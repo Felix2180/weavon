@@ -104,68 +104,6 @@
       "sameAs": [
         "https://github.com/weavon/weavon"
       ]
-    },
-    {
-      "@type": "FAQPage",
-      "@id": "https://weavon.org/#faq",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": "What is Weavon?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Weavon is an independent Rust converter compatible with Pandoc 3.13 under MIT or Apache-2.0. It owes its design to John MacFarlane and the Pandoc contributors, and is not affiliated with or endorsed by Pandoc."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How was Weavon built?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Weavon was built with AI coding tools against the Pandoc manual and Pandoc 3.13 as a black-box oracle. The repository holds no Pandoc Haskell source or tests, and tracks permissively licensed companion libraries in THIRD_PARTY_NOTICES.md."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Can Weavon replace Pandoc in existing scripts?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. Run it as pandoc or pass --compat=pandoc-3.13, and 65,891 of 65,937 conformance units match Pandoc 3.13 output, warnings, and exit codes."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How fast is Weavon compared with Pandoc and Carta?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "On quiet Apple Silicon 1 MB medians, Weavon 0.2.0 is 15.3 to 49.7 times faster than Pandoc 3.13 with 5.6 to 19.2 times lower peak RSS. It beats Carta on 9 of 11 workloads and lowers memory on all 11."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Does Weavon need TeX to write a PDF?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "No. --pdf-engine=embedded writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with bundled Croscore Arimo and Cousine fonts, presets, and SVG vectors, while CJK and Arabic use weavon setup --fonts."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What did Weavon 0.2.0 add beyond conversion?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Version 0.2.0 adds lossless DOCX and PPTX round-trip, sandboxed .wasm filters, PyO3 and N-API native bindings, weavon mcp, weavon lsp, weavon preview, weavon extract, weavon redact, weavon git-setup, and 6 project templates."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Where does the output differ from Pandoc?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "46 conformance units differ on purpose because of GPL data files or oracle crashes, and so do 15 units of the full server matrix. Weavon ships its own citation style, office styles, and EPUB stylesheet."
-          }
-        }
-      ]
     }
   ]
 }
@@ -228,9 +166,7 @@
 <ul class="wl rv" id="wl" role="radiogroup" aria-label="Workload"><li><button type="button" role="radio" aria-checked="false" data-i="0"><span>cm-json</span><span class="num" data-r>26.8×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="1"><span>html-json</span><span class="num" data-r>41.3×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="2"><span>json-json</span><span class="num" data-r>16.5×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="3"><span>json-html</span><span class="num" data-r>17.7×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="4"><span>json-html-plain</span><span class="num" data-r>21.3×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="5"><span>json-latex</span><span class="num" data-r>15.3×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="6"><span>json-latex-plain</span><span class="num" data-r>18.5×</span></button></li><li><button type="button" role="radio" aria-checked="true" data-i="7"><span>md-html</span><span class="num" data-r>36.7×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="8"><span>md-html-plain</span><span class="num" data-r>49.7×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="9"><span>latex-json</span><span class="num" data-r>22.0×</span></button></li><li><button type="button" role="radio" aria-checked="false" data-i="10"><span>docx-json</span><span class="num" data-r>33.0×</span></button></li></ul>
 <div class="rv">
 <div class="readout"><b class="num" id="ro">36.7×</b><span id="roLbl">faster than pandoc</span></div>
-<div class="lanes" id="lanes"><div class="lane me done"><div class="nm">weavon<small>0.2.0</small></div><div class="track"><span class="lbar" style="width:max(2px, 2.72%)"></span><svg class="glider" viewBox="0 0 96 48" aria-hidden="true"><g class="gl-trail"><path d="M-16 20H16M-6 27H22M-20 34H12"/></g><g class="gl-body"><path class="gl-up" d="M94 23 22 7 42 26Z"/><path class="gl-lo" d="M94 23 42 26 30 40Z"/><path class="gl-fold" d="M94 23 42 26"/><g class="gl-mark" transform="translate(38.6 11.9) scale(.21)"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="currentColor" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="currentColor" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><g fill="currentColor"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></g></g><g class="gl-spark"><path d="M101.0 23.0L107.0 23.0"/><path d="M98.9 27.9L103.2 32.2"/><path d="M94.0 30.0L94.0 36.0"/><path d="M89.1 27.9L84.8 32.2"/><path d="M87.0 23.0L81.0 23.0"/><path d="M89.1 18.1L84.8 13.8"/><path d="M94.0 16.0L94.0 10.0"/><path d="M98.9 18.1L103.2 13.8"/></g></svg></div><div class="val num">62.61 ms</div></div><div class="lane na"><div class="nm">ferrodoc<small>1.0.1</small></div><div class="track"><span class="lbar" style="width:0"></span></div><div class="val num">n/a</div></div><div class="lane done"><div class="nm">carta<small>0.0.16</small></div><div class="track"><span class="lbar" style="width:max(2px, 2.74%)"></span></div><div class="val num">62.97 ms</div></div><div class="lane ref done"><div class="nm">pandoc<small>3.13</small></div><div class="track"><span class="lbar" style="width:max(2px, 100.00%)"></span></div><div class="val num">2,300.01 ms</div></div></div>
-<div class="foot"><span id="benchNote">median wall time · 1 MB input · Apple Silicon</span><a class="link" href="./benchmarks.html">all benchmarks</a></div>
-<p class="caveat">Carta is 1.2 to 3.0 ms faster on highlighted json to html and json to latex.</p>
+<div class="lanes" id="lanes"><div class="lane me done"><div class="nm">weavon</div><div class="track"><span class="lbar" style="width:max(2px, 2.72%)"></span><svg class="glider" viewBox="0 0 96 48" aria-hidden="true"><g class="gl-trail"><path d="M-16 20H16M-6 27H22M-20 34H12"/></g><g class="gl-body"><path class="gl-up" d="M94 23 22 7 42 26Z"/><path class="gl-lo" d="M94 23 42 26 30 40Z"/><path class="gl-fold" d="M94 23 42 26"/><g class="gl-mark" transform="translate(38.6 11.9) scale(.21)"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="currentColor" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="currentColor" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/><g fill="currentColor"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></g></g><g class="gl-spark"><path d="M101.0 23.0L107.0 23.0"/><path d="M98.9 27.9L103.2 32.2"/><path d="M94.0 30.0L94.0 36.0"/><path d="M89.1 27.9L84.8 32.2"/><path d="M87.0 23.0L81.0 23.0"/><path d="M89.1 18.1L84.8 13.8"/><path d="M94.0 16.0L94.0 10.0"/><path d="M98.9 18.1L103.2 13.8"/></g></svg></div><div class="val num">62.61 ms</div></div><div class="lane na"><div class="nm">ferrodoc</div><div class="track"><span class="lbar" style="width:0"></span></div><div class="val num">n/a</div></div><div class="lane done"><div class="nm">carta</div><div class="track"><span class="lbar" style="width:max(2px, 2.74%)"></span></div><div class="val num">62.97 ms</div></div><div class="lane ref done"><div class="nm">pandoc</div><div class="track"><span class="lbar" style="width:max(2px, 100.00%)"></span></div><div class="val num">2,300.01 ms</div></div></div>
 </div>
 </div>
 </div>
@@ -238,7 +174,7 @@
 <section class="sec" id="try" aria-labelledby="try-h">
 <span id="workbench" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
-<div class="sec-head"><h2 class="h2" id="try-h">try</h2><a class="link" href="./playground.html">full playground</a></div>
+<div class="sec-head"><h2 class="h2" id="try-h">try</h2></div>
 <div class="frame rv">
 <div class="tabs" role="tablist" aria-label="Examples" id="tryTabs"><button type="button" role="tab" aria-selected="true" aria-controls="t-md" id="tb-md" tabindex="0">md to html</button><button type="button" role="tab" aria-selected="false" aria-controls="t-pdf" id="tb-pdf" tabindex="-1">pdf</button><button type="button" role="tab" aria-selected="false" aria-controls="t-diff" id="tb-diff" tabindex="-1">diff</button><button type="button" role="tab" aria-selected="false" aria-controls="t-chunk" id="tb-chunk" tabindex="-1">chunk</button><button type="button" role="tab" aria-selected="false" aria-controls="t-lua" id="tb-lua" tabindex="-1">lua</button></div>
 <svg class="pipe" id="pipe" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g class="node" id="nIn"><path class="ink-s" d="M111 12h12l7 7v19h-19z"/><path class="ink-s" d="M123 12v7h7M115 25h10M115 31h8"/></g><text x="120" y="60" text-anchor="middle">in</text><path class="ink-h" d="M150 25H286"/><path class="ink-s" d="M281 20l6 5-6 5"/><g class="node" id="nAst"><path class="ink-s" d="M320 15v6M320 21l-11 11M320 21l11 11"/><circle class="ink-f" cx="320" cy="13" r="4.5"/><circle class="paper-f" cx="309" cy="34" r="4.5"/><circle class="ink-f" cx="331" cy="34" r="4.5"/></g><text x="320" y="60" text-anchor="middle">AST</text><path class="ink-h" d="M354 25H486"/><path class="ink-s" d="M481 20l6 5-6 5"/><g class="node" id="nOut"><path class="ink-s" d="M509 12h22v26h-22z"/><path class="ink-f" d="M509 12h22v6h-22z"/><path class="ink-s" d="M513 25h14M513 31h10"/></g><text x="520" y="60" text-anchor="middle">out</text><g id="pipeFx"></g></svg>
@@ -274,7 +210,7 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 <section class="sec" id="spec" aria-labelledby="spec-h">
 <span id="workflows" class="sr-only" aria-hidden="true"></span><span id="checked" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
-<div class="sec-head"><h2 class="h2" id="spec-h">spec</h2><a class="link" href="./dashboard.html">compatibility report</a></div>
+<div class="sec-head"><h2 class="h2" id="spec-h">spec</h2></div>
 <div class="spec-grid">
 <div class="spec-art" aria-hidden="true"><svg class="dio" id="dio" viewBox="0 0 440 440">
 <defs><clipPath id="planetClip"><circle cx="220" cy="190" r="46"/></clipPath><clipPath id="slotClip"><rect x="100" y="20" width="240" height="248"/></clipPath></defs>
@@ -299,7 +235,7 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 <g transform="translate(180 314.75) scale(.3125)"><g class="np" id="dioPanda"><path class="np-rim" d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="20.2"/><g class="np-ear-g" data-ear="l" data-px="83.31" data-py="83.62"><circle class="np-rim" cx="46.75" cy="50.9" r="40.55"/><circle class="np-ear" cx="46.75" cy="50.9" r="36.35"/></g><g class="np-ear-g" data-ear="r" data-px="172.69" data-py="83.62"><circle class="np-rim" cx="209.25" cy="50.9" r="40.55"/><circle class="np-ear" cx="209.25" cy="50.9" r="36.35"/></g><path class="np-face" d="M128 39.6C151.6 39.6 177.8 47.2 200.5 70.5C218.4 88.9 237.7 131.1 236 160.6C234.9 179.4 224.9 198.4 196.7 210.3C164.6 223.9 152.8 235.6 128 235.6C103.2 235.6 91.4 223.9 59.3 210.3C31.1 198.4 21.1 179.4 20 160.6C18.3 131.1 37.6 88.9 55.5 70.5C78.2 47.2 104.4 39.6 128 39.6Z" stroke-width="11.8"/><g class="np-ink"><rect x="63.23" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(41.79 83.86 135.4)"/><rect x="151.51" y="101.67" width="41.25" height="67.46" rx="17.77" transform="rotate(-41.79 172.14 135.4)"/></g><g class="np-eye"><circle class="np-glint" cx="87.5" cy="126.9" r="8.2"/></g><g class="np-eye"><circle class="np-glint" cx="168.5" cy="126.9" r="8.2"/></g><g class="np-happy"><path d="M69.86 141.4L83.86 126.4L97.86 141.4"/><path d="M158.14 141.4L172.14 126.4L186.14 141.4"/></g><path class="np-ink" d="M112.55 168.2L143.45 168.2A4.93 4.93 0 0 1 147.25 176.27L131.8 194.99A4.93 4.93 0 0 1 124.2 194.99L108.75 176.27A4.93 4.93 0 0 1 112.55 168.2Z"/><ellipse class="np-paw" cx="78" cy="226" rx="25" ry="15"/><ellipse class="np-paw" cx="178" cy="226" rx="25" ry="15"/></g></g>
 </svg></div>
 <div>
-<div class="rows" id="rows"><div class="srow"><span class="k">formats</span><span class="v num">52 readers · 77 writers</span></div><div class="srow"><span class="k">parity</span><span class="v num">65,891 / 65,937 units</span><span class="sub">46 of 65,937 conformance units differ on purpose.</span></div><div class="srow"><span class="k">filters</span><span class="v num">468 / 468 Lua 5.4</span></div><div class="srow"><span class="k">pdf</span><span class="v num">Embedded PDF 1.7 / PDF/UA</span></div><div class="srow"><span class="k">surfaces</span><span class="v num">MCP · LSP · WASM · Python · Node</span></div></div>
+<div class="rows" id="rows"><div class="srow"><span class="k">formats</span><span class="v num">52 readers · 77 writers</span></div><div class="srow"><span class="k">parity</span><span class="v num">65,891 / 65,937 units</span></div><div class="srow"><span class="k">filters</span><span class="v num">468 / 468 Lua 5.4</span></div><div class="srow"><span class="k">pdf</span><span class="v num">Embedded PDF 1.7 / PDF/UA</span></div><div class="srow"><span class="k">surfaces</span><span class="v num">MCP · LSP · WASM · Python · Node</span></div></div>
 <div class="modes inv slab rv" id="modes" data-modes="{&quot;pandoc&quot;:[[&quot;$ pandoc in.md -o out.html&quot;,&quot;2,300.01 ms · 262.2 MiB&quot;],[&quot;$ pandoc in.md -o out.pdf&quot;,&quot;needs a TeX engine&quot;]],&quot;weavon&quot;:[[&quot;$ weavon in.md -o out.html&quot;,&quot;62.61 ms · 29.3 MiB · same bytes&quot;],[&quot;$ weavon in.md -o out.pdf&quot;,&quot;embedded engine · no TeX&quot;]]}">
 <div class="term-head"><div class="seg" role="radiogroup" aria-label="Command" data-seg="mode"><button type="button" role="radio" aria-checked="false" data-k="pandoc">pandoc</button><button type="button" role="radio" aria-checked="true" data-k="weavon">weavon</button></div></div>
 <div class="mbody" id="modeBody"><div class="mline"><code>$ weavon in.md -o out.html</code><span class="r">62.61 ms · 29.3 MiB · same bytes</span></div><div class="mline"><code>$ weavon in.md -o out.pdf</code><span class="r">embedded engine · no TeX</span></div></div>
@@ -310,24 +246,10 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 </section>
 <section class="install inv slab sec unfurl" id="install" aria-labelledby="install-h">
 <div class="hw">
-<div class="sec-head"><h2 class="h2" id="install-h">install</h2><a class="link" href="./install.html">all install methods</a></div>
+<div class="sec-head"><h2 class="h2" id="install-h">install</h2></div>
 <div class="rv">
 <div class="inst-ctl"><div class="seg" role="tablist" aria-label="Package manager" data-seg="inst"><button type="button" role="tab" aria-selected="true" data-k="sh" data-cmd="curl -fsSL https://weavon.org/install.sh | sh" data-pd="curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc" data-os="unix">sh</button><button type="button" role="tab" aria-selected="false" data-k="brew" data-cmd="brew install weavon/tap/weavon" data-pd="brew install weavon/tap/weavon &amp;&amp; weavon setup --as-pandoc">brew</button><button type="button" role="tab" aria-selected="false" data-k="cargo" data-cmd="cargo binstall --git https://github.com/weavon/weavon weavon-cli" data-pd="cargo binstall --git https://github.com/weavon/weavon weavon-cli &amp;&amp; weavon setup --as-pandoc">cargo</button><button type="button" role="tab" aria-selected="false" data-k="pip" data-cmd="pip install weavon">pip</button><button type="button" role="tab" aria-selected="false" data-k="npm" data-cmd="npm install weavon">npm</button><button type="button" role="tab" aria-selected="false" data-k="ps1" data-cmd="irm https://weavon.org/install.ps1 | iex" data-pd="&amp; ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc" data-os="windows">ps1</button></div><button class="switch" id="instPd" type="button" role="switch" aria-checked="false"><i aria-hidden="true"></i>--as-pandoc</button></div>
 <div class="cmdbig"><span class="mute" aria-hidden="true">$</span><code id="instCmd">curl -fsSL https://weavon.org/install.sh | sh</code><button class="copy" type="button" data-copy-target="#instCmd" aria-label="Copy install command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg><span class="copy-label">copy</span></button></div>
-</div>
-</div>
-</section>
-<section class="sec faq-sec" id="faq" aria-labelledby="faq-h">
-<div class="hw">
-<div class="sec-head"><h2 class="h2" id="faq-h">faq</h2></div>
-<div class="faq-list faq">
-<details class="faq-item"><summary>What is Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon is an independent Rust converter compatible with Pandoc 3.13 under MIT or Apache-2.0. It owes its design to John MacFarlane and the Pandoc contributors, and is not affiliated with or endorsed by Pandoc.</p></div></div></details>
-<details class="faq-item"><summary>How was Weavon built?</summary><div class="faq-answer"><div class="faq-inner"><p>Weavon was built with AI coding tools against the Pandoc manual and Pandoc 3.13 as a black-box oracle. The repository holds no Pandoc Haskell source or tests, and tracks permissively licensed companion libraries in <code>THIRD_PARTY_NOTICES.md</code>.</p></div></div></details>
-<details class="faq-item"><summary>Can Weavon replace Pandoc in existing scripts?</summary><div class="faq-answer"><div class="faq-inner"><p>Yes. Run it as <code>pandoc</code> or pass <code>--compat=pandoc-3.13</code>, and 65,891 of 65,937 conformance units match Pandoc 3.13 output, warnings, and exit codes.</p></div></div></details>
-<details class="faq-item"><summary>How fast is Weavon compared with Pandoc and Carta?</summary><div class="faq-answer"><div class="faq-inner"><p>On quiet Apple Silicon 1 MB medians, Weavon 0.2.0 is 15.3 to 49.7 times faster than Pandoc 3.13 with 5.6 to 19.2 times lower peak RSS. It beats Carta on 9 of 11 workloads and lowers memory on all 11.</p></div></div></details>
-<details class="faq-item"><summary>Does Weavon need TeX to write a PDF?</summary><div class="faq-answer"><div class="faq-inner"><p>No. <code>--pdf-engine=embedded</code> writes PDF 1.7, PDF/A-2u, and PDF/UA-1 with bundled Croscore Arimo and Cousine fonts, presets, and SVG vectors, while CJK and Arabic use <code>weavon setup --fonts</code>.</p></div></div></details>
-<details class="faq-item"><summary>What did Weavon 0.2.0 add beyond conversion?</summary><div class="faq-answer"><div class="faq-inner"><p>Version 0.2.0 adds lossless DOCX and PPTX round-trip, sandboxed <code>.wasm</code> filters, PyO3 and N-API native bindings, <code>weavon mcp</code>, <code>weavon lsp</code>, <code>weavon preview</code>, <code>weavon extract</code>, <code>weavon redact</code>, <code>weavon git-setup</code>, and 6 project templates.</p></div></div></details>
-<details class="faq-item"><summary>Where does the output differ from Pandoc?</summary><div class="faq-answer"><div class="faq-inner"><p>46 conformance units differ on purpose because of GPL data files or oracle crashes, and so do 15 units of the full server matrix. Weavon ships its own citation style, office styles, and EPUB stylesheet.</p></div></div></details>
 </div>
 </div>
 </section>
@@ -344,7 +266,7 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 </div>
 </div>
 <div class="container footer-inner">
-<p class="brand brand-sm"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg><span>Weavon</span></p>
+<p class="brand brand-sm" aria-label="Weavon"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M22 8H42L54 20V57H10V20Z" fill="none" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-l" d="M22 8V20H10Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><path class="mk-ear mk-ear-r" d="M42 8V20H54Z" fill="var(--panda-ink)" stroke="var(--panda-ink)" stroke-width="4.5" stroke-linejoin="round"/><g fill="var(--panda-ink)"><ellipse cx="24.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(32 24.5 35.5)"/><ellipse cx="39.5" cy="35.5" rx="4.6" ry="6.6" transform="rotate(-32 39.5 35.5)"/><ellipse cx="32" cy="46" rx="3.6" ry="2.6"/></g></svg></p>
 <nav class="footer-nav" aria-label="Footer"><a href="./">Overview</a><a href="./playground.html">Playground</a><a href="./benchmarks.html">Benchmarks</a><a href="./dashboard.html">Compatibility</a><a href="./install.html">Install</a><a href="https://github.com/weavon/weavon">GitHub</a><a href="https://github.com/weavon/weavon/releases">Releases</a><a href="https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md">Integrations</a></nav>
 <details class="footer-more fold">
 <summary>Guides and feeds</summary>
@@ -352,8 +274,7 @@ end</pre></div></div><div class="tpane"><div class="pane-h">out.html</div><div c
 </details>
 </div>
 <div class="container footer-legal">
-<span>Weavon 0.2.0. MIT or Apache-2.0. Independent project, not affiliated with or endorsed by John MacFarlane or the Pandoc project.</span>
-<span>Weavon owes its design to John MacFarlane and the Pandoc contributors. Upstream notices live in <code>THIRD_PARTY_NOTICES.md</code>.</span>
+<span>Weavon 0.2.0, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
 </div>
 </footer>
 <nav class="sec-dock" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span><a href="#hero" data-sec="hero" aria-label="weavon" class=on><b aria-hidden="true">00</b><span class="lbl">weavon</span></a><a href="#bench" data-sec="bench" aria-label="bench"><b aria-hidden="true">01</b><span class="lbl">bench</span></a><a href="#try" data-sec="try" aria-label="try"><b aria-hidden="true">02</b><span class="lbl">try</span></a><a href="#spec" data-sec="spec" aria-label="spec"><b aria-hidden="true">03</b><span class="lbl">spec</span></a><a href="#install" data-sec="install" aria-label="install"><b aria-hidden="true">04</b><span class="lbl">install</span></a></nav>

@@ -103,7 +103,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("equal-ok", "11 vs 4", "Byte-equal cases against Pandoc 3.13 by default"),
     ("size", "9.26 vs 16.37 MB", "Self-contained binary vs Carta plus syntax folder"),
 ])}
-<div class="table-scroll"><table id="carta-table"><caption>Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and Carta 0.0.16 across 11 workloads (1 MB inputs, 106 KB DOCX).</caption>
+<div class="table-scroll"><table id="carta-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and Carta 0.0.16 across 11 workloads (1 MB inputs, 106 KB DOCX).</caption>
 <thead><tr><th scope="col">Workload</th><th scope="col" class="num">Weavon 0.2.0</th><th scope="col" class="num">Carta 0.0.16</th><th scope="col" class="num">Weavon RSS</th><th scope="col" class="num">Carta RSS</th><th scope="col">Pandoc parity</th></tr></thead>
 <tbody>
 <tr><th scope="row">CommonMark to JSON</th><td class="num">28.51 ms</td><td class="num">50.32 ms</td><td class="num">27.1 MiB</td><td class="num">49.4 MiB</td><td>Both exact</td></tr>
@@ -121,7 +121,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 </section>
 <section id="scope" aria-labelledby="scope-title">
 <h2 id="scope-title">Deployment and feature scope</h2>
-<div class="table-scroll"><table id="carta-scope"><caption>Packaging and built-in capabilities of Weavon 0.2.0 and Carta 0.0.16.</caption>
+<div class="table-scroll"><table id="carta-scope"><caption class="sr-only">Packaging and built-in capabilities of Weavon 0.2.0 and Carta 0.0.16.</caption>
 <thead><tr><th scope="col">Area</th><th scope="col">Weavon 0.2.0</th><th scope="col">Carta 0.0.16</th></tr></thead>
 <tbody>
 <tr><th scope="row">Install footprint</th><td>9.26 MB single stripped binary, zero extra files</td><td>11.52 MB binary plus 4.85 MB required <code>syntax/</code> folder (16.37 MB)</td></tr>
@@ -167,7 +167,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("equal-ok", "6 vs 3", "Byte-equal Pandoc 3.13 outputs across those 6 cases"),
     ("size", "9.26 vs 4.92 MB", "Full 129-format suite vs narrower subset binary"),
 ])}
-<div class="table-scroll"><table id="ferrodoc-table"><caption>Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and ferrodoc 1.0.1 on the 6 workloads measured in the v0.2.0 run.</caption>
+<div class="table-scroll"><table id="ferrodoc-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and ferrodoc 1.0.1 on the 6 workloads measured in the v0.2.0 run.</caption>
 <thead><tr><th scope="col">Workload (1 MB input)</th><th scope="col" class="num">Weavon 0.2.0</th><th scope="col" class="num">ferrodoc 1.0.1</th><th scope="col" class="num">Weavon RSS</th><th scope="col" class="num">ferrodoc RSS</th><th scope="col">Pandoc parity</th></tr></thead>
 <tbody>
 <tr><th scope="row">CommonMark to JSON</th><td class="num">28.51 ms</td><td class="num">44.59 ms</td><td class="num">27.1 MiB</td><td class="num">47.3 MiB</td><td>Weavon exact, ferrodoc API header differs</td></tr>
@@ -180,7 +180,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 </section>
 <section id="scope" aria-labelledby="scope-title">
 <h2 id="scope-title">Format and runtime scope</h2>
-<div class="table-scroll"><table id="ferrodoc-scope"><caption>Capabilities included in Weavon 0.2.0 and ferrodoc 1.0.1.</caption>
+<div class="table-scroll"><table id="ferrodoc-scope"><caption class="sr-only">Capabilities included in Weavon 0.2.0 and ferrodoc 1.0.1.</caption>
 <thead><tr><th scope="col">Capability</th><th scope="col">Weavon 0.2.0</th><th scope="col">ferrodoc 1.0.1</th></tr></thead>
 <tbody>
 <tr><th scope="row">Stripped ARM64 binary</th><td>9.26 MB (8.83 MiB)</td><td>4.92 MB (4.69 MiB)</td></tr>
@@ -344,7 +344,7 @@ weavon extract scan.pdf --ocr "tesseract stdin stdout" -o scan.md</code></pre>
         "answer": "Weavon replaces Python document ingestion stacks with one 9.26 MB binary that extracts Office files, PDFs, HTML, and URLs into clean Markdown, RAG chunks, and redacted text.",
         "body": f"""<section id="compare" aria-labelledby="compare-title">
 <h2 id="compare-title">Weavon and MarkItDown side by side</h2>
-<div class="table-scroll"><table id="markitdown-table"><caption>Architectural comparison between Weavon 0.2.0 and Microsoft MarkItDown.</caption>
+<div class="table-scroll"><table id="markitdown-table"><caption class="sr-only">Architectural comparison between Weavon 0.2.0 and Microsoft MarkItDown.</caption>
 <thead><tr><th scope="col">Dimension</th><th scope="col">Weavon 0.2.0</th><th scope="col">MarkItDown</th></tr></thead>
 <tbody>
 <tr><th scope="row">Runtime</th><td>Single 9.26 MB stripped Rust binary, 1 macOS dylib</td><td>Python runtime plus pip dependencies</td></tr>

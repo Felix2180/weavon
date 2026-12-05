@@ -255,7 +255,7 @@ def bench(data: dict) -> str:
         shown = "n/a" if value is None else f"{fmt(value, 2)} ms"
         extra = glider() if flag == "me" else ""
         lanes.append(
-            f'<div class="{klass}"><div class="nm">{key}<small>{tool["v"]}</small></div>'
+            f'<div class="{klass}"><div class="nm">{key}</div>'
             f'<div class="track"><span class="lbar" style="width:{width}"></span>{extra}</div><div class="val num">{shown}</div></div>'
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
@@ -272,8 +272,6 @@ def bench(data: dict) -> str:
 <div class="rv">
 <div class="readout"><b class="num" id="ro">{fmt(case["x"], 1)}×</b><span id="roLbl">faster than pandoc</span></div>
 <div class="lanes" id="lanes">{"".join(lanes)}</div>
-<div class="foot"><span id="benchNote">median wall time · 1 MB input · Apple Silicon</span><a class="link" href="./benchmarks.html">all benchmarks</a></div>
-<p class="caveat">Carta is 1.2 to 3.0 ms faster on highlighted json to html and json to latex.</p>
 </div>
 </div>
 </div>
@@ -332,11 +330,10 @@ def try_section() -> str:
         '<g class="node" id="nOut"><path class="ink-s" d="M509 12h22v26h-22z"/><path class="ink-f" d="M509 12h22v6h-22z"/><path class="ink-s" d="M513 25h14M513 31h10"/></g>'
         '<text x="520" y="60" text-anchor="middle">out</text><g id="pipeFx"></g></svg>'
     )
-    side = '<a class="link" href="./playground.html">full playground</a>'
     return f"""<section class="sec" id="try" aria-labelledby="try-h">
 <span id="workbench" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
-{sec_head("try", "try", side)}
+{sec_head("try", "try")}
 <div class="frame rv">
 <div class="tabs" role="tablist" aria-label="Examples" id="tryTabs">{buttons}</div>
 {pipe}
@@ -399,23 +396,22 @@ def diorama(pct: str) -> str:
 
 def spec(facts: dict, modes: dict) -> str:
     rows = [
-        ("formats", f'{facts["in_total"]} readers · {facts["out_total"]} writers', ""),
-        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} units', f'46 of {facts["units_total"]} conformance units differ on purpose.'),
-        ("filters", f'{facts["lua_equal"]} / {facts["lua_total"]} Lua 5.4', ""),
-        ("pdf", "Embedded PDF 1.7 / PDF/UA", ""),
-        ("surfaces", "MCP · LSP · WASM · Python · Node", ""),
+        ("formats", f'{facts["in_total"]} readers · {facts["out_total"]} writers'),
+        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} units'),
+        ("filters", f'{facts["lua_equal"]} / {facts["lua_total"]} Lua 5.4'),
+        ("pdf", "Embedded PDF 1.7 / PDF/UA"),
+        ("surfaces", "MCP · LSP · WASM · Python · Node"),
     ]
     srows = "".join(
-        f'<div class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span>' + (f'<span class="sub">{escape(sub)}</span>' if sub else "") + "</div>"
-        for k, v, sub in rows
+        f'<div class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span></div>'
+        for k, v in rows
     )
     lines = "".join(f'<div class="mline"><code>{escape(cmd)}</code><span class="r">{escape(result)}</span></div>' for cmd, result in modes["weavon"])
     mode_seg = tab_buttons([("pandoc", "pandoc", {}), ("weavon", "weavon", {})], "weavon", role="radio")
-    side = '<a class="link" href="./dashboard.html">compatibility report</a>'
     return f"""<section class="sec" id="spec" aria-labelledby="spec-h">
 <span id="workflows" class="sr-only" aria-hidden="true"></span><span id="checked" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
-{sec_head("spec", "spec", side)}
+{sec_head("spec", "spec")}
 <div class="spec-grid">
 <div class="spec-art" aria-hidden="true">{diorama(facts["units_pct"])}</div>
 <div>
@@ -436,10 +432,9 @@ def spec(facts: dict, modes: dict) -> str:
 
 def install() -> str:
     tabs = installers(["unix", "brew", "cargo", "pip", "npm", "windows"])
-    side = '<a class="link" href="./install.html">all install methods</a>'
     return f"""<section class="install inv slab sec unfurl" id="install" aria-labelledby="install-h">
 <div class="hw">
-{sec_head("install", "install", side)}
+{sec_head("install", "install")}
 <div class="rv">
 <div class="inst-ctl"><div class="seg" role="tablist" aria-label="Package manager" data-seg="inst">{tab_buttons(tabs, "sh")}</div>{as_pandoc_switch("instPd")}</div>
 <div class="cmdbig"><span class="mute" aria-hidden="true">$</span><code id="instCmd">{escape(tabs[0][2]["cmd"])}</code>{copy_button("instCmd", "Copy install command", "copy")}</div>
@@ -448,18 +443,7 @@ def install() -> str:
 </section>"""
 
 
-def faq(items: str) -> str:
-    return f"""<section class="sec faq-sec" id="faq" aria-labelledby="faq-h">
-<div class="hw">
-{sec_head("faq", "faq")}
-<div class="faq-list faq">
-{items}
-</div>
-</div>
-</section>"""
-
-
-def home_main(facts: dict, faq_items: str) -> str:
+def home_main(facts: dict) -> str:
     data = bench_data()
     cases = {case["k"]: case for case in data["cases"]}
     md, pandoc = cases[DEFAULT_CASE]["r"][0], cases[DEFAULT_CASE]["r"][3]
@@ -468,7 +452,7 @@ def home_main(facts: dict, faq_items: str) -> str:
         "weavon": [["$ weavon in.md -o out.html", f"{fmt(md[0], 2)} ms · {md[1]:.1f} MiB · same bytes"], ["$ weavon in.md -o out.pdf", PDF_NOTE]],
     }
     thread = '<svg class="thread" id="thread" aria-hidden="true" focusable="false"><path class="ghost" id="tGhost" d=""/><path class="live" id="tPath" d=""/><g id="tKnots"></g></svg>'
-    return "\n".join([thread, hero(cases), bench(data), try_section(), spec(facts, modes), install(), faq(faq_items)])
+    return "\n".join([thread, hero(cases), bench(data), try_section(), spec(facts, modes), install()])
 
 
 def colophon() -> str:
